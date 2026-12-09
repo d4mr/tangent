@@ -500,6 +500,13 @@ pub enum HostEvent {
         h: f32,
         corner_radius: f32,
     },
+    /// Live interpolated behind-window backdrop parameters (`translucency` and
+    /// continuous `light_weight` in `0.0..=1.0`: `0.0` dark clamp, `1.0` light
+    /// clamp) so space swipes and color travels never snap on release/commit.
+    ThemeBackdrop {
+        translucency: f32,
+        light_weight: f32,
+    },
     /// Open Chromium's page info. The site menu's tile sends neither field:
     /// the page the viewport's commands route to, hung under the site-menu
     /// button. The window bar's security marker names the window's own page

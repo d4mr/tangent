@@ -83,7 +83,11 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   double luminance = 0.0;
   double luminance_sq = 0.0;
   double chroma = 0.0;
+  double min_luma = 255.0;
+  double max_luma = 0.0;
   size_t samples = 0;
+  const size_t total_pixels = static_cast<size_t>(source.width()) *
+                              static_cast<size_t>(source.height());
   for (int y = 0; y < source.height(); ++y) {
     for (int x = 0; x < source.width(); ++x) {
       SkColor color = source.getColor(x, y);
@@ -96,6 +100,8 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
       const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       luminance += luma;
       luminance_sq += luma * luma;
+      min_luma = std::min(min_luma, luma);
+      max_luma = std::max(max_luma, luma);
       chroma += std::max({r, g, b}) - std::min({r, g, b});
       ++samples;
     }
@@ -107,12 +113,17 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   chroma /= samples;
   const double luminance_stddev =
       std::sqrt(std::max(0.0, luminance_sq / samples - luminance * luminance));
-  // Preserve brand-colored favicons, AND two-tone monochrome artwork (x.com:
-  // black square + white glyph) — the latter carries its own contrast and
-  // survives any backdrop; flat-recoloring it erases the glyph into a solid
-  // blob. Only adapt genuinely SINGLE-TONE glyphs (shape lives in alpha, one
-  // ink, low luminance spread) whose ink would vanish into the appearance.
-  const bool single_tone = luminance_stddev < 45.0;
+  // Preserve brand-colored favicons, opaque square tiles/emblems (e.g. gold
+  // calligraphy on black), AND two-tone monochrome artwork (x.com: black
+  // square + white glyph). Flat-recoloring an opaque image overwrites every
+  // pixel to one shade and turns it into a solid blob. Only adapt genuinely
+  // SINGLE-TONE glyphs whose shape lives in the alpha channel (>=10%
+  // transparent background, tight luminance spread) and whose ink would vanish
+  // into the appearance.
+  const bool has_alpha_shape =
+      total_pixels > 0 && (total_pixels - samples) * 10 >= total_pixels;
+  const bool single_tone = has_alpha_shape && luminance_stddev < 45.0 &&
+                           (max_luma - min_luma) < 120.0;
   const bool needs_light =
       dark_background && single_tone && luminance < 105.0 && chroma < 38.0;
   const bool needs_dark =

@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -356,6 +357,9 @@ private:
   // A pane's page took focus: the inactive pane of a split asks its view to
   // make it the active one.
   void OnPaneContentsFocused(content::WebContents *contents);
+  // A pane navigated (e.g., entering or leaving Secant-rendered
+  // `tangent://settings`): sync native pane visibility.
+  void OnPaneNavigationChanged(content::WebContents *contents);
 
   raw_ptr<TangentBrowserView> host_view_;
   std::array<Pane, 2> panes_;
@@ -363,6 +367,7 @@ private:
   int active_pane_ = 0;
   double split_ratio_ = 0.5;
   mutable bool fail_next_read_back_for_testing_ = false;
+  base::CallbackListSubscription webkit_focus_subscription_;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 

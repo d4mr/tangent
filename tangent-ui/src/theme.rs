@@ -467,6 +467,11 @@ pub enum InkRole {
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub appearance: Appearance,
+    /// Continuous light-backdrop weight in `0.0..=1.0` (`0.0` dark, `1.0` light).
+    /// Interpolates linearly during space swipes and rail-click color travels so
+    /// macOS's behind-window `CABackdropLayer` luminance clamp blends continuously
+    /// with the finger instead of snapping on release/commit.
+    pub backdrop_lightness: f32,
     /// Stored glass strength (the ONE material knob), clamped to 0..=1.
     /// The WINDOW derives from it: the frame paints its tint at
     /// `1 − 0.82·strength` and the sidebar rides the frame exactly. Floating
@@ -920,6 +925,7 @@ impl Theme {
 
         Self {
             appearance: input.appearance,
+            backdrop_lightness: if input.appearance == Appearance::Light { 1.0 } else { 0.0 },
             translucency,
             palette_tint_alpha,
             viewport_top_bg: if input.appearance == Appearance::Light {
@@ -1029,6 +1035,8 @@ impl Theme {
             to.appearance
         };
         // Material scalars travel linearly.
+        out.backdrop_lightness =
+            from.backdrop_lightness + (to.backdrop_lightness - from.backdrop_lightness) * t;
         out.translucency = from.translucency + (to.translucency - from.translucency) * t;
         out.palette_tint_alpha =
             from.palette_tint_alpha + (to.palette_tint_alpha - from.palette_tint_alpha) * t;

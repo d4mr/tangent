@@ -76,6 +76,8 @@ pub(crate) struct RootFacts {
     pub sheet: Option<super::secant_sidebar::SheetMotion>,
     /// Counts the switches of active space.
     pub scroll_visit: u64,
+    /// First-run onboarding view model, while onboarding is active on this window.
+    pub onboarding: Option<super::secant_onboarding::OnboardingViewModel>,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).
@@ -317,11 +319,11 @@ impl TopBarModel {
                 .into_iter()
                 .map(|action| Pinned { id: action.id, title: action.title, badge: action.badge, icon: action.icon_png })
                 .collect(),
-            // GPUI's `strip_surface_for` (the window's bar): a draft or an
-            // empty space wears the frame, not a page.
+            // The window's bar's surface: a draft, an empty space, or Tangent's
+            // translucent Settings tab wears the frame glass.
             surface: if facts.draft_open {
                 StripSurface::Draft
-            } else if state.empty_state {
+            } else if state.empty_state || crate::state::is_tangent_settings_url(&bar.address) {
                 StripSurface::Landing
             } else {
                 StripSurface::Page
@@ -356,6 +358,13 @@ impl TopBarModel {
             split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
             panes,
         }
+    }
+
+    /// Active bar's `(right, strip_top)` in window points — the active pane's
+    /// card right edge and bar top in a split, or the island's otherwise.
+    pub(crate) fn active_anchor(&self) -> (f32, f32) {
+        let strip_top = self.panes.as_ref().map_or(self.top, |panes| panes.tops[panes.active]);
+        (self.right, strip_top)
     }
 }
 

@@ -135,13 +135,23 @@ impl SidebarModel {
             let tab = state.tabs.iter().find(|tab| &tab.key == key);
             Entry {
                 id: EntryId::Live(key.clone()),
-                title: tab.map(|tab| tab.title.clone()).unwrap_or_default(),
+                title: tab
+                    .map(|tab| {
+                        if crate::state::is_tangent_settings_url(&tab.url) {
+                            "Settings".to_string()
+                        } else if crate::state::is_tangent_surfaces_url(&tab.url) {
+                            "Surface Gallery".to_string()
+                        } else {
+                            tab.title.clone()
+                        }
+                    })
+                    .unwrap_or_default(),
                 url: tab.map(|tab| tab.url.clone()).unwrap_or_default(),
                 favicon: tab.and_then(|tab| tab.favicon_png.clone()),
                 active: state.active_tab_id.as_ref() == Some(key),
                 multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Live(key.clone())),
                 loaded: tab.is_some(),
-                loading: tab.is_some_and(|tab| tab.is_loading),
+                loading: tab.is_some_and(|tab| tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
@@ -160,7 +170,7 @@ impl SidebarModel {
                 active: state.saved_is_active(row),
                 multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Saved(row.key())),
                 loaded: state.saved_is_loaded(row),
-                loading: tab.is_some_and(|tab| tab.is_loading),
+                loading: tab.is_some_and(|tab| tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
@@ -424,5 +434,19 @@ mod tests {
         let changed: Vec<_> = after.iter().filter(|line| !before.contains(line)).collect();
         assert_eq!(changed.len(), 2, "the saved row and Tab 2 change: {changed:?}");
         assert!(changed.iter().any(|line| line.starts_with("today") && line.contains("\"Tab 2\" active")), "{changed:?}");
+    }
+
+    #[test]
+    fn secant_native_pages_never_show_loading_spinner() {
+        let mut state = window();
+        state.tabs[0].url = "tangent://settings".into();
+        state.tabs[0].is_loading = true;
+        state.tabs[1].url = "about:blank#tangent-surfaces".into();
+        state.tabs[1].is_loading = true;
+        let model = SidebarModel::capture(&state);
+        assert_eq!(model.today[0].title, "Settings");
+        assert!(!model.today[0].loading, "Settings tab must never spin");
+        assert_eq!(model.today[1].title, "Surface Gallery");
+        assert!(!model.today[1].loading, "Surface Gallery tab must never spin");
     }
 }

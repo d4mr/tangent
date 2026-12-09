@@ -146,6 +146,11 @@ bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
   return tangent_view && tangent_view->HandleBrowserCommand(command_id);
 }
 
+bool MaybeHandleBrowserCommand(BrowserWindowInterface *browser,
+                               int command_id) {
+  return MaybeHandleBrowserCommand(BrowserForInterface(browser), command_id);
+}
+
 bool RunsTangentCommands(Browser *browser) {
   TangentBrowserView *tangent_view = CommandViewFor(browser);
   return tangent_view && tangent_view->RunsTangentCommands();

@@ -1,0 +1,37 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+source_set("import") {
+  sources = [
+    "tangent_import_coordinator.cc",
+    "tangent_import_coordinator.h",
+    "tangent_onboarding_service.cc",
+    "tangent_onboarding_service.h",
+  ]
+
+  deps = [
+    "//base",
+    "//chrome/common:constants",
+    "//components/prefs",
+    "//components/user_data_importer/common",
+    "//url",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "tangent_import_coordinator_unittest.cc",
+  ]
+
+  deps = [
+    ":import",
+    "//base",
+    "//chrome/browser/ui",
+    "//components/prefs:test_support",
+    "//components/user_data_importer/common",
+    "//testing/gtest",
+    "//url",
+  ]
+}

@@ -723,6 +723,9 @@ impl Zones {
     fn digest(&mut self, events: Vec<String>, log: &mut Vec<String>) {
         for event in events {
             let parsed: serde_json::Value = serde_json::from_str(&event).unwrap_or_default();
+            if parsed["type"] == "theme_backdrop" {
+                continue;
+            }
             if parsed["type"] == "site_menu_glass" {
                 let rect = ["x", "y", "w", "h"].map(|k| parsed[k].as_f64().unwrap_or(0.0) as f32);
                 let glass = (parsed["visible"] == true).then_some(rect);

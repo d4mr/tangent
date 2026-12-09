@@ -810,6 +810,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTransientUiOpened(const base::DictValue& event);
   void OnEventTransientUiClosed(const base::DictValue& event);
   void OnEventSiteMenuGlass(const base::DictValue& event);
+  void OnEventThemeBackdrop(const base::DictValue& event);
   void OnEventNavigate(const base::DictValue& event);
   void OnEventNavBack(const base::DictValue& event);
   void OnEventNavForward(const base::DictValue& event);
@@ -955,6 +956,7 @@ class TangentBrowserView : public BrowserView,
     // The captured WebContents' address as an identity only, never
     // dereferenced: the capturer's own weak target is the live reference.
     uintptr_t source = 0;
+    bool is_webkit = false;
     std::unique_ptr<TangentContentFrameCapturer> capturer;
     // The newest frame (retained; its capturer keeps it out of viz's pool
     // while it is the newest), where its view sits in this view's top-down
@@ -971,6 +973,10 @@ class TangentBrowserView : public BrowserView,
   // GPUI's last site_menu_glass visibility: the one overlay fact the capture
   // projection reads.
   bool overlay_glass_visible_ = false;
+  // Once Rust publishes live interpolated theme backdrop updates (covering
+  // continuous space swipes, rail slides, and theme edits), let Rust stay the
+  // authority so SyncSpacesToGpui() never snaps the backdrop on commit.
+  bool theme_backdrop_driven_by_rust_ = false;
 
   // Points the captures at what the island shows (see the .cc).
   void SyncContentFrameCapture();

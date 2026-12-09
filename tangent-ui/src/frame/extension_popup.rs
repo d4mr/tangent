@@ -24,8 +24,8 @@ pub(super) const PAD: f32 = 4.0;
 /// The panel's keep-out from the window's edges.
 const MARGIN: f32 = 8.0;
 /// The site menu's slot (menus.rs), which a popup opened from it takes: its
-/// top, and its right edge's inset from the window's.
-use super::menus::{PANEL_RIGHT as SITE_MENU_RIGHT, PANEL_TOP as SITE_MENU_TOP};
+/// top below the bar.
+use super::menus::PANEL_TOP as SITE_MENU_TOP;
 
 /// The border and pad between the panel's edge and the page.
 pub(super) const PAGE_INSET: f32 = 1.0 + PAD;
@@ -98,12 +98,12 @@ pub(crate) struct ExtensionPopupProjection {
 }
 
 /// The panel's top-left for a `page`-sized popup whose right edge is `right`,
-/// under the top bar, kept inside a `viewport`-sized window.
-fn panel_origin(page: Size<Pixels>, right: Pixels, viewport: Size<Pixels>) -> Point<Pixels> {
+/// hanging from `top` under the active bar, kept inside a `viewport`-sized window.
+fn panel_origin(page: Size<Pixels>, right: Pixels, top: Pixels, viewport: Size<Pixels>) -> Point<Pixels> {
     let edge = px(2.0 * (1.0 + PAD));
     let (w, h) = (page.width + edge, page.height + edge);
     let x = (right - w).min(viewport.width - px(MARGIN) - w).max(px(MARGIN));
-    let y = px(SITE_MENU_TOP).min(viewport.height - px(MARGIN) - h).max(px(MARGIN));
+    let y = top.min(viewport.height - px(MARGIN) - h).max(px(MARGIN));
     point(x, y)
 }
 
@@ -148,13 +148,16 @@ impl BrowserFrame {
     /// Where a `page`-sized popup's panel goes and the page's corner radius:
     /// the one derivation.
     fn popup_place(&self, page: Size<Pixels>) -> (Point<Pixels>, Pixels) {
-        let viewport = {
+        let (viewport, anchor_right, anchor_top) = {
             let state = self.state.borrow();
-            size(px(state.width as f32), px(state.height as f32))
+            let viewport = size(px(state.width as f32), px(state.height as f32));
+            let (right, bar_top) = state.active_pane_bar_anchor();
+            let top = bar_top + (SITE_MENU_TOP - crate::state::EDGE_PADDING);
+            (viewport, px(right), px(top))
         };
-        let right = self.extension_popup_right.unwrap_or(viewport.width - px(SITE_MENU_RIGHT));
+        let right = self.extension_popup_right.unwrap_or(anchor_right);
         // Concentric with the panel: its radius less the border and the pad.
-        (panel_origin(page, right, viewport), (self.theme.radius.panel - px(1.0 + PAD)).max(px(0.0)))
+        (panel_origin(page, right, anchor_top, viewport), (self.theme.radius.panel - px(1.0 + PAD)).max(px(0.0)))
     }
 
     /// The open popup, for the Secant overlay.
@@ -183,22 +186,22 @@ mod tests {
         // 240x120 page: a 250x130 panel under the top bar, its right edge on
         // the anchor's.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(1186.0), window),
+            panel_origin(size(px(240.0), px(120.0)), px(1186.0), px(SITE_MENU_TOP), window),
             point(px(936.0), px(SITE_MENU_TOP))
         );
         // An anchor near the left edge keeps the margin.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(100.0), window),
+            panel_origin(size(px(240.0), px(120.0)), px(100.0), px(SITE_MENU_TOP), window),
             point(px(MARGIN), px(SITE_MENU_TOP))
         );
         // An anchor past the right edge stays inside it.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(1300.0), window),
+            panel_origin(size(px(240.0), px(120.0)), px(1300.0), px(SITE_MENU_TOP), window),
             point(px(1200.0 - MARGIN - 250.0), px(SITE_MENU_TOP))
         );
         // A page taller than the room under the top bar rises to fit.
         assert_eq!(
-            panel_origin(size(px(240.0), px(600.0)), px(1186.0), size(px(1200.0), px(500.0))),
+            panel_origin(size(px(240.0), px(600.0)), px(1186.0), px(SITE_MENU_TOP), size(px(1200.0), px(500.0))),
             point(px(936.0), px(500.0 - MARGIN - 610.0).max(px(MARGIN)))
         );
     }

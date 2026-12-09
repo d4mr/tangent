@@ -118,10 +118,11 @@ bool IsBackdropClampFilter(id filter, Class filter_class) {
 // Keeps exactly one clamp on the CABackdropLayer, directly after its gaussian
 // so it squeezes the blurred output. Idempotent: commits nothing when the right
 // matrix is already in place, because this runs on every AppKit layer update.
-void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
+// Returns true when the backdrop layer exists and holds the requested matrix.
+bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   CALayer* backdrop = FindBackdropLayer(root);
   if (!backdrop) {
-    return;  // AppKit has not built it yet; the next updateLayer lands here.
+    return false;  // AppKit has not built it yet; the next updateLayer lands here.
   }
   Class filter_class = NSClassFromString(@"CAFilter");
   SEL filter_with_type = NSSelectorFromString(@"filterWithType:");
@@ -129,11 +130,11 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
     static bool logged = false;
     LOG_IF(ERROR, !logged) << "CAFilter unavailable: backdrop is unclamped";
     logged = true;
-    return;
+    return true;
   }
 
   const std::array<float, 20> matrix = tangent::BackdropLuminanceMatrix(
-      tangent::BackdropLuminanceFor(is_light));
+      tangent::BackdropLuminanceLerp(light_weight));
   NSValue* matrix_value = [NSValue valueWithBytes:matrix.data()
                                          objCType:kCAColorMatrixEncoding];
 
@@ -156,16 +157,26 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
 
   if ([current count] == [kept count] + 1) {
     id placed = [current objectAtIndex:insert_at];
-    if (IsBackdropClampFilter(placed, filter_class) &&
-        [[placed valueForKey:@"inputColorMatrix"] isEqual:matrix_value]) {
-      return;
+    if (IsBackdropClampFilter(placed, filter_class)) {
+      if ([[placed valueForKey:@"inputColorMatrix"] isEqual:matrix_value]) {
+        return true;
+      }
+      // Update the live filter parameter in place so continuous 120Hz swipe
+      // travel blends smoothly inside the active CATransaction without tearing
+      // down and rebuilding the backdrop filter chain on every frame.
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      [backdrop setValue:matrix_value
+              forKeyPath:@"filters.tangentLuminanceClamp.inputColorMatrix"];
+      [CATransaction commit];
+      return true;
     }
   }
 
   id clamp = ((id (*)(Class, SEL, NSString*))objc_msgSend)(
       filter_class, filter_with_type, @"colorMatrix");
   if (!clamp) {
-    return;
+    return true;
   }
   [clamp setValue:kBackdropClampFilterName forKey:@"name"];
   [clamp setValue:matrix_value forKey:@"inputColorMatrix"];
@@ -175,13 +186,14 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
   [CATransaction setDisableActions:YES];
   [backdrop setFilters:kept];
   [CATransaction commit];
+  return true;
 }
 
 }  // namespace
 
 @implementation TangentBlurredView
 
-@synthesize lightBackdrop = _lightBackdrop;
+@synthesize backdropLightness = _backdropLightness;
 
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
@@ -199,21 +211,26 @@ void ApplyBackdropLuminanceClamp(CALayer* root, bool is_light) {
   return self;
 }
 
-- (void)setLightBackdrop:(BOOL)lightBackdrop {
-  if (_lightBackdrop == lightBackdrop) {
+- (void)setBackdropLightness:(CGFloat)backdropLightness {
+  const CGFloat clamped = std::clamp<CGFloat>(backdropLightness, 0.0, 1.0);
+  if (std::abs(_backdropLightness - clamped) < 0.0005) {
     return;
   }
-  _lightBackdrop = lightBackdrop;
-  // Applied now so a theme flip lands in this commit, and marked dirty so a
-  // view whose layers AppKit has not built yet picks it up on first display.
-  ApplyBackdropLuminanceClamp([self layer], _lightBackdrop);
-  [self setNeedsDisplay:YES];
+  _backdropLightness = clamped;
+  // Applied now so continuous swipe/slide luminance travel lands in this
+  // commit without waiting for a space commit. Only request a view redraw when
+  // AppKit has not constructed its CABackdropLayer yet (avoids 120Hz
+  // NSVisualEffectView -updateLayer churn during live swipes).
+  if (!ApplyBackdropLuminanceClamp([self layer],
+                                   static_cast<float>(_backdropLightness))) {
+    [self setNeedsDisplay:YES];
+  }
 }
 
 - (void)updateLayer {
   [super updateLayer];
   StripBlurLayerColor([self layer]);
-  ApplyBackdropLuminanceClamp([self layer], _lightBackdrop);
+  ApplyBackdropLuminanceClamp([self layer], static_cast<float>(_backdropLightness));
 }
 
 @end

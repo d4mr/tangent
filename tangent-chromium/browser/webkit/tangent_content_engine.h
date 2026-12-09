@@ -125,6 +125,10 @@ class TangentContentEngine final
   // Runs after any fact the site menu shows changed.
   base::CallbackListSubscription AddFactsChangedCallback(
       base::RepeatingClosure callback);
+  // Runs whenever any live WebKit tab's surface receives a click or focus
+  // (never hover or scroll), so split-view panes can switch active focus.
+  static base::CallbackListSubscription AddSurfaceFocusedCallback(
+      base::RepeatingCallback<void(content::WebContents*)> callback);
   // The site the menu names for this carrier.
   std::string SiteForDisplay() const;
 
@@ -153,6 +157,7 @@ class TangentContentEngine final
   void OnSurfaceFactsChanged() override;
   void OnSurfaceOpenUrl(const GURL& url) override;
   void OnSurfaceCloseRequested() override;
+  void OnSurfaceFocused() override;
 
   webkit::TangentWebKitSurface* surface() { return surface_.get(); }
 

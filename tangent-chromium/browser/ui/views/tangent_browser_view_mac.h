@@ -104,6 +104,12 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
 
 void DestroyGpuiBridgeMac(uintptr_t handle);
 
+// Occlude/hide the native traffic lights behind the sliding page island's left
+// edge (`clip_right_x`, in window points). Each button stays uncovered to the
+// left of `clip_right_x`, clips cleanly at the island's left edge as the
+// sidebar collapses/expands, and hides once completely covered (`<= 8pt`).
+void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x);
+
 // Hide/show the native traffic lights when the sidebar is fully collapsed.
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden);
 
@@ -363,6 +369,13 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
                                    double translucency,
                                    bool is_light);
+
+// Continuous backdrop update driven by Rust's live interpolated frame theme
+// (`light_weight` in [0.0, 1.0]: 0.0 = dark band, 1.0 = light band) so space
+// swipes and rail-click color travels blend the native backdrop smoothly.
+void WindowSetThemeBackdropLiveGpuiMac(uintptr_t handle,
+                                       double translucency,
+                                       double light_weight);
 
 // The frontmost floating GPUI overlay. `rect_top_down` uses window-local
 // logical points with a top-left origin, exactly like the sidebar resize zone.

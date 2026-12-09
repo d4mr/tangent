@@ -29,10 +29,12 @@ fn picked(column: &OverviewColumnProjection, pick: Option<OverviewPick>) -> Opti
 pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, width: f32, height: f32) -> El {
     let stage = Theme::resolve(model.stage);
     let columns = Rc::new(model.columns.clone());
+    let refined = super::secant_feedback::is_after();
     let mut overview = spaces_overview(&stage, "spaces-overview")
         .open(model.wanted)
-        .area((width - LIBRARY_RAIL_W).max(0.0), height)
-        .from_width((model.panel_width - LIBRARY_RAIL_W).max(0.0));
+        .refined(true)
+        .area(width.max(0.0), height)
+        .from_width(model.panel_width.max(0.0));
     for spec in columns.iter() {
         let theme = Theme::resolve(spec.theme);
         let mut column = overview_column(&theme, spec.name.clone()).profile(spec.profile.clone()).current(spec.current);
@@ -69,7 +71,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         .on_new_space(move |_| ask(OverviewEvent::NewSpace, &new_space))
         .on_close(move |_| close.request(RootRequest::Library(LibraryPress::Key("escape".to_string(), false))))
         .build(cx)
-        .left(LIBRARY_RAIL_W)
+        .left(0.0)
         .top(0.0)
         // A press on the stage leaves the keyboard where it is.
         .press_keeps_focus()

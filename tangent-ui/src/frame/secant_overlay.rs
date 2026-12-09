@@ -52,6 +52,8 @@ pub(crate) struct OverlayPaint {
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
     /// Landing, while the space is empty.
     pub landing: Option<super::secant_landing::LandingModel>,
+    /// First-run onboarding surface, while active on this window.
+    pub onboarding: Option<super::secant_onboarding::OnboardingViewModel>,
     /// A new space's draft, while it is presented (in the sidebar's sheet).
     pub draft: Option<super::secant_space_draft::DraftModel>,
     /// The Library, while it is open or leaving (in the sidebar's place).
@@ -102,18 +104,38 @@ pub(crate) struct OverlayPaint {
     /// The Oklab lightness band the chrome stands on: the frame over the
     /// host's backdrop ([`composite_band`]).
     pub backdrop: Option<(f32, f32)>,
+    /// True while a live WebKit tab is shown (no captured page texture can
+    /// back glass panels, so they render the frosted acrylic fallback).
+    pub webkit_active: bool,
+    /// The floating About Tangent popup, while open.
+    pub about: Option<super::secant_about::AboutModel>,
+    /// The full-window Tangent Settings modal, while open.
+    pub settings: Option<super::secant_settings::SettingsModel>,
+    /// Live `tangent://surfaces` preview gallery pane `(rect, has_top_bar)`.
+    pub surfaces_gallery: Option<([f32; 4], bool)>,
 }
 
 /// The band of lightness the frame shows: every stop of `theme`'s frame at
 /// its glass alpha, composited in linear light over the host's backdrop
-/// band. An opaque flat frame is one point.
-pub(crate) fn composite_band(theme: &Theme, host_dark: bool) -> (f32, f32) {
-    let (host_lo, host_hi) = secant_kit::host_band(host_dark);
+/// band at continuous `light_weight` (`0.0` dark clamp, `1.0` light clamp).
+/// An opaque flat frame is one point.
+pub(crate) fn composite_band_for_lightness(theme: &Theme, light_weight: f32) -> (f32, f32) {
+    let t = light_weight.clamp(0.0, 1.0);
+    let (dark_lo, dark_hi) = secant_kit::host_band(true);
+    let (light_lo, light_hi) = secant_kit::host_band(false);
+    let host_lo = dark_lo + (light_lo - dark_lo) * t;
+    let host_hi = dark_hi + (light_hi - dark_hi) * t;
     let over = |l: f32, alpha: f32, host: f32| (alpha * l.powi(3) + (1.0 - alpha) * host.powi(3)).cbrt();
     std::iter::once(theme.frame_base).chain(theme.frame_stops.iter().copied()).fold((1.0_f32, 0.0_f32), |(lo, hi), stop| {
         let l = crate::oklch::Oklch::from_hsla(stop).l;
         (lo.min(over(l, stop.a, host_lo)), hi.max(over(l, stop.a, host_hi)))
     })
+}
+
+/// The band of lightness the frame shows over a settled dark or light host
+/// backdrop.
+pub(crate) fn composite_band(theme: &Theme, host_dark: bool) -> (f32, f32) {
+    composite_band_for_lightness(theme, if host_dark { 0.0 } else { 1.0 })
 }
 
 /// The kit theme for the frame's resolved theme: its representative frame
@@ -163,7 +185,13 @@ impl OverlayPaint {
             state.sidebar_peek,
         );
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state));
-        let top_bar = (!state.fullscreen).then(|| TopBarModel::capture(state, facts));
+        let overview = if state.fullscreen { None } else { facts.overview.clone() };
+        let hide_native_pages = state.fullscreen || overview.is_some() || state.space_draft_layout_active() || facts.onboarding.is_some();
+        let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
+        let surfaces_gallery = (!hide_native_pages).then(|| state.tangent_surfaces_pane()).flatten();
+        let hide_top_bar_for_native = settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
+            || surfaces_gallery.is_some_and(|(_, has_top_bar)| !has_top_bar);
+        let top_bar = (!state.fullscreen && !hide_top_bar_for_native).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
         let history = if state.fullscreen {
             None
@@ -173,14 +201,19 @@ impl OverlayPaint {
         let site_menu = if state.fullscreen {
             None
         } else {
-            facts.site_menu.clone().map(|menu| super::secant_site_menu::SiteMenuModel::place(menu, state.width as f32))
+            let (bar_right, bar_top) = top_bar
+                .as_ref()
+                .map_or((state.width as f32 - crate::state::EDGE_PADDING, crate::state::EDGE_PADDING), TopBarModel::active_anchor);
+            facts.site_menu.clone().map(|menu| {
+                super::secant_site_menu::SiteMenuModel::place(menu, bar_right, bar_top, state.width as f32)
+            })
         };
         let landing = facts
             .landing
             .clone()
             .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into()));
+        let onboarding = facts.onboarding.clone();
         let reading_list = facts.reading_list.clone().map(|list| secant_sidebar::ReadingListModel::capture(list, theme));
-        let overview = if state.fullscreen { None } else { facts.overview.clone() };
         let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
         let dividers = if state.fullscreen { Vec::new() } else { super::secant_devtools_divider::capture(state, theme) };
         let split_divider = if state.fullscreen { None } else { super::secant_devtools_divider::capture_split(state, theme) };
@@ -212,18 +245,22 @@ impl OverlayPaint {
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band(theme, state.host_backdrop_is_dark())) }
+        let webkit_active = state.page_engine == crate::state::PageEngine::WebKit && !state.empty_state;
+        let about = (!state.fullscreen && state.about_open).then(|| super::secant_about::AboutModel::capture(state));
+        let settings = settings_pane.map(|_| super::secant_settings::SettingsModel::capture(state));
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, onboarding, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), webkit_active, about, settings, surfaces_gallery }
     }
 }
 
 /// The Peek URL-strip scrim: the island's top bar dimmed, top corners
-/// rounded like the island.
+/// rounded with the exact same squircle as `secant_top_bar`'s cap.
 pub(crate) fn scrim_element(scrim: &StripScrim) -> El {
     let r = scrim.radius;
     el().left(scrim.left)
         .top(scrim.top)
         .size(scrim.width, scrim.height)
         .radii([r, r, 0.0, 0.0])
+        .squircle()
         .fill(paint(scrim.color))
         // Paint only: a click on the dimmed strip is the root's dismiss.
         .pass_through()
@@ -392,6 +429,16 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         if let Some(edge) = &overlay.edge {
             root = root.child(super::secant_sidebar_edge::element(edge, host));
         }
+        // Tangent's own tab pages (`tangent://settings`, `tangent://surfaces`)
+        // occupy the page island at page z-order: beside the live sidebar and
+        // UNDER Peek, Spaces Overview, page-drop targets, prompt cards, and
+        // every floating chrome overlay.
+        if let Some(settings) = &overlay.settings {
+            root = root.child(super::secant_settings::element(cx, settings, host, overlay.width, overlay.height));
+        }
+        if let Some((rect, has_top_bar)) = overlay.surfaces_gallery {
+            root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, rect, has_top_bar));
+        }
     }
     if let Some(scrim) = &overlay.scrim {
         root = root.child(scrim_element(scrim));
@@ -448,9 +495,21 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(history), Some(host)) = (&overlay.history, &host) {
         root = root.child(super::secant_history::element(cx, history, host, overlay.width));
     }
-    // Escape discards an open draft wherever the keyboard is, as the GPUI
-    // root's key routing puts it first.
-    if let (Some(draft), Some(host)) = (&overlay.draft, &host)
+    if let (Some(onboarding), Some(host)) = (&overlay.onboarding, &host) {
+        let host = host.clone();
+        let sink: super::secant_onboarding::ActionSink = std::rc::Rc::new(move |action| {
+            host.request(secant_sidebar::RootRequest::Onboarding(action));
+        });
+        root = root.child(super::secant_onboarding::element(cx, onboarding, &sink));
+    }
+    if let (Some(about), Some(host)) = (&overlay.about, &host) {
+        root = root.child(super::secant_about::element(cx, about, host));
+    }
+    // Escape dismisses open About Tangent before other surfaces.
+    if let (Some(_), Some(host)) = (&overlay.about, &host) {
+        let host = host.clone();
+        root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::CloseAbout));
+    } else if let (Some(draft), Some(host)) = (&overlay.draft, &host)
         && draft.draft.interactive
     {
         let host = host.clone();
@@ -624,15 +683,16 @@ pub(crate) struct OverlayRoot {
     /// its name field took focus for.
     draft_generation: Option<u64>,
     draft_focused_for: u64,
-    /// The draft's profile row in the last layout, and its menu's radius.
+    /// The draft's profile row in the last layout, whether its menu is open,
+    /// and its menu's radius.
     draft_profile_row: Option<[f32; 4]>,
+    draft_menu_open: bool,
     draft_menu_radius: f32,
     /// The Library's fresh search as the paint shows it (none on Spaces or
-    /// leaving), the one its field last took focus for, and its kind menu's
-    /// radius.
+    /// leaving), the one its field last took focus for, its open filter menu's
+    /// active kind, and its kind menu's radius.
     library_fresh: Option<u64>,
     library_focused_for: u64,
-    library_menu_radius: f32,
     /// The History panel's opening on screen (none while leaving), and the
     /// opening its search field last took focus for.
     history_opened: Option<u64>,
@@ -687,6 +747,10 @@ pub(crate) struct OverlayRoot {
     page: Option<PageBackdrop>,
     /// The page as last given to the tree: on screen only under glass.
     page_shown: Option<PageBackdrop>,
+    /// Whether the active page is a live WebKit tab (no IOSurface capture).
+    webkit_active: bool,
+    /// Last `FrostFallback` state provided to Secant's tree.
+    frost_fallback: bool,
     /// The focused control when last laid out: a move shows on the next frame.
     focus_seen: Option<String>,
     /// The text an input method is composing, as it sent it. The field's own
@@ -732,7 +796,14 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .rect_of_key(super::secant_media_chip::CHIP)
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
         .map(|rect| (probe_keys::SIDEBAR_FOOTER, Some(rect)));
-    for (key, rect) in own.chain(parts).chain(pinned).chain(chip) {
+    // When a frameless page of Tangent's own (`tangent://settings`, `tangent://surfaces`)
+    // skips the URL bar, its top drag strip becomes the window's top drag band.
+    let native_page_drag = ui
+        .rect_of_key("settings-drag")
+        .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
+        .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
+        .map(|[x, y, w, h]| (probe_keys::GUTTER, Some([x, 0.0, w, y + h])));
+    for (key, rect) in own.chain(parts).chain(pinned).chain(chip).chain(native_page_drag) {
         let Some([x, y, w, h]) = rect else { continue };
         rects
             .entry(key)
@@ -755,7 +826,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -814,7 +885,24 @@ impl OverlayRoot {
                 .then(|| self.ui.rect_of_key(super::secant_library_overview::STAGE))
                 .flatten()
                 .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
-            let rects = self.divider_keys.iter().chain(&self.prompt_cards).filter_map(|key| self.ui.rect_of_key(key)).chain(stage).collect();
+            let menus = [
+                self.draft_menu_open.then_some(super::secant_space_draft::MENU),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.ui.rect_of_key(key))
+            .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+            let panels = [
+                super::secant_about::BACKDROP,
+                super::secant_about::PANEL,
+                super::secant_settings::BACKDROP,
+                super::secant_settings::PANEL,
+                super::secant_surfaces::GALLERY_PANEL,
+            ]
+            .into_iter()
+            .filter_map(|key| self.ui.rect_of_key(key))
+            .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+            let rects = self.divider_keys.iter().chain(&self.prompt_cards).filter_map(|key| self.ui.rect_of_key(key)).chain(stage).chain(menus).chain(panels).collect();
             super::surfaces::publish_claims(cell, bridge, rects);
         }
     }
@@ -823,8 +911,10 @@ impl OverlayRoot {
     /// bar's notice.
     fn frontmost_glass(&self) -> Option<([f32; 4], f32)> {
         self.ui
-            .rect_of_key(PALETTE_PANEL)
-            .map(|rect| (rect, PALETTE_RADIUS))
+            .rect_of_key(super::secant_feedback::PANEL)
+            .map(|rect| (rect, super::secant_feedback::PANEL_RADIUS))
+            .or_else(|| self.ui.rect_of_key(super::secant_about::PANEL).map(|rect| (rect, super::secant_about::PANEL_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_history::PANEL).map(|rect| (rect, super::secant_history::PANEL_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
             .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
@@ -853,12 +943,25 @@ impl OverlayRoot {
         self.page_shown.is_some() || self.frontmost_glass().is_some()
     }
 
+    /// Keep Secant's glass frost fallback synced: on WebKit tabs there is no
+    /// captured page texture (`page_shown` is `None`), so glass panels switch
+    /// to a high-opacity frosted acrylic surface instead of leaking raw text.
+    fn sync_frost_fallback(&mut self) {
+        let wanted = self.webkit_active && self.page_shown.is_none();
+        if wanted != self.frost_fallback {
+            self.frost_fallback = wanted;
+            self.ui.set_backdrop_opaque_fallback(wanted);
+            self.ui.provide(secant_kit::FrostFallback(wanted));
+        }
+    }
+
     /// Decide this frame's page from this frame's layout, before it is
     /// presented: the frame that opens the first panel has the page under
     /// it, and the one that closes the last shows the live page again, with
     /// no stale frame over it until the host's clear lands.
     fn gate_page(&mut self, now: f64) {
         if self.page.is_none() && self.page_shown.is_none() {
+            self.sync_frost_fallback();
             return;
         }
         let (width, height) = self.size;
@@ -868,6 +971,7 @@ impl OverlayRoot {
             self.page_shown = wanted;
             self.ui.provide(PageUnderGlass(wanted));
         }
+        self.sync_frost_fallback();
     }
 
     /// Give the sidebar the window's state and bridge to act through.
@@ -1001,9 +1105,12 @@ impl OverlayRoot {
         }
         self.draft_profile_row = self.ui.rect_of_key(super::secant_space_draft::PROFILE_ROW);
         self.site_button_x = self.ui.rect_of_key_in(probe_keys::TOP_BAR, "site-settings").map(|[x, _, w, _]| x + w / 2.0);
-        // A card's field focused holds the keyboard, as GPUI's cards'
-        // fields' focus makes their claim.
-        let on_field = self.ui.focused_key().is_some_and(|key| key.starts_with(super::secant_surfaces::FIELD_PREFIX));
+        // A card's field (or the About sheet)
+        // holds the keyboard so Chromium yields focus from the page while open.
+        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
+        let on_field = self.ui.focused_key().is_some_and(|key| {
+            key.starts_with(super::secant_surfaces::FIELD_PREFIX)
+        }) || feedback_open || modal_open;
         if on_field != self.card_field_focused {
             self.card_field_focused = on_field;
             if let Some(host) = &self.sidebar {
@@ -1051,6 +1158,8 @@ impl OverlayRoot {
             self.ui.set_host_backdrop(lo, hi);
             self.backdrop = Some((lo, hi));
         }
+        self.webkit_active = paint_spec.webkit_active;
+        self.sync_frost_fallback();
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
         let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
@@ -1116,9 +1225,9 @@ impl OverlayRoot {
             self.find_focus.extend(peek.find_focus());
         }
         self.landing_fresh = paint_spec.landing.as_ref().map(|landing| landing.landing.fresh);
+        self.draft_menu_open = paint_spec.draft.as_ref().is_some_and(|draft| draft.draft.menu.is_some_and(|(open, _)| open));
         self.draft_menu_radius = paint_spec.draft.as_ref().map_or(0.0, |draft| draft.panel_radius);
         self.draft_generation = paint_spec.draft.as_ref().filter(|draft| draft.draft.interactive).map(|draft| draft.draft.generation);
-        self.library_menu_radius = paint_spec.library.as_ref().map_or(0.0, |library| library.radius_panel);
         self.library_fresh = paint_spec
             .library
             .as_ref()
@@ -1145,7 +1254,10 @@ impl OverlayRoot {
         if let Some(draft) = &mut paint_spec.draft {
             draft.anchor = self.draft_profile_row;
         }
-        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, self.site_button_x) {
+        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, self.site_button_x)
+            && x >= menu.left
+            && x <= menu.left + super::secant_site_menu::PANEL_W
+        {
             menu.tip = Some(x - menu.left);
         }
         self.ui.provide(paint_spec);
@@ -1262,24 +1374,18 @@ impl OverlayRoot {
         if kind == 0 {
             self.overview_pressed = self.stage_is_at(x as f32, y as f32);
         }
-        // The open icon picker: GPUI's backdrop consumes the scroll outside
-        // its panel, and closes on a press there that still lands below.
-        let outside_picker = self.icon_picker_reset.is_some()
-            && !self.ui.rect_of_key(super::secant_icon_picker::PANEL).is_some_and(|[rx, ry, w, h]| {
-                (x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h
-            });
-        // The theme picker's catcher closes on a left press outside its
-        // panel, which still lands below.
-        let outside_theme = self.theme_picker_open
-            && !self.ui.rect_of_key(super::secant_theme_picker::PANEL).is_some_and(|[rx, ry, w, h]| {
-                (x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h
-            });
-        // An open inline rename commits on any press outside its field
-        // (sidebar, top bar, or web page).
+        let (px, py) = (x as f32, y as f32);
+        // Non-modal floating popovers/menus: check outside-bounds before dispatching
+        // the pointer event so a press outside any open popover dismisses it cleanly
+        // (sidebar, top bar, or web page) without breaking its own trigger toggle.
+        let outside_picker = self.icon_picker_reset.is_some() && !self.point_in_key(super::secant_icon_picker::PANEL, px, py);
+        let outside_theme = self.theme_picker_open && !self.point_in_key(super::secant_theme_picker::PANEL, px, py);
+        let outside_draft_menu = self.draft_menu_open
+            && !self.point_in_key(super::secant_space_draft::MENU, px, py)
+            && !self.point_in_key(super::secant_space_draft::PROFILE_ROW, px, py);
         let outside_rename = self.rename.is_some()
-            && self.ui.rect_of_key(super::secant_rename::FIELD).is_some_and(|[rx, ry, w, h]| {
-                !((x as f32) >= rx && (x as f32) < rx + w && (y as f32) >= ry && (y as f32) < ry + h)
-            });
+            && self.ui.rect_of_key(super::secant_rename::FIELD).is_some()
+            && !self.point_in_key(super::secant_rename::FIELD, px, py);
         if outside_picker && matches!(kind, 3 | 5 | 6 | 7) {
             return self.settle(true);
         }
@@ -1314,26 +1420,8 @@ impl OverlayRoot {
         {
             host.press_outside_peek(x as f32, y as f32);
         }
-        if outside_theme && kind == 0 && !matches!(button, 1 | 2)
-            && let Some(host) = &self.sidebar
-        {
-            host.request(secant_sidebar::RootRequest::ThemePicker(super::theme_picker::ThemePress::Dismiss));
-        }
-        if outside_picker && kind == 0 && button != 2 {
-            if self.ui.focused_key() == Some(super::secant_icon_picker::FIELD) {
-                self.ui.blur();
-            }
-            if let Some(host) = &self.sidebar {
-                host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
-            }
-        }
-        if outside_rename && kind == 0 {
-            if self.ui.focused_key() == Some(super::secant_rename::FIELD) {
-                self.ui.blur();
-            }
-            if let Some(host) = &self.sidebar {
-                host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Commit));
-            }
+        if kind == 0 {
+            self.dismiss_outside_popovers(outside_theme, outside_picker, outside_draft_menu, outside_rename, button);
         }
         // The live divider drag is tracked at the window's level, wherever the
         // pointer has gone.
@@ -1346,6 +1434,49 @@ impl OverlayRoot {
         self.settle(handled)
     }
 
+    /// Whether logical point `(x, y)` lies inside the laid-out rect of `key`.
+    fn point_in_key(&self, key: &str, x: f32, y: f32) -> bool {
+        self.ui.rect_of_key(key).is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h)
+    }
+
+    /// Unified window-level outside-click dismissal for all non-modal popovers,
+    /// dropdown menus, pickers, and inline renames.
+    fn dismiss_outside_popovers(
+        &mut self,
+        outside_theme: bool,
+        outside_picker: bool,
+        outside_draft_menu: bool,
+        outside_rename: bool,
+        button: u32,
+    ) {
+        if outside_theme && !matches!(button, 1 | 2)
+            && let Some(host) = &self.sidebar
+        {
+            host.request(secant_sidebar::RootRequest::ThemePicker(super::theme_picker::ThemePress::Dismiss));
+        }
+        if outside_picker && button != 2 {
+            if self.ui.focused_key() == Some(super::secant_icon_picker::FIELD) {
+                self.ui.blur();
+            }
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
+            }
+        }
+        if outside_draft_menu && button != 2
+            && let Some(host) = &self.sidebar
+        {
+            host.request(secant_sidebar::RootRequest::Draft(super::space_ftux::DraftPress::ProfileMenu(false)));
+        }
+        if outside_rename {
+            if self.ui.focused_key() == Some(super::secant_rename::FIELD) {
+                self.ui.blur();
+            }
+            if let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Commit));
+            }
+        }
+    }
+
     /// A floating surface is drawn over this point.
     fn panel_is_at(&self, x: f32, y: f32) -> bool {
         let within = |rect: Option<[f32; 4]>| rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h);
@@ -1356,6 +1487,7 @@ impl OverlayRoot {
             secant_kit::chrome::SITE_MENU_GLASS,
             super::secant_icon_picker::PANEL,
             super::secant_theme_picker::PANEL,
+            super::secant_space_draft::MENU,
         ];
         above.into_iter().chain(self.prompt_cards.iter().map(String::as_str)).any(|key| within(self.ui.rect_of_key(key)))
     }
@@ -1415,7 +1547,7 @@ impl OverlayRoot {
         let modifiers = modifiers(bits);
         let handled = if !is_down {
             self.ui.input(Input::KeyUp { key, modifiers }).yes()
-        } else if self.overview_keys && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
+        } else if self.overview_keys && !self.feedback_was_open && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
             self.overview_key(key, modifiers);
             false
         } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
@@ -1700,6 +1832,21 @@ mod tests {
         assert!(lo < hi && lo >= 0.08 && hi <= 0.50, "{lo} {hi}");
         let (lo, hi) = super::composite_band(&Theme::resolve(&glass), false);
         assert!(lo > 0.4 && hi <= 1.0, "a light host lifts it: {lo} {hi}");
+
+        // Continuous space-swipe travel: interpolating dark -> light moves the
+        // backdrop band monotonically to the exact settled light band at 1.0.
+        let dark = Theme::resolve(&glass);
+        let mut light_space = glass;
+        light_space.appearance = crate::theme::Appearance::Light;
+        let light = Theme::resolve(&light_space);
+        let mid = Theme::lerp(&dark, &light, 0.5);
+        let end = Theme::lerp(&dark, &light, 1.0);
+        let b0 = super::composite_band_for_lightness(&dark, dark.backdrop_lightness);
+        let b_mid = super::composite_band_for_lightness(&mid, mid.backdrop_lightness);
+        let b1 = super::composite_band_for_lightness(&end, end.backdrop_lightness);
+        let settled = super::composite_band(&light, false);
+        assert!(b0.0 < b_mid.0 && b_mid.0 < b1.0, "{b0:?} -> {b_mid:?} -> {b1:?}");
+        assert!((b1.0 - settled.0).abs() < 1e-4 && (b1.1 - settled.1).abs() < 1e-4, "{b1:?} vs {settled:?}");
     }
 
     /// A paint with these surfaces on screen: the scrim at half recede and an
@@ -1715,6 +1862,7 @@ mod tests {
             command_bar: None,
             site_menu: None,
             landing: None,
+            onboarding: None,
             draft: None,
             library: None,
             history: None,
@@ -1740,6 +1888,10 @@ mod tests {
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
             theme: None,
             backdrop: None,
+            webkit_active: false,
+            about: None,
+            settings: None,
+            surfaces_gallery: None,
         }
     }
 

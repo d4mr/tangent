@@ -16,7 +16,6 @@ use crate::surfaces::PermissionKind;
 
 const BEAK_H: f32 = 9.0;
 pub(super) const PANEL_TOP: f32 = crate::state::EDGE_PADDING + crate::state::TOP_BAR_HEIGHT - 2.0 + BEAK_H;
-pub(super) const PANEL_RIGHT: f32 = crate::state::EDGE_PADDING;
 const WEB_STORE: &str = "https://chromewebstore.google.com/category/extensions";
 /// macOS's privacy indicators: green for the camera, orange for the mic.
 const HUE_CAMERA: f32 = 150.0;

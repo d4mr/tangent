@@ -1,8 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- Layer 3, the point of tangency. -->
-  <g transform="rotate(-5 512 512)">
-    <g transform="translate(153.60 148.00) scale(11.2000)">
-      <g fill="#E9A23B"><circle cx="32" cy="53.5" r="5"/></g>
-    </g>
+  <!-- Layer 2, warm amber point of tangency (center of the crossbar arc). -->
+  <g transform="translate(144 144) scale(7.36)" fill="#F2B04B">
+    <circle cx="50" cy="81" r="7.4"/>
   </g>
 </svg>

@@ -1263,6 +1263,10 @@ pub struct WindowState {
     pub zoom_on_peek: bool,
     /// Which engine draws the page this viewport shows (host-pushed).
     pub page_engine: PageEngine,
+    /// Whether the floating "About Tangent" frosted modal is open.
+    pub about_open: bool,
+    /// Whether the full-window Tangent Settings frosted modal is open.
+    pub settings_open: bool,
     /// The site menu's facts for the page it opened on: one Chromium
     /// PageInfo session, pushed whole on every change while the menu is open
     /// and kept after it closes so the closing motion shows what it showed.
@@ -1540,6 +1544,8 @@ impl WindowState {
             zoom_percent: 100,
             zoom_on_peek: false,
             page_engine: PageEngine::Chromium,
+            about_open: false,
+            settings_open: false,
             site_controls: None,
             site_controls_ended: 0,
             local_hour: 255,
@@ -2437,6 +2443,94 @@ impl WindowState {
     /// The split divider's rect, `None` without a split.
     pub fn split_divider(&self) -> Option<crate::devtools_dock::Rect> {
         Some(crate::devtools_dock::split_divider_on(self.page_rect(), self.shown_split_ratio()?, self.split_stacked()))
+    }
+
+    /// If a visible pane is displaying Tangent's live Surface Gallery tab
+    /// (`tangent://surfaces`), returns `(rect, has_top_bar)`.
+    pub fn tangent_surfaces_pane(&self) -> Option<([f32; 4], bool)> {
+        self.secant_native_pane(is_tangent_surfaces_url)
+    }
+
+    fn secant_native_pane(&self, matches_url: fn(&str) -> bool) -> Option<([f32; 4], bool)> {
+        if self.empty_state || self.fullscreen || self.space_draft_layout_active() {
+            return None;
+        }
+        if let Some([first, second]) = self.split_panes() {
+            let active_idx = if self.active_tab_id.as_ref() == Some(&second.key) { 1 } else { 0 };
+            let panes = [first, second];
+            for idx in [active_idx, 1 - active_idx] {
+                if matches_url(&panes[idx].url) {
+                    let layout = self.page_layout()[idx];
+                    if layout.page_w > 0 && layout.page_h > 0 {
+                        return Some((
+                            [
+                                layout.page_x as f32,
+                                layout.page_y as f32,
+                                layout.page_w as f32,
+                                layout.page_h as f32,
+                            ],
+                            true,
+                        ));
+                    }
+                }
+            }
+            return None;
+        }
+        let active_matches = self
+            .active_tab_id
+            .as_ref()
+            .and_then(|id| self.tabs.iter().find(|t| &t.key == id))
+            .is_some_and(|t| matches_url(&t.url));
+        if !active_matches {
+            return None;
+        }
+        let sidebar_w: f32 = self.effective_sidebar_width().into();
+        let (left, top, right, bottom) =
+            island_edges(self.width as f32, self.height as f32, sidebar_w, self.peek_recede);
+        Some(([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false))
+    }
+
+    /// If a visible pane is displaying Tangent's own Secant-rendered
+    /// `tangent://settings` tab, returns `(rect, has_top_bar)` where `rect`
+    /// is `[x, y, width, height]` in window points:
+    /// - Single tab: the full browser island (`has_top_bar = false`, URL bar skipped).
+    /// - Split view: that pane's page rect under its split bar (`has_top_bar = true`).
+    pub fn tangent_settings_pane(&self) -> Option<([f32; 4], bool)> {
+        self.secant_native_pane(is_tangent_settings_url)
+    }
+
+    /// Active pane bar's `(right, strip_top)` in window points: in a split,
+    /// the active pane's card right edge and bar strip top (including a
+    /// stacked lower pane's bar); otherwise the island's right and top edges.
+    pub fn active_pane_bar_anchor(&self) -> (f32, f32) {
+        let sidebar_width: f32 = self.effective_sidebar_width().into();
+        let (_, top, right, _) = island_edges(self.width as f32, self.height as f32, sidebar_width, self.peek_recede);
+        if self.peek_recede == 0.0
+            && !self.fullscreen_hides_chrome()
+            && let (Some([first, second]), Some(ratio), Some(active_target)) =
+                (self.split_panes(), self.shown_split_ratio(), self.active_tab_id.as_ref())
+        {
+            let active = if &first.key == active_target {
+                Some(0)
+            } else if &second.key == active_target {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(active) = active {
+                let island = self.page_rect();
+                let stacked = self.split_stacked();
+                let rects = crate::devtools_dock::split_panes_on(island, ratio, stacked);
+                let (x, _, w, _) = rects[active];
+                let strip_top = if stacked && active == 1 {
+                    crate::devtools_dock::stacked_bar_top(island, ratio) as f32
+                } else {
+                    top
+                };
+                return ((x + w) as f32, strip_top);
+            }
+        }
+        (right, top)
     }
 
     /// The host answered with pane facts (`set_page_panes`, changed or
@@ -3463,6 +3557,33 @@ pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
 /// is live ([`WindowState::peek_chrome_height`]): a find card's controls
 /// (30px) with 5px above and below.
 pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
+
+/// True when `url` is Tangent's own Secant-rendered Settings tab
+/// (`tangent://settings` or `chrome://settings`, with no subpath or query).
+/// Subpaths like `chrome://settings/privacy` and
+/// `chrome://settings/?chromium=1` continue rendering Chromium's stock WebUI.
+pub(crate) fn is_tangent_settings_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.eq_ignore_ascii_case("chrome://settings")
+        || trimmed.eq_ignore_ascii_case("chrome://settings/")
+        || trimmed.eq_ignore_ascii_case("tangent://settings")
+        || trimmed.eq_ignore_ascii_case("tangent://settings/")
+        || trimmed.eq_ignore_ascii_case("about:blank#tangent-settings")
+}
+
+/// True when `url` is Tangent's live interactive Surface Gallery tab
+/// (`tangent://surfaces`), previewing every owned prompt surface at once.
+pub(crate) fn is_tangent_surfaces_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.eq_ignore_ascii_case("tangent://surfaces")
+        || trimmed.eq_ignore_ascii_case("tangent://surfaces/")
+        || trimmed.eq_ignore_ascii_case("about:blank#tangent-surfaces")
+}
+
+/// True when `url` is any Secant-rendered native Tangent tab page.
+pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
+    is_tangent_settings_url(url) || is_tangent_surfaces_url(url)
+}
 
 pub(crate) const EDGE_PADDING: f32 = 8.0;
 

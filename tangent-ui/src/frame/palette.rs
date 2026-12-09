@@ -348,7 +348,15 @@ impl PaletteState {
         let q = input.trim().to_lowercase();
         self.offered_commands()
             .into_iter()
-            .filter(|command| command.matches(&q))
+            .filter(|command| {
+                if *command == Command::About && !q.starts_with("ab") {
+                    return false;
+                }
+                if *command == Command::SurfaceGallery && !(q.starts_with("surf") || q.starts_with("gall") || q.starts_with("promp")) {
+                    return false;
+                }
+                command.matches(&q)
+            })
             .collect()
     }
 

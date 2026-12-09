@@ -8,9 +8,13 @@
 #include <optional>
 #include <string>
 
+#include "base/apple/scoped_cftyperef.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/mac/io_surface.h"
 #include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
 
@@ -54,6 +58,8 @@ class TangentWebKitSurface {
     virtual void OnSurfaceOpenUrl(const GURL& url) = 0;
     // window.close() from the page.
     virtual void OnSurfaceCloseRequested() = 0;
+    // The user clicked or focused this WebKit surface (never on hover/scroll).
+    virtual void OnSurfaceFocused() = 0;
 
    protected:
     virtual ~Delegate() = default;
@@ -90,6 +96,14 @@ class TangentWebKitSurface {
   void Focus();
   bool HasFocus() const;
 
+  // Captures a snapshot of the live WebKit page into an IOSurface-backed
+  // BGRA pixel buffer for frosted glass backdrop blur. Apple's WKWebView
+  // automatically blanks FairPlay/DRM protected video surfaces.
+  using SnapshotCallback =
+      base::OnceCallback<void(base::apple::ScopedCFTypeRef<IOSurfaceRef>,
+                              const gfx::Rect&)>;
+  void CaptureSnapshot(SnapshotCallback callback);
+
   void SetCorners(float radius, bool bottom_left, bool bottom_right);
   void SetScrimColor(SkColor color);
 
@@ -105,6 +119,7 @@ class TangentWebKitSurface {
   void OnWebProcessTerminated();
   void OnOpenUrl(const GURL& url);
   void OnCloseRequested();
+  void OnViewFocused();
   void ScheduleMediaStateRead();
 
   // Refuses detach animation of the page while WebKit owns fullscreen.

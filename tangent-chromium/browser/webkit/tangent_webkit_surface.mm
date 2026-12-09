@@ -4,6 +4,7 @@
 #include "tangent/browser/webkit/tangent_webkit_surface.h"
 
 #import <AppKit/AppKit.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
@@ -88,6 +89,10 @@ NSString* const kMediaStateScript =
                 inContentWorld:(id)world;
 @end
 
+@protocol TangentWKSnapshotConfiguration <NSObject>
+- (void)setAfterScreenUpdates:(BOOL)afterScreenUpdates;
+@end
+
 @protocol TangentWKWebView <NSObject>
 - (instancetype)initWithFrame:(NSRect)frame configuration:(id)configuration;
 - (void)setNavigationDelegate:(id)delegate;
@@ -98,6 +103,9 @@ NSString* const kMediaStateScript =
 - (void)stopLoading;
 - (id)goBack;
 - (id)goForward;
+- (void)takeSnapshotWithConfiguration:(id)snapshotConfiguration
+                    completionHandler:(void (^)(NSImage* snapshotImage,
+                                                NSError* error))handler;
 - (NSURL*)URL;
 - (NSString*)title;
 - (BOOL)isLoading;
@@ -177,13 +185,83 @@ NSString* const kMediaStateScript =
 - (void)finishDeferredRemoval;
 @end
 
+static char kFirstResponderContext = 0;
+
 @implementation TangentWebKitSurfaceView {
   NSView* __weak _webView;
   TangentWebKitScrimView* __strong _scrimView;
+  NSWindow* __weak _observedWindow;
+  NSTimeInterval _lastFocusEventTimestamp;
   BOOL _removalDeferred;
 }
 
 @synthesize owner = _owner;
+
+- (void)dealloc {
+  [self stopObservingWindow];
+}
+
+- (void)stopObservingWindow {
+  if (_observedWindow) {
+    [_observedWindow removeObserver:self
+                         forKeyPath:@"firstResponder"
+                            context:&kFirstResponderContext];
+    _observedWindow = nil;
+  }
+}
+
+- (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+  [self stopObservingWindow];
+  [super viewWillMoveToWindow:newWindow];
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.window) {
+    _observedWindow = self.window;
+    [_observedWindow addObserver:self
+                      forKeyPath:@"firstResponder"
+                         options:NSKeyValueObservingOptionNew
+                         context:&kFirstResponderContext];
+  }
+}
+
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id>*)change
+                       context:(void*)context {
+  if (context != &kFirstResponderContext) {
+    [super observeValueForKeyPath:keyPath
+                         ofObject:object
+                           change:change
+                          context:context];
+    return;
+  }
+  if (!_owner || !_observedWindow) {
+    return;
+  }
+  NSResponder* responder = _observedWindow.firstResponder;
+  if ([responder isKindOfClass:NSView.class] &&
+      [(NSView*)responder isDescendantOf:self]) {
+    _owner->OnViewFocused();
+  }
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  NSView* hit = [super hitTest:point];
+  if (hit && _owner) {
+    NSEvent* event = NSApp.currentEvent;
+    if (event &&
+        (event.type == NSEventTypeLeftMouseDown ||
+         event.type == NSEventTypeRightMouseDown ||
+         event.type == NSEventTypeOtherMouseDown) &&
+        event.timestamp != _lastFocusEventTimestamp) {
+      _lastFocusEventTimestamp = event.timestamp;
+      _owner->OnViewFocused();
+    }
+  }
+  return hit;
+}
 
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
@@ -862,6 +940,93 @@ bool TangentWebKitSurface::HasFocus() const {
          [(NSView*)responder isDescendantOf:objc_->web_view];
 }
 
+void TangentWebKitSurface::CaptureSnapshot(SnapshotCallback callback) {
+  if (!objc_->web_view || !objc_->view.window) {
+    std::move(callback).Run(base::apple::ScopedCFTypeRef<IOSurfaceRef>(),
+                            gfx::Rect());
+    return;
+  }
+  const NSRect bounds = objc_->web_view.bounds;
+  if (NSIsEmptyRect(bounds)) {
+    std::move(callback).Run(base::apple::ScopedCFTypeRef<IOSurfaceRef>(),
+                            gfx::Rect());
+    return;
+  }
+  Class config_class = NSClassFromString(@"WKSnapshotConfiguration");
+  id config = config_class ? [[config_class alloc] init] : nil;
+  if (config &&
+      [config respondsToSelector:@selector(setAfterScreenUpdates:)]) {
+    [(id<TangentWKSnapshotConfiguration>)config setAfterScreenUpdates:NO];
+  }
+  __block SnapshotCallback cb = std::move(callback);
+  [AsWebView(objc_->web_view)
+      takeSnapshotWithConfiguration:config
+                  completionHandler:^(NSImage* image, NSError* error) {
+                    if (!cb) {
+                      return;
+                    }
+                    base::apple::ScopedCFTypeRef<IOSurfaceRef> result_surface;
+                    gfx::Rect content_rect;
+                    if (!error && image) {
+                      CGImageRef cg_image = [image CGImageForProposedRect:nil
+                                                                  context:nil
+                                                                    hints:nil];
+                      const size_t px_w =
+                          cg_image ? CGImageGetWidth(cg_image) : 0;
+                      const size_t px_h =
+                          cg_image ? CGImageGetHeight(cg_image) : 0;
+                      if (cg_image && px_w > 0 && px_h > 0) {
+                        NSDictionary* attrs = @{
+                          (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+                          (id)kCVPixelBufferMetalCompatibilityKey : @YES,
+                        };
+                        CVPixelBufferRef pixel_buffer = nullptr;
+                        if (CVPixelBufferCreate(
+                                kCFAllocatorDefault, px_w, px_h,
+                                kCVPixelFormatType_32BGRA,
+                                (__bridge CFDictionaryRef)attrs,
+                                &pixel_buffer) == kCVReturnSuccess &&
+                            pixel_buffer) {
+                          if (CVPixelBufferLockBaseAddress(pixel_buffer, 0) ==
+                              kCVReturnSuccess) {
+                            void* base_addr =
+                                CVPixelBufferGetBaseAddress(pixel_buffer);
+                            const size_t bytes_per_row =
+                                CVPixelBufferGetBytesPerRow(pixel_buffer);
+                            CGColorSpaceRef cs =
+                                CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                            CGContextRef ctx = CGBitmapContextCreate(
+                                base_addr, px_w, px_h, 8, bytes_per_row, cs,
+                                static_cast<uint32_t>(
+                                    kCGImageAlphaPremultipliedFirst) |
+                                    static_cast<uint32_t>(
+                                        kCGBitmapByteOrder32Little));
+                            if (ctx) {
+                              CGContextDrawImage(
+                                  ctx, CGRectMake(0, 0, px_w, px_h), cg_image);
+                              CGContextRelease(ctx);
+                            }
+                            if (cs) {
+                              CGColorSpaceRelease(cs);
+                            }
+                            CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
+                            if (IOSurfaceRef io_surface =
+                                    CVPixelBufferGetIOSurface(pixel_buffer)) {
+                              result_surface.reset(io_surface,
+                                                   base::scoped_policy::RETAIN);
+                              content_rect = gfx::Rect(
+                                  0, 0, static_cast<int>(px_w),
+                                  static_cast<int>(px_h));
+                            }
+                          }
+                          CVPixelBufferRelease(pixel_buffer);
+                        }
+                      }
+                    }
+                    std::move(cb).Run(std::move(result_surface), content_rect);
+                  }];
+}
+
 void TangentWebKitSurface::SetCorners(float radius,
                                       bool bottom_left,
                                       bool bottom_right) {
@@ -976,6 +1141,12 @@ void TangentWebKitSurface::OnOpenUrl(const GURL& url) {
 void TangentWebKitSurface::OnCloseRequested() {
   if (delegate_) {
     delegate_->OnSurfaceCloseRequested();
+  }
+}
+
+void TangentWebKitSurface::OnViewFocused() {
+  if (delegate_) {
+    delegate_->OnSurfaceFocused();
   }
 }
 

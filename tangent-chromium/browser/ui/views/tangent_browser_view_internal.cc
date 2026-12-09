@@ -450,6 +450,12 @@ SavedProjectionSources& GlobalSavedProjectionSources() {
 // WebUI security checks; translate only at Tangent's chrome boundary instead.
 std::string TangentDisplayUrl(const GURL& url) {
   const std::string spec = url.spec();
+  if (spec == "about:blank#tangent-settings") {
+    return "tangent://settings";
+  }
+  if (spec == "about:blank#tangent-surfaces") {
+    return "tangent://surfaces";
+  }
   constexpr std::string_view kChrome = "chrome://";
   if (base::StartsWith(spec, kChrome, base::CompareCase::INSENSITIVE_ASCII)) {
     return std::string("tangent://") + spec.substr(kChrome.size());
@@ -471,9 +477,24 @@ uint8_t VisibleSecurityLevel(content::WebContents* contents) {
 }
 
 GURL TangentNavigationUrl(const std::string& input) {
+  if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-settings")) {
+    return GURL("about:blank#tangent-settings");
+  }
+  if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-surfaces")) {
+    return GURL("about:blank#tangent-surfaces");
+  }
   constexpr std::string_view kTangent = "tangent://";
   if (base::StartsWith(input, kTangent, base::CompareCase::INSENSITIVE_ASCII)) {
-    return GURL(std::string("chrome://") + input.substr(kTangent.size()));
+    const std::string_view rest = std::string_view(input).substr(kTangent.size());
+    if (base::EqualsCaseInsensitiveASCII(rest, "settings") ||
+        base::EqualsCaseInsensitiveASCII(rest, "settings/")) {
+      return GURL("about:blank#tangent-settings");
+    }
+    if (base::EqualsCaseInsensitiveASCII(rest, "surfaces") ||
+        base::EqualsCaseInsensitiveASCII(rest, "surfaces/")) {
+      return GURL("about:blank#tangent-surfaces");
+    }
+    return GURL(std::string("chrome://") + std::string(rest));
   }
   return GURL();
 }

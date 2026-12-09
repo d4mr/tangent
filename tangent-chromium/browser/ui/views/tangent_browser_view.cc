@@ -131,7 +131,9 @@ void TangentBrowserView::Layout(PassKey key) {
   // overlay popup is open cannot letterbox the page.
   SyncContentFrameCapture();
   for (CapturedSurface& surface : captured_surfaces_) {
-    surface.capturer->UpdateCaptureSize();
+    if (surface.capturer) {
+      surface.capturer->UpdateCaptureSize();
+    }
   }
 }
 

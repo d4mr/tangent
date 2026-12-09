@@ -7,6 +7,7 @@
 #include "base/command_line.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "content/public/common/content_switches.h"
+#include "content/public/common/url_constants.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
@@ -23,6 +24,29 @@ using browser_view_internal::ResolveTabInHost;
 using browser_view_internal::TabTargetForContents;
 using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::VisibleSecurityLevel;
+
+namespace {
+
+// True when `contents` is displaying a Secant-rendered native Tangent page
+// (`about:blank#tangent-settings`, `about:blank#tangent-surfaces`, or legacy
+// bare `chrome://settings`). Subpaths (e.g. `chrome://settings/privacy`) and
+// `?chromium=1` still render Chromium's stock WebUI.
+bool IsTangentSettingsContents(content::WebContents* contents) {
+  if (!contents) {
+    return false;
+  }
+  const GURL& url = contents->GetVisibleURL();
+  if (url.spec() == "about:blank#tangent-settings" ||
+      url.spec() == "about:blank#tangent-surfaces") {
+    return true;
+  }
+  return url.SchemeIs(content::kChromeUIScheme) &&
+         url.host() == "settings" &&
+         (url.path().empty() || url.path() == "/") &&
+         !url.has_query() && !url.has_ref();
+}
+
+}  // namespace
 
 void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   if (tangent_layout_) {
@@ -42,20 +66,18 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   const gfx::Rect& bounds = layout.island;
   gpui_content_bounds_ = bounds;
   gpui_corner_radius_ = layout.corner_radius;
-  // Hide the traffic lights whenever no sidebar column exists to host them:
-  // x == 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and
-  // auto-hidden sidebar, both of which reserve exactly the 8px frame edge
-  // (tangent-ui WindowState::effective_sidebar_width). The report is ALWAYS
-  // the flush island (sandwich compositing stage 1): the Peek recede is a
-  // layer transform (TangentBrowserViewLayout::SetContentRecede), never a
-  // different rect, so the threshold is exactly the frame edge again. The
-  // former `+ 9` existed only for the snapped receded report (x = 17 with a
-  // collapsed sidebar) and also re-introduced ledger A4's phantom
-  // sidebar-resize zone — the resize-zone rule below reads the same flush
-  // x, so a Peek can no longer publish an island-side handle that is not
-  // there. The GPUI chrome moves the expand affordance inline into the top
+  // Occlude the native traffic lights behind the sliding island's left edge as
+  // the sidebar collapses or expands, hiding them once completely covered: x ==
+  // 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and auto-hidden
+  // sidebar, both of which reserve exactly the 8px frame edge (tangent-ui
+  // WindowState::effective_sidebar_width). The report is ALWAYS the flush
+  // island: the Peek recede is a layer transform
+  // (TangentBrowserViewLayout::SetContentRecede), never a different rect, so
+  // the threshold is exactly the frame edge. The resize-zone rule below reads
+  // the same flush x, so a Peek never publishes an island-side handle that is
+  // not there. The GPUI chrome moves the expand affordance inline into the top
   // bar's nav cluster while collapsed (top_bar.rs "sidebar-expand").
-  SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() <= 8);
+  SetTrafficLightsClipGpuiMac(gpui_handle_, bounds.x());
   // During an active sidebar drag, glide+crop the compositor layer at locked
   // 120fps (`SetIslandClipGpuiMac`) relative to Chromium's last presented
   // `sidebar_resize_anchor_x_`, and schedule a single backpressured, paced
@@ -470,9 +492,7 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
     return targets;
   }
   const auto add = [&targets](content::WebContents* contents) {
-    // A WebKit page is never captured (it may be protected): the glass over
-    // it samples the frost fallback.
-    if (contents && !TangentContentEngine::IsCarrier(contents) &&
+    if (contents &&
         std::find(targets.begin(), targets.end(), contents) == targets.end()) {
       targets.push_back(contents);
     }
@@ -494,12 +514,15 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
         toolbox->bounds() != host->bounds()) {
       add(devtools->BoundToolboxContents(pane));
     }
-    add(transplant->pane_contents(pane));
+    if (!IsTangentSettingsContents(transplant->pane_contents(pane))) {
+      add(transplant->pane_contents(pane));
+    }
     if (devtools) {
       add(devtools->BoundFrontendContents(pane));
     }
   }
-  if (targets.empty()) {
+  if (targets.empty() &&
+      !IsTangentSettingsContents(EffectiveActiveWebContents())) {
     add(EffectiveActiveWebContents());
   }
   return targets;
@@ -516,19 +539,62 @@ void TangentBrowserView::SyncContentFrameCapture() {
   captured_surfaces_.clear();
   bool changed = false;
   for (content::WebContents* target : targets) {
+    const uintptr_t source_id = reinterpret_cast<uintptr_t>(target);
+    const bool is_webkit = TangentContentEngine::IsCarrier(target);
     auto running = std::find_if(
-        previous.begin(), previous.end(), [target](const CapturedSurface& s) {
+        previous.begin(), previous.end(),
+        [target, source_id, is_webkit](const CapturedSurface& s) {
+          if (is_webkit) {
+            return s.is_webkit && s.source == source_id;
+          }
           return s.capturer && s.capturer->target() == target;
         });
     if (running != previous.end()) {
       captured_surfaces_.push_back(std::move(*running));
+      running->is_webkit = false;
+      continue;
+    }
+    CapturedSurface surface;
+    surface.source = source_id;
+    surface.is_webkit = is_webkit;
+    if (is_webkit) {
+      // Snapshot the live WKWebView into an IOSurface-backed pixel buffer so
+      // Secant's Metal blur frosts WebKit pages just like Chromium pages.
+      // Apple's WKWebView automatically blanks DRM/FairPlay protected video.
+      if (TangentContentEngine* engine =
+              TangentContentEngine::ForCarrier(target);
+          engine && engine->surface()) {
+        gfx::RectF pane_in_screen(GetBoundsInScreen());
+        if (TransplantController* transplant = transplant_controller()) {
+          for (int pane = 0; pane < 2; ++pane) {
+            if (transplant->pane_contents(pane) == target &&
+                transplant->pane_host_view(pane)) {
+              pane_in_screen =
+                  gfx::RectF(transplant->pane_host_view(pane)->GetBoundsInScreen());
+              break;
+            }
+          }
+        }
+        engine->surface()->CaptureSnapshot(base::BindOnce(
+            [](base::WeakPtr<TangentBrowserView> self, uintptr_t source,
+               gfx::RectF rect_in_screen,
+               base::apple::ScopedCFTypeRef<IOSurfaceRef> io_surface,
+               const gfx::Rect& content_rect) {
+              if (!self) {
+                return;
+              }
+              self->OnContentFrameCaptured(source, io_surface.get(),
+                                           rect_in_screen, content_rect);
+            },
+            weak_factory_.GetWeakPtr(), source_id, pane_in_screen));
+      }
+      captured_surfaces_.push_back(std::move(surface));
+      changed = true;
       continue;
     }
     // Mojo delivery may be queued while teardown begins. A weak receiver
     // makes the callback's lifetime explicit instead of relying on member
     // destruction order to justify an Unretained view pointer.
-    CapturedSurface surface;
-    surface.source = reinterpret_cast<uintptr_t>(target);
     surface.capturer = std::make_unique<TangentContentFrameCapturer>(
         base::BindRepeating(&TangentBrowserView::OnContentFrameCaptured,
                             weak_factory_.GetWeakPtr(),
@@ -538,7 +604,7 @@ void TangentBrowserView::SyncContentFrameCapture() {
     changed = true;
   }
   for (const CapturedSurface& stale : previous) {
-    changed = changed || stale.capturer;
+    changed = changed || stale.capturer || stale.is_webkit;
   }
   previous.clear();
   if (changed) {
@@ -733,7 +799,9 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   if (transplant_controller_) {
     for (int pane = 0; pane < 2; ++pane) {
       if (views::View* host = transplant_controller_->pane_host_view(pane)) {
-        host->SetVisible(!draft_open);
+        const bool secant_owned = IsTangentSettingsContents(
+            transplant_controller_->pane_contents(pane));
+        host->SetVisible(!draft_open && !secant_owned);
       }
     }
   }

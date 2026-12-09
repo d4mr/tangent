@@ -75,6 +75,10 @@ pub(crate) struct UnderlayFacts {
     /// when a pane is widening faster than Chromium's Viz compositor can
     /// submit a wider frame, preventing dark/black resize tearing).
     pane_colors: [Option<Hsla>; 2],
+    /// Panes displaying a Secant-rendered native page (`tangent://settings`)
+    /// that use translucent Space-tinted glass (`PageCardSurface::Glass`) so
+    /// the live Space gradient, grain, and macOS desktop vibrancy shine through.
+    pane_glass: [bool; 2],
     /// Neutral page fill matching `secant_kit::chrome::page_fill` when a
     /// pane has not reported a `url_bar_color` (or for a docked DevTools card).
     default_page_color: Hsla,
@@ -115,6 +119,25 @@ fn capture_pane_colors(state: &WindowState) -> [Option<Hsla>; 2] {
     }
 }
 
+fn capture_pane_glass(state: &WindowState) -> [bool; 2] {
+    if state.empty_state {
+        return [false, false];
+    }
+    if let Some([first, second]) = state.split_panes() {
+        [
+            crate::state::is_secant_native_page_url(&first.url),
+            crate::state::is_secant_native_page_url(&second.url),
+        ]
+    } else {
+        let active = state
+            .active_tab_id
+            .as_ref()
+            .and_then(|id| state.tabs.iter().find(|t| &t.key == id))
+            .is_some_and(|t| crate::state::is_secant_native_page_url(&t.url));
+        [active, false]
+    }
+}
+
 impl UnderlayFacts {
     pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Self {
         Self {
@@ -127,6 +150,7 @@ impl UnderlayFacts {
             page_panes: state.shown_pane_facts(),
             devtools_dock: state.devtools_dock,
             pane_colors: capture_pane_colors(state),
+            pane_glass: capture_pane_glass(state),
             default_page_color: default_page_fill(theme),
             frame_stops: theme.frame_stops.clone(),
             frame_offsets: theme.frame_offsets.clone(),
@@ -292,14 +316,20 @@ impl UnderlayPaint {
             .plate_specs()
             .into_iter()
             .map(|((x, y, width, height), pane_index)| {
-                // Opaque backing matching the pane's URL bar / page color
-                // (falling back to the neutral page fill) so widening a card
-                // faster than Chromium's Viz compositor reveals a seamless
-                // URL-bar-colored fill instead of a dark frame tear.
-                let mut color = pane_index
-                    .and_then(|i| facts.pane_colors.get(i).copied().flatten())
-                    .unwrap_or(facts.default_page_color);
-                color.a = 1.0;
+                let glass_plate = pane_index.is_some_and(|i| facts.pane_glass.get(i).copied().unwrap_or(false));
+                let color = if glass_plate {
+                    super::page_card_surface(theme, super::PageCardSurface::Glass)
+                } else {
+                    // Opaque backing matching the pane's URL bar / page color
+                    // (falling back to the neutral page fill) so widening a card
+                    // faster than Chromium's Viz compositor reveals a seamless
+                    // URL-bar-colored fill instead of a dark frame tear.
+                    let mut color = pane_index
+                        .and_then(|i| facts.pane_colors.get(i).copied().flatten())
+                        .unwrap_or(facts.default_page_color);
+                    color.a = 1.0;
+                    color
+                };
                 UnderlayPlate {
                     rect: (x, y, width, height),
                     radius: facts.island_radius,

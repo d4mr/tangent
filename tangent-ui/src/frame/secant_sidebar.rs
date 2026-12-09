@@ -148,6 +148,19 @@ pub(crate) enum RootRequest {
     BeginRenameTodaySplit(u32),
     /// Double-clicking a saved tab or saved split header opens inline rename.
     BeginRenameSaved(crate::state::SavedKey),
+    /// An interaction inside Tangent's first-run onboarding overlay.
+    Onboarding(super::secant_onboarding::OnboardingAction),
+    /// Open/close the floating About Tangent modal.
+    OpenAbout,
+    CloseAbout,
+    /// Open the real `tangent://settings` tab.
+    OpenSettings,
+    /// Toggle sidebar auto-hide mode from Settings.
+    ToggleSidebarAutoHide,
+    /// Open the active space's theme picker from Settings.
+    OpenThemePicker,
+    /// Close Settings/About and open a Chromium engine URL (e.g. `chrome://settings/privacy`).
+    NavigateChromeUrl(String),
 }
 
 impl Host {
@@ -801,7 +814,7 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
                 activate.tab_pressed(&press_id, modifiers);
             }
         })
-        .on_double_click(move |_, modifiers| {
+        .on_title_double_click(move |_, modifiers| {
             if !is_renaming && !selection_modifier(modifiers) {
                 dbl.clear_tab_selection();
                 dbl.request(RootRequest::BeginRenameSaved(dbl_key.clone()));
@@ -1202,6 +1215,24 @@ fn split_child_inset(depth: u8) -> f32 {
         + secant_kit::chrome::spacing::ICON
 }
 
+/// Group name shared by a split folder's hover plate and vertical guide rail.
+const SPLIT_FOLDER_GROUP: &str = "tangent-split-folder-group";
+
+/// Opening/closing springs mirroring `secant_kit::chrome::FolderRow` so split
+/// folders glide open and tuck shut with the exact same choreography as normal
+/// sidebar folders.
+const SPLIT_OPEN_SPRING: secant::motion::Spring = secant::motion::Spring::new(0.26, 0.04);
+const SPLIT_CLOSE_SPRING: secant::motion::Spring = secant::motion::Spring::new(0.21, 0.0);
+const SPLIT_REDUCED_FADE: f32 = 0.14;
+
+#[derive(Clone, Default)]
+struct SplitDrawerState {
+    last_open: bool,
+    spring: secant::motion::Sprung,
+    last_time: f64,
+    cached_rows: Vec<El>,
+}
+
 /// Subtle vertical guide rail in the clean left gutter beside a minimal split
 /// folder's indented child pills — centered directly beneath the header icon
 /// and never passing under or intersecting a child row's selected candy pill.
@@ -1210,6 +1241,8 @@ fn split_guide_rail(depth: u8, active: bool) -> El {
         + f32::from(depth) * secant_kit::chrome::spacing::INDENT
         + secant_kit::chrome::spacing::ICON / 2.0
         - 0.75;
+    let base_op = if active { 0.45 } else { 0.24 };
+    let hover_op = if active { 0.62 } else { 0.45 };
     el().key("split-guide-rail")
         .left(lead)
         .top(2.0)
@@ -1217,18 +1250,189 @@ fn split_guide_rail(depth: u8, active: bool) -> El {
         .width(1.5)
         .radius(0.75)
         .fill(Paint::Ink(Ink::Faint))
-        .opacity(if active { 0.45 } else { 0.24 })
+        .opacity(base_op)
+        .group_hover(SPLIT_FOLDER_GROUP, move |s| s.opacity(hover_op))
         .pass_through()
         .decorative()
 }
 
+/// Wraps a split folder header and its panes with the exact same spring drawer
+/// choreography and F1->F2 hover card as `FolderStyle::Clean` folders while
+/// keeping `split_guide_rail` as the visual differentiator for split groups.
+#[allow(clippy::too_many_arguments)]
+fn animated_split_folder(
+    cx: &mut Cx,
+    container_key: String,
+    drawer_state_key: &str,
+    panes_key: &'static str,
+    title: String,
+    header: El,
+    pane_rows: Vec<El>,
+    open: bool,
+    depth: u8,
+    active: bool,
+) -> El {
+    let now = cx.now();
+    let reduced = cx.reduced_motion();
+    let dark = cx.theme().dark;
+
+    let state = cx
+        .state(drawer_state_key, move || {
+            Rc::new(std::cell::RefCell::new(SplitDrawerState {
+                last_open: open,
+                spring: secant::motion::Sprung::at(if open { 1.0 } else { 0.0 }),
+                last_time: now,
+                cached_rows: Vec::new(),
+            }))
+        })
+        .get(cx);
+    let mut s = state.borrow_mut();
+    if open && !pane_rows.is_empty() {
+        s.cached_rows = pane_rows.clone();
+    }
+    let toggled = s.last_open != open;
+    s.last_open = open;
+    let raw_dt = (now - s.last_time).max(0.0) as f32;
+    let dt = if toggled { raw_dt.min(1.0 / 60.0) } else { raw_dt.min(0.05) };
+    s.last_time = now;
+
+    let open_target = if open { 1.0 } else { 0.0 };
+    let moving = if reduced {
+        let step = dt / SPLIT_REDUCED_FADE;
+        if (s.spring.value - open_target).abs() <= step.max(0.002) {
+            s.spring = secant::motion::Sprung::at(open_target);
+            false
+        } else {
+            s.spring.value += (open_target - s.spring.value).signum() * step;
+            s.spring.velocity = 0.0;
+            true
+        }
+    } else {
+        let spring = if open { SPLIT_OPEN_SPRING } else { SPLIT_CLOSE_SPRING };
+        s.spring.step(open_target, spring, dt, 0.002)
+    };
+    let progress = s.spring.value.clamp(0.0, 1.0);
+    let animating = moving || (progress > 0.002 && progress < 0.998);
+    let closing_rows = if !open && progress > 0.002 {
+        s.cached_rows.clone()
+    } else {
+        if !open && !moving {
+            s.cached_rows.clear();
+        }
+        Vec::new()
+    };
+    drop(s);
+    cx.animate_while(moving);
+
+    let active_rows = if open { pane_rows } else { closing_rows };
+    let show_rows = !active_rows.is_empty() && (open || progress > 0.002);
+
+    let mut folder = column()
+        .key(container_key)
+        .fill_width()
+        .radius(11.0)
+        .squircle()
+        .border_place(secant::paint::BorderPlace::Inside)
+        .group(SPLIT_FOLDER_GROUP)
+        .role(Role::Group)
+        .label(title);
+
+    if show_rows {
+        let card_fill = if dark { Paint::white(0.05 * progress) } else { Paint::white(0.34 * progress) };
+        let card_rim = if dark { Paint::white(0.10 * progress) } else { Paint::black(0.07 * progress) };
+        folder = folder
+            .padding_sides([0.0, 2.5 * progress, 0.0, 2.5 * progress])
+            .child(
+                el()
+                    .key("folder-hover-card")
+                    .left(-2.5)
+                    .right(-2.5)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .radius(11.0)
+                    .squircle()
+                    .border_place(secant::paint::BorderPlace::Inside)
+                    .fill(Paint::Clear)
+                    .hairline(Paint::Clear)
+                    .group_hover(SPLIT_FOLDER_GROUP, move |s| s.fill(card_fill.clone()).hairline(card_rim.clone()))
+                    .pass_through()
+                    .decorative(),
+            );
+    }
+    folder = folder.child(header);
+
+    if show_rows {
+        let row_count = active_rows.len();
+        let styled_rows: Vec<El> = if animating && !reduced {
+            let tuck = 1.0 - progress;
+            active_rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let dy = -tuck * (i.min(6) as f32) * 3.5;
+                    let r = if dy.abs() > 0.05 { r.translate(0.0, dy) } else { r };
+                    if !open { r.pass_through().decorative() } else { r }
+                })
+                .collect()
+        } else if !open {
+            active_rows.into_iter().map(|r| r.pass_through().decorative()).collect()
+        } else {
+            active_rows
+        };
+
+        let mut body = column()
+            .key(panes_key)
+            .fill_width()
+            .padding_sides([split_child_inset(depth), 0.0, 0.0, 0.0])
+            .gap(ROW_GAP)
+            .child(split_guide_rail(depth, active))
+            .children(styled_rows);
+        if !open {
+            body = body.pass_through().decorative();
+        }
+
+        if animating {
+            let rows_opacity = if reduced {
+                progress
+            } else if open {
+                (progress * 1.5).clamp(0.0, 1.0)
+            } else {
+                (progress * progress).clamp(0.0, 1.0)
+            };
+            if reduced {
+                body = body.opacity(rows_opacity).margin_sides([0.0, ROW_GAP, 0.0, 0.0]);
+                folder = folder.child(body);
+            } else {
+                let row_h = secant_kit::chrome::spacing::ROW_HEIGHT;
+                let full_h = row_count as f32 * row_h + row_count.saturating_sub(1) as f32 * ROW_GAP;
+                let drawer_h = (full_h * progress).max(0.0);
+                body = body.opacity(rows_opacity).translate(0.0, (1.0 - progress) * -8.0);
+                let mut drawer = column()
+                    .key("split-drawer")
+                    .fill_width()
+                    .height(drawer_h)
+                    .margin_sides([0.0, ROW_GAP * progress, 0.0, 0.0])
+                    .clip()
+                    .child(body);
+                if !open {
+                    drawer = drawer.pass_through().decorative();
+                }
+                folder = folder.child(drawer);
+            }
+        } else {
+            folder = folder.child(body.margin_sides([0.0, ROW_GAP, 0.0, 0.0]));
+        }
+    }
+    folder
+}
+
 /// A Today split group rendered as a minimal collapsible/renameable folder:
-/// one compact header row (split icon / chevron, custom or concise joined name,
-/// pane count when collapsed, hover separate button, click to switch when
-/// inactive or toggle fold when active, double-click to rename, right-click for
-/// split menu, drag to move the whole group) and each pane as its own
-/// addressable row indented cleanly past the guide rail — scales cleanly to any
-/// number of panes.
+/// one compact header row (split icon, custom or concise joined name,
+/// disclosure that folds it, pane count when collapsed, hover separate button,
+/// click to switch to it when it is not the one shown, double-click to rename,
+/// right-click for the split menu, drag to move the whole group) and each pane
+/// as its own addressable row indented past the guide rail, for any number of
+/// panes.
 fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, host: &Rc<Host>) -> El {
     let Some(lead) = panes.first() else { return el() };
     let EntryId::Live(lead_target) = lead.id.clone() else { return el() };
@@ -1245,9 +1449,9 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
     let renaming = extras.rename.as_ref().filter(|model| model.rename.is_today_split(group_id));
     let is_renaming = renaming.is_some();
 
-    let (click_host, dbl, menu, separate) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let (click_host, toggle_host, dbl, menu, separate) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
     let (select_target, menu_target, sep_target) = (lead_target.clone(), lead_target.clone(), lead_target.clone());
-    let icon = if open { SpaceIcon::Glyph(Glyph::Split) } else { SpaceIcon::Glyph(Glyph::ChevronRight) };
+    let icon = SpaceIcon::Glyph(Glyph::Split);
     let mut header_row = tab_row(cx, title.clone())
         .name(lead.title.clone())
         .icon(icon)
@@ -1259,21 +1463,23 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .focus_on_press(false)
         .drag(lead.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming {
-                if any_active {
-                    click_host.request(RootRequest::ToggleTodaySplit(group_id));
-                } else {
-                    click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
-                }
+            if !is_renaming && !any_active {
+                click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
             }
         })
-        .on_double_click(move |_, _| {
+        .on_disclose(move |_| {
             if !is_renaming {
+                toggle_host.request(RootRequest::ToggleTodaySplit(group_id));
+            }
+        })
+        .on_title_double_click(move |_, modifiers| {
+            if !is_renaming && !selection_modifier(modifiers) {
                 dbl.request(RootRequest::BeginRenameTodaySplit(group_id));
             }
         })
         .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
         .end(RowEnd::Unsplit, move |_| separate.emit(HostEvent::SplitClose { target: sep_target.clone() }));
+    header_row = header_row.folder_look(open);
     if !open {
         header_row = header_row.count(panes.len());
     }
@@ -1282,35 +1488,42 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         None => El::from(header_row),
     };
 
-    let mut folder = column()
-        .key(format!("split-tile-{group_id}"))
-        .fill_width()
-        .gap(ROW_GAP)
-        .role(Role::Group)
-        .label(title)
-        .child(header);
-    if open {
+    let pane_rows: Vec<El> = if open {
         let rename = extras.rename.as_ref();
-        let pane_rows: Vec<El> = panes.iter().map(|pane| today_row_in(cx, pane, rename, host, 0, true)).collect();
-        let body = column()
-            .key("split-panes")
-            .fill_width()
-            .padding_sides([split_child_inset(0), 0.0, 0.0, 0.0])
-            .gap(ROW_GAP)
-            .child(split_guide_rail(0, any_active))
-            .children(pane_rows);
-        folder = folder.child(body);
+        panes.iter().map(|pane| today_row_in(cx, pane, rename, host, 0, true)).collect()
+    } else {
+        Vec::new()
+    };
+    animated_split_folder(
+        cx,
+        format!("split-tile-{group_id}"),
+        &format!("tangent-split-drawer/today-{group_id}"),
+        "split-panes",
+        title,
+        header,
+        pane_rows,
+        open,
+        0,
+        any_active,
+    )
+}
+
+fn split_folder_rest_height(open: bool, pane_count: usize) -> f32 {
+    if !open || pane_count == 0 {
+        return ROW_HEIGHT;
     }
-    folder
+    // The card's 2.5 points above and below.
+    let pad = 5.0;
+    ROW_HEIGHT + ROW_GAP + pane_count as f32 * ROW_HEIGHT + pane_count.saturating_sub(1) as f32 * ROW_GAP + pad
 }
 
 /// A saved split rendered as the same minimal collapsible/renameable folder:
 /// its header shows the split's custom name (or concise joined pane titles),
-/// custom icon (or split glyph), pane count when collapsed, unload/remove
-/// control on hover, single-click to switch when inactive or fold when active,
-/// double-click inline rename, and right-click native split menu; underneath,
-/// each pane is an individually addressable row indented cleanly past the guide
-/// rail.
+/// custom icon (or split glyph), the disclosure that folds it, pane count when
+/// collapsed, unload/remove control on hover, single-click to switch to it when
+/// it is not the one shown, double-click inline rename, and right-click native
+/// split menu; underneath, each pane is an individually addressable row
+/// indented past the guide rail.
 fn saved_split_folder(
     cx: &mut Cx,
     saved: &super::sidebar_model::SavedEntry,
@@ -1349,9 +1562,9 @@ fn saved_split_folder(
         _ => None,
     };
 
-    let (click_host, dbl) = (host.clone(), host.clone());
+    let (click_host, toggle_host, dbl) = (host.clone(), host.clone(), host.clone());
     let (toggle_key, dbl_key) = (folder_key.clone(), folder_key.clone());
-    let icon = if !open {
+    let icon = if !after && !open {
         SpaceIcon::Glyph(Glyph::ChevronRight)
     } else {
         SpaceIcon::parse(&split.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Split))
@@ -1367,25 +1580,28 @@ fn saved_split_folder(
         .focus_on_press(false)
         .drag(saved.entry.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming {
-                if is_active {
-                    click_host.request(RootRequest::ToggleSavedFolder(toggle_key.clone()));
-                } else if let Some(lead) = &lead_pane_key
+            if !is_renaming && !is_active {
+                if let Some(lead) = &lead_pane_key
                     && let Some(target) = click_host.saved_target(lead)
                 {
                     click_host.emit(HostEvent::SavedTabActivated { target });
-                } else {
-                    click_host.request(RootRequest::ToggleSavedFolder(toggle_key.clone()));
                 }
             }
         })
-        .on_double_click(move |_, _| {
+        .on_disclose(move |_| {
             if !is_renaming {
+                toggle_host.request(RootRequest::ToggleSavedFolder(toggle_key.clone()));
+            }
+        })
+        .on_title_double_click(move |_, modifiers| {
+            if !is_renaming && !selection_modifier(modifiers) {
+                dbl.clear_tab_selection();
                 dbl.request(RootRequest::BeginRenameSaved(dbl_key.clone()));
             }
         })
         .on_context_menu(menu.clone())
         .end(end, control);
+    header_row = header_row.folder_look(open);
     if !open {
         header_row = header_row.count(split.panes.len());
     }
@@ -1395,15 +1611,8 @@ fn saved_split_folder(
         None => header,
     };
 
-    let mut folder = column()
-        .key(row_key(&saved.entry.id))
-        .fill_width()
-        .gap(ROW_GAP)
-        .role(Role::Group)
-        .label(saved.entry.title.clone())
-        .child(header);
-    if open {
-        let pane_rows: Vec<El> = split
+    let pane_rows: Vec<El> = if open {
+        split
             .panes
             .iter()
             .map(|pane| {
@@ -1426,17 +1635,22 @@ fn saved_split_folder(
                     .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, Some(&folder)))
                     .into()
             })
-            .collect();
-        let body = column()
-            .key("saved-split-panes")
-            .fill_width()
-            .padding_sides([split_child_inset(depth), 0.0, 0.0, 0.0])
-            .gap(ROW_GAP)
-            .child(split_guide_rail(depth, is_active))
-            .children(pane_rows);
-        folder = folder.child(body);
-    }
-    folder
+            .collect()
+    } else {
+        Vec::new()
+    };
+    animated_split_folder(
+        cx,
+        row_key(&saved.entry.id),
+        &format!("tangent-split-drawer/saved-{}", folder_key.uuid()),
+        "saved-split-panes",
+        saved.entry.title.clone(),
+        header,
+        pane_rows,
+        open,
+        depth,
+        is_active,
+    )
 }
 
 /// The sidebar for `model`, its presses acting through `host`. While a new
@@ -1562,7 +1776,9 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     while let Some((at, row)) = rows.next() {
         starts.push(at);
         if let Some(split) = &row.split {
-            saved = saved.child(saved_split_folder(cx, row, split, row.depth, extras, host));
+            let open = row.folder.is_none_or(|(collapsed, _)| !collapsed);
+            let h = split_folder_rest_height(open, split.panes.len());
+            saved = saved.child_sized(saved_split_folder(cx, row, split, row.depth, extras, host), h);
             continue;
         }
         if lone_today
@@ -1585,6 +1801,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                 let mut folder = folder_row(cx, row.entry.title.clone(), !collapsed)
                     .key(row_key(&row.entry.id))
                     .indent(row.depth)
+                    .folder_style(secant_kit::chrome::FolderStyle::Clean)
                     .renaming(renaming.is_some())
                     .press_on(PressOn::Down)
                     .claims(false)
@@ -1607,11 +1824,16 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                         }
                     });
                 while let Some((_, child)) = rows.next_if(|(_, child)| child.depth > row.depth) {
-                    folder = folder.child(match &child.split {
-                        Some(split) => saved_split_folder(cx, child, split, child.depth, extras, host),
-                        None => saved_row(cx, &child.entry, child.depth, extras.rename.as_ref(), host),
-                    });
+                    folder = match &child.split {
+                        Some(split) => {
+                            let child_open = child.folder.is_none_or(|(collapsed, _)| !collapsed);
+                            let h = split_folder_rest_height(child_open, split.panes.len());
+                            folder.child_sized(saved_split_folder(cx, child, split, child.depth, extras, host), h)
+                        }
+                        None => folder.child(saved_row(cx, &child.entry, child.depth, extras.rename.as_ref(), host)),
+                    };
                 }
+                let folder_height = folder.rest_height();
                 let folder: El = if steady {
                     cx.scope(format!("folder/{space}/{}", row_key(&row.entry.id)), |cx| folder.motion(cx).into())
                 } else {
@@ -1619,8 +1841,8 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                 };
                 saved = match renaming {
                     // Over the folder's own row, its rows left as they are.
-                    Some(model) => saved.child(super::secant_rename::over_row(cx, folder, row.depth, model, None, host)),
-                    None => saved.child(folder),
+                    Some(model) => saved.child_sized(super::secant_rename::over_row(cx, folder, row.depth, model, None, host), folder_height),
+                    None => saved.child_sized(folder, folder_height),
                 };
             }
             None => saved = saved.child(saved_row(cx, &row.entry, row.depth, extras.rename.as_ref(), host)),
@@ -1670,7 +1892,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     };
     // A split tile is one item of the list: a slot past it counts both of its
     // tabs.
-    let mut today: Vec<El> = Vec::with_capacity(model.today.len());
+    let mut today: Vec<(El, f32)> = Vec::with_capacity(model.today.len());
     let mut today_starts: Vec<usize> = Vec::with_capacity(model.today.len() + 1);
     // A Today tab in no split, dragged: the other such rows take it onto
     // them, to split with it. A tile, a
@@ -1694,7 +1916,9 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             }
             if end - at >= 2 {
                 let panes: Vec<&Entry> = model.today[at..end].iter().collect();
-                today.push(split_group_folder(cx, &panes, extras, host));
+                let open = !extras.collapsed_today_splits.contains(&group);
+                let h = split_folder_rest_height(open, panes.len());
+                today.push((split_group_folder(cx, &panes, extras, host), h));
                 at = end;
                 continue;
             }
@@ -1715,7 +1939,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             // From Saved, above: it leads until the pointer says.
             onto.push((today.len(), secant_kit::chrome::OntoSide::Leading, key.clone()));
         }
-        today.push(today_row(cx, entry, extras.rename.as_ref(), host));
+        today.push((today_row(cx, entry, extras.rename.as_ref(), host), ROW_HEIGHT));
         at += 1;
     }
     today_starts.push(model.today.len());
@@ -1727,9 +1951,11 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         // live; at rest, empty space below Today stays a window-drag zone.
         let split = host.clone();
         let targets: Vec<_> = onto.iter().map(|(item, side, _)| (*item, *side)).collect();
-        row_list(cx, "Tabs")
-            .grow(cx.drag_source().is_some())
-            .children(today)
+        let mut list = row_list(cx, "Tabs").grow(cx.drag_source().is_some());
+        for (el, h) in today {
+            list = list.child_sized(el, h);
+        }
+        list
             .on_drop::<EntryId>(move |_, dragged, slot| {
                 drop.today_dropped(&dragged, &keys, today_starts.get(slot).copied().unwrap_or(keys.len()));
             })
@@ -1870,7 +2096,10 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         // hand the space rail its actual inner width rather than the outer
         // sidebar width (preventing the rail from overflowing into Downloads/+).
         let rail_width = (width - 2.0 * SIDEBAR_INSET).max(0.0);
-        let mut rail = space_rail(cx, "space-rail", rail_width).claims(false).active(active).swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
+        let mut rail = space_rail(cx, "space-rail", rail_width)
+            .claims(false)
+            .active(active)
+            .swipe(extras.sheet.as_ref().and_then(|sheet| sheet.rail));
         for space in &model.spaces {
             let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
             rail = rail.space(space.name.clone(), icon, space.seed);

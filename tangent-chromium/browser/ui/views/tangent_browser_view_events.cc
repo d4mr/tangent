@@ -1058,6 +1058,13 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 }
 
+void TangentBrowserView::OnEventThemeBackdrop(const base::DictValue& event) {
+  const double translucency = event.FindDouble("translucency").value_or(0.0);
+  const double light_weight = event.FindDouble("light_weight").value_or(0.0);
+  theme_backdrop_driven_by_rust_ = true;
+  WindowSetThemeBackdropLiveGpuiMac(gpui_handle_, translucency, light_weight);
+}
+
 void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
   const std::string* target = event.FindString("target");
   const std::string* input = event.FindString("input");

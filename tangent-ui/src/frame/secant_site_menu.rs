@@ -19,7 +19,7 @@ use crate::state::SecurityLevel;
 use crate::surfaces::PermissionKind;
 
 /// The panel's width (secant-kit's and GPUI's).
-const PANEL_W: f32 = 290.0;
+pub(crate) const PANEL_W: f32 = 290.0;
 
 /// The open menu and where it hangs: its left and top in window points
 /// (the beak's top), and its beak's tip from the panel's left edge (the
@@ -33,12 +33,15 @@ pub(crate) struct SiteMenuModel {
 }
 
 impl SiteMenuModel {
-    /// The menu for a window `width` points wide: its right edge on the
-    /// frame's edge, its beak entering the bar 2 points above its foot
-    /// (GPUI's `PANEL_RIGHT`, `PANEL_TOP` less the beak).
-    pub(crate) fn place(menu: SiteMenuProjection, width: f32) -> Self {
+    /// The menu anchored to the active bar's right edge `bar_right` and strip
+    /// top `bar_top`, clamped inside a `window_width`-wide window so a narrow
+    /// split pane never pushes the panel past the frame's edge. Its beak enters
+    /// the bar 2 points above its foot.
+    pub(crate) fn place(menu: SiteMenuProjection, bar_right: f32, bar_top: f32, window_width: f32) -> Self {
         let edge = crate::state::EDGE_PADDING;
-        Self { menu, left: width - edge - PANEL_W, top: edge + crate::state::TOP_BAR_HEIGHT - 2.0, tip: None }
+        let max_left = (window_width - edge - PANEL_W).max(edge);
+        let left = (bar_right - PANEL_W).clamp(edge, max_left);
+        Self { menu, left, top: bar_top + crate::state::TOP_BAR_HEIGHT - 2.0, tip: None }
     }
 }
 
@@ -158,4 +161,42 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
         })
         .menu_press(MenuPress::Through);
     stack().fill_width().fill_height().child(backdrop).child(El::from(part).left(model.left).top(model.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_projection() -> SiteMenuProjection {
+        SiteMenuProjection {
+            site: Some("google.com".into()),
+            security: Some(SecurityLevel::Secure),
+            zoom: 100,
+            extensions: Vec::new(),
+            pending: None,
+            rows: Vec::new(),
+            arrival: 1.0,
+        }
+    }
+
+    #[test]
+    fn site_menu_anchors_to_active_split_pane_and_clamps_inside_window() {
+        let edge = crate::state::EDGE_PADDING;
+        // Side-by-side split: left pane ends at x=760 inside a 1440px window.
+        let left_pane = SiteMenuModel::place(empty_projection(), 760.0, edge, 1440.0);
+        assert_eq!(left_pane.left, 760.0 - PANEL_W);
+        assert_eq!(left_pane.top, edge + crate::state::TOP_BAR_HEIGHT - 2.0);
+
+        // Right pane ends at window edge (1440 - edge).
+        let right_pane = SiteMenuModel::place(empty_projection(), 1440.0 - edge, edge, 1440.0);
+        assert_eq!(right_pane.left, 1440.0 - edge - PANEL_W);
+
+        // Stacked split: lower pane bar starts at y=460.
+        let lower_pane = SiteMenuModel::place(empty_projection(), 1440.0 - edge, 460.0, 1440.0);
+        assert_eq!(lower_pane.top, 460.0 + crate::state::TOP_BAR_HEIGHT - 2.0);
+
+        // Narrow left pane narrower than PANEL_W clamps inside the left frame edge.
+        let narrow = SiteMenuModel::place(empty_projection(), 200.0, edge, 1440.0);
+        assert_eq!(narrow.left, edge);
+    }
 }

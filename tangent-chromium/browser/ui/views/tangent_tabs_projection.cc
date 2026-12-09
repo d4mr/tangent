@@ -117,6 +117,17 @@ void TangentTabsProjection::SyncTabs() {
     if (tab.url == "about:blank") {
       tab.url.clear();
     }
+    const bool secant_native_page =
+        tab.url == "tangent://settings" || tab.url == "tangent://settings/" ||
+        tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/";
+    if (custom_title.empty()) {
+      if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
+        tab.title = "Settings";
+      } else if (tab.url == "tangent://surfaces" ||
+                 tab.url == "tangent://surfaces/") {
+        tab.title = "Surface Gallery";
+      }
+    }
     // Split grouping is projected directly from Chromium's TabInterface.
     // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
     if (std::optional<split_tabs::SplitTabId> split =
@@ -131,7 +142,9 @@ void TangentTabsProjection::SyncTabs() {
       tab.split_stacked = data && data->visual_data()->split_layout() ==
                                       split_tabs::SplitTabLayout::kStacked;
     }
-    tab.is_loading = TangentContentEngine::IsLoading(contents);
+    // Secant-rendered native pages are instant; never spin a loading indicator.
+    tab.is_loading =
+        secant_native_page ? false : TangentContentEngine::IsLoading(contents);
     // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
     // changes fire content::INVALIDATE_TYPE_AUDIO, which Browser maps to
     // NotifyTabUIChanged(kAll) -> OnTabChangedAt -> SyncTabsToAllWindows,
@@ -365,7 +378,24 @@ uint32_t TangentTabsProjection::ResolveStripColor(
     tc = TangentContentEngine::CarrierStripColor(contents);
   } else if (!contents->GetLastCommittedURL().is_empty()) {
     const std::optional<SkColor> bg = contents->GetBackgroundColor();
-    tc = bg && SkColorGetA(*bg) == 0xFF ? bg : contents->GetThemeColor();
+    const std::optional<SkColor> theme = contents->GetThemeColor();
+    const bool has_opaque_bg = bg && SkColorGetA(*bg) == 0xFF;
+    const auto is_dark = [](SkColor c) {
+      return (0.2126 * SkColorGetR(c) + 0.7152 * SkColorGetG(c) +
+              0.0722 * SkColorGetB(c)) < 128.0;
+    };
+    if (theme && has_opaque_bg) {
+      // Prefer the page's declared <meta name="theme-color"> whenever its
+      // light/dark polarity matches the document background (e.g. x.com
+      // declares #000000 while Blink's color-scheme:dark canvas fallback
+      // reports #121212). When they disagree (e.g. YouTube dark mode #0f0f0f
+      // declaring a stale white theme-color), trust the actual document bg.
+      tc = (is_dark(*theme) == is_dark(*bg)) ? theme : bg;
+    } else if (has_opaque_bg) {
+      tc = bg;
+    } else {
+      tc = theme;
+    }
   }
   if (tc.has_value()) {
     SkColor c = *tc;

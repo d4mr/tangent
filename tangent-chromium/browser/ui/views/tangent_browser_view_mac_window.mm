@@ -137,9 +137,9 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   UpdateBackdropVisibility(host_view);
 }
 
-void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
-                                   double translucency,
-                                   bool is_light) {
+void WindowSetThemeBackdropLiveGpuiMac(uintptr_t handle,
+                                       double translucency,
+                                       double light_weight) {
   if (!handle) {
     return;
   }
@@ -150,8 +150,15 @@ void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
   const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
   host_view.themeTranslucency = clamped;
   // Set even at zero glass: Landing shows the backdrop regardless.
-  host_view.backdropView.lightBackdrop = is_light;
+  host_view.backdropView.backdropLightness = std::clamp(light_weight, 0.0, 1.0);
   UpdateBackdropVisibility(host_view);
+}
+
+void WindowSetThemeBackdropGpuiMac(uintptr_t handle,
+                                   double translucency,
+                                   bool is_light) {
+  WindowSetThemeBackdropLiveGpuiMac(handle, translucency,
+                                    is_light ? 1.0 : 0.0);
 }
 
 void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
@@ -301,20 +308,90 @@ void WindowSetIslandFrameGpuiMac(
                                island, gfx::Rect(0, 0, width, height));
 }
 
-void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
+void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   NSWindow* window = host_view.window;
   if (!window) {
     return;
   }
-  [[window standardWindowButton:NSWindowCloseButton] setHidden:hidden];
-  [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:hidden];
-  [[window standardWindowButton:NSWindowZoomButton] setHidden:hidden];
-  if (!hidden) {
-    // Re-pin on reveal: AppKit may have re-derived the frames while hidden
-    // (fullscreen round-trips land here).
+  NSButton* close_button = [window standardWindowButton:NSWindowCloseButton];
+  NSButton* miniaturize_button =
+      [window standardWindowButton:NSWindowMiniaturizeButton];
+  NSButton* zoom_button = [window standardWindowButton:NSWindowZoomButton];
+  if (!close_button || !miniaturize_button || !zoom_button) {
+    return;
+  }
+  NSArray<NSButton*>* buttons =
+      @[ close_button, miniaturize_button, zoom_button ];
+
+  const bool fully_collapsed = clip_right_x <= 8.0;
+  if (fully_collapsed) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSButton* button in buttons) {
+      if (button.layer.mask) {
+        button.layer.mask = nil;
+      }
+      [button setHidden:YES];
+    }
+    [CATransaction commit];
+    return;
+  }
+
+  // Re-pin before measuring if any button is emerging from a hidden state:
+  // AppKit may have re-derived frames while hidden (fullscreen round-trips).
+  bool any_hidden = false;
+  for (NSButton* button in buttons) {
+    if (button.isHidden) {
+      any_hidden = true;
+      break;
+    }
+  }
+  if (any_hidden) {
     PositionTrafficLights(window);
   }
+
+  const CGFloat edge_x = static_cast<CGFloat>(clip_right_x);
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (NSButton* button in buttons) {
+    const NSRect bounds = button.bounds;
+    const CGFloat button_w = NSWidth(bounds);
+    const NSRect in_window = [button convertRect:bounds toView:nil];
+    const CGFloat visible_w =
+        std::clamp<CGFloat>(edge_x - NSMinX(in_window), 0.0, button_w);
+    if (visible_w <= 0.5) {
+      if (button.layer.mask) {
+        button.layer.mask = nil;
+      }
+      [button setHidden:YES];
+    } else if (visible_w >= button_w - 0.5) {
+      if (button.layer.mask) {
+        button.layer.mask = nil;
+      }
+      [button setHidden:NO];
+    } else {
+      [button setWantsLayer:YES];
+      [button setHidden:NO];
+      CALayer* layer = button.layer;
+      if (layer) {
+        CALayer* mask = layer.mask;
+        if (!mask) {
+          mask = [CALayer layer];
+          mask.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+          layer.mask = mask;
+        }
+        const CGRect layer_bounds = layer.bounds;
+        mask.frame =
+            CGRectMake(0.0, 0.0, visible_w, CGRectGetHeight(layer_bounds));
+      }
+    }
+  }
+  [CATransaction commit];
+}
+
+void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
+  SetTrafficLightsClipGpuiMac(handle, hidden ? 0.0 : 10000.0);
 }
 
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,

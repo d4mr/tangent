@@ -1,0 +1,2017 @@
+//! Tangent Settings: the `tangent://settings` tab, drawn by Secant in the
+//! pane its tab has. Opened by `Cmd+,` / `Tangent -> Settings…`
+//! (`IDC_OPTIONS`) or the Command Bar (`"Settings"`), and closed as any tab
+//! is.
+//!
+//! The page is glass. Nothing of Chromium's is under it (the tab's native
+//! view is hidden), so what shows through is the window itself: the desktop
+//! behind the system's blur, the space's gradient and grain, and the
+//! translucent plate the underlay lays in the pane ([`super::underlay`]).
+//! The page paints no canvas of its own over that: a rail shaded into the
+//! plate, and its groups as panes of glass resting in it, each lit along
+//! its top edge ([`glass`]). So it wears the space's colours without naming
+//! one, and moves with them while the theme picker, open over it, is
+//! dragged.
+//!
+//! Alone in its tab the page takes the whole island and has no toolbar: its
+//! name heads the rail, and its top margin moves the window. Beside another
+//! tab in a split it sits under its pane's bar
+//! ([`SettingsModel::has_top_bar`]). Either way it is a rail of sections
+//! down its left and the section's real workspace, space, engine, shortcut
+//! and Chromium controls in grouped cards, two columns across wherever the
+//! pane has the room ([`Plan`]). The sidebar beside it stays live, so a
+//! layout chosen here is seen at once.
+//!
+//! The emblem and copy confirmation are the About sheet's
+//! ([`super::secant_about`]); the same restraint holds here. Icons are one
+//! monochrome family, and colour is the theme's accent on what is on, a
+//! space's own theme on its tile, and the dot of the engine drawing a tab.
+
+use std::rc::Rc;
+
+use secant::prelude::*;
+use secant::theme::Theme;
+use secant_kit::chrome::{CARD_RADIUS, Glyph, SpaceIcon, frame_gradient, glyph, phosphor};
+use uuid::Uuid;
+
+use super::secant_about::{
+    AboutModel, CHROMIUM_MAJOR, Craft, Mark, TAGLINE, Weight, button_label, counted, diagnostics_button, emblem, ico, live_dot, mark, ph, push_button, raised, raised_rim,
+    recessed, rule, version_pill,
+};
+use super::secant_sidebar::{Host, RootRequest};
+use crate::commands::{Command, Ordinal};
+use crate::state::{BROWSER, LibrarySection, PageEngine, WindowState, is_tangent_settings_url};
+
+/// The key a scrim behind Settings had while it was a sheet. A page has no
+/// scrim, so nothing is keyed with it; the overlay still names it among its
+/// claims.
+pub(crate) const BACKDROP: &str = "tangent-settings-backdrop";
+/// Key for the Settings page itself: the clear card over its pane. The
+/// overlay claims its rect.
+pub(crate) const PANEL: &str = "tangent-settings-panel";
+/// Corner radius of the Settings page: the island's own.
+pub(crate) const PANEL_RADIUS: f32 = CARD_RADIUS;
+
+const RAIL_WIDTH: f32 = 220.0;
+/// The rail as icons alone, on a page narrower than [`RAIL_FULL_FROM`].
+const RAIL_COMPACT: f32 = 52.0;
+const RAIL_FULL_FROM: f32 = 680.0;
+/// The rail's head (the emblem and the page's name) and the margin over it.
+const RAIL_HEAD: f32 = 36.0;
+const RAIL_TOP: f32 = 18.0;
+/// The quiet strip along the top of a page with no toolbar over it: a
+/// press there moves the window. Shallower than every top margin, so it
+/// covers nothing that takes a press.
+const DRAG_STRIP: f32 = 14.0;
+const DRAG_STRIP_KEY: &str = "settings-drag";
+/// The widest the content is set, centred in the room beside the rail.
+const MEASURE_MAX: f32 = 1040.0;
+/// The measure from which groups go two across.
+const TWO_UP_FROM: f32 = 680.0;
+/// Between two columns of groups, and between two cards of a grid.
+const COLUMN_GAP: f32 = 20.0;
+const GRID_GAP: f32 = 12.0;
+/// Between a section's groups down the page.
+const GROUP_GAP: f32 = 28.0;
+/// Where a row's text starts when an icon leads it: the rule under it
+/// starts there too.
+const ICON_ROW_TEXT: f32 = 14.0 + 16.0 + 11.0;
+
+/// How the page is laid out in the island it fills: the one place its
+/// widths are decided, so every section agrees on them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    /// The page's rect in the window: x, y, width, height.
+    rect: [f32; 4],
+    /// The rail is icons alone.
+    compact: bool,
+    /// The room on each side of the content.
+    gutter: f32,
+    /// The content's width.
+    measure: f32,
+    /// Groups go two across.
+    two_up: bool,
+}
+
+impl Plan {
+    /// The plan for `island` (x, y, width, height); an empty one (a model
+    /// made without a window) takes the window less its gutter.
+    fn of(island: [f32; 4], window_w: f32, window_h: f32) -> Self {
+        let rect = if island[2] > 0.0 && island[3] > 0.0 { island } else { [8.0, 8.0, (window_w - 16.0).max(320.0), (window_h - 16.0).max(240.0)] };
+        let compact = rect[2] < RAIL_FULL_FROM;
+        let detail = rect[2] - if compact { RAIL_COMPACT } else { RAIL_WIDTH };
+        let gutter = (detail * 0.045).clamp(20.0, 44.0).round();
+        let measure = (detail - 2.0 * gutter).clamp(160.0, MEASURE_MAX);
+        Plan { rect, compact, gutter, measure, two_up: measure >= TWO_UP_FROM }
+    }
+
+    fn rail(&self) -> f32 {
+        if self.compact { RAIL_COMPACT } else { RAIL_WIDTH }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsSection {
+    #[default]
+    General,
+    Spaces,
+    Shortcuts,
+    Engines,
+    Privacy,
+    About,
+}
+
+impl SettingsSection {
+    /// The rail's quiet groups, in order.
+    const GROUPS: [(&'static str, &'static [Self]); 3] = [
+        ("Workspace", &[Self::General, Self::Spaces, Self::Shortcuts]),
+        ("Web", &[Self::Engines, Self::Privacy]),
+        ("Tangent", &[Self::About]),
+    ];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Spaces => "spaces",
+            Self::Shortcuts => "shortcuts",
+            Self::Engines => "engines",
+            Self::Privacy => "privacy",
+            Self::About => "about",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Spaces => "Spaces",
+            Self::Shortcuts => "Shortcuts",
+            Self::Engines => "WebKit & Engines",
+            Self::Privacy => "Privacy & Chromium",
+            Self::About => "About",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::General => "How the sidebar sits beside your pages, and how this space looks.",
+            Self::Spaces => "Switch spaces, start a new one, or change how this one looks.",
+            Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
+            Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video.",
+            Self::Privacy => "Passwords, permissions, extensions and Chromium's own settings.",
+            Self::About => "This build, its engines, and what to paste into a bug report.",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::General => ph::GENERAL,
+            Self::Spaces => ph::SPACES,
+            Self::Shortcuts => ph::SHORTCUTS,
+            Self::Engines => ph::ENGINES,
+            Self::Privacy => ph::PRIVACY,
+            Self::About => ph::ABOUT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SettingsSpace {
+    pub id: Uuid,
+    pub name: String,
+    pub icon: String,
+    pub profile_name: String,
+    pub active: bool,
+    pub tab_count: usize,
+    /// The space's own look for its tile: its first seed on the kit's
+    /// manifold, in its appearance.
+    pub theme: ThemeSpec,
+}
+
+/// The tab in front of the window, as the engine section sees it. The
+/// engine command acts on that tab alone, so only [`FrontTab::Page`] can
+/// have an engine chosen for it here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrontTab {
+    /// Settings itself: a page of Tangent's own, which neither engine
+    /// draws. `beside` is the host of the page sharing a split with it.
+    Settings { beside: Option<String> },
+    /// A page, with Settings in the split's other pane. `web` is whether
+    /// WebKit can draw it: http or https, as the engine command requires.
+    Page { host: String, web: bool },
+}
+
+/// Snapshot of real browser state displayed in Tangent Settings.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SettingsModel {
+    /// The pane the page fills, in the window: x, y, width, height
+    /// ([`WindowState::tangent_settings_pane`]: the whole island, or the
+    /// page's pane of a split, following the sidebar as it resizes, hides
+    /// and comes back).
+    pub island: [f32; 4],
+    /// The pane has its own bar over the page (a split). Without one the
+    /// page is the whole card: all four corners are its own, and its top
+    /// margin moves the window.
+    pub has_top_bar: bool,
+    pub spaces: Vec<SettingsSpace>,
+    pub active_space_name: String,
+    pub sidebar_collapsed: bool,
+    pub sidebar_autohide: bool,
+    pub front: FrontTab,
+    /// The engine drawing the tab in front.
+    pub page_engine: PageEngine,
+    pub saved_tabs: usize,
+    pub about: AboutModel,
+}
+
+/// The host of `url` without its scheme, path or a leading `www.`.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// A space's theme for its tile: its first seed, projected as the overlay
+/// projects the frame's colour, without resolving (and caching) the
+/// space's whole window theme.
+fn tile_theme(theme: &crate::theme::SpaceTheme) -> ThemeSpec {
+    let seed = theme.seed_colors.first().map_or(Seed::new(0.18, 0.52, 280.0), |&color| {
+        let tone = crate::oklch::Oklch::from_hsla(color);
+        Seed::project(Oklch::new(tone.l, tone.c, tone.h_deg))
+    });
+    let appearance = match theme.appearance {
+        crate::theme::Appearance::Light => Appearance::Light,
+        crate::theme::Appearance::Dark => Appearance::Dark,
+    };
+    ThemeSpec { seed, appearance }
+}
+
+impl SettingsModel {
+    pub(crate) fn capture(state: &WindowState) -> Self {
+        let (island, has_top_bar) = state.tangent_settings_pane().unwrap_or_else(|| {
+            let sidebar_w: f32 = state.effective_sidebar_width().into();
+            let (left, top, right, bottom) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_w, 0.0);
+            ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
+        });
+        let active_space_id = state.active_space_id;
+        let spaces: Vec<SettingsSpace> = BROWSER.with(|b| {
+            let browser = b.borrow();
+            browser
+                .spaces
+                .iter()
+                .map(|sp| {
+                    let profile_name = browser
+                        .profiles
+                        .iter()
+                        .find(|p| p.key == sp.profile_id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| sp.profile_id.clone());
+                    let tab_count = state.tabs.iter().filter(|t| t.space_id == sp.id).count();
+                    SettingsSpace {
+                        id: sp.id,
+                        name: sp.name.clone(),
+                        icon: sp.icon.clone(),
+                        profile_name,
+                        active: Some(sp.id) == active_space_id,
+                        tab_count,
+                        theme: tile_theme(&sp.theme),
+                    }
+                })
+                .collect()
+        });
+        let active_space_name = spaces
+            .iter()
+            .find(|s| s.active)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Space".to_string());
+        Self {
+            island,
+            has_top_bar,
+            spaces,
+            active_space_name,
+            sidebar_collapsed: state.sidebar_collapsed,
+            sidebar_autohide: state.sidebar_autohide,
+            front: front_tab(state),
+            page_engine: state.page_engine,
+            saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
+            about: AboutModel::capture(state),
+        }
+    }
+}
+
+/// The tab in front: the page of a split whose other pane is Settings, read
+/// from the address the engine command itself reads; Settings otherwise.
+fn front_tab(state: &WindowState) -> FrontTab {
+    let active = state.active_tab_id.as_ref().and_then(|id| state.tabs.iter().find(|tab| &tab.key == id));
+    let on_settings = state.empty_state || state.url_text.is_empty() || is_tangent_settings_url(&state.url_text) || active.is_none_or(|tab| is_tangent_settings_url(&tab.url));
+    if on_settings {
+        let beside = state.split_panes().and_then(|panes| panes.into_iter().find(|tab| !is_tangent_settings_url(&tab.url)).map(|tab| host_of(&tab.url).to_string()));
+        FrontTab::Settings { beside }
+    } else {
+        FrontTab::Page { host: host_of(&state.url_text).to_string(), web: state.url_text.starts_with("https://") || state.url_text.starts_with("http://") }
+    }
+}
+
+// --- The glass ------------------------------------------------------------
+
+/// The About sheet's craft, set for a clear page over the space's own
+/// plate rather than for Thick glass. Every surface here is a wash, never a
+/// colour, so the space's gradient, its grain and the desktop behind them
+/// stay in view through all of it: a card is a thin pane of white (enough
+/// on a light space to lift off the plate, little enough to keep its tint),
+/// a plate a thicker one, a well a shade.
+fn page_craft(theme: &Theme) -> Craft {
+    let craft = Craft::of(theme);
+    if theme.dark {
+        Craft { card: Paint::white(0.06), card_rim: Paint::white(0.09), ..craft }
+    } else {
+        Craft {
+            card: Paint::white(0.50),
+            plate: Paint::white(0.84),
+            plate_hover: Paint::white(0.94),
+            plate_press: Paint::white(0.66),
+            ..craft
+        }
+    }
+}
+
+/// A pane's fill under the pointer and under a press: more of the same
+/// white, so it brightens as glass does and never greys.
+fn pane_hover(craft: &Craft) -> Paint {
+    if craft.dark { Paint::white(0.10) } else { Paint::white(0.70) }
+}
+
+fn pane_press(craft: &Craft) -> Paint {
+    if craft.dark { Paint::white(0.075) } else { Paint::white(0.40) }
+}
+
+/// The edge of a pane of glass under the light from above: a specular line
+/// along its top that is gone by its shoulders, and the faintest line where
+/// its foot meets the page.
+fn glass_rim(dark: bool) -> Gradient {
+    if dark {
+        Gradient::vertical().stop(0.0, Paint::white(0.22)).stop(0.3, Paint::white(0.08)).stop(1.0, Paint::white(0.045))
+    } else {
+        Gradient::vertical().stop(0.0, Paint::white(0.95)).stop(0.45, Paint::white(0.5)).stop(1.0, Paint::black(0.075))
+    }
+}
+
+/// Rest `el` in the page as a pane of glass: the card's wash, its lit rim,
+/// and the contact shadow that sets it down on the plate.
+fn glass(el: El, craft: &Craft) -> El {
+    el.fill(craft.card)
+        .hairline(glass_rim(craft.dark))
+        .border_place(BorderPlace::Inside)
+        .shadow(Shadow::drop(1.0, 3.0).paint(Paint::black(if craft.dark { 0.14 } else { 0.045 })))
+}
+
+/// The light along the page's top edge, as the kit's page card wears it.
+fn page_rim(dark: bool) -> Gradient {
+    let (light, strength) = if dark { (0.30, 0.81) } else { (0.95, 0.59) };
+    Gradient::vertical()
+        .stop(0.0, Paint::white(light * strength))
+        .stop(0.04, Paint::white(0.15 * light * strength))
+        .stop(0.4, Paint::Clear)
+        .stop(1.0, Paint::Clear)
+}
+
+// --- Parts ----------------------------------------------------------------
+
+/// A group: an optional quiet heading, its card (or cards), and an optional
+/// note under them.
+fn group(title: Option<&str>, body: El, note: Option<&str>) -> El {
+    column()
+        .fill_width()
+        .gap(8.0)
+        .children(title.map(|title| text(title).font_size(11.5).weight(600.0).ink(Ink::Quiet)))
+        .child(body)
+        .children(note.map(|note| text(note).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap()))
+}
+
+/// A card of `rows` with a rule between each, starting `inset` in.
+fn rows(craft: &Craft, inset: f32, rows: impl IntoIterator<Item = El>) -> El {
+    let mut list = glass(column().fill_width().radius(12.0).squircle().clip(), craft);
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            list = list.child(rule(craft, inset));
+        }
+        list = list.child(row);
+    }
+    list
+}
+
+/// A row's two lines of text: what it is, and a line about it.
+fn row_text(title: &str, detail: &str) -> El {
+    column()
+        .grow()
+        .min_width(0.0)
+        .gap(2.0)
+        .child(text(title).font_size(13.0).weight(500.0).ink(Ink::Primary))
+        .child(text(detail).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap())
+}
+
+/// A row that states a setting and ends in its control.
+fn setting_row(title: &str, detail: &str, trailing: El) -> El {
+    row().fill_width().min_height(52.0).padding_xy(14.0, 10.0).gap(14.0).align(Align::Center).child(row_text(title, detail)).child(trailing)
+}
+
+/// A row that goes somewhere: a monochrome icon, its text, an optional key
+/// hint, and a mark for where it leads ([`Mark::Caret`] further into
+/// Tangent, [`Mark::Out`] out to a page).
+fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
+    let wash = craft.wash;
+    row()
+        .fill_width()
+        .min_height(52.0)
+        .padding_xy(14.0, 10.0)
+        .gap(11.0)
+        .align(Align::Center)
+        .hover(move |s| s.fill(wash.rest))
+        .pressed(move |s| s.fill(wash.hover))
+        .animate_look(motion::SNAPPY)
+        .cursor(Cursor::Pointer)
+        .role(Role::Link)
+        .label(title)
+        .on_press(on_press)
+        .child(ico(icon, 16.0, Ink::Quiet))
+        .child(row_text(title, detail))
+        .children(keys.map(|keys| text(keys).font_size(12.0).letter_spacing(0.6).ink(Ink::Faint)))
+        .child(mark(leads, 13.0, Ink::Faint))
+}
+
+/// A switch: a track recessed into the card while off and filled with the
+/// theme's accent while on, and a knob that springs across it.
+fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&mut Act) + 'static) -> El {
+    let knob = el()
+        .key("knob")
+        .left(2.0)
+        .top(2.0)
+        .size(17.0, 17.0)
+        .radius(8.5)
+        .fill(Paint::Raw(Oklch::new(0.985, 0.0, 0.0), 1.0))
+        .shadows([Shadow::drop(0.0, 0.0).spread(0.5).paint(Paint::black(0.08)), Shadow::drop(1.0, 2.5).paint(Paint::black(0.30))])
+        .translate(if on { 15.0 } else { 0.0 }, 0.0)
+        .animate_look(Spring::new(0.30, 0.18))
+        .decorative();
+    let track = stack().size(36.0, 21.0).radius(10.5);
+    let track = if on {
+        track.fill(Tok::Accent).hairline(Paint::white(0.14)).border_place(BorderPlace::Inside).shadow(Shadow::inner(1.0, 2.0).paint(Paint::black(0.14)))
+    } else {
+        recessed(track, craft)
+    };
+    track
+        .key(format!("settings-switch-{}", label.to_lowercase().replace(' ', "-")))
+        .animate_look(motion::SNAPPY)
+        .cursor(Cursor::Pointer)
+        .role(Role::Switch)
+        .label(label)
+        .selected(on)
+        .on_press(on_toggle)
+        .child(knob)
+}
+
+/// One sculpted keycap: a body lit from above, a hard edge under it for the
+/// key's side, and a soft shadow where it meets the card.
+fn keycap(craft: &Craft, key: &str) -> El {
+    let dark = craft.dark;
+    let body = if dark {
+        Gradient::vertical().stop(0.0, Paint::white(0.17)).stop(1.0, Paint::white(0.09))
+    } else {
+        Gradient::vertical().stop(0.0, Paint::white(1.0)).stop(1.0, Paint::white(0.78))
+    };
+    row()
+        .height(21.0)
+        .min_width(21.0)
+        .padding_xy(if key.chars().count() > 1 { 6.0 } else { 0.0 }, 0.0)
+        .radius(5.5)
+        .squircle()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .fill(body)
+        .hairline(raised_rim(dark))
+        .border_place(BorderPlace::Inside)
+        .shadows([
+            Shadow::drop(1.0, 0.0).paint(Paint::black(if dark { 0.42 } else { 0.16 })),
+            Shadow::drop(2.0, 3.0).paint(craft.glaze.contact),
+            Shadow::inner(1.0, 0.0).paint(Paint::white(if dark { 0.10 } else { 0.9 })),
+        ])
+        .child(text(key).font_size(11.5).weight(550.0).ink(Ink::Quiet))
+        .decorative()
+}
+
+/// A chord as a run of keycaps.
+fn keycaps(craft: &Craft, caps: &[String]) -> El {
+    row().gap(3.0).align(Align::Center).children(caps.iter().map(|cap| keycap(craft, cap)))
+}
+
+/// The mark of a choice among a few: filled with the accent and checked
+/// when it is the one chosen, an empty ring otherwise.
+fn choice_mark(on: bool) -> El {
+    let ring = row().size(16.0, 16.0).radius(8.0).align(Align::Center).justify(Justify::Center).decorative();
+    if on {
+        ring.fill(Tok::Accent).shadow(Shadow::inner(1.0, 1.0).paint(Paint::white(0.22))).child(mark(Mark::Check, 11.0, Paint::white(0.96)))
+    } else {
+        ring.border(1.0, Ink::Faint).border_place(BorderPlace::Inside).opacity(0.7)
+    }
+}
+
+/// One of a few choices shown as cards side by side: the chosen one is
+/// raised off the page, the rest rest in it. `enabled` false leaves the
+/// card dimmed and takes its press away.
+fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El, on_press: impl Fn(&mut Act) + 'static) -> El {
+    let c = *craft;
+    let shell = column().grow().basis(0.0).min_width(0.0).padding(9.0).gap(10.0).radius(14.0).squircle().role(Role::Radio).label(label).selected(chosen);
+    let shell = if chosen {
+        raised(shell, craft)
+    } else {
+        glass(shell, craft)
+    };
+    let shell = if !enabled {
+        shell.opacity(0.5).disabled(true)
+    } else if chosen {
+        shell.cursor(Cursor::Pointer).on_press(on_press)
+    } else {
+        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).pressed(move |s| s.fill(pane_press(&c)).scale(0.99)).on_press(on_press)
+    };
+    shell.animate_look(motion::SNAPPY).child(body)
+}
+
+/// A space's icon at `size`, in the ink of whatever it sits on.
+fn space_icon(icon_spec: &SpaceIcon, size: f32) -> El {
+    match icon_spec {
+        SpaceIcon::Glyph(g) => icon(&glyph(*g)).size(size, size).ink(Ink::Primary).decorative(),
+        SpaceIcon::Emoji(e) => text(e.clone()).font_size(size * 0.95).decorative(),
+        SpaceIcon::Phosphor(name) => match phosphor(name) {
+            Some(shape) => icon(&shape).size(size, size).ink(Ink::Primary).decorative(),
+            None => icon(&glyph(Glyph::Globe)).size(size, size).ink(Ink::Primary).decorative(),
+        },
+    }
+}
+
+/// A space's tile: its icon on its own frame colour, lit like the app's.
+fn space_tile(craft: &Craft, space: &SettingsSpace, size: f32) -> El {
+    let theme = Theme::resolve(space.theme);
+    let icon_spec = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
+    row()
+        .size(size, size)
+        .radius((size * 0.29).round())
+        .squircle()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .fill(frame_gradient(&theme, 1.0))
+        .hairline(raised_rim(theme.dark))
+        .border_place(BorderPlace::Inside)
+        .shadow(Shadow::drop(1.0, 3.0).paint(craft.glaze.contact))
+        .theme(&theme)
+        .child(space_icon(&icon_spec, (size * 0.46).round()))
+}
+
+/// The row that opens the active space's theme picker.
+fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let open = host.clone();
+    // The space's own tile, in its own colours: what Customize will change.
+    let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(craft, space, 28.0));
+    let customize = push_button(craft, Weight::Quiet, 28.0, button_label("Customize…"))
+        .key("settings-open-theme")
+        .label("Customize Space Theme")
+        .on_press(move |_| open.request(RootRequest::OpenThemePicker));
+    setting_row(
+        "Space Theme",
+        &format!("Colour, gradient and grain for “{}”.", model.active_space_name),
+        row().gap(10.0).align(Align::Center).children(tile).child(customize),
+    )
+}
+
+/// Two groups side by side while the page has room for two columns, one
+/// over the other when it has not.
+fn pair(plan: &Plan, first: El, second: El) -> El {
+    if plan.two_up {
+        let cell = |content: El| column().grow().basis(0.0).min_width(0.0).child(content);
+        row().fill_width().gap(COLUMN_GAP).align(Align::Start).child(cell(first)).child(cell(second))
+    } else {
+        column().fill_width().gap(GROUP_GAP).child(first).child(second)
+    }
+}
+
+/// `cells` laid `across` to a line over the page's measure, every cell the
+/// same width (a short last line's too) at a height of its own.
+fn grid(plan: &Plan, across: usize, cells: impl IntoIterator<Item = El>) -> El {
+    let across = across.max(1);
+    let width = ((plan.measure - GRID_GAP * (across - 1) as f32) / across as f32).floor();
+    let mut cells = cells.into_iter().peekable();
+    let mut grid = column().fill_width().gap(GRID_GAP);
+    while cells.peek().is_some() {
+        grid = grid.child(row().fill_width().gap(GRID_GAP).children(cells.by_ref().take(across).map(|cell| cell.width(width))));
+    }
+    grid
+}
+
+/// An icon in a small well: what leads a card that goes somewhere or names
+/// an engine.
+fn icon_well(craft: &Craft, icon: &str, size: f32) -> El {
+    recessed(row().size(size, size).radius((size * 0.29).round()).squircle().align(Align::Center).justify(Justify::Center), craft)
+        .child(ico(icon, (size * 0.48).round(), Ink::Primary))
+        .decorative()
+}
+
+// --- General --------------------------------------------------------------
+
+/// The miniature window at full scale, and the sidebar in it.
+const MINI: (f32, f32) = (420.0, 190.0);
+const MINI_SIDEBAR: f32 = 104.0;
+
+/// A miniature of the window in the active space's own frame colour,
+/// `width` across: the sidebar pinned beside the page, or (`floating`) the
+/// page at full width with the sidebar away, sliding in over it while the
+/// pointer is on the card named `hover`.
+fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, hover: &str, width: f32) -> El {
+    let g = craft.glaze;
+    let dark = craft.dark;
+    // Everything in it is set at one scale and lands on the half point.
+    let scale = (width / MINI.0).clamp(0.5, 1.0);
+    let s = |points: f32| (points * scale * 2.0).round() / 2.0;
+    let ink = |alpha: f32| if dark { Paint::white(alpha) } else { Paint::black(alpha) };
+    let line = |percent: f32, height: f32, fill: Paint| el().width_pct(percent).height(s(height)).radius(s(height / 2.0)).fill(fill).decorative();
+    let tile = || el().grow().height(s(20.0)).radius(s(5.5)).fill(g.tile).decorative();
+    let tab = |percent: f32, selected: bool| {
+        let tab = row()
+            .fill_width()
+            .height(s(16.0))
+            .padding_xy(s(5.0), 0.0)
+            .gap(s(5.0))
+            .radius(s(5.0))
+            .align(Align::Center)
+            .child(el().size(s(7.0), s(7.0)).radius(s(2.5)).fill(ink(if selected { 0.34 } else { 0.16 })))
+            .child(line(percent, 4.0, ink(if selected { 0.30 } else { 0.12 })));
+        if selected { tab.fill(g.row_selected) } else { tab }
+    };
+    let lights = row().gap(s(4.0)).margin_sides([s(1.0), s(1.0), 0.0, s(6.0)]).children((0..3).map(|_| el().size(s(6.0), s(6.0)).radius(s(3.0)).fill(ink(0.20))));
+    let tabs = column()
+        .width(s(MINI_SIDEBAR))
+        .padding(s(8.0))
+        .gap(s(3.0))
+        .child(lights)
+        .child(row().fill_width().gap(s(4.0)).margin_sides([0.0, 0.0, 0.0, s(5.0)]).child(tile()).child(tile()).child(tile()))
+        .child(tab(62.0, true))
+        .child(tab(74.0, false))
+        .child(tab(48.0, false))
+        .child(tab(66.0, false))
+        .decorative();
+    let block = || el().grow().fill_height().radius(s(6.0)).fill(ink(0.05));
+    let page = column()
+        .radius(s(7.0))
+        .squircle()
+        .clip()
+        .fill(if dark { Paint::Raw(Oklch::new(0.155, 0.006, cx.theme().surface.h_deg), 1.0) } else { Paint::white(0.98) })
+        .hairline(ink(0.08))
+        .border_place(BorderPlace::Inside)
+        .child(row().fill_width().height(s(18.0)).align(Align::Center).justify(Justify::Center).child(line(36.0, 7.0, ink(0.07))))
+        .child(
+            column()
+                .grow()
+                .fill_width()
+                .padding_sides([s(16.0), s(7.0), s(16.0), s(13.0)])
+                .gap(s(6.0))
+                .child(line(40.0, 8.0, ink(0.15)))
+                .child(line(84.0, 4.0, ink(0.07)))
+                .child(line(62.0, 4.0, ink(0.07)))
+                .child(row().grow().fill_width().gap(s(8.0)).margin_sides([0.0, s(5.0), 0.0, 0.0]).child(block()).child(block()).child(block())),
+        )
+        .decorative();
+    let window = stack()
+        .fill_width()
+        .height(s(MINI.1))
+        .radius(9.0)
+        .squircle()
+        .clip()
+        .fill(frame_gradient(cx, 1.0))
+        .hairline(raised_rim(dark))
+        .border_place(BorderPlace::Inside)
+        .decorative();
+    let edge = s(6.0);
+    if floating {
+        let drawer = tabs
+            .left(edge)
+            .top(edge)
+            .bottom(edge)
+            .radius(s(7.0))
+            .squircle()
+            .fill(frame_gradient(cx, 1.0))
+            .hairline(raised_rim(dark))
+            .border_place(BorderPlace::Inside)
+            .shadow(Shadow::drop(2.0, 10.0).paint(Paint::black(if dark { 0.5 } else { 0.22 })))
+            // Away at rest, as the real one is; under the pointer it comes in.
+            .translate(-(s(MINI_SIDEBAR) + 20.0), 0.0)
+            .group_hover(hover, |s| s.translate(0.0, 0.0))
+            .animate_look(Spring::new(0.34, 0.10));
+        window.child(page.left(edge).top(edge).right(edge).bottom(edge)).child(drawer)
+    } else {
+        window.child(row().inset(0.0).child(tabs).child(page.grow().margin_sides([0.0, edge, edge, edge])))
+    }
+}
+
+fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    // A layout card's own padding is 9 a side.
+    let preview_width = (plan.measure - GRID_GAP) / 2.0 - 18.0;
+    let layout = |title: &str, caption: &str, floating: bool| {
+        let chosen = model.sidebar_autohide == floating;
+        let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
+        let pick = host.clone();
+        let name = if floating { "settings-layout-autohide" } else { "settings-layout-pinned" };
+        let caption = row()
+            .fill_width()
+            .padding_sides([5.0, 0.0, 4.0, 3.0])
+            .gap(8.0)
+            .align(Align::Center)
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.0)
+                    .gap(2.0)
+                    .child(text(title).font_size(13.5).weight(600.0).ink(Ink::Primary))
+                    .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
+            )
+            .child(choice_mark(chosen));
+        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, floating, name, preview_width)).child(caption);
+        // Choosing a layout shows it: the mode changes if it must, and a
+        // sidebar that was put away comes back wearing it.
+        choice_card(&craft, &format!("{title} sidebar"), chosen, true, body, move |_| {
+            if change_mode {
+                pick.request(RootRequest::ToggleSidebarAutoHide);
+            }
+            if collapsed {
+                pick.request(RootRequest::Command(Command::ToggleSidebar));
+            }
+        })
+        .key(name)
+        .group(name)
+    };
+    let layouts = row()
+        .fill_width()
+        .gap(GRID_GAP)
+        .role(Role::RadioGroup)
+        .label("Sidebar layout")
+        .child(layout("Pinned", "Tabs stay beside the page", false))
+        .child(layout("Auto-Hide", "Slides in from the left edge", true));
+
+    let toggle = host.clone();
+    let show_sidebar = setting_row(
+        "Show Sidebar",
+        "Put it away for a full-width page, and bring it back the same way.",
+        row()
+            .gap(12.0)
+            .align(Align::Center)
+            .children(Chord::bound(Command::ToggleSidebar).map(|chord| keycaps(&craft, &chord.caps)))
+            .child(switch(&craft, !model.sidebar_collapsed, "Show Sidebar", move |_| toggle.request(RootRequest::Command(Command::ToggleSidebar)))),
+    );
+    let controls = column()
+        .key("settings-general-controls")
+        .fill_width()
+        .gap(22.0)
+        .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
+        .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
+
+    let (overview, downloads, history) = (host.clone(), host.clone(), host.clone());
+    let jumps = rows(
+        &craft,
+        ICON_ROW_TEXT,
+        [
+            link_row(&craft, ph::SPACES, "Spaces Overview", "Every space and its tabs, side by side.", None, Mark::Caret, move |_| {
+                overview.request(RootRequest::OpenLibrary(LibrarySection::Spaces))
+            }),
+            link_row(&craft, ph::DOWNLOADS, "Downloads & Media", "Recent downloads and saved media.", Chord::glyphs(Command::Downloads), Mark::Caret, move |_| {
+                downloads.request(RootRequest::Command(Command::Downloads))
+            }),
+            link_row(&craft, ph::HISTORY, "History", "Search and reopen pages you have visited.", Chord::glyphs(Command::History), Mark::Caret, move |_| {
+                history.request(RootRequest::Command(Command::History))
+            }),
+        ],
+    );
+    let jumps = group(Some("Jump To"), jumps, None).key("settings-general-jumps");
+
+    column()
+        .fill_width()
+        .gap(GROUP_GAP)
+        .child(group(Some("Sidebar"), layouts, None))
+        .child(pair(plan, controls, jumps))
+}
+
+// --- Spaces ---------------------------------------------------------------
+
+const SPACE_CARD_HEIGHT: f32 = 76.0;
+
+/// The mark of the space this window is showing: the theme's accent, said
+/// in a word.
+fn active_pill(theme: &Theme) -> El {
+    row()
+        .height(20.0)
+        .padding_sides([7.0, 0.0, 9.0, 0.0])
+        .gap(5.0)
+        .radius(10.0)
+        .align(Align::Center)
+        .fill(Paint::Raw(theme.accent, if theme.dark { 0.20 } else { 0.13 }))
+        .child(el().size(5.0, 5.0).radius(2.5).fill(Tok::Accent))
+        .child(text("Active").font_size(11.0).weight(600.0).ink(Ink::Primary))
+        .decorative()
+}
+
+/// Deterministic soft hue for a profile pill so spaces sharing a profile
+/// wear the same flat badge and distinct profiles read apart at a glance.
+fn profile_pill_hue(name: &str) -> f32 {
+    const HUES: [f32; 6] = [245.0, 160.0, 295.0, 48.0, 200.0, 355.0];
+    let hash = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    HUES[(hash as usize) % HUES.len()]
+}
+
+fn profile_pill(profile_name: &str, dark: bool) -> El {
+    let hue = profile_pill_hue(profile_name);
+    let fill = if dark {
+        Paint::Raw(Oklch::new(0.74, 0.13, hue), 0.18)
+    } else {
+        Paint::Raw(Oklch::new(0.55, 0.15, hue), 0.13)
+    };
+    let ink = if dark {
+        Paint::Raw(Oklch::new(0.86, 0.08, hue), 0.92)
+    } else {
+        Paint::Raw(Oklch::new(0.36, 0.11, hue), 0.92)
+    };
+    row()
+        .height(18.0)
+        .padding_sides([6.0, 0.0, 7.0, 0.0])
+        .gap(4.0)
+        .radius(9.0)
+        .align(Align::Center)
+        .min_width(0.0)
+        .fill(fill)
+        .child(ico(ph::PROFILE, 11.0, ink.clone()))
+        .child(text(profile_name.to_string()).font_size(11.0).weight(500.0).ink(ink).truncate())
+}
+
+fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) -> El {
+    let c = *craft;
+    let (switch_to, id) = (host.clone(), space.id);
+    let profile = profile_pill(&space.profile_name, craft.dark);
+    let facts = column()
+        .grow()
+        .min_width(0.0)
+        .gap(6.0)
+        .child(text(space.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
+        .child(
+            row()
+                .gap(8.0)
+                .align(Align::Center)
+                .child(profile)
+                .child(text(counted(space.tab_count, "tab", "tabs")).font_size(11.5).ink(Ink::Faint)),
+        );
+    let shell = row()
+        .key(format!("settings-space-{}", space.id))
+        .height(SPACE_CARD_HEIGHT)
+        .padding_sides([13.0, 0.0, 14.0, 0.0])
+        .gap(13.0)
+        .align(Align::Center)
+        .radius(14.0)
+        .squircle();
+    let shell = if space.active {
+        raised(shell, craft)
+    } else {
+        glass(shell, craft).hover(move |s| s.fill(pane_hover(&c))).pressed(move |s| s.fill(pane_press(&c)).scale(0.99))
+    };
+    let trailing = if space.active { active_pill(cx.theme()) } else { mark(Mark::Caret, 13.0, Ink::Faint) };
+    shell
+        .animate_look(motion::SNAPPY)
+        .cursor(Cursor::Pointer)
+        .role(Role::Button)
+        .label(format!("Switch to {}", space.name))
+        .selected(space.active)
+        // The tab stays where it is, in its own space.
+        .on_press(move |_| switch_to.request(RootRequest::SwitchSpace(id)))
+        .child(space_tile(craft, space, 48.0))
+        .child(facts)
+        .child(trailing)
+}
+
+fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let (create, retheme) = (host.clone(), host.clone());
+    let new_space = push_button(&craft, Weight::Raised, 30.0, row().gap(6.0).align(Align::Center).child(mark(Mark::Plus, 12.0, Ink::Primary)).child(button_label("New Space")))
+        .key("settings-new-space")
+        .label("New Space")
+        .on_press(move |_| create.request(RootRequest::Command(Command::NewSpace)));
+    // The active space's own tile on the button: what Customize will change.
+    let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(&craft, space, 18.0));
+    let customize = push_button(&craft, Weight::Quiet, 30.0, row().gap(7.0).align(Align::Center).children(tile).child(button_label("Customize Theme…")))
+        .key("settings-open-theme")
+        .label("Customize Space Theme")
+        .on_press(move |_| retheme.request(RootRequest::OpenThemePicker));
+    let summary = column()
+        .grow()
+        .min_width(0.0)
+        .gap(2.0)
+        .child(text(counted(model.spaces.len(), "Space", "Spaces")).font_size(13.5).weight(600.0).ink(Ink::Primary))
+        .child(text(format!("This window is showing “{}”.", model.active_space_name)).font_size(12.0).ink(Ink::Faint).truncate());
+    let buttons = row().gap(8.0).align(Align::Center).child(customize).child(new_space);
+    // Beside the count while there is room; under it on a narrow page.
+    let actions = if plan.measure >= 500.0 {
+        row().key("settings-spaces-actions").fill_width().gap(12.0).align(Align::Center).child(summary).child(buttons)
+    } else {
+        column().key("settings-spaces-actions").fill_width().gap(12.0).child(row().fill_width().child(summary)).child(buttons)
+    };
+
+    let cards = grid(plan, if plan.two_up { 2 } else { 1 }, model.spaces.iter().map(|space| space_card(cx, &craft, space, host)));
+    column()
+        .fill_width()
+        .gap(18.0)
+        .child(actions)
+        .child(group(None, cards, Some("Choosing a space switches this window to it. Each space keeps its own tabs and theme, in the profile it names.")))
+}
+
+// --- Shortcuts ------------------------------------------------------------
+
+/// A key chord as keycaps, one string a cap.
+struct Chord {
+    caps: Vec<String>,
+}
+
+impl Chord {
+    /// The glyphs of the key Tangent's command table binds to `command`,
+    /// if it binds one: the table is the one authority for its own keys.
+    fn glyphs(command: Command) -> Option<String> {
+        crate::commands::row(command).key.map(|key| key.glyphs())
+    }
+
+    /// One cap a glyph. Tab's arrow is in no face the page is set in, so
+    /// its cap is lettered the way the key itself is.
+    fn of(glyphs: &str) -> Chord {
+        let cap = |glyph: char| if glyph == '⇥' { "tab".to_string() } else { glyph.to_string() };
+        Chord { caps: glyphs.chars().map(cap).collect() }
+    }
+
+    fn bound(command: Command) -> Option<Chord> {
+        Self::glyphs(command).map(|glyphs| Chord::of(&glyphs))
+    }
+
+    /// The nine keys of an ordinal command whose first is `first` (say
+    /// `⌃1`): its modifiers, then one cap for the run of digits.
+    fn digits(first: &str) -> Chord {
+        let mut caps: Vec<String> = first.chars().filter(|c| !c.is_ascii_digit()).map(String::from).collect();
+        caps.push("1 – 9".to_string());
+        Chord { caps }
+    }
+}
+
+/// A shortcut row's label and chord.
+type Shortcut = (String, Chord);
+
+/// A command the table binds, under the table's own title for it. A
+/// command it no longer binds yields no row, so the page cannot go stale.
+fn bound(command: Command) -> Option<Shortcut> {
+    Some((crate::commands::row(command).label_str().to_string(), Chord::bound(command)?))
+}
+
+/// A key Chromium's own menu owns and Tangent leaves in place.
+fn chromium(label: &str, glyphs: &str) -> Option<Shortcut> {
+    Some((label.to_string(), Chord::of(glyphs)))
+}
+
+fn shortcut_group(craft: &Craft, title: &str, shortcuts: impl IntoIterator<Item = Option<Shortcut>>) -> El {
+    let list = shortcuts.into_iter().flatten().map(|(label, chord)| {
+        row()
+            .fill_width()
+            .height(38.0)
+            .padding_xy(14.0, 0.0)
+            .gap(12.0)
+            .align(Align::Center)
+            .role(Role::Group)
+            .label(format!("{label}, {}", chord.caps.concat()))
+            .child(text(label).font_size(13.0).ink(Ink::Primary).grow())
+            .child(keycaps(craft, &chord.caps))
+    });
+    group(Some(title), rows(craft, 14.0, list), None).key(format!("settings-keys-{}", title.to_lowercase().replace([' ', '&'], "")))
+}
+
+fn shortcuts_body(cx: &Cx, plan: &Plan) -> El {
+    let craft = page_craft(cx.theme());
+    let space_keys = Chord::glyphs(Command::SelectSpace(Ordinal::Nth(0))).map(|first| ("Switch to Space 1 – 9".to_string(), Chord::digits(&first)));
+    let navigation = shortcut_group(
+        &craft,
+        "Navigation",
+        [
+            chromium("New Tab", "⌘T"),
+            chromium("Open Location", "⌘L"),
+            chromium("Reload Page", "⌘R"),
+            chromium("Find in Page", "⌘F"),
+            bound(Command::History),
+        ],
+    );
+    let tabs = shortcut_group(
+        &craft,
+        "Tabs & Splits",
+        [
+            chromium("Close Tab", "⌘W"),
+            chromium("Reopen Closed Tab", "⇧⌘T"),
+            bound(Command::NextTab),
+            bound(Command::PreviousTab),
+            Some(("Select Tab 1 – 9".to_string(), Chord::digits("⌘1"))),
+            bound(Command::AddSplitView),
+            bound(Command::SeparateSplit),
+            bound(Command::SwapSplitSides),
+            bound(Command::FocusOtherPane),
+        ],
+    );
+    let spaces = shortcut_group(&craft, "Spaces", [space_keys]);
+    let chrome = shortcut_group(
+        &craft,
+        "Chrome",
+        [bound(Command::ToggleSidebar), bound(Command::Downloads), chromium("Settings", "⌘,"), chromium("Developer Tools", "⌥⌘I")],
+    );
+    // Two columns of near equal length (nine rows and ten), so every key is
+    // on one screen; down one column in reading order on a narrow page.
+    let stacked = |first: El, second: El| column().fill_width().gap(GROUP_GAP - 4.0).child(first).child(second);
+    if plan.two_up {
+        pair(plan, stacked(navigation, chrome), stacked(tabs, spaces))
+    } else {
+        column().fill_width().gap(GROUP_GAP - 4.0).child(navigation).child(tabs).child(spaces).child(chrome)
+    }
+}
+
+// --- WebKit & Engines -----------------------------------------------------
+
+/// One thing an engine is for, as a quiet chip.
+fn trait_chip(craft: &Craft, name: &str) -> El {
+    row()
+        .height(21.0)
+        .padding_xy(8.0, 0.0)
+        .radius(10.5)
+        .align(Align::Center)
+        .fill(craft.wash.rest)
+        .hairline(craft.wash.rim)
+        .border_place(BorderPlace::Inside)
+        .child(text(name).font_size(11.0).weight(500.0).ink(Ink::Quiet))
+        .decorative()
+}
+
+/// A fact about the tab: its name, and what holds of it.
+fn fact_row(label: &str, value: El) -> El {
+    row()
+        .fill_width()
+        .min_height(40.0)
+        .padding_xy(14.0, 9.0)
+        .gap(12.0)
+        .align(Align::Center)
+        .child(text(label).font_size(12.5).ink(Ink::Faint).grow())
+        .child(value)
+}
+
+fn fact_value(value: impl Into<String>) -> El {
+    text(value).font_size(12.5).weight(500.0).ink(Ink::Quiet).truncate()
+}
+
+fn engines_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    // The page the engine command acts on, if the tab in front is one.
+    // Settings itself is Tangent's own page, which neither engine draws.
+    let (page, web) = match &model.front {
+        FrontTab::Page { host, web } => (Some(host.as_str()), *web),
+        FrontTab::Settings { .. } => (None, false),
+    };
+    let on_webkit = page.is_some() && model.page_engine == PageEngine::WebKit;
+    let engine = |name: &str, short: &str, standing: &str, icon: &str, about: &str, traits: [&str; 3], webkit: bool| {
+        let drawing = page.is_some() && on_webkit == webkit;
+        // The toggle is the engine command itself; it only takes a tab to
+        // WebKit from an http(s) page, so only then is that card live.
+        let reachable = page.is_some() && (drawing || !webkit || web);
+        let head = row()
+            .fill_width()
+            .gap(12.0)
+            .align(Align::Center)
+            .child(icon_well(&craft, icon, 40.0))
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.0)
+                    .gap(2.0)
+                    .child(text(name).font_size(15.0).weight(600.0).ink(Ink::Primary).truncate())
+                    .child(text(standing).font_size(12.0).ink(Ink::Faint).truncate()),
+            )
+            .child(choice_mark(drawing));
+        let state = |live: bool, line: String, strong: bool| {
+            row()
+                .grow()
+                .min_width(0.0)
+                .gap(7.0)
+                .align(Align::Center)
+                .child(live_dot(&craft, live))
+                .child(text(line).font_size(12.0).weight(if strong { 550.0 } else { 450.0 }).ink(if strong { Ink::Primary } else { Ink::Faint }).truncate())
+        };
+        let idle = if page.is_some() { "Standing by" } else { "For web pages" };
+        let status = if drawing {
+            row().fill_width().min_height(26.0).align(Align::Center).child(state(true, format!("Drawing {}", page.unwrap_or_default()), true))
+        } else if reachable {
+            // The card is the control; this says what its press does.
+            let action = raised(row().height(26.0).padding_sides([11.0, 0.0, 7.0, 0.0]).gap(3.0).radius(13.0).align(Align::Center), &craft)
+                .child(text(format!("Switch to {short}")).font_size(12.0).weight(550.0).ink(Ink::Primary))
+                .child(mark(Mark::Caret, 11.0, Ink::Quiet))
+                .decorative();
+            row().fill_width().min_height(26.0).gap(10.0).align(Align::Center).child(state(false, idle.to_string(), false)).child(action)
+        } else {
+            row().fill_width().min_height(26.0).align(Align::Center).child(state(false, idle.to_string(), false))
+        };
+        // The two cards stand the same height, and each sets its status on
+        // its foot: the room a shorter one has left goes above its rule.
+        let body = column()
+            .fill_width()
+            .grow()
+            .shrink(0.0)
+            .padding_sides([6.0, 5.0, 6.0, 4.0])
+            .gap(13.0)
+            .child(head)
+            .child(text(about).font_size(12.5).line_height(1.42).ink(Ink::Quiet).wrap())
+            .child(row().fill_width().gap(6.0).wrap().children(traits.into_iter().map(|name| trait_chip(&craft, name))))
+            .child(el().grow().decorative())
+            .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], craft.rule()).decorative())
+            .child(status);
+        let switch_engine = host.clone();
+        choice_card(&craft, &format!("{short} for this tab"), drawing, reachable, body, move |_| {
+            if !drawing {
+                switch_engine.request(RootRequest::Command(Command::ToggleWebKit));
+            }
+        })
+        .key(if webkit { "settings-engine-webkit" } else { "settings-engine-chromium" })
+    };
+    let chromium = engine(
+        &format!("Chromium {CHROMIUM_MAJOR}"),
+        "Chromium",
+        "The default, for every tab",
+        ph::CHROMIUM,
+        "Draws every tab unless told otherwise: extensions, DevTools and the whole web platform.",
+        ["Extensions", "DevTools", "Web platform"],
+        false,
+    );
+    let webkit = engine(
+        "Apple WebKit",
+        "WebKit",
+        "With FairPlay, chosen per tab",
+        ph::WEBKIT,
+        "Hardware-protected playback for Netflix, Apple TV+ and other DRM streams, decoded by the system at full resolution.",
+        ["FairPlay", "Hardware decoding", "Full resolution"],
+        true,
+    );
+    // Side by side while each has room for its own lines.
+    let cards = if plan.measure >= 520.0 { row().fill_width().gap(GRID_GAP) } else { column().fill_width().gap(GRID_GAP) };
+    let cards = cards.role(Role::RadioGroup).label("Engine for this tab").child(chromium).child(webkit);
+
+    let note = match (&model.front, web, on_webkit) {
+        (FrontTab::Settings { beside: Some(beside) }, ..) => Some(format!(
+            "Settings is Tangent's own page, so neither engine draws it. Click {beside} beside it to choose that page's engine here."
+        )),
+        (FrontTab::Settings { beside: None }, ..) => Some(
+            "Settings is Tangent's own page, so neither engine draws it. WebKit FairPlay is chosen per web page: from Site Settings in its address bar, or “Play with WebKit” in the Command Bar."
+                .to_string(),
+        ),
+        (FrontTab::Page { .. }, false, false) => Some("This page is not on the web, so Chromium draws it. WebKit takes over on http and https pages.".to_string()),
+        _ => None,
+    };
+
+    let drawn_by = match page {
+        Some(_) => {
+            let name = if on_webkit { "WebKit FairPlay".to_string() } else { format!("Chromium {CHROMIUM_MAJOR}") };
+            row().gap(7.0).align(Align::Center).child(live_dot(&craft, true)).child(fact_value(name))
+        }
+        None => row().gap(7.0).align(Align::Center).child(live_dot(&craft, true)).child(fact_value("Tangent")),
+    };
+    let can_webkit = match page {
+        Some(_) if web => "Yes",
+        Some(_) => "Web pages only",
+        None => "Web pages only",
+    };
+    let this_tab = rows(
+        &craft,
+        14.0,
+        [
+            fact_row("Page", fact_value(page.unwrap_or("Tangent Settings"))),
+            fact_row("Drawn by", drawn_by),
+            fact_row("WebKit can draw it", fact_value(can_webkit)),
+        ],
+    );
+    let note_row = |icon: &str, title: &str, detail: &str| {
+        row().fill_width().min_height(60.0).padding_xy(14.0, 11.0).gap(11.0).align(Align::Center).child(ico(icon, 16.0, Ink::Quiet)).child(row_text(title, detail))
+    };
+    let switching = rows(
+        &craft,
+        ICON_ROW_TEXT,
+        [
+            note_row(ph::HISTORY, "Switching Reloads the Page", "The page loads again in the other engine, in the same tab."),
+            note_row(ph::GENERAL, "From Any Web Page", "Site Settings in the address bar, or “Play with WebKit” in the Command Bar."),
+        ],
+    );
+
+    column()
+        .fill_width()
+        .gap(GROUP_GAP)
+        .child(group(Some("Engine for This Tab"), cards, note.as_deref()))
+        .child(pair(plan, group(Some("This Tab"), this_tab, None), group(Some("Switching"), switching, None)))
+}
+
+// --- Privacy & Chromium ---------------------------------------------------
+
+const SURFACE_CARD_HEIGHT: f32 = 78.0;
+
+/// Chromium's own settings page. Bare `chrome://settings` is this page
+/// ([`is_tangent_settings_url`]), so the engine's is asked for by a query
+/// that address does not carry.
+pub(crate) const CHROMIUM_SETTINGS: &str = "chrome://settings/?chromium=1";
+
+/// One of Chromium's own pages, as a card that opens it.
+fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: impl Fn(&mut Act) + 'static) -> El {
+    let c = *craft;
+    let card = row()
+        .height(SURFACE_CARD_HEIGHT)
+        .padding_sides([14.0, 0.0, 15.0, 0.0])
+        .gap(13.0)
+        .align(Align::Center)
+        .radius(14.0)
+        .squircle();
+    glass(card, craft)
+        .hover(move |s| s.fill(pane_hover(&c)))
+        .pressed(move |s| s.fill(pane_press(&c)).scale(0.99))
+        .animate_look(motion::SNAPPY)
+        .cursor(Cursor::Pointer)
+        .role(Role::Link)
+        .label(title)
+        .on_press(on_press)
+        .child(icon_well(craft, icon, 38.0))
+        .child(
+            column()
+                .grow()
+                .min_width(0.0)
+                .gap(3.0)
+                .child(text(title).font_size(13.5).weight(600.0).ink(Ink::Primary).truncate())
+                .child(text(detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap().max_lines(2)),
+        )
+        .child(mark(Mark::Out, 14.0, Ink::Faint))
+}
+
+fn privacy_body(cx: &Cx, plan: &Plan, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
+        let open = host.clone();
+        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
+    };
+    let across = if plan.two_up { 2 } else { 1 };
+    column()
+        .fill_width()
+        .gap(GROUP_GAP)
+        .child(group(
+            Some("Privacy"),
+            grid(
+                plan,
+                across,
+                [
+                    page(ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, payment methods and addresses.", "chrome://password-manager"),
+                    page(ph::PRIVACY, "Privacy & Security", "Cookies, Safe Browsing, secure DNS and tracking.", "chrome://settings/privacy"),
+                    page(ph::PERMISSIONS, "Site Permissions", "Camera, microphone, location, notifications and pop-ups.", "chrome://settings/content"),
+                    page(ph::CLEAR, "Clear Browsing Data", "Delete cached files, cookies and history.", "chrome://settings/clearBrowserData"),
+                ],
+            ),
+            None,
+        ))
+        .child(group(
+            Some("Chromium"),
+            grid(
+                plan,
+                across,
+                [
+                    page(ph::EXTENSIONS, "Extensions", "Inspect, turn off or remove installed extensions.", "chrome://extensions"),
+                    page(ph::ADVANCED, "Full Chromium Settings", "Everything else the engine lets you change.", CHROMIUM_SETTINGS),
+                ],
+            ),
+            Some("Each of these opens Chromium's own page in a new tab."),
+        ))
+}
+
+// --- About ----------------------------------------------------------------
+
+fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let roomy = plan.measure >= 520.0;
+    let name = column()
+        .grow()
+        .min_width(0.0)
+        .gap(if roomy { 5.0 } else { 3.0 })
+        .child(text("Tangent").font_size(if roomy { 30.0 } else { 22.0 }).weight(680.0).letter_spacing(-0.5).ink(Ink::Primary))
+        .child(text(TAGLINE).font_size(if roomy { 13.5 } else { 12.5 }).ink(Ink::Faint).truncate());
+    let identity = row()
+        .fill_width()
+        .padding(if roomy { 24.0 } else { 16.0 })
+        .gap(if roomy { 22.0 } else { 14.0 })
+        .align(Align::Center)
+        .child(emblem(cx, if roomy { 84.0 } else { 52.0 }))
+        .child(name)
+        .child(version_pill(cx, &model.about, "settings-version-pill"));
+
+    let open_about = host.clone();
+    let about_sheet = push_button(&craft, Weight::Quiet, 32.0, button_label("About Tangent…"))
+        .key("settings-open-about")
+        .label("Open About Tangent")
+        .on_press(move |_| open_about.request(RootRequest::OpenAbout));
+    let report = rows(
+        &craft,
+        14.0,
+        [
+            setting_row("Bug Report", "This build, its engines and the session's size, ready to paste.", diagnostics_button(cx, &model.about, "settings-copy-diagnostics")),
+            setting_row("About Tangent", "The compact sheet the Tangent menu opens.", about_sheet),
+        ],
+    );
+
+    let session = format!("{} · {} · {}", counted(model.spaces.len(), "space", "spaces"), counted(model.about.tab_count, "open tab", "open tabs"), counted(model.saved_tabs, "saved tab", "saved tabs"));
+    column()
+        .fill_width()
+        .gap(GROUP_GAP)
+        .child(rows(&craft, 14.0, [identity]))
+        .child(pair(plan, group(Some("Build"), build_card(&craft, &model.about), Some(&session)), group(Some("Diagnostics"), report, None)))
+}
+
+/// The build as the About sheet's spec card states it, set in the page's
+/// glass: its engines (and whether FairPlay is drawing the tab), its
+/// renderer and the machine it runs on.
+fn build_card(craft: &Craft, about: &AboutModel) -> El {
+    let fairplay = row()
+        .gap(6.0)
+        .align(Align::Center)
+        .role(Role::Group)
+        .label(if about.webkit_active { "WebKit FairPlay is drawing this tab" } else { "WebKit FairPlay is ready" })
+        .child(live_dot(craft, about.webkit_active))
+        .child(fact_value("WebKit FairPlay"))
+        .child(text(if about.webkit_active { "Active" } else { "Ready" }).font_size(12.5).ink(Ink::Faint));
+    let engines = column().gap(5.0).align(Align::End).child(fact_value(format!("Chromium {CHROMIUM_MAJOR}"))).child(fairplay);
+    let machine = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let arch = format!("{} · {machine}", about.arch);
+    let mono = Span { font: Some(Font::Mono), ..Span::new(arch.len() - machine.len()..arch.len()) };
+    rows(
+        craft,
+        14.0,
+        [
+            fact_row("Engines", engines),
+            fact_row("Renderer", fact_value("Secant · Metal")),
+            fact_row("Architecture", rich_text(arch, vec![mono]).font_size(12.5).weight(500.0).ink(Ink::Quiet)),
+        ],
+    )
+}
+
+// --- The page -------------------------------------------------------------
+
+/// The page's name at the head of its rail: the emblem, and the word while
+/// the rail has room for it. Alone in its tab the page has no toolbar, so
+/// this bare head moves the window as a title bar does.
+fn rail_head(cx: &Cx, plan: &Plan, has_top_bar: bool) -> El {
+    let head = row().key("settings-rail-head").fill_width().height(RAIL_HEAD).gap(9.0).align(Align::Center);
+    let head = if plan.compact {
+        head.justify(Justify::Center).child(emblem(cx, 22.0))
+    } else {
+        head.padding_xy(8.0, 0.0).child(emblem(cx, 22.0)).child(text("Settings").font_size(15.0).weight(650.0).letter_spacing(-0.2).ink(Ink::Primary))
+    };
+    if has_top_bar { head } else { head.window_drag() }
+}
+
+fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: SettingsSection, section: State<SettingsSection>) -> El {
+    let c = *craft;
+    let compact = plan.compact;
+    let item = |which: SettingsSection| {
+        let on = which == active;
+        let plate = on.then(|| {
+            // Static inset plate (no layout-rect `.animate()` or `.shared()`):
+            // stays locked to the rail when the browser sidebar opens/closes
+            // and never jumps across section headings when switching sections.
+            raised(el().key("plate").inset(0.0).radius(8.0).squircle(), craft).decorative()
+        });
+        let ink = if on { Ink::Primary } else { Ink::Quiet };
+        let face = if compact {
+            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(ico(which.icon(), 16.0, ink))
+        } else {
+            row()
+                .inset(0.0)
+                .padding_xy(10.0, 0.0)
+                .gap(10.0)
+                .align(Align::Center)
+                .child(ico(which.icon(), 16.0, ink))
+                .child(text(which.title()).font_size(13.0).weight(if on { 600.0 } else { 450.0 }).ink(ink))
+        };
+        let mut item = stack()
+            .key(format!("settings-nav-{}", which.slug()))
+            .fill_width()
+            .height(32.0)
+            .radius(8.0)
+            .squircle()
+            .cursor(Cursor::Pointer)
+            .role(Role::Tab)
+            .label(which.title())
+            .selected(on)
+            .on_press(move |act| section.set(act, which));
+        if !on {
+            item = item.hover(move |s| s.fill(c.wash.rest)).pressed(move |s| s.fill(c.wash.hover)).animate_look(motion::SNAPPY);
+        }
+        if compact {
+            // An icon alone is named under the pointer.
+            let theme = cx.theme().clone();
+            item = item.tooltip(move || secant_kit::tooltip(&theme, which.title()).layer(Place::TOOLTIP));
+        }
+        item.children(plate).child(face)
+    };
+
+    let mut nav = column().fill_width().role(Role::TabList).label("Settings sections");
+    for (index, (heading, sections)) in SettingsSection::GROUPS.into_iter().enumerate() {
+        if compact {
+            // No room for a heading: a rule parts the groups instead.
+            if index > 0 {
+                nav = nav.child(row().fill_width().padding_xy(8.0, 9.0).child(el().grow().height(1.0).hairline_sides([true, false, false, false], c.rule())).decorative());
+            }
+        } else {
+            // The room is the row's: a text box draws its line at its own corner.
+            nav = nav.child(
+                row()
+                    .padding_sides([10.0, if index == 0 { 2.0 } else { 18.0 }, 0.0, 7.0])
+                    .child(text(heading).font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
+            );
+        }
+        nav = nav.child(column().fill_width().gap(2.0).children(sections.iter().map(|&which| item(which))));
+    }
+
+    // A shade of the plate, not a colour of its own: the space's gradient
+    // and the desktop behind it show through the rail as through the page.
+    column()
+        .key("settings-rail")
+        .width(plan.rail())
+        .fill_height()
+        .padding_sides(if compact { [8.0, RAIL_TOP, 8.0, 12.0] } else { [12.0, RAIL_TOP, 12.0, 12.0] })
+        .gap(if compact { 8.0 } else { 10.0 })
+        .fill(rail_tint(c.dark))
+        .hairline_sides([false, true, false, false], c.rule())
+        .child(rail_head(cx, plan, has_top_bar))
+        .child(nav)
+}
+
+/// The rail's shade over the plate: darker on a dark space, a breath of
+/// frost on a light one, never enough to hide the colour under it.
+fn rail_tint(dark: bool) -> Paint {
+    if dark { Paint::black(0.12) } else { Paint::white(0.22) }
+}
+
+/// The page's corners: all four its own when it is the whole island, the
+/// lower two under a split's bar.
+fn page_radii(has_top_bar: bool) -> [f32; 4] {
+    if has_top_bar { [0.0, 0.0, PANEL_RADIUS, PANEL_RADIUS] } else { [PANEL_RADIUS; 4] }
+}
+
+/// Tangent Settings as a page: clear glass over its pane, with nothing
+/// painted (and no press taken) anywhere else in the window, so the
+/// sidebar beside it stays live.
+pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, window_w: f32, window_h: f32) -> El {
+    let craft = page_craft(cx.theme());
+    let plan = Plan::of(model.island, window_w, window_h);
+    let section = cx.state("tangent-settings-section", || SettingsSection::General);
+    let active = section.get(cx);
+
+    // Each section scrolls from its own top; the header draws its rule only
+    // while content has gone under it.
+    let scroll_key = format!("settings-scroll-{}", active.slug());
+    let under_header = cx.scroll_edges(&scroll_key).unwrap_or_default().before;
+    let roomy = plan.two_up;
+    let header = row()
+        .key("settings-header")
+        .fill_width()
+        .justify(Justify::Center)
+        .padding_sides([plan.gutter, if roomy { 26.0 } else { 20.0 }, plan.gutter, if roomy { 20.0 } else { 14.0 }])
+        .hairline_sides([false, false, true, false], if under_header { craft.rule() } else { Paint::Clear })
+        .animate_look(motion::SNAPPY)
+        .child(
+            column()
+                .width(plan.measure)
+                .gap(5.0)
+                .child(text(active.title()).font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
+                .child(text(active.subtitle()).font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+        );
+    // With no toolbar over it, the header's bare room moves the window too.
+    let header = if model.has_top_bar { header } else { header.window_drag() };
+
+    let body = match active {
+        SettingsSection::General => general_body(cx, &plan, model, host),
+        SettingsSection::Spaces => spaces_body(cx, &plan, model, host),
+        SettingsSection::Shortcuts => shortcuts_body(cx, &plan),
+        SettingsSection::Engines => engines_body(cx, &plan, model, host),
+        SettingsSection::Privacy => privacy_body(cx, &plan, host),
+        SettingsSection::About => about_body(cx, &plan, model, host),
+    };
+    let scroll = column()
+        .key(scroll_key)
+        .fill_width()
+        .grow()
+        .align(Align::Center)
+        .padding_sides([plan.gutter, 4.0, plan.gutter, 40.0])
+        .scroll()
+        .child(column().key("settings-measure").width(plan.measure).child(body));
+    let detail = column().grow().min_width(0.0).fill_height().child(header).child(scroll);
+
+    let [x, y, width, height] = plan.rect;
+    let radii = page_radii(model.has_top_bar);
+    // The light along the page's own top edge; under a split's bar the bar
+    // has that edge, and the page only its sides and foot.
+    let rim = el().key("rim").inset(0.0).radii(radii).squircle().border_place(BorderPlace::Inside).decorative().pass_through();
+    let rim = if model.has_top_bar {
+        rim.hairline_sides([false, true, true, true], if craft.dark { Paint::white(0.05) } else { Paint::white(0.45) })
+    } else {
+        rim.hairline(page_rim(craft.dark))
+    };
+    // Alone in its tab there is no toolbar to hold: a quiet strip along the
+    // top edge moves the window, over margin that has nothing to press.
+    let drag = (!model.has_top_bar).then(|| el().key(DRAG_STRIP_KEY).left(0.0).top(0.0).right(0.0).height(DRAG_STRIP).window_drag());
+    let page = column()
+        .key(PANEL)
+        .left(x)
+        .top(y)
+        .size(width, height)
+        .radii(radii)
+        .squircle()
+        .clip()
+        // Clear: the underlay's glass plate, the space's gradient and grain
+        // and the desktop behind them are the page's ground.
+        .fill(Paint::Clear)
+        .role(Role::Group)
+        .label("Tangent Settings")
+        .child(row().grow().fill_width().child(rail(cx, &craft, &plan, model.has_top_bar, active, section)).child(detail))
+        .children(drag)
+        .child(rim);
+
+    // The stack paints and handles nothing: a press beside the page falls
+    // to the sidebar under it. It must not be `pass_through`, which is
+    // inherited and would take the pointer from the page.
+    stack().fill_width().fill_height().child(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use secant_kit::chrome::PALETTES;
+
+    use secant_kit::chrome::page_plate;
+
+    use super::super::secant_about::tests::{host, snapshot, themes};
+    use super::*;
+
+    /// A laptop's window with the sidebar pinned at its usual width, and a
+    /// small one.
+    const WINDOW: (f32, f32) = (1440.0, 900.0);
+    const SMALL: (f32, f32) = (900.0, 700.0);
+    const SIDEBAR: f32 = 220.0;
+
+    /// The page island of `window` beside a sidebar `sidebar` wide, as
+    /// [`SettingsModel::capture`] takes it.
+    fn island(window: (f32, f32), sidebar: f32) -> [f32; 4] {
+        let (left, top, right, bottom) = crate::state::island_edges(window.0, window.1, sidebar, 0.0);
+        [left, top, right - left, bottom - top]
+    }
+
+    fn space(n: u128, name: &str, icon: &str, profile: &str, active: bool, tabs: usize, palette: usize) -> SettingsSpace {
+        SettingsSpace {
+            id: Uuid::from_u128(n),
+            name: name.into(),
+            icon: icon.into(),
+            profile_name: profile.into(),
+            active,
+            tab_count: tabs,
+            theme: PALETTES[palette].spec(Appearance::Dark),
+        }
+    }
+
+    fn model() -> SettingsModel {
+        SettingsModel {
+            island: island(WINDOW, SIDEBAR),
+            has_top_bar: false,
+            spaces: vec![
+                space(1, "Work", "phosphor:briefcase", "Studio", true, 12, 0),
+                space(2, "Personal", "🌿", "Personal", false, 7, 2),
+                space(3, "Reading", "phosphor:book-open", "Personal", false, 1, 3),
+            ],
+            active_space_name: "Work".into(),
+            sidebar_collapsed: false,
+            sidebar_autohide: false,
+            front: FrontTab::Settings { beside: None },
+            page_engine: PageEngine::Chromium,
+            saved_tabs: 9,
+            about: AboutModel { version: "0.1.0".into(), arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
+        }
+    }
+
+    /// A desktop for the window's glass to show: a soft, many-hued wallpaper
+    /// (the About sheet's), pressed through as the real one is.
+    fn desktop(dark: bool) -> El {
+        let tone = |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
+        el().inset(0.0).fill(Gradient::linear(130.0).stop(0.0, tone(0.80, 245.0)).stop(0.55, tone(0.86, 60.0)).stop(1.0, tone(0.74, 195.0))).pass_through()
+    }
+
+    /// The Settings tab in a split, beside `host` (front when `page_front`),
+    /// in the right half of the island under its pane's bar.
+    fn split(page_front: bool) -> SettingsModel {
+        let [x, y, width, height] = island(WINDOW, SIDEBAR);
+        let half = ((width - 8.0) / 2.0).floor();
+        let front = if page_front { FrontTab::Page { host: "netflix.com".into(), web: true } } else { FrontTab::Settings { beside: Some("netflix.com".into()) } };
+        SettingsModel { island: [x + width - half, y + 40.0, half, height - 40.0], has_top_bar: true, front, ..model() }
+    }
+
+    /// The page in a window of `window` over what the window really is
+    /// there: the desktop, the space's translucent frame over it, and the
+    /// underlay's glass plate in the page's pane.
+    fn page_in(spec: ThemeSpec, model: SettingsModel, window: (f32, f32)) -> (Ui, Rc<Host>) {
+        let host = host();
+        let view_host = host.clone();
+        let dark = spec.appearance == Appearance::Dark;
+        let mut ui = Ui::new(spec, move |cx| {
+            // The frame and the plate are the window's, not things to press.
+            let frame = el().inset(0.0).fill(frame_gradient(&*cx, if dark { 0.82 } else { 0.72 })).pass_through();
+            let [x, y, width, height] = Plan::of(model.island, window.0, window.1).rect;
+            let plate = el().left(x).top(y).size(width, height).radii(page_radii(model.has_top_bar)).squircle().fill(page_plate(&*cx)).pass_through();
+            stack().fill_width().fill_height().child(desktop(dark)).child(frame).child(plate).child(element(cx, &model, &view_host, window.0, window.1))
+        });
+        ui.frame_at(window.0, window.1, 10.0);
+        (ui, host)
+    }
+
+    fn page(spec: ThemeSpec, model: SettingsModel) -> (Ui, Rc<Host>) {
+        page_in(spec, model, WINDOW)
+    }
+
+    fn small() -> (Ui, Rc<Host>) {
+        page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(SMALL, SIDEBAR), ..model() }, SMALL)
+    }
+
+    fn click(ui: &mut Ui, window: (f32, f32), x: f32, y: f32) {
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::PointerDown { x, y });
+        ui.input(Input::PointerUp { x, y });
+        ui.settle(window.0, window.1, 1.0 / 60.0, 90);
+    }
+
+    fn press(ui: &mut Ui, label: &str) {
+        let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no element labelled {label:?}"));
+        click(ui, WINDOW, x, y);
+    }
+
+    fn press_key_in(ui: &mut Ui, window: (f32, f32), key: &str) {
+        let [x, y, width, height] = ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"));
+        click(ui, window, x + width / 2.0, y + height / 2.0);
+    }
+
+    fn press_key(ui: &mut Ui, key: &str) {
+        press_key_in(ui, WINDOW, key);
+    }
+
+    /// Show `section` by its place on the rail.
+    fn open_in(ui: &mut Ui, window: (f32, f32), section: SettingsSection) {
+        press_key_in(ui, window, &format!("settings-nav-{}", section.slug()));
+    }
+
+    fn open(ui: &mut Ui, section: SettingsSection) {
+        open_in(ui, WINDOW, section);
+    }
+
+    fn rect(ui: &Ui, key: &str) -> [f32; 4] {
+        ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"))
+    }
+
+    /// Whether the tree holds an element labelled `label`, in view or not.
+    fn labelled(ui: &Ui, label: &str) -> bool {
+        ui.tree_json().to_string().contains(&format!("\"{label}\""))
+    }
+
+    const SECTIONS: [SettingsSection; 6] = [
+        SettingsSection::General,
+        SettingsSection::Spaces,
+        SettingsSection::Shortcuts,
+        SettingsSection::Engines,
+        SettingsSection::Privacy,
+        SettingsSection::About,
+    ];
+
+    #[test]
+    fn every_section_is_on_the_rail_once() {
+        let listed: Vec<_> = SettingsSection::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
+        assert_eq!(listed, SECTIONS);
+    }
+
+    #[test]
+    fn every_section_builds_clean_in_every_theme() {
+        for (name, spec) in themes() {
+            let (mut ui, _) = page(spec, model());
+            assert_eq!(rect(&ui, PANEL), island(WINDOW, SIDEBAR), "{name}: the page is the island");
+            for section in SECTIONS {
+                open(&mut ui, section);
+                assert!(ui.diagnostics().is_empty(), "{name} {section:?}: {:?}", ui.diagnostics());
+                assert!(ui.rect_of_key(&format!("settings-scroll-{}", section.slug())).is_some(), "{name}: {section:?} is shown");
+            }
+        }
+    }
+
+    /// The plan is the island's: a full rail and two columns where there is
+    /// room, the content held to its measure on a wide window, and an icon
+    /// rail over one column on a narrow page.
+    #[test]
+    fn the_plan_follows_the_island() {
+        let pinned = Plan::of(island(WINDOW, SIDEBAR), WINDOW.0, WINDOW.1);
+        assert_eq!(pinned, Plan { rect: [220.0, 8.0, 1212.0, 884.0], compact: false, gutter: 44.0, measure: 904.0, two_up: true });
+        // The sidebar put away: the island is the window less its gutter.
+        let hidden = Plan::of(island(WINDOW, 8.0), WINDOW.0, WINDOW.1);
+        assert_eq!((hidden.rect, hidden.measure, hidden.two_up), ([8.0, 8.0, 1424.0, 884.0], MEASURE_MAX, true));
+        let narrow = Plan::of(island(SMALL, SIDEBAR), SMALL.0, SMALL.1);
+        assert_eq!((narrow.compact, narrow.rail(), narrow.gutter, narrow.measure, narrow.two_up), (true, RAIL_COMPACT, 28.0, 564.0, false));
+        // No island (a model made without a window): the window less its gutter.
+        let bare = Plan::of([0.0; 4], 1000.0, 700.0);
+        assert_eq!(bare.rect, [8.0, 8.0, 984.0, 684.0]);
+        let tiny = Plan::of([0.0; 4], 200.0, 100.0);
+        assert_eq!(tiny.rect, [8.0, 8.0, 320.0, 240.0]);
+    }
+
+    /// The page is the island and nothing else: a press beside it is not
+    /// its own, so the sidebar there stays live. It is a tab, so nothing
+    /// on it stands in for a toolbar or a close button.
+    #[test]
+    fn the_page_fills_the_island_and_leaves_the_sidebar_alone() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        assert_eq!(rect(&ui, PANEL), [220.0, 8.0, 1212.0, 884.0]);
+        assert!(ui.rect_of_key(BACKDROP).is_none(), "a page has no scrim");
+        assert!(ui.rect_of_key("settings-bar").is_none() && !labelled(&ui, "Close Settings"), "a tab has no modal bar");
+        assert_eq!(rect(&ui, "settings-rail")[2], RAIL_WIDTH);
+        let head = rect(&ui, "settings-rail-head");
+        assert!(head[1] >= 8.0 + DRAG_STRIP && head[0] >= 220.0, "the page's name heads its rail: {head:?}");
+        for (x, y) in [(110.0, 450.0), (110.0, 20.0), (4.0, 896.0), (1436.0, 450.0)] {
+            ui.input(Input::PointerMove { x, y });
+            assert!(!ui.input(Input::PointerDown { x, y }).yes(), "a press at {x},{y} is beside the page");
+            ui.input(Input::PointerUp { x, y });
+            ui.frame(WINDOW.0, WINDOW.1, 1.0 / 60.0);
+            assert!(host.take_requests().is_empty(), "a press beside the page asks for nothing");
+        }
+        // A press on the page's bare glass is the page's, and asks nothing.
+        let [x, y, width, height] = rect(&ui, "settings-rail");
+        click(&mut ui, WINDOW, x + width / 2.0, y + height - 30.0);
+        assert!(host.take_requests().is_empty());
+
+        // Without an island the page takes the window less its gutter.
+        let (ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: [0.0; 4], ..model() }, (1000.0, 700.0));
+        assert_eq!(rect(&ui, PANEL), [8.0, 8.0, 984.0, 684.0]);
+    }
+
+    /// Alone in its tab the page's top margin moves the window, and nothing
+    /// that takes a press is under that margin; under a split's bar the
+    /// bar does that, and the page declares no drag of its own.
+    #[test]
+    fn a_page_without_a_toolbar_moves_the_window_by_its_top() {
+        let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        let [x, y, width, height] = rect(&ui, DRAG_STRIP_KEY);
+        assert_eq!([x, y, width, height], [220.0, 8.0, 1212.0, DRAG_STRIP]);
+        for at in [x + 30.0, x + width / 2.0, x + width - 30.0] {
+            assert!(ui.window_drag_at(at, y + DRAG_STRIP / 2.0), "the strip moves the window at {at}");
+        }
+        let [hx, hy, hw, hh] = rect(&ui, "settings-rail-head");
+        assert!(ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0), "so does the rail's bare head");
+        let [nx, ny, nw, nh] = rect(&ui, "settings-nav-spaces");
+        assert!(!ui.window_drag_at(nx + nw / 2.0, ny + nh / 2.0), "a rail item is pressed, not dragged");
+        for key in ["settings-nav-general", "settings-layout-pinned"] {
+            assert!(rect(&ui, key)[1] >= y + DRAG_STRIP, "{key} is clear of the strip");
+        }
+
+        let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), split(false));
+        assert!(ui.rect_of_key(DRAG_STRIP_KEY).is_none(), "a split's bar moves the window");
+        let [hx, hy, hw, hh] = rect(&ui, "settings-rail-head");
+        assert!(!ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0));
+        assert_eq!(rect(&ui, PANEL), split(false).island);
+    }
+
+    /// With the sidebar put away the page is as wide as the window, and its
+    /// content keeps to its measure in the middle of the room.
+    #[test]
+    fn the_page_widens_when_the_sidebar_goes() {
+        let hidden = SettingsModel { island: island(WINDOW, 8.0), sidebar_collapsed: true, ..model() };
+        let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), hidden);
+        assert_eq!(rect(&ui, PANEL), [8.0, 8.0, 1424.0, 884.0]);
+        let [x, _, width, _] = rect(&ui, "settings-measure");
+        assert_eq!(width, MEASURE_MAX);
+        let room = (8.0 + RAIL_WIDTH, 8.0 + 1424.0);
+        assert!((x - room.0 - (room.1 - x - width)).abs() <= 1.0, "the measure is centred beside the rail");
+    }
+
+    /// On a laptop's window the sections are set two across and need no
+    /// scrolling: General ends above the fold, and every shortcut is on
+    /// the one screen.
+    #[test]
+    fn a_wide_page_sets_its_groups_two_across() {
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        let fold = 8.0 + 884.0;
+        let (controls, jumps) = (rect(&ui, "settings-general-controls"), rect(&ui, "settings-general-jumps"));
+        assert_eq!(controls[1], jumps[1], "the controls and the jumps share a line");
+        assert!(jumps[0] >= controls[0] + controls[2], "side by side");
+        assert!((controls[2] - jumps[2]).abs() <= 0.5, "in equal columns");
+        assert!(controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold, "General ends above the fold");
+        let (pinned, autohide) = (rect(&ui, "settings-layout-pinned"), rect(&ui, "settings-layout-autohide"));
+        assert!(pinned[2] > 400.0 && (pinned[2] - autohide[2]).abs() <= 0.5, "the layout cards take the width: {pinned:?}");
+
+        open(&mut ui, SettingsSection::Shortcuts);
+        let key = |ui: &Ui, group: &str| rect(ui, &format!("settings-keys-{group}"));
+        let (navigation, tabs, spaces, chrome) = (key(&ui, "navigation"), key(&ui, "tabssplits"), key(&ui, "spaces"), key(&ui, "chrome"));
+        assert_eq!(navigation[1], tabs[1], "Navigation and Tabs & Splits head the two columns");
+        assert!(tabs[0] > navigation[0] && chrome[0] == navigation[0] && spaces[0] == tabs[0]);
+        for group in [navigation, tabs, spaces, chrome] {
+            assert!(group[1] + group[3] < fold, "every shortcut is on the one screen: {group:?}");
+        }
+
+        open(&mut ui, SettingsSection::Engines);
+        let (chromium, webkit) = (rect(&ui, "settings-engine-chromium"), rect(&ui, "settings-engine-webkit"));
+        assert!(chromium[1] == webkit[1] && chromium[3] == webkit[3] && webkit[0] > chromium[0], "the engines stand side by side, the same height");
+
+        open(&mut ui, SettingsSection::Spaces);
+        let card = |ui: &Ui, n: u128| rect(ui, &format!("settings-space-{}", Uuid::from_u128(n)));
+        let (first, second, third) = (card(&ui, 1), card(&ui, 2), card(&ui, 3));
+        assert!(first[1] == second[1] && second[0] > first[0] && third[1] > first[1] && third[0] == first[0], "spaces are a grid of two");
+        assert!((first[2] - third[2]).abs() <= 0.5, "a lone last card keeps the width of the rest");
+    }
+
+    /// A narrow page keeps every section: the rail folds to its icons, the
+    /// groups go one under another, and nothing leaves the page.
+    #[test]
+    fn a_narrow_page_folds_its_rail_and_stacks_its_groups() {
+        let (mut ui, host) = small();
+        let panel = rect(&ui, PANEL);
+        assert_eq!(panel, island(SMALL, SIDEBAR));
+        assert_eq!(rect(&ui, "settings-rail")[2], RAIL_COMPACT);
+        let (controls, jumps) = (rect(&ui, "settings-general-controls"), rect(&ui, "settings-general-jumps"));
+        assert!(controls[0] == jumps[0] && jumps[1] > controls[1] + controls[3] - 0.5, "the jumps go under the controls");
+        for section in SECTIONS {
+            open_in(&mut ui, SMALL, section);
+            assert!(ui.diagnostics().is_empty(), "{section:?}: {:?}", ui.diagnostics());
+            let [x, _, width, _] = rect(&ui, "settings-measure");
+            assert!(x >= panel[0] + RAIL_COMPACT && x + width <= panel[0] + panel[2], "{section:?} keeps inside the page: {x} {width}");
+        }
+        assert!(host.take_requests().is_empty());
+    }
+
+    /// The layout cards choose the sidebar's mode and show the sidebar; the
+    /// switch puts it away and brings it back.
+    #[test]
+    fn the_sidebar_controls_ask_for_the_real_toggles() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        press(&mut ui, "Pinned sidebar");
+        assert!(host.take_requests().is_empty(), "the layout already chosen asks for nothing");
+        press(&mut ui, "Auto-Hide sidebar");
+        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide]));
+        press_key(&mut ui, "settings-switch-show-sidebar");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleSidebar)]));
+
+        let hidden = SettingsModel { sidebar_collapsed: true, sidebar_autohide: true, ..model() };
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), hidden);
+        press(&mut ui, "Pinned sidebar");
+        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide, RootRequest::Command(Command::ToggleSidebar)]));
+    }
+
+    /// The theme picker and the jumps open over the page, which is a tab
+    /// and stays where it is.
+    #[test]
+    fn general_links_open_over_the_page() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        press(&mut ui, "Customize Space Theme");
+        assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
+        press(&mut ui, "Spaces Overview");
+        assert!(matches!(host.take_requests()[..], [RootRequest::OpenLibrary(LibrarySection::Spaces)]));
+        press(&mut ui, "Downloads & Media");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::Downloads)]));
+        press(&mut ui, "History");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::History)]));
+    }
+
+    #[test]
+    fn spaces_switch_create_and_retheme() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Spaces);
+        press(&mut ui, "Switch to Personal");
+        assert!(matches!(host.take_requests()[..], [RootRequest::SwitchSpace(id)] if id == Uuid::from_u128(2)), "switching keeps the tab");
+        press(&mut ui, "New Space");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::NewSpace)]));
+        press(&mut ui, "Customize Space Theme");
+        assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
+    }
+
+    /// The engine cards run the one engine command, and only where that
+    /// command would act: on a web page beside Settings in a split, never
+    /// on Settings itself.
+    #[test]
+    fn the_engine_cards_follow_the_engine_command() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), split(true));
+        open(&mut ui, SettingsSection::Engines);
+        press(&mut ui, "Chromium for this tab");
+        assert!(host.take_requests().is_empty(), "the engine drawing the tab asks for nothing");
+        press(&mut ui, "WebKit for this tab");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleWebKit)]), "the tab stays open as it switches");
+
+        let local = SettingsModel { front: FrontTab::Page { host: "localhost".into(), web: false }, ..split(true) };
+        for stuck in [model(), split(false), local] {
+            let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), stuck.clone());
+            open(&mut ui, SettingsSection::Engines);
+            press(&mut ui, "WebKit for this tab");
+            press(&mut ui, "Chromium for this tab");
+            assert!(host.take_requests().is_empty(), "no engine can take this tab: {:?}", stuck.front);
+            if let FrontTab::Settings { .. } = stuck.front {
+                assert!(ui.tree_json().to_string().contains("Settings is Tangent's own page"), "the page says why");
+            }
+        }
+
+        let on_webkit = SettingsModel { page_engine: PageEngine::WebKit, ..split(true) };
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), on_webkit);
+        open(&mut ui, SettingsSection::Engines);
+        press(&mut ui, "Chromium for this tab");
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleWebKit)]));
+    }
+
+    /// The page shows the command table's own keys, and no row for a
+    /// command the table does not bind.
+    #[test]
+    fn shortcuts_are_read_from_the_command_table() {
+        assert_eq!(Chord::glyphs(Command::ToggleSidebar).as_deref(), Some("⌘S"));
+        assert_eq!(Chord::bound(Command::Downloads).expect("bound").caps, ["⇧", "⌘", "J"]);
+        assert_eq!(Chord::digits("⌃1").caps, ["⌃", "1 – 9"]);
+        assert_eq!(Chord::bound(Command::NextTab).expect("bound").caps, ["⌃", "tab"], "Tab's cap is lettered");
+        assert!(bound(Command::CopyCurrentUrl).is_none(), "an unbound command gets no row");
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Shortcuts);
+        for label in ["Toggle Sidebar, ⌘S", "Show History, ⌘Y", "Switch to Space 1 – 9, ⌃1 – 9", "New Tab, ⌘T"] {
+            assert!(labelled(&ui, label), "no shortcut row {label:?}");
+        }
+    }
+
+    #[test]
+    fn privacy_cards_open_chromiums_pages() {
+        assert!(!is_tangent_settings_url(CHROMIUM_SETTINGS), "Chromium's settings must not open this page again");
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Privacy);
+        for (label, url) in [
+            ("Passwords & Autofill", "chrome://password-manager"),
+            ("Privacy & Security", "chrome://settings/privacy"),
+            ("Site Permissions", "chrome://settings/content"),
+            ("Clear Browsing Data", "chrome://settings/clearBrowserData"),
+            ("Extensions", "chrome://extensions"),
+            ("Full Chromium Settings", CHROMIUM_SETTINGS),
+        ] {
+            press(&mut ui, label);
+            assert!(matches!(&host.take_requests()[..], [RootRequest::NavigateChromeUrl(opened)] if opened == url), "{label}");
+        }
+    }
+
+    #[test]
+    fn about_copies_and_opens_the_sheet() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::About);
+        press(&mut ui, "Copy version");
+        assert_eq!(super::super::pasteboard::read(), Some(model().about.summary()));
+        assert!(ui.rect_of_key_in("settings-version-pill", "copied").is_some(), "the pill confirms");
+        press(&mut ui, "Copy Diagnostics");
+        assert_eq!(super::super::pasteboard::read(), Some(model().about.diagnostics()));
+        press(&mut ui, "Open About Tangent");
+        assert!(matches!(host.take_requests()[..], [RootRequest::OpenAbout]));
+    }
+
+    #[test]
+    fn a_host_is_named_without_its_scheme_or_path() {
+        assert_eq!(host_of("https://www.netflix.com/watch/1?t=2"), "netflix.com");
+        assert_eq!(host_of("chrome://settings/privacy"), "settings");
+        assert_eq!(host_of("example.org"), "example.org");
+    }
+
+    /// Every section per theme, to PNG, in a laptop's window beside a
+    /// pinned sidebar; then the small window and the sidebar put away, in
+    /// the first theme. `TANGENT_SECANT_PNG_DIR` names the directory,
+    /// `TANGENT_SECANT_PNG_THEMES` a comma list of themes (default:
+    /// midnight and linen, dark and light).
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn settings_pngs() {
+        let wanted = std::env::var("TANGENT_SECANT_PNG_THEMES").unwrap_or_else(|_| "midnight-dark,linen-light".into());
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        let mut shoot = |name: &str, spec: ThemeSpec, model: SettingsModel, window: (f32, f32), tag: &str| {
+            let (mut ui, _) = page_in(spec, model, window);
+            for section in SECTIONS {
+                open_in(&mut ui, window, section);
+                ui.input(Input::PointerLeave);
+                ui.settle(window.0, window.1, 1.0 / 60.0, 120);
+                snapshot(&mut gpu, &ui, window, &format!("settings-{name}{tag}-{}", section.slug()));
+            }
+        };
+        let picked: Vec<_> = themes().filter(|(name, _)| wanted.split(',').any(|want| want.trim() == name)).collect();
+        for (name, spec) in &picked {
+            shoot(name, *spec, model(), WINDOW, "");
+        }
+        if let Some((name, spec)) = picked.first() {
+            shoot(name, *spec, SettingsModel { island: island(SMALL, SIDEBAR), ..model() }, SMALL, "-small");
+            shoot(name, *spec, SettingsModel { island: island(WINDOW, 8.0), sidebar_collapsed: true, ..model() }, WINDOW, "-wide");
+            shoot(name, *spec, split(false), WINDOW, "-split");
+            let on_webkit = SettingsModel { page_engine: PageEngine::WebKit, about: AboutModel { webkit_active: true, ..model().about }, ..split(true) };
+            shoot(name, *spec, on_webkit, WINDOW, "-webkit");
+        }
+    }
+}

@@ -1889,6 +1889,30 @@ EDITS = [
         "  }\n",
         "tangent::ShouldUseCloseTabAccelerator(gfx::NativeWindow(window))",
     ),
+    # macOS App menu Settings (Cmd+,) and About Tangent call AppController
+    # actions directly, bypassing BrowserCommandController::ExecuteCommand.
+    # Route them through Tangent's command table first so Secant Settings and
+    # About open instead of Chrome's stock pages.
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {\n"
+        "    chrome::ShowSettings(browser);\n",
+        "  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {\n"
+        "    if (!tangent::MaybeHandleBrowserCommand(browser, IDC_OPTIONS)) {\n"
+        "      chrome::ShowSettings(browser);\n"
+        "    }\n",
+        "tangent::MaybeHandleBrowserCommand(browser, IDC_OPTIONS)",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {\n"
+        "    chrome::ShowAboutChrome(browser);\n",
+        "  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {\n"
+        "    if (!tangent::MaybeHandleBrowserCommand(browser, IDC_ABOUT)) {\n"
+        "      chrome::ShowAboutChrome(browser);\n"
+        "    }\n",
+        "tangent::MaybeHandleBrowserCommand(browser, IDC_ABOUT)",
+    ),
     # Tangent: suppress native toast bubbles. ToastController anchors its
     # bubble to kTopContainerElementId, which TangentBrowserViewLayout zeroes,
     # so every toast (kClosePinnedTab on Cmd+W over a pinned tab, kLinkCopied
@@ -6583,6 +6607,19 @@ def main() -> int:
         "remove-bookmark-ntp-download-surfaces.py")
     result = subprocess.run(
         [sys.executable, str(surface_removal_script), str(src)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    print(result.stdout, end="")
+
+    first_run_removal_script = pathlib.Path(__file__).resolve().parent / (
+        "remove-first-run-surfaces.py")
+    result = subprocess.run(
+        [sys.executable, str(first_run_removal_script), str(src)],
         text=True,
         capture_output=True,
     )

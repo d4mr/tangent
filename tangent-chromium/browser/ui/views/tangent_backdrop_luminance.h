@@ -41,6 +41,24 @@ constexpr BackdropLuminanceMap BackdropLuminanceFor(bool is_light) {
   return is_light ? kLightBackdropLuminance : kDarkBackdropLuminance;
 }
 
+// Continuous blend between the dark (0.0) and light (1.0) luminance clamps so
+// live space swipes, rail-click slides, and theme edits travel smoothly through
+// the backdrop without snapping on release/commit.
+constexpr BackdropLuminanceMap BackdropLuminanceLerp(float light_weight) {
+  const float t = light_weight < 0.0f ? 0.0f
+                                      : (light_weight > 1.0f ? 1.0f : light_weight);
+  return {
+      kDarkBackdropLuminance.gain +
+          (kLightBackdropLuminance.gain - kDarkBackdropLuminance.gain) * t,
+      kDarkBackdropLuminance.offset +
+          (kLightBackdropLuminance.offset - kDarkBackdropLuminance.offset) * t,
+      kDarkBackdropLuminance.saturation +
+          (kLightBackdropLuminance.saturation -
+           kDarkBackdropLuminance.saturation) *
+              t,
+  };
+}
+
 // The map as QuartzCore's CAColorMatrix (m11..m45, row order). Each RGB row
 // sums to the gain, so a neutral stays neutral; alpha is untouched.
 constexpr std::array<float, 20> BackdropLuminanceMatrix(

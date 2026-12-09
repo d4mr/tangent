@@ -562,6 +562,15 @@ public:
     controller_->OnPaneContentsFocused(web_contents());
   }
 
+  void PrimaryPageChanged(content::Page & /*page*/) override {
+    controller_->OnPaneNavigationChanged(web_contents());
+  }
+
+  void NavigationEntryCommitted(
+      const content::LoadCommittedDetails & /*load_details*/) override {
+    controller_->OnPaneNavigationChanged(web_contents());
+  }
+
 private:
   raw_ptr<TransplantController> controller_;
 };
@@ -575,6 +584,14 @@ void TransplantController::OnPaneContentsFocused(
     return;
   }
   host_view_->OnInactivePaneFocused(contents);
+}
+
+void TransplantController::OnPaneNavigationChanged(
+    content::WebContents *contents) {
+  if (!contents || !host_view_) {
+    return;
+  }
+  host_view_->UpdateSpaceEmptyState();
 }
 
 TransplantController::TransplantController(TangentBrowserView *host_view)
@@ -592,6 +609,12 @@ TransplantController::TransplantController(TangentBrowserView *host_view)
   panes_[0].observer = std::make_unique<PaneObserver>(this);
   peek_ = std::make_unique<PeekOverlayPresenter>(host_view_);
   panes_[1].observer = std::make_unique<PaneObserver>(this);
+  // A WebKit pane bypasses Chromium's RenderWidgetHost, so OnWebContentsFocused
+  // never fires for it; subscribe to WebKit surface clicks/focus directly so
+  // clicking into an inactive WebKit split pane activates it.
+  webkit_focus_subscription_ = TangentContentEngine::AddSurfaceFocusedCallback(
+      base::BindRepeating(&TransplantController::OnPaneContentsFocused,
+                          base::Unretained(this)));
 }
 
 TransplantController::~TransplantController() {

@@ -275,7 +275,13 @@ pub(crate) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
     }
 
     // --- Zone 3: the URL-bar strip's dead space (and the gutter above) ---
-    if let Some([gx, gy, gw, gh]) = layout.gutter {
+    // Only when the bar stands at the top of the window: in a vertically
+    // stacked split whose lower pane is active, `TOP_BAR` shifts down to the
+    // middle of the window where its gutter IS the horizontal split divider;
+    // turning it into `HTCAPTION` blocks vertical split resizing.
+    if let Some([gx, gy, gw, gh]) = layout.gutter
+        && gy <= 1.0
+    {
         // The top frame gutter holds only the (non-interactive) loading
         // pill; the whole band drags. Inset from the island edge so the
         // resize strip keeps winning there. With the sidebar hidden the
@@ -284,7 +290,9 @@ pub(crate) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
         let toggle = toggle_in_band(layout, gy, gy + gh).map(|[tx, _, tw, _]| (tx - MARGIN, tx + tw + MARGIN));
         push_band(&mut zones, gx + RESIZE_STRIP_HALF, gx + gw, gy, gy + gh, toggle.into_iter().collect());
     }
-    if let Some([sx, sy, sw, sh]) = layout.strip {
+    if let Some([sx, sy, sw, sh]) = layout.strip
+        && sy <= crate::state::EDGE_PADDING + 1.0
+    {
         // Occupied intervals along the strip's x axis, inflated by the
         // margin; the gaps between them are the drag zones.
         // The toggle counts when the hidden sidebar puts it in the strip.

@@ -28,6 +28,7 @@ pub mod generated;
 pub mod host_event;
 pub mod icons;
 pub mod oklch;
+pub mod onboarding;
 pub mod space_icon;
 pub mod state;
 pub mod surfaces;

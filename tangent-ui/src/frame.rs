@@ -83,6 +83,7 @@ pub(crate) mod secant_command_bar;
 pub(crate) mod secant_surfaces;
 pub(crate) mod secant_site_menu;
 pub(crate) mod secant_landing;
+pub(crate) mod secant_onboarding;
 pub(crate) mod secant_space_draft;
 pub(crate) mod secant_library;
 mod secant_library_overview;
@@ -99,6 +100,9 @@ pub(crate) mod secant_icon_picker;
 pub(crate) mod secant_theme_picker;
 pub(crate) mod secant_peek;
 pub(crate) mod secant_page_drop;
+pub(crate) mod secant_about;
+pub(crate) mod secant_feedback;
+pub(crate) mod secant_settings;
 #[cfg(test)]
 mod behaviour_gate;
 
@@ -1374,6 +1378,7 @@ impl BrowserFrame {
             window_active: false,
             theme: initial_theme,
             theme_shared,
+            last_theme_backdrop: None,
             theme_picker,
             history_panel,
             palette,
@@ -1413,6 +1418,8 @@ impl BrowserFrame {
             extension_popup: None,
             extension_popup_right: None,
             extension_popup_placed: Default::default(),
+            onboarding: None,
+            onboarding_audio: crate::onboarding::audio::OnboardingAudioEngine::new(),
         }
     }
 
@@ -1664,6 +1671,10 @@ pub struct BrowserFrame {
     /// The same resolved tokens behind a shared cell, written once per frame
     /// right after `self.theme` is resolved.
     theme_shared: Rc<RefCell<Theme>>,
+    /// Last quantized `(translucency, backdrop_lightness)` pushed to the macOS
+    /// behind-window blur layer so continuous space swipes / slides update the
+    /// backdrop clamp only when values actually move.
+    last_theme_backdrop: Option<(u16, u16)>,
     /// The space theme picker.
     theme_picker: theme_picker::ThemePickerState,
     /// The History browse panel. Its entries are `WindowState`'s.
@@ -1784,6 +1795,10 @@ pub struct BrowserFrame {
     extension_popup: Option<Size<Pixels>>,
     extension_popup_right: Option<Pixels>,
     extension_popup_placed: extension_popup::PopupPlaced,
+    /// First-run onboarding controller (active only while onboarding runs on this window).
+    onboarding: Option<crate::onboarding::OnboardingController>,
+    /// Native macOS AVAudioPlayer stem engine driven purely by `onboarding.audio_cue()`.
+    onboarding_audio: crate::onboarding::audio::OnboardingAudioEngine,
 }
 
 impl BrowserFrame {
@@ -1889,7 +1904,6 @@ impl BrowserFrame {
             }
             secant_sidebar::RootRequest::BeginRenameTodaySplit(group) => {
                 let mut state = self.state.borrow_mut();
-                state.collapsed_today_splits.remove(&group);
                 let seed = state.today_split_names.get(&group).cloned().unwrap_or_else(|| {
                     crate::state::default_split_title(
                         state
@@ -1919,14 +1933,52 @@ impl BrowserFrame {
                     } else {
                         row.title.clone()
                     };
-                    if is_folder {
-                        state.collapsed_saved_folders.remove(&key);
-                    }
                     state.begin_rename(crate::state::Rename {
                         target: crate::state::RenameTarget::Saved { target, is_folder },
                         seed,
                     });
                 }
+            }
+            secant_sidebar::RootRequest::Onboarding(action) => self.handle_onboarding_action(action),
+            secant_sidebar::RootRequest::OpenAbout => {
+                self.close_transient_ui();
+                let mut s = self.state.borrow_mut();
+                s.settings_open = false;
+                s.about_open = true;
+            }
+            secant_sidebar::RootRequest::CloseAbout => {
+                self.state.borrow_mut().about_open = false;
+            }
+            secant_sidebar::RootRequest::OpenSettings => {
+                self.open_settings_tab();
+            }
+            secant_sidebar::RootRequest::ToggleSidebarAutoHide => {
+                let mut s = self.state.borrow_mut();
+                s.sidebar_autohide = !s.sidebar_autohide;
+                if s.sidebar_autohide {
+                    s.sidebar_peek = false;
+                }
+            }
+            secant_sidebar::RootRequest::OpenThemePicker => {
+                let active_space = {
+                    let mut s = self.state.borrow_mut();
+                    s.about_open = false;
+                    s.active_space_id
+                };
+                if let Some(space_id) = active_space {
+                    self.theme_picker.open_for_space(space_id);
+                }
+            }
+            secant_sidebar::RootRequest::NavigateChromeUrl(url) => {
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.settings_open = false;
+                    s.about_open = false;
+                }
+                self.emit(HostEvent::Navigate {
+                    target: "new_tab",
+                    input: url,
+                });
             }
         }
     }
@@ -2102,6 +2154,183 @@ impl BrowserFrame {
             }),
             sheet: self.sidebar.sheet_motion(),
             scroll_visit: self.sidebar.scroll_visit(),
+            onboarding: self.onboarding_projection(),
+        }
+    }
+
+    pub(crate) fn onboarding_projection(&self) -> Option<secant_onboarding::OnboardingViewModel> {
+        let ctrl = self.onboarding.as_ref()?;
+        if ctrl.beat == crate::onboarding::OnboardingBeat::Completed {
+            return None;
+        }
+        let state = self.state.borrow();
+        let dark = state.host_backdrop_is_dark();
+        let sidebar_width: f32 = state.effective_sidebar_width().into();
+        Some(secant_onboarding::OnboardingViewModel::capture(
+            ctrl,
+            dark,
+            sidebar_width,
+        ))
+    }
+
+    /// Begin first-run onboarding on this window with silent read-only browser
+    /// discovery and Beat 0 audio playback.
+    #[allow(dead_code)]
+    pub(crate) fn start_onboarding(&mut self) {
+        let mut ctrl = crate::onboarding::OnboardingController::default();
+        let disc_gen = ctrl.begin_discovery();
+        let snapshot = crate::onboarding::discover::discover_local_browsers();
+        let found_any = !snapshot.sources.is_empty();
+        ctrl.finish_discovery(disc_gen, snapshot);
+        let cue = ctrl.audio_cue();
+        self.onboarding = Some(ctrl);
+        self.onboarding_audio.sync_cue(cue);
+        if found_any {
+            self.onboarding_audio
+                .play_sfx(crate::onboarding::audio::OnboardingSfx::Detect, false);
+        }
+    }
+
+    fn handle_onboarding_action(&mut self, action: secant_onboarding::OnboardingAction) {
+        use crate::onboarding::audio::OnboardingSfx;
+        use secant_onboarding::{OnboardingAction, OnboardingCategoryField};
+
+        let Some(ctrl) = self.onboarding.as_mut() else {
+            return;
+        };
+        let mut sfx: Option<OnboardingSfx> = None;
+        let mut apply_theme_preset: Option<(usize, f32)> = None;
+
+        match action {
+            OnboardingAction::ToggleSound => {
+                ctrl.sound_muted = !ctrl.sound_muted;
+            }
+            OnboardingAction::Skip | OnboardingAction::CompleteOnboarding => {
+                ctrl.skip();
+            }
+            OnboardingAction::Advance => {
+                ctrl.advance();
+            }
+            OnboardingAction::Back => {
+                ctrl.go_back();
+            }
+            OnboardingAction::ToggleSource { source_id, enabled } => {
+                if let Some(snap) = ctrl.snapshot().cloned() {
+                    ctrl.plan.toggle_source(&source_id, enabled, &snap);
+                }
+            }
+            OnboardingAction::ToggleExpandSource { source_id } => {
+                ctrl.toggle_expanded_source(&source_id);
+            }
+            OnboardingAction::CycleSourceTarget { source_id } => {
+                if let Some(snap) = ctrl.snapshot().cloned()
+                    && !ctrl.plan.targets.is_empty()
+                {
+                    let next_target = ctrl
+                        .plan
+                        .routings
+                        .iter()
+                        .find(|r| r.source_id == source_id)
+                        .and_then(|r| {
+                            ctrl.plan
+                                .targets
+                                .iter()
+                                .position(|t| t.id == r.target_profile_id)
+                        })
+                        .map(|idx| ctrl.plan.targets[(idx + 1) % ctrl.plan.targets.len()].id.clone())
+                        .unwrap_or_else(|| ctrl.plan.targets[0].id.clone());
+                    ctrl.plan.route_source(&source_id, next_target, &snap);
+                }
+            }
+            OnboardingAction::ToggleCategory {
+                source_id,
+                category,
+            } => {
+                if let Some(snap) = ctrl.snapshot().cloned() {
+                    ctrl.plan.update_source_categories(
+                        &source_id,
+                        |mask| match category {
+                            OnboardingCategoryField::Spaces => mask.spaces = !mask.spaces,
+                            OnboardingCategoryField::Bookmarks => mask.bookmarks = !mask.bookmarks,
+                            OnboardingCategoryField::History => mask.history = !mask.history,
+                            OnboardingCategoryField::Logins => mask.logins = !mask.logins,
+                            OnboardingCategoryField::Sessions => mask.sessions = !mask.sessions,
+                        },
+                        &snap,
+                    );
+                }
+            }
+            OnboardingAction::CreateTargetProfile { name } => {
+                ctrl.plan.create_target_profile(&name);
+            }
+            OnboardingAction::RemoveTargetProfile { target_id } => {
+                ctrl.plan.remove_empty_target_profile(&target_id);
+            }
+            OnboardingAction::RequestFolderAccess { .. } => {
+                // Re-scan after user grants access in system dialog.
+                let disc_gen = ctrl.begin_discovery();
+                let snapshot = crate::onboarding::discover::discover_local_browsers();
+                ctrl.finish_discovery(disc_gen, snapshot);
+            }
+            OnboardingAction::StartImport => {
+                if ctrl.start_import().is_some() {
+                    sfx = Some(OnboardingSfx::Unlock);
+                } else {
+                    ctrl.advance();
+                }
+            }
+            OnboardingAction::SelectPreset(idx) => {
+                if idx < crate::theme::PRESETS.len() {
+                    ctrl.selected_preset_index = idx;
+                    sfx = Some(OnboardingSfx::Theme);
+                    apply_theme_preset = Some((idx, ctrl.grain));
+                }
+            }
+            OnboardingAction::SelectGrain(grain) => {
+                ctrl.grain = grain.clamp(0.0, 1.0);
+                apply_theme_preset = Some((ctrl.selected_preset_index, ctrl.grain));
+            }
+            OnboardingAction::SelectSearchEngine(engine) => {
+                ctrl.search_engine = engine;
+            }
+            OnboardingAction::ToggleDefaultBrowser => {
+                ctrl.make_default_browser = !ctrl.make_default_browser;
+            }
+            OnboardingAction::ToggleKeepInDock => {
+                ctrl.keep_in_dock = !ctrl.keep_in_dock;
+            }
+            OnboardingAction::ToggleCrashReports => {
+                ctrl.crash_reports = !ctrl.crash_reports;
+            }
+        }
+
+        let cue = ctrl.audio_cue();
+        let muted = ctrl.sound_muted;
+        let completed = ctrl.beat == crate::onboarding::OnboardingBeat::Completed;
+        self.onboarding_audio.sync_cue(cue);
+        if let Some(cue_sfx) = sfx {
+            self.onboarding_audio.play_sfx(cue_sfx, muted);
+        }
+        if completed {
+            self.onboarding = None;
+        }
+        if let Some((preset_idx, grain)) = apply_theme_preset {
+            let mut theme = crate::theme::PRESETS[preset_idx].space_theme();
+            theme.grain = grain;
+            let active_space_id = self.state.borrow().active_space_id;
+            if let Some(space_id) = active_space_id {
+                self.emit(HostEvent::SpaceThemeChanged {
+                    space_id: space_id.to_string(),
+                    colors: theme
+                        .seed_colors
+                        .iter()
+                        .map(|c| crate::theme::hsla_to_rgb_hex(*c))
+                        .collect(),
+                    grain: theme.grain,
+                    appearance: theme.appearance,
+                    translucency: theme.translucency,
+                });
+            }
         }
     }
 
@@ -2228,6 +2457,71 @@ impl BrowserFrame {
             WindowCommand::ResetSplitRatio => {
                 crate::state::WindowState::propose_split_ratio(&self.state, 0.5);
             }
+            WindowCommand::Settings => {
+                self.open_settings_tab();
+            }
+            WindowCommand::About => {
+                self.close_transient_ui();
+                let mut s = self.state.borrow_mut();
+                s.about_open = !s.about_open;
+            }
+            WindowCommand::SurfaceGallery => {
+                self.open_surfaces_tab();
+            }
+        }
+    }
+
+    /// Open Tangent's live `tangent://surfaces` prompt gallery tab (reusing an
+    /// existing Surface Gallery tab in the current space if one is already open).
+    fn open_surfaces_tab(&mut self) {
+        self.close_transient_ui();
+        let existing = {
+            let mut s = self.state.borrow_mut();
+            s.about_open = false;
+            s.settings_open = false;
+            let active_space = s.active_space_id;
+            s.tabs
+                .iter()
+                .find(|t| {
+                    active_space.is_none_or(|space| t.space_id == space)
+                        && crate::state::is_tangent_surfaces_url(&t.url)
+                })
+                .map(|t| t.key.clone())
+        };
+        if let Some(target) = existing {
+            self.emit(HostEvent::TabSelected { target });
+        } else {
+            self.emit(HostEvent::Navigate {
+                target: "new_tab",
+                input: "tangent://surfaces".to_string(),
+            });
+        }
+    }
+
+    /// Open Tangent's real `tangent://settings` tab (reusing an existing
+    /// Settings tab in the current space if one is already open).
+    fn open_settings_tab(&mut self) {
+        self.close_transient_ui();
+        let existing = {
+            let mut s = self.state.borrow_mut();
+            s.about_open = false;
+            s.settings_open = false;
+            let active_space = s.active_space_id;
+            s.tabs
+                .iter()
+                .find(|t| {
+                    active_space.is_none_or(|space| t.space_id == space)
+                        && crate::state::is_tangent_settings_url(&t.url)
+                })
+                .map(|t| t.key.clone())
+        };
+        if let Some(target) = existing {
+            self.emit(HostEvent::TabSelected { target });
+        } else {
+            self.emit(HostEvent::Navigate {
+                target: "new_tab",
+                input: "tangent://settings".to_string(),
+            });
         }
     }
 
@@ -3228,6 +3522,17 @@ impl BrowserFrame {
         // Mirror the resolved tokens into the shared cell for child entities
         // (borrow scoped to this statement — nothing may dispatch under it).
         *self.theme_shared.borrow_mut() = self.theme.clone();
+        // Keep the native behind-window blur luminance clamp & visibility in
+        // lockstep with the live interpolated frame theme (swipes, rail slides,
+        // theme edits) so color travel is continuous all the way to 1.0 with
+        // zero snap on finger release.
+        let translucency = self.theme.translucency.clamp(0.0, 1.0);
+        let light_weight = self.theme.backdrop_lightness.clamp(0.0, 1.0);
+        let quantized = ((translucency * 1000.0).round() as u16, (light_weight * 1000.0).round() as u16);
+        if self.last_theme_backdrop != Some(quantized) {
+            self.last_theme_backdrop = Some(quantized);
+            self.emit(HostEvent::ThemeBackdrop { translucency, light_weight });
+        }
     }
 
     /// Deliver the Peek presentation report when a fact changed.

@@ -13,8 +13,10 @@
 use std::rc::Rc;
 
 use crate::ui_types::Hsla;
+use secant::motion::{Cycle, Spring};
+use secant::paint::Gradient;
 use secant::prelude::*;
-use secant_kit::chrome::{Glyph, glyph};
+use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 
 use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
 use super::secant_host::{frame_fill, paint};
@@ -25,8 +27,6 @@ use crate::theme::Theme;
 
 /// The search field's key: focus follows it.
 pub(crate) const FIELD: &str = "library-search";
-/// The kind menu's panel: the glass the overlay publishes for it.
-pub(crate) const MENU: &str = "library-filter-menu";
 
 const MEDIA_GAP: f32 = 8.0;
 const TEXT: f32 = crate::components::MENU_ROW_TEXT;
@@ -130,6 +130,9 @@ pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host
 
 /// The panel: the section rail, the section, and Back to tabs below.
 pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
+    if super::secant_feedback::is_after() {
+        return element_after(cx, model, host);
+    }
     let l = &model.lib;
     let content = match l.section {
         LibrarySection::Downloads => downloads(cx, model, host),
@@ -288,6 +291,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
     let pill = l.filter.as_ref().map(|(_, menu)| {
         let open = menu.is_some_and(|(open, _)| open);
         let mut pill = row()
+            .key(FILTER_BUTTON)
             .height(BUTTON_H)
             .padding_xy(model.md + model.xs, 0.0)
             .gap(model.sm)
@@ -665,5 +669,704 @@ fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, ki
         tile = tile.child(el().fill_width().fill_height().radius(model.radius_lg).border(2.0, paint(model.accent)).decorative());
     }
     on_down(tile, ask(host, LibraryPress::Open(id)))
+}
+
+// ---------------------------------------------------------------------------
+// Redesigned `After` Library (top segmented bar, Phosphor file-type icons,
+// inline text filter strip, grouped `glaze` day cards, full-width Media grid)
+// ---------------------------------------------------------------------------
+
+fn rim(dark: bool, strength: f32) -> Gradient {
+    if dark {
+        Gradient::vertical()
+            .stop(0.0, Paint::white((0.28 * strength).min(0.48)))
+            .stop(0.35, Paint::white((0.07 * strength).min(0.16)))
+            .stop(1.0, Paint::black((0.30 * strength).min(0.45)))
+    } else {
+        Gradient::vertical()
+            .stop(0.0, Paint::white((0.92 * strength).min(0.98)))
+            .stop(0.45, Paint::white((0.40 * strength).min(0.65)))
+            .stop(1.0, Paint::black((0.08 * strength).min(0.14)))
+    }
+}
+
+fn ico(name: &str, fallback: Glyph, size: f32, ink: impl Into<Paint>) -> El {
+    match phosphor(name) {
+        Some(shape) => icon(&shape).size(size, size).ink(ink).decorative(),
+        None => icon(&glyph(fallback)).size(size, size).ink(ink).decorative(),
+    }
+}
+
+fn kind_phosphor(kind: DownloadKind) -> &'static str {
+    match kind {
+        DownloadKind::Image => "image",
+        DownloadKind::Video => "film-strip",
+        DownloadKind::Audio => "music-notes",
+        DownloadKind::Pdf => "file-pdf",
+        DownloadKind::Document => "file-text",
+        DownloadKind::Archive => "file-zip",
+        DownloadKind::App => "package",
+        DownloadKind::Other => "file",
+    }
+}
+
+fn kind_badge(kind: DownloadKind, size: f32, dark: bool) -> El {
+    let icon_name = kind_phosphor(kind);
+    let bg = if dark { Paint::white(0.065) } else { Paint::black(0.045) };
+    column()
+        .size(size, size)
+        .radius((size * 0.27).max(6.0))
+        .squircle()
+        .fill(bg)
+        .hairline(rim(dark, 0.72))
+        .border_place(secant::paint::BorderPlace::Inside)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .child(ico(icon_name, Glyph::File, size * 0.54, Ink::Quiet))
+}
+
+fn after_empty_state(cx: &Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze, dark: bool) -> El {
+    match empty {
+        LibraryEmpty::NoMatch(words) => column()
+            .fill_width()
+            .grow()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .padding_sides([model.md, 0.0, model.md, 40.0])
+            .child(text(words.clone()).font_size(model.row_text).ink(Ink::Faint).truncate()),
+        LibraryEmpty::Nothing { kinds, title, body } => {
+            const PLATE: f32 = 50.0;
+            let hue = cx.theme().seed().h_deg;
+            let mut fan = stack().size(132.0, 96.0);
+            let slots = [(-26.0, 12.0, -7.0, false), (26.0, 12.0, 7.0, false), (0.0, 2.0, 0.0, true)];
+            for (kind, (dx, dy, angle, front)) in kinds.iter().zip(slots) {
+                let bg = match (dark, front) {
+                    (true, true) => Paint::Raw(Oklch::new(0.22, 0.008, hue), 0.96),
+                    (true, false) => Paint::Raw(Oklch::new(0.17, 0.006, hue), 0.92),
+                    (false, true) => Paint::Raw(Oklch::new(0.97, 0.004, hue), 0.98),
+                    (false, false) => Paint::Raw(Oklch::new(0.92, 0.005, hue), 0.94),
+                };
+                let mut plate = column()
+                    .offset(41.0 + dx, 14.0 + dy)
+                    .size(PLATE, PLATE)
+                    .radius(PLATE * 0.27)
+                    .squircle()
+                    .fill(bg)
+                    .hairline(rim(dark, if front { 0.95 } else { 0.55 }))
+                    .border_place(secant::paint::BorderPlace::Inside)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .child(ico(
+                        kind_phosphor(*kind),
+                        Glyph::File,
+                        PLATE * 0.48,
+                        if front { Ink::Quiet } else { Ink::Faint },
+                    ));
+                if front {
+                    plate = plate.shadow(Shadow::drop(4.0, 12.0).paint(g.contact));
+                }
+                if angle != 0.0 {
+                    plate = plate.rotate(angle);
+                }
+                fan = fan.child(plate);
+            }
+            column()
+                .fill_width()
+                .grow()
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .gap(6.0)
+                .padding_sides([model.md, 0.0, model.md, 40.0])
+                .child(fan.decorative())
+                .child(el().height(6.0))
+                .child(text(*title).font_size(TEXT).weight(600.0).ink(Ink::Primary))
+                .child(
+                    text(*body)
+                        .font_size(model.url_text)
+                        .line_height(16.0 / model.url_text)
+                        .ink(Ink::Quiet)
+                        .wrap()
+                        .text_align(TextAlign::Center)
+                        .max_width(196.0),
+                )
+        }
+    }
+}
+
+fn after_thumb(kind: DownloadKind, png: Option<&crate::state::Png>, size: f32, dark: bool) -> El {
+    match png.and_then(super::secant_favicons::bitmap) {
+        Some(bitmap) => image(&bitmap).size(size, size).fit(Fit::Cover).radius((size * 0.24).max(6.0)).squircle().decorative(),
+        None => kind_badge(kind, size, dark),
+    }
+}
+
+fn after_glass_circle(g: Glaze, dark: bool, size: f32, icon_name: &str, fallback: Glyph, label: String) -> El {
+    let hv = g.tile_hover;
+    column()
+        .size(size, size)
+        .radius(size * 0.5)
+        .fill(g.tile)
+        .hairline(rim(dark, 0.90))
+        .shadow(Shadow::drop(1.0, 3.0).paint(g.contact))
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .cursor(Cursor::Pointer)
+        .role(Role::Button)
+        .label(label)
+        .hover(move |s| s.fill(hv.clone()))
+        .child(after_ico(icon_name, fallback, size * 0.50, Ink::Quiet))
+}
+
+fn after_inset_rim(dark: bool) -> Gradient {
+    if dark {
+        Gradient::vertical()
+            .stop(0.0, Paint::black(0.42))
+            .stop(0.55, Paint::black(0.14))
+            .stop(1.0, Paint::white(0.16))
+    } else {
+        Gradient::vertical()
+            .stop(0.0, Paint::black(0.18))
+            .stop(0.55, Paint::black(0.06))
+            .stop(1.0, Paint::white(0.88))
+    }
+}
+
+fn after_inset_shadows(dark: bool) -> [Shadow; 2] {
+    [
+        Shadow::inner(1.5, 3.0).paint(Paint::black(if dark { 0.44 } else { 0.14 })),
+        Shadow::inner(0.5, 1.0).paint(Paint::black(if dark { 0.28 } else { 0.08 })),
+    ]
+}
+
+fn after_inset_fill(dark: bool) -> Paint {
+    if dark { Paint::black(0.28) } else { Paint::black(0.055) }
+}
+
+pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
+    let l = &model.lib;
+    let dark = cx.theme().dark;
+    let g = glaze(cx);
+
+    let back_btn = on_down(
+        glass_circle(g, dark, 28.0, "arrow-left", Glyph::Back, lib::LIBRARY_BACK_LABEL.to_string()),
+        ask(host, LibraryPress::Close),
+    );
+
+    let sections = [
+        (LibrarySection::Downloads, "Downloads"),
+        (LibrarySection::Media, "Media"),
+        (LibrarySection::Spaces, "Spaces"),
+    ];
+    let mut seg = row()
+        .grow()
+        .height(30.0)
+        .padding(3.0)
+        .gap(2.0)
+        .radius(15.0)
+        .fill(after_inset_fill(dark))
+        .hairline(after_inset_rim(dark))
+        .shadows(after_inset_shadows(dark))
+        .role(Role::TabList)
+        .label(lib::LIBRARY_SECTIONS_LABEL);
+
+    for (section, label) in sections {
+        let selected = section == l.section;
+        let hv = g.row_hover;
+        let plate = selected.then(|| {
+            el()
+                .key("library-seg-active")
+                .shared("library-seg-pill")
+                .inset(0.0)
+                .radius(12.0)
+                .fill(g.row_selected)
+                .hairline(rim(dark, 1.0))
+                .shadow(Shadow::drop(1.0, 3.0).paint(g.contact))
+                .animate(Spring::new(0.22, 0.04))
+                .decorative()
+        });
+        let mut tab = stack()
+            .grow()
+            .fill_height()
+            .radius(12.0)
+            .cursor(Cursor::Pointer)
+            .role(Role::Tab)
+            .label(label)
+            .selected(selected)
+            .children(plate)
+            .child(
+                row()
+                    .fill_width()
+                    .fill_height()
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .child(
+                        text(label)
+                            .font_size(12.0)
+                            .weight(if selected { 600.0 } else { 500.0 })
+                            .ink(if selected { Ink::Primary } else { Ink::Quiet })
+                            .decorative(),
+                    ),
+            );
+        if !selected {
+            tab = tab.hover(move |s| s.fill(hv.clone()));
+        }
+        seg = seg.child(on_down(tab, ask(host, LibraryPress::Section(section))));
+    }
+
+    let header = row()
+        .fill_width()
+        .gap(8.0)
+        .align(Align::Center)
+        .child(back_btn)
+        .child(seg);
+
+    let body = match l.section {
+        LibrarySection::Downloads => downloads(cx, model, host, g, dark),
+        LibrarySection::Media => media(cx, model, host, g, dark),
+        LibrarySection::Spaces => el().grow(),
+    };
+
+    column()
+        .key("library")
+        .role(Role::Group)
+        .label(lib::LIBRARY_LABEL)
+        .width(l.panel_width)
+        .fill_height()
+        .padding_sides([14.0, lib::TRAFFIC_LIGHTS_CLEAR + 2.0, 14.0, 12.0])
+        .gap(10.0)
+        .on_press_through(|_| {})
+        .child(header)
+        .child(body)
+}
+
+fn after_search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, _g: Glaze, dark: bool) -> El {
+    let l = &model.lib;
+    let query = cx.state(&format!("library-query-{}", l.search_fresh), String::new);
+    let (edit, submit) = (host.clone(), host.clone());
+    let key = |chord: &'static str, platform: bool| {
+        let host = host.clone();
+        let name = chord.rsplit('-').next().unwrap_or(chord).to_string();
+        move |_: &mut Act| host.request(RootRequest::Library(LibraryPress::Key(name.clone(), platform)))
+    };
+    let armed = l.items.iter().any(|item| matches!(item, LibraryItem::Row { armed: true, .. } | LibraryItem::Tile { armed: true, .. }));
+    let mut words = field(query)
+        .key(FIELD)
+        .grow()
+        .font_size(12.5)
+        .focus_ring(false)
+        .placeholder(lib::LIBRARY_SEARCH_PLACEHOLDER)
+        .label(lib::LIBRARY_SEARCH_PLACEHOLDER)
+        .on_edit(move |_, value| edit.request(RootRequest::Library(LibraryPress::Search(value.to_string()))))
+        .on_submit(move |_| submit.request(RootRequest::Library(LibraryPress::OpenArmed)))
+        .shortcut_through("down", key("down", false))
+        .shortcut_through("up", key("up", false));
+    if l.section == LibrarySection::Media && l.input.is_empty() {
+        words = words.shortcut_through("left", key("left", false)).shortcut_through("right", key("right", false));
+    }
+    if armed {
+        words = words.shortcut("cmd-backspace", key("backspace", true));
+    }
+    let mut pill = row()
+        .fill_width()
+        .height(34.0)
+        .padding_xy(11.0, 0.0)
+        .gap(8.0)
+        .radius(10.5)
+        .squircle()
+        .fill(after_inset_fill(dark))
+        .hairline(after_inset_rim(dark))
+        .shadows(after_inset_shadows(dark))
+        .clip()
+        .align(Align::Center)
+        .child(icon(&glyph(Glyph::Search)).size(13.5, 13.5).ink(Ink::Faint).decorative())
+        .child(words);
+    if !l.input.is_empty() {
+        let clear = host.clone();
+        pill = pill.child(
+            column()
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(lib::LIBRARY_CLEAR_LABEL)
+                .press_keeps_focus()
+                .on_press_down(move |act| {
+                    query.set(act, String::new());
+                    clear.request(RootRequest::Library(LibraryPress::Search(String::new())));
+                })
+                .child(icon(&glyph(Glyph::Close)).size(11.5, 11.5).ink(Ink::Faint).decorative()),
+        );
+    }
+    pill
+}
+
+fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
+    let l = &model.lib;
+    let search_el = after_search(cx, model, host, g, dark);
+
+    // Inline calm text filter strip with explicit chip widths & sliding active pill.
+    let chips_el = l.filter.as_ref().map(|kinds| {
+        let mut strip = row().fill_width().gap(4.0).scroll();
+        for pick in kinds {
+            let active = *pick == l.kind;
+            let label = pick.map_or("All", DownloadKind::plural);
+            let chip_w = (label.chars().count() as f32 * 6.8 + 20.0).clamp(38.0, 120.0);
+            let hv = g.row_hover;
+            let plate = active.then(|| {
+                el()
+                    .key("library-filter-active")
+                    .shared("library-filter-pill")
+                    .inset(0.0)
+                    .radius(12.5)
+                    .fill(g.row_selected)
+                    .hairline(rim(dark, 0.95))
+                    .shadow(Shadow::drop(1.0, 3.0).paint(g.contact))
+                    .animate(Spring::new(0.20, 0.04))
+                    .decorative()
+            });
+            let mut chip = stack()
+                .size(chip_w, 25.0)
+                .radius(12.5)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(label)
+                .selected(active)
+                .press_keeps_focus()
+                .on_press_down({
+                    let host = host.clone();
+                    let pick = *pick;
+                    move |_| host.request(RootRequest::Library(LibraryPress::Filter(pick)))
+                })
+                .children(plate)
+                .child(
+                    row()
+                        .inset(0.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .child(
+                            text(label)
+                                .font_size(11.5)
+                                .weight(if active { 600.0 } else { 500.0 })
+                                .ink(if active { Ink::Primary } else { Ink::Quiet })
+                                .decorative(),
+                        ),
+                );
+            if !active {
+                chip = chip.hover(move |s| s.fill(hv.clone()));
+            }
+            strip = strip.child(chip);
+        }
+        strip
+    });
+
+    let body = match &l.empty {
+        Some(empty) => empty_state(cx, model, empty, g, dark),
+        None => {
+            let mut list = column().key("library-list").fill_width().grow().scroll().gap(10.0).padding_sides([0.0, 2.0, 0.0, 10.0]);
+
+            // Live / In-Progress downloads in elevated `glaze` cards with glint progress bar.
+            if !l.live.is_empty() {
+                let mut live_sec = column()
+                    .fill_width()
+                    .gap(6.0)
+                    .child(text("In Progress").font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
+                for dl in &l.live {
+                    live_sec = live_sec.child(live_card(cx, model, host, dl, g, dark));
+                }
+                list = list.child(live_sec);
+            }
+
+            // Group completed items by their day header into translucent `glaze` cards.
+            let mut current_header: Option<String> = None;
+            let mut current_rows: Vec<El> = Vec::new();
+            let flush_group = |list: El, hdr: Option<String>, rows: Vec<El>| -> El {
+                if rows.is_empty() {
+                    return list;
+                }
+                let mut card = column()
+                    .fill_width()
+                    .radius(13.0)
+                    .squircle()
+                    .fill(if dark { g.tile } else { g.tile_selected })
+                    .hairline(rim(dark, 0.85))
+                    .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
+                    .clip();
+                for (ri, r) in rows.into_iter().enumerate() {
+                    if ri > 0 {
+                        card = card.child(
+                            row()
+                                .fill_width()
+                                .height(1.0)
+                                .padding_sides([52.0, 0.0, 10.0, 0.0])
+                                .child(el().grow().height(1.0).fill(g.rule))
+                                .decorative(),
+                        );
+                    }
+                    card = card.child(r);
+                }
+                let mut sec = column().fill_width().gap(5.0);
+                if let Some(label) = hdr {
+                    sec = sec.child(text(label).font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
+                }
+                list.child(sec.child(card))
+            };
+
+            for item in &l.items {
+                match item {
+                    LibraryItem::Header(label, _) => {
+                        let rows = std::mem::take(&mut current_rows);
+                        list = flush_group(list, current_header.take(), rows);
+                        current_header = Some(label.clone());
+                    }
+                    LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
+                        current_rows.push(after_download_row(model, host, g, dark, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable));
+                    }
+                    LibraryItem::Tile { .. } => {}
+                }
+            }
+            let rows = std::mem::take(&mut current_rows);
+            list = flush_group(list, current_header.take(), rows);
+
+            if let Some(label) = &l.show_more {
+                list = list.child(show_more(model, host, label));
+            }
+            list
+        }
+    };
+
+    column()
+        .fill_width()
+        .grow()
+        .gap(9.0)
+        .child(search_el)
+        .children(chips_el)
+        .child(body)
+}
+
+fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
+    let frac = dl.fraction.unwrap_or(0.24).clamp(0.05, 1.0);
+    let accent = if dl.paused { paint(model.muted) } else { Paint::Ink(Ink::Accent) };
+    let mut fill_bar = el().grow_by(frac).fill_height().radius(2.25).fill(accent);
+    if !dl.paused && !cx.reduced_motion() {
+        fill_bar = fill_bar.cycle(Cycle::Glint { period: 1.6, spans: 5.0 });
+    }
+    let track = row()
+        .fill_width()
+        .height(4.5)
+        .radius(2.25)
+        .fill(g.well)
+        .clip()
+        .child(fill_bar)
+        .child(el().grow_by((1.0 - frac).max(0.001)))
+        .decorative();
+
+    let mut ctrls = row().gap(5.0).align(Align::Center);
+    for command in &dl.commands {
+        let command = *command;
+        let (name, fb) = match command {
+            DownloadCommand::Pause => ("pause", Glyph::More),
+            DownloadCommand::Resume => ("play", Glyph::More),
+            DownloadCommand::Retry => ("arrow-clockwise", Glyph::Reload),
+            DownloadCommand::Cancel => ("x", Glyph::Close),
+        };
+        let btn = after_glass_circle(g, dark, 24.0, name, fb, format!("{} {}", lib::download_verb(command), dl.filename))
+            .focusable()
+            .press_keeps_focus()
+            .on_press_down(ask(host, LibraryPress::Command(dl.id, command)));
+        ctrls = ctrls.child(btn);
+    }
+
+    column()
+        .fill_width()
+        .padding(11.0)
+        .gap(8.0)
+        .radius(13.0)
+        .squircle()
+        .fill(if dark { g.tile } else { g.tile_selected })
+        .hairline(rim(dark, 0.95))
+        .shadow(Shadow::drop(2.0, 8.0).paint(g.contact))
+        .child(
+            row()
+                .fill_width()
+                .gap(10.0)
+                .align(Align::Center)
+                .child(thumb(dl.kind, dl.icon.as_ref(), 34.0, dark))
+                .child(
+                    column()
+                        .grow()
+                        .gap(2.0)
+                        .child(text(dl.filename.clone()).font_size(12.5).weight(600.0).ink(Ink::Primary).truncate())
+                        .child(text(dl.status.clone()).font_size(11.0).ink(Ink::Quiet).truncate()),
+                )
+                .child(ctrls),
+        )
+        .child(track)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_row(
+    model: &LibraryModel,
+    host: &Rc<Host>,
+    g: Glaze,
+    dark: bool,
+    id: u32,
+    filename: &str,
+    subtitle: &str,
+    kind: DownloadKind,
+    armed: bool,
+    png: Option<&crate::state::Png>,
+    commands: &[DownloadCommand],
+    removable: bool,
+) -> El {
+    let group = format!("library-row-{id}");
+    let hv = g.row_hover;
+    let controls_room = if commands.is_empty() { 0.0 } else { commands.len() as f32 * 24.0 + (commands.len() - 1) as f32 * 4.0 };
+    let remove_room = if removable { 24.0 } else { 0.0 };
+    let between = if controls_room > 0.0 && removable { 4.0 } else { 0.0 };
+
+    let mut line = row()
+        .fill_width()
+        .height(50.0)
+        .padding_xy(10.0, 0.0)
+        .gap(10.0)
+        .align(Align::Center)
+        .cursor(Cursor::Pointer)
+        .role(Role::Button)
+        .label(filename.to_string())
+        .child(thumb(kind, png, 32.0, dark))
+        .child(
+            column()
+                .grow()
+                .gap(1.5)
+                .child(text(filename.to_string()).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
+                .child(text(subtitle.to_string()).font_size(11.0).ink(Ink::Faint).truncate()),
+        )
+        .child(el().size(controls_room + between + remove_room, 24.0));
+
+    line = if armed {
+        line.fill(g.row_selected)
+    } else {
+        line.hover(move |s| s.fill(hv.clone()))
+    };
+    let line = on_down(line, ask(host, LibraryPress::Open(id)));
+
+    let mut over = stack().fill_width().height(50.0).group(&group).child(line);
+    if !commands.is_empty() {
+        over = over.child(download_controls(model, host, id, filename, commands).right(10.0 + remove_room + between).top((50.0 - CONTROL) / 2.0));
+    }
+    if removable {
+        let remove = host.clone();
+        let control = after_glass_circle(g, dark, 22.0, "x", Glyph::Close, format!("Remove {filename}"))
+            .opacity(0.0)
+            .group_hover(&group, |s| s.opacity(1.0))
+            .press_keeps_focus()
+            .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))));
+        over = over.child(control.right(10.0).top(14.0));
+    }
+    over
+}
+
+fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
+    let l = &model.lib;
+    let search_el = after_search(cx, model, host, g, dark);
+    let content_w = (l.panel_width - 28.0).max(160.0);
+    let tile_w = ((content_w - MEDIA_GAP) / 2.0).floor();
+
+    let body = match &l.empty {
+        Some(empty) => empty_state(cx, model, empty, g, dark),
+        None => {
+            let tiles: Vec<El> = l
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    LibraryItem::Tile { id, filename, kind, armed, icon } => {
+                        Some(after_media_tile(model, host, g, dark, *id, filename, *kind, *armed, icon.as_ref(), tile_w))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut grid = column().key("library-grid").fill_width().grow().scroll().gap(MEDIA_GAP).padding_sides([0.0, 2.0, 0.0, 10.0]);
+            let mut iter = tiles.into_iter().peekable();
+            while iter.peek().is_some() {
+                grid = grid.child(row().gap(MEDIA_GAP).children(iter.by_ref().take(2)));
+            }
+            if let Some(label) = &l.show_more {
+                grid = grid.child(show_more(model, host, label));
+            }
+            grid
+        }
+    };
+
+    column()
+        .fill_width()
+        .grow()
+        .gap(10.0)
+        .child(search_el)
+        .child(body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn media_tile(
+    model: &LibraryModel,
+    host: &Rc<Host>,
+    g: Glaze,
+    dark: bool,
+    id: u32,
+    filename: &str,
+    kind: DownloadKind,
+    armed: bool,
+    png: Option<&crate::state::Png>,
+    width: f32,
+) -> El {
+    let thumb_h = (width * 0.72).clamp(76.0, 128.0);
+    let thumb_content = match png.and_then(super::secant_favicons::bitmap) {
+        Some(bitmap) => image(&bitmap).fill_width().fill_height().fit(Fit::Cover).decorative(),
+        None => column()
+            .fill_width()
+            .fill_height()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .child(kind_badge(kind, 38.0, dark)),
+    };
+
+    let hv = g.tile_hover;
+    let mut card = column()
+        .width(width)
+        .padding(6.0)
+        .gap(6.0)
+        .radius(13.0)
+        .squircle()
+        .fill(if dark { g.tile } else { g.tile_selected })
+        .hairline(rim(dark, 0.90))
+        .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
+        .cursor(Cursor::Pointer)
+        .hover(move |s| s.fill(hv.clone()))
+        .role(Role::Button)
+        .label(filename.to_string())
+        .child(
+            stack()
+                .fill_width()
+                .height(thumb_h)
+                .radius(8.5)
+                .squircle()
+                .fill(g.well)
+                .clip()
+                .child(thumb_content),
+        )
+        .child(
+            text(filename.to_string())
+                .font_size(11.5)
+                .weight(500.0)
+                .ink(Ink::Primary)
+                .truncate()
+                .padding_xy(3.0, 0.0),
+        );
+
+    if armed {
+        card = card.border(2.0, paint(model.accent));
+    }
+    on_down(card, ask(host, LibraryPress::Open(id)))
 }
 

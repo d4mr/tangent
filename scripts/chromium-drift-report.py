@@ -238,6 +238,7 @@ def run_chain(report: Report, present: set[str]):
     run_wiring(report, present)
     run_removal(report, "remove-profile-signin-sync-surfaces.py", present)
     run_removal(report, "remove-bookmark-ntp-download-surfaces.py", present)
+    run_removal(report, "remove-first-run-surfaces.py", present)
     run_removal(report, "brand-tangent-menus-and-tray.py", present)
     run_compat(report)
 

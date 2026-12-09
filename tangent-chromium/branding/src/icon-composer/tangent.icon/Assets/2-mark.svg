@@ -1,14 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- Layer 2, the mark. Self-stroked with round joins, which is what fillets
-       every corner and makes the letterform soft. Do not flatten this to
-       a plain fill: the stroke IS the softness. -->
-  <g transform="rotate(-5 512 512)">
-    <g transform="translate(153.60 148.00) scale(11.2000)">
-      <g fill="#2F3898" stroke="#2F3898" stroke-width="6"
-         stroke-linejoin="round" stroke-linecap="round">
-        <path d="M6 10 L58 10 L58 23.4 A40 40 0 0 0 32 13.5 A40 40 0 0 0 6 23.4 Z"/>
-        <path d="M29.24 14 L34.76 14 L32.64 42 L31.36 42 Z" stroke-width="5"/>
-      </g>
-    </g>
+  <!-- Layer 1, straightened Tangent T (Cut B with subtle beveled circular cutout). -->
+  <g transform="translate(144 144) scale(7.36)" fill="#FCFAF6">
+    <path d="M 16.20 12.00 L 83.80 12.00 A 2.20 2.20 0 0 1 86.00 14.20 L 86.00 33.09 Q 86.00 35.52 83.93 33.96 A 58.00 58.00 0 0 0 16.07 33.96 Q 14.00 35.52 14.00 33.09 L 14.00 14.20 A 2.20 2.20 0 0 1 16.20 12.00 Z"/>
+    <path d="M 39.00 23.50 Q 43.30 24.40 43.70 30.00 L 45.73 65.05 Q 45.80 66.20 46.60 65.60 A 6.31 6.31 0 0 1 53.40 65.60 Q 54.20 66.20 54.27 65.05 L 56.30 30.00 Q 56.70 24.40 61.00 23.50 L 56.00 20.50 L 44.00 20.50 Z"/>
   </g>
 </svg>

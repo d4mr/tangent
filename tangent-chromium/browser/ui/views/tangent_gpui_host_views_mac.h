@@ -21,7 +21,7 @@ void StripBlurLayerColor(CALayer* layer);
 // colorless gaussian, clamped into the displayed theme's luminance band
 // (tangent_backdrop_luminance.h). Default: the dark band.
 @interface TangentBlurredView : NSVisualEffectView
-@property(nonatomic, assign) BOOL lightBackdrop;
+@property(nonatomic, assign) CGFloat backdropLightness;
 @end
 
 // Pre-macOS-26 within-window fallback for floating panels. HUD Window is a

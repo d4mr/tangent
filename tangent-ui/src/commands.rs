@@ -48,6 +48,8 @@ const COMMAND_IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY: i32 = 39007;
 const COMMAND_IDC_DEV_TOOLS: i32 = 40004;
 const COMMAND_IDC_SHOW_HISTORY: i32 = 40010;
 const COMMAND_IDC_SHOW_DOWNLOADS: i32 = 40012;
+const COMMAND_IDC_OPTIONS: i32 = 40015;
+const COMMAND_IDC_ABOUT: i32 = 40018;
 
 // Tangent's own command ids. Chromium's bounded commands end at 54034 and its
 // menu placeholders grow down from 57343 (now 57310); the host
@@ -124,6 +126,8 @@ pub enum Command {
     // Sent to the host as an event.
     PictureInPicture,
     Settings,
+    About,
+    SurfaceGallery,
     Extensions,
     // Chromium commands the palette asks the host to run.
     ReopenClosedTab,
@@ -215,6 +219,9 @@ pub enum WindowCommand {
     SwapSplitSides,
     FocusOtherPane,
     ResetSplitRatio,
+    Settings,
+    About,
+    SurfaceGallery,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -502,11 +509,27 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["picture in picture", "pip"],
             crate::icons::PIP,
         ),
-        CommandRow::new(C::Settings).palette(
-            c"Settings",
-            "settings preferences options configure passwords autofill privacy",
-            &["settings"],
-            crate::icons::SETTINGS,
+        CommandRow::new(C::Settings)
+            .claims(&[COMMAND_IDC_OPTIONS])
+            .palette(
+                c"Settings",
+                "settings preferences options configure passwords autofill privacy",
+                &["settings"],
+                crate::icons::SETTINGS,
+            ),
+        CommandRow::new(C::About)
+            .claims(&[COMMAND_IDC_ABOUT])
+            .palette(
+                c"About Tangent",
+                "about tangent version build chromium webkit updates info",
+                &["about tangent"],
+                crate::icons::SETTINGS,
+            ),
+        CommandRow::new(C::SurfaceGallery).palette(
+            c"Surface Gallery",
+            "surface gallery preview prompts cards dialogs",
+            &["surface gallery", "surfaces"],
+            crate::icons::SQUARE_LIBRARY,
         ),
         CommandRow::new(C::Extensions).palette(
             c"Extensions",
@@ -656,12 +679,9 @@ impl Command {
             C::FocusOtherPane => Route::Window(W::FocusOtherPane),
             C::ResetSplitRatio => Route::Window(W::ResetSplitRatio),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
-            // Chromium's own WebUI pages carry the deep settings surface; the
-            // host resolves these through the same navigate path as typed URLs.
-            C::Settings => Route::Host(HostEvent::Navigate {
-                target: "new_tab",
-                input: "chrome://settings".into(),
-            }),
+            C::Settings => Route::Window(W::Settings),
+            C::About => Route::Window(W::About),
+            C::SurfaceGallery => Route::Window(W::SurfaceGallery),
             C::Extensions => Route::Host(HostEvent::Navigate {
                 target: "new_tab",
                 input: "chrome://extensions".into(),

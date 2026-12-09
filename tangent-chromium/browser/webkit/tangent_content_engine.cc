@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -621,6 +622,23 @@ base::CallbackListSubscription TangentContentEngine::AddFactsChangedCallback(
   return facts_changed_.Add(std::move(callback));
 }
 
+namespace {
+base::RepeatingCallbackList<void(content::WebContents*)>&
+SurfaceFocusedCallbacks() {
+  static base::NoDestructor<
+      base::RepeatingCallbackList<void(content::WebContents*)>>
+      callbacks;
+  return *callbacks;
+}
+}  // namespace
+
+// static
+base::CallbackListSubscription
+TangentContentEngine::AddSurfaceFocusedCallback(
+    base::RepeatingCallback<void(content::WebContents*)> callback) {
+  return SurfaceFocusedCallbacks().Add(std::move(callback));
+}
+
 void TangentContentEngine::PrimaryPageChanged(content::Page& page) {
   // The page WebKit was opening is no longer the page on screen.
   if (state_ == State::kWebKitPreparing) {
@@ -711,6 +729,13 @@ void TangentContentEngine::OnSurfaceCloseRequested() {
                        }
                      },
                      web_contents()->GetWeakPtr()));
+}
+
+void TangentContentEngine::OnSurfaceFocused() {
+  if (state_ != State::kWebKit) {
+    return;
+  }
+  SurfaceFocusedCallbacks().Notify(web_contents());
 }
 
 // One-way, onto the carrier's last entry: the WebKit page's URL and title are

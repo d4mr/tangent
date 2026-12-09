@@ -1,9 +1,14 @@
-//! The owned prompt cards drawn by Secant (P2, inventory "Owned prompt
-//! cards"): a pane's column of cards over its page, from the host's surface
-//! list ([`WindowState::surfaces`]) and the presentation the GPUI card layer
-//! keeps ([`PromptFacts`]: opened quiet cards, chooser picks), acting as
-//! GPUI's cards do. The look is secant-kit's (`card`, `button`, `list_row`);
-//! what a press does is held to GPUI's by the behavioural gate.
+//! The owned prompt cards: a pane's column of cards over its page, from the
+//! host's surface list ([`WindowState::surfaces`]) and the presentation the
+//! frame keeps ([`PromptFacts`]: opened quiet cards, chooser picks). What a
+//! press does is held by the behavioural gate.
+//!
+//! The look is the About sheet's craft ([`Craft`]): each card is a sheet of
+//! Thick glass under one light from above, headed by a line mark for what
+//! it is about, with what it concerns set in a recess and its answers
+//! under that. Colour is spent on the one filled answer (the space's
+//! accent, deep enough for white words), on what is selected, and on amber
+//! where Chromium warns.
 //!
 //! One authority for the presentation: the arming clock (a card ignores answers
 //! for its first half second), the opened quiet cards and the chooser picks
@@ -11,27 +16,35 @@
 //! root's `answer_surface` holds an early answer. Every press acts as the
 //! button goes down.
 //!
-//! All twelve kinds, and Tangent's own extension-refusal feedback card
-//! above the leading column's. A card's text fields are kit fields whose
-//! text is this root's until it is sent (credentials on Sign in, a find
-//! query on each edit, the answers on Save Report). While one of them has
-//! focus the cards hold the keyboard: the root says so
-//! ([`RootRequest::CardFieldFocused`]) and GPUI's claim follows, as its own
-//! fields' focus makes it.
+//! All twelve kinds, and Tangent's own extension-refusal feedback card above
+//! the leading column's. A card's text fields are core fields whose text is
+//! this root's until it is sent (credentials on Sign in, a find query on each
+//! edit, the answers on Save Report). While one of them has focus the cards
+//! hold the keyboard: the root says so ([`RootRequest::CardFieldFocused`]).
+//!
+//! [`preview_gallery`] shows a sample of every card at once, live in the
+//! window's theme, for looking at them without finding the page that
+//! raises each. Its presses go to its own state ([`Wire::Gallery`]) and
+//! never reach the root.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
+use secant::color::gamut_max_chroma;
 use secant::prelude::*;
-use secant_kit::chrome::{Glyph, toolbar_button};
-use secant_kit::{Variant, button, card, list_row, text_field};
+use secant::theme::Theme;
+use secant_kit::chrome::{Glyph, LOADER_PERIOD, glyph};
+use secant_kit::{Kit, Material, Themed};
 
+use super::secant_about::{Craft, Mark, live_dot, mark, raised, recess_rim, recessed, rule};
 use super::secant_sidebar::{Host, RootRequest};
 use super::surfaces::{FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
 use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::state::WindowState;
 use crate::surfaces::{
-    ChooserAdapter, ContentChip, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall, Find, HttpAuth, InfoBar, Pane,
-    PasswordSave, PermissionPrompt, SadTab, Surface, SurfaceAction, SurfaceButton, SurfaceFacts, SurfaceId,
+    AdapterNote, ChipBubble, ChipChoice, ChipEntry, ChooserAdapter, ChooserOption, ContentChip, Credentials, DeviceChooser, DownloadWarning,
+    ExtensionInstall, ExtensionPermission, Find, FindResult, HttpAuth, InfoBar, Pane, PasswordSave, PermissionKind, PermissionPrompt,
+    PermissionRequest, SadTab, SavedCredential, Surface, SurfaceAction, SurfaceButton, SurfaceFacts, SurfaceId,
 };
 
 /// The key of a card's shell: its rect is the card's input claim.
@@ -116,14 +129,286 @@ impl PromptsModel {
     }
 }
 
-fn ask(host: &Rc<Host>, request: RootRequest) -> impl Fn(&mut Act) + 'static {
-    let host = host.clone();
-    move |_| host.request(request.clone())
+// --- Where a press goes ---------------------------------------------------
+
+/// Where a card's presses go: to the window's root, or (the gallery's
+/// samples) into the gallery's own state and no further.
+#[derive(Clone)]
+enum Wire {
+    Root(Rc<Host>),
+    Gallery(State<Gallery>),
 }
 
-fn answer(host: &Rc<Host>, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>) -> impl Fn(&mut Act) + 'static {
-    ask(host, RootRequest::AnswerSurface { id, action, choices })
+impl Wire {
+    fn send(&self, act: &mut Act, request: RootRequest) {
+        match self {
+            Wire::Root(host) => host.request(request),
+            Wire::Gallery(gallery) => gallery.update(act, |gallery| gallery.take(request)),
+        }
+    }
 }
+
+fn ask(wire: &Wire, request: RootRequest) -> impl Fn(&mut Act) + 'static {
+    let wire = wire.clone();
+    move |act| wire.send(act, request.clone())
+}
+
+fn answer(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>) -> impl Fn(&mut Act) + 'static {
+    ask(wire, RootRequest::AnswerSurface { id, action, choices })
+}
+
+// --- Marks ----------------------------------------------------------------
+
+/// What a card is about: the line mark its header wears.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sign {
+    Key,
+    Lock,
+    Shield,
+    Warning,
+    Puzzle,
+    Bluetooth,
+    Plug,
+    Info,
+    Frown,
+    Report,
+    Saved,
+}
+
+#[cfg(test)]
+const SIGNS: [Sign; 11] =
+    [Sign::Key, Sign::Lock, Sign::Shield, Sign::Warning, Sign::Puzzle, Sign::Bluetooth, Sign::Plug, Sign::Info, Sign::Frown, Sign::Report, Sign::Saved];
+
+thread_local! {
+    /// The signs the kit's glyphs lack (Lucide's key-round, bluetooth, plug,
+    /// frown and message-square-warning), on its 24-unit box at its weight.
+    static OWN_SIGNS: [Icon; 5] = {
+        let stroke = |d: &str| Path::parse(d).expect("a sign's path data").stroke(1.7);
+        let on_grid = |shapes| Icon::new([0.0, 0.0, 24.0, 24.0], shapes);
+        [
+            on_grid(vec![
+                stroke("M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"),
+                Path::circle(16.5, 7.5, 1.15).fill(),
+            ]),
+            on_grid(vec![stroke("M7 7 L17 17 L12 22 L12 2 L17 7 L7 17")]),
+            on_grid(vec![stroke("M12 22 L12 17 M9 8 L9 2 M15 8 L15 2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z")]),
+            on_grid(vec![stroke("M22 12 A10 10 0 1 1 2 12 A10 10 0 1 1 22 12 Z M16 16s-1.5-2-4-2-4 2-4 2 M9 9 L9.01 9 M15 9 L15.01 9")]),
+            on_grid(vec![stroke("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z M12 7 L12 10 M12 13.5 L12.01 13.5")]),
+        ]
+    };
+}
+
+/// A sign at `size` in `ink`.
+fn sign(which: Sign, size: f32, ink: impl Into<Paint>) -> El {
+    let own = |at: usize| OWN_SIGNS.with(|made| made[at].clone());
+    let shape = match which {
+        Sign::Key => own(0),
+        Sign::Bluetooth => own(1),
+        Sign::Plug => own(2),
+        Sign::Frown => own(3),
+        Sign::Report => own(4),
+        Sign::Lock => glyph(Glyph::Lock),
+        Sign::Shield => glyph(Glyph::Shield),
+        Sign::Warning => glyph(Glyph::TriangleAlert),
+        Sign::Puzzle => glyph(Glyph::Puzzle),
+        Sign::Info => glyph(Glyph::Info),
+        Sign::Saved => glyph(Glyph::Check),
+    };
+    icon(&shape).size(size, size).ink(ink).decorative()
+}
+
+/// One of the kit's line glyphs at `size` in `ink`.
+fn line(which: Glyph, size: f32, ink: impl Into<Paint>) -> El {
+    icon(&glyph(which)).size(size, size).ink(ink).decorative()
+}
+
+/// The glyph for a permission's icon as [`request_line`] names it.
+fn request_glyph(name: &str) -> Glyph {
+    use crate::icons::{BELL, CAMERA, CLIPBOARD, MAP_PIN, MIC};
+    match name {
+        CAMERA => Glyph::Camera,
+        MIC => Glyph::Mic,
+        MAP_PIN => Glyph::MapPin,
+        BELL => Glyph::Bell,
+        CLIPBOARD => Glyph::Clipboard,
+        _ => Glyph::Shield,
+    }
+}
+
+// --- The sheet and what furnishes it ----------------------------------------
+
+/// A card's corner radius and the room inside its edge.
+const RADIUS: f32 = 16.0;
+const PAD: f32 = 14.0;
+
+/// The amber a warning is marked in: Chromium's judgment that something is
+/// unsafe, the one hue the cards spend that is not the space's own.
+fn caution(dark: bool) -> Oklch {
+    if dark { Oklch::new(0.83, 0.13, 80.0) } else { Oklch::new(0.56, 0.115, 68.0) }
+}
+
+/// The sheet's tint over what its glass blurs. Over a page the overlay has
+/// no pixels to blur unless a panel asks for the page's capture, and Thick
+/// glass's own tint would let a quarter of the raw page through sharp; this
+/// one is deep enough that the card reads as one frosted sheet over
+/// anything, and still takes a breath of colour from what is behind it.
+/// Where the host says glass has nothing behind it (`frost`), it closes
+/// further, as the kit's materials do.
+fn ground(theme: &Theme, lift: f32, frost: bool) -> Paint {
+    let h = theme.seed().h_deg;
+    if theme.dark {
+        let l = 0.215 + lift;
+        Paint::Raw(Oklch::new(l, (theme.surface.c * 1.2).min(0.85 * gamut_max_chroma(l, h)), h), if frost { 0.96 } else { 0.88 })
+    } else {
+        Paint::Raw(Oklch::new(0.97 + lift * 0.3, (theme.surface.c * 0.7).min(0.03), h), if frost { 0.96 } else { 0.90 })
+    }
+}
+
+/// Make `el` a sheet of the cards' glass, `level` steps above the page.
+fn glazed(el: El, cx: &Cx, level: u8) -> El {
+    let ground = ground(cx.theme(), 0.0, cx.frost_fallback());
+    el.squircle().clip().material(cx, Material::Thick).fill(ground).elevation(cx, level)
+}
+
+/// A card's shell: a dialog named by its heading.
+fn sheet(cx: &Cx, key: String, label: &str) -> El {
+    glazed(column().key(key).fill_width().padding(PAD).gap(12.0).radius(RADIUS), cx, 4).role(Role::Dialog).label(label.to_string())
+}
+
+fn shell(cx: &Cx, id: SurfaceId, label: &str) -> El {
+    sheet(cx, card_key(id), label)
+}
+
+/// How a header's sign is set: on a neutral plate, or in amber where the
+/// card warns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    Caution,
+}
+
+/// The plate a header's sign sits on.
+fn medallion(craft: &Craft, which: Sign, tone: Tone) -> El {
+    let plate = row().size(28.0, 28.0).radius(8.0).squircle().align(Align::Center).justify(Justify::Center).decorative();
+    match tone {
+        Tone::Plain => raised(plate, craft).child(sign(which, 15.0, Ink::Primary)),
+        Tone::Caution => {
+            let amber = caution(craft.dark);
+            plate
+                .fill(Paint::Raw(amber, if craft.dark { 0.15 } else { 0.14 }))
+                .hairline(Paint::Raw(amber, if craft.dark { 0.30 } else { 0.34 }))
+                .border_place(BorderPlace::Inside)
+                .child(sign(which, 15.0, Paint::Raw(amber, 1.0)))
+        }
+    }
+}
+
+/// A card's title.
+fn title(words: impl Into<String>) -> El {
+    text(words.into()).font_size(13.5).weight(620.0).line_height(1.25).ink(Ink::Primary).wrap()
+}
+
+/// What a card says: its body text, and the quieter line under it.
+fn body(words: impl Into<String>) -> El {
+    text(words.into()).font_size(12.5).line_height(1.35).ink(Ink::Quiet).wrap()
+}
+
+fn note(words: impl Into<String>) -> El {
+    text(words.into()).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap()
+}
+
+/// A small heading over a group inside a card.
+fn caption(words: impl Into<String>) -> El {
+    text(words.into()).font_size(11.5).weight(600.0).ink(Ink::Quiet).wrap()
+}
+
+/// A small round or squared control that is only a mark: quiet until the
+/// pointer is on it. Off, it keeps its place and its name and takes
+/// nothing.
+fn mark_button(craft: &Craft, face: El, size: f32, radius: f32, label: &str, enabled: bool) -> El {
+    let wash = craft.wash;
+    let button = row().size(size, size).radius(radius).squircle().align(Align::Center).justify(Justify::Center).role(Role::Button).label(label.to_string()).child(face);
+    if enabled {
+        button
+            .focusable()
+            .press_keeps_focus()
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(wash.hover))
+            .pressed(move |s| s.fill(wash.press).scale(0.94))
+            .animate_look(motion::SNAPPY)
+    } else {
+        button.disabled(true).opacity(0.4)
+    }
+}
+
+/// The corner X of a card that can be dismissed.
+fn dismiss(craft: &Craft, wire: &Wire, id: SurfaceId) -> El {
+    // Set a hair into the corner, so the X itself keeps the card's margin.
+    mark_button(craft, mark(Mark::Close, 12.0, Ink::Quiet), 24.0, 12.0, "Dismiss", true)
+        .margin_sides([0.0, 2.0, -4.0, 0.0])
+        .on_press_down(answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
+}
+
+/// A card's header: its sign, its title with an optional line under it,
+/// and the corner X when the card can be dismissed.
+fn header(medal: El, title: El, under: Option<El>, close: Option<El>) -> El {
+    let words = column().grow().min_width(0.0).min_height(28.0).justify(Justify::Center).gap(1.0).child(title).children(under);
+    row().fill_width().gap(10.0).align(Align::Start).child(medal).child(words).children(close)
+}
+
+/// A recess in the card for what the card concerns.
+fn well(craft: &Craft) -> El {
+    recessed(column().fill_width().radius(10.0).squircle().clip(), craft)
+}
+
+/// A row in a [`well`].
+fn well_row() -> El {
+    row().fill_width().min_height(34.0).padding_xy(11.0, 7.0).gap(9.0).align(Align::Center)
+}
+
+/// A [`well`] of `rows` with a rule between each, starting `inset` in.
+fn well_rows(craft: &Craft, inset: f32, rows: impl IntoIterator<Item = El>) -> El {
+    let mut list = well(craft);
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            list = list.child(rule(craft, inset));
+        }
+        list = list.child(row);
+    }
+    list
+}
+
+/// Where a well's rule starts under a row led by a 14-point mark.
+const MARKED_INSET: f32 = 34.0;
+
+/// The down chevron of something that opens, turned up while it is open.
+fn chevron(open: bool) -> El {
+    line(Glyph::ChevronDown, 13.0, Ink::Faint).rotate(if open { 180.0 } else { 0.0 }).animate_look(motion::SNAPPY)
+}
+
+/// The mark of a choice: filled and checked or dotted when it is the one
+/// chosen, empty otherwise. `dot` is a radio's; a check is a list's.
+fn choice_mark(theme: &Theme, on: bool, dot: bool) -> El {
+    let craft = Craft::of(theme);
+    let ring = row().size(16.0, 16.0).radius(8.0).align(Align::Center).justify(Justify::Center).decorative();
+    if on {
+        let body = primary_body(theme);
+        let inner = if dot { el().size(6.0, 6.0).radius(3.0).fill(Paint::white(0.97)) } else { mark(Mark::Check, 11.0, Paint::white(0.97)) };
+        ring.fill(Gradient::vertical().stop(0.0, primary_tone(body, 0.04)).stop(1.0, primary_tone(body, -0.03)))
+            .hairline(Gradient::vertical().stop(0.0, Paint::white(0.34)).stop(1.0, Paint::black(0.16)))
+            .border_place(BorderPlace::Inside)
+            .shadow(Shadow::drop(0.5, 1.5).paint(Paint::black(if theme.dark { 0.30 } else { 0.14 })))
+            .child(inner)
+    } else if theme.dark {
+        // A recess in a recess is lost on dark glass: the empty mark keeps
+        // a ring of its own there.
+        ring.fill(Paint::white(0.05)).border(1.0, Paint::white(0.24)).border_place(BorderPlace::Inside)
+    } else {
+        recessed(ring, &craft)
+    }
+}
+
+// --- Answers ----------------------------------------------------------------
 
 /// How a card answer looks: the one filled primary, a secondary beside it,
 /// or a quiet text action beneath the pair.
@@ -134,34 +419,117 @@ enum Look {
     Quiet,
 }
 
-fn look_button(cx: &mut Cx, label: &str, look: Look, press: impl Fn(&mut Act) + 'static) -> El {
-    let variant = match look {
-        Look::Filled => Variant::Primary,
-        Look::Ghost => Variant::Secondary,
-        Look::Quiet => Variant::Ghost,
-    };
-    let mut b = button(cx, label.to_string()).variant(variant);
-    if look != Look::Quiet {
-        b = b.grow();
-    }
-    El::from(b).on_press_down(press)
+/// The body of the one filled answer: the space's accent hue, at a depth
+/// white words sit on in a light theme and a dark one alike.
+fn primary_body(theme: &Theme) -> Oklch {
+    let accent = theme.accent;
+    let l = if theme.dark { 0.54 } else { 0.51 };
+    let c = accent.c.clamp(0.105, 0.16).min(0.9 * gamut_max_chroma(l, accent.h_deg));
+    Oklch::new(l, c, accent.h_deg)
 }
 
-/// A card's answers: a pair side by side with the primary trailing, a lone
-/// button full width, the quiet actions centred beneath.
-fn answer_stack(pair: Vec<El>, quiet: Vec<El>) -> El {
-    let row_pair = pair.len() == 2;
-    let pair = if row_pair { row().gap(8.0).fill_width().children(pair.into_iter().rev()) } else { column().gap(8.0).fill_width().children(pair) };
-    let mut stack = column().gap(10.0).fill_width().child(pair);
-    if !quiet.is_empty() {
-        stack = stack.child(row().gap(16.0).fill_width().justify(Justify::Center).children(quiet));
+/// `body` moved `dl` in lightness, kept inside the gamut.
+fn primary_tone(body: Oklch, dl: f32) -> Paint {
+    let l = (body.l + dl).clamp(0.0, 1.0);
+    Paint::Raw(Oklch::new(l, body.c.min(0.95 * gamut_max_chroma(l, body.h_deg)), body.h_deg), 1.0)
+}
+
+/// The filled answer's body `shift` lighter (under the pointer) or darker
+/// (pressed): lit from above, with a line of light inside its top edge and
+/// a shadow of its own hue setting it down.
+fn filled(el: El, theme: &Theme, shift: f32) -> El {
+    let body = primary_body(theme);
+    let deep = Paint::Raw(Oklch::new(0.20, body.c.min(0.9 * gamut_max_chroma(0.20, body.h_deg)), body.h_deg), if theme.dark { 0.55 } else { 0.30 });
+    el.fill(Gradient::vertical().stop(0.0, primary_tone(body, 0.045 + shift)).stop(1.0, primary_tone(body, -0.035 + shift)))
+        .hairline(Gradient::vertical().stop(0.0, Paint::white(0.38)).stop(0.5, Paint::white(0.10)).stop(1.0, Paint::black(0.22)))
+        .border_place(BorderPlace::Inside)
+        .shadows([Shadow::drop(1.0, 2.5).paint(deep), Shadow::inner(1.0, 1.0).paint(Paint::white(0.14))])
+}
+
+/// An answer's button, without its press.
+fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
+    let wash = Craft::of(theme).wash;
+    let button = row()
+        .height(if look == Look::Quiet { 26.0 } else { 30.0 })
+        .padding_xy(12.0, 0.0)
+        .radius(if look == Look::Quiet { 8.0 } else { 9.0 })
+        .squircle()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .role(Role::Button)
+        .label(label.to_string())
+        .focusable()
+        // A press does not take focus from a field, as a macOS push button.
+        .press_keeps_focus()
+        .cursor(Cursor::Pointer);
+    let words = text(label.to_string()).font_size(12.5);
+    let button = match look {
+        Look::Filled => {
+            let (over, down) = (theme.clone(), theme.clone());
+            filled(button, theme, 0.0)
+                .hover(move |s| filled(s, &over, 0.03))
+                .pressed(move |s| filled(s, &down, -0.04).scale(0.985))
+                .child(words.weight(600.0).ink(Paint::white(0.97)))
+        }
+        Look::Ghost => button
+            .fill(wash.rest)
+            .hairline(wash.rim)
+            .border_place(BorderPlace::Inside)
+            .hover(move |s| s.fill(wash.hover))
+            .pressed(move |s| s.fill(wash.press).scale(0.985))
+            .child(words.weight(520.0).ink(Ink::Primary)),
+        Look::Quiet => button
+            .fill(Paint::Clear)
+            .hover(move |s| s.fill(wash.rest))
+            .pressed(move |s| s.fill(wash.hover))
+            .child(words.font_size(12.0).weight(500.0).ink(Ink::Quiet).hover(|s| s.ink(Ink::Primary)).animate_look(motion::SNAPPY)),
+    };
+    button.animate_look(motion::SNAPPY)
+}
+
+/// One answer of a card: its button, and how long its words are (a pair
+/// with long words stacks).
+struct Answer {
+    letters: usize,
+    el: El,
+}
+
+fn look_button(cx: &Cx, label: &str, look: Look, press: impl Fn(&mut Act) + 'static) -> Answer {
+    Answer { letters: label.chars().count(), el: answer_face(cx.theme(), label, look).on_press_down(press) }
+}
+
+/// The most letters a button of a pair holds on a card of the usual width.
+const PAIR_LETTERS: usize = 18;
+
+/// A card's answers: a pair side by side with the primary trailing (one
+/// over the other when their words are long), a lone button full width,
+/// and the quiet actions in a low bar tight under them.
+fn answer_stack(pair: Vec<Answer>, quiet: Vec<Answer>) -> El {
+    // Each answer of a row fills a cell of its own, so the cells share the
+    // row evenly whatever a button's own padding is.
+    let cell = |answer: Answer| row().grow().basis(0.0).min_width(0.0).child(answer.el.grow());
+    let abreast = pair.len() == 2 && pair.iter().all(|answer| answer.letters <= PAIR_LETTERS);
+    let main = if abreast {
+        row().gap(8.0).fill_width().children(pair.into_iter().rev().map(cell))
+    } else {
+        column().gap(6.0).fill_width().children(pair.into_iter().map(|answer| answer.el.fill_width()))
+    };
+    if quiet.is_empty() {
+        return main;
     }
-    stack
+    // The bar's words sit in its middle: it gives back the room under them,
+    // so the card's foot keeps the margin its sides have.
+    column()
+        .gap(4.0)
+        .fill_width()
+        .margin_sides([0.0, 0.0, 0.0, -5.0])
+        .child(main)
+        .child(row().gap(6.0).fill_width().children(quiet.into_iter().map(cell)))
 }
 
 /// The answers, each with its label, the first filled unless it only
 /// declines, the last a ghost, any between quiet.
-fn surface_buttons(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, answers: Vec<(SurfaceAction, String)>) -> El {
+fn surface_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, answers: Vec<(SurfaceAction, String)>) -> El {
     let last = answers.len().saturating_sub(1);
     let (mut pair, mut quiet) = (Vec::new(), Vec::new());
     for (index, (action, label)) in answers.into_iter().enumerate() {
@@ -172,14 +540,14 @@ fn surface_buttons(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, answers: Vec<(Su
         } else {
             Look::Quiet
         };
-        let el = look_button(cx, &label, look, answer(host, id, action, Vec::new()));
-        if look == Look::Quiet { quiet.push(el) } else { pair.push(el) }
+        let button = look_button(cx, &label, look, answer(wire, id, action, Vec::new()));
+        if look == Look::Quiet { quiet.push(button) } else { pair.push(button) }
     }
     answer_stack(pair, quiet)
 }
 
 /// Chromium's own buttons, in its order: each chooses its key.
-fn chromium_buttons(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, buttons: &[SurfaceButton]) -> El {
+fn chromium_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, buttons: &[SurfaceButton]) -> El {
     let (mut pair, mut quiet) = (Vec::new(), Vec::new());
     for (index, b) in buttons.iter().enumerate() {
         let look = if b.prominent {
@@ -189,87 +557,86 @@ fn chromium_buttons(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, buttons: &[Surf
         } else {
             Look::Quiet
         };
-        let el = look_button(cx, &b.label, look, answer(host, id, SurfaceAction::Choose, vec![b.key]));
-        if look == Look::Quiet { quiet.push(el) } else { pair.push(el) }
+        let button = look_button(cx, &b.label, look, answer(wire, id, SurfaceAction::Choose, vec![b.key]));
+        if look == Look::Quiet { quiet.push(button) } else { pair.push(button) }
     }
     answer_stack(pair, quiet)
 }
 
-/// A card's heading, with the corner X when the card can be dismissed.
-fn heading(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, title: &str, dismiss: bool) -> El {
-    let mut row = row().gap(8.0).fill_width().align(Align::Start).child(text(title.to_string()).weight(600.0).wrap().grow());
-    if dismiss {
-        row = row.child(El::from(toolbar_button(cx, Glyph::Close, "Dismiss")).on_press_down(answer(host, id, SurfaceAction::Dismiss, Vec::new())));
-    }
-    row
-}
-
-fn quiet_line(words: impl Into<String>) -> El {
-    text(words.into()).font_size(12.0).ink(Ink::Faint).wrap()
-}
-
-fn secondary(words: impl Into<String>) -> El {
-    text(words.into()).ink(Ink::Quiet).wrap()
-}
-
-fn link(host: &Rc<Host>, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, words: &str) -> El {
+fn link(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, words: &str) -> El {
     // Named by its own words.
     text(words.to_string())
+        .font_size(12.5)
+        .line_height(1.35)
         .ink(Ink::Accent)
         .wrap()
         .role(Role::Link)
         .cursor(Cursor::Pointer)
-        .on_press_down(answer(host, id, action, choices))
+        .on_press_down(answer(wire, id, action, choices))
 }
 
-/// A card's shell: a dialog named by its heading.
-fn shell(cx: &mut Cx, id: SurfaceId, label: &str) -> El {
-    card(cx).key(card_key(id)).fill_width().role(Role::Dialog).label(label.to_string())
-}
+// --- The cards ----------------------------------------------------------------
 
-fn permission_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, prompt: &PermissionPrompt) -> El {
-    let title = format!("{} wants to", prompt.origin);
-    let mut card = shell(cx, id, &title).child(heading(cx, host, id, &title, true));
-    if let Some(embedding) = &prompt.embedding_origin {
-        card = card.child(quiet_line(format!("Embedded in {embedding}")));
-    }
-    card = card.child(column().gap(6.0).children(prompt.requests.iter().map(|request| secondary(request_line(request).1))));
+fn permission_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPrompt) -> El {
+    let craft = Craft::of(cx.theme());
+    let label = format!("{} wants to", prompt.origin);
+    // The origin leads, whole; what it wants is the rows under it.
+    let wants = Span::new(prompt.origin.len()..label.len()).ink(Ink::Quiet).weight(450.0);
+    let title = rich_text(label.clone(), vec![wants]).font_size(13.5).weight(620.0).line_height(1.25).ink(Ink::Primary).wrap();
+    let under = prompt.embedding_origin.as_ref().map(|embedding| note(format!("Embedded in {embedding}")));
+    let requests = prompt.requests.iter().map(|request| {
+        let (name, words) = request_line(request);
+        well_row().child(line(request_glyph(name), 14.0, Ink::Quiet)).child(text(words).font_size(13.0).weight(500.0).ink(Ink::Primary).wrap().grow())
+    });
     let answers = prompt.actions().into_iter().map(|action| (action, action_label(action).to_string())).collect();
-    card.child(surface_buttons(cx, host, id, answers))
+    shell(cx, id, &label)
+        .child(header(medallion(&craft, Sign::Shield, Tone::Plain), title, under, Some(dismiss(&craft, wire, id))))
+        .child(well_rows(&craft, MARKED_INSET, requests))
+        .child(surface_buttons(cx, wire, id, answers))
 }
 
 /// A permission Chromium marked quiet: one line that opens into the full
 /// card on a press (re-arming it, in the root).
-fn quiet_permission(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, prompt: &PermissionPrompt) -> El {
-    let label = prompt.requests.first().map(|r| request_line(r).1).unwrap_or_else(|| "Use a permission".into());
-    let line = format!("{} asked to {}", prompt.origin, label.to_lowercase());
-    card(cx)
-        .key(card_key(id))
-        .fill_width()
+fn quiet_permission(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPrompt) -> El {
+    let theme = cx.theme().clone();
+    let frost = cx.frost_fallback();
+    let asked = prompt.requests.first().map(request_line);
+    let name = asked.as_ref().map_or(crate::icons::SHIELD, |(name, _)| name);
+    let label = asked.as_ref().map_or_else(|| "Use a permission".to_string(), |(_, words)| words.clone());
+    let words = format!("{} asked to {}", prompt.origin, label.to_lowercase());
+    glazed(row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0), cx, 3)
+        .hover(move |s| s.fill(ground(&theme, 0.035, frost)))
+        .pressed(|s| s.scale(0.99))
+        .animate_look(motion::SNAPPY)
         .role(Role::Button)
-        .label(line.clone())
+        .label(words.clone())
         .expanded(false)
         .cursor(Cursor::Pointer)
-        .on_press_down(ask(host, RootRequest::ExpandSurface(id)))
-        .child(row().gap(8.0).fill_width().child(secondary(line).grow()).child(mark_chevron()))
+        .on_press_down(ask(wire, RootRequest::ExpandSurface(id)))
+        .child(line(request_glyph(name), 14.0, Ink::Quiet))
+        .child(text(words).font_size(12.5).line_height(1.3).ink(Ink::Quiet).wrap().grow())
+        .child(chevron(false))
 }
 
-fn mark_chevron() -> El {
-    text("⌄").ink(Ink::Faint).decorative()
-}
-
-fn extension_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, prompt: &ExtensionInstall) -> El {
-    let mut card = shell(cx, id, &prompt.title).child(heading(cx, host, id, &prompt.title, true));
+fn extension_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &ExtensionInstall) -> El {
+    let craft = Craft::of(cx.theme());
+    // The extension's own icon when Chromium sends one.
+    let medal = match prompt.icon_png.as_ref().and_then(super::secant_favicons::bitmap) {
+        Some(bitmap) => image(&bitmap).size(28.0, 28.0).radius(7.0).squircle().decorative(),
+        None => medallion(&craft, Sign::Puzzle, Tone::Plain),
+    };
+    let mut card = shell(cx, id, &prompt.title).child(header(medal, title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))));
     if !prompt.permissions.is_empty() {
-        card = card.child(quiet_line("It can:"));
-        for permission in &prompt.permissions {
-            card = card.child(
-                column()
-                    .gap(2.0)
-                    .child(secondary(permission.message.clone()))
-                    .children(permission.details.iter().map(|detail| quiet_line(detail.clone()).padding_sides([0.0, 0.0, 0.0, 10.0]))),
-            );
-        }
+        let rows = prompt.permissions.iter().map(|permission| {
+            let words = column()
+                .grow()
+                .min_width(0.0)
+                .gap(2.0)
+                .child(text(permission.message.clone()).font_size(12.5).weight(500.0).line_height(1.3).ink(Ink::Primary).wrap())
+                .children(permission.details.iter().map(|detail| note(detail.clone())));
+            well_row().align(Align::Start).padding_xy(11.0, 9.0).child(mark(Mark::Check, 14.0, Ink::Quiet).margin_sides([0.0, 1.0, 0.0, 0.0])).child(words)
+        });
+        card = card.child(column().fill_width().gap(6.0).child(caption("It can:")).child(well_rows(&craft, MARKED_INSET, rows)));
     }
     let answers = prompt
         .actions()
@@ -279,26 +646,48 @@ fn extension_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, prompt: &Extensio
             (action, label)
         })
         .collect();
-    card.child(surface_buttons(cx, host, id, answers))
+    card.child(surface_buttons(cx, wire, id, answers))
 }
 
-fn chooser_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, chooser: &DeviceChooser, facts: &PromptFacts) -> El {
+/// A device's signal, of four bars.
+fn signal_bars(level: u8) -> El {
+    let bar = |index: u8| {
+        el().width(2.5).height(4.0 + 2.0 * f32::from(index)).radius(1.0).fill(Ink::Quiet).opacity(if index < level.min(4) { 1.0 } else { 0.28 })
+    };
+    row().gap(1.5).align(Align::End).children((0..4).map(bar)).decorative()
+}
+
+/// Tangent's loading arc, small and quiet: a list still filling.
+fn searching_mark() -> El {
+    line(Glyph::Loader, 12.0, Ink::Faint).cycle(motion::Cycle::Spin { period: LOADER_PERIOD })
+}
+
+fn chooser_card(cx: &Cx, wire: &Wire, id: SurfaceId, chooser: &DeviceChooser, facts: &PromptFacts) -> El {
+    let theme = cx.theme().clone();
+    let craft = Craft::of(&theme);
     let selected = facts.selection(id).to_vec();
-    let mut card = shell(cx, id, &chooser.title).child(heading(cx, host, id, &chooser.title, true));
-    card = match &chooser.adapter {
+    // Signal and the radio's state are Bluetooth's alone among the choosers.
+    let radio = chooser.adapter != ChooserAdapter::Ready || chooser.options.iter().any(|option| option.signal.is_some());
+    let medal = medallion(&craft, if radio { Sign::Bluetooth } else { Sign::Plug }, Tone::Plain);
+    let card = shell(cx, id, &chooser.title).child(header(medal, title(chooser.title.clone()), None, Some(dismiss(&craft, wire, id))));
+    let card = match &chooser.adapter {
         ChooserAdapter::Off(note) | ChooserAdapter::Unauthorized(note) => {
-            let mut body = column().gap(4.0).child(secondary(note.message.clone()));
+            let mut words = column().fill_width().padding_xy(11.0, 10.0).gap(4.0).child(body(note.message.clone()));
             if !note.link.is_empty() {
-                body = body.child(link(host, id, SurfaceAction::OpenSettings, Vec::new(), &note.link));
+                words = words.child(link(wire, id, SurfaceAction::OpenSettings, Vec::new(), &note.link));
             }
-            card.child(body)
+            card.child(well(&craft).child(words))
         }
         ChooserAdapter::Ready if chooser.options.is_empty() => {
-            card.child(quiet_line(if chooser.searching { "Looking for devices…".to_string() } else { chooser.empty_text.clone() }))
+            let words = if chooser.searching { "Looking for devices…".to_string() } else { chooser.empty_text.clone() };
+            let state = row().fill_width().min_height(60.0).padding_xy(11.0, 10.0).gap(7.0).align(Align::Center).justify(Justify::Center);
+            card.child(well(&craft).child(state.children(chooser.searching.then(searching_mark)).child(note(words))))
         }
         ChooserAdapter::Ready => {
             let choosable = chooser.can_choose();
+            let wash = craft.wash;
             let rows = chooser.options.iter().map(|option| {
+                let on = selected.contains(&option.key);
                 let status = if option.connected {
                     Some("Connected")
                 } else if option.paired {
@@ -306,216 +695,385 @@ fn chooser_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, chooser: &DeviceCho
                 } else {
                     None
                 };
-                let mut row = list_row(cx, option.label.clone()).selected(selected.contains(&option.key)).key(format!("option-{}", option.key));
+                let mut row = row()
+                    .key(format!("option-{}", option.key))
+                    .fill_width()
+                    .height(32.0)
+                    .padding_sides([8.0, 0.0, 10.0, 0.0])
+                    .gap(9.0)
+                    .align(Align::Center)
+                    .radius(7.0)
+                    .squircle()
+                    .role(Role::ListItem)
+                    .label(option.label.clone())
+                    .selected(on)
+                    .focusable()
+                    .cursor(Cursor::Pointer);
+                row = if on {
+                    row.fill(wash.selected).hairline(wash.rim).border_place(BorderPlace::Inside)
+                } else {
+                    row.fill(Paint::Clear).hairline(Paint::Clear).border_place(BorderPlace::Inside).hover(move |s| s.fill(wash.rest)).pressed(move |s| s.fill(wash.hover))
+                };
+                row = row
+                    .animate_look(motion::SNAPPY)
+                    .child(choice_mark(&theme, on, false))
+                    .child(text(option.label.clone()).font_size(13.0).weight(if on { 600.0 } else { 500.0 }).ink(Ink::Primary).truncate().grow());
                 if let Some(status) = status {
-                    row = row.detail(status);
+                    row = row.child(
+                        self::row().gap(5.0).align(Align::Center).children(option.connected.then(|| live_dot(&craft, true))).child(text(status).font_size(11.5).ink(Ink::Faint)),
+                    );
                 }
-                let mut row = El::from(row).disabled(!choosable);
+                row = row.children(option.signal.map(signal_bars)).disabled(!choosable);
                 if choosable {
-                    row = row.on_press_down(ask(host, RootRequest::ToggleSurfaceOption { id, key: option.key, multiple: chooser.multiple }));
+                    row = row.on_press_down(ask(wire, RootRequest::ToggleSurfaceOption { id, key: option.key, multiple: chooser.multiple }));
                 }
                 row
             });
-            let card = card.child(column().fill_width().children(rows));
-            if chooser.searching { card.child(quiet_line("Looking for more devices…")) } else { card }
+            let list = column().key(format!("options-{}", id.0)).fill_width().padding(4.0).gap(2.0).max_height(208.0).scroll().children(rows);
+            let mut devices = well(&craft).child(list);
+            if chooser.searching {
+                devices = devices
+                    .child(rule(&craft, 12.0))
+                    .child(self::row().fill_width().height(30.0).padding_xy(12.0, 0.0).gap(7.0).align(Align::Center).child(searching_mark()).child(note("Looking for more devices…")));
+            }
+            card.child(devices)
         }
     };
     let answer_now = chooser_answer(chooser, &selected);
     let primary = {
-        let b = button(cx, chooser.ok_label.clone()).variant(Variant::Primary).grow();
-        let host = host.clone();
         // Off, it still keeps its press from the page: a disabled button is not
         // hit, so its slot is.
         let enabled = answer_now.is_some();
-        let slot = row().grow().on_press_down(move |_| {
+        let face = answer_face(&theme, &chooser.ok_label, Look::Filled).grow();
+        let face = if enabled { face } else { face.disabled(true).opacity(0.45).cursor(Cursor::Default) };
+        let wire = wire.clone();
+        let slot = row().on_press_down(move |act| {
             if let Some((action, choices)) = answer_now.clone() {
-                host.request(RootRequest::AnswerSurface { id, action, choices });
+                wire.send(act, RootRequest::AnswerSurface { id, action, choices });
             }
         });
-        slot.child(El::from(b).disabled(!enabled))
+        Answer { letters: chooser.ok_label.chars().count(), el: slot.child(face) }
     };
-    let cancel = look_button(cx, &chooser.cancel_label, Look::Ghost, answer(host, id, SurfaceAction::Deny, Vec::new()));
+    let cancel = look_button(cx, &chooser.cancel_label, Look::Ghost, answer(wire, id, SurfaceAction::Deny, Vec::new()));
     let mut quiet = Vec::new();
     if chooser.rescan {
-        let rescan = look_button(cx, action_label(SurfaceAction::Rescan), Look::Quiet, answer(host, id, SurfaceAction::Rescan, Vec::new()));
+        let mut rescan = look_button(cx, action_label(SurfaceAction::Rescan), Look::Quiet, answer(wire, id, SurfaceAction::Rescan, Vec::new()));
         // Off while a scan runs; the host would refuse it then.
-        quiet.push(if chooser.can_rescan() { rescan } else { rescan.opacity(0.5) });
+        if !chooser.can_rescan() {
+            rescan.el = rescan.el.opacity(0.5);
+        }
+        quiet.push(rescan);
     }
     card.child(answer_stack(vec![primary, cancel], quiet))
 }
 
-fn download_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, warning: &DownloadWarning) -> El {
-    // No corner X: a held download has no "decide later" answer.
-    let mut card = shell(cx, id, &warning.file_name).child(heading(cx, host, id, &warning.file_name, false)).child(secondary(warning.summary.clone()));
+fn download_card(cx: &Cx, wire: &Wire, id: SurfaceId, warning: &DownloadWarning) -> El {
+    let craft = Craft::of(cx.theme());
+    let mut words = column().fill_width().padding_xy(11.0, 10.0).gap(3.0).child(text(warning.summary.clone()).font_size(12.5).weight(500.0).line_height(1.35).ink(Ink::Primary).wrap());
     if let Some(detail) = &warning.detail {
-        card = card.child(quiet_line(detail.clone()));
+        words = words.child(note(detail.clone()));
     }
-    card.child(chromium_buttons(cx, host, id, &warning.actions))
+    // No corner X: a held download has no "decide later" answer.
+    shell(cx, id, &warning.file_name)
+        .child(header(medallion(&craft, Sign::Warning, Tone::Caution), title(warning.file_name.clone()), None, None))
+        .child(well(&craft).child(words))
+        .child(chromium_buttons(cx, wire, id, &warning.actions))
 }
 
-fn password_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, prompt: &PasswordSave) -> El {
-    let mut card = shell(cx, id, &prompt.title).child(heading(cx, host, id, &prompt.title, true)).child(secondary(prompt.origin.clone()));
+fn password_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PasswordSave) -> El {
+    let craft = Craft::of(cx.theme());
+    let site = well_row().child(line(Glyph::Globe, 14.0, Ink::Faint)).child(text(prompt.origin.clone()).font_size(12.5).ink(Ink::Quiet).wrap().grow());
     let account = match (&prompt.username, &prompt.federation) {
-        (Some(username), Some(federation)) => Some(format!("{username} with {federation}")),
-        (Some(username), None) => Some(username.clone()),
-        (None, Some(federation)) => Some(format!("With {federation}")),
+        (Some(username), Some(federation)) => Some((Some(username), Some(format!("with {federation}")))),
+        (Some(username), None) => Some((Some(username), None)),
+        (None, Some(federation)) => Some((None, Some(format!("With {federation}")))),
         (None, None) => None,
     };
-    if let Some(account) = account {
-        card = card.child(text(account).wrap());
-    }
-    card.child(chromium_buttons(cx, host, id, &prompt.actions))
+    let account = account.map(|(username, with)| {
+        well_row()
+            .child(line(Glyph::UserRound, 14.0, Ink::Faint))
+            .children(username.map(|username| text(username.clone()).font_size(13.0).weight(550.0).ink(Ink::Primary).wrap().grow()))
+            .children(with.map(|with| text(with).font_size(12.0).ink(Ink::Faint)))
+    });
+    shell(cx, id, &prompt.title)
+        .child(header(medallion(&craft, Sign::Key, Tone::Plain), title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))))
+        .child(well_rows(&craft, MARKED_INSET, [Some(site), account].into_iter().flatten()))
+        .child(chromium_buttons(cx, wire, id, &prompt.actions))
 }
 
-fn sad_tab_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, sad: &SadTab) -> El {
-    // No corner X: it goes when the renderer comes back.
-    let mut words = column().gap(4.0).child(text(sad.message.clone()).wrap());
-    for line in &sad.advice {
-        words = words.child(quiet_line(line.clone()));
+fn sad_tab_card(cx: &Cx, wire: &Wire, id: SurfaceId, sad: &SadTab) -> El {
+    let craft = Craft::of(cx.theme());
+    let mut words = column().fill_width().gap(6.0).child(body(sad.message.clone()));
+    if !sad.advice.is_empty() {
+        let advice = sad.advice.iter().map(|line| {
+            row().fill_width().gap(7.0).align(Align::Start).child(el().size(3.0, 3.0).radius(1.5).fill(Ink::Faint).margin_sides([2.0, 7.0, 0.0, 0.0]).decorative()).child(note(line.clone()).grow())
+        });
+        words = words.child(column().fill_width().gap(3.0).children(advice));
     }
-    let words = words.child(quiet_line(sad.error_code.clone()));
+    // Plain quiet monospace metadata directly in the card (no inset well).
+    let code = text(sad.error_code.clone()).font(Font::Mono).font_size(11.0).ink(Ink::Faint);
     let answers = vec![(SurfaceAction::Allow, sad.button_label.clone()), (SurfaceAction::FollowLink, sad.link.clone())];
-    shell(cx, id, &sad.message).child(words).child(surface_buttons(cx, host, id, answers))
+    // No corner X: it goes when the renderer comes back.
+    shell(cx, id, &sad.message)
+        .child(header(medallion(&craft, Sign::Frown, Tone::Plain), title(sad.title.clone()), None, None))
+        .child(words)
+        .child(code)
+        .child(surface_buttons(cx, wire, id, answers))
 }
 
-fn chip_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, chip: &ContentChip) -> El {
+fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
+    let theme = cx.theme().clone();
+    let craft = Craft::of(&theme);
+    let wash = craft.wash;
     let toggle = if chip.bubble.is_some() { SurfaceAction::Close } else { SurfaceAction::Open };
     // Open, the bubble's title is the header: one name, said once.
     let heading = match &chip.bubble {
         Some(bubble) => bubble.title.trim_end_matches(':').to_string(),
         None => chip.tooltip.clone(),
     };
+    let open = chip.bubble.is_some();
     let header = row()
-        .gap(8.0)
         .fill_width()
+        .min_height(36.0)
+        .padding_xy(12.0, 9.0)
+        .gap(9.0)
+        .align(Align::Center)
+        .hover(move |s| s.fill(wash.rest))
+        .pressed(move |s| s.fill(wash.hover))
+        .animate_look(motion::SNAPPY)
         .role(Role::Button)
         .label(heading.clone())
-        .expanded(chip.bubble.is_some())
+        .expanded(open)
         .cursor(Cursor::Pointer)
-        .on_press_down(answer(host, id, toggle, Vec::new()))
-        .child(secondary(heading.clone()).grow())
-        .child(mark_chevron());
-    // No corner X: the chip goes when Chromium's icon would.
-    let mut card = shell(cx, id, &heading).child(header);
+        .on_press_down(answer(wire, id, toggle, Vec::new()))
+        .child(sign(Sign::Shield, 14.0, Ink::Quiet))
+        .child(text(heading.clone()).font_size(12.5).weight(if open { 620.0 } else { 500.0 }).line_height(1.3).ink(if open { Ink::Primary } else { Ink::Quiet }).wrap().grow())
+        .child(chevron(open));
+    // No corner X: the chip goes when Chromium's icon would. Closed, it is
+    // the one line; open, that line heads the bubble under it.
+    let card = glazed(column().key(card_key(id)).fill_width().radius(if open { RADIUS } else { 13.0 }), cx, if open { 4 } else { 3 })
+        .role(Role::Dialog)
+        .label(heading)
+        .child(header);
     let Some(bubble) = &chip.bubble else {
         return card;
     };
+    let mut inside = column().fill_width().padding_sides([PAD, 2.0, PAD, PAD]).gap(12.0);
     if let Some(message) = &bubble.message {
-        card = card.child(secondary(message.clone()));
+        inside = inside.child(body(message.clone()));
     }
-    for entry in &bubble.entries {
-        card = card.child(link(host, id, SurfaceAction::Choose, vec![entry.key], &entry.title));
+    if !bubble.entries.is_empty() {
+        let entries = bubble.entries.iter().map(|entry| {
+            well_row()
+                .hover(move |s| s.fill(wash.rest))
+                .animate_look(motion::SNAPPY)
+                .role(Role::Link)
+                .label(entry.title.clone())
+                .cursor(Cursor::Pointer)
+                .on_press_down(answer(wire, id, SurfaceAction::Choose, vec![entry.key]))
+                .child(line(Glyph::External, 14.0, Ink::Faint))
+                .child(text(entry.title.clone()).font_size(12.5).line_height(1.3).ink(Ink::Accent).wrap().grow())
+        });
+        inside = inside.child(well_rows(&craft, MARKED_INSET, entries));
     }
     if let Some(choice) = &bubble.choice {
+        let mut choices = column().fill_width().gap(2.0);
         for (action, label, selected) in [
             (SurfaceAction::Allow, &choice.allow_label, choice.allow_selected),
             (SurfaceAction::Deny, &choice.block_label, !choice.allow_selected),
         ] {
-            let radio = text(if selected { "◉" } else { "○" }).ink(if choice.modifiable { Ink::Accent } else { Ink::Faint }).decorative();
-            let mut row = row().gap(8.0).fill_width().child(radio).child(text(label.clone()).wrap().grow());
-            if choice.modifiable {
-                row = row.role(Role::Radio).label(label.clone()).selected(selected).cursor(Cursor::Pointer).on_press_down(answer(host, id, action, Vec::new()));
-            }
-            card = card.child(row);
+            let mut row = row()
+                .fill_width()
+                .min_height(28.0)
+                .padding_xy(6.0, 5.0)
+                .gap(9.0)
+                .align(Align::Center)
+                .radius(7.0)
+                .squircle()
+                .child(choice_mark(&theme, selected, true))
+                .child(text(label.clone()).font_size(12.5).line_height(1.3).ink(if selected { Ink::Primary } else { Ink::Quiet }).wrap().grow());
+            // Fixed by policy, the choice is shown and neither is offered.
+            row = if choice.modifiable {
+                row.hover(move |s| s.fill(wash.rest))
+                    .animate_look(motion::SNAPPY)
+                    .role(Role::Radio)
+                    .label(label.clone())
+                    .selected(selected)
+                    .cursor(Cursor::Pointer)
+                    .on_press_down(answer(wire, id, action, Vec::new()))
+            } else {
+                row.opacity(0.55)
+            };
+            choices = choices.child(row);
         }
+        // The rows' own room sets their marks under the header's sign.
+        inside = inside.child(choices.margin_xy(-6.0, 0.0));
     }
     let answers = [(SurfaceAction::Done, &bubble.done), (SurfaceAction::OpenSettings, &bubble.manage)]
         .into_iter()
         .filter_map(|(action, label)| label.clone().map(|label| (action, label)))
         .collect();
-    card.child(surface_buttons(cx, host, id, answers))
+    card.child(inside.child(surface_buttons(cx, wire, id, answers)))
 }
 
-fn infobar_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, infobar: &InfoBar) -> El {
+fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
+    let craft = Craft::of(cx.theme());
     let name = infobar.title.clone().unwrap_or_else(|| infobar.message.clone());
-    let mut card = shell(cx, id, &name);
-    let mut words = column().gap(4.0).fill_width();
-    if let Some(title) = &infobar.title {
-        words = words.child(text(title.clone()).weight(600.0).wrap());
-    }
-    words = words.child(secondary(infobar.message.clone()));
-    if let Some(words_link) = &infobar.link {
-        words = words.child(link(host, id, SurfaceAction::FollowLink, Vec::new(), words_link));
-    }
-    card = if infobar.closeable {
-        card.child(
-            row().gap(8.0).fill_width().align(Align::Start).child(words.grow()).child(
-                El::from(toolbar_button(cx, Glyph::Close, "Dismiss")).on_press_down(answer(host, id, SurfaceAction::Dismiss, Vec::new())),
-            ),
-        )
-    } else {
-        card.child(words)
+    // Untitled, the message is all the bar says: it takes the title's ink.
+    let (heading, message) = match &infobar.title {
+        Some(words) => (title(words.clone()), Some(body(infobar.message.clone()))),
+        None => (text(infobar.message.clone()).font_size(12.5).weight(500.0).line_height(1.35).ink(Ink::Primary).wrap(), None),
     };
+    let mut under = column().fill_width().gap(4.0).children(message);
+    if let Some(words) = &infobar.link {
+        under = under.child(row().child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), words)));
+    }
+    let under = (infobar.title.is_some() || infobar.link.is_some()).then_some(under.margin_sides([0.0, 2.0, 0.0, 0.0]));
+    let close = infobar.closeable.then(|| dismiss(&craft, wire, id));
+    let mut card = shell(cx, id, &name).child(header(medallion(&craft, Sign::Info, Tone::Plain), heading, under, close));
     let buttons = infobar.buttons();
     if !buttons.is_empty() {
-        card = card.child(surface_buttons(cx, host, id, buttons));
+        card = card.child(surface_buttons(cx, wire, id, buttons));
     }
     card
 }
 
+/// Set a core field into the card as a recess that lights in the accent
+/// while it has focus.
+fn sunk(field: El, theme: &Theme) -> El {
+    let craft = Craft::of(theme);
+    // The ring is the accent where it is light enough to read on dark
+    // glass, and the filled answer's deeper body of it on light glass. Its
+    // glow stays outside the field: under a translucent recess it would
+    // stain the recess itself.
+    let ring = if theme.dark { theme.accent } else { primary_body(theme) };
+    let glow = move |alpha: f32| Shadow::drop(0.0, 5.0).spread(1.0).paint(Paint::Raw(ring, alpha));
+    let shade = Shadow::inner(1.0, 2.5).paint(craft.well_shade);
+    field
+        .fill(craft.well)
+        .hairline(recess_rim(craft.dark))
+        .border_place(BorderPlace::Inside)
+        .shadows([glow(0.0), shade])
+        .focus_ring(false)
+        .hover(move |s| s.fill(craft.well_hover))
+        .focused(move |s| s.border(1.5, Paint::Raw(ring, 1.0)).shadows([glow(0.30), shade]))
+        .animate_look(motion::SNAPPY)
+}
+
 /// A card's single-line field: Escape gives the keyboard back to the page
 /// without taking the key.
-fn card_field(cx: &mut Cx, value: State<String>, key: String, label: &str) -> El {
-    El::from(text_field(cx, value).placeholder(label).label(label).key(key)).shortcut_through("escape", |act| act.blur())
+fn card_field(cx: &Cx, value: State<String>, key: String, label: &str) -> El {
+    sunk(field(value).placeholder(label).label(label).key(key).fill_width().height(30.0).padding_xy(10.0, 6.0).radius(8.0).squircle(), cx.theme())
+        .shortcut_through("escape", |act| act.blur())
 }
 
 /// An HTTP auth challenge: who asks, the saved credential's button, fields
 /// for another, Sign in and Cancel.
-fn auth_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, auth: &HttpAuth) -> El {
+fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
+    let craft = Craft::of(cx.theme());
     let host_name = auth.origin.split_once("://").map_or(auth.origin.as_str(), |(_, host)| host);
     let proxy = if auth.proxy { "the proxy " } else { "" };
-    let title = format!("Sign in to {proxy}{host_name}");
-    let mut card = shell(cx, id, &title).child(heading(cx, host, id, &title, true));
+    let label = format!("Sign in to {proxy}{host_name}");
+    let mut card = shell(cx, id, &label).child(header(medallion(&craft, Sign::Lock, Tone::Plain), title(label.clone()), None, Some(dismiss(&craft, wire, id))));
     if auth.not_private {
-        card = card.child(quiet_line("Your connection to this site isn't private"));
+        let amber = caution(craft.dark);
+        card = card.child(
+            row()
+                .fill_width()
+                .min_height(28.0)
+                .padding_xy(9.0, 6.0)
+                .gap(7.0)
+                .align(Align::Center)
+                .radius(8.0)
+                .squircle()
+                .fill(Paint::Raw(amber, if craft.dark { 0.11 } else { 0.10 }))
+                .hairline(Paint::Raw(amber, if craft.dark { 0.20 } else { 0.24 }))
+                .border_place(BorderPlace::Inside)
+                .child(line(Glyph::ShieldAlert, 13.0, Paint::Raw(amber, 1.0)))
+                .child(text("Your connection to this site isn't private").font_size(11.5).line_height(1.3).ink(Ink::Quiet).wrap().grow()),
+        );
     }
     if let Some(saved) = &auth.saved {
-        let label = format!("Sign in as {}", saved.username);
-        let b = button(cx, label).variant(Variant::Primary);
-        card = card.child(El::from(b).fill_width().on_press_down(answer(host, id, SurfaceAction::Choose, vec![saved.key])));
+        // The saved credential is the one-press answer: a plate raised off
+        // the card, above the fields for any other.
+        let words = format!("Sign in as {}", saved.username);
+        let who = Span::new("Sign in as ".len()..words.len()).ink(Ink::Primary).weight(600.0);
+        let (over, down) = (craft.plate_hover, craft.plate_press);
+        card = card.child(
+            raised(row().fill_width().height(36.0).padding_sides([10.0, 0.0, 9.0, 0.0]).gap(9.0).radius(10.0).squircle().align(Align::Center), &craft)
+                .hover(move |s| s.fill(over))
+                .pressed(move |s| s.fill(down).scale(0.99))
+                .animate_look(motion::SNAPPY)
+                .role(Role::Button)
+                .label(words.clone())
+                .focusable()
+                .press_keeps_focus()
+                .cursor(Cursor::Pointer)
+                .on_press_down(answer(wire, id, SurfaceAction::Choose, vec![saved.key]))
+                .child(line(Glyph::UserRound, 15.0, Ink::Quiet))
+                .child(rich_text(words, vec![who]).font_size(12.5).weight(450.0).ink(Ink::Quiet).truncate().grow())
+                .child(mark(Mark::Caret, 13.0, Ink::Faint)),
+        );
     }
     let username = cx.state(&format!("auth-username-{}", id.0), String::new);
     let password = cx.state(&format!("auth-password-{}", id.0), String::new);
     // Enter in either field and the Sign in button send what they hold.
     let sign_in = || {
-        let host = host.clone();
+        let wire = wire.clone();
         move |act: &mut Act| {
             let credentials = Credentials { username: username.get(act), password: password.get(act) };
-            host.request(RootRequest::SignIn { id, credentials });
+            wire.send(act, RootRequest::SignIn { id, credentials });
         }
     };
-    card = card
-        .child(card_field(cx, username, format!("{FIELD_PREFIX}auth-{}-username", id.0), "Username").on_submit(sign_in()))
-        .child(card_field(cx, password, auth_password_key(id.0), "Password").secure().on_submit(sign_in()));
+    card = card.child(
+        column()
+            .fill_width()
+            .gap(6.0)
+            .child(card_field(cx, username, format!("{FIELD_PREFIX}auth-{}-username", id.0), "Username").on_submit(sign_in()))
+            .child(card_field(cx, password, auth_password_key(id.0), "Password").secure().on_submit(sign_in())),
+    );
     // With a saved credential, its button is the primary answer.
     let look = if auth.saved.is_some() { Look::Ghost } else { Look::Filled };
     let sign_in_button = look_button(cx, action_label(SurfaceAction::SignIn), look, sign_in());
-    let cancel = look_button(cx, "Cancel", Look::Ghost, answer(host, id, SurfaceAction::Deny, Vec::new()));
+    let cancel = look_button(cx, "Cancel", Look::Ghost, answer(wire, id, SurfaceAction::Deny, Vec::new()));
     card.child(answer_stack(vec![sign_in_button, cancel], Vec::new()))
 }
 
 /// Chromium's find bar: the field, the match count, the steps and the X. The
 /// field takes Chromium's text when the card appears or Chromium replaces it;
 /// what the user types is theirs.
-fn find_card(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
-    let controls = find_controls(cx, host, id, find);
-    shell(cx, id, "Find in page").child(controls)
+fn find_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
+    let controls = find_row(cx, wire, id, find);
+    glazed(column().key(card_key(id)).fill_width().padding(6.0).radius(13.0), cx, 4).role(Role::Dialog).label("Find in page").child(controls)
 }
 
 /// The find controls both presentations share: a card's, and the Peek
 /// card's find row.
 pub(super) fn find_controls(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &Find) -> El {
+    find_row(cx, &Wire::Root(host.clone()), id, find)
+}
+
+fn find_row(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
+    let theme = cx.theme().clone();
+    let craft = Craft::of(&theme);
     let query = cx.state(&format!("find-query-{}-{}", id.0, find.text_serial), || find.text.clone());
     let has_text = !query.get(cx).is_empty();
     let can_step = has_text && !find.no_match();
     let send = |action: SurfaceAction| {
-        let host = host.clone();
-        move |_: &mut Act| host.request(RootRequest::Find { id, action, query: None })
+        let wire = wire.clone();
+        move |act: &mut Act| wire.send(act, RootRequest::Find { id, action, query: None })
     };
-    let edit = host.clone();
-    let field = El::from(text_field(cx, query).placeholder("Find in page").label("Find in page").key(find_field_key(id)))
+    let edit = wire.clone();
+    let input = field(query)
+        .placeholder("Find in page")
+        .label("Find in page")
+        .key(find_field_key(id))
         .grow()
-        .on_edit(move |_, text| edit.request(RootRequest::Find { id, action: SurfaceAction::Find, query: Some(text.to_owned()) }))
+        .min_width(0.0)
+        .height(28.0)
+        .padding_xy(0.0, 5.5)
+        .focus_ring(false)
+        .on_edit(move |act, text| edit.send(act, RootRequest::Find { id, action: SurfaceAction::Find, query: Some(text.to_owned()) }))
         .on_submit(send(SurfaceAction::FindNext))
         .shortcut("shift-enter", send(SurfaceAction::FindPrevious))
         .shortcut_through("escape", {
@@ -525,60 +1083,77 @@ pub(super) fn find_controls(cx: &mut Cx, host: &Rc<Host>, id: SurfaceId, find: &
                 act.blur();
             }
         });
-    let mut controls = row().gap(4.0).fill_width().align(Align::Center).child(field);
+    // The field's recess holds its magnifier and the count: a press on
+    // either is a press on the field.
+    let focus = find_field_key(id);
+    let mut search = sunk(row().grow().min_width(0.0).height(28.0).padding_xy(8.0, 0.0).gap(6.0).radius(8.0).squircle().align(Align::Center), &theme)
+        .cursor(Cursor::Text)
+        .on_press_down(move |act| act.focus_key(&focus))
+        .child(line(Glyph::Search, 13.0, Ink::Faint))
+        .child(input);
     if let Some(result) = find.result.filter(|_| has_text) {
-        controls = controls.child(text(format!("{}/{}", result.active, result.matches)).font_size(12.0).ink(Ink::Quiet));
+        search = search.child(text(format!("{}/{}", result.active, result.matches)).font(Font::Mono).font_size(11.0).ink(Ink::Faint));
     }
-    for (action, glyph) in [(SurfaceAction::FindPrevious, Glyph::ChevronUp), (SurfaceAction::FindNext, Glyph::ChevronDown)] {
-        let step = El::from(toolbar_button(cx, glyph, action_label(action)).enabled(can_step).key(format!("find-{action:?}")));
+    let mut controls = row().gap(2.0).fill_width().align(Align::Center).child(search.margin_sides([0.0, 0.0, 4.0, 0.0]));
+    for (action, which) in [(SurfaceAction::FindPrevious, Glyph::ChevronUp), (SurfaceAction::FindNext, Glyph::ChevronDown)] {
+        let face = line(which, 14.0, if can_step { Ink::Quiet } else { Ink::Faint });
+        let step = mark_button(&craft, face, 26.0, 7.0, action_label(action), can_step).key(format!("find-{action:?}"));
         controls = controls.child(if can_step { step.on_press_down(send(action)) } else { step });
     }
-    controls = controls.child(El::from(toolbar_button(cx, Glyph::Close, "Close find").key("find-close")).on_press_down(send(SurfaceAction::Dismiss)));
-    controls
+    controls.child(mark_button(&craft, mark(Mark::Close, 13.0, Ink::Quiet), 26.0, 7.0, "Close find", true).key("find-close").on_press_down(send(SurfaceAction::Dismiss)))
 }
 
 /// An extension refusal's feedback form, or its saved note. Its answers go to
 /// Rust state through the root.
-fn feedback_card(cx: &mut Cx, host: &Rc<Host>, feedback: &FeedbackCard) -> El {
+fn feedback_card(cx: &mut Cx, wire: &Wire, feedback: &FeedbackCard) -> El {
+    let theme = cx.theme().clone();
+    let craft = Craft::of(&theme);
     let alert = feedback.alert;
-    let shell = |cx: &mut Cx, label: &str| card(cx).key(feedback_key(alert)).fill_width().role(Role::Dialog).label(label.to_string());
     let press = |answer: FeedbackAnswer, answers: Option<(State<String>, State<String>)>| {
-        let host = host.clone();
+        let wire = wire.clone();
         move |act: &mut Act| {
             let answers = answers.map(|(trying, expected)| (trying.get(act), expected.get(act)));
-            host.request(RootRequest::AnswerFeedback { alert, answer, answers });
+            wire.send(act, RootRequest::AnswerFeedback { alert, answer, answers });
         }
     };
     if let AlertPhase::Saved(path) = &feedback.phase {
         let done = look_button(cx, FeedbackAnswer::Done.label(), Look::Filled, press(FeedbackAnswer::Done, None));
-        return shell(cx, "Report saved")
-            .child(text("Report saved").weight(600.0).wrap())
-            .child(quiet_line(format!("Saved on this Mac to {}. Nothing was sent.", path.display())))
+        let saved = note(format!("Saved on this Mac to {}. Nothing was sent.", path.display()));
+        return sheet(cx, feedback_key(alert), "Report saved")
+            .child(header(medallion(&craft, Sign::Saved, Tone::Plain), title("Report saved"), Some(saved.margin_sides([0.0, 2.0, 0.0, 0.0])), None))
             .child(answer_stack(vec![done], Vec::new()));
     }
-    let title = format!("Send feedback about {}", feedback.extension_name);
-    let mut form = shell(cx, &title).child(text(title.clone()).weight(600.0).wrap()).child(quiet_line("Tell us what you needed, so we know what to support next."));
+    let label = format!("Send feedback about {}", feedback.extension_name);
+    let lead = note("Tell us what you needed, so we know what to support next.").margin_sides([0.0, 2.0, 0.0, 0.0]);
+    let mut form = sheet(cx, feedback_key(alert), &label).child(header(medallion(&craft, Sign::Report, Tone::Plain), title(label.clone()), Some(lead), None));
     let trying = cx.state(&format!("feedback-trying-{alert}"), String::new);
     let expected = cx.state(&format!("feedback-expected-{alert}"), String::new);
     for (index, (label, value)) in [("What were you trying to do?", trying), ("What did you expect to happen?", expected)].into_iter().enumerate() {
-        // Core's field, not the kit's one-line text field (its height
-        // would win over the lines it grows by): GPUI's auto-growing area.
-        let field = field(value)
-            .lines(2, 5)
-            .fill_width()
-            .padding_xy(8.0, 4.0)
-            .radius(6.0)
-            .fill(Tok::Sunken)
-            .label(label)
-            .key(format!("{FIELD_PREFIX}feedback-{alert}-{index}"))
-            .shortcut_through("escape", |act| act.blur());
-        form = form.child(column().gap(4.0).fill_width().child(secondary(label)).child(field));
+        // Core's field, growing by the lines it holds.
+        let field = sunk(
+            field(value).lines(2, 5).fill_width().padding_xy(10.0, 7.0).radius(8.0).squircle().font_size(12.5).label(label).key(format!("{FIELD_PREFIX}feedback-{alert}-{index}")),
+            &theme,
+        )
+        .shortcut_through("escape", |act| act.blur());
+        form = form.child(column().gap(5.0).fill_width().child(caption(label)).child(field));
     }
-    form = form.child(quiet_line("Saved on this Mac with your answers; nothing is sent:")).child(
-        text(feedback.context.clone()).font_size(12.0).ink(Ink::Quiet).wrap().padding(8.0).radius(6.0).fill(Tok::Sunken).fill_width(),
+    form = form.child(
+        column()
+            .gap(5.0)
+            .fill_width()
+            .child(note("Saved on this Mac with your answers; nothing is sent:"))
+            .child(well(&craft).child(column().fill_width().padding_xy(10.0, 8.0).child(text(feedback.context.clone()).font(Font::Mono).font_size(10.5).line_height(1.45).ink(Ink::Quiet).wrap()))),
     );
     if let AlertPhase::SaveFailed(error) = &feedback.phase {
-        form = form.child(secondary(error.clone()));
+        let amber = caution(craft.dark);
+        form = form.child(
+            row()
+                .fill_width()
+                .gap(7.0)
+                .align(Align::Start)
+                .child(sign(Sign::Warning, 13.0, Paint::Raw(amber, 1.0)).margin_sides([0.0, 1.5, 0.0, 0.0]))
+                .child(body(error.clone()).grow()),
+        );
     }
     let answers = Some((trying, expected));
     let save = look_button(cx, FeedbackAnswer::Save.label(), Look::Filled, press(FeedbackAnswer::Save, answers));
@@ -586,20 +1161,20 @@ fn feedback_card(cx: &mut Cx, host: &Rc<Host>, feedback: &FeedbackCard) -> El {
     form.child(answer_stack(vec![save, cancel], Vec::new()))
 }
 
-fn card_element(cx: &mut Cx, host: &Rc<Host>, surface: &Surface, facts: &PromptFacts) -> El {
+fn card_element(cx: &mut Cx, wire: &Wire, surface: &Surface, facts: &PromptFacts) -> El {
     let id = surface.id;
     match &surface.facts {
-        SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(id) => quiet_permission(cx, host, id, prompt),
-        SurfaceFacts::Permission(prompt) => permission_card(cx, host, id, prompt),
-        SurfaceFacts::ExtensionInstall(prompt) => extension_card(cx, host, id, prompt),
-        SurfaceFacts::DeviceChooser(chooser) => chooser_card(cx, host, id, chooser, facts),
-        SurfaceFacts::DownloadWarning(warning) => download_card(cx, host, id, warning),
-        SurfaceFacts::InfoBar(infobar) => infobar_card(cx, host, id, infobar),
-        SurfaceFacts::PasswordSave(prompt) => password_card(cx, host, id, prompt),
-        SurfaceFacts::SadTab(sad) => sad_tab_card(cx, host, id, sad),
-        SurfaceFacts::ContentChip(chip) => chip_card(cx, host, id, chip),
-        SurfaceFacts::HttpAuth(auth) => auth_card(cx, host, id, auth),
-        SurfaceFacts::Find(find) => find_card(cx, host, id, find),
+        SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(id) => quiet_permission(cx, wire, id, prompt),
+        SurfaceFacts::Permission(prompt) => permission_card(cx, wire, id, prompt),
+        SurfaceFacts::ExtensionInstall(prompt) => extension_card(cx, wire, id, prompt),
+        SurfaceFacts::DeviceChooser(chooser) => chooser_card(cx, wire, id, chooser, facts),
+        SurfaceFacts::DownloadWarning(warning) => download_card(cx, wire, id, warning),
+        SurfaceFacts::InfoBar(infobar) => infobar_card(cx, wire, id, infobar),
+        SurfaceFacts::PasswordSave(prompt) => password_card(cx, wire, id, prompt),
+        SurfaceFacts::SadTab(sad) => sad_tab_card(cx, wire, id, sad),
+        SurfaceFacts::ContentChip(chip) => chip_card(cx, wire, id, chip),
+        SurfaceFacts::HttpAuth(auth) => auth_card(cx, wire, id, auth),
+        SurfaceFacts::Find(find) => find_card(cx, wire, id, find),
     }
 }
 
@@ -610,14 +1185,705 @@ pub(crate) fn element(cx: &mut Cx, model: &PromptsModel, host: &Rc<Host>) -> El 
     if model.columns.is_empty() {
         return layer;
     }
+    let wire = Wire::Root(host.clone());
     layer = layer.role(Role::Group).label(PROMPTS_LABEL);
     for (index, ((left, top, width), cards)) in model.columns.iter().enumerate() {
         let mut column = column().left(*left).top(*top).width(*width).gap(8.0);
         if index == 0 && model.feedback_shown() {
-            column = column.children(model.facts.feedback.iter().map(|card| feedback_card(cx, host, card)));
+            column = column.children(model.facts.feedback.iter().map(|card| feedback_card(cx, &wire, card)));
         }
-        column = column.children(cards.iter().map(|surface| card_element(cx, host, surface, &model.facts)));
+        column = column.children(cards.iter().map(|surface| card_element(cx, &wire, surface, &model.facts)));
         layer = layer.child(column);
     }
     layer
+}
+
+// --- The gallery --------------------------------------------------------------
+
+/// The key of the gallery's page: the window claims its rect, as it does a
+/// settings page's.
+pub(crate) const GALLERY_PANEL: &str = "surfaces-gallery-panel";
+/// The strip along the gallery's top edge that moves the window when no
+/// toolbar is over it: the overlay reports it as the window's drag band.
+pub(crate) const GALLERY_DRAG: &str = "surfaces-drag";
+const GALLERY_DRAG_STRIP: f32 = 14.0;
+const GALLERY_SCROLL: &str = "surfaces-gallery-scroll";
+/// What assistive technology calls the gallery.
+const GALLERY_LABEL: &str = "Surface Gallery";
+
+/// The samples' ids, far from any the host mints: a sample and a live card
+/// never share a key.
+const SAMPLE_IDS: u64 = 0x5A4D_504C_0000;
+/// The cards' width over a page (`surfaces::CARD_W`): the samples are shown
+/// at the size they have there.
+const GALLERY_CARD: f32 = 320.0;
+const GALLERY_GAP: f32 = 28.0;
+
+/// One sample: a host surface, or Tangent's own feedback card.
+#[derive(Clone, Debug, PartialEq)]
+enum Sample {
+    Card(Surface),
+    Feedback(FeedbackCard),
+}
+
+/// The gallery's own copy of what its samples show, changed by presses on
+/// them and by nothing else.
+#[derive(Clone, Debug, PartialEq)]
+struct Gallery {
+    samples: Vec<(&'static str, Sample)>,
+    facts: PromptFacts,
+    /// The last answer a sample gave, in words.
+    said: Option<String>,
+}
+
+fn sample_button(key: u64, label: &str, prominent: bool) -> SurfaceButton {
+    SurfaceButton { key, label: label.into(), prominent }
+}
+
+/// The pop-up chip's bubble, open.
+fn sample_bubble(allow_selected: bool) -> ChipBubble {
+    ChipBubble {
+        title: "Pop-ups blocked:".into(),
+        message: None,
+        entries: vec![
+            ChipEntry { key: 1, title: "https://accounts.spotify.com/authorize".into() },
+            ChipEntry { key: 2, title: "https://ads.example.net/offer".into() },
+        ],
+        choice: Some(ChipChoice {
+            allow_label: "Always allow pop-ups and redirects from open.spotify.com".into(),
+            block_label: "Continue blocking".into(),
+            allow_selected,
+            modifiable: true,
+        }),
+        manage: Some("Manage".into()),
+        done: Some("Done".into()),
+    }
+}
+
+/// Every sample, named as the gallery heads it.
+fn samples() -> Vec<(&'static str, Sample)> {
+    let mut next = SAMPLE_IDS;
+    let mut card = |name: &'static str, facts: SurfaceFacts| {
+        next += 1;
+        (name, Sample::Card(Surface { id: SurfaceId(next), pane: Pane::Leading, facts }))
+    };
+    let request = |kind| PermissionRequest { kind, chromium_name: String::new() };
+    let option = |key, label: &str, connected, paired, signal| ChooserOption { key, label: label.into(), connected, paired, signal };
+    let chooser = |title: &str, options, searching, adapter| DeviceChooser {
+        title: title.into(),
+        options,
+        empty_text: "No compatible devices found.".into(),
+        ok_label: "Pair".into(),
+        cancel_label: "Cancel".into(),
+        multiple: false,
+        choosable: true,
+        ok_without_choice: false,
+        rescan: true,
+        searching,
+        adapter,
+    };
+    vec![
+        card(
+            "Password Save",
+            SurfaceFacts::PasswordSave(PasswordSave {
+                title: "Save password?".into(),
+                origin: "x.com".into(),
+                username: Some("earth_ish".into()),
+                federation: None,
+                actions: vec![sample_button(1, "Save", true), sample_button(3, "Not now", false), sample_button(2, "Never", false)],
+            }),
+        ),
+        card(
+            "Camera & Mic Permission",
+            SurfaceFacts::Permission(PermissionPrompt {
+                origin: "meet.google.com".into(),
+                embedding_origin: None,
+                requests: vec![request(PermissionKind::Camera), request(PermissionKind::Microphone)],
+                allow_once_available: true,
+                quiet: false,
+            }),
+        ),
+        card(
+            "HTTP Auth",
+            SurfaceFacts::HttpAuth(HttpAuth {
+                origin: "https://staging.example.com".into(),
+                proxy: false,
+                not_private: true,
+                saved: Some(SavedCredential { key: 1, username: "sam".into() }),
+            }),
+        ),
+        card(
+            "Bluetooth Chooser",
+            SurfaceFacts::DeviceChooser(chooser(
+                "configure.example.com wants to pair",
+                vec![
+                    option(1, "Desk Keyboard", true, true, Some(4)),
+                    option(2, "Travel Mouse", false, true, Some(3)),
+                    option(3, "Slim Keyboard", false, false, Some(2)),
+                    option(4, "Kitchen Speaker", false, false, Some(1)),
+                ],
+                true,
+                ChooserAdapter::Ready,
+            )),
+        ),
+        card("Find in Page", SurfaceFacts::Find(Find { text: "tangent".into(), text_serial: 1, focus_serial: 0, result: Some(FindResult { matches: 12, active: 3 }), final_update: true })),
+        card(
+            "Quiet Permission",
+            SurfaceFacts::Permission(PermissionPrompt {
+                origin: "news.ycombinator.com".into(),
+                embedding_origin: None,
+                requests: vec![request(PermissionKind::Notifications)],
+                allow_once_available: false,
+                quiet: true,
+            }),
+        ),
+        card(
+            "Download Warning",
+            SurfaceFacts::DownloadWarning(DownloadWarning {
+                file_name: "installer-unsigned.dmg".into(),
+                summary: "This file isn't commonly downloaded and may be dangerous.".into(),
+                detail: Some("It could harm your Mac or read your personal information.".into()),
+                actions: vec![sample_button(1, "Delete", true), sample_button(2, "Keep", false)],
+            }),
+        ),
+        card(
+            "Extension Install",
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                name: "1Password – Password Manager".into(),
+                title: "Add “1Password – Password Manager”?".into(),
+                permissions: vec![
+                    ExtensionPermission { message: "Read and change all your data on all websites".into(), details: Vec::new() },
+                    ExtensionPermission { message: "Display notifications".into(), details: Vec::new() },
+                    ExtensionPermission { message: "Communicate with cooperating native applications".into(), details: vec!["1Password 8 for Mac".into()] },
+                ],
+                accept_label: Some("Add extension".into()),
+                abort_label: "Cancel".into(),
+                icon_png: None,
+            }),
+        ),
+        (
+            "Extension Feedback",
+            Sample::Feedback(FeedbackCard {
+                alert: SAMPLE_IDS,
+                extension_name: "uBlock Origin".into(),
+                context: "Tangent 0.1.0\nExtension: uBlock Origin 1.62.0 (cjpalhdlnbpafiamejdnhcphjbkeiagm)\nAPI: windows.create\nArguments: [{\"type\":\"popup\",\"url\":\"chrome-extension://\"}]".into(),
+                phase: AlertPhase::Form,
+            }),
+        ),
+        card("Content Chip", SurfaceFacts::ContentChip(ContentChip { tooltip: "Pop-ups blocked".into(), bubble: Some(sample_bubble(false)) })),
+        card(
+            "Password Update",
+            SurfaceFacts::PasswordSave(PasswordSave {
+                title: "Update password?".into(),
+                origin: "github.com".into(),
+                username: Some("sam".into()),
+                federation: None,
+                actions: vec![sample_button(1, "Update password", true), sample_button(2, "Not now", false)],
+            }),
+        ),
+        card(
+            "InfoBar",
+            SurfaceFacts::InfoBar(InfoBar {
+                title: Some("Translate this page?".into()),
+                message: "This page is in Japanese. Tangent can show it in English.".into(),
+                link: Some("Language settings".into()),
+                ok_label: Some("Translate".into()),
+                cancel_label: Some("Not now".into()),
+                closeable: true,
+            }),
+        ),
+        card(
+            "Sad Tab",
+            SurfaceFacts::SadTab(SadTab {
+                title: "Aw, Snap!".into(),
+                message: "Something went wrong while displaying this webpage.".into(),
+                advice: vec!["Close other tabs or apps to free up memory".into(), "Restart Tangent if it keeps happening".into()],
+                error_code: "Error code: RESULT_CODE_HUNG".into(),
+                button_label: "Reload".into(),
+                link: "Learn more".into(),
+            }),
+        ),
+        card(
+            "InfoBar · Update Notice",
+            SurfaceFacts::InfoBar(InfoBar {
+                title: None,
+                message: "A new version of Tangent is ready. Relaunch to finish updating.".into(),
+                link: Some("See what's new".into()),
+                ok_label: Some("Relaunch".into()),
+                cancel_label: None,
+                closeable: true,
+            }),
+        ),
+        card(
+            "Chooser · Bluetooth Off",
+            SurfaceFacts::DeviceChooser(chooser(
+                "configure.example.com wants to pair",
+                Vec::new(),
+                false,
+                ChooserAdapter::Off(AdapterNote { message: "Turn on Bluetooth to allow pairing.".into(), link: "Open Bluetooth settings".into() }),
+            )),
+        ),
+    ]
+}
+
+/// A sample of every prompt card, the feedback card apart, and the
+/// presentation the samples start in (the chooser with a device picked).
+#[cfg(test)]
+pub(crate) fn sample_gallery_cards() -> (Vec<Surface>, Vec<FeedbackCard>, PromptFacts) {
+    let gallery = Gallery::new();
+    let (mut cards, mut feedback) = (Vec::new(), Vec::new());
+    for (_, sample) in gallery.samples {
+        match sample {
+            Sample::Card(surface) => cards.push(surface),
+            Sample::Feedback(card) => feedback.push(card),
+        }
+    }
+    (cards, feedback, gallery.facts)
+}
+
+/// What a state's read falls back to: the samples as they start.
+impl Default for Gallery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gallery {
+    fn new() -> Self {
+        let samples = samples();
+        let feedback = samples.iter().filter_map(|(_, sample)| if let Sample::Feedback(card) = sample { Some(card.clone()) } else { None }).collect();
+        // The first chooser starts with its first device picked: the picked
+        // row and the lit answer are both there to see.
+        let selected = samples
+            .iter()
+            .find_map(|(_, sample)| match sample {
+                Sample::Card(Surface { id, facts: SurfaceFacts::DeviceChooser(chooser), .. }) => chooser.options.first().map(|option| (*id, vec![option.key])),
+                _ => None,
+            })
+            .into_iter()
+            .collect();
+        Gallery { samples, facts: PromptFacts { expanded: Vec::new(), selected, feedback }, said: None }
+    }
+
+    fn facts_of(&mut self, id: SurfaceId) -> Option<&mut SurfaceFacts> {
+        self.samples.iter_mut().find_map(|(_, sample)| match sample {
+            Sample::Card(surface) if surface.id == id => Some(&mut surface.facts),
+            _ => None,
+        })
+    }
+
+    /// Take a sample's press: show what the card would have asked, and
+    /// change the sample as the host's answer would.
+    fn take(&mut self, request: RootRequest) {
+        match request {
+            RootRequest::ExpandSurface(id) => {
+                if !self.facts.expanded.contains(&id) {
+                    self.facts.expanded.push(id);
+                }
+                self.said = Some("Open".into());
+            }
+            RootRequest::ToggleSurfaceOption { id, key, multiple } => {
+                // As `SurfacesUi::toggle_option`: a multi-choice toggles,
+                // another replaces the choice.
+                let at = self.facts.selected.iter().position(|(card, _)| *card == id).unwrap_or_else(|| {
+                    self.facts.selected.push((id, Vec::new()));
+                    self.facts.selected.len() - 1
+                });
+                let keys = &mut self.facts.selected[at].1;
+                if let Some(held) = keys.iter().position(|k| *k == key) {
+                    keys.remove(held);
+                } else if multiple {
+                    keys.push(key);
+                } else {
+                    *keys = vec![key];
+                }
+                if keys.is_empty() {
+                    self.facts.selected.remove(at);
+                }
+                self.said = Some("Pick a device".into());
+            }
+            RootRequest::AnswerSurface { id, action, choices } => {
+                self.said = Some(if choices.is_empty() { action_label(action).to_string() } else { format!("{} {choices:?}", action_label(action)) });
+                match self.facts_of(id) {
+                    Some(SurfaceFacts::ContentChip(chip)) => match action {
+                        SurfaceAction::Open => chip.bubble = Some(sample_bubble(false)),
+                        SurfaceAction::Close | SurfaceAction::Done => chip.bubble = None,
+                        SurfaceAction::Allow | SurfaceAction::Deny => {
+                            if let Some(choice) = chip.bubble.as_mut().and_then(|bubble| bubble.choice.as_mut()) {
+                                choice.allow_selected = action == SurfaceAction::Allow;
+                            }
+                        }
+                        _ => {}
+                    },
+                    Some(SurfaceFacts::DeviceChooser(chooser)) => {
+                        chooser.searching = action == SurfaceAction::Rescan;
+                        if action != SurfaceAction::Rescan {
+                            self.facts.selected.retain(|(card, _)| *card != id);
+                        }
+                    }
+                    // An answered quiet card goes back to its one line.
+                    Some(SurfaceFacts::Permission(_)) => self.facts.expanded.retain(|card| *card != id),
+                    _ => {}
+                }
+            }
+            RootRequest::Find { id, action, query } => {
+                self.said = Some(action_label(action).to_string());
+                if let Some(SurfaceFacts::Find(find)) = self.facts_of(id) {
+                    match (action, query) {
+                        (SurfaceAction::Find, Some(query)) => find.result = (!query.is_empty()).then_some(FindResult { matches: 12, active: 1 }),
+                        (SurfaceAction::FindNext | SurfaceAction::FindPrevious, _) => {
+                            if let Some(result) = find.result.as_mut().filter(|result| result.matches > 0) {
+                                let step = if action == SurfaceAction::FindNext { 1 } else { result.matches - 1 };
+                                result.active = (result.active + step - 1) % result.matches + 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            RootRequest::SignIn { .. } => self.said = Some(action_label(SurfaceAction::SignIn).into()),
+            RootRequest::AnswerFeedback { alert, answer, .. } => {
+                self.said = Some(answer.label().to_string());
+                let phase = match answer {
+                    FeedbackAnswer::Save => AlertPhase::Saved(PathBuf::from("~/Library/Application Support/Tangent/Extension Reports/ublock-origin.json")),
+                    FeedbackAnswer::Cancel | FeedbackAnswer::Done => AlertPhase::Form,
+                };
+                for (_, sample) in &mut self.samples {
+                    if let Sample::Feedback(card) = sample
+                        && card.alert == alert
+                    {
+                        card.phase = phase.clone();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How tall a sample stands, near enough to share the samples out among
+/// the gallery's columns evenly.
+fn sample_height(sample: &Sample, facts: &PromptFacts) -> f32 {
+    let tall = match sample {
+        Sample::Feedback(card) => {
+            if card.asking() {
+                500.0
+            } else {
+                130.0
+            }
+        }
+        Sample::Card(surface) => match &surface.facts {
+            SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(surface.id) => 36.0,
+            SurfaceFacts::Permission(prompt) => 150.0 + 34.0 * prompt.requests.len() as f32,
+            SurfaceFacts::ExtensionInstall(prompt) => 150.0 + 40.0 * prompt.permissions.len() as f32,
+            SurfaceFacts::DeviceChooser(chooser) => 170.0 + 34.0 * chooser.options.len().min(6) as f32,
+            SurfaceFacts::HttpAuth(auth) => 180.0 + if auth.saved.is_some() { 48.0 } else { 0.0 } + if auth.not_private { 40.0 } else { 0.0 },
+            SurfaceFacts::DownloadWarning(_) => 170.0,
+            SurfaceFacts::InfoBar(infobar) => if infobar.title.is_some() { 150.0 } else { 130.0 },
+            SurfaceFacts::Find(_) => 40.0,
+            SurfaceFacts::PasswordSave(prompt) => 170.0 + if prompt.actions.len() > 2 { 26.0 } else { 0.0 },
+            SurfaceFacts::SadTab(sad) => 190.0 + 18.0 * sad.advice.len() as f32,
+            SurfaceFacts::ContentChip(chip) => chip.bubble.as_ref().map_or(36.0, |bubble| 190.0 + 36.0 * bubble.entries.len() as f32),
+        },
+    };
+    // Its heading and the room under it.
+    tall + 26.0 + GALLERY_GAP
+}
+
+/// The light along the gallery's own top edge, as a settings page has it.
+fn page_rim(dark: bool) -> Gradient {
+    let (light, strength) = if dark { (0.30, 0.81) } else { (0.95, 0.59) };
+    Gradient::vertical().stop(0.0, Paint::white(light * strength)).stop(0.04, Paint::white(0.15 * light * strength)).stop(0.4, Paint::Clear).stop(1.0, Paint::Clear)
+}
+
+/// A sample of every prompt card at once, in `rect` of the window (a page's
+/// island, with no toolbar over it): clear over the space's own plate, as
+/// a settings page is, and live in the window's theme. The samples press,
+/// type, pick and open as the real cards do, into the gallery's own state:
+/// nothing reaches `host`.
+#[cfg(test)]
+pub(crate) fn preview_gallery(cx: &mut Cx, host: &Rc<Host>, rect: [f32; 4]) -> El {
+    preview_gallery_in_pane(cx, host, rect, false)
+}
+
+/// [`preview_gallery`] in a pane: under a split's bar (`has_top_bar`) the
+/// bar has the pane's top edge and moves the window, and the gallery keeps
+/// only its lower corners and no drag strip of its own.
+pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32; 4], has_top_bar: bool) -> El {
+    cx.scope("surfaces-gallery", |cx| {
+        let craft = Craft::of(cx.theme());
+        let state = cx.state("samples", Gallery::new);
+        let gallery = state.get(cx);
+        let wire = Wire::Gallery(state);
+        let [x, y, width, height] = rect;
+
+        // As many columns of the cards' own width as the page holds.
+        let gutter = if width >= 720.0 { 36.0 } else { 16.0 };
+        let room = (width - 2.0 * gutter).max(200.0);
+        let across = (((room + GALLERY_GAP) / (GALLERY_CARD + GALLERY_GAP)).floor() as usize).clamp(1, 4);
+        let card_width = GALLERY_CARD.min(room);
+        let measure = across as f32 * card_width + (across - 1) as f32 * GALLERY_GAP;
+
+        // Each sample goes to the shortest column so far.
+        let mut columns: Vec<(f32, Vec<El>)> = (0..across).map(|_| (0.0, Vec::new())).collect();
+        for (name, sample) in &gallery.samples {
+            let card = match sample {
+                Sample::Card(surface) => card_element(cx, &wire, surface, &gallery.facts),
+                Sample::Feedback(card) => feedback_card(cx, &wire, card),
+            };
+            let cell = column()
+                .fill_width()
+                .gap(9.0)
+                .child(text(*name).font_size(11.5).weight(600.0).letter_spacing(0.2).ink(Ink::Quiet).padding_sides([2.0, 0.0, 0.0, 0.0]))
+                .child(card);
+            let shortest = columns.iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).map_or(0, |(index, _)| index);
+            columns[shortest].0 += sample_height(sample, &gallery.facts);
+            columns[shortest].1.push(cell);
+        }
+        let grid = row()
+            .key("surfaces-gallery-measure")
+            .width(measure)
+            .gap(GALLERY_GAP)
+            .align(Align::Start)
+            .children(columns.into_iter().map(|(_, cells)| column().width(card_width).gap(GALLERY_GAP).children(cells)));
+
+        // What the last press would have asked of the host, said in a pill:
+        // a sample answers nothing, and this is where that shows.
+        let said = gallery.said.as_ref().map(|said| {
+            recessed(row().key("surfaces-gallery-said").height(24.0).padding_xy(10.0, 0.0).gap(6.0).radius(12.0).align(Align::Center), &craft)
+                .child(text("Last answer").font_size(11.0).ink(Ink::Faint))
+                .child(text(said.clone()).font_size(11.0).weight(550.0).ink(Ink::Primary))
+        });
+        let under_header = cx.scroll_edges(GALLERY_SCROLL).unwrap_or_default().before;
+        let roomy = across > 1;
+        let header = row()
+            .fill_width()
+            .justify(Justify::Center)
+            .padding_sides([gutter, if roomy { 26.0 } else { 20.0 }, gutter, if roomy { 18.0 } else { 12.0 }])
+            .hairline_sides([false, false, true, false], if under_header { craft.rule() } else { Paint::Clear })
+            .animate_look(motion::SNAPPY)
+            .child(
+                row().width(measure).gap(16.0).align(Align::End).child(
+                    column()
+                        .grow()
+                        .min_width(0.0)
+                        .gap(5.0)
+                        .child(text("Surfaces").font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
+                        .child(text("Every prompt card Tangent draws, live in this space's theme. Presses stay on this page.").font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                )
+                .children(said),
+            );
+        // With no toolbar over it, the header's bare room moves the window too.
+        let header = if has_top_bar { header } else { header.window_drag() };
+        let scroll = column().key(GALLERY_SCROLL).fill_width().grow().align(Align::Center).padding_sides([gutter, 6.0, gutter, 48.0]).scroll().child(grid);
+
+        let radius = super::secant_settings::PANEL_RADIUS;
+        let radii = if has_top_bar { [0.0, 0.0, radius, radius] } else { [radius; 4] };
+        // The light along the page's own top edge; under a split's bar the
+        // bar has that edge, and the page only its sides and foot.
+        let rim = el().inset(0.0).radii(radii).squircle().border_place(BorderPlace::Inside).decorative().pass_through();
+        let rim = if has_top_bar {
+            rim.hairline_sides([false, true, true, true], if craft.dark { Paint::white(0.05) } else { Paint::white(0.45) })
+        } else {
+            rim.hairline(page_rim(craft.dark))
+        };
+        // Alone in its tab there is no toolbar to hold: a quiet strip along
+        // the top edge moves the window, over margin that has nothing to
+        // press.
+        let drag = (!has_top_bar).then(|| el().key(GALLERY_DRAG).left(0.0).top(0.0).right(0.0).height(GALLERY_DRAG_STRIP).window_drag());
+        let page = column()
+            .key(GALLERY_PANEL)
+            .left(x)
+            .top(y)
+            .size(width, height)
+            .radii(radii)
+            .squircle()
+            .clip()
+            // Clear: the underlay's plate and the space's gradient are the
+            // page's ground.
+            .fill(Paint::Clear)
+            .role(Role::Group)
+            .label(GALLERY_LABEL)
+            .child(header)
+            .child(scroll)
+            .children(drag)
+            .child(rim);
+        // The stack paints and handles nothing: a press beside the page
+        // falls to what is under it.
+        stack().fill_width().fill_height().child(page)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use secant_kit::chrome::{PALETTES, frame_gradient, page_plate};
+
+    use super::super::secant_about::tests::{host, snapshot, themes};
+    use super::*;
+
+    const WINDOW: (f32, f32) = (1440.0, 900.0);
+    const SIDEBAR: f32 = 220.0;
+
+    /// The page island of `window` beside the sidebar.
+    fn island(window: (f32, f32)) -> [f32; 4] {
+        let (left, top, right, bottom) = crate::state::island_edges(window.0, window.1, SIDEBAR, 0.0);
+        [left, top, right - left, bottom - top]
+    }
+
+    /// The gallery in a window of `window`, over what the window is there:
+    /// a desktop, the space's translucent frame and the page's glass plate.
+    fn gallery_in(spec: ThemeSpec, window: (f32, f32)) -> (Ui, Rc<Host>) {
+        let host = host();
+        let view_host = host.clone();
+        let dark = spec.appearance == Appearance::Dark;
+        let mut ui = Ui::new(spec, move |cx| {
+            let tone = |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
+            let desktop = el().inset(0.0).fill(Gradient::linear(130.0).stop(0.0, tone(0.80, 245.0)).stop(0.55, tone(0.86, 60.0)).stop(1.0, tone(0.74, 195.0))).pass_through();
+            let frame = el().inset(0.0).fill(frame_gradient(&*cx, if dark { 0.82 } else { 0.72 })).pass_through();
+            let [x, y, width, height] = island(window);
+            let plate = el().left(x).top(y).size(width, height).radius(super::super::secant_settings::PANEL_RADIUS).squircle().fill(page_plate(&*cx)).pass_through();
+            stack().fill_width().fill_height().child(desktop).child(frame).child(plate).child(preview_gallery(cx, &view_host, island(window)))
+        });
+        ui.frame_at(window.0, window.1, 10.0);
+        (ui, host)
+    }
+
+    fn press(ui: &mut Ui, window: (f32, f32), label: &str) {
+        let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no element labelled {label:?}"));
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::PointerDown { x, y });
+        ui.input(Input::PointerUp { x, y });
+        ui.settle(window.0, window.1, 1.0 / 60.0, 30);
+    }
+
+    /// Whether the tree holds an element labelled `label`, in view or not.
+    fn labelled(ui: &Ui, label: &str) -> bool {
+        ui.tree_json().to_string().contains(&format!("\"{label}\""))
+    }
+
+    #[test]
+    fn every_sign_draws() {
+        for which in SIGNS {
+            let _ = sign(which, 15.0, Ink::Primary);
+        }
+    }
+
+    #[test]
+    fn the_samples_cover_every_kind() {
+        let (cards, feedback, facts) = sample_gallery_cards();
+        let has = |want: fn(&SurfaceFacts) -> bool| cards.iter().any(|card| want(&card.facts));
+        assert!(has(|f| matches!(f, SurfaceFacts::Permission(p) if !p.quiet)));
+        assert!(has(|f| matches!(f, SurfaceFacts::Permission(p) if p.quiet)));
+        assert!(has(|f| matches!(f, SurfaceFacts::ExtensionInstall(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::DeviceChooser(c) if c.adapter == ChooserAdapter::Ready)));
+        assert!(has(|f| matches!(f, SurfaceFacts::DeviceChooser(c) if c.adapter != ChooserAdapter::Ready)));
+        assert!(has(|f| matches!(f, SurfaceFacts::HttpAuth(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::DownloadWarning(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::InfoBar(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::Find(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::PasswordSave(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::SadTab(_))));
+        assert!(has(|f| matches!(f, SurfaceFacts::ContentChip(_))));
+        assert_eq!(feedback.len(), 1);
+        assert_eq!(facts.feedback, feedback);
+        let mut ids: Vec<u64> = cards.iter().map(|card| card.id.0).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), cards.len(), "each sample has its own id");
+        assert!(ids.iter().all(|id| *id > SAMPLE_IDS), "far from the host's ids");
+    }
+
+    #[test]
+    fn the_gallery_builds_clean_in_every_theme() {
+        for (name, spec) in themes() {
+            let (ui, _) = gallery_in(spec, WINDOW);
+            assert!(ui.diagnostics().is_empty(), "{name}: {:?}", ui.diagnostics());
+            assert_eq!(ui.rect_of_key(GALLERY_PANEL), Some(island(WINDOW)), "{name}: the gallery is the island");
+            for (heading, _) in samples() {
+                assert!(ui.tree_json().to_string().contains(heading), "{name}: no sample headed {heading:?}");
+            }
+            for label in ["Save password?", "meet.google.com wants to", "Sign in to staging.internal.dev", "Find in page", "installer-unsigned.dmg", "Pop-ups blocked", "Send feedback about uBlock Origin"] {
+                assert!(labelled(&ui, label), "{name}: no card labelled {label:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_gallery_fits_its_columns_to_the_page() {
+        let measure = |window: (f32, f32)| gallery_in(PALETTES[0].spec(Appearance::Dark), window).0.rect_of_key("surfaces-gallery-measure").expect("the grid")[2];
+        assert_eq!(measure(WINDOW), 3.0 * GALLERY_CARD + 2.0 * GALLERY_GAP);
+        assert_eq!(measure((1000.0, 800.0)), 2.0 * GALLERY_CARD + GALLERY_GAP);
+        assert_eq!(measure((640.0, 800.0)), GALLERY_CARD);
+    }
+
+    /// A sample acts as its card does, on the gallery alone: the root is
+    /// asked for nothing.
+    #[test]
+    fn a_samples_presses_stay_in_the_gallery() {
+        let window = (1440.0, 1800.0);
+        let (mut ui, host) = gallery_in(PALETTES[0].spec(Appearance::Dark), window);
+        let quiet = "news.ycombinator.com asked to show notifications";
+        assert!(!labelled(&ui, "news.ycombinator.com wants to"));
+        press(&mut ui, window, quiet);
+        assert!(labelled(&ui, "news.ycombinator.com wants to"), "the quiet card opens");
+        press(&mut ui, window, "Continue blocking");
+        press(&mut ui, window, "Always allow pop-ups and redirects from open.spotify.com");
+        press(&mut ui, window, "Done");
+        assert!(!labelled(&ui, "Continue blocking"), "Done closes the bubble");
+        press(&mut ui, window, "Desk Mouse");
+        press(&mut ui, window, "Never");
+        assert!(ui.rect_of_key("surfaces-gallery-said").is_some(), "the gallery says what was answered");
+        assert!(host.take_requests().is_empty(), "nothing reaches the root");
+    }
+
+    /// The same card over a page asks the root.
+    #[test]
+    fn a_card_over_a_page_asks_the_root() {
+        let host = host();
+        let view_host = host.clone();
+        let (cards, _, facts) = sample_gallery_cards();
+        let model = PromptsModel { columns: vec![((20.0, 20.0, GALLERY_CARD), cards.into_iter().take(1).collect())], facts, leading_first: true };
+        let id = model.columns[0].1[0].id;
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &view_host));
+        ui.frame_at(400.0, 400.0, 10.0);
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        press(&mut ui, (400.0, 400.0), "Never");
+        press(&mut ui, (400.0, 400.0), "Dismiss");
+        assert_eq!(
+            host.take_requests(),
+            [
+                RootRequest::AnswerSurface { id, action: SurfaceAction::Choose, choices: vec![2] },
+                RootRequest::AnswerSurface { id, action: SurfaceAction::Dismiss, choices: Vec::new() },
+            ]
+        );
+    }
+
+    /// The whole gallery, and each sample alone at twice the size, to PNG:
+    /// `TANGENT_SECANT_PNG_DIR` names the directory.
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn surfaces_gallery_pngs() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        let window = (1440.0, 1900.0);
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            let (mut ui, _) = gallery_in(spec, window);
+            ui.settle(window.0, window.1, 1.0 / 60.0, 60);
+            snapshot(&mut gpu, &ui, window, &format!("surfaces-gallery-{name}"));
+            // The samples after presses: the quiet card open, the chip shut,
+            // the report saved, a field in focus and an answer under the
+            // pointer.
+            let (mut ui, _) = gallery_in(spec, window);
+            for label in ["news.ycombinator.com asked to show notifications", "Done", "Save Report", "Username"] {
+                press(&mut ui, window, label);
+            }
+            let (x, y) = ui.find_label("Never").expect("the password card's Never");
+            ui.input(Input::PointerMove { x, y });
+            ui.settle(window.0, window.1, 1.0 / 60.0, 60);
+            snapshot(&mut gpu, &ui, window, &format!("surfaces-gallery-states-{name}"));
+            // A narrow page: one column, as a split's pane shows it.
+            let narrow = (620.0, 1500.0);
+            let (mut ui, _) = gallery_in(spec, narrow);
+            ui.settle(narrow.0, narrow.1, 1.0 / 60.0, 60);
+            snapshot(&mut gpu, &ui, narrow, &format!("surfaces-gallery-narrow-{name}"));
+        }
+    }
 }

@@ -11,5 +11,7 @@ fn main() {
         println!(
             "cargo::rustc-cdylib-link-arg=-Wl,-install_name,@loader_path/Libraries/libtangent_ui.dylib"
         );
+        // Native macOS AVAudioPlayer stem playback for first-run onboarding.
+        println!("cargo::rustc-link-lib=framework=AVFoundation");
     }
 }
