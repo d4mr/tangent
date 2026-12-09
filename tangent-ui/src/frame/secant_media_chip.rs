@@ -254,7 +254,18 @@ fn card_rim(dark: bool) -> Gradient {
 
 /// The mini-player card for `model` at `card_width` points, acting through `host`.
 pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host: &Rc<Host>) -> El {
-    let cache: Artwork = cx.state("media-artwork", Artwork::default).get(cx);
+    // The chip's own names: the decoded artwork, and what its hover and
+    // scrub hold between builds.
+    let now = cx.now();
+    let (cache, hovered, left_at, scrubbing, anim) = cx.component("media-chip", |cx| {
+        (
+            cx.state("artwork", Artwork::default).get(cx),
+            cx.state("hovered", || Rc::new(Cell::new(false))).get(cx),
+            cx.state("left-at", || Rc::new(Cell::new(None::<f64>))).get(cx),
+            cx.state("scrub", || Rc::new(Cell::new(None::<f32>))).get(cx),
+            cx.state("expand", move || Rc::new(Cell::new(ExpandAnim::at(0.0, now)))).get(cx),
+        )
+    });
     let bitmap = model.icon_png.as_ref().and_then(|png| artwork(&cache, png));
     if model.icon_png.is_none() {
         cache.borrow_mut().take();
@@ -264,12 +275,6 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     // hover-out (clock-anchored so waking from idle never jumps on frame 1),
     // while keeping the compact bottom transport row anchored at the exact same
     // screen coordinates.
-    let now = cx.now();
-    let hovered: Rc<Cell<bool>> = cx.state("media-chip-hovered", || Rc::new(Cell::new(false))).get(cx);
-    let left_at: Rc<Cell<Option<f64>>> = cx.state("media-chip-left-at", || Rc::new(Cell::new(None))).get(cx);
-    let scrubbing: Rc<Cell<Option<f32>>> = cx.state("media-chip-scrub", || Rc::new(Cell::new(None))).get(cx);
-    let anim: Rc<Cell<ExpandAnim>> =
-        cx.state("media-chip-expand", move || Rc::new(Cell::new(ExpandAnim::at(0.0, now)))).get(cx);
     let still = cx.reduced_motion() || cx.instant();
     let in_grace = !still && !hovered.get() && scrubbing.get().is_none()
         && left_at.get().is_some_and(|t| now - t < HOVER_OUT_GRACE);

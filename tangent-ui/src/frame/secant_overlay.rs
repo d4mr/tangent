@@ -411,7 +411,29 @@ fn page_element(page: Option<PageBackdrop>) -> El {
         .child(texture(&frame).left(bx - x).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
 }
 
+/// The host a remembered surface was built to act through. Its handlers
+/// hold it, so another host is another build.
+struct Through(Rc<secant_sidebar::Host>);
+
+impl PartialEq for Through {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The remembered surfaces' keys in the root (`cx.memo`).
+const TOP_BAR_VIEW: &str = "chrome-top-bar";
+const SIDEBAR_VIEW: &str = "chrome-sidebar";
+const SETTINGS_VIEW: &str = "chrome-settings";
+
 /// The root: every surface, in z-order.
+///
+/// The root is built whenever any fact of the window changes and on every
+/// frame something animates. The standing surfaces (the top bar, the
+/// sidebar, Settings) are remembered: each is handed its own facts and
+/// nothing else, and is built again only when those differ or something it
+/// read itself changed (its states, the clock while it animates, a drag).
+/// Otherwise its nodes are last build's, kept as they are.
 pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let page = cx.read::<PageUnderGlass>().0;
     let mut root = stack().fill_width().fill_height().child(page_element(page));
@@ -420,10 +442,14 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // The top bar first: Tab walks it before the sidebar (they do not
         // overlap, so paint order is moot).
         if let Some(model) = &overlay.top_bar {
-            root = root.child(secant_top_bar::element(cx, model, host));
+            let facts = (Through(host.clone()), model.clone());
+            root = root.child(cx.memo(TOP_BAR_VIEW, facts, |cx, (host, model)| secant_top_bar::element(cx, model, &host.0)));
         }
         if let Some(model) = &overlay.sidebar {
-            root = root.child(secant_sidebar::element(cx, model, host, overlay.draft.as_ref(), overlay.library.as_ref(), overlay.reading_list.as_ref(), &overlay.sidebar_extras));
+            let facts = (Through(host.clone()), model.clone(), overlay.draft.clone(), overlay.library.clone(), overlay.reading_list.clone(), overlay.sidebar_extras.clone());
+            root = root.child(cx.memo(SIDEBAR_VIEW, facts, |cx, (host, model, draft, library, reading, extras)| {
+                secant_sidebar::element(cx, model, &host.0, draft.as_ref(), library.as_ref(), reading.as_ref(), extras)
+            }));
         }
         // After the sidebar and the bar, so it wins the hit test at the edge.
         if let Some(edge) = &overlay.edge {
@@ -434,7 +460,10 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // UNDER Peek, Spaces Overview, page-drop targets, prompt cards, and
         // every floating chrome overlay.
         if let Some(settings) = &overlay.settings {
-            root = root.child(super::secant_settings::element(cx, settings, host, overlay.width, overlay.height));
+            let facts = (Through(host.clone()), settings.clone(), overlay.width, overlay.height);
+            root = root.child(cx.memo(SETTINGS_VIEW, facts, |cx, (host, settings, width, height)| {
+                super::secant_settings::element(cx, settings, &host.0, *width, *height)
+            }));
         }
         if let Some((rect, has_top_bar)) = overlay.surfaces_gallery {
             root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, rect, has_top_bar));

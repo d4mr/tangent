@@ -1064,10 +1064,14 @@ fn find_row(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
         move |act: &mut Act| wire.send(act, RootRequest::Find { id, action, query: None })
     };
     let edit = wire.clone();
+    // The field itself, for the recess around it to focus (the key stays
+    // for the host, which focuses it from outside the view).
+    let focus = cx.component("find", |cx| cx.target(&id.0.to_string()));
     let input = field(query)
         .placeholder("Find in page")
         .label("Find in page")
         .key(find_field_key(id))
+        .target(focus)
         .grow()
         .min_width(0.0)
         .height(28.0)
@@ -1085,10 +1089,9 @@ fn find_row(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
         });
     // The field's recess holds its magnifier and the count: a press on
     // either is a press on the field.
-    let focus = find_field_key(id);
     let mut search = sunk(row().grow().min_width(0.0).height(28.0).padding_xy(8.0, 0.0).gap(6.0).radius(8.0).squircle().align(Align::Center), &theme)
         .cursor(Cursor::Text)
-        .on_press_down(move |act| act.focus_key(&focus))
+        .on_press_down(move |act| focus.focus(act))
         .child(line(Glyph::Search, 13.0, Ink::Faint))
         .child(input);
     if let Some(result) = find.result.filter(|_| has_text) {

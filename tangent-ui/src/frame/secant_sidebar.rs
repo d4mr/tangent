@@ -1463,8 +1463,12 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .focus_on_press(false)
         .drag(lead.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming && !any_active {
-                click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
+            if !is_renaming {
+                if !after && any_active {
+                    click_host.request(RootRequest::ToggleTodaySplit(group_id));
+                } else if !any_active {
+                    click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
+                }
             }
         })
         .on_disclose(move |_| {
@@ -1564,11 +1568,7 @@ fn saved_split_folder(
 
     let (click_host, toggle_host, dbl) = (host.clone(), host.clone(), host.clone());
     let (toggle_key, dbl_key) = (folder_key.clone(), folder_key.clone());
-    let icon = if !after && !open {
-        SpaceIcon::Glyph(Glyph::ChevronRight)
-    } else {
-        SpaceIcon::parse(&split.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Split))
-    };
+    let icon = SpaceIcon::parse(&split.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Split));
     let mut header_row = tab_row(cx, saved.entry.title.clone())
         .icon(icon)
         .key(format!("saved-split-head-{}", folder_key.uuid()))
@@ -1580,8 +1580,11 @@ fn saved_split_folder(
         .focus_on_press(false)
         .drag(saved.entry.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming && !is_active {
-                if let Some(lead) = &lead_pane_key
+            if !is_renaming {
+                if !after && is_active {
+                    click_host.request(RootRequest::ToggleSavedFolder(press_toggle_key.clone()));
+                } else if !is_active
+                    && let Some(lead) = &lead_pane_key
                     && let Some(target) = click_host.saved_target(lead)
                 {
                     click_host.emit(HostEvent::SavedTabActivated { target });

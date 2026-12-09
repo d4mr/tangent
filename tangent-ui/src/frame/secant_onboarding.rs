@@ -444,7 +444,7 @@ fn import_studio_view(
     p: Palette,
     emit: &ActionSink,
 ) -> El {
-    let new_profile_name = cx.state("onboarding-new-profile-name", String::new);
+    let new_profile_name = cx.component("onboarding", |cx| cx.state("new-profile-name", String::new));
 
     let left_pane = import_left_pane(model, p, emit);
     let right_pane = import_right_pane(model, p, emit, new_profile_name);

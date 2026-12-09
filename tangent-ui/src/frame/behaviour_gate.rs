@@ -604,6 +604,11 @@ impl SecantDriver {
     }
 
     /// Where the element keyed `key` was last laid out.
+    /// What the Secant root has built and kept so far.
+    pub(super) fn stats(&mut self) -> secant::Stats {
+        self.root.borrow_mut().ui().stats()
+    }
+
     pub(super) fn rect_of_key(&mut self, key: &str) -> Option<[f32; 4]> {
         self.root.borrow_mut().ui().rect_of_key(key)
     }

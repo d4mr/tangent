@@ -458,3 +458,6 @@ mod split_tests;
 
 #[cfg(test)]
 mod folder_motion_tests;
+
+#[cfg(test)]
+mod remembered_tests;

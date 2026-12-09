@@ -110,7 +110,9 @@ pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host
         // The gradient and grain stay locked to the window as the card
         // moves: a full-window fill, held still inside the sliding clip, so
         // the card shows exactly the part of the frame it lies on.
-        let window_width = cx.read::<super::secant_overlay::OverlayPaint>().width.max(model.strip_width);
+        // Only the width: the sidebar is not built again for the window's
+        // other facts.
+        let window_width = cx.select::<super::secant_overlay::OverlayPaint, _>(|paint| paint.width).max(model.strip_width);
         card = card.child(stack().inset(0.0).clip().decorative().child(
             el().left(-shift).top(0.0).size(window_width, model.height).fill(frame_fill(&model.card)).grain(model.card.grain),
         ));

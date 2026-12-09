@@ -1471,7 +1471,7 @@ fn page_radii(has_top_bar: bool) -> [f32; 4] {
 pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, window_w: f32, window_h: f32) -> El {
     let craft = page_craft(cx.theme());
     let plan = Plan::of(model.island, window_w, window_h);
-    let section = cx.state("tangent-settings-section", || SettingsSection::General);
+    let section = cx.component("settings", |cx| cx.state("section", || SettingsSection::General));
     let active = section.get(cx);
 
     // Each section scrolls from its own top; the header draws its rule only
