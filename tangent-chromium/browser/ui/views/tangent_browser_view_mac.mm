@@ -264,6 +264,7 @@ namespace {
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
 
 id g_tab_selection_escape_monitor = nil;
+id g_outside_click_monitor = nil;
 
 NSEvent* OfferEscapeToSidebarSelection(NSEvent* event) {
   constexpr NSEventModifierFlags kChordModifiers =
@@ -344,6 +345,48 @@ void HostViewForwardMouse(TangentGpuiHostView* view,
   g_api.window_handle_mouse(handle, kind, x, y, button,
                             GpuiModifiersFromNSFlags([event modifierFlags]),
                             click_count, delta_x, delta_y);
+}
+
+// When a non-modal glass popover (Theme Picker, Icon Picker, etc.) is open,
+// clicks on Chromium/WebKit web content bypass TangentBrowserView::OnMouseEvent
+// because TangentGpuiHostView::hitTest: returns nil outside the panel. Forward
+// a non-consuming left-mouse-down notice so Secant's window-level outside-click
+// dismissal runs while the click still lands on the page.
+NSEvent* NotifyOverlayOutsideMouseDown(NSEvent* event) {
+  if (!event.window ||
+      [NSRunLoop.currentRunLoop.currentMode
+          isEqualToString:NSEventTrackingRunLoopMode]) {
+    return event;
+  }
+  for (TangentGpuiHostView* host in g_host_views.allValues) {
+    if (host.window != event.window || !host.tangentHandle ||
+        host.interceptEvents) {
+      continue;
+    }
+    NSView* panel = host.overlayGlassPanel;
+    if (!panel || [panel isHidden]) {
+      continue;
+    }
+    NSPoint in_panel_super =
+        panel.superview
+            ? [panel.superview convertPoint:event.locationInWindow fromView:nil]
+            : event.locationInWindow;
+    if (NSPointInRect(in_panel_super, panel.frame)) {
+      continue;
+    }
+    NSView* content_view = [event.window contentView];
+    if (!content_view) {
+      continue;
+    }
+    NSPoint in_content = [content_view convertPoint:event.locationInWindow
+                                           fromView:nil];
+    NSView* hit = [content_view hitTest:in_content];
+    if (hit && hit != host && ![hit isDescendantOf:host] &&
+        hit != content_view) {
+      HostViewForwardMouse(host, event, TANGENT_MOUSE_DOWN, /*button=*/0);
+    }
+  }
+  return event;
 }
 
 // FFI scroll kind for a raw AppKit scroll event, from its NSEvent
@@ -1193,6 +1236,14 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
                                            event);
                                      }];
   }
+  if (!g_outside_click_monitor) {
+    g_outside_click_monitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+                                     handler:^NSEvent*(NSEvent* event) {
+                                       return NotifyOverlayOutsideMouseDown(
+                                           event);
+                                     }];
+  }
 
   [ns_window setOpaque:NO];
   [ns_window setBackgroundColor:[NSColor clearColor]];
@@ -1234,6 +1285,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     if (!g_host_views.count && g_tab_selection_escape_monitor) {
       [NSEvent removeMonitor:g_tab_selection_escape_monitor];
       g_tab_selection_escape_monitor = nil;
+    }
+    if (!g_host_views.count && g_outside_click_monitor) {
+      [NSEvent removeMonitor:g_outside_click_monitor];
+      g_outside_click_monitor = nil;
     }
   }
   g_api.destroy_window(reinterpret_cast<void*>(handle));

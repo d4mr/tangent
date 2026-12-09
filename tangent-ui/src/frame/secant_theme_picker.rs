@@ -257,32 +257,33 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     }
     let corner = |which: Glyph, label: &'static str, on: bool, press: ThemePress| {
         let tip_theme = cx.theme().clone();
+        let dark = cx.theme().dark;
         let size = 28.0;
         let fill = if on {
-            Paint::Raw(cx.theme().accent, if cx.theme().dark { 0.28 } else { 0.18 })
+            Paint::Raw(cx.theme().accent, if dark { 0.30 } else { 0.20 })
+        } else if dark {
+            Paint::white(0.08)
         } else {
-            g.tile
-        };
-        let rim = if on {
-            Paint::Raw(cx.theme().accent, 0.55)
-        } else {
-            g.rule
+            Paint::white(0.45)
         };
         let hover_fill = if on {
-            Paint::Raw(cx.theme().accent, if cx.theme().dark { 0.36 } else { 0.24 })
+            Paint::Raw(cx.theme().accent, if dark { 0.40 } else { 0.28 })
+        } else if dark {
+            Paint::white(0.15)
         } else {
-            g.tile_hover
+            Paint::white(0.68)
         };
+        let press_fill = if dark { Paint::white(0.20) } else { Paint::black(0.08) };
         let mut button = column()
             .size(size, size)
             .align(Align::Center)
             .justify(Justify::Center)
             .radius(size / 2.0)
+            .material(cx, secant_kit::Material::Thin)
             .fill(fill)
-            .hairline(rim)
-            .border_place(BorderPlace::Inside)
+            .shadow(Shadow::drop(0.0, 2.0).paint(Paint::black(if dark { 0.32 } else { 0.12 })))
             .hover(move |s| s.fill(hover_fill.clone()))
-            .pressed(move |s| s.fill(g.tile_press).scale(0.94))
+            .pressed(move |s| s.fill(press_fill).scale(0.94))
             .animate_look(motion::SNAPPY)
             .role(Role::Button)
             .label(label)
@@ -293,46 +294,53 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
                     .ink(if on { Ink::Primary } else { Ink::Quiet })
                     .decorative(),
             );
+        if on {
+            button = button.hairline(Paint::Raw(cx.theme().accent, 0.58)).border_place(BorderPlace::Inside);
+        }
         if press == ThemePress::ToggleLink {
             button = button.selected(on);
         }
         ask(button, press, host)
     };
-    let mut square_layer = stack().size(FIELD_SIZE, FIELD_SIZE).child(surface);
-    if picker.count > 1 {
-        square_layer = square_layer.child(
-            row()
-                .left(0.0)
-                .bottom(0.0)
-                .child(corner(Glyph::Link, THEME_LINK_LABEL, picker.linked, ThemePress::ToggleLink)),
-        );
-    }
-    let mut right = row().right(0.0).bottom(0.0).gap(6.0);
+    let wheel_box = stack().size(FIELD_SIZE, FIELD_SIZE).child(surface);
+    let left = row().gap(6.0).children(
+        (picker.count > 1).then(|| corner(Glyph::Link, THEME_LINK_LABEL, picker.linked, ThemePress::ToggleLink)),
+    );
+    let mut right = row().gap(6.0);
     if picker.count > 1 {
         right = right.child(corner(Glyph::Minus, THEME_REMOVE_LABEL, false, ThemePress::RemoveSeed));
     }
     if picker.can_add {
         right = right.child(corner(Glyph::Plus, THEME_ADD_LABEL, false, ThemePress::AddSeed));
     } else {
-        // Keep `+` anchored in the bottom-right slot as a disabled pill when
-        // the 3-colour cap is reached so `-` never jumps underneath the cursor.
+        // Keep `+` anchored in the bottom-right slot as a disabled glassy pill
+        // when the 3-colour cap is reached so `-` never jumps under the cursor.
         let tip_theme = cx.theme().clone();
+        let dark = cx.theme().dark;
         let disabled_add = column()
             .size(28.0, 28.0)
             .align(Align::Center)
             .justify(Justify::Center)
             .radius(14.0)
-            .fill(g.tile)
-            .hairline(g.rule)
-            .border_place(BorderPlace::Inside)
-            .opacity(0.34)
+            .material(cx, secant_kit::Material::Thin)
+            .fill(if dark { Paint::white(0.06) } else { Paint::white(0.35) })
+            .shadow(Shadow::drop(0.0, 2.0).paint(Paint::black(if dark { 0.24 } else { 0.08 })))
+            .opacity(0.36)
             .cursor(Cursor::Default)
             .tooltip(move || secant_kit::tooltip(&tip_theme, "Maximum 3 colours").layer(Place::TOOLTIP))
             .decorative()
             .child(icon(&chrome_glyph(Glyph::Plus)).size(14.0, 14.0).ink(Ink::Quiet).decorative());
         right = right.child(disabled_add);
     }
-    square_layer.child(right)
+    let controls = row()
+        .fill_width()
+        .height(28.0)
+        .align(Align::Center)
+        .justify(Justify::Between)
+        .child(left)
+        .child(right);
+    let _ = g;
+    column().fill_width().gap(10.0).child(controls).child(wheel_box)
 }
 
 /// A short stroked run of the wave, in its view box.
