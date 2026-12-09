@@ -718,8 +718,22 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
   if (dx < 0) {
     dx = -dx;
   }
-  if (sidebar_resizing_ || (handle_x > 0 && dx <= 6 &&
-                            event.location().y() >= gpui_content_bounds_.y())) {
+  const gfx::PointF loc_f(event.location());
+  bool occluded_by_overlay =
+      gpui_wants_keys_ || gpui_transient_ui_open_ ||
+      (overlay_glass_visible_ && overlay_glass_rect_.Contains(loc_f));
+  if (!occluded_by_overlay) {
+    for (const gfx::RectF& claim : input_claims_) {
+      if (claim.Contains(loc_f)) {
+        occluded_by_overlay = true;
+        break;
+      }
+    }
+  }
+  if (sidebar_resizing_ ||
+      (!occluded_by_overlay && handle_x > 0 && dx <= 6 &&
+       event.location().y() >= gpui_content_bounds_.y() &&
+       event.location().y() <= gpui_content_bounds_.bottom())) {
     return ui::Cursor(ui::mojom::CursorType::kColumnResize);
   }
   // The docked DevTools dividers, hovered (unless a palette or menu floats

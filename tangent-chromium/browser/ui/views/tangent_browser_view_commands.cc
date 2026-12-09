@@ -148,6 +148,7 @@ void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {
       claims.emplace_back(*x, *y, *w, *h);
     }
   }
+  input_claims_ = claims;
   if (gpui_handle_) {
     SetInputClaimsGpuiMac(gpui_handle_, claims);
   }

@@ -1054,6 +1054,7 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   // again as its row count grows or shrinks); the capture projection leaves a
   // running capture of the same page alone.
   overlay_glass_visible_ = visible;
+  overlay_glass_rect_ = visible ? rect : gfx::RectF();
   SyncContentFrameCapture();
   WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 }

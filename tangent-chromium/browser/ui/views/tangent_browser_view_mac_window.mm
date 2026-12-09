@@ -183,7 +183,11 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
       std::isfinite(rect_top_down.height()) && std::isfinite(corner_radius) &&
       rect_top_down.width() > 0.0f && rect_top_down.height() > 0.0f;
   if (!visible || !valid_geometry) {
+    const BOOL was_visible = ![panel isHidden];
     [panel setHidden:YES];
+    if (was_visible) {
+      [host_view.window invalidateCursorRectsForView:host_view];
+    }
     return;
   }
 
@@ -194,6 +198,7 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
   const NSRect frame =
       NSMakeRect(x, y, rect_top_down.width(), rect_top_down.height());
   const CGFloat radius = std::max(0.0, corner_radius);
+  const BOOL changed = [panel isHidden] || !NSEqualRects([panel frame], frame);
   [panel setFrame:frame];
   [[panel layer] setCornerRadius:radius];
   [[panel layer] setMasksToBounds:YES];
@@ -203,6 +208,11 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
     }
   }
   [panel setHidden:NO];
+  if (changed) {
+    // Re-evaluate cursor rects so the sidebar-resize strip punches a hole
+    // wherever a floating glass panel straddles it.
+    [host_view.window invalidateCursorRectsForView:host_view];
+  }
 
   // Chromium's renderer is hosted through a remote CAContext/CALayerHost.
   // AppKit may decline to sample that remote layer; this diagnostic
@@ -475,6 +485,7 @@ void SetInputClaimsGpuiMac(uintptr_t handle,
                                                         rect.height())]];
   }
   host_view.inputClaimsTopDown = claims;
+  [host_view.window invalidateCursorRectsForView:host_view];
 }
 
 void SetPeekInputClaimGpuiMac(uintptr_t handle,

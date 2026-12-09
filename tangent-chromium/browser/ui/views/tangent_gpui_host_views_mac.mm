@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/apple/bundle_locations.h"
 #include "base/check_is_test.h"
@@ -463,18 +464,65 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 }
 - (void)resetCursorRects {
   [super resetCursorRects];
-  // The island side of the handle zone never reaches the views tree, so
-  // TangentBrowserView::GetCursor cannot answer for it; an AppKit cursor
-  // rect shows the resize arrows over the full zone instead.
-  if (!NSIsEmptyRect(self.resizeZoneTopDown)) {
-    [self addCursorRect:[self tangentUnflippedRect:self.resizeZoneTopDown]
-                 cursor:[NSCursor resizeLeftRightCursor]];
-  }
-  // The docked DevTools dividers lie wholly inside the island, where the
-  // views tree never answers a cursor (see columnDividersTopDown).
+  // While any modal overlay intercepts events (Command Palette, Site Menu,
+  // History, Extension Popup, About, etc.), neither the sidebar-resize strip
+  // nor docked DevTools dividers are reachable under it.
   if (self.interceptEvents) {
     return;
   }
+  // The island side of the handle zone never reaches the views tree, so
+  // TangentBrowserView::GetCursor cannot answer for it; an AppKit cursor
+  // rect shows the resize arrows over the unobstructed portion of the strip,
+  // subtracting any visible non-modal floating overlay (Theme Picker, Icon
+  // Picker, prompt cards, etc.) so resize arrows never bleed over popovers.
+  if (!NSIsEmptyRect(self.resizeZoneTopDown)) {
+    const NSRect strip = [self tangentUnflippedRect:self.resizeZoneTopDown];
+    std::vector<std::pair<CGFloat, CGFloat>> segments = {
+        {NSMinY(strip), NSMaxY(strip)}};
+    auto subtract_occluder = [&](NSRect occ) {
+      if (NSIsEmptyRect(occ) || NSMaxX(occ) <= NSMinX(strip) ||
+          NSMinX(occ) >= NSMaxX(strip)) {
+        return;
+      }
+      const CGFloat o_lo = NSMinY(occ);
+      const CGFloat o_hi = NSMaxY(occ);
+      std::vector<std::pair<CGFloat, CGFloat>> next;
+      next.reserve(segments.size() + 1);
+      for (const auto& [lo, hi] : segments) {
+        if (o_hi <= lo || o_lo >= hi) {
+          next.emplace_back(lo, hi);
+        } else {
+          if (o_lo > lo) {
+            next.emplace_back(lo, o_lo);
+          }
+          if (o_hi < hi) {
+            next.emplace_back(o_hi, hi);
+          }
+        }
+      }
+      segments = std::move(next);
+    };
+    NSView* panel = self.overlayGlassPanel;
+    if (panel && ![panel isHidden]) {
+      NSRect panel_in_self =
+          panel.superview ? [self convertRect:panel.frame
+                                     fromView:panel.superview]
+                          : panel.frame;
+      subtract_occluder(panel_in_self);
+    }
+    for (NSValue* claim in self.inputClaimsTopDown) {
+      subtract_occluder([self tangentUnflippedRect:claim.rectValue]);
+    }
+    for (const auto& [lo, hi] : segments) {
+      if (hi - lo > 0.5) {
+        [self addCursorRect:NSMakeRect(NSMinX(strip), lo, NSWidth(strip),
+                                       hi - lo)
+                     cursor:[NSCursor resizeLeftRightCursor]];
+      }
+    }
+  }
+  // The docked DevTools dividers lie wholly inside the island, where the
+  // views tree never answers a cursor (see columnDividersTopDown).
   for (NSValue* divider in self.columnDividersTopDown) {
     [self addCursorRect:[self tangentUnflippedRect:divider.rectValue]
                  cursor:[NSCursor resizeLeftRightCursor]];

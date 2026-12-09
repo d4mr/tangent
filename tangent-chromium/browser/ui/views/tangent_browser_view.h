@@ -976,9 +976,11 @@ class TangentBrowserView : public BrowserView,
   // A composite of several surfaces' newest frames is queued for this task
   // turn (frames from every capturer coalesce into one composite).
   bool island_frame_compose_posted_ = false;
-  // GPUI's last site_menu_glass visibility: the one overlay fact the capture
-  // projection reads.
+  // GPUI's last site_menu_glass visibility and bounds: read by capture
+  // projection and cursor gating (so resize cursors never bleed over popovers).
   bool overlay_glass_visible_ = false;
+  gfx::RectF overlay_glass_rect_;
+  std::vector<gfx::RectF> input_claims_;
   // Once Rust publishes live interpolated theme backdrop updates (covering
   // continuous space swipes, rail slides, and theme edits), let Rust stay the
   // authority so SyncSpacesToGpui() never snaps the backdrop on commit.
