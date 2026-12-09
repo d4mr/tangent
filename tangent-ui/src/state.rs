@@ -667,6 +667,43 @@ pub struct ExtensionAction {
     pub pinned: bool,
 }
 
+/// An installed extension for the displayed space's profile, powering Tangent's
+/// native Secant-rendered `tangent://extensions` page.
+#[derive(Clone, Debug)]
+pub struct InstalledExtension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub icon_png: Option<Png>,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub has_action: bool,
+    pub is_unpacked: bool,
+    pub can_disable: bool,
+    pub can_uninstall: bool,
+}
+
+impl PartialEq for InstalledExtension {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.version == other.version
+            && self.description == other.description
+            && self.enabled == other.enabled
+            && self.pinned == other.pinned
+            && self.has_action == other.has_action
+            && self.is_unpacked == other.is_unpacked
+            && self.can_disable == other.can_disable
+            && self.can_uninstall == other.can_uninstall
+            && match (&self.icon_png, &other.icon_png) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.bytes() == b.bytes(),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// Chromium's third-party-cookie control for one site
 /// (`CookieControlsState`), or none shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1246,6 +1283,8 @@ pub struct WindowState {
     pub saved_tabs: Vec<SavedTab>,
     /// Extension toolbar actions for this window's active tab (host-pushed).
     pub extension_actions: Vec<ExtensionAction>,
+    pub installed_extensions: Vec<InstalledExtension>,
+    pub extensions_developer_mode: bool,
     /// Live owned surfaces on the tabs this window displays (host-pushed as a
     /// complete list).
     pub surfaces: Vec<crate::surfaces::Surface>,
@@ -1390,6 +1429,14 @@ pub struct WindowState {
     pub sidebar_autohide: bool,
     /// True while an auto-hidden sidebar is hover-revealed (floating overlay).
     pub sidebar_peek: bool,
+    /// Sidebar URL bar mode: hides the main frame's top URL bar on single-tab
+    /// pages and places navigation controls + the address capsule inside the
+    /// sidebar header instead.
+    pub sidebar_url_bar: bool,
+    /// True when the Site Menu popover was opened by clicking the Lock / site
+    /// security marker rather than the 3-dots/sliders button, so its beak
+    /// points directly at the lock icon.
+    pub site_menu_from_lock: bool,
     /// True while the user drags the sidebar's right-edge resize handle.
     /// Mirrored to the host via sidebar_resize_started/_ended events so it
     /// keeps forwarding drag moves that cross the web-content region.
@@ -1539,6 +1586,8 @@ impl WindowState {
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
             extension_actions: Vec::new(),
+            installed_extensions: Vec::new(),
+            extensions_developer_mode: false,
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),
             zoom_percent: 100,
@@ -1585,8 +1634,10 @@ impl WindowState {
             sidebar_width: px(200.0),
             sidebar_transition_width: None,
             sidebar_collapsed: false,
-            sidebar_autohide: false,
+            sidebar_autohide: ui_prefs::read_bool(PREF_SIDEBAR_AUTOHIDE),
             sidebar_peek: false,
+            sidebar_url_bar: ui_prefs::read_bool(PREF_SIDEBAR_URL_BAR),
+            site_menu_from_lock: false,
             sidebar_resizing: false,
             space_draft_layout_lease: false,
             ghost: None,
@@ -2363,6 +2414,13 @@ impl WindowState {
         self.fullscreen && !self.space_draft_layout_active()
     }
 
+    /// Whether the main page island wears a top URL/navigation bar above web
+    /// content. False in Sidebar URL Bar mode on single-tab pages; split views
+    /// always keep per-pane bars so each pane stays individually addressable.
+    pub fn has_top_bar(&self) -> bool {
+        !self.sidebar_url_bar || self.split_panes().is_some()
+    }
+
     /// THE page placement in window space (logical px): the whole window in
     /// chrome-hiding fullscreen, else ALWAYS the flush island
     /// — a Peek never moves it; the host shrinks the page by a native
@@ -2374,10 +2432,12 @@ impl WindowState {
         if self.fullscreen_hides_chrome() {
             (0, 0, self.width as i32, self.height as i32)
         } else {
-            content_hole_rect(
+            let bar_h = if self.has_top_bar() { TOP_BAR_HEIGHT } else { 0.0 };
+            content_hole_rect_with_bar(
                 self.width as f32,
                 self.height as f32,
                 self.effective_sidebar_width().into(),
+                bar_h,
             )
         }
     }
@@ -2499,6 +2559,12 @@ impl WindowState {
         self.secant_native_pane(is_tangent_settings_url)
     }
 
+    /// If a visible pane is displaying Tangent's own Secant-rendered
+    /// `tangent://extensions` tab, returns `(rect, has_top_bar)`.
+    pub fn tangent_extensions_pane(&self) -> Option<([f32; 4], bool)> {
+        self.secant_native_pane(is_tangent_extensions_url)
+    }
+
     /// Active pane bar's `(right, strip_top)` in window points: in a split,
     /// the active pane's card right edge and bar strip top (including a
     /// stacked lower pane's bar); otherwise the island's right and top edges.
@@ -2529,6 +2595,11 @@ impl WindowState {
                 };
                 return ((x + w) as f32, strip_top);
             }
+        }
+        if !self.has_top_bar() {
+            let w: f32 = self.sidebar_width.into();
+            let bottom = crate::frame::secant_sidebar::SIDEBAR_URL_BAR_BOTTOM;
+            return ((w - EDGE_PADDING).max(EDGE_PADDING), bottom - TOP_BAR_HEIGHT);
         }
         (right, top)
     }
@@ -3517,15 +3588,25 @@ mod space_draft_layout_tests {
 /// fractional sidebar/window geometry. The same outward rounding on the other
 /// three edges keeps the page flush to the plate's edges rather than a
 /// sub-pixel inside them.
+#[cfg(test)]
 pub(crate) fn content_hole_rect(
     window_width: f32,
     window_height: f32,
     sidebar_width: f32,
 ) -> (i32, i32, i32, i32) {
+    content_hole_rect_with_bar(window_width, window_height, sidebar_width, TOP_BAR_HEIGHT)
+}
+
+pub(crate) fn content_hole_rect_with_bar(
+    window_width: f32,
+    window_height: f32,
+    sidebar_width: f32,
+    top_bar_height: f32,
+) -> (i32, i32, i32, i32) {
     let (left, top, right, bottom) = island_edges(window_width, window_height, sidebar_width, 0.0);
-    // The strip is the island's top section: content starts below frame
-    // gutter + strip.
-    let content_top = (top + TOP_BAR_HEIGHT).floor();
+    // When a top bar is present it sits at the island's top; in Sidebar URL
+    // Bar mode `top_bar_height == 0.0` so the page fills the entire island.
+    let content_top = (top + top_bar_height).floor();
 
     let x = left.floor();
     let right = right.ceil().max(x);
@@ -3536,6 +3617,55 @@ pub(crate) fn content_hole_rect(
         (right - x) as i32,
         (bottom - content_top) as i32,
     )
+}
+
+const PREF_SIDEBAR_AUTOHIDE: &str = "TangentSidebarAutoHide";
+const PREF_SIDEBAR_URL_BAR: &str = "TangentSidebarUrlBar";
+
+#[cfg(all(target_os = "macos", not(test)))]
+mod ui_prefs {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    pub(crate) fn read_bool(key: &str) -> bool {
+        unsafe {
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            if defaults.is_null() {
+                return false;
+            }
+            let ns_key = NSString::from_str(key);
+            msg_send![defaults, boolForKey: &*ns_key]
+        }
+    }
+
+    pub(crate) fn write_bool(key: &str, value: bool) {
+        unsafe {
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            if defaults.is_null() {
+                return;
+            }
+            let ns_key = NSString::from_str(key);
+            let _: () = msg_send![defaults, setBool: value, forKey: &*ns_key];
+            let _: bool = msg_send![defaults, synchronize];
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+mod ui_prefs {
+    pub(crate) fn read_bool(_key: &str) -> bool {
+        false
+    }
+    pub(crate) fn write_bool(_key: &str, _value: bool) {}
+}
+
+pub(crate) fn persist_sidebar_autohide(enabled: bool) {
+    ui_prefs::write_bool(PREF_SIDEBAR_AUTOHIDE, enabled);
+}
+
+pub(crate) fn persist_sidebar_url_bar(enabled: bool) {
+    ui_prefs::write_bool(PREF_SIDEBAR_URL_BAR, enabled);
 }
 
 /// The top bar strip's height, in logical px.
@@ -3580,9 +3710,22 @@ pub(crate) fn is_tangent_surfaces_url(url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("about:blank#tangent-surfaces")
 }
 
+/// True when `url` is Tangent's own Secant-rendered Extensions tab
+/// (`tangent://extensions` or bare `chrome://extensions`, with no subpath or
+/// query). Subpaths/queries like `chrome://extensions/?id=<id>` (Details) and
+/// `chrome://extensions/shortcuts` continue rendering Chromium's stock WebUI.
+pub(crate) fn is_tangent_extensions_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.eq_ignore_ascii_case("chrome://extensions")
+        || trimmed.eq_ignore_ascii_case("chrome://extensions/")
+        || trimmed.eq_ignore_ascii_case("tangent://extensions")
+        || trimmed.eq_ignore_ascii_case("tangent://extensions/")
+        || trimmed.eq_ignore_ascii_case("about:blank#tangent-extensions")
+}
+
 /// True when `url` is any Secant-rendered native Tangent tab page.
 pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
-    is_tangent_settings_url(url) || is_tangent_surfaces_url(url)
+    is_tangent_settings_url(url) || is_tangent_surfaces_url(url) || is_tangent_extensions_url(url)
 }
 
 pub(crate) const EDGE_PADDING: f32 = 8.0;
@@ -3639,6 +3782,12 @@ mod content_hole_rect_tests {
     fn integer_inputs_are_exact() {
         let (x, y, w, h) = content_hole_rect(1440.0, 900.0, 240.0);
         assert_eq!((x, y, w, h), (240, 44, 1192, 848));
+    }
+
+    #[test]
+    fn frameless_mode_reclaims_top_bar_height() {
+        let (x, y, w, h) = super::content_hole_rect_with_bar(1440.0, 900.0, 240.0, 0.0);
+        assert_eq!((x, y, w, h), (240, 8, 1192, 884));
     }
 
     /// A fractional sidebar width must never leave the reported rect short

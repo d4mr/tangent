@@ -119,10 +119,15 @@ void TangentTabsProjection::SyncTabs() {
     }
     const bool secant_native_page =
         tab.url == "tangent://settings" || tab.url == "tangent://settings/" ||
+        tab.url == "tangent://extensions" ||
+        tab.url == "tangent://extensions/" ||
         tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/";
     if (custom_title.empty()) {
       if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
         tab.title = "Settings";
+      } else if (tab.url == "tangent://extensions" ||
+                 tab.url == "tangent://extensions/") {
+        tab.title = "Extensions";
       } else if (tab.url == "tangent://surfaces" ||
                  tab.url == "tangent://surfaces/") {
         tab.title = "Surface Gallery";
@@ -384,13 +389,32 @@ uint32_t TangentTabsProjection::ResolveStripColor(
       return (0.2126 * SkColorGetR(c) + 0.7152 * SkColorGetG(c) +
               0.0722 * SkColorGetB(c)) < 128.0;
     };
+    const auto is_achromatic = [](SkColor c) {
+      const int r = SkColorGetR(c);
+      const int g = SkColorGetG(c);
+      const int b = SkColorGetB(c);
+      return (std::max({r, g, b}) - std::min({r, g, b})) <= 12;
+    };
+    const auto is_blink_default_bg = [](SkColor c) {
+      const int r = SkColorGetR(c);
+      const int g = SkColorGetG(c);
+      const int b = SkColorGetB(c);
+      return (r == 0x12 && g == 0x12 && b == 0x12) ||
+             (r == 0xFF && g == 0xFF && b == 0xFF);
+    };
     if (theme && has_opaque_bg) {
-      // Prefer the page's declared <meta name="theme-color"> whenever its
-      // light/dark polarity matches the document background (e.g. x.com
-      // declares #000000 while Blink's color-scheme:dark canvas fallback
-      // reports #121212). When they disagree (e.g. YouTube dark mode #0f0f0f
-      // declaring a stale white theme-color), trust the actual document bg.
-      tc = (is_dark(*theme) == is_dark(*bg)) ? theme : bg;
+      // Prefer explicit non-default document backgrounds (e.g. YouTube dark
+      // #0F0F0F) over stale achromatic theme-color greys (e.g. YouTube's
+      // #212121) or opposite-polarity theme-colors, while letting Blink's
+      // default #121212 dark canvas (e.g. x.com) yield to theme-color (#000000)
+      // and honoring chromatic branded headers.
+      if (is_dark(*theme) != is_dark(*bg)) {
+        tc = bg;
+      } else if (!is_blink_default_bg(*bg) && is_achromatic(*theme)) {
+        tc = bg;
+      } else {
+        tc = theme;
+      }
     } else if (has_opaque_bg) {
       tc = bg;
     } else {

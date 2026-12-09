@@ -10,10 +10,11 @@
 use std::rc::Rc;
 
 use crate::ui_types::Hsla;
+use secant::paint::BorderPlace;
 use secant::prelude::*;
 use secant::vector::{Icon, Path};
 use secant_kit::Kit;
-use secant_kit::chrome::phosphor;
+use secant_kit::chrome::{Glyph, glaze, glyph as chrome_glyph, phosphor};
 
 use super::anim::PANEL_RISE;
 use super::secant_host::paint;
@@ -30,8 +31,8 @@ pub(crate) const PANEL: &str = "theme-picker-panel";
 const LAYER: &str = "theme-picker-layer";
 /// A pointer down on the panel's bottom edge stands this far off the window.
 const BOTTOM: f32 = 48.0;
-const SEG: f32 = 30.0;
-const PILL_PAD: f32 = 3.0;
+const SEG: f32 = 26.0;
+const PILL_PAD: f32 = 2.5;
 
 /// The picker, with the measures it is drawn at.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +104,7 @@ fn glyph(name: &str, size: f32, ink: Hsla) -> El {
     phosphor(name).map_or_else(el, |mark| icon(&mark).size(size, size).ink(paint(ink)).decorative())
 }
 
-fn chip(model: &ThemePickerModel, host: &Rc<Host>) -> El {
+fn chip(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
     let fill = match picker.chip_stops.as_slice() {
         [(_, only)] => Fill::from(paint(*only)),
@@ -117,7 +118,9 @@ fn chip(model: &ThemePickerModel, host: &Rc<Host>) -> El {
     };
     let segment = |appearance: Appearance, mark: &str, label: &'static str| {
         let chosen = appearance.is_dark() == picker.dark;
-        let button = column()
+        let tip_theme = cx.theme().clone();
+        let hover_tint = paint(picker.chip_ink.alpha(0.08));
+        let mut button = column()
             .size(SEG, SEG)
             .align(Align::Center)
             .justify(Justify::Center)
@@ -125,8 +128,14 @@ fn chip(model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .role(Role::Button)
             .label(label)
             .selected(chosen)
-            .child(glyph(mark, 15.0, if chosen { picker.chip_ink } else { picker.chip_quiet }));
-        if chosen { button } else { ask(button, ThemePress::Appearance(appearance), host) }
+            .tooltip(move || secant_kit::tooltip(&tip_theme, label).layer(Place::TOOLTIP))
+            .child(glyph(mark, 13.5, if chosen { picker.chip_ink } else { picker.chip_quiet.alpha(0.75) }));
+        if !chosen {
+            button = button.hover(move |s| s.fill(hover_tint.clone()));
+            ask(button, ThemePress::Appearance(appearance), host)
+        } else {
+            button
+        }
     };
     let plate = el()
         .left(PILL_PAD + if picker.dark { SEG } else { 0.0 })
@@ -134,7 +143,8 @@ fn chip(model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .size(SEG, SEG)
         .radius(SEG / 2.0)
         .fill(paint(picker.chip_ink.alpha(0.16)))
-        .border(1.0, paint(picker.chip_ink.alpha(0.18)))
+        .border(1.0, paint(picker.chip_ink.alpha(0.16)))
+        .border_place(BorderPlace::Inside)
         .pass_through()
         .decorative();
     let segments = row()
@@ -145,30 +155,40 @@ fn chip(model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let toggle = stack()
         .size(2.0 * SEG + 2.0 * PILL_PAD, SEG + 2.0 * PILL_PAD)
         .radius(SEG)
-        .fill(paint(picker.chip_ink.alpha(0.1)))
-        .border(1.0, paint(picker.chip_ink.alpha(0.08)))
+        .fill(paint(picker.chip_ink.alpha(0.08)))
+        .border(1.0, paint(picker.chip_ink.alpha(0.10)))
+        .border_place(BorderPlace::Inside)
         .child(plate)
         .child(segments);
+    let is_custom = picker.name == "Custom";
+    let label_ink = if is_custom {
+        picker.chip_ink.alpha(0.56)
+    } else {
+        picker.chip_ink.alpha(0.88)
+    };
     let name = row()
         .role(Role::Status)
         .label(picker.name)
-        .child(text(picker.name).font_size(model.title_text).weight(500.0).ink(paint(picker.chip_ink)).decorative());
+        .child(text(picker.name).font_size(model.row_text + 0.5).weight(500.0).ink(paint(label_ink)).decorative());
     row()
         .fill_width()
-        .height(model.xl * 4.0)
-        .padding(model.lg)
+        .height(44.0)
+        .padding_xy(model.lg, 6.0)
         .align(Align::Center)
         .justify(Justify::Between)
-        .radius(model.radius_lg)
+        .radius(11.0)
+        .squircle()
         .clip()
         .fill(fill)
-        .border(1.0, paint(model.border))
+        .hairline(paint(picker.chip_ink.alpha(0.14)))
+        .border_place(BorderPlace::Inside)
         .child(name)
         .child(toggle)
 }
 
-/// The disc: hue around, the neutral at the centre, light from above.
-fn disc(model: &ThemePickerModel) -> [El; 3] {
+/// The disc: full 360° hue sweep (15 rim stops + wrap = 16 GPU stops exact),
+/// smoothly desaturating to neutral at the centre with a subtle specular rim.
+fn disc(model: &ThemePickerModel) -> [El; 2] {
     let picker = &model.picker;
     let count = picker.disc.len().max(1);
     let mut sweep = Gradient::conic([0.5, 0.5], 90.0);
@@ -180,36 +200,51 @@ fn disc(model: &ThemePickerModel) -> [El; 3] {
     }
     let neutral = Gradient::radial([0.5, 0.5], [0.5, 0.5])
         .stop(0.0, paint(picker.disc_centre))
+        .stop(0.72, paint(picker.disc_centre.alpha(0.18)))
         .stop(1.0, paint(picker.disc_centre.alpha(0.0)));
-    let light = Gradient::vertical().stop(0.0, paint(crate::ui_types::white().alpha(0.16))).stop(0.55, paint(crate::ui_types::white().alpha(0.0)));
-    let layer = |fill: Gradient| el().left(0.0).top(0.0).size(FIELD_SIZE, FIELD_SIZE).radius(FIELD_SIZE / 2.0).fill(fill).pass_through().decorative();
-    [layer(sweep), layer(neutral), layer(light).border(1.0, paint(crate::ui_types::white().alpha(0.22)))]
+    let rim = if picker.dark { crate::ui_types::white().alpha(0.16) } else { crate::ui_types::black().alpha(0.12) };
+    let layer = |fill: Gradient| {
+        el().left(0.0)
+            .top(0.0)
+            .size(FIELD_SIZE, FIELD_SIZE)
+            .radius(FIELD_SIZE / 2.0)
+            .fill(fill)
+            .pass_through()
+            .decorative()
+    };
+    [
+        layer(sweep),
+        layer(neutral).border(1.0, paint(rim)).border_place(BorderPlace::Inside),
+    ]
 }
 
-fn field(model: &ThemePickerModel, host: &Rc<Host>) -> El {
+fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
+    let g = glaze(cx.theme());
     let square = (FIELD_SIZE, FIELD_SIZE);
     let mut surface = stack()
         .left(0.0)
         .top(0.0)
         .size(FIELD_SIZE, FIELD_SIZE)
         .radius(FIELD_SIZE / 2.0)
+        .shadow(Shadow::drop(2.0, 10.0).paint(Paint::black(if picker.dark { 0.35 } else { 0.14 })))
         .role(Role::Group)
         .label(THEME_COLOUR_LABEL)
         .cursor(Cursor::Crosshair)
         .children(disc(model));
     surface = drags(surface, ThemeControl::Field(None), square, (0.0, 0.0), host);
     for puck in &picker.pucks {
-        let size = if puck.selected { FIELD_PUCK } else { FIELD_PUCK * 0.75 };
+        let size = if puck.selected { FIELD_PUCK } else { FIELD_PUCK * 0.78 };
         let (left, top) = (puck.x - size / 2.0, puck.y - size / 2.0);
-        let rim = if puck.selected { 3.0 } else { 2.0 };
+        let rim = if puck.selected { 2.5 } else { 2.0 };
         let dot = el()
             .left(left)
             .top(top)
             .size(size, size)
             .radius(size / 2.0)
             .fill(paint(puck.paint))
-            .border(rim, paint(crate::ui_types::white().alpha(if puck.selected { 0.96 } else { 0.7 })))
+            .shadow(Shadow::drop(2.0, 6.0).paint(Paint::black(0.45)))
+            .border(rim, paint(crate::ui_types::white().alpha(if puck.selected { 0.96 } else { 0.78 })))
             .hover(move |s| s.border(rim, paint(crate::ui_types::white())))
             .cursor(Cursor::Grab)
             .role(Role::Button)
@@ -217,36 +252,82 @@ fn field(model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .selected(puck.selected);
         surface = surface.child(drags(dot, ThemeControl::Field(Some(puck.index)), square, (left, top), host));
     }
-    let corner = |mark: &str, label: &'static str, on: bool, press: ThemePress| {
-        let hover = paint(model.hover);
-        let size = model.xl * 1.75;
+    let corner = |which: Glyph, label: &'static str, on: bool, press: ThemePress| {
+        let tip_theme = cx.theme().clone();
+        let size = 28.0;
+        let fill = if on {
+            Paint::Raw(cx.theme().accent, if cx.theme().dark { 0.28 } else { 0.18 })
+        } else {
+            g.tile
+        };
+        let rim = if on {
+            Paint::Raw(cx.theme().accent, 0.55)
+        } else {
+            g.rule
+        };
+        let hover_fill = if on {
+            Paint::Raw(cx.theme().accent, if cx.theme().dark { 0.36 } else { 0.24 })
+        } else {
+            g.tile_hover
+        };
         let mut button = column()
             .size(size, size)
             .align(Align::Center)
             .justify(Justify::Center)
             .radius(size / 2.0)
+            .fill(fill)
+            .hairline(rim)
+            .border_place(BorderPlace::Inside)
+            .hover(move |s| s.fill(hover_fill.clone()))
+            .pressed(move |s| s.fill(g.tile_press).scale(0.94))
+            .animate_look(motion::SNAPPY)
             .role(Role::Button)
             .label(label)
-            .hover(move |s| s.fill(hover.clone()))
-            .child(glyph(mark, model.row_text, if on { model.ink } else { model.quiet }));
+            .tooltip(move || secant_kit::tooltip(&tip_theme, label).layer(Place::TOOLTIP))
+            .child(
+                icon(&chrome_glyph(which))
+                    .size(14.0, 14.0)
+                    .ink(if on { Ink::Primary } else { Ink::Quiet })
+                    .decorative(),
+            );
         if press == ThemePress::ToggleLink {
             button = button.selected(on);
-        }
-        if on {
-            button = button.fill(paint(model.active));
         }
         ask(button, press, host)
     };
     let mut square_layer = stack().size(FIELD_SIZE, FIELD_SIZE).child(surface);
     if picker.count > 1 {
-        square_layer = square_layer.child(row().left(0.0).bottom(0.0).child(corner("link", THEME_LINK_LABEL, picker.linked, ThemePress::ToggleLink)));
+        square_layer = square_layer.child(
+            row()
+                .left(0.0)
+                .bottom(0.0)
+                .child(corner(Glyph::Link, THEME_LINK_LABEL, picker.linked, ThemePress::ToggleLink)),
+        );
     }
-    let mut right = row().right(0.0).bottom(0.0);
+    let mut right = row().right(0.0).bottom(0.0).gap(6.0);
     if picker.count > 1 {
-        right = right.child(corner("minus", THEME_REMOVE_LABEL, false, ThemePress::RemoveSeed));
+        right = right.child(corner(Glyph::Minus, THEME_REMOVE_LABEL, false, ThemePress::RemoveSeed));
     }
     if picker.can_add {
-        right = right.child(corner("plus", THEME_ADD_LABEL, false, ThemePress::AddSeed));
+        right = right.child(corner(Glyph::Plus, THEME_ADD_LABEL, false, ThemePress::AddSeed));
+    } else {
+        // Keep `+` anchored in the bottom-right slot as a disabled pill when
+        // the 3-colour cap is reached so `-` never jumps underneath the cursor.
+        let tip_theme = cx.theme().clone();
+        let disabled_add = column()
+            .size(28.0, 28.0)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .radius(14.0)
+            .fill(g.tile)
+            .hairline(g.rule)
+            .border_place(BorderPlace::Inside)
+            .opacity(0.34)
+            .cursor(Cursor::Default)
+            .tooltip(move || secant_kit::tooltip(&tip_theme, "Maximum 3 colours").layer(Place::TOOLTIP))
+            .decorative()
+            .child(icon(&chrome_glyph(Glyph::Plus)).size(14.0, 14.0).ink(Ink::Quiet).decorative());
+        right = right.child(disabled_add);
     }
     square_layer.child(right)
 }
@@ -286,10 +367,11 @@ fn dial(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .size(DIAL_THUMB_H, DIAL_THUMB_H)
         .radius(DIAL_THUMB_H / 2.0)
         .fill(paint(picker.thumb))
+        .shadow(Shadow::drop(2.0, 5.0).paint(Paint::black(0.45)))
         .border(2.5, paint(crate::ui_types::white().alpha(0.96)))
-        .elevation(cx, 1)
         .pass_through()
         .decorative();
+    let _ = cx;
     drags(layer.child(thumb), ThemeControl::Depth, (width, DIAL_H), (0.0, 0.0), host)
 }
 
@@ -419,7 +501,7 @@ fn finish(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
 pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
     let rise = PANEL_RISE * (1.0 - picker.visibility);
-    let parts = [chip(model, host), field(model, host), dial(cx, model, host), presets(model, host), finish(cx, model, host)];
+    let parts = [chip(cx, model, host), field(cx, model, host), dial(cx, model, host), presets(model, host), finish(cx, model, host)];
     let panel = column()
         .key(PANEL)
         .role(Role::Dialog)
@@ -431,7 +513,7 @@ pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) ->
         .gap(model.xl)
         .radius(model.radius)
         .squircle()
-        .material(cx, secant_kit::Material::Regular)
+        .material(cx, secant_kit::Material::Thick)
         .elevation(cx, 3)
         .opacity(picker.visibility)
         .children(parts);

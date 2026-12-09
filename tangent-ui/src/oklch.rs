@@ -404,13 +404,24 @@ pub fn derive_harmonic_seed(seeds: &[ManifoldSeed]) -> Option<ManifoldSeed> {
 
 /// The dark seed band.
 pub const DARK_BAND: (f32, f32) = (0.17, 0.45);
-/// The light seed band.
+/// Highest lightness a Dark-appearance seed may carry while staying solidly on
+/// the white-ink side of APCA (at L 0.62, white ink reaches Lc ~66 > dark ink
+/// Lc ~46, so both `tangent-ui` and Secant agree on dark polarity).
+pub const DARK_SAFE_MAX: f32 = 0.62;
+/// The light seed band. At L 0.72, dark ink reaches APCA Lc ~60.7 (> white ink
+/// Lc ~50.8) and stays unambiguously dark-ink even at 100% glass translucency.
 pub const LIGHT_BAND: (f32, f32) = (0.72, 0.93);
 
-/// Re-project a seed across the appearance bands preserving relative depth:
-/// a seed in the *opposite* band moves (same H, same s, C re-derived through
-/// the curve at the new L); a seed already band-matched — or in the mid band,
-/// where appearance only switches the ink — passes through unchanged.
+/// Re-project a seed across the appearance bands preserving relative depth,
+/// and clamp out of the split-polarity dead zone (0.62..0.72, plus 0.45..0.72
+/// in Light mode) where dark and light inks fight each other:
+/// - In Light mode: dark-band seeds mirror bijectively into [`LIGHT_BAND`], and
+///   any mid-band seed below `LIGHT_BAND.0` lifts to `LIGHT_BAND.0` (0.72) so
+///   Light chrome can never flip Secant to dark glass / white icons while
+///   `tangent-ui` stays black text.
+/// - In Dark mode: light-band seeds mirror bijectively into [`DARK_BAND`], and
+///   any dead-zone seed above [`DARK_SAFE_MAX`] clamps down to `DARK_SAFE_MAX`
+///   (0.62), leaving dark mid-tone presets (`Slate` 0.55, `Mauve` 0.58) intact.
 pub fn seed_for_appearance(seed: Oklch, s: f32, appearance: Appearance) -> Oklch {
     let (dark_lo, dark_hi) = DARK_BAND;
     let (light_lo, light_hi) = LIGHT_BAND;
@@ -418,12 +429,16 @@ pub fn seed_for_appearance(seed: Oklch, s: f32, appearance: Appearance) -> Oklch
         if (light_lo..=light_hi).contains(&seed.l) {
             let u = ((light_hi - seed.l) / (light_hi - light_lo)).clamp(0.0, 1.0);
             dark_lo + u * (dark_hi - dark_lo)
+        } else if seed.l > DARK_SAFE_MAX {
+            DARK_SAFE_MAX
         } else {
             return seed;
         }
     } else if (dark_lo..=dark_hi).contains(&seed.l) {
         let u = ((seed.l - dark_lo) / (dark_hi - dark_lo)).clamp(0.0, 1.0);
         light_hi - u * (light_hi - light_lo)
+    } else if seed.l < light_lo {
+        light_lo
     } else {
         return seed;
     };
@@ -732,19 +747,30 @@ mod tests {
         let back = seed_for_appearance(light, 0.70, Appearance::Dark);
         assert!((back.l - 0.22).abs() < 1e-3);
 
-        // Mid-band seeds stay put; appearance only switches the ink.
+        // Dark mid-band seeds (<= DARK_SAFE_MAX) stay put in Dark mode, while
+        // Light mode lifts them to the LIGHT_BAND floor so light chrome never
+        // enters the split-polarity zone where Secant flips white while text
+        // stays black.
         let mid_seed = constrain(0.55, 0.80, 265.0);
-        assert_eq!(
-            seed_for_appearance(mid_seed, 0.80, Appearance::Light),
-            mid_seed
-        );
         assert_eq!(
             seed_for_appearance(mid_seed, 0.80, Appearance::Dark),
             mid_seed
         );
+        let lifted_light = seed_for_appearance(mid_seed, 0.80, Appearance::Light);
+        assert!(
+            (lifted_light.l - LIGHT_BAND.0).abs() < 1e-5,
+            "mid-band seed in Light mode must lift to LIGHT_BAND.0, got {}",
+            lifted_light.l
+        );
+        let dead_zone_dark = seed_for_appearance(constrain(0.68, 0.80, 265.0), 0.80, Appearance::Dark);
+        assert!(
+            (dead_zone_dark.l - DARK_SAFE_MAX).abs() < 1e-5,
+            "dead-zone seed in Dark mode must clamp to DARK_SAFE_MAX, got {}",
+            dead_zone_dark.l
+        );
     }
 
-    /// §5.2 accent examples.
+    /// Accents of four presets.
     #[test]
     fn accent_matches_the_reference_examples() {
         let cases: [(f32, f32, f32, &str); 4] = [

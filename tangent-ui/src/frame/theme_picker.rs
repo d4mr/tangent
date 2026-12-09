@@ -221,18 +221,28 @@ impl Working {
 use crate::oklch::hue_delta;
 
 /// Move a linked arrangement's depth by the one L delta the wave asks of the
-/// active seed, bounded as a group by the first seed to reach the puck band,
-/// so every pairwise delta-L survives.
-fn translate_linked_depth(seeds: &mut [SeedPos], active: usize, requested_l: f32) {
+/// active seed, bounded as a group by the first seed to reach `min_l..=max_l`,
+/// so every pairwise delta-L survives without pushing any seed into the
+/// split-polarity dead zone.
+fn translate_linked_depth_in_band(seeds: &mut [SeedPos], active: usize, requested_l: f32, min_l: f32, max_l: f32) {
     let Some(anchor) = seeds.get(active).copied() else {
         return;
     };
-    let lo = seeds.iter().map(|seed| oklch::PUCK_L_MIN - seed.l).fold(f32::NEG_INFINITY, f32::max);
-    let hi = seeds.iter().map(|seed| oklch::PUCK_L_MAX - seed.l).fold(f32::INFINITY, f32::min);
-    let delta = (requested_l - anchor.l).clamp(lo, hi);
+    let lo = seeds.iter().map(|seed| min_l - seed.l).fold(f32::NEG_INFINITY, f32::max);
+    let hi = seeds.iter().map(|seed| max_l - seed.l).fold(f32::INFINITY, f32::min);
+    let delta = if lo <= hi {
+        (requested_l - anchor.l).clamp(lo, hi)
+    } else {
+        requested_l - anchor.l
+    };
     for seed in seeds {
-        seed.l = (seed.l + delta).clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
+        seed.l = (seed.l + delta).clamp(min_l, max_l);
     }
+}
+
+#[cfg(test)]
+fn translate_linked_depth(seeds: &mut [SeedPos], active: usize, requested_l: f32) {
+    translate_linked_depth_in_band(seeds, active, requested_l, oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
 }
 
 /// Move a linked arrangement across the disc toward the active seed's new
@@ -331,10 +341,21 @@ struct FieldBand {
 impl FieldBand {
     fn for_appearance(appearance: Appearance) -> Self {
         if appearance.is_dark() {
-            Self { centre: oklch::DARK_BAND.0, rim: 0.62 }
+            Self { centre: oklch::DARK_BAND.0, rim: oklch::DARK_SAFE_MAX }
         } else {
-            Self { centre: oklch::LIGHT_BAND.1, rim: 0.55 }
+            // Stay inside LIGHT_BAND (0.72..=0.93) so Light mode can never drop
+            // into the mid-band split-polarity zone, where Secant flips to
+            // white icons on dark glass while the text stays black.
+            Self { centre: oklch::LIGHT_BAND.1, rim: oklch::LIGHT_BAND.0 }
         }
+    }
+
+    fn min_l(self) -> f32 {
+        self.centre.min(self.rim)
+    }
+
+    fn max_l(self) -> f32 {
+        self.centre.max(self.rim)
     }
 
     /// Seed lightness at wave travel `t` (0 deep end, 1 the other).
@@ -349,12 +370,17 @@ impl FieldBand {
     }
 }
 
-/// How light the disc is drawn for an appearance. The disc shows COLOUR, not
-/// the theme's depth: a wheel drawn at the seed's own dark lightness reads as
-/// mud, so every appearance draws it luminous and the puck carries the real
-/// paint, dark or light, against it.
-fn disc_lightness(appearance: Appearance) -> f32 {
-    if appearance.is_dark() { 0.72 } else { 0.8 }
+/// How light the disc is drawn for an appearance and current depth (0..=1).
+/// Keeps every hue rich and legible while tracking the active depth so the
+/// color directly under the puck genuinely matches the Space theme it picks.
+fn disc_lightness(appearance: Appearance, depth: f32) -> f32 {
+    let d = depth.clamp(0.0, 1.0);
+    if appearance.is_dark() {
+        0.34 + 0.24 * d
+    } else {
+        // Light depth travels airy (0.93) -> rich (0.72) left to right.
+        0.90 - 0.18 * d
+    }
 }
 
 /// The disc's paint at `rho` of its travel and angle `theta` (radians).
@@ -453,7 +479,10 @@ impl ThemePickerState {
         } else {
             return None;
         };
-        const DISC_STOPS: usize = 36;
+        // Secant's GPU gradient carries at most 16 stops (`MAX_STOPS`): 15
+        // rim samples plus the closing wrap stop at 1.0 = 16 stops exact,
+        // covering all 360° with zero truncation.
+        const DISC_STOPS: usize = 15;
         const WAVE_RUNS: usize = 16;
         let preview = Theme::resolve(&space_theme);
         let chip_stops: Vec<(f32, crate::ui_types::Hsla)> = if preview.frame_stops.len() < 2 {
@@ -461,7 +490,10 @@ impl ThemePickerState {
         } else {
             preview.window_offsets().into_iter().zip(preview.frame_stops.iter().copied()).collect()
         };
-        let disc_l = disc_lightness(space_theme.appearance);
+        let active = working.active_pos();
+        let depth = FieldBand::for_appearance(space_theme.appearance).radius(active.l);
+        // Quantize to 0.01 so the disc cache stays hot while idle.
+        let disc_l = (disc_lightness(space_theme.appearance, depth) * 100.0).round() / 100.0;
         let disc = {
             let mut cached = self.chrome_disc.borrow_mut();
             match cached.as_ref() {
@@ -491,11 +523,15 @@ impl ThemePickerState {
                 }
             })
             .collect();
-        let active = working.active_pos();
         let wave = (0..WAVE_RUNS)
             .map(|n| {
-                let depth = (n as f32 + 0.5) / WAVE_RUNS as f32;
-                oklch::constrain(0.42 + 0.42 * depth, active.s.max(0.45), active.h_deg).to_hsla()
+                let t = (n as f32 + 0.5) / WAVE_RUNS as f32;
+                let l = if space_theme.appearance.is_dark() {
+                    0.30 + 0.42 * t
+                } else {
+                    0.90 - 0.18 * t
+                };
+                oklch::constrain(l, active.s.max(0.55), active.h_deg).to_hsla()
             })
             .collect();
         let count = working.seeds.len();
@@ -516,7 +552,7 @@ impl ThemePickerState {
             linked: working.linked,
             count,
             can_add: count < UI_MAX_SEEDS,
-            depth: FieldBand::for_appearance(space_theme.appearance).radius(active.l),
+            depth,
             wave,
             thumb: active.color().to_hsla(),
             phase: self.wave_phase().0,
@@ -991,12 +1027,13 @@ impl ThemePickerState {
             });
         }
         self.depth_step = Some(step);
-        let l = FieldBand::for_appearance(appearance).lightness(t);
+        let band = FieldBand::for_appearance(appearance);
+        let l = band.lightness(t);
         let Some(working) = self.working.as_mut() else {
             return;
         };
         if working.linked && working.seeds.len() > 1 {
-            translate_linked_depth(&mut working.seeds, working.active, l);
+            translate_linked_depth_in_band(&mut working.seeds, working.active, l, band.min_l(), band.max_l());
         } else {
             working.active_pos_mut().l = l;
         }
@@ -1484,8 +1521,8 @@ mod field_dots_tests {
     fn each_wave_spans_its_appearance_and_reaches_its_presets() {
         let dark = FieldBand::for_appearance(Appearance::Dark);
         let light = FieldBand::for_appearance(Appearance::Light);
-        assert!(light.lightness(1.0) >= 0.5, "the light wave went dark");
-        assert!(dark.lightness(1.0) <= 0.65, "the dark wave went pale");
+        assert!(light.lightness(1.0) >= crate::oklch::LIGHT_BAND.0, "the light wave entered the split-polarity dead zone");
+        assert!(dark.lightness(1.0) <= crate::oklch::DARK_SAFE_MAX, "the dark wave entered the split-polarity dead zone");
         for preset in crate::theme::PRESETS {
             let band = FieldBand::for_appearance(preset.appearance);
             let l = preset.seed().l;

@@ -51,9 +51,9 @@ pub(crate) struct LandingModel {
 }
 
 impl LandingModel {
-    pub(crate) fn capture(landing: LandingProjection, theme: &Theme, sidebar_width: f32) -> Self {
+    pub(crate) fn capture(landing: LandingProjection, theme: &Theme, sidebar_width: f32, has_top_bar: bool) -> Self {
         let edge: f32 = theme.metrics.edge_padding.into();
-        let bar: f32 = theme.metrics.top_bar_height.into();
+        let bar: f32 = if has_top_bar { theme.metrics.top_bar_height.into() } else { 0.0 };
         let greeting: f32 = theme.text.greeting.into();
         Self {
             landing,

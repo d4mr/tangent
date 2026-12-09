@@ -216,6 +216,7 @@ pub(crate) struct SettingsModel {
     pub active_space_name: String,
     pub sidebar_collapsed: bool,
     pub sidebar_autohide: bool,
+    pub sidebar_url_bar: bool,
     pub front: FrontTab,
     /// The engine drawing the tab in front.
     pub page_engine: PageEngine,
@@ -290,6 +291,7 @@ impl SettingsModel {
             active_space_name,
             sidebar_collapsed: state.sidebar_collapsed,
             sidebar_autohide: state.sidebar_autohide,
+            sidebar_url_bar: state.sidebar_url_bar,
             front: front_tab(state),
             page_engine: state.page_engine,
             saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
@@ -319,7 +321,7 @@ fn front_tab(state: &WindowState) -> FrontTab {
 /// stay in view through all of it: a card is a thin pane of white (enough
 /// on a light space to lift off the plate, little enough to keep its tint),
 /// a plate a thicker one, a well a shade.
-fn page_craft(theme: &Theme) -> Craft {
+pub(super) fn page_craft(theme: &Theme) -> Craft {
     let craft = Craft::of(theme);
     if theme.dark {
         Craft { card: Paint::white(0.06), card_rim: Paint::white(0.09), ..craft }
@@ -336,11 +338,11 @@ fn page_craft(theme: &Theme) -> Craft {
 
 /// A pane's fill under the pointer and under a press: more of the same
 /// white, so it brightens as glass does and never greys.
-fn pane_hover(craft: &Craft) -> Paint {
+pub(super) fn pane_hover(craft: &Craft) -> Paint {
     if craft.dark { Paint::white(0.10) } else { Paint::white(0.70) }
 }
 
-fn pane_press(craft: &Craft) -> Paint {
+pub(super) fn pane_press(craft: &Craft) -> Paint {
     if craft.dark { Paint::white(0.075) } else { Paint::white(0.40) }
 }
 
@@ -357,7 +359,7 @@ fn glass_rim(dark: bool) -> Gradient {
 
 /// Rest `el` in the page as a pane of glass: the card's wash, its lit rim,
 /// and the contact shadow that sets it down on the plate.
-fn glass(el: El, craft: &Craft) -> El {
+pub(super) fn glass(el: El, craft: &Craft) -> El {
     el.fill(craft.card)
         .hairline(glass_rim(craft.dark))
         .border_place(BorderPlace::Inside)
@@ -365,7 +367,7 @@ fn glass(el: El, craft: &Craft) -> El {
 }
 
 /// The light along the page's top edge, as the kit's page card wears it.
-fn page_rim(dark: bool) -> Gradient {
+pub(super) fn page_rim(dark: bool) -> Gradient {
     let (light, strength) = if dark { (0.30, 0.81) } else { (0.95, 0.59) };
     Gradient::vertical()
         .stop(0.0, Paint::white(light * strength))
@@ -440,7 +442,7 @@ fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<S
 
 /// A switch: a track recessed into the card while off and filled with the
 /// theme's accent while on, and a knob that springs across it.
-fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&mut Act) + 'static) -> El {
+pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&mut Act) + 'static) -> El {
     let knob = el()
         .key("knob")
         .left(2.0)
@@ -616,14 +618,15 @@ fn icon_well(craft: &Craft, icon: &str, size: f32) -> El {
 // --- General --------------------------------------------------------------
 
 /// The miniature window at full scale, and the sidebar in it.
-const MINI: (f32, f32) = (420.0, 190.0);
-const MINI_SIDEBAR: f32 = 104.0;
+const MINI: (f32, f32) = (420.0, 132.0);
+const MINI_SIDEBAR: f32 = 106.0;
 
 /// A miniature of the window in the active space's own frame colour,
 /// `width` across: the sidebar pinned beside the page, or (`floating`) the
 /// page at full width with the sidebar away, sliding in over it while the
-/// pointer is on the card named `hover`.
-fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, hover: &str, width: f32) -> El {
+/// pointer is on the card named `hover`. When `url_in_sidebar` is true, the
+/// address capsule sits inside the sidebar and the page fills the full card.
+fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, hover: &str, width: f32) -> El {
     let g = craft.glaze;
     let dark = craft.dark;
     // Everything in it is set at one scale and lands on the half point.
@@ -631,50 +634,86 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, hover: &str, width: f3
     let s = |points: f32| (points * scale * 2.0).round() / 2.0;
     let ink = |alpha: f32| if dark { Paint::white(alpha) } else { Paint::black(alpha) };
     let line = |percent: f32, height: f32, fill: Paint| el().width_pct(percent).height(s(height)).radius(s(height / 2.0)).fill(fill).decorative();
-    let tile = || el().grow().height(s(20.0)).radius(s(5.5)).fill(g.tile).decorative();
+    let tile = || el().grow().height(s(14.0)).radius(s(4.0)).fill(g.tile).decorative();
     let tab = |percent: f32, selected: bool| {
         let tab = row()
             .fill_width()
-            .height(s(16.0))
-            .padding_xy(s(5.0), 0.0)
-            .gap(s(5.0))
-            .radius(s(5.0))
+            .height(s(12.5))
+            .padding_xy(s(4.0), 0.0)
+            .gap(s(4.0))
+            .radius(s(4.0))
             .align(Align::Center)
-            .child(el().size(s(7.0), s(7.0)).radius(s(2.5)).fill(ink(if selected { 0.34 } else { 0.16 })))
-            .child(line(percent, 4.0, ink(if selected { 0.30 } else { 0.12 })));
+            .child(el().size(s(5.5), s(5.5)).radius(s(1.5)).fill(ink(if selected { 0.34 } else { 0.16 })))
+            .child(line(percent, 3.5, ink(if selected { 0.30 } else { 0.12 })));
         if selected { tab.fill(g.row_selected) } else { tab }
     };
-    let lights = row().gap(s(4.0)).margin_sides([s(1.0), s(1.0), 0.0, s(6.0)]).children((0..3).map(|_| el().size(s(6.0), s(6.0)).radius(s(3.0)).fill(ink(0.20))));
+    let mut lights = row()
+        .fill_width()
+        .align(Align::Center)
+        .gap(s(3.0))
+        .margin_sides([s(1.0), s(0.5), s(1.0), s(3.5)])
+        .children((0..3).map(|_| el().size(s(5.0), s(5.0)).radius(s(2.5)).fill(ink(0.20))));
+    if url_in_sidebar {
+        lights = lights
+            .child(el().grow())
+            .children((0..3).map(|_| el().size(s(4.0), s(4.0)).radius(s(1.5)).fill(ink(0.22))));
+    }
+    let mini_url = url_in_sidebar.then(|| {
+        row()
+            .fill_width()
+            .height(s(13.0))
+            .padding_xy(s(4.5), 0.0)
+            .gap(s(3.5))
+            .margin_sides([0.0, 0.0, 0.0, s(3.0)])
+            .radius(s(4.0))
+            .squircle()
+            .align(Align::Center)
+            .fill(g.well)
+            .hairline(ink(0.14))
+            .border_place(BorderPlace::Inside)
+            .child(el().size(s(4.5), s(4.5)).radius(s(1.5)).fill(ink(0.32)))
+            .child(line(56.0, 3.0, ink(0.32)))
+            .child(el().grow())
+            .child(el().size(s(4.0), s(4.0)).radius(s(1.5)).fill(ink(0.24)))
+            .child(el().size(s(4.0), s(4.0)).radius(s(1.5)).fill(ink(0.24)))
+    });
     let tabs = column()
         .width(s(MINI_SIDEBAR))
-        .padding(s(8.0))
-        .gap(s(3.0))
+        .padding(s(6.5))
+        .gap(s(2.5))
         .child(lights)
-        .child(row().fill_width().gap(s(4.0)).margin_sides([0.0, 0.0, 0.0, s(5.0)]).child(tile()).child(tile()).child(tile()))
+        .children(mini_url)
+        .child(row().fill_width().gap(s(3.5)).margin_sides([0.0, 0.0, 0.0, s(3.0)]).child(tile()).child(tile()).child(tile()))
         .child(tab(62.0, true))
         .child(tab(74.0, false))
-        .child(tab(48.0, false))
-        .child(tab(66.0, false))
+        .children((!url_in_sidebar).then(|| tab(52.0, false)))
         .decorative();
-    let block = || el().grow().fill_height().radius(s(6.0)).fill(ink(0.05));
+    let block = || el().grow().fill_height().radius(s(5.0)).fill(ink(0.05));
+    let top_strip = (!url_in_sidebar).then(|| {
+        row()
+            .fill_width()
+            .height(s(15.0))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .child(line(36.0, 6.0, ink(0.12)))
+    });
     let page = column()
-        .radius(s(7.0))
+        .radius(s(6.5))
         .squircle()
         .clip()
         .fill(if dark { Paint::Raw(Oklch::new(0.155, 0.006, cx.theme().surface.h_deg), 1.0) } else { Paint::white(0.98) })
         .hairline(ink(0.08))
         .border_place(BorderPlace::Inside)
-        .child(row().fill_width().height(s(18.0)).align(Align::Center).justify(Justify::Center).child(line(36.0, 7.0, ink(0.07))))
+        .children(top_strip)
         .child(
             column()
                 .grow()
                 .fill_width()
-                .padding_sides([s(16.0), s(7.0), s(16.0), s(13.0)])
-                .gap(s(6.0))
-                .child(line(40.0, 8.0, ink(0.15)))
-                .child(line(84.0, 4.0, ink(0.07)))
-                .child(line(62.0, 4.0, ink(0.07)))
-                .child(row().grow().fill_width().gap(s(8.0)).margin_sides([0.0, s(5.0), 0.0, 0.0]).child(block()).child(block()).child(block())),
+                .padding_sides([s(14.0), s(if url_in_sidebar { 11.0 } else { 5.0 }), s(14.0), s(10.0)])
+                .gap(s(4.5))
+                .child(line(40.0, 7.0, ink(0.15)))
+                .child(line(84.0, 3.5, ink(0.07)))
+                .child(row().grow().fill_width().gap(s(6.0)).margin_sides([0.0, s(3.0), 0.0, 0.0]).child(block()).child(block()).child(block())),
         )
         .decorative();
     let window = stack()
@@ -732,7 +771,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                     .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
             )
             .child(choice_mark(chosen));
-        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, floating, name, preview_width)).child(caption);
+        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, floating, model.sidebar_url_bar, name, preview_width)).child(caption);
         // Choosing a layout shows it: the mode changes if it must, and a
         // sidebar that was put away comes back wearing it.
         choice_card(&craft, &format!("{title} sidebar"), chosen, true, body, move |_| {
@@ -753,6 +792,45 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .label("Sidebar layout")
         .child(layout("Pinned", "Tabs stay beside the page", false))
         .child(layout("Auto-Hide", "Slides in from the left edge", true));
+
+    let url_bar_card = |title: &str, caption: &str, in_sidebar: bool| {
+        let chosen = model.sidebar_url_bar == in_sidebar;
+        let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
+        let pick = host.clone();
+        let name = if in_sidebar { "settings-urlbar-sidebar" } else { "settings-urlbar-top" };
+        let caption = row()
+            .fill_width()
+            .padding_sides([5.0, 0.0, 4.0, 3.0])
+            .gap(8.0)
+            .align(Align::Center)
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.0)
+                    .gap(2.0)
+                    .child(text(title).font_size(13.5).weight(600.0).ink(Ink::Primary))
+                    .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
+            )
+            .child(choice_mark(chosen));
+        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, false, in_sidebar, name, preview_width)).child(caption);
+        choice_card(&craft, &format!("{title} URL bar"), chosen, true, body, move |_| {
+            if change_mode {
+                pick.request(RootRequest::ToggleSidebarUrlBar);
+            }
+            if in_sidebar && collapsed {
+                pick.request(RootRequest::Command(Command::ToggleSidebar));
+            }
+        })
+        .key(name)
+        .group(name)
+    };
+    let url_bar_modes = row()
+        .fill_width()
+        .gap(GRID_GAP)
+        .role(Role::RadioGroup)
+        .label("URL bar placement")
+        .child(url_bar_card("Top Bar", "Address bar sits above the page", false))
+        .child(url_bar_card("Sidebar", "Frameless page with URL bar in the sidebar", true));
 
     let toggle = host.clone();
     let show_sidebar = setting_row(
@@ -793,6 +871,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .fill_width()
         .gap(GROUP_GAP)
         .child(group(Some("Sidebar"), layouts, None))
+        .child(group(Some("URL Bar"), url_bar_modes, None))
         .child(pair(plan, controls, jumps))
 }
 
@@ -1455,13 +1534,13 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
 
 /// The rail's shade over the plate: darker on a dark space, a breath of
 /// frost on a light one, never enough to hide the colour under it.
-fn rail_tint(dark: bool) -> Paint {
+pub(super) fn rail_tint(dark: bool) -> Paint {
     if dark { Paint::black(0.12) } else { Paint::white(0.22) }
 }
 
 /// The page's corners: all four its own when it is the whole island, the
 /// lower two under a split's bar.
-fn page_radii(has_top_bar: bool) -> [f32; 4] {
+pub(super) fn page_radii(has_top_bar: bool) -> [f32; 4] {
     if has_top_bar { [0.0, 0.0, PANEL_RADIUS, PANEL_RADIUS] } else { [PANEL_RADIUS; 4] }
 }
 
@@ -1596,6 +1675,7 @@ mod tests {
             active_space_name: "Work".into(),
             sidebar_collapsed: false,
             sidebar_autohide: false,
+            sidebar_url_bar: false,
             front: FrontTab::Settings { beside: None },
             page_engine: PageEngine::Chromium,
             saved_tabs: 9,
@@ -1869,6 +1949,22 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), hidden);
         press(&mut ui, "Pinned sidebar");
         assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide, RootRequest::Command(Command::ToggleSidebar)]));
+    }
+
+    #[test]
+    fn the_url_bar_mode_cards_ask_for_the_real_toggle() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        press(&mut ui, "Top Bar URL bar");
+        assert!(host.take_requests().is_empty(), "already in Top Bar mode");
+        press(&mut ui, "Sidebar URL bar");
+        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarUrlBar]));
+
+        let in_sidebar = SettingsModel { sidebar_url_bar: true, ..model() };
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), in_sidebar);
+        press(&mut ui, "Sidebar URL bar");
+        assert!(host.take_requests().is_empty(), "already in Sidebar URL Bar mode");
+        press(&mut ui, "Top Bar URL bar");
+        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarUrlBar]));
     }
 
     /// The theme picker and the jumps open over the page, which is a tab

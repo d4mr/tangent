@@ -98,10 +98,14 @@ pub(crate) mod probe_keys {
     pub(crate) const SIDEBAR_FOOTER: &str = "drag-sidebar-footer";
     /// Its bottom edge is the Today list's.
     pub(crate) const TODAY: &str = "drag-today";
+    /// Sidebar URL Bar mode: compact Back/Forward/Reload cluster inside `lights`.
+    pub(crate) const SIDEBAR_NAV_CLUSTER: &str = "drag-sidebar-nav-cluster";
+    /// Sidebar URL Bar mode: the address capsule directly below `lights`.
+    pub(crate) const SIDEBAR_URL_BAR: &str = "drag-sidebar-url-bar";
     /// Every probe key.
-    pub(crate) const KEYS: [&str; 13] = [
+    pub(crate) const KEYS: [&str; 15] = [
         NAV_CLUSTER, URL_PILL, COPY_BUTTON, RIGHT_CLUSTER, STRIP, GUTTER, TOGGLE_BUTTON, SIDEBAR_CONTENT, SCROLL_VIEWPORT, SIDEBAR_FOOTER, TODAY, TOP_BAR,
-        SIDEBAR,
+        SIDEBAR, SIDEBAR_NAV_CLUSTER, SIDEBAR_URL_BAR,
     ];
     /// Secant's top bar (secant-kit `top_bar`) and sidebar (`sidebar`),
     /// whose own parts are keyed by the kit: [`KIT_PARTS`] names them.
@@ -141,6 +145,8 @@ pub(crate) struct ChromeGeometry {
     pub scroll_viewport: Option<[f32; 4]>,
     pub today: Option<[f32; 4]>,
     pub sidebar_footer: Option<[f32; 4]>,
+    pub sidebar_nav_cluster: Option<[f32; 4]>,
+    pub sidebar_url_bar: Option<[f32; 4]>,
 }
 
 impl ChromeGeometry {
@@ -159,6 +165,8 @@ impl ChromeGeometry {
             scroll_viewport: rect_of_key(SCROLL_VIEWPORT),
             today: rect_of_key(TODAY),
             sidebar_footer: rect_of_key(SIDEBAR_FOOTER),
+            sidebar_nav_cluster: rect_of_key(SIDEBAR_NAV_CLUSTER),
+            sidebar_url_bar: rect_of_key(SIDEBAR_URL_BAR),
         }
     }
 }
@@ -186,12 +194,15 @@ pub(crate) fn layout_from(cell: &DragRegionUi, geometry: &ChromeGeometry, fullsc
         url_pill: geometry.url_pill,
         copy_button: geometry.copy_button,
         right_cluster: geometry.right_cluster,
+        sidebar_nav_cluster: geometry.sidebar_nav_cluster,
+        sidebar_url_bar: geometry.sidebar_url_bar,
     }
 }
 
 /// Everything zone assembly needs, snapshotted as plain numbers so the
 /// computation is pure and unit-testable. Rects are `[x, y, w, h]` in
 /// window-space logical px, top-left origin.
+#[derive(Default)]
 pub(crate) struct DragZoneLayout {
     pub enabled: bool,
     pub window: (f32, f32),
@@ -211,6 +222,8 @@ pub(crate) struct DragZoneLayout {
     pub url_pill: Option<[f32; 4]>,
     pub copy_button: Option<[f32; 4]>,
     pub right_cluster: Option<[f32; 4]>,
+    pub sidebar_nav_cluster: Option<[f32; 4]>,
+    pub sidebar_url_bar: Option<[f32; 4]>,
 }
 
 fn push_zone(zones: &mut Vec<DragZone>, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -246,21 +259,27 @@ pub(crate) fn compute_drag_zones(layout: &DragZoneLayout) -> Vec<DragZone> {
         push_zone(&mut zones, 0.0, 0.0, layout.sidebar_width, win_h);
     } else if layout.sidebar_expanded {
         if let Some(content_top) = layout.sidebar_content_top {
-            let y1 = content_top - MARGIN;
+            let y1 = layout
+                .sidebar_url_bar
+                .map_or(content_top, |[_, uy, _, _]| uy.min(content_top))
+                - MARGIN;
             let x1 = layout.sidebar_width - RESIZE_STRIP_HALF;
+            let header_x1 = layout
+                .sidebar_nav_cluster
+                .map_or(x1, |[nx, _, _, _]| (nx - MARGIN).min(x1));
             match layout.toggle_button {
                 Some([tx, ty, tw, th]) => {
                     // Right of the control cluster (traffic lights + toggle
                     // button share one row; the cluster's right edge is the
-                    // toggle's), up to the resize strip.
-                    push_zone(&mut zones, tx + tw + MARGIN, 0.0, x1, y1);
-                    // Below the cluster row, full sidebar width.
+                    // toggle's), stopping before any sidebar nav cluster.
+                    push_zone(&mut zones, tx + tw + MARGIN, 0.0, header_x1, y1);
+                    // Below the cluster row, stopping above any sidebar URL bar.
                     push_zone(&mut zones, 0.0, ty + th + MARGIN, x1, y1);
                 }
                 // No toggle probe (unexpected while expanded): claim the
                 // whole band. The traffic lights still win — AppKit
                 // hit-tests the titlebar buttons before the content view.
-                None => push_zone(&mut zones, 0.0, 0.0, x1, y1),
+                None => push_zone(&mut zones, 0.0, 0.0, header_x1, y1),
             }
         }
 
@@ -379,6 +398,8 @@ mod tests {
             url_pill: Some([600.0, 15.0, 300.0, 26.0]),
             copy_button: Some([904.0, 15.0, 28.0, 28.0]),
             right_cluster: Some([1330.0, 12.0, 90.0, 28.0]),
+            sidebar_nav_cluster: None,
+            sidebar_url_bar: None,
         }
     }
 
@@ -481,6 +502,25 @@ mod tests {
         // The place a copy button would take drags the window.
         assert!(contains(&zones, 918.0, 25.0));
         assert!(!contains(&zones, 700.0, 25.0));
+    }
+
+    #[test]
+    fn sidebar_url_bar_controls_are_excluded_from_drag_zones() {
+        let mut l = layout();
+        l.toggle_button = Some([86.0, 12.0, 28.0, 28.0]);
+        l.sidebar_nav_cluster = Some([158.0, 14.0, 74.0, 24.0]);
+        l.sidebar_url_bar = Some([0.0, 44.0, 240.0, 42.0]);
+        l.sidebar_content_top = Some(86.0);
+        let zones = compute_drag_zones(&l);
+        // Bare space between sidebar toggle (ends 114) and Back/Forward/Reload (starts 158) drags.
+        assert!(contains(&zones, 136.0, 22.0));
+        // Compact nav buttons inside the lights row never drag.
+        assert!(!contains(&zones, 170.0, 26.0));
+        assert!(!contains(&zones, 220.0, 26.0));
+        // Sidebar URL bar capsule (Lock, Host, Copy, 3-dots) never drags.
+        assert!(!contains(&zones, 20.0, 62.0));
+        assert!(!contains(&zones, 120.0, 62.0));
+        assert!(!contains(&zones, 215.0, 62.0));
     }
 
     #[test]

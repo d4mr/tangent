@@ -112,7 +112,9 @@ class TangentContentEngine final
   static void ApplyCorners(content::WebContents* contents,
                            float radius,
                            bool bottom_left,
-                           bool bottom_right);
+                           bool bottom_right,
+                           bool top_left = false,
+                           bool top_right = false);
   static void ApplyScrim(content::WebContents* contents, SkColor color);
 
   // Session rows, through TangentTabId's one save/restore funnel.

@@ -33,7 +33,13 @@ inline constexpr std::string_view kExtensionContextRequested = "extension_contex
 inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled";
 inline constexpr std::string_view kExtensionPopupDismissed = "extension_popup_dismissed";
 inline constexpr std::string_view kExtensionPopupPlaced = "extension_popup_placed";
+inline constexpr std::string_view kExtensionReload = "extension_reload";
+inline constexpr std::string_view kExtensionRemove = "extension_remove";
+inline constexpr std::string_view kExtensionSetEnabled = "extension_set_enabled";
+inline constexpr std::string_view kExtensionsLoadUnpacked = "extensions_load_unpacked";
 inline constexpr std::string_view kExtensionsManage = "extensions_manage";
+inline constexpr std::string_view kExtensionsSetDeveloperMode = "extensions_set_developer_mode";
+inline constexpr std::string_view kExtensionsUpdateAll = "extensions_update_all";
 inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
 inline constexpr std::string_view kHaptic = "haptic";
@@ -125,7 +131,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 108> kAll = {
+inline constexpr std::array<std::string_view, 114> kAll = {
     kBrowserCommand,
     kChromeFocusReleased,
     kConfirmAnswered,
@@ -143,7 +149,13 @@ inline constexpr std::array<std::string_view, 108> kAll = {
     kExtensionPinToggled,
     kExtensionPopupDismissed,
     kExtensionPopupPlaced,
+    kExtensionReload,
+    kExtensionRemove,
+    kExtensionSetEnabled,
+    kExtensionsLoadUnpacked,
     kExtensionsManage,
+    kExtensionsSetDeveloperMode,
+    kExtensionsUpdateAll,
     kFavoriteDemoted,
     kFavoriteReordered,
     kHaptic,

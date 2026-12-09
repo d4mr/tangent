@@ -258,7 +258,7 @@ pub const PRESETS: [ThemePreset; 12] = [
     },
     ThemePreset {
         name: "Sage",
-        l: 0.62,
+        l: 0.74,
         s: 0.80,
         h_deg: 145.0,
         grain: 0.50,
@@ -266,7 +266,7 @@ pub const PRESETS: [ThemePreset; 12] = [
     },
     ThemePreset {
         name: "Clay",
-        l: 0.62,
+        l: 0.74,
         s: 0.85,
         h_deg: 45.0,
         grain: 0.50,
@@ -2360,8 +2360,8 @@ mod tests {
             ("Merlot", "#3f1319"),
             ("Slate", "#617194"),
             ("Mauve", "#8d7086"),
-            ("Sage", "#7b8c7a"),
-            ("Clay", "#9c7f72"),
+            ("Sage", "#a0b0a0"),
+            ("Clay", "#c0a397"),
             ("Linen", "#e3ddd2"),
             ("Shell", "#e8cdce"),
             ("Graphite", "#202635"),
@@ -2380,6 +2380,66 @@ mod tests {
         }
         assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Light));
         assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Dark));
+    }
+
+    /// Light and Dark themes must NEVER enter a split-polarity zone where
+    /// Secant flips to white ink / dark glass while `tangent-ui` stays black
+    /// text (or vice versa), across every preset, every reachable depth, and
+    /// every glass translucency.
+    #[test]
+    fn tangent_and_secant_polarities_always_agree() {
+        let check = |label: &str, space: &SpaceTheme| {
+            let resolved = Theme::resolve(space);
+            let spec = crate::frame::secant_overlay::theme_spec(&resolved);
+            let secant_theme = secant::theme::Theme::resolve(spec);
+            let want_dark = space.appearance.is_dark();
+            assert_eq!(
+                secant_theme.dark, want_dark,
+                "{label}: secant::theme::Theme.dark ({}) disagreed with appearance {:?}",
+                secant_theme.dark, space.appearance
+            );
+            let text_is_light = Oklch::from_hsla(resolved.text_primary).l > 0.5;
+            assert_eq!(
+                text_is_light, want_dark,
+                "{label}: tangent-ui text_primary polarity ({text_is_light}) disagreed with appearance {:?}",
+                space.appearance
+            );
+            let (lo, hi) = crate::frame::secant_overlay::composite_band(&resolved, want_dark);
+            let secant_ink = secant_theme.ink_over(secant::theme::Ink::Primary, lo, hi).color;
+            let secant_ink_light = secant_ink.l > 0.5;
+            assert_eq!(
+                secant_ink_light, want_dark,
+                "{label}: secant Ink::Primary over ({lo:.3}..{hi:.3}) flipped polarity (L={:.3})",
+                secant_ink.l
+            );
+        };
+
+        for preset in &PRESETS {
+            for translucency in [0.0_f32, 0.5, 1.0] {
+                let mut space = preset.space_theme();
+                space.translucency = translucency;
+                check(&format!("preset {} glass={translucency}", preset.name), &space);
+            }
+        }
+        // Sweep extreme depths (including legacy mid-band L=0.55 under Light!)
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for l in [0.17_f32, 0.45, 0.55, 0.62, 0.68, 0.72, 0.82, 0.93] {
+                for h_deg in [15.0_f32, 85.0, 145.0, 235.0, 280.0] {
+                    for translucency in [0.0_f32, 0.75, 1.0] {
+                        let space = SpaceTheme {
+                            seed_colors: vec![oklch::constrain(l, 1.0, h_deg).to_hsla()],
+                            grain: 0.0,
+                            appearance,
+                            translucency,
+                        };
+                        check(
+                            &format!("{appearance:?} raw_l={l} h={h_deg} glass={translucency}"),
+                            &space,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Preset themes are fixed points of the store->load projection: seed ->

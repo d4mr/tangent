@@ -566,6 +566,20 @@ struct GpuiExtensionActionInfo {
   bool pinned = false;  // ToolbarActionsModel pin state
 };
 
+struct GpuiInstalledExtensionInfo {
+  std::string id;
+  std::string name;
+  std::string version;
+  std::string description;
+  std::vector<uint8_t> icon_png;
+  bool enabled = false;
+  bool pinned = false;
+  bool has_action = false;
+  bool is_unpacked = false;
+  bool can_disable = false;
+  bool can_uninstall = false;
+};
+
 // The site menu's per-page facts (TangentSiteControls), all Chromium's:
 // PageInfo's permission rows, cookie controls and security level. Strings
 // are Chromium's localized text, shown verbatim.
@@ -762,6 +776,17 @@ void SetPeekGpuiMac(uintptr_t handle,
 void SetExtensionActionsGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiExtensionActionInfo>& actions);
+// Push this window's full installed extensions catalog & Developer Mode state
+// for the displayed space's profile (powering tangent://extensions).
+void SetInstalledExtensionsGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiInstalledExtensionInfo>& extensions,
+    bool developer_mode);
+// Present a native macOS folder picker sheet to select an unpacked extension
+// directory, invoking `callback` on the UI thread with the selected path.
+void PickUnpackedExtensionDirGpuiMac(
+    uintptr_t handle,
+    base::OnceCallback<void(base::FilePath)> callback);
 // Push this window's profile reading list (Chromium ReadingListModel) to GPUI.
 // Strings and rows are copied synchronously by Rust.
 void SetReadingListGpuiMac(

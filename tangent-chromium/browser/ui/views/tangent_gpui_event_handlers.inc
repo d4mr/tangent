@@ -109,6 +109,14 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupDismissed,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionSetEnabled, OnEventExtensionSetEnabled)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionReload, OnEventExtensionReload)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionRemove, OnEventExtensionRemove)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionsSetDeveloperMode,
+                           OnEventExtensionsSetDeveloperMode)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionsLoadUnpacked,
+                           OnEventExtensionsLoadUnpacked)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionsUpdateAll, OnEventExtensionsUpdateAll)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryClosed, OnEventHistoryClosed)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryQuery, OnEventHistoryQuery)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryOpen, OnEventHistoryOpen)

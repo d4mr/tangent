@@ -1029,15 +1029,23 @@ void TangentWebKitSurface::CaptureSnapshot(SnapshotCallback callback) {
 
 void TangentWebKitSurface::SetCorners(float radius,
                                       bool bottom_left,
-                                      bool bottom_right) {
+                                      bool bottom_right,
+                                      bool top_left,
+                                      bool top_right) {
   CALayer* layer = objc_->view.layer;
   CACornerMask mask = 0;
-  // The container is unflipped, so minY is the bottom edge.
+  // The container is unflipped, so minY is the bottom edge and maxY is top.
   if (bottom_left) {
     mask |= kCALayerMinXMinYCorner;
   }
   if (bottom_right) {
     mask |= kCALayerMaxXMinYCorner;
+  }
+  if (top_left) {
+    mask |= kCALayerMinXMaxYCorner;
+  }
+  if (top_right) {
+    mask |= kCALayerMaxXMaxYCorner;
   }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];

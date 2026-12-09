@@ -37,11 +37,12 @@ bool IsTangentSettingsContents(content::WebContents* contents) {
   }
   const GURL& url = contents->GetVisibleURL();
   if (url.spec() == "about:blank#tangent-settings" ||
+      url.spec() == "about:blank#tangent-extensions" ||
       url.spec() == "about:blank#tangent-surfaces") {
     return true;
   }
   return url.SchemeIs(content::kChromeUIScheme) &&
-         url.host() == "settings" &&
+         (url.host() == "settings" || url.host() == "extensions") &&
          (url.path().empty() || url.path() == "/") &&
          !url.has_query() && !url.has_ref();
 }

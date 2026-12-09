@@ -490,8 +490,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x7ff680795abffcc6ull, 0xb03b0e1a72b30796ull,
-        0xe510bcdba587fee8ull, 0xce7bc82cdedc14d8ull,
+        0x336455cf85820d26ull, 0xadefabf486622597ull,
+        0x4eca7c5a52391c17ull, 0xe19685f647feb5f1ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -593,6 +593,14 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, icon_png_len);
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, badge);
     TANGENT_ABI_FIELD(TangentExtensionActionInfo, pinned);
+    TANGENT_ABI_STRUCT(TangentInstalledExtensionInfo);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, id);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, name);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, version);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, description);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, icon_png);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, icon_png_len);
+    TANGENT_ABI_FIELD(TangentInstalledExtensionInfo, flags);
     TANGENT_ABI_STRUCT(TangentHistoryEntryInfo);
     TANGENT_ABI_FIELD(TangentHistoryEntryInfo, url);
     TANGENT_ABI_FIELD(TangentHistoryEntryInfo, title);
@@ -868,6 +876,10 @@ void GrowFromTop(NSView* view, CGFloat height) {
 // preserving AppKit's own button sizes and inter-button spacing. Idempotent —
 // safe to re-apply on every notification.
 void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
+  static bool positioning = false;
+  if (positioning || !window) {
+    return;
+  }
   NSButton* close_button = [window standardWindowButton:NSWindowCloseButton];
   NSButton* miniaturize_button =
       [window standardWindowButton:NSWindowMiniaturizeButton];
@@ -880,6 +892,7 @@ void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
       zoom_button.superview != container) {
     return;
   }
+  positioning = true;
   // AppKit's titlebar is 32pt, and a view only receives hits inside its
   // superview: on this axis the buttons' bottom row would be dead. Grow the
   // titlebar by exactly what they need. Fullscreen's titlebar belongs to
@@ -897,6 +910,7 @@ void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
   const CGFloat delta_x = kTrafficLightsLeftInset - NSMinX(close_button.frame);
   for (NSButton* button in @[ close_button, miniaturize_button, zoom_button ]) {
     NSRect frame = button.frame;
+    const NSPoint prev = frame.origin;
     frame.origin.x += delta_x;
     // The container (titlebar view) is anchored to the window's top edge, so
     // a y-center measured from the top converts through its own height when
@@ -905,8 +919,12 @@ void gpui_bridge_internal::PositionTrafficLights(NSWindow* window) {
         container.isFlipped
             ? center_y - NSHeight(frame) / 2
             : NSHeight(container.bounds) - center_y - NSHeight(frame) / 2;
-    [button setFrameOrigin:frame.origin];
+    if (std::abs(frame.origin.x - prev.x) >= 0.25 ||
+        std::abs(frame.origin.y - prev.y) >= 0.25) {
+      [button setFrameOrigin:frame.origin];
+    }
   }
+  positioning = false;
 }
 
 namespace {
@@ -928,6 +946,8 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   NSMutableArray* tokens = [NSMutableArray array];
   for (NSNotificationName name in @[
          NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
+         NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification,
+         NSWindowDidResignMainNotification, NSWindowDidEndSheetNotification,
          NSWindowDidExitFullScreenNotification,
          NSWindowDidChangeBackingPropertiesNotification
        ]) {
@@ -949,6 +969,26 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
                   } else {
                     PositionTrafficLights(window);
                   }
+                }];
+    [tokens addObject:token];
+  }
+  // AppKit's NSThemeFrame silently re-tiles the titlebar and resets traffic
+  // light origins back to y=14pt on title updates (`setTitle:` on every tab
+  // switch / navigation), sheet dismissal, and internal layout passes without
+  // firing window-resize notifications. Observing frame changes directly on
+  // the close button and its titlebar container catches every reset instantly.
+  NSButton* close_button = [ns_window standardWindowButton:NSWindowCloseButton];
+  for (NSView* watched in close_button && close_button.superview
+                              ? @[ close_button, close_button.superview ]
+                              : (close_button ? @[ close_button ] : @[])) {
+    watched.postsFrameChangedNotifications = YES;
+    __weak NSWindow* weak_window = ns_window;
+    id token = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSViewFrameDidChangeNotification
+                    object:watched
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  PositionTrafficLights(weak_window);
                 }];
     [tokens addObject:token];
   }

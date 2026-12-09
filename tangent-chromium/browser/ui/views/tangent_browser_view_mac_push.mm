@@ -1049,6 +1049,53 @@ void SetExtensionActionsGpuiMac(
       ffi_actions.empty() ? nullptr : ffi_actions.data(), ffi_actions.size());
 }
 
+void SetInstalledExtensionsGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiInstalledExtensionInfo>& extensions,
+    bool developer_mode) {
+  if (!handle) {
+    return;
+  }
+
+  std::vector<TangentInstalledExtensionInfo> ffi_rows;
+  ffi_rows.reserve(extensions.size());
+  for (const auto& ext : extensions) {
+    TangentInstalledExtensionInfo row;
+    row.id = ext.id.c_str();
+    row.name = ext.name.c_str();
+    row.version = ext.version.c_str();
+    row.description = ext.description.c_str();
+    row.icon_png = ext.icon_png.empty() ? nullptr : ext.icon_png.data();
+    row.icon_png_len = ext.icon_png.size();
+    uint32_t flags = 0;
+    if (ext.enabled) {
+      flags |= TANGENT_EXTENSION_FLAG_ENABLED;
+    }
+    if (ext.pinned) {
+      flags |= TANGENT_EXTENSION_FLAG_PINNED;
+    }
+    if (ext.has_action) {
+      flags |= TANGENT_EXTENSION_FLAG_HAS_ACTION;
+    }
+    if (ext.is_unpacked) {
+      flags |= TANGENT_EXTENSION_FLAG_IS_UNPACKED;
+    }
+    if (ext.can_disable) {
+      flags |= TANGENT_EXTENSION_FLAG_CAN_DISABLE;
+    }
+    if (ext.can_uninstall) {
+      flags |= TANGENT_EXTENSION_FLAG_CAN_UNINSTALL;
+    }
+    row.flags = flags;
+    ffi_rows.push_back(row);
+  }
+
+  g_api.window_set_installed_extensions(
+      reinterpret_cast<void*>(handle),
+      ffi_rows.empty() ? nullptr : ffi_rows.data(), ffi_rows.size(),
+      developer_mode);
+}
+
 void PerformHapticGpuiMac(const std::string& pattern) {
   NSHapticFeedbackPattern ns_pattern = NSHapticFeedbackPatternGeneric;
   if (pattern == "alignment") {

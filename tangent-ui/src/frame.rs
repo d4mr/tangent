@@ -103,6 +103,7 @@ pub(crate) mod secant_page_drop;
 pub(crate) mod secant_about;
 pub(crate) mod secant_feedback;
 pub(crate) mod secant_settings;
+pub(crate) mod secant_extensions;
 #[cfg(test)]
 mod behaviour_gate;
 
@@ -1823,7 +1824,14 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command),
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space),
             secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate),
-            secant_sidebar::RootRequest::ToggleSiteMenu => self.toggle_site_menu_held(),
+            secant_sidebar::RootRequest::ToggleSiteMenu => {
+                self.state.borrow_mut().site_menu_from_lock = false;
+                self.toggle_site_menu_held();
+            }
+            secant_sidebar::RootRequest::ToggleSiteMenuFromLock => {
+                self.state.borrow_mut().site_menu_from_lock = true;
+                self.toggle_site_menu_held();
+            }
             secant_sidebar::RootRequest::PaletteInput(value) => self.palette.input_from_chrome(value),
             secant_sidebar::RootRequest::PaletteArm(arm) => self.palette.arm_from_chrome(arm),
             secant_sidebar::RootRequest::PaletteSubmit => self.palette.submit_from_chrome(),
@@ -1958,6 +1966,16 @@ impl BrowserFrame {
                 if s.sidebar_autohide {
                     s.sidebar_peek = false;
                 }
+                crate::state::persist_sidebar_autohide(s.sidebar_autohide);
+            }
+            secant_sidebar::RootRequest::ToggleSidebarUrlBar => {
+                let enabled = {
+                    let mut s = self.state.borrow_mut();
+                    s.sidebar_url_bar = !s.sidebar_url_bar;
+                    s.sidebar_url_bar
+                };
+                crate::state::persist_sidebar_url_bar(enabled);
+                WindowState::report_viewport_geometry(&self.state);
             }
             secant_sidebar::RootRequest::OpenThemePicker => {
                 let active_space = {
@@ -1979,6 +1997,20 @@ impl BrowserFrame {
                     target: "new_tab",
                     input: url,
                 });
+            }
+            secant_sidebar::RootRequest::ExtensionAction(action) => {
+                use secant_extensions::ExtensionActionRequest as Req;
+                let event = match action {
+                    Req::SetEnabled { id, enabled } => HostEvent::ExtensionSetEnabled { id, enabled },
+                    Req::TogglePin(id) => HostEvent::ExtensionPinToggled { id },
+                    Req::Reload(id) => HostEvent::ExtensionReload { id },
+                    Req::Remove(id) => HostEvent::ExtensionRemove { id },
+                    Req::SetDeveloperMode(enabled) => HostEvent::ExtensionsSetDeveloperMode { enabled },
+                    Req::LoadUnpacked => HostEvent::ExtensionsLoadUnpacked,
+                    Req::UpdateAll => HostEvent::ExtensionsUpdateAll,
+                    Req::OpenUrl(input) => HostEvent::Navigate { target: "new_tab", input },
+                };
+                self.emit(event);
             }
         }
     }

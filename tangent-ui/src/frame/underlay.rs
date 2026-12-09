@@ -66,6 +66,8 @@ pub(crate) struct UnderlayFacts {
     /// A native page is expected in the island: not Landing, not the draft.
     /// Without one the plates are skipped (see the module doc).
     page_expected: bool,
+    /// Whether the main island wears a top bar above the page.
+    has_top_bar: bool,
     /// Live split and docked-DevTools pane facts: each card gets its own
     /// plate so the 8pt divider gaps show the ONE continuous full-window
     /// frame gradient and grain with zero opaque slab across the gap.
@@ -147,6 +149,7 @@ impl UnderlayFacts {
             sidebar_width: state.effective_sidebar_width().into(),
             recede: state.peek_recede,
             page_expected: !state.empty_state && !state.space_draft_layout_active(),
+            has_top_bar: state.has_top_bar(),
             page_panes: state.shown_pane_facts(),
             devtools_dock: state.devtools_dock,
             pane_colors: capture_pane_colors(state),
@@ -200,11 +203,12 @@ impl UnderlayFacts {
         if self.page_panes.split_ratio.is_none() && !self.page_panes.devtools[0] {
             return vec![((rl, rt, rw, rh), Some(0))];
         }
+        let bar_h = if self.has_top_bar { TOP_BAR_HEIGHT } else { 0.0 };
         let flush_page = (
             fl.round() as i32,
-            (ft + TOP_BAR_HEIGHT).round() as i32,
+            (ft + bar_h).round() as i32,
             fw.round().max(0.0) as i32,
-            (fh - TOP_BAR_HEIGHT).round().max(0.0) as i32,
+            (fh - bar_h).round().max(0.0) as i32,
         );
         let panes = page_layout(flush_page, self.page_panes, self.devtools_dock);
         let stacked_lower_top = self
@@ -244,7 +248,9 @@ impl UnderlayFacts {
                 if pane.is_column() {
                     let min_x = px.min(dx);
                     let max_x = (px + pw).max(dx + dw);
-                    cards.push((map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))), Some(index)));
+                    if py - bar_top > 0.5 {
+                        cards.push((map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))), Some(index)));
+                    }
                     cards.push((map_recede((px, py, pw, ph)), Some(index)));
                     cards.push((map_recede((dx, dy, dw, dh)), None));
                 } else {
@@ -286,6 +292,12 @@ pub(crate) struct UnderlayPlate {
     pub(crate) rect: (f32, f32, f32, f32),
     pub(crate) radius: f32,
     pub(crate) color: Hsla,
+    /// True for Secant-rendered translucent glass pages (`tangent://settings`)
+    /// where the plate itself IS the visible surface (drawn flush to `rect`).
+    /// False for Chromium/WebKit web pages, where the opaque backing is inset
+    /// slightly behind the shadow caster so it never fringes around the
+    /// compositor's anti-aliased rounded corners.
+    pub(crate) glass: bool,
     pub(crate) shadows: Vec<UnderlayShadow>,
 }
 
@@ -334,6 +346,7 @@ impl UnderlayPaint {
                     rect: (x, y, width, height),
                     radius: facts.island_radius,
                     color,
+                    glass: glass_plate,
                     shadows: shadows.clone(),
                 }
             })

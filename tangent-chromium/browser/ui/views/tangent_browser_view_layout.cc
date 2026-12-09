@@ -183,13 +183,20 @@ void TangentBrowserViewLayout::PlacePanes() {
       browser_view_->devtools_dock_presenter();
   const GpuiPageLayout placed = Placed();
   const float radius = static_cast<float>(placed.corner_radius);
+  const bool frameless_top = placed.island.y() <= 12;
   // GPUI's page layout says which outer corners each card owns: a single
   // page both, each split pane both (each is a whole card under its own
-  // bar), and a docked DevTools card takes its
-  // pane's corner on its side (both, docked to the bottom).
-  const auto radii = [radius](uint32_t corner_bits) {
+  // bar), and a docked DevTools card takes its pane's corner on its side
+  // (both, docked to the bottom). When there is no top bar (`frameless_top`),
+  // rects touching the island's top also own its upper rounded corners.
+  const auto radii = [radius, frameless_top, &placed](const gfx::Rect& rect,
+                                                      uint32_t corner_bits) {
+    const bool at_top = frameless_top && !rect.IsEmpty() &&
+                        rect.y() <= placed.island.y() + 1;
+    const float ul = (at_top && rect.x() <= placed.island.x() + 1) ? radius : 0.0f;
+    const float ur = (at_top && rect.right() >= placed.island.right() - 1) ? radius : 0.0f;
     return gfx::RoundedCornersF(
-        0.0f, 0.0f,
+        ul, ur,
         corner_bits & GpuiPaneLayout::kCornerBottomRight ? radius : 0.0f,
         corner_bits & GpuiPaneLayout::kCornerBottomLeft ? radius : 0.0f);
   };
@@ -209,24 +216,27 @@ void TangentBrowserViewLayout::PlacePanes() {
     const gfx::Rect page =
         devtools ? devtools->PageBounds(pane, pane_page) : pane_page;
     host->SetBoundsRect(page);
-    ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
-                       radii(page == pane_page ? layout.page_corners : 0));
-    // A WebKit surface is an NSView sibling of the compositor, so the views
-    // layer's clip doesn't reach it.
     const uint32_t surface_corners =
         page == pane_page ? layout.page_corners : 0;
+    const gfx::RoundedCornersF page_radii = radii(page, surface_corners);
+    ApplyNativeCorners(host, static_cast<views::NativeViewHost*>(host),
+                       page_radii);
+    // A WebKit surface is an NSView sibling of the compositor, so the views
+    // layer's clip doesn't reach it.
     TangentContentEngine::ApplyCorners(
         transplant->pane_contents(pane), radius,
         surface_corners & GpuiPaneLayout::kCornerBottomLeft,
-        surface_corners & GpuiPaneLayout::kCornerBottomRight);
+        surface_corners & GpuiPaneLayout::kCornerBottomRight,
+        page_radii.upper_left() > 0.0f,
+        page_radii.upper_right() > 0.0f);
     if (devtools) {
       devtools->LayoutPane(pane, layout);
       views::WebView* frontend = devtools->web_view(pane);
       ApplyNativeCorners(frontend, frontend ? frontend->holder() : nullptr,
-                         radii(layout.devtools_corners));
+                         radii(layout.devtools, layout.devtools_corners));
       views::WebView* toolbox = devtools->toolbox_view(pane);
       ApplyNativeCorners(toolbox, toolbox ? toolbox->holder() : nullptr,
-                         radii(layout.page_corners));
+                         radii(pane_page, layout.page_corners));
     }
   }
   // The dividers move with every placement (each step of a divider drag);

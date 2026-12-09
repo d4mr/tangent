@@ -570,10 +570,13 @@ void TangentContentEngine::FocusPresentedSurface(
 void TangentContentEngine::ApplyCorners(content::WebContents* contents,
                                         float radius,
                                         bool bottom_left,
-                                        bool bottom_right) {
+                                        bool bottom_right,
+                                        bool top_left,
+                                        bool top_right) {
   TangentContentEngine* engine = ForCarrier(contents);
   if (engine && engine->surface_) {
-    engine->surface_->SetCorners(radius, bottom_left, bottom_right);
+    engine->surface_->SetCorners(radius, bottom_left, bottom_right, top_left,
+                                 top_right);
   }
 }
 

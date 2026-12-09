@@ -415,6 +415,46 @@ pub(crate) struct PaletteRowFact {
     pub detail: Option<String>,
     pub shortcut: Option<String>,
     pub favicon: Option<crate::state::Png>,
+    pub glyph: Option<secant_kit::chrome::Glyph>,
+}
+
+/// Every command's bespoke chrome glyph in the command bar.
+fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
+    use secant_kit::chrome::Glyph;
+    match command {
+        Command::NewSpace => Glyph::SpaceNew,
+        Command::ToggleSidebar => Glyph::Sidebar,
+        Command::CopyCurrentUrl => Glyph::Link,
+        Command::History => Glyph::History,
+        Command::Downloads => Glyph::Library,
+        Command::NextTab => Glyph::TabNext,
+        Command::PreviousTab => Glyph::TabPrevious,
+        Command::ReopenClosedTab => Glyph::Undo,
+        Command::SaveTab => Glyph::BookmarkAdd,
+        Command::CloseTab => Glyph::Close,
+        Command::FindInPage => Glyph::Search,
+        Command::Reload => Glyph::Reload,
+        Command::Print => Glyph::Printer,
+        Command::NewWindow => Glyph::WindowNew,
+        Command::ZoomIn => Glyph::ZoomIn,
+        Command::ZoomOut => Glyph::ZoomOut,
+        Command::ActualSize => Glyph::ZoomActual,
+        Command::DeveloperTools => Glyph::Code,
+        Command::PictureInPicture => Glyph::PictureInPicture,
+        Command::Settings => Glyph::Cog,
+        Command::About => Glyph::Info,
+        Command::SurfaceGallery => Glyph::Grid,
+        Command::Extensions => Glyph::Puzzle,
+        Command::ToggleWebKit => Glyph::Compass,
+        Command::AddSplitView => Glyph::Split,
+        Command::SeparateSplit => Glyph::SplitApart,
+        Command::SwapSplitSides => Glyph::Swap,
+        Command::FocusOtherPane => Glyph::SplitFocus,
+        Command::ResetSplitRatio => Glyph::SplitEqual,
+        Command::NewTab | Command::SelectTab(_) => Glyph::Tab,
+        Command::OpenLocation => Glyph::Search,
+        Command::FocusPrompts | Command::SelectSpace(_) => Glyph::Bolt,
+    }
 }
 
 /// The open palette, as a chrome draws it: the rows in arming order and
@@ -450,6 +490,7 @@ impl PaletteState {
                 title: tab.title,
                 shortcut: None,
                 favicon: tab.favicon_png,
+                glyph: None,
             })
             .collect();
         rows.extend(self.host_suggestions().iter().map(|sug| {
@@ -459,7 +500,7 @@ impl PaletteState {
                 History => (PaletteRowKind::History, Some(format_url(&sug.url))),
                 Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
             };
-            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None }
+            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None, glyph: None }
         }));
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
         rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
@@ -475,6 +516,7 @@ impl PaletteState {
                 detail: None,
                 shortcut: row.key.map(crate::commands::Key::glyphs),
                 favicon: None,
+                glyph: Some(command_glyph(command)),
             }
         }));
         Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })

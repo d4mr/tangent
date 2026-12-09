@@ -323,7 +323,7 @@ impl TopBarModel {
             // translucent Settings tab wears the frame glass.
             surface: if facts.draft_open {
                 StripSurface::Draft
-            } else if state.empty_state || crate::state::is_tangent_settings_url(&bar.address) {
+            } else if state.empty_state || crate::state::is_secant_native_page_url(&bar.address) {
                 StripSurface::Landing
             } else {
                 StripSurface::Page
@@ -580,9 +580,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             let mut pill = url_pill(cx, model.shown.clone()).marker(model.marker).copied(cx, at);
             if model.marker_interactive {
                 let host = host.clone();
-                pill = pill.on_page_info(move |_, [x, y, w, h]| {
-                    host.emit(HostEvent::SiteSettingsRequested { page: Some(PageInfoSubject::Window), anchor: Some(AnchorRect { x, y, w, h }) });
-                });
+                pill = pill.on_page_info(move |_, _| host.request(RootRequest::ToggleSiteMenuFromLock));
             }
             if model.url_interactive {
                 pill = pill.on_press(ask(host, RootRequest::OpenPalette));

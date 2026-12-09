@@ -3,6 +3,21 @@
 
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 
+#include <algorithm>
+
+#include "base/functional/bind.h"
+#include "base/strings/string_util.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/management_policy.h"
+#include "extensions/browser/ui_util.h"
+#include "extensions/browser/unpacked_installer.h"
+#include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/description_info.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
@@ -17,10 +32,6 @@ TangentExtensionsController::TangentExtensionsController(
 TangentExtensionsController::~TangentExtensionsController() = default;
 
 void TangentExtensionsController::FollowProfile(Profile* profile) {
-  // Follow the displayed space's profile so badge/install/unload updates keep
-  // flowing from the profile whose actions are shown (Stage 0). Same-profile
-  // spaces resolve to the window's own profile — the observation simply stays
-  // put. ScopedObservation: Reset before observing a different source.
   ToolbarActionsModel* model =
       profile ? ToolbarActionsModel::Get(profile) : nullptr;
   if (!model || !toolbar_observation_.IsObservingSource(model)) {
@@ -29,7 +40,28 @@ void TangentExtensionsController::FollowProfile(Profile* profile) {
       toolbar_observation_.Observe(model);
     }
   }
+  extensions::ExtensionRegistry* registry =
+      profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+  if (!registry || !registry_observation_.IsObservingSource(registry)) {
+    registry_observation_.Reset();
+    if (registry) {
+      registry_observation_.Observe(registry);
+    }
+  }
+  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  if (pref_registrar_.prefs() != prefs) {
+    pref_registrar_.RemoveAll();
+    if (prefs) {
+      pref_registrar_.Init(prefs);
+      pref_registrar_.Add(
+          prefs::kExtensionsUIDeveloperMode,
+          base::BindRepeating(
+              &TangentExtensionsController::SyncInstalledExtensions,
+              base::Unretained(this)));
+    }
+  }
   SyncActions();
+  SyncInstalledExtensions();
 }
 
 void TangentExtensionsController::ClosePopup() {
@@ -124,6 +156,110 @@ void TangentExtensionsController::SyncActions() {
   }
 
   SetExtensionActionsGpuiMac(view_->gpui_handle_, actions);
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::SyncInstalledExtensions() {
+  if (!view_->gpui_handle_) {
+    return;
+  }
+  Profile* profile = view_->DisplayedProfile();
+  extensions::ExtensionRegistry* registry =
+      profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+  if (!profile || !registry) {
+    SetInstalledExtensionsGpuiMac(view_->gpui_handle_, {}, false);
+    return;
+  }
+  ToolbarActionsModel* model = ToolbarActionsModel::Get(profile);
+  extensions::ExtensionActionManager* action_manager =
+      extensions::ExtensionActionManager::Get(profile);
+  extensions::ExtensionSystem* system =
+      extensions::ExtensionSystem::Get(profile);
+  extensions::ManagementPolicy* policy =
+      system ? system->management_policy() : nullptr;
+  PrefService* prefs = profile->GetPrefs();
+  const bool dev_mode =
+      prefs && prefs->GetBoolean(prefs::kExtensionsUIDeveloperMode);
+
+  std::vector<GpuiInstalledExtensionInfo> rows;
+  auto collect = [&](const extensions::ExtensionSet& set, bool enabled) {
+    for (const scoped_refptr<const extensions::Extension>& ext : set) {
+      if (!ext || !extensions::ui_util::ShouldDisplayInExtensionSettings(*ext)) {
+        continue;
+      }
+      GpuiInstalledExtensionInfo info;
+      info.id = ext->id();
+      info.name = ext->name();
+      info.version = ext->VersionString();
+      info.description = extensions::DescriptionInfo::GetDescription(*ext);
+      info.enabled = enabled;
+      info.has_action = model && model->HasAction(ext->id());
+      info.pinned = info.has_action && model->IsActionPinned(ext->id());
+      info.is_unpacked =
+          extensions::Manifest::IsUnpackedLocation(ext->location());
+      info.can_disable =
+          !policy || policy->UserMayModifySettings(ext.get(), nullptr);
+      info.can_uninstall =
+          !policy || policy->UserMayModifySettings(ext.get(), nullptr);
+
+      if (action_manager) {
+        if (extensions::ExtensionAction* action =
+                action_manager->GetExtensionAction(*ext)) {
+          gfx::Image icon = action->GetDefaultIconImage();
+          if (!icon.IsEmpty()) {
+            scoped_refptr<base::RefCountedMemory> png = icon.As1xPNGBytes();
+            if (png && png->size() > 0) {
+              info.icon_png =
+                  std::vector<uint8_t>(png->begin(), png->end());
+            }
+          }
+        }
+      }
+      rows.push_back(std::move(info));
+    }
+  };
+  collect(registry->enabled_extensions(), /*enabled=*/true);
+  collect(registry->disabled_extensions(), /*enabled=*/false);
+  std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+    if (a.enabled != b.enabled) {
+      return a.enabled;
+    }
+    return base::CompareCaseInsensitiveASCII(a.name, b.name) < 0;
+  });
+
+  SetInstalledExtensionsGpuiMac(view_->gpui_handle_, rows, dev_mode);
+}
+
+void TangentExtensionsController::OnExtensionLoaded(
+    content::BrowserContext*,
+    const extensions::Extension*) {
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::OnExtensionUnloaded(
+    content::BrowserContext*,
+    const extensions::Extension*,
+    extensions::UnloadedExtensionReason) {
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::OnExtensionInstalled(
+    content::BrowserContext*,
+    const extensions::Extension*,
+    bool) {
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::OnExtensionUninstalled(
+    content::BrowserContext*,
+    const extensions::Extension*,
+    extensions::UninstallReason) {
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::OnShutdown(
+    extensions::ExtensionRegistry*) {
+  registry_observation_.Reset();
 }
 
 // ToolbarActionsModel::Observer — every change re-pushes the whole action strip
@@ -288,6 +424,97 @@ void TangentExtensionsController::TogglePin(const base::DictValue& event) {
     return;
   }
   model->SetActionVisibility(*id, !model->IsActionPinned(*id));
+}
+
+void TangentExtensionsController::SetEnabled(const base::DictValue& event) {
+  const std::string* id = event.FindString("id");
+  std::optional<bool> enabled = event.FindBool("enabled");
+  Profile* profile = view_->DisplayedProfile();
+  if (!id || !enabled.has_value() || !profile) {
+    return;
+  }
+  extensions::ExtensionRegistrar* registrar =
+      extensions::ExtensionRegistrar::Get(profile);
+  if (!registrar) {
+    return;
+  }
+  if (*enabled) {
+    registrar->EnableExtension(*id);
+  } else {
+    registrar->DisableExtension(
+        *id, {extensions::disable_reason::DISABLE_USER_ACTION});
+  }
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::Reload(const base::DictValue& event) {
+  const std::string* id = event.FindString("id");
+  Profile* profile = view_->DisplayedProfile();
+  if (!id || !profile) {
+    return;
+  }
+  if (extensions::ExtensionRegistrar* registrar =
+          extensions::ExtensionRegistrar::Get(profile)) {
+    registrar->ReloadExtension(*id);
+  }
+}
+
+void TangentExtensionsController::Remove(const base::DictValue& event) {
+  const std::string* id = event.FindString("id");
+  Profile* profile = view_->DisplayedProfile();
+  if (!id || !profile) {
+    return;
+  }
+  if (extensions::ExtensionRegistrar* registrar =
+          extensions::ExtensionRegistrar::Get(profile)) {
+    std::u16string error;
+    registrar->UninstallExtension(
+        *id, extensions::UNINSTALL_REASON_USER_INITIATED, &error);
+  }
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::SetDeveloperMode(
+    const base::DictValue& event) {
+  std::optional<bool> enabled = event.FindBool("enabled");
+  Profile* profile = view_->DisplayedProfile();
+  if (!enabled.has_value() || !profile || !profile->GetPrefs()) {
+    return;
+  }
+  profile->GetPrefs()->SetBoolean(prefs::kExtensionsUIDeveloperMode, *enabled);
+  SyncInstalledExtensions();
+}
+
+void TangentExtensionsController::LoadUnpacked() {
+  if (!view_->gpui_handle_) {
+    return;
+  }
+  PickUnpackedExtensionDirGpuiMac(
+      view_->gpui_handle_,
+      base::BindOnce(&TangentExtensionsController::OnUnpackedDirPicked,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void TangentExtensionsController::OnUnpackedDirPicked(base::FilePath path) {
+  Profile* profile = view_->DisplayedProfile();
+  if (path.empty() || !profile) {
+    return;
+  }
+  extensions::UnpackedInstaller::Create(profile)->Load(path);
+}
+
+void TangentExtensionsController::UpdateAll() {
+  Profile* profile = view_->DisplayedProfile();
+  if (!profile) {
+    return;
+  }
+  if (extensions::ExtensionUpdater* updater =
+          extensions::ExtensionUpdater::Get(profile)) {
+    extensions::ExtensionUpdater::CheckParams params;
+    params.fetch_priority = extensions::DownloadFetchPriority::kForeground;
+    params.install_immediately = true;
+    updater->CheckNow(std::move(params));
+  }
 }
 
 }  // namespace tangent

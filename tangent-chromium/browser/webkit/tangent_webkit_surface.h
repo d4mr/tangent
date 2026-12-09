@@ -104,7 +104,11 @@ class TangentWebKitSurface {
                               const gfx::Rect&)>;
   void CaptureSnapshot(SnapshotCallback callback);
 
-  void SetCorners(float radius, bool bottom_left, bool bottom_right);
+  void SetCorners(float radius,
+                  bool bottom_left,
+                  bool bottom_right,
+                  bool top_left = false,
+                  bool top_right = false);
   void SetScrimColor(SkColor color);
 
   // Pauses playback and leaves any fullscreen or picture-in-picture.

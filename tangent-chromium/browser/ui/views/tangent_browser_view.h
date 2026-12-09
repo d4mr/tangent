@@ -862,6 +862,12 @@ class TangentBrowserView : public BrowserView,
   void PushSiteControls(const GpuiSiteControls& controls);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
+  void OnEventExtensionSetEnabled(const base::DictValue& event);
+  void OnEventExtensionReload(const base::DictValue& event);
+  void OnEventExtensionRemove(const base::DictValue& event);
+  void OnEventExtensionsSetDeveloperMode(const base::DictValue& event);
+  void OnEventExtensionsLoadUnpacked(const base::DictValue& event);
+  void OnEventExtensionsUpdateAll(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
   void OnEventHistoryQuery(const base::DictValue& event);
   void OnEventHistoryOpen(const base::DictValue& event);

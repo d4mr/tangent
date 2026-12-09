@@ -40,7 +40,7 @@ pub(crate) mod window_confirm;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    BROWSER, PageLayoutCallback, EventCallback, ExtensionAction, PaletteMode,
+    BROWSER, PageLayoutCallback, EventCallback, ExtensionAction, InstalledExtension, PaletteMode,
     PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
     WindowState,
 };
@@ -791,6 +791,27 @@ pub struct ExtensionActionInfo {
     pub icon_png_len: usize,
     pub badge: *const c_char,
     pub pinned: bool,
+}
+
+pub const INSTALLED_EXTENSION_ENABLED: u32 = 1 << 0;
+pub const INSTALLED_EXTENSION_PINNED: u32 = 1 << 1;
+pub const INSTALLED_EXTENSION_HAS_ACTION: u32 = 1 << 2;
+pub const INSTALLED_EXTENSION_IS_UNPACKED: u32 = 1 << 3;
+pub const INSTALLED_EXTENSION_CAN_DISABLE: u32 = 1 << 4;
+pub const INSTALLED_EXTENSION_CAN_UNINSTALL: u32 = 1 << 5;
+
+/// An installed extension from the host, powering `tangent://extensions`.
+/// Matches `TangentInstalledExtensionInfo`: five pointers, a length, then a
+/// u32 flags bitmask — natural alignment (size 56, align 8), NOT packed.
+#[repr(C)]
+pub struct InstalledExtensionInfo {
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub description: *const c_char,
+    pub icon_png: *const u8,
+    pub icon_png_len: usize,
+    pub flags: u32,
 }
 
 /// `TangentSitePermissionInfo`: two u32, two char* -- natural alignment.
@@ -2125,6 +2146,53 @@ ffi_window_list_setter! {
             state.extension_actions = list;
             true
         }
+}
+
+ffi_window_setter! {
+    /// Replace ONE window's installed extensions catalog and Developer Mode
+    /// flag (host-pushed for the displayed space's profile, powering
+    /// `tangent://extensions`).
+    fn tangent_gpui_window_set_installed_extensions(
+        extensions: *const InstalledExtensionInfo,
+        count: usize,
+        developer_mode: bool,
+    ) => |state| {
+        if extensions.is_null() && count > 0 {
+            return false;
+        }
+        let rows: &[InstalledExtensionInfo] = if count > 0 {
+            std::slice::from_raw_parts(extensions, count)
+        } else {
+            &[]
+        };
+        let list: Vec<InstalledExtension> = rows
+            .iter()
+            .filter_map(|e| {
+                let id = c_str_to_string(e.id);
+                if id.is_empty() {
+                    return None;
+                }
+                Some(InstalledExtension {
+                    id,
+                    name: c_str_to_string(e.name),
+                    version: c_str_to_string(e.version),
+                    description: c_str_to_string(e.description),
+                    icon_png: copy_png(e.icon_png, e.icon_png_len),
+                    enabled: (e.flags & INSTALLED_EXTENSION_ENABLED) != 0,
+                    pinned: (e.flags & INSTALLED_EXTENSION_PINNED) != 0,
+                    has_action: (e.flags & INSTALLED_EXTENSION_HAS_ACTION) != 0,
+                    is_unpacked: (e.flags & INSTALLED_EXTENSION_IS_UNPACKED) != 0,
+                    can_disable: (e.flags & INSTALLED_EXTENSION_CAN_DISABLE) != 0,
+                    can_uninstall: (e.flags & INSTALLED_EXTENSION_CAN_UNINSTALL) != 0,
+                })
+            })
+            .collect();
+        let changed = state.installed_extensions != list
+            || state.extensions_developer_mode != developer_mode;
+        state.installed_extensions = list;
+        state.extensions_developer_mode = developer_mode;
+        changed
+    }
 }
 
 ffi_window_list_setter! {
@@ -3707,10 +3775,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x7ff6_8079_5abf_fcc6,
-    0xb03b_0e1a_72b3_0796,
-    0xe510_bcdb_a587_fee8,
-    0xce7b_c82c_dedc_14d8,
+    0x3364_55cf_8582_0d26,
+    0xadef_abf4_8662_2597,
+    0x4eca_7c5a_5239_1c17,
+    0xe196_85f6_47fe_b5f1,
 ];
 
 #[cfg(test)]
@@ -4731,6 +4799,15 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 icon_png_len,
                 badge,
                 pinned,
+            });
+            abi_struct!(InstalledExtensionInfo {
+                id,
+                name,
+                version,
+                description,
+                icon_png,
+                icon_png_len,
+                flags,
             });
             abi_struct!(HistoryEntryInfo {
                 url,

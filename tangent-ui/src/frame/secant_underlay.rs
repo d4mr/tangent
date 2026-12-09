@@ -34,23 +34,52 @@ pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
     }
     for plate in &paint_spec.plates {
         let (x, y, width, height) = plate.rect;
-        root = root.child(
-            el().left(x)
-                .top(y)
-                .size(width, height)
-                .radius(plate.radius)
-                .fill(paint(plate.color))
-                .shadows(plate.shadows.iter().map(|shadow| {
-                    // GPUI's blur_radius is the deviation; Secant's blur is
-                    // twice it. GPUI paints the shadow under the element too.
-                    Shadow::drop(shadow.offset.1, shadow.blur * 2.0)
-                        .x(shadow.offset.0)
-                        .spread(shadow.spread)
-                        .paint(paint(shadow.color))
-                        .falloff(Falloff::Gpui)
-                        .show_under()
-                })),
-        );
+        let shadows = plate.shadows.iter().map(|shadow| {
+            // `blur` is the deviation; Secant's blur is twice it. The shadow
+            // paints under the element too.
+            Shadow::drop(shadow.offset.1, shadow.blur * 2.0)
+                .x(shadow.offset.0)
+                .spread(shadow.spread)
+                .paint(paint(shadow.color))
+                .falloff(Falloff::Gpui)
+                .show_under()
+        });
+        if plate.glass {
+            root = root.child(
+                el().left(x)
+                    .top(y)
+                    .size(width, height)
+                    .radius(plate.radius)
+                    .fill(paint(plate.color))
+                    .shadows(shadows),
+            );
+        } else {
+            // Keep the drop shadow on the exact island outline, and inset the
+            // opaque resize-tear fallback fill by 1.5pt so it never bleeds a
+            // bright crescent halo behind Chromium's anti-aliased rounded
+            // corners (especially visible on dark banners over light pages in
+            // frameless Sidebar URL Bar mode).
+            const EDGE_INSET: f32 = 1.5;
+            root = root.child(
+                el().left(x)
+                    .top(y)
+                    .size(width, height)
+                    .radius(plate.radius)
+                    .fill(Paint::Clear)
+                    .shadows(shadows),
+            );
+            let iw = (width - 2.0 * EDGE_INSET).max(0.0);
+            let ih = (height - 2.0 * EDGE_INSET).max(0.0);
+            if iw > 0.0 && ih > 0.0 {
+                root = root.child(
+                    el().left(x + EDGE_INSET)
+                        .top(y + EDGE_INSET)
+                        .size(iw, ih)
+                        .radius((plate.radius - EDGE_INSET).max(0.0))
+                        .fill(paint(plate.color)),
+                );
+            }
+        }
     }
     root
 }

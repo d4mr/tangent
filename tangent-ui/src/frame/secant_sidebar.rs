@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{FOOTER_GAP, ROW_GAP, SECTION_GAP, SIDEBAR_INSET};
-use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, row_list, space_pill, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, SIDEBAR_URL_BAR_HEIGHT, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, row_list, sidebar_url_bar, space_pill, space_rail, tab_row, SpaceIcon};
 use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
@@ -26,6 +26,7 @@ use super::secant_rename::RenameModel;
 use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
 use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
 use super::sidebar_model::{Entry, EntryId, SidebarModel};
+use super::top_bar::{NavVerb, pane_nav_event};
 use crate::commands::Command;
 use super::drag::{favorite_reorder_anchor, today_reorder_anchor};
 use crate::host_event::{HostEvent, InsertBefore};
@@ -58,6 +59,9 @@ pub(crate) enum RootRequest {
     OpenPalette,
     /// The site-settings button: the root's site menu opens or closes.
     ToggleSiteMenu,
+    /// The URL bar's lock / security marker: opens Tangent's site menu anchored
+    /// to the lock icon.
+    ToggleSiteMenuFromLock,
     /// The command bar's query is now this.
     PaletteInput(String),
     /// The command bar armed this row (1-based).
@@ -157,10 +161,14 @@ pub(crate) enum RootRequest {
     OpenSettings,
     /// Toggle sidebar auto-hide mode from Settings.
     ToggleSidebarAutoHide,
+    /// Toggle Sidebar URL Bar mode (hides main top bar and hosts address + nav in sidebar).
+    ToggleSidebarUrlBar,
     /// Open the active space's theme picker from Settings.
     OpenThemePicker,
     /// Close Settings/About and open a Chromium engine URL (e.g. `chrome://settings/privacy`).
     NavigateChromeUrl(String),
+    /// An action triggered on Tangent's native `tangent://extensions` page.
+    ExtensionAction(super::secant_extensions::ExtensionActionRequest),
 }
 
 impl Host {
@@ -1040,6 +1048,9 @@ pub(crate) struct SidebarExtras {
     pub collapsed_today_splits: std::collections::HashSet<u32>,
     /// Custom user-renamed titles for Today split groups.
     pub today_split_names: std::collections::HashMap<u32, String>,
+    /// Active page's bar facts when Sidebar URL Bar mode is on (`None` in
+    /// default Top Bar mode so top-bar ticks never rebuild the sidebar).
+    pub sidebar_bar: Option<super::secant_top_bar::TopBarModel>,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -2137,7 +2148,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone() };
+    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
@@ -2177,8 +2188,10 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .children((!live_is_draft).then(|| media_slot(cx, extras, width, host)))
         .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
     // The traffic-light row: the window's own buttons, then the toggle, on
-    // the card toolbar's centre line. Its bare space moves the window.
-    let lights = row()
+    // the card toolbar's centre line. In Sidebar URL Bar mode, compact Back,
+    // Forward, and Reload/Stop controls sit at the right end of this same row.
+    // Its bare space moves the window.
+    let mut lights = row()
         .key("lights")
         .width(width)
         .height(LIGHTS_HEIGHT)
@@ -2186,6 +2199,90 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .align(Align::Center)
         .window_drag()
         .child(toggle);
+    let url_bar_row = if let Some(bar) = &extras.sidebar_bar {
+        let nav_emit = |verb: NavVerb| {
+            let host = host.clone();
+            move |_: &mut Act| host.emit(pane_nav_event(None, verb))
+        };
+        let back_btn = {
+            let mut b = toolbar_button(cx, Glyph::Back, "Back").shortcut(&["⌘", "←"]).compact(true).enabled(bar.back).focus_stop(false);
+            if bar.back {
+                b = b.on_press(nav_emit(NavVerb::Back));
+            }
+            El::from(b).key("sidebar-back")
+        };
+        let fwd_btn = {
+            let mut b = toolbar_button(cx, Glyph::Forward, "Forward").shortcut(&["⌘", "→"]).compact(true).enabled(bar.forward).focus_stop(false);
+            if bar.forward {
+                b = b.on_press(nav_emit(NavVerb::Forward));
+            }
+            El::from(b).key("sidebar-forward")
+        };
+        let reload_btn = {
+            let enabled = bar.page_shown && bar.reload_enabled;
+            let (glyph, label, keys, verb) = if bar.loading {
+                (Glyph::Close, "Stop", &["⎋"][..], NavVerb::Stop)
+            } else {
+                (Glyph::Reload, "Reload", &["⌘", "R"][..], NavVerb::Reload)
+            };
+            let mut b = toolbar_button(cx, glyph, label).shortcut(keys).compact(true).enabled(enabled).focus_stop(false);
+            if enabled {
+                b = b.on_press(nav_emit(verb));
+            }
+            El::from(b).key("sidebar-reload")
+        };
+        lights = lights
+            .child(el().grow().height(1.0).pass_through().decorative())
+            .child(
+                row()
+                    .key(probe_keys::SIDEBAR_NAV_CLUSTER)
+                    .gap(1.0)
+                    .align(Align::Center)
+                    .child(back_btn)
+                    .child(fwd_btn)
+                    .child(reload_btn),
+            );
+
+        let shown = if bar.page_shown { bar.shown.clone() } else { String::new() };
+        let at = bar.copied_ago.map(|ago| cx.now() - ago);
+        let mut pill = sidebar_url_bar(cx, shown)
+            .marker(if bar.page_shown { bar.marker } else { None })
+            .copied(cx, at);
+        if bar.page_shown && bar.marker_interactive {
+            let host = host.clone();
+            pill = pill.on_page_info(move |_, _| {
+                host.request(RootRequest::ToggleSiteMenuFromLock);
+            });
+        }
+        if bar.url_interactive || !bar.page_shown {
+            let host = host.clone();
+            pill = pill.on_press(move |_| host.request(RootRequest::OpenPalette));
+        }
+        if bar.page_shown && !bar.address.is_empty() {
+            let host = host.clone();
+            pill = pill.on_copy(move |_| host.request(RootRequest::Command(Command::CopyCurrentUrl)));
+        }
+        if bar.page_shown {
+            let host = host.clone();
+            pill = pill.site_menu(bar.site_menu_open, move |_| host.request(RootRequest::ToggleSiteMenu));
+        }
+        let pill = El::from(pill);
+        let pill = if bar.address.is_empty() { pill } else { pill.value(bar.address.clone()) };
+        Some(
+            row()
+                .key(probe_keys::SIDEBAR_URL_BAR)
+                .fill_width()
+                .padding_sides([SIDEBAR_INSET, SIDEBAR_URL_BAR_TOP_GAP, SIDEBAR_INSET, SIDEBAR_URL_BAR_BOTTOM_GAP])
+                .child(pill.key(probe_keys::URL_PILL)),
+        )
+    } else {
+        None
+    };
+    let url_bar_slot = if extras.sidebar_bar.is_some() {
+        SIDEBAR_URL_BAR_TOP_GAP + SIDEBAR_URL_BAR_HEIGHT + SIDEBAR_URL_BAR_BOTTOM_GAP
+    } else {
+        0.0
+    };
     // A drag stays inside the sidebar's lane across. Only a Today tab that
     // the page's split/replace drop targets can take may leave past the
     // sidebar's right edge onto the page; favourites, saved rows, split
@@ -2198,7 +2295,8 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
         let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media);
         let ghost_w = if page_droppable && cx.drag_off_lane() { f32::INFINITY } else { width - 2.0 * SIDEBAR_INSET };
-        secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, LIGHTS_HEIGHT, ghost_w, (footer_top - LIGHTS_HEIGHT).max(ROW_HEIGHT)]));
+        let ghost_top = LIGHTS_HEIGHT + url_bar_slot;
+        secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, ghost_top, ghost_w, (footer_top - ghost_top).max(ROW_HEIGHT)]));
     } else {
         secant_kit::chrome::ghost_within(cx, None);
     }
@@ -2210,6 +2308,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .role(Role::Navigation)
         .label("Sidebar")
         .focus_on_press()
+        .children(url_bar_row)
         .child(sheet)
         .child(footer);
     let strip = column().key(probe_keys::SIDEBAR).fill_height();
@@ -2230,6 +2329,14 @@ const LIGHTS_ROOM: f32 = 16.0 + 60.0 + 10.0;
 
 /// The traffic-light row's height: the sidebar's content starts under it.
 const LIGHTS_HEIGHT: f32 = WINDOW_INSET + TOOLBAR_HEIGHT;
+
+const SIDEBAR_URL_BAR_TOP_GAP: f32 = 2.0;
+const SIDEBAR_URL_BAR_BOTTOM_GAP: f32 = 6.0;
+
+/// Bottom y coordinate (in window points) of the sidebar URL bar capsule when
+/// Sidebar URL Bar mode is active — used to hang the Site Menu and extension
+/// popups cleanly below its trailing 3-dots button.
+pub(crate) const SIDEBAR_URL_BAR_BOTTOM: f32 = LIGHTS_HEIGHT + SIDEBAR_URL_BAR_TOP_GAP + SIDEBAR_URL_BAR_HEIGHT;
 
 /// How far past the sidebar's edge a row's drag stays in its lane.
 const DRAG_LANE_REACH: f32 = 56.0;

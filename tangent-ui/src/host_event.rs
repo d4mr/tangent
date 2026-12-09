@@ -242,6 +242,21 @@ pub enum HostEvent {
     ExtensionPinToggled {
         id: String,
     },
+    ExtensionSetEnabled {
+        id: String,
+        enabled: bool,
+    },
+    ExtensionReload {
+        id: String,
+    },
+    ExtensionRemove {
+        id: String,
+    },
+    ExtensionsSetDeveloperMode {
+        enabled: bool,
+    },
+    ExtensionsLoadUnpacked,
+    ExtensionsUpdateAll,
     ExtensionsManage,
 
     // --- General ---

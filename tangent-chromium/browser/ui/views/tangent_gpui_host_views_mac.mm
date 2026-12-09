@@ -355,6 +355,23 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   return NO;
 }
 
+// Any visible floating overlay glass panel (Theme Picker, Icon Picker, Site
+// Menu, etc.) sits visually above the web page even when non-modal
+// (`interceptEvents` is NO so outside clicks still pass through). Claim hits
+// inside the panel's own rect so overhanging controls never click through to
+// Chromium or WebKit web content beneath.
+- (BOOL)tangentHitsOverlayGlass:(NSPoint)superviewPoint {
+  NSView* panel = self.overlayGlassPanel;
+  if (!panel || [panel isHidden]) {
+    return NO;
+  }
+  NSPoint in_panel_super =
+      panel.superview ? [panel.superview convertPoint:superviewPoint
+                                             fromView:[self superview]]
+                      : superviewPoint;
+  return NSPointInRect(in_panel_super, panel.frame);
+}
+
 // While GPUI floats a palette or menu over the window (interceptEvents) the
 // dividers are under it and show no resize cursor; their cursor rects follow
 // the flag.
@@ -437,6 +454,9 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
     return [super hitTest:point];
   }
   if ([self tangentHitsInputClaim:local]) {
+    return [super hitTest:point];
+  }
+  if ([self tangentHitsOverlayGlass:point]) {
     return [super hitTest:point];
   }
   return nil;

@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x7ff6_8079_5abf_fcc6;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xb03b_0e1a_72b3_0796;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xe510_bcdb_a587_fee8;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xce7b_c82c_dedc_14d8;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3364_55cf_8582_0d26;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xadef_abf4_8662_2597;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x4eca_7c5a_5239_1c17;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xe196_85f6_47fe_b5f1;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -116,6 +116,7 @@ fn rust_struct_schema(src: &str) -> String {
         "HistoryEntryInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
+        "InstalledExtensionInfo",
         "SitePermissionInfo",
         "SiteControlsInfo",
         "PaletteSuggestionInfo",
@@ -712,7 +713,7 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
-        PaletteSuggestionInfo,
+        InstalledExtensionInfo, PaletteSuggestionInfo,
         PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
         SpaceInfo, SurfaceInfo, SurfaceItemInfo,
@@ -826,6 +827,15 @@ fn repr_c_struct_layouts_are_frozen() {
         }
     });
 
+    // header: TangentInstalledExtensionInfo
+    assert_layout!(InstalledExtensionInfo {
+        size: 56, align: 8,
+        offsets: {
+            id: 0, name: 8, version: 16, description: 24,
+            icon_png: 32, icon_png_len: 40, flags: 48,
+        }
+    });
+
     // header: TangentSitePermissionInfo
     assert_layout!(SitePermissionInfo {
         size: 24, align: 8,
@@ -924,6 +934,7 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "ExtensionActionInfo",
         "FrameTickResult",
         "HistoryEntryInfo",
+        "InstalledExtensionInfo",
         "PageLayoutInfo",
         "PaletteSuggestionInfo",
         "PaneLayoutInfo",

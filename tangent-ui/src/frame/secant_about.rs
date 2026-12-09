@@ -66,6 +66,12 @@ phosphor_names! {
     CLEAR = "broom",
     EXTENSIONS = "puzzle-piece",
     ADVANCED = "wrench",
+    CHECK_CIRCLE = "check-circle",
+    PAUSE_CIRCLE = "pause-circle",
+    CODE = "code",
+    STOREFRONT = "storefront",
+    FOLDER_OPEN = "folder-open",
+    RELOAD = "arrows-clockwise",
 }
 
 /// A Phosphor icon at `size` in `ink`; a name the kit lacks leaves its room

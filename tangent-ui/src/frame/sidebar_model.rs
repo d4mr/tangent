@@ -139,6 +139,8 @@ impl SidebarModel {
                     .map(|tab| {
                         if crate::state::is_tangent_settings_url(&tab.url) {
                             "Settings".to_string()
+                        } else if crate::state::is_tangent_extensions_url(&tab.url) {
+                            "Extensions".to_string()
                         } else if crate::state::is_tangent_surfaces_url(&tab.url) {
                             "Surface Gallery".to_string()
                         } else {

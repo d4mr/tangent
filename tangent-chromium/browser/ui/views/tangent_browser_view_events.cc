@@ -1514,7 +1514,7 @@ void TangentBrowserView::OnEventBrowserCommand(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventExtensionsManage(const base::DictValue&) {
-  HandleNavigate("new_tab", "chrome://extensions");
+  HandleNavigate("new_tab", "tangent://extensions");
 }
 
 void TangentBrowserView::OnEventExtensionContextRequested(
@@ -1531,6 +1531,33 @@ void TangentBrowserView::OnEventExtensionContextRequested(
 void TangentBrowserView::OnEventExtensionPinToggled(
     const base::DictValue& event) {
   extensions_->TogglePin(event);
+}
+
+void TangentBrowserView::OnEventExtensionSetEnabled(
+    const base::DictValue& event) {
+  extensions_->SetEnabled(event);
+}
+
+void TangentBrowserView::OnEventExtensionReload(const base::DictValue& event) {
+  extensions_->Reload(event);
+}
+
+void TangentBrowserView::OnEventExtensionRemove(const base::DictValue& event) {
+  extensions_->Remove(event);
+}
+
+void TangentBrowserView::OnEventExtensionsSetDeveloperMode(
+    const base::DictValue& event) {
+  extensions_->SetDeveloperMode(event);
+}
+
+void TangentBrowserView::OnEventExtensionsLoadUnpacked(
+    const base::DictValue&) {
+  extensions_->LoadUnpacked();
+}
+
+void TangentBrowserView::OnEventExtensionsUpdateAll(const base::DictValue&) {
+  extensions_->UpdateAll();
 }
 
 void TangentBrowserView::OnEventExtensionActionClicked(

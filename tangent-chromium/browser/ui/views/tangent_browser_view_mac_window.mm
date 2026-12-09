@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
 #include "tangent_gpui.h"
@@ -338,18 +339,9 @@ void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
     return;
   }
 
-  // Re-pin before measuring if any button is emerging from a hidden state:
-  // AppKit may have re-derived frames while hidden (fullscreen round-trips).
-  bool any_hidden = false;
-  for (NSButton* button in buttons) {
-    if (button.isHidden) {
-      any_hidden = true;
-      break;
-    }
-  }
-  if (any_hidden) {
-    PositionTrafficLights(window);
-  }
+  // Always re-verify alignment before measuring: AppKit can reset the cluster
+  // on title updates or layout passes even while visible (no-op when aligned).
+  PositionTrafficLights(window);
 
   const CGFloat edge_x = static_cast<CGFloat>(clip_right_x);
   [CATransaction begin];
@@ -665,8 +657,14 @@ void SetIslandClipGpuiMac(uintptr_t handle,
     clip_layer.bounds = CGRectMake(bx, iy, iw, ih);
     clip_layer.masksToBounds = YES;
     clip_layer.cornerRadius = radius;
+    // In Sidebar URL Bar mode there is no top bar above the island (`y == 8`
+    // vs `y == 44` with a top bar), so the page owns all four rounded corners.
+    const bool frameless_top = island_top_down.y() <= 12;
     clip_layer.maskedCorners =
-        kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        frameless_top
+            ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+               kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
   }
   [CATransaction commit];
 }
@@ -718,6 +716,35 @@ bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   host_view.interceptEvents = intercept;
+}
+
+void PickUnpackedExtensionDirGpuiMac(
+    uintptr_t handle,
+    base::OnceCallback<void(base::FilePath)> callback) {
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  NSWindow* window = host_view ? [host_view window] : nil;
+  NSOpenPanel* panel = [NSOpenPanel openPanel];
+  panel.canChooseFiles = NO;
+  panel.canChooseDirectories = YES;
+  panel.allowsMultipleSelection = NO;
+  panel.prompt = @"Select";
+  panel.message = @"Choose the unpacked extension directory containing manifest.json";
+  __block base::OnceCallback<void(base::FilePath)> cb = std::move(callback);
+  auto finish = ^(NSModalResponse result) {
+    if (result == NSModalResponseOK && panel.URL && panel.URL.fileURL) {
+      NSString* path = panel.URL.path;
+      if (path.length > 0 && cb) {
+        std::move(cb).Run(base::FilePath(path.UTF8String));
+        return;
+      }
+    }
+    cb.Reset();
+  };
+  if (window) {
+    [panel beginSheetModalForWindow:window completionHandler:finish];
+  } else {
+    [panel beginWithCompletionHandler:finish];
+  }
 }
 
 }  // namespace tangent

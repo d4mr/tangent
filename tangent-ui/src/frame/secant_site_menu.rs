@@ -18,8 +18,8 @@ use crate::commands::Command;
 use crate::state::SecurityLevel;
 use crate::surfaces::PermissionKind;
 
-/// The panel's width (secant-kit's and GPUI's).
-pub(crate) const PANEL_W: f32 = 290.0;
+/// The panel's width (secant-kit's compact site menu).
+pub(crate) const PANEL_W: f32 = secant_kit::chrome::SITE_MENU_WIDTH;
 
 /// The open menu and where it hangs: its left and top in window points
 /// (the beak's top), and its beak's tip from the panel's left edge (the
@@ -42,6 +42,15 @@ impl SiteMenuModel {
         let max_left = (window_width - edge - PANEL_W).max(edge);
         let left = (bar_right - PANEL_W).clamp(edge, max_left);
         Self { menu, left, top: bar_top + crate::state::TOP_BAR_HEIGHT - 2.0, tip: None }
+    }
+
+    /// Place the site menu hanging beneath the sidebar URL bar's 3-dots
+    /// button when the top bar is hidden (Sidebar URL Bar mode).
+    pub(crate) fn place_below(menu: SiteMenuProjection, anchor_right: f32, anchor_bottom: f32, window_width: f32) -> Self {
+        let edge = crate::state::EDGE_PADDING;
+        let max_left = (window_width - edge - PANEL_W).max(edge);
+        let left = (anchor_right - PANEL_W).clamp(edge, max_left);
+        Self { menu, left, top: anchor_bottom - 2.0, tip: None }
     }
 }
 

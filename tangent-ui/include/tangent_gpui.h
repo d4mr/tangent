@@ -324,6 +324,26 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
+/* An installed extension shown on Tangent's native `tangent://extensions`
+ * page (Rust: InstalledExtensionInfo). Layout (64-bit): size 56, align 8.
+ * Fields are append-only. */
+#define TANGENT_EXTENSION_FLAG_ENABLED       (1u << 0)
+#define TANGENT_EXTENSION_FLAG_PINNED        (1u << 1)
+#define TANGENT_EXTENSION_FLAG_HAS_ACTION    (1u << 2)
+#define TANGENT_EXTENSION_FLAG_IS_UNPACKED   (1u << 3)
+#define TANGENT_EXTENSION_FLAG_CAN_DISABLE   (1u << 4)
+#define TANGENT_EXTENSION_FLAG_CAN_UNINSTALL (1u << 5)
+typedef struct {
+    const char* id;             /* extension id, null-terminated UTF-8 */
+    const char* name;           /* extension name, null-terminated UTF-8 */
+    const char* version;        /* version string, null-terminated UTF-8 */
+    const char* description;    /* description, null-terminated UTF-8 */
+    const uint8_t* icon_png;    /* rasterized icon PNG bytes, may be NULL;
+                                 * copied during the call */
+    size_t icon_png_len;        /* 0 when NULL */
+    uint32_t flags;             /* TANGENT_EXTENSION_FLAG_* */
+} TangentInstalledExtensionInfo;
+
 /* One permission row of the site menu (Rust: SitePermissionInfo): Chromium's
  * PageInfo row, its strings verbatim. Layout (64-bit): size 24, align 8.
  * Fields are append-only. */
@@ -857,6 +877,14 @@ void tangent_gpui_window_set_extension_actions(
     const TangentExtensionActionInfo* actions,
     size_t count);
 
+/* Replace ONE window's installed extensions catalog and Developer Mode state
+ * (host-pushed for the displayed space's profile, powering tangent://extensions). */
+void tangent_gpui_window_set_installed_extensions(
+    void* window,
+    const TangentInstalledExtensionInfo* extensions,
+    size_t count,
+    bool developer_mode);
+
 /* Replace ONE window's live surfaces: every surface of every tab the window
  * displays, in registration order per pane (count 0 clears them). */
 void tangent_gpui_window_set_surfaces(void* window,
@@ -1164,6 +1192,8 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_IDC_DEV_TOOLS 40004
 #define TANGENT_COMMAND_IDC_SHOW_HISTORY 40010
 #define TANGENT_COMMAND_IDC_SHOW_DOWNLOADS 40012
+#define TANGENT_COMMAND_IDC_OPTIONS 40015
+#define TANGENT_COMMAND_IDC_ABOUT 40018
 /* Tangent's own command ids: one block between Chromium's bounded commands
  * and its menu placeholders (static_asserted host-side). */
 #define TANGENT_COMMAND_TANGENT_FIRST 56000
@@ -1487,6 +1517,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_text_input_confirm) \
   X(window_set_palette_suggestions) \
   X(window_set_extension_actions) \
+  X(window_set_installed_extensions) \
   X(window_set_media) \
   X(window_set_media_position) \
   X(window_set_history) \

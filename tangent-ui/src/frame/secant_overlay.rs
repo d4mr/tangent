@@ -104,6 +104,10 @@ pub(crate) struct OverlayPaint {
     /// The Oklab lightness band the chrome stands on: the frame over the
     /// host's backdrop ([`composite_band`]).
     pub backdrop: Option<(f32, f32)>,
+    /// The host's underlying frame color (non-linear sRGB) behind transparent
+    /// regions of this overlay layer, so glass panels straddling the sidebar
+    /// and captured page blur seamlessly across the seam with zero hard edge.
+    pub backdrop_under: Option<[f32; 3]>,
     /// True while a live WebKit tab is shown (no captured page texture can
     /// back glass panels, so they render the frosted acrylic fallback).
     pub webkit_active: bool,
@@ -111,8 +115,16 @@ pub(crate) struct OverlayPaint {
     pub about: Option<super::secant_about::AboutModel>,
     /// The full-window Tangent Settings modal, while open.
     pub settings: Option<super::secant_settings::SettingsModel>,
+    /// Native `tangent://extensions` page, while open.
+    pub extensions: Option<super::secant_extensions::ExtensionsModel>,
     /// Live `tangent://surfaces` preview gallery pane `(rect, has_top_bar)`.
     pub surfaces_gallery: Option<([f32; 4], bool)>,
+    /// Top-gutter loading indicator in frameless Sidebar URL Bar mode
+    /// `(island_left, island_width, loading)` so loading stays at the top of
+    /// the frame even when the URL bar lives in the sidebar.
+    pub frameless_loading: Option<(f32, f32, bool)>,
+    /// True when the open Site Menu was triggered from the Lock icon.
+    pub site_menu_from_lock: bool,
 }
 
 /// The band of lightness the frame shows: every stop of `theme`'s frame at
@@ -138,11 +150,33 @@ pub(crate) fn composite_band(theme: &Theme, host_dark: bool) -> (f32, f32) {
     composite_band_for_lightness(theme, if host_dark { 0.0 } else { 1.0 })
 }
 
+/// The non-linear sRGB base color visually behind transparent chrome regions of
+/// this overlay (e.g. the sidebar), composited at `frame_base.a` over the
+/// host backdrop midpoint so glass panels straddling the sidebar and captured
+/// page blur continuously across the seam without leaking unblurred host edges.
+pub(crate) fn backdrop_under_color(theme: &Theme) -> [f32; 3] {
+    let (r, g, b) = crate::theme::hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
+    let a = theme.frame_base.a.clamp(0.0, 1.0);
+    if a >= 0.999 {
+        return [r, g, b];
+    }
+    let t = theme.backdrop_lightness.clamp(0.0, 1.0);
+    let host = 0.18 + (0.85 - 0.18) * t;
+    [r * a + host * (1.0 - a), g * a + host * (1.0 - a), b * a + host * (1.0 - a)]
+}
+
 /// The kit theme for the frame's resolved theme: its representative frame
 /// color projected onto the kit's seed manifold, in the same appearance.
+/// Clamps lightness into the appearance's safe band so Secant's polarity
+/// (`theme.dark`, glass material, and `Ink` tokens) can never diverge from
+/// `theme.appearance`.
 pub(crate) fn theme_spec(theme: &Theme) -> ThemeSpec {
     let tone = crate::oklch::Oklch::from_hsla(theme.frame_base);
-    let seed = Seed::project(secant::color::Oklch { l: tone.l, c: tone.c, h_deg: tone.h_deg });
+    let safe_l = match theme.appearance {
+        crate::theme::Appearance::Light => tone.l.clamp(crate::oklch::LIGHT_BAND.0, crate::oklch::LIGHT_BAND.1),
+        crate::theme::Appearance::Dark => tone.l.clamp(crate::oklch::DARK_BAND.0, crate::oklch::DARK_SAFE_MAX),
+    };
+    let seed = Seed::project(secant::color::Oklch { l: safe_l, c: tone.c, h_deg: tone.h_deg });
     let appearance = match theme.appearance {
         crate::theme::Appearance::Light => Appearance::Light,
         crate::theme::Appearance::Dark => Appearance::Dark,
@@ -188,10 +222,14 @@ impl OverlayPaint {
         let overview = if state.fullscreen { None } else { facts.overview.clone() };
         let hide_native_pages = state.fullscreen || overview.is_some() || state.space_draft_layout_active() || facts.onboarding.is_some();
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
+        let extensions_pane = (!hide_native_pages).then(|| state.tangent_extensions_pane()).flatten();
         let surfaces_gallery = (!hide_native_pages).then(|| state.tangent_surfaces_pane()).flatten();
         let hide_top_bar_for_native = settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
+            || extensions_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || surfaces_gallery.is_some_and(|(_, has_top_bar)| !has_top_bar);
-        let top_bar = (!state.fullscreen && !hide_top_bar_for_native).then(|| TopBarModel::capture(state, facts));
+        let has_top_bar = state.has_top_bar();
+        let top_bar = (!state.fullscreen && !hide_top_bar_for_native && has_top_bar).then(|| TopBarModel::capture(state, facts));
+        let sidebar_bar = (!state.fullscreen && !has_top_bar).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
         let history = if state.fullscreen {
             None
@@ -200,18 +238,26 @@ impl OverlayPaint {
         };
         let site_menu = if state.fullscreen {
             None
-        } else {
-            let (bar_right, bar_top) = top_bar
-                .as_ref()
-                .map_or((state.width as f32 - crate::state::EDGE_PADDING, crate::state::EDGE_PADDING), TopBarModel::active_anchor);
+        } else if let Some(bar) = top_bar.as_ref() {
+            let (bar_right, bar_top) = bar.active_anchor();
             facts.site_menu.clone().map(|menu| {
                 super::secant_site_menu::SiteMenuModel::place(menu, bar_right, bar_top, state.width as f32)
+            })
+        } else if !has_top_bar {
+            let sidebar_w: f32 = state.sidebar_width.into();
+            let anchor_right = (sidebar_w - crate::state::EDGE_PADDING).max(crate::state::EDGE_PADDING);
+            facts.site_menu.clone().map(|menu| {
+                super::secant_site_menu::SiteMenuModel::place_below(menu, anchor_right, secant_sidebar::SIDEBAR_URL_BAR_BOTTOM, state.width as f32)
+            })
+        } else {
+            facts.site_menu.clone().map(|menu| {
+                super::secant_site_menu::SiteMenuModel::place(menu, state.width as f32 - crate::state::EDGE_PADDING, crate::state::EDGE_PADDING, state.width as f32)
             })
         };
         let landing = facts
             .landing
             .clone()
-            .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into()));
+            .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into(), has_top_bar));
         let onboarding = facts.onboarding.clone();
         let reading_list = facts.reading_list.clone().map(|list| secant_sidebar::ReadingListModel::capture(list, theme));
         let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
@@ -232,6 +278,7 @@ impl OverlayPaint {
             page_takes: page_drop.as_ref().map(|model| model.takes.clone()).unwrap_or_default(),
             collapsed_today_splits: state.collapsed_today_splits.clone(),
             today_split_names: state.today_split_names.clone(),
+            sidebar_bar,
         };
         let rebind = if state.fullscreen {
             None
@@ -248,7 +295,19 @@ impl OverlayPaint {
         let webkit_active = state.page_engine == crate::state::PageEngine::WebKit && !state.empty_state;
         let about = (!state.fullscreen && state.about_open).then(|| super::secant_about::AboutModel::capture(state));
         let settings = settings_pane.map(|_| super::secant_settings::SettingsModel::capture(state));
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, onboarding, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), webkit_active, about, settings, surfaces_gallery }
+        let extensions = extensions_pane.map(|_| super::secant_extensions::ExtensionsModel::capture(state));
+        let frameless_loading = (!state.fullscreen && !has_top_bar && !state.empty_state && !state.space_draft_layout_active()).then(|| {
+            let (left, _, right, _) = crate::state::island_edges(
+                state.width as f32,
+                state.height as f32,
+                state.effective_sidebar_width().into(),
+                state.peek_recede,
+            );
+            let loading = sidebar_extras.sidebar_bar.as_ref().is_some_and(|bar| bar.loading);
+            (left, (right - left).max(0.0), loading)
+        });
+        let site_menu_from_lock = state.site_menu_from_lock;
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, onboarding, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -425,6 +484,7 @@ impl PartialEq for Through {
 const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
 const SETTINGS_VIEW: &str = "chrome-settings";
+const EXTENSIONS_VIEW: &str = "chrome-extensions";
 
 /// The root: every surface, in z-order.
 ///
@@ -444,6 +504,14 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         if let Some(model) = &overlay.top_bar {
             let facts = (Through(host.clone()), model.clone());
             root = root.child(cx.memo(TOP_BAR_VIEW, facts, |cx, (host, model)| secant_top_bar::element(cx, model, &host.0)));
+        } else if let Some((left, width, loading)) = overlay.frameless_loading {
+            root = root.child(
+                secant_kit::chrome::loading_gutter(cx, loading)
+                    .key("frameless-loading-gutter")
+                    .left(left)
+                    .top(0.0)
+                    .width(width),
+            );
         }
         if let Some(model) = &overlay.sidebar {
             let facts = (Through(host.clone()), model.clone(), overlay.draft.clone(), overlay.library.clone(), overlay.reading_list.clone(), overlay.sidebar_extras.clone());
@@ -451,18 +519,20 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
                 secant_sidebar::element(cx, model, &host.0, draft.as_ref(), library.as_ref(), reading.as_ref(), extras)
             }));
         }
-        // After the sidebar and the bar, so it wins the hit test at the edge.
-        if let Some(edge) = &overlay.edge {
-            root = root.child(super::secant_sidebar_edge::element(edge, host));
-        }
         // Tangent's own tab pages (`tangent://settings`, `tangent://surfaces`)
         // occupy the page island at page z-order: beside the live sidebar and
-        // UNDER Peek, Spaces Overview, page-drop targets, prompt cards, and
-        // every floating chrome overlay.
+        // UNDER the sidebar resize handle, Peek, Spaces Overview, page-drop
+        // targets, prompt cards, and every floating chrome overlay.
         if let Some(settings) = &overlay.settings {
             let facts = (Through(host.clone()), settings.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(SETTINGS_VIEW, facts, |cx, (host, settings, width, height)| {
                 super::secant_settings::element(cx, settings, &host.0, *width, *height)
+            }));
+        }
+        if let Some(extensions) = &overlay.extensions {
+            let facts = (Through(host.clone()), extensions.clone(), overlay.width, overlay.height);
+            root = root.child(cx.memo(EXTENSIONS_VIEW, facts, |cx, (host, extensions, width, height)| {
+                super::secant_extensions::element(cx, extensions, &host.0, *width, *height)
             }));
         }
         if let Some((rect, has_top_bar)) = overlay.surfaces_gallery {
@@ -481,6 +551,12 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         root = root.child(super::secant_landing::element(cx, landing, host));
     }
     if let Some(host) = &host {
+        // After sidebar, top bar, native pages (`settings`, `surfaces`), and
+        // Landing so all 12pt of the sidebar resize strip always win hit-test
+        // at the island edge (under floating chrome overlays).
+        if let Some(edge) = &overlay.edge {
+            root = root.child(super::secant_sidebar_edge::element(edge, host));
+        }
         // The dividers in the page's gaps, then the cards over the page, under
         // every chrome overlay.
         root = root.child(super::secant_devtools_divider::element(&overlay.dividers, overlay.split_divider.as_ref(), host));
@@ -681,6 +757,8 @@ pub(crate) struct OverlayRoot {
     theme: Option<ThemeSpec>,
     /// The backdrop band last given to the tree.
     backdrop: Option<(f32, f32)>,
+    /// The host underlay sRGB color last given to the tree for glass seam sealing.
+    backdrop_under: Option<[f32; 3]>,
     /// The persisted sidebar width last given to the tree: a change snaps
     /// layout springs so tiles never wiggle or fly during resize.
     sidebar_width: Option<f32>,
@@ -700,9 +778,12 @@ pub(crate) struct OverlayRoot {
     find_focused: Vec<(crate::surfaces::SurfaceId, u64)>,
     /// A card's field held keyboard focus at the last frame.
     card_field_focused: bool,
-    /// The sliders button's centre in the last layout: where the site
+    /// The sliders/3-dots button's centre in the last layout: where the site
     /// menu's beak points.
     site_button_x: Option<f32>,
+    /// The URL bar's lock/marker button centre in the last layout: where the
+    /// site menu's beak points when opened from the lock.
+    lock_button_x: Option<f32>,
     /// Landing's fresh-field count as the paint shows it, the count the
     /// field took focus for, and whether it held focus at the last frame.
     landing_fresh: Option<u64>,
@@ -829,6 +910,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     // skips the URL bar, its top drag strip becomes the window's top drag band.
     let native_page_drag = ui
         .rect_of_key("settings-drag")
+        .or_else(|| ui.rect_of_key(super::secant_extensions::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
         .map(|[x, y, w, h]| (probe_keys::GUTTER, Some([x, 0.0, w, y + h])));
@@ -855,7 +937,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -926,6 +1008,7 @@ impl OverlayRoot {
                 super::secant_about::PANEL,
                 super::secant_settings::BACKDROP,
                 super::secant_settings::PANEL,
+                super::secant_extensions::PANEL,
                 super::secant_surfaces::GALLERY_PANEL,
             ]
             .into_iter()
@@ -1133,12 +1216,21 @@ impl OverlayRoot {
             }
         }
         self.draft_profile_row = self.ui.rect_of_key(super::secant_space_draft::PROFILE_ROW);
-        self.site_button_x = self.ui.rect_of_key_in(probe_keys::TOP_BAR, "site-settings").map(|[x, _, w, _]| x + w / 2.0);
+        self.site_button_x = self
+            .ui
+            .rect_of_key_in(probe_keys::TOP_BAR, "site-settings")
+            .or_else(|| self.ui.rect_of_key_in(probe_keys::SIDEBAR, "site-settings"))
+            .map(|[x, _, w, _]| x + w / 2.0);
+        self.lock_button_x = self
+            .ui
+            .rect_of_key_in(probe_keys::URL_PILL, "marker")
+            .map(|[x, _, w, _]| x + w / 2.0);
         // A card's field (or the About sheet)
         // holds the keyboard so Chromium yields focus from the page while open.
         let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
         let on_field = self.ui.focused_key().is_some_and(|key| {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
+                || key == super::secant_extensions::SEARCH_FIELD
         }) || feedback_open || modal_open;
         if on_field != self.card_field_focused {
             self.card_field_focused = on_field;
@@ -1186,6 +1278,10 @@ impl OverlayRoot {
         if let Some((lo, hi)) = paint_spec.backdrop.filter(|band| Some(*band) != self.backdrop) {
             self.ui.set_host_backdrop(lo, hi);
             self.backdrop = Some((lo, hi));
+        }
+        if paint_spec.backdrop_under != self.backdrop_under {
+            self.ui.set_backdrop_under(paint_spec.backdrop_under);
+            self.backdrop_under = paint_spec.backdrop_under;
         }
         self.webkit_active = paint_spec.webkit_active;
         self.sync_frost_fallback();
@@ -1283,11 +1379,20 @@ impl OverlayRoot {
         if let Some(draft) = &mut paint_spec.draft {
             draft.anchor = self.draft_profile_row;
         }
-        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, self.site_button_x)
-            && x >= menu.left
-            && x <= menu.left + super::secant_site_menu::PANEL_W
-        {
-            menu.tip = Some(x - menu.left);
+        let anchor_x = if paint_spec.site_menu_from_lock {
+            self.lock_button_x.or(self.site_button_x)
+        } else {
+            self.site_button_x
+        };
+        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, anchor_x) {
+            if paint_spec.site_menu_from_lock && paint_spec.top_bar.is_some() {
+                let edge = crate::state::EDGE_PADDING;
+                let max_left = (paint_spec.width - edge - super::secant_site_menu::PANEL_W).max(edge);
+                menu.left = (x - super::secant_site_menu::PANEL_W / 2.0).clamp(edge, max_left);
+            }
+            if x >= menu.left && x <= menu.left + super::secant_site_menu::PANEL_W {
+                menu.tip = Some(x - menu.left);
+            }
         }
         self.ui.provide(paint_spec);
     }
@@ -1917,10 +2022,14 @@ mod tests {
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
             theme: None,
             backdrop: None,
+            backdrop_under: None,
             webkit_active: false,
             about: None,
             settings: None,
+            extensions: None,
             surfaces_gallery: None,
+            frameless_loading: None,
+            site_menu_from_lock: false,
         }
     }
 
@@ -2266,6 +2375,7 @@ mod tests {
                 url_pill: None,
                 copy_button: None,
                 right_cluster: None,
+                ..DragZoneLayout::default()
             });
             crate::host_event::HostEvent::WindowDragZones { zones }.to_json().expect("zones serialise")
         };
