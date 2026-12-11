@@ -50,6 +50,8 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 # Stripping stays off until the pinned toolchain carries that fix.
 [profile.release]
 strip = "none"
+lto = "thin"
+codegen-units = 1
 
 # Lean debug builds (disk and link time): line tables for backtraces in
 # tangent-ui, no debug info for dependencies, no incremental cache.

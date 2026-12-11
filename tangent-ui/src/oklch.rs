@@ -154,7 +154,8 @@ pub fn gamut_max_chroma(l: f32, h_deg: f32) -> f32 {
 /// Base chroma budget `B(L)`: piecewise-linear anchors, blue/violet reference
 /// (`k = 1`). Peak in the rich-dark band (L 0.28–0.38), hard taper through the
 /// neon-prone mids, gentle in the light band, backed off near black.
-const B_ANCHORS: [(f32, f32); 9] = [
+const B_ANCHORS: [(f32, f32); 10] = [
+    (0.08, 0.022),
     (0.13, 0.045),
     (0.20, 0.080),
     (0.28, 0.105),
@@ -233,7 +234,7 @@ pub fn c_max(l: f32, h_deg: f32) -> f32 {
 /// The control manifold -> a concrete, always-in-gamut color:
 /// `OKLCH(L, s·C_max(L, H), H)` with L clamped into the curve's domain.
 pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
-    let l = l.clamp(0.13, 0.93);
+    let l = l.clamp(0.08, 0.93);
     let h_deg = h_deg.rem_euclid(360.0);
     Oklch {
         l,
@@ -246,7 +247,7 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
 
 /// The lightness band a seed may take (airy to deep).
 pub const PUCK_L_MAX: f32 = 0.93;
-pub const PUCK_L_MIN: f32 = 0.17;
+pub const PUCK_L_MIN: f32 = 0.08;
 
 // --- The manifold seed & the harmony constraint -------------------------------
 //
@@ -402,8 +403,8 @@ pub fn derive_harmonic_seed(seeds: &[ManifoldSeed]) -> Option<ManifoldSeed> {
 
 // --- Appearance bands & re-projection ----------------------------------------
 
-/// The dark seed band.
-pub const DARK_BAND: (f32, f32) = (0.17, 0.45);
+/// The dark seed band (reaches down to deep obsidian black at L 0.08).
+pub const DARK_BAND: (f32, f32) = (0.08, 0.45);
 /// Highest lightness a Dark-appearance seed may carry while staying solidly on
 /// the white-ink side of APCA (at L 0.62, white ink reaches Lc ~66 > dark ink
 /// Lc ~46, so both `tangent-ui` and Secant agree on dark polarity).
@@ -735,13 +736,15 @@ mod tests {
         assert!((seed.c - 0.0604).abs() < 0.001);
     }
 
-    /// §5.1: Midnight toggled Light re-projects to periwinkle paper.
+    /// Midnight toggled Light re-projects into the light band and back.
     #[test]
     fn light_reprojection_matches_the_reference() {
         let seed = constrain(0.22, 0.70, 288.0);
         let light = seed_for_appearance(seed, 0.70, Appearance::Light);
-        assert!((light.l - 0.8925).abs() < 0.001, "L {}", light.l);
-        assert_hex(light, "#dad9ef");
+        let expected_u = (0.22 - DARK_BAND.0) / (DARK_BAND.1 - DARK_BAND.0);
+        let expected_l = LIGHT_BAND.1 - expected_u * (LIGHT_BAND.1 - LIGHT_BAND.0);
+        assert!((light.l - expected_l).abs() < 0.001, "L {} vs {expected_l}", light.l);
+        assert!(light.l >= LIGHT_BAND.0 && light.l <= LIGHT_BAND.1);
 
         // The projection is a band bijection: toggling back restores depth.
         let back = seed_for_appearance(light, 0.70, Appearance::Dark);

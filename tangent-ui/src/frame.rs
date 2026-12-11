@@ -717,9 +717,22 @@ pub fn set_window_wake(
     entry.window.frame_wake().set_target(target);
 }
 
-/// The host's occlusion fact; the Secant surfaces read it on each tick.
+/// The host's occlusion fact; the Secant surfaces read it on each tick and
+/// drop cached GPU textures immediately when hidden.
 pub fn set_window_visible(entry: &WindowEntry, visible: bool) {
     entry.window.set_visible(visible);
+    if !visible {
+        if let Some(overlay) = entry.secant_overlay()
+            && let Ok(mut overlay) = overlay.try_borrow_mut()
+        {
+            overlay.set_hidden();
+        }
+        if let Some(underlay) = entry.underlay.borrow().clone()
+            && let Ok(mut underlay) = underlay.try_borrow_mut()
+        {
+            underlay.set_hidden();
+        }
+    }
 }
 
 /// Drive one host frame: the root's facts advance, then the underlay and the
@@ -757,6 +770,12 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
     let Some(overlay) = entry.secant_overlay() else {
         return SurfaceReport::default();
     };
+    if !visible {
+        if let Ok(mut overlay) = overlay.try_borrow_mut() {
+            overlay.set_hidden();
+        }
+        return SurfaceReport::default();
+    }
     // What only the root holds, read before any borrow of the state.
     let facts = entry.frame.borrow().root_facts();
     let (paint_spec, content_frame) = {
@@ -838,14 +857,19 @@ fn run_root_requests(entry: &WindowEntry, requests: Vec<secant_sidebar::RootRequ
 /// The Secant underlay's tick, on facts captured after the overlay's frame
 /// wrote this tick's theme.
 fn tick_underlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
+    let visible = entry.window.is_visible();
     let Some(underlay) = entry.underlay.borrow().clone() else {
         return SurfaceReport::default();
     };
     // A re-entrant tick (nested run loop) skips rather than double-borrows;
     // the facts are still dirty on the next one.
     let Ok(mut underlay) = underlay.try_borrow_mut() else {
-        return SurfaceReport { next_vsync: true, ..SurfaceReport::default() };
+        return SurfaceReport { next_vsync: visible, ..SurfaceReport::default() };
     };
+    if !visible {
+        underlay.set_hidden();
+        return SurfaceReport::default();
+    }
     let (facts, paint) = {
         let state = entry.state.borrow();
         let theme = entry.theme_shared.borrow();
@@ -853,7 +877,7 @@ fn tick_underlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
         let paint = underlay::UnderlayPaint::new(&facts, &theme);
         (facts, paint)
     };
-    underlay.tick(facts, paint, now, entry.window.is_visible())
+    underlay.tick(facts, paint, now, true)
 }
 
 /// Host size/scale push, fanned out to both surfaces: the underlay's Metal
@@ -903,18 +927,30 @@ pub fn set_chrome_keyboard(entry: &WindowEntry, held: bool) {
 /// Install the host's space catalog: settle each window's picker preview
 /// against it, then repaint every window.
 pub fn publish_spaces(spaces: Vec<crate::state::Space>) {
-    WINDOWS.with(|windows| {
-        for entry in windows.borrow().entries() {
-            match entry.state.try_borrow_mut() {
-                Ok(mut state) => state.settle_space_theme_preview(&spaces),
-                // The preview stays until the picker closes; nothing
-                // presents it in another window either way.
-                Err(_) => log::warn!("publish_spaces: window state busy; preview not settled"),
-            }
+    let changed = BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        if browser.spaces == spaces {
+            return false;
         }
+        browser.spaces = spaces;
+        true
     });
-    BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
-    notify_all_windows();
+    WINDOWS.with(|windows| {
+        BROWSER.with(|browser| {
+            let spaces = &browser.borrow().spaces;
+            for entry in windows.borrow().entries() {
+                match entry.state.try_borrow_mut() {
+                    Ok(mut state) => state.settle_space_theme_preview(spaces),
+                    // The preview stays until the picker closes; nothing
+                    // presents it in another window either way.
+                    Err(_) => log::warn!("publish_spaces: window state busy; preview not settled"),
+                }
+            }
+        });
+    });
+    if changed {
+        notify_all_windows();
+    }
 }
 
 pub fn notify_all_windows() {

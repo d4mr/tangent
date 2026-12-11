@@ -267,7 +267,7 @@ fn ground(theme: &Theme, lift: f32, frost: bool) -> Paint {
 /// Make `el` a sheet of the cards' glass, `level` steps above the page.
 fn glazed(el: El, cx: &Cx, level: u8) -> El {
     let ground = ground(cx.theme(), 0.0, cx.frost_fallback());
-    el.squircle().clip().material(cx, Material::Thick).fill(ground).elevation(cx, level)
+    el.squircle().clip().material(cx, Material::Thick).fill(ground).floating(cx, level)
 }
 
 /// A card's shell: a dialog named by its heading.

@@ -43,7 +43,7 @@ step 0: host: the host opens the theme picker
 step 1: click Button "Light"
   took down true, up false
   event {"type":"haptic","pattern":"level_change"}
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#e2e4f2"],"grain":0.0,"appearance":1,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#d2d4e5"],"grain":0.0,"appearance":1,"translucency":0.0}
   names - Status "Midnight"
   names - Button "Light"
   names - Button "Dark" selected

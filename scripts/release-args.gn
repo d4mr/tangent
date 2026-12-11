@@ -17,6 +17,10 @@ is_component_build = false
 # override so a command-line flag cannot inject an arbitrary dylib into the
 # browser process.
 is_official_build = true
+# Chromium defaults this to false even for official non-Chrome-branded builds,
+# baking in testing/variations/fieldtrial_testing_config.json (+300 MB closed
+# renderer retention and startup Finch churn).
+disable_fieldtrial_testing_config = true
 
 # Unlike the dev build's symbol_level = 0, release needs enough symbols to
 # symbolicate crash reports. Raising this materially increases link time.

@@ -303,7 +303,6 @@ void TangentBrowserView::OnPresentationRefreshed(
   RebindExtensionActionsToDisplayedProfile();
   tabs_projection_->SyncTabs();
   tabs_projection_->SyncPeeks();
-  tabs_projection_->SyncSavedTabs();
 }
 
 void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {

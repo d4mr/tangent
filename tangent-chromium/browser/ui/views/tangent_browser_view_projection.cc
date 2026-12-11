@@ -46,7 +46,10 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
     return;
   }
   displayed_loading_observer_->ObserveDisplayedContents(displayed);
-  OnDisplayedLoadingChanged(TangentContentEngine::IsLoading(displayed), false);
+  const bool loading = TangentContentEngine::IsLoading(displayed);
+  if (loading != last_loading_) {
+    OnDisplayedLoadingChanged(loading, false);
+  }
 }
 
 void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
@@ -148,6 +151,15 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
     return;
   }
   Profile* profile = DisplayedProfile();
+  const std::string profile_key =
+      profile ? ProfileRuntimeKey(profile) : std::string();
+  // Same-profile tab switches do not change the bound profile's controllers,
+  // keybindings, app menus, or reading list — only refresh toolbar actions.
+  if (!profile_key.empty() && reading_list_profile_key_ == profile_key &&
+      (!profile->IsRegularProfile() || reading_list_bridge_)) {
+    extensions_->SyncActions();
+    return;
+  }
 
   // This method is the profile-bound feature seam for a viewport. A space
   // switch does not recreate the visible Browser, so every per-profile service
@@ -176,8 +188,6 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
     FollowDisplayedProfileForAppMenus(profile);
   }
 
-  const std::string profile_key =
-      profile ? ProfileRuntimeKey(profile) : std::string();
   if (reading_list_profile_key_ != profile_key ||
       (profile && profile->IsRegularProfile() && !reading_list_bridge_)) {
     reading_list_bridge_.reset();

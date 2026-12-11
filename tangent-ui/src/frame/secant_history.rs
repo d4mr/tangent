@@ -235,7 +235,7 @@ pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window
         .squircle()
         .clip()
         .material(cx, secant_kit::Material::Thick)
-        .elevation(cx, 4)
+        .floating(cx, 4)
         .press_keeps_focus()
         .on_press_down(|_| {})
         .child(search_row)

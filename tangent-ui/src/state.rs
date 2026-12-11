@@ -382,7 +382,7 @@ pub type PeekPresentationCallback = extern "C" fn(
     plate_argb: u32,
 );
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub key: TabKey,
     pub title: String,
@@ -448,7 +448,7 @@ impl SplitLayout {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Space {
     pub id: Uuid,
     pub name: String,
@@ -467,7 +467,7 @@ pub struct Space {
 /// A tab saved in a profile's BookmarkModel: listed, not loaded. Each window
 /// receives a multi-profile union for swipe neighbors; the sidebar filters it
 /// by `space_id`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SavedTab {
     /// The row's complete identity: owning profile, owning space, row UUID,
     /// validated at ingress, so a row cannot exist without one.
@@ -656,7 +656,7 @@ impl From<FavoriteTile> for VisibleTab {
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
 /// `badge` reflects the active tab.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionAction {
     pub id: String,
     pub title: String,
@@ -669,7 +669,7 @@ pub struct ExtensionAction {
 
 /// An installed extension for the displayed space's profile, powering Tangent's
 /// native Secant-rendered `tangent://extensions` page.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledExtension {
     pub id: String,
     pub name: String,
@@ -682,26 +682,6 @@ pub struct InstalledExtension {
     pub is_unpacked: bool,
     pub can_disable: bool,
     pub can_uninstall: bool,
-}
-
-impl PartialEq for InstalledExtension {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.name == other.name
-            && self.version == other.version
-            && self.description == other.description
-            && self.enabled == other.enabled
-            && self.pinned == other.pinned
-            && self.has_action == other.has_action
-            && self.is_unpacked == other.is_unpacked
-            && self.can_disable == other.can_disable
-            && self.can_uninstall == other.can_uninstall
-            && match (&self.icon_png, &other.icon_png) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.bytes() == b.bytes(),
-                (None, None) => true,
-                _ => false,
-            }
-    }
 }
 
 /// Chromium's third-party-cookie control for one site
@@ -771,7 +751,7 @@ pub struct SiteControls {
 
 /// An entry in the profile's Reading List (Chromium's synced ReadingListModel,
 /// bridged over FFI). Newest-first as pushed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingListEntry {
     pub url: String,
     pub title: String,
@@ -800,7 +780,7 @@ pub struct HistoryPanel {
 /// the in-flight set. `kind` is the host's human-readable label ("Zip
 /// Archive", "PDF", ...); `id` is the stable DownloadItem id echoed back in
 /// open/remove/command events.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadRow {
     pub filename: String,
     pub kind: String,
@@ -1121,7 +1101,7 @@ pub struct PaletteSuggestion {
 
 /// Latest controllable media session across Tangent's permanent tab hosts.
 /// Chromium remains authoritative; this is a per-window read-only projection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaStatus {
     pub key: TabKey,
     pub title: String,
@@ -1141,7 +1121,7 @@ pub struct MediaStatus {
 
 /// Projection for a RemoteActive presentation. The tab's live contents is
 /// attached to another viewport; the chrome owns this window's empty island.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RemoteActiveOverlay {
     pub target: TabTarget,
     pub title: String,

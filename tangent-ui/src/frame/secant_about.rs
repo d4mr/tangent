@@ -577,7 +577,7 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .squircle()
         .clip()
         .material(cx, Material::Thick)
-        .elevation(cx, 5)
+        .floating(cx, 5)
         .role(Role::Dialog)
         .label("About Tangent")
         .child(identity)

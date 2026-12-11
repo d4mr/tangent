@@ -323,7 +323,8 @@ void ShowInWaitingWindow(std::string viewport_id,
 // its own space's host.
 base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
     NavigateParams* params,
-    const BrowserWindowInterface* named) {
+    const BrowserWindowInterface* named,
+    bool force_new_window) {
   Profile* profile = params->initiating_profile;
   if (profile->IsOffTheRecord()) {
     params->browser = chrome::OpenEmptyWindow(
@@ -337,22 +338,26 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
   }
   const std::string profile_key = ProfileRuntimeKey(profile);
   std::vector<WaitingWindow>& waiting = WaitingWindows();
-  const auto joined =
-      std::ranges::find(waiting, profile_key, &WaitingWindow::profile_key);
-  if (joined != waiting.end()) {
-    return OpenInSpace(params,
-                       {joined->viewport_id, joined->space_id, profile_key});
+  if (!force_new_window) {
+    const auto joined =
+        std::ranges::find(waiting, profile_key, &WaitingWindow::profile_key);
+    if (joined != waiting.end()) {
+      return OpenInSpace(params,
+                         {joined->viewport_id, joined->space_id, profile_key});
+    }
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const std::string space_id = service->LastUsedSpaceId(profile_key);
   // A named window still committing its first space (a link that launched
   // Tangent) shows the open instead of a second window.
-  std::string viewport_id = ViewportIdOf(named);
+  std::string viewport_id = force_new_window ? std::string() : ViewportIdOf(named);
   VLOG(1) << "tangent-diag: windowless open waits for space " << space_id
           << " in " << (viewport_id.empty() ? "a new window" : viewport_id);
+  BrowserWindowInterface* new_viewport = nullptr;
   if (viewport_id.empty() && !space_id.empty()) {
-    viewport_id = ViewportIdOf(chrome::OpenEmptyWindow(
-        profile, /*should_trigger_session_restore=*/false));
+    new_viewport = chrome::OpenEmptyWindow(
+        profile, /*should_trigger_session_restore=*/false);
+    viewport_id = ViewportIdOf(new_viewport);
   }
   if (space_id.empty() || viewport_id.empty()) {
     LOG(ERROR) << "tangent-diag: windowless open dropped; profile "
@@ -364,12 +369,24 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
       viewport_id, space_id,
       base::BindOnce(
           [](std::string viewport_id, workspace::SelectionOutcome outcome) {
+            if (!WaitingFor(viewport_id)) {
+              return;
+            }
             base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
                 FROM_HERE, base::BindOnce(&ShowInWaitingWindow,
                                           std::move(viewport_id), outcome));
           },
           viewport_id));
-  return OpenInSpace(params, {viewport_id, space_id, profile_key});
+  if (service->CommittedSpaceId(viewport_id) == space_id) {
+    std::erase_if(waiting, [&](const WaitingWindow& w) {
+      return w.viewport_id == viewport_id;
+    });
+  }
+  auto handle = OpenInSpace(params, {viewport_id, space_id, profile_key});
+  if (force_new_window && new_viewport) {
+    params->browser = new_viewport;
+  }
+  return handle;
 }
 
 }  // namespace
@@ -396,18 +413,55 @@ content::WebContents* DisplayedContentsForProfile(Profile* profile) {
   return context ? context->contents.get() : nullptr;
 }
 
+BrowserWindowInterface* VisibleWindowForContents(
+    content::WebContents* contents,
+    BrowserWindowInterface* fallback) {
+  if (!fallback || !IsInternalBrowser(fallback)) {
+    return fallback;
+  }
+  Profile* profile = fallback->GetProfile();
+  if (contents && profile) {
+    if (const base::Uuid* uuid = TangentTabId::Get(contents)) {
+      const std::string viewport_id =
+          TangentWorkspaceService::GetInstance()->DisplayingViewportId(
+              ProfileRuntimeKey(profile), uuid->AsLowercaseString());
+      if (Browser* viewport =
+              viewport_id.empty()
+                  ? nullptr
+                  : DisplayContextRegistry::GetInstance()->ViewportBrowserById(
+                        viewport_id)) {
+        return viewport;
+      }
+    }
+  }
+  if (BrowserWindowInterface* viewport =
+          WindowShowingProfile(profile, /*include_related=*/false)) {
+    return viewport;
+  }
+  return fallback;
+}
+
 base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
     NavigateParams* params) {
   CHECK(params);
-  CHECK(IsTabDisposition(params->disposition));
+  const bool new_window =
+      params->disposition == WindowOpenDisposition::NEW_WINDOW;
+  CHECK(new_window || IsTabDisposition(params->disposition));
   Profile* profile = params->initiating_profile;
   const BrowserWindowInterface* named = params->browser;
   params->browser = nullptr;
   params->navigated_or_inserted_contents = nullptr;
+  if (new_window) {
+    if (params->window_action == NavigateParams::WindowAction::kNoAction) {
+      params->window_action = NavigateParams::WindowAction::kShowWindow;
+    }
+    return OpenWhenAWindowShows(params, /*named=*/nullptr,
+                                /*force_new_window=*/true);
+  }
   const std::optional<DisplayContext> shown =
       ContextShowing(profile, /*include_related=*/false, named);
   if (!shown) {
-    return OpenWhenAWindowShows(params, named);
+    return OpenWhenAWindowShows(params, named, /*force_new_window=*/false);
   }
   return OpenInSpace(
       params, {shown->viewport_id, shown->space_id, shown->profile_key});
@@ -415,6 +469,10 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
 
 bool IsWindowlessTabOpen(const NavigateParams& params,
                          bool window_can_open_tabs) {
+  if (params.disposition == WindowOpenDisposition::NEW_WINDOW) {
+    return params.initiating_profile &&
+           !params.initiating_profile->IsOffTheRecord();
+  }
   if (!IsTabDisposition(params.disposition)) {
     return false;
   }

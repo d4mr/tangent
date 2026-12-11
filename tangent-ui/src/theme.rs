@@ -2423,7 +2423,7 @@ mod tests {
         }
         // Sweep extreme depths (including legacy mid-band L=0.55 under Light!)
         for appearance in [Appearance::Light, Appearance::Dark] {
-            for l in [0.17_f32, 0.45, 0.55, 0.62, 0.68, 0.72, 0.82, 0.93] {
+            for l in [0.08_f32, 0.17, 0.45, 0.55, 0.62, 0.68, 0.72, 0.82, 0.93] {
                 for h_deg in [15.0_f32, 85.0, 145.0, 235.0, 280.0] {
                     for translucency in [0.0_f32, 0.75, 1.0] {
                         let space = SpaceTheme {
@@ -2542,7 +2542,7 @@ mod tests {
         let mut midnight = SpaceTheme::default_dark();
         midnight.appearance = Appearance::Light;
         let theme = Theme::resolve(&midnight);
-        assert_hexish(theme.frame_base, "#e2e4f2");
+        assert_hexish(theme.frame_base, "#d2d4e5");
         assert_eq!(theme.frame_stops.len(), 1, "still flat under Light");
         assert!(relative_luminance(theme.frame_base) > 0.5);
         // Overlays flip to the dark end of the manifold; text ink darkens.

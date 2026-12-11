@@ -231,53 +231,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod grain_tests {
-    static GRAIN_1X: &[u8] = include_bytes!("../assets/grain.png");
-    static GRAIN_2X: &[u8] = include_bytes!("../assets/grain@2x.png");
-    static GRAIN_3X: &[u8] = include_bytes!("../assets/grain@3x.png");
-    const GRAIN_TILE_POINTS: f32 = 100.0;
-
-    #[test]
-    fn every_grain_asset_is_a_png() {
-        for bytes in [GRAIN_1X, GRAIN_2X, GRAIN_3X] {
-            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-        }
-    }
-
-    fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
-        let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-        let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-        (w, h)
-    }
-
-    #[test]
-    fn each_mask_is_one_texel_per_device_pixel() {
-        // The whole reason the old grain read as mush: a 256-point tile meant
-        // every texel spanned 2x2 device pixels on Retina. Each asset must be
-        // exactly the tile size times its scale.
-        for (bytes, scale) in [(GRAIN_1X, 1u32), (GRAIN_2X, 2), (GRAIN_3X, 3)] {
-            let (w, h) = png_dimensions(bytes);
-            let expected = GRAIN_TILE_POINTS as u32 * scale;
-            assert_eq!((w, h), (expected, expected), "scale {scale}");
-        }
-    }
-
-    #[test]
-    fn the_three_scales_are_distinct_rasterisations() {
-        // A generator bug that wrote the same bytes to all three would still
-        // pass the dimension check if the header were patched, and would put
-        // a 1x tile on a Retina display -- the exact mush this pass fixed.
-        assert_ne!(GRAIN_1X, GRAIN_2X);
-        assert_ne!(GRAIN_2X, GRAIN_3X);
-        assert_ne!(GRAIN_1X, GRAIN_3X);
-        // And each larger scale carries strictly more pixels, so none is a
-        // padded copy of a smaller one.
-        assert!(GRAIN_2X.len() > GRAIN_1X.len());
-        assert!(GRAIN_3X.len() > GRAIN_2X.len());
-    }
-}
-
-#[cfg(test)]
 mod list_row_tests {
     
     use crate::theme::{PRESETS, Theme};

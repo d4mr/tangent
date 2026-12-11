@@ -9,12 +9,12 @@ config("client_config") {
   defines = []
   if (tangent_crash_report_url != "") {
     defines +=
-        [ "TANGENT_CRASH_REPORT_URL=\\\"${tangent_crash_report_url}\\\"" ]
+        [ "TANGENT_CRASH_REPORT_URL=\"${tangent_crash_report_url}\"" ]
   }
   if (tangent_crash_reporting_enabled) {
     defines += [ "TANGENT_CRASH_REPORTING_ENABLED=1" ]
   }
   if (tangent_release_version != "") {
-    defines += [ "TANGENT_RELEASE_VERSION=\\\"${tangent_release_version}\\\"" ]
+    defines += [ "TANGENT_RELEASE_VERSION=\"${tangent_release_version}\"" ]
   }
 }

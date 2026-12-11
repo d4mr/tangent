@@ -525,7 +525,7 @@ pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) ->
         .radius(model.radius)
         .squircle()
         .material(cx, secant_kit::Material::Thick)
-        .elevation(cx, 3)
+        .floating(cx, 3)
         .opacity(picker.visibility)
         .children(parts);
     // No backdrop, so a press outside the panel still lands on what is under

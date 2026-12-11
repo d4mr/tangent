@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/no_destructor.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/favicon/core/favicon_service.h"
@@ -80,6 +82,14 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   if (!IsBitmapSafeForIngest(source, ImageIngestKind::kFavicon)) {
     return {};
   }
+  const uint64_t cache_key =
+      (static_cast<uint64_t>(source.getGenerationID()) << 1) |
+      (dark_background ? 1u : 0u);
+  static base::NoDestructor<std::unordered_map<uint64_t, std::vector<uint8_t>>>
+      png_cache;
+  if (auto it = png_cache->find(cache_key); it != png_cache->end()) {
+    return it->second;
+  }
   double luminance = 0.0;
   double luminance_sq = 0.0;
   double chroma = 0.0;
@@ -149,7 +159,12 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   if (!png || !png->size()) {
     return {};
   }
-  return std::vector<uint8_t>(png->begin(), png->end());
+  std::vector<uint8_t> bytes(png->begin(), png->end());
+  if (png_cache->size() >= 128) {
+    png_cache->clear();
+  }
+  png_cache->emplace(cache_key, bytes);
+  return bytes;
 }
 
 TangentFaviconController::TangentFaviconController(TangentBrowserView* view)

@@ -197,33 +197,20 @@ void TangentTabsProjection::SyncTabs() {
       continue;
     }
     TabStripModel* space_model = space_host->tab_strip_model();
-    std::vector<std::string> live_tab_ids;
-    live_tab_ids.reserve(space_model->count());
-    for (int index = 0; index < space_model->count(); ++index) {
-      content::WebContents* contents = space_model->GetWebContentsAt(index);
-      if (!contents || contents->IsBeingDestroyed()) {
-        continue;
-      }
-      live_tab_ids.push_back(
-          TangentTabId::GetOrCreate(contents).AsLowercaseString());
-    }
-    // Identity validity is C++'s own business and stays here: a host model
-    // that lists the same TangentTabId twice is a corrupt authority, not a
-    // rendering question. What used to follow -- filtering this list down to
-    // the Today SECTION by joining it against the space's saved rows -- has
-    // moved to Rust. That rule ("a live tab with a durable row renders only
-    // under Saved") is product logic with no Chromium content, and computing
-    // it here meant shipping a conclusion instead of a fact. See
-    // GpuiSavedTabInfo::tab_id.
-    CHECK_EQ(
-        std::set<std::string>(live_tab_ids.begin(), live_tab_ids.end()).size(),
-        live_tab_ids.size())
-        << "duplicate TangentTabId in space host " << space_id;
+    const std::array<uint8_t, 16> space_id_bytes =
+        UuidBytesFromString(space_id);
+    const size_t space_start = tabs.size();
     for (int model_index = 0; model_index < space_model->count();
          ++model_index) {
-      append_tab(space_model, model_index,
-                 UuidBytesFromString(space.id.value()),
+      append_tab(space_model, model_index, space_id_bytes,
                  space.profile_key.value());
+    }
+    // Identity validity stays in C++: a host model that lists the same
+    // TangentTabId twice is a corrupt authority.
+    std::set<std::array<uint8_t, 16>> seen_ids;
+    for (size_t i = space_start; i < tabs.size(); ++i) {
+      CHECK(seen_ids.insert(tabs[i].id).second)
+          << "duplicate TangentTabId in space host " << space_id;
     }
   }
 

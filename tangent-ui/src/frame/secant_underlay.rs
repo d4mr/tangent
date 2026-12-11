@@ -133,16 +133,32 @@ impl SecantUnderlay {
     /// One host tick, after the overlay's frame: draw if the window is on
     /// screen and the facts changed or a present is owed.
     pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
+        let visible = visible && !self.layer.is_occluded();
         self.schedule.set_visible(visible);
+        if !visible {
+            self.layer.trim();
+            return super::SurfaceReport::default();
+        }
         self.ui.set_reduced_motion(super::anim::reduce_motion());
         let tick = if self.schedule.wants(&facts, now) {
             self.ui.provide(paint_spec);
             let presented = self.layer.present(&mut self.ui, now);
+            if presented {
+                // Underlay paints a single full-window gradient + plate on
+                // resize/theme/peek; drop the full-window staging texture once
+                // copied into the drawable.
+                self.layer.trim();
+            }
             self.schedule.done(facts, presented, now, self.ui.wake_in())
         } else {
             Tick::Clean
         };
         report(tick, self.schedule.demand(now))
+    }
+
+    pub(crate) fn set_hidden(&mut self) {
+        self.schedule.set_visible(false);
+        self.layer.trim();
     }
 
     /// Take the layer off the host view (the window is going away).

@@ -375,8 +375,8 @@ fn filter_menu(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, kinds: &[(Opt
         .padding(model.xs)
         .radius(model.radius_panel)
         .squircle()
-        .material(cx, secant_kit::Material::Regular)
-        .elevation(cx, 3)
+        .material(cx, secant_kit::Material::Thick)
+        .floating(cx, 3)
         .role(Role::Menu)
         .label(lib::LIBRARY_FILTER_LABEL);
     for (pick, count) in kinds {

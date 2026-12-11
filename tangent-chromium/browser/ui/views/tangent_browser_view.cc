@@ -510,9 +510,11 @@ void TangentBrowserView::FinishStartupInitialization() {
   // ONCE here; it fills an untouched viewport only and never stomps a
   // selection the user already made. From the first commit on, the workspace
   // service's presentation map is the only runtime authority.
-  const std::string startup_default_space_id = StartupDefaultSpaceId();
-  if (!startup_default_space_id.empty()) {
-    HandleSpaceSelected(startup_default_space_id, /*startup_default=*/true);
+  if (ActiveSpaceIdString().empty()) {
+    const std::string startup_default_space_id = StartupDefaultSpaceId();
+    if (!startup_default_space_id.empty()) {
+      HandleSpaceSelected(startup_default_space_id, /*startup_default=*/true);
+    }
   }
   InvalidateLayout();
 }

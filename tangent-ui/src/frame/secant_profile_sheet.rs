@@ -122,7 +122,7 @@ pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -
         .radius(model.radius)
         .squircle()
         .fill(paint(model.fill))
-        .elevation(cx, 3)
+        .floating(cx, 3)
         .child(text(PROFILE_SHEET_TITLE).font_size(model.title).weight(700.0).ink(Ink::Primary).decorative())
         .child(el().height(model.gap).decorative())
         .child(text(PROFILE_SHEET_NOTE).font_size(model.text).ink(Ink::Quiet).decorative())

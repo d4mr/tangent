@@ -6265,6 +6265,80 @@ EDITS = [
         "BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_DISABLED_BY_DEFAULT);\n",
         "Tangent: forms are not described to Google's Autofill server",
     ),
+    # Tangent renders 100% of top chrome and the command palette in Secant, so
+    # Chromium's hidden Top-Chrome WebUI toolbar, omnibox popups, and WebUI
+    # preloader are never shown. Disabling them avoids spawning a dedicated
+    # --top-chrome-webui renderer process (~115 MB) and 6 unused WebContents per
+    # launch (3 on the viewport + 3 on the hidden space-host browser).
+    (
+        "chrome/browser/ui/ui_features.cc",
+        "bool IsProcessOverheadExperimentActive() {\n"
+        "  return base::FeatureList::IsEnabled(\n"
+        "      features::kWebUIToolbarProcessOverheadExperiment);\n"
+        "}\n",
+        "bool IsProcessOverheadExperimentActive() {\n"
+        "  // Tangent: Secant owns top chrome; short-circuit every WebUI toolbar check.\n"
+        "  return true;\n"
+        "}\n",
+        "Tangent: Secant owns top chrome; short-circuit every WebUI toolbar check.",
+    ),
+    (
+        "chrome/browser/ui/ui_features.cc",
+        "BASE_FEATURE(kPreloadTopChromeWebUI, base::FEATURE_ENABLED_BY_DEFAULT);\n",
+        "// Tangent: Secant owns top chrome; never preload Chromium Top-Chrome WebUI.\n"
+        "BASE_FEATURE(kPreloadTopChromeWebUI, base::FEATURE_DISABLED_BY_DEFAULT);\n",
+        "Tangent: Secant owns top chrome; never preload Chromium Top-Chrome WebUI.",
+    ),
+    (
+        "chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc",
+        "bool IsFeatureEnabled() {\n"
+        "  return base::FeatureList::IsEnabled(features::kPreloadTopChromeWebUI);\n"
+        "}\n",
+        "bool IsFeatureEnabled() {\n"
+        "  // Tangent: never preload unused Top-Chrome WebUIs.\n"
+        "  return false;\n"
+        "}\n",
+        "Tangent: never preload unused Top-Chrome WebUIs.",
+    ),
+    (
+        "chrome/browser/ui/omnibox/omnibox_next_features.cc",
+        "BASE_FEATURE(kWebUIOmniboxPopup, ENABLED);\n"
+        "\n"
+        "// If enabled, Omnibox popup will transition to AI-Mode with the compose-box\n"
+        "// panel taking up the whole of the popup, covering the location bar completely.\n"
+        "BASE_FEATURE(kWebUIOmniboxAimPopup, ENABLED);\n"
+        "\n"
+        "// If enabled, the Omnibox Popup will enable a different UI state when on a\n"
+        "// webpage.\n"
+        "BASE_FEATURE(kWebUIOmniboxSimplification, ENABLED);\n",
+        "// Tangent: Secant's command palette replaces Chromium's WebUI omnibox popups.\n"
+        "BASE_FEATURE(kWebUIOmniboxPopup, DISABLED);\n"
+        "BASE_FEATURE(kWebUIOmniboxAimPopup, DISABLED);\n"
+        "BASE_FEATURE(kWebUIOmniboxSimplification, DISABLED);\n",
+        "Tangent: Secant's command palette replaces Chromium's WebUI omnibox popups.",
+    ),
+    (
+        "chrome/browser/ui/omnibox/omnibox_next_features.cc",
+        "bool IsWebUIOmniboxPopupEnabled() {\n"
+        "  return base::FeatureList::IsEnabled(internal::kWebUIOmniboxPopup);\n"
+        "}\n",
+        "bool IsWebUIOmniboxPopupEnabled() {\n"
+        "  // Tangent: Secant owns the omnibox.\n"
+        "  return false;\n"
+        "}\n",
+        "Tangent: Secant owns the omnibox.",
+    ),
+    (
+        "chrome/browser/ui/omnibox/omnibox_next_features.cc",
+        "bool IsAimPopupFeatureEnabled() {\n"
+        "  return base::FeatureList::IsEnabled(internal::kWebUIOmniboxAimPopup);\n"
+        "}\n",
+        "bool IsAimPopupFeatureEnabled() {\n"
+        "  // Tangent: Secant owns the omnibox.\n"
+        "  return false;\n"
+        "}\n",
+        "bool IsAimPopupFeatureEnabled() {\n  // Tangent: Secant owns the omnibox.",
+    ),
     # key rule for the five Safe Browsing senders that still built
     # their URL from the raw key: no request carries "dummytoken".
     (
@@ -6473,6 +6547,72 @@ EDITS = [
         "    return;\n"
         "  }\n",
         "tangent::MaybeOpenContextMenuLinkInSplit(",
+    ),
+    # Resolve hidden space/favorites host Browsers to the visible viewport
+    # displaying the target so CDP Browser.getWindowForTarget / setWindowBounds
+    # address the on-screen window.
+    (
+        "chrome/browser/devtools/protocol/browser_handler.cc",
+        '#include "chrome/browser/ui/tabs/tab_strip_model.h"\n',
+        '#include "chrome/browser/ui/tabs/tab_strip_model.h"\n'
+        '#include "tangent/browser/workspace/windowless_open.h"\n',
+        "tangent/browser/workspace/windowless_open.h",
+    ),
+    (
+        "chrome/browser/devtools/protocol/browser_handler.cc",
+        "  if (!found_browser) {\n"
+        "    return Response::ServerError(\"Browser window not found\");\n"
+        "  }\n"
+        "\n"
+        "  ui::BaseWindow* window = found_browser->GetWindow();\n",
+        "  if (!found_browser) {\n"
+        "    return Response::ServerError(\"Browser window not found\");\n"
+        "  }\n"
+        "  found_browser = tangent::VisibleWindowForContents(web_contents, found_browser);\n"
+        "\n"
+        "  ui::BaseWindow* window = found_browser->GetWindow();\n",
+        "tangent::VisibleWindowForContents(",
+    ),
+    # Cap hidden-tab saved compositor frames at 4 and cull idle frames after
+    # 30s (stock keeps 10 frames for 5 minutes, hoarding ~140 MB of GPU RAM).
+    (
+        "components/viz/client/frame_eviction_manager.cc",
+        "#else\n"
+        "    return std::min<size_t>(\n"
+        "        5, 2 + (base::SysInfo::AmountOfTotalPhysicalMemory().InMiB() / 256));\n"
+        "#endif\n"
+        "  }();\n"
+        "  return baseline;\n"
+        "}\n"
+        "\n"
+        "size_t CalculateTargetMaxSavedFrames(size_t baseline,\n"
+        "                                     base::MemoryLimit memory_limit) {\n"
+        "  // Scale the baseline capacity so that 100% memory limit corresponds to\n"
+        "  // 2x baseline capacity, and 50% corresponds to 1x baseline capacity.\n"
+        "  return std::max(baseline, memory_limit.Scale(baseline * 2));\n"
+        "}\n",
+        "#else\n"
+        "    // Tangent: cap hidden saved compositor frames at 4 (instead of 5..10) so\n"
+        "    // recent tab switches stay warm without hoarding 10 Retina IOSurfaces.\n"
+        "    return 4;\n"
+        "#endif\n"
+        "  }();\n"
+        "  return baseline;\n"
+        "}\n"
+        "\n"
+        "size_t CalculateTargetMaxSavedFrames(size_t baseline,\n"
+        "                                     base::MemoryLimit memory_limit) {\n"
+        "  return std::max<size_t>(1, memory_limit.Scale(baseline));\n"
+        "}\n",
+        "Tangent: cap hidden saved compositor frames at 4",
+    ),
+    (
+        "components/viz/client/frame_eviction_manager.h",
+        "  static constexpr base::TimeDelta kPeriodicCullingDelay = base::Minutes(5);\n",
+        "  // Tangent: cull idle unlocked hidden frames after 30s instead of 5 min so\n"
+        "  // settled multi-tab sessions reclaim GPU memory promptly.\n"
+        "  static constexpr base::TimeDelta kPeriodicCullingDelay = base::Seconds(30);\n",
+        "Tangent: cull idle unlocked hidden frames after 30s",
     ),
 ]
 

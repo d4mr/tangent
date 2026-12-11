@@ -1167,51 +1167,12 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
     return 0;
   }
 
-  // tangent-ui bootstraps its wgpu device with a throwaway probe surface on
-  // this view before creating the real renderer, leaving a stale opaque
-  // CAMetalLayer UNDER the renderer's layer (added last). Drop everything but
-  // the renderer's layer or the transparent web-content hole shows the stale
-  // black layer instead of the content behind the view.
-  NSArray<CALayer*>* gpui_sublayers = [[gpui_view layer] sublayers];
-  while ([gpui_sublayers count] > 1) {
-    [[gpui_sublayers objectAtIndex:0] removeFromSuperlayer];
-    gpui_sublayers = [[gpui_view layer] sublayers];
-  }
-
-  // Attach the paint-only underlay surface to the same GPUI window (shared
-  // state, no input, destroyed with the window). Then repeat the probe-layer
-  // hygiene above for THIS view: the renderer's CAMetalLayer must be the only
-  // sublayer, or a stale opaque probe layer under it would show through the
-  // window's transparent regions. A no-op when the process-wide wgpu device
-  // was already bootstrapped by create_window (no second probe) and while the
-  // Rust attach is still the logged stub (no sublayers at all).
+  // Attach the paint-only underlay surface (shared state, no input, destroyed
+  // with the window). Secant's HostLayer::attach creates each CAMetalLayer with
+  // presentsWithTransaction already configured (TANGENT_PRESENT_WITH_TRANSACTION=0
+  // opts out), so neither probe-layer cleanup nor post-hoc reconfiguration is
+  // needed here.
   g_api.window_attach_underlay(handle, (__bridge void*)underlay_view);
-  NSArray<CALayer*>* underlay_sublayers = [[underlay_view layer] sublayers];
-  while ([underlay_sublayers count] > 1) {
-    [[underlay_sublayers objectAtIndex:0] removeFromSuperlayer];
-    underlay_sublayers = [[underlay_view layer] sublayers];
-  }
-
-  const char* present_env = getenv("TANGENT_PRESENT_WITH_TRANSACTION");
-  const bool present_with_transaction =
-      !present_env || std::string_view(present_env) != "0";
-  int metal_layers = 0;
-  for (NSView* surface_view in @[ gpui_view, underlay_view ]) {
-    for (CALayer* layer in [[surface_view layer] sublayers]) {
-      if ([layer isKindOfClass:[CAMetalLayer class]]) {
-        static_cast<CAMetalLayer*>(layer).presentsWithTransaction =
-            present_with_transaction;
-        ++metal_layers;
-      }
-    }
-  }
-  VLOG(1) << "GPUI Metal layers present with the CA transaction: "
-          << present_with_transaction << " (" << metal_layers
-          << " CAMetalLayer(s) found; the overlay's must be one of them)";
-  if (metal_layers == 0) {
-    LOG(ERROR) << "GPUI overlay: no CAMetalLayer under the host view at "
-                  "bridge init; presentsWithTransaction NOT applied";
-  }
 
   TangentGpuiHostView* host_view = static_cast<TangentGpuiHostView*>(gpui_view);
   host_view.tangentHandle = handle;
@@ -1361,6 +1322,12 @@ void ObserveWindowVisibilityGpuiMac(
   }
   g_window_visibility_observers[[NSValue
       valueWithPointer:reinterpret_cast<void*>(handle)]] = tokens;
+  // Sync initial occlusion state so a window opened already occluded (behind
+  // another app, on another Space, or under a locked display) enters kOccluded
+  // immediately instead of waiting for a change notification that never fires.
+  on_visibility_changed.Run(
+      !ns_window.miniaturized &&
+      (ns_window.occlusionState & NSWindowOcclusionStateVisible));
 }
 
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {

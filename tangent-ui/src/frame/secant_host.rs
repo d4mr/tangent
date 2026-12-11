@@ -215,18 +215,26 @@ impl HostLayer {
             // kCALayerWidthSizable | kCALayerHeightSizable: follow the view.
             let _: () = msg_send![&*layer, setAutoresizingMask: (1u32 << 1) | (1u32 << 4)];
             let _: () = msg_send![&*layer, setContentsScale: scale as f64];
+            let with_transaction = std::env::var_os("TANGENT_PRESENT_WITH_TRANSACTION")
+                .is_none_or(|v| v != "0");
+            let _: () = msg_send![&*layer, setPresentsWithTransaction: with_transaction];
             let _: () = msg_send![host_layer, addSublayer: &*layer];
-            layer
+            (layer, with_transaction)
         };
+        let (layer, with_transaction) = layer;
         let context = context()?;
         // Safety: a valid CAMetalLayer, retained by `self` for as long as
         // the surface lives (declared after it, so dropped after it).
+        // Two drawables suffice (one on screen, one being drawn) and save one
+        // full-window Retina Metal drawable per surface; setting transaction
+        // pacing up front avoids a second surface.configure on the first frame.
         let surface = unsafe {
-            Surface::from_core_animation_layer_in(
+            Surface::from_core_animation_layer_with_pacing(
                 &context,
                 Retained::as_ptr(&layer).cast_mut().cast(),
                 pixels(width, scale),
                 pixels(height, scale),
+                Pacing { drawables: 2, transaction: with_transaction, ..Pacing::default() },
             )
         }?;
         Ok(Self { size: (width, height, scale), surface, layer })
@@ -289,6 +297,16 @@ impl HostLayer {
     /// Forget a host texture and its hold on the `IOSurface`.
     pub(crate) fn remove_texture(&mut self, texture: &secant::prelude::ExternalTexture) {
         self.surface.remove_texture(texture);
+    }
+
+    /// Release cached staging and offscreen GPU textures (when hidden or static).
+    pub(crate) fn trim(&mut self) {
+        self.surface.trim();
+    }
+
+    /// Whether the backing window is currently occluded off-screen.
+    pub(crate) fn is_occluded(&self) -> bool {
+        self.surface.is_occluded()
     }
 
     /// Take the layer off the host view (the window is going away).

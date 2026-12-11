@@ -161,7 +161,7 @@ pub(crate) fn backdrop_under_color(theme: &Theme) -> [f32; 3] {
         return [r, g, b];
     }
     let t = theme.backdrop_lightness.clamp(0.0, 1.0);
-    let host = 0.18 + (0.85 - 0.18) * t;
+    let host = 0.06 + (0.85 - 0.06) * t;
     [r * a + host * (1.0 - a), g * a + host * (1.0 - a), b * a + host * (1.0 - a)]
 }
 
@@ -1833,12 +1833,22 @@ impl SecantOverlay {
     /// `visible` is the host's occlusion fact: off screen nothing draws.
     pub(crate) fn tick(&mut self, paint_spec: OverlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
         let Self { root, schedule, layer, .. } = self;
+        let visible = visible && !layer.is_occluded();
         schedule.set_visible(visible);
+        if !visible {
+            layer.trim();
+            return super::SurfaceReport::default();
+        }
         if root.follow_reduce_motion() {
             schedule.invalidate();
         }
         let tick = tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now));
         report(tick, schedule.demand(now))
+    }
+
+    pub(crate) fn set_hidden(&mut self) {
+        self.schedule.set_visible(false);
+        self.layer.trim();
     }
 
     /// Give the surface the window's captured page. New pixels in place are

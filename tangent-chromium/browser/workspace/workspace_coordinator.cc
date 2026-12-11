@@ -45,6 +45,25 @@ bool PromotionReceiptMatches(const PeekPromotionReceipt &receipt,
          receipt.native_verified;
 }
 
+bool DrivesHostActivation(const WorkspaceState &state,
+                          const ViewportRecord &viewport) {
+  if (viewport.focused) {
+    return true;
+  }
+  if (!viewport.committed_space_id) {
+    return false;
+  }
+  return std::ranges::none_of(
+      state.Snapshot().viewports, [&](const ViewportRecord &other) {
+        return other.id != viewport.id &&
+               other.committed_space_id == viewport.committed_space_id &&
+               (other.focused ||
+                other.last_focus_rank > viewport.last_focus_rank ||
+                (other.last_focus_rank == viewport.last_focus_rank &&
+                 other.id.value() < viewport.id.value()));
+      });
+}
+
 } // namespace
 
 void SpaceHostBackend::PrepareSpaceForRebind(const SpaceId &space_id,
@@ -3159,7 +3178,8 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   // split collapses back to Single the same way.
   const DisplayedTab *displayed = viewport->active_displayed_tab();
   const bool keep_displayed =
-      displayed && (!viewport->focused || displayed->is_favorite);
+      displayed &&
+      (!DrivesHostActivation(state_, *viewport) || displayed->is_favorite);
   const std::optional<TabId> preferred_tab =
       keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
   // A focused fallback (the displayed tab closed and Chromium activated a
@@ -4946,7 +4966,7 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
   // pane).
   const DisplayedTab *displayed =
       viewport ? viewport->active_displayed_tab() : nullptr;
-  if (!viewport || !viewport->focused || !displayed) {
+  if (!viewport || !displayed || !DrivesHostActivation(state_, *viewport)) {
     return;
   }
   if (displayed->is_favorite) {

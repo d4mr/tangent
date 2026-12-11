@@ -292,8 +292,8 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
             .padding(model.md)
             .radius(model.panel_radius)
             .squircle()
-            .material(cx, secant_kit::Material::Regular)
-            .elevation(cx, 3)
+            .material(cx, secant_kit::Material::Thick)
+            .floating(cx, 3)
             .opacity(0.0)
             .group_hover(INFO_GROUP, |s| s.opacity(1.0))
             .pass_through()
@@ -397,8 +397,8 @@ fn profile_menu(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>, open: bool, ar
         .padding(model.sm)
         .radius(model.panel_radius)
         .squircle()
-        .material(cx, secant_kit::Material::Regular)
-        .elevation(cx, 3)
+        .material(cx, secant_kit::Material::Thick)
+        .floating(cx, 3)
         .role(Role::Menu)
         .label(ftux::DRAFT_PROFILE_MENU_LABEL);
     for (key, name, chosen) in &model.draft.profiles {

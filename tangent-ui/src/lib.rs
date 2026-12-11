@@ -1579,7 +1579,11 @@ ffi_window_list_setter! {
             // second half of that boundary: a push already in flight when the
             // seal lands must not deposit another profile's titles, URLs and
             // favicon bytes in this window's memory.
-            state.tabs = state.sealed_tabs_only(list);
+            let next = state.sealed_tabs_only(list);
+            if state.tabs == next {
+                return false;
+            }
+            state.tabs = next;
             state.prune_tab_selection();
             true
         }
@@ -1654,12 +1658,19 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
                         name: c_str_to_string(profile.name),
                     })
                     .collect();
-                BROWSER.with(|browser| {
+                let default_profile_key = c_str_to_string(default_profile_key);
+                let changed = BROWSER.with(|browser| {
                     let mut browser = browser.borrow_mut();
+                    if browser.profiles == profiles && browser.default_profile_key == default_profile_key {
+                        return false;
+                    }
                     browser.profiles = profiles;
-                    browser.default_profile_key = c_str_to_string(default_profile_key);
+                    browser.default_profile_key = default_profile_key;
+                    true
                 });
-                frame::notify_all_windows();
+                if changed {
+                    frame::notify_all_windows();
+                }
             },
         )
     }
@@ -2022,7 +2033,11 @@ ffi_window_list_setter! {
     fn tangent_gpui_window_set_saved_tabs(tabs: *const SavedTabInfo, count: usize)
         => parse |tab| parse_saved_row(tab),
         assign |state, list| {
-            state.saved_tabs = state.durable_only_rows(list);
+            let next = state.durable_only_rows(list);
+            if state.saved_tabs == next {
+                return false;
+            }
+            state.saved_tabs = next;
             // Prune collapse state for folders that no longer exist so the
             // per-window set can't grow without bound across syncs.
             let folder_ids: std::collections::HashSet<crate::state::SavedKey> = state
@@ -2049,7 +2064,11 @@ ffi_window_list_setter! {
             is_read: e.is_read,
         }),
         assign |state, list| {
-            state.reading_list = state.durable_only_rows(list);
+            let next = state.durable_only_rows(list);
+            if state.reading_list == next {
+                return false;
+            }
+            state.reading_list = next;
             true
         }
 }
@@ -2126,6 +2145,9 @@ ffi_window_list_setter! {
     fn tangent_gpui_window_set_active_downloads(rows: *const DownloadRowInfo, count: usize)
         => parse |row| download_row_from_ffi(row),
         assign |state, list| {
+            if state.active_downloads == list {
+                return false;
+            }
             state.active_downloads = list;
             true
         }
@@ -2143,6 +2165,9 @@ ffi_window_list_setter! {
             pinned: a.pinned,
         }),
         assign |state, list| {
+            if state.extension_actions == list {
+                return false;
+            }
             state.extension_actions = list;
             true
         }
@@ -2611,7 +2636,11 @@ ffi_window_setter! {
     fn tangent_gpui_window_set_sidebar_width(width: f64) => |state| {
         // Whole logical pixels (frame/sidebar.rs update_sidebar_resize): the
         // strip and the reported page edge must be one edge.
-        state.sidebar_width = crate::ui_types::px((width as f32).round().clamp(160.0, 420.0));
+        let next = crate::ui_types::px((width as f32).round().clamp(160.0, 420.0));
+        if state.sidebar_width == next {
+            return false;
+        }
+        state.sidebar_width = next;
         // Reflow web content to the new island after the setter releases the
         // state borrow, like `tangent_gpui_window_resized`.
         state.content_bounds_report_pending = true;
@@ -2994,7 +3023,7 @@ ffi_window_setter! {
             Some(m) => (m.duration_ms, m.position_ms, m.playback_rate, m.position_updated_at),
             None => (0, 0, 0.0, None),
         };
-        state.media = Some(crate::state::MediaStatus {
+        let next = Some(crate::state::MediaStatus {
             key,
             title: c_str_to_string(title),
             playing,
@@ -3006,6 +3035,10 @@ ffi_window_setter! {
             playback_rate,
             position_updated_at,
         });
+        if state.media == next {
+            return false;
+        }
+        state.media = next;
         true
     }
 }
@@ -3038,8 +3071,13 @@ ffi_window_setter! {
         if url.is_null() {
             return false;
         }
-        state.url_text = c_str_to_string(url);
-        state.security_level = crate::state::SecurityLevel::from_host(security_level);
+        let url = c_str_to_string(url);
+        let level = crate::state::SecurityLevel::from_host(security_level);
+        if state.url_text == url && state.security_level == level {
+            return false;
+        }
+        state.url_text = url;
+        state.security_level = level;
         true
     }
 }
@@ -3713,11 +3751,15 @@ ffi_window_setter! {
         } else {
             c_str_to_string(title)
         };
-        state.ghost = Some(crate::state::RemoteActiveOverlay {
+        let next = Some(crate::state::RemoteActiveOverlay {
             target,
             title,
             favicon_png: copy_png(favicon_png, favicon_png_len),
         });
+        if state.ghost == next {
+            return false;
+        }
+        state.ghost = next;
         true
     }
 }
@@ -3725,8 +3767,7 @@ ffi_window_setter! {
 ffi_window_setter! {
     /// Hide the ghost viewport (a tab is active in this window again).
     fn tangent_gpui_window_clear_ghost() => |state| {
-        state.ghost = None;
-        true
+        state.ghost.take().is_some()
     }
 }
 

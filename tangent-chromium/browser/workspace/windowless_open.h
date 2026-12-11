@@ -41,6 +41,13 @@ BrowserWindowInterface* WindowShowingProfile(Profile* profile,
 // displays nothing.
 content::WebContents* DisplayedContentsForProfile(Profile* profile);
 
+// If `fallback` is a hidden internal host browser (space or favorites host),
+// returns the visible viewport window currently displaying `contents` (or
+// showing `fallback`'s profile). Otherwise returns `fallback`.
+BrowserWindowInterface* VisibleWindowForContents(
+    content::WebContents* contents,
+    BrowserWindowInterface* fallback);
+
 // Whether Navigate() must hand `params` to RouteWindowlessOpen: a tab
 // disposition whose Browser stock code would choose by profile, because the
 // open names no Browser, names a viewport shell, or names one that cannot
