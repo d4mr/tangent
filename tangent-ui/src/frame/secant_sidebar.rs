@@ -3276,6 +3276,17 @@ mod drag_drop_tests {
         hover_at(&mut root, &paint, file, 2.0);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         let [x, y, w, h] = file;
+        test_frame::take_events();
+        for down in [true, false] {
+            root.ui().input(Input::PointerButton {
+                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down, clicks: 1, modifiers: Modifiers::NONE,
+            });
+        }
+        root.layout(paint.clone(), 1028.0, 800.0, 2.655);
+        let events = test_frame::take_events();
+        assert_eq!(events.iter().filter(|e| e.contains("downloads_context_requested") && e.contains("14")).count(), 1);
+        assert!(!events.iter().any(|e| e.contains("downloads_open")));
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         for down in [true, false] {
             root.ui().input(Input::PointerButton {
                 x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,

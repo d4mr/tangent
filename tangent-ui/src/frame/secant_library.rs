@@ -96,6 +96,13 @@ pub(super) fn on_down(el: El, handler: impl Fn(&mut Act) + 'static) -> El {
     })
 }
 
+/// Secant resolves secondary click and Control-click alike. Only a row
+/// identity crosses the bridge. The native menu resolves its file again.
+pub(super) fn download_context(host: &Rc<Host>, id: u32) -> impl Fn(&mut Act, secant::Pointer) + 'static {
+    let host = host.clone();
+    move |_, _| host.emit(crate::host_event::HostEvent::DownloadsContextRequested { id })
+}
+
 fn ask(host: &Rc<Host>, press: LibraryPress) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     move |_| host.request(RootRequest::Library(press.clone()))
@@ -548,7 +555,7 @@ fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, 
         // Room for the controls laid over it.
         .child(el().size(controls_room + between + remove_room, REMOVE));
     line = if armed { line.fill(paint(model.active)) } else { line.hover(move |s| s.fill(hover.clone())) };
-    let line = on_down(line, ask(host, LibraryPress::Open(id)));
+    let line = on_down(line, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id));
     // The controls sit over the row, not in it: a named row is read as one
     // control, which would hide them.
     let mut over = stack().fill_width().height(48.0).group(&group).child(line);
@@ -680,7 +687,7 @@ fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, ki
     if armed {
         tile = tile.child(el().fill_width().fill_height().radius(model.radius_lg).border(2.0, paint(model.accent)).decorative());
     }
-    on_down(tile, ask(host, LibraryPress::Open(id)))
+    on_down(tile, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id))
 }
 
 // ---------------------------------------------------------------------------
@@ -1266,7 +1273,7 @@ fn download_row(
     } else {
         line.hover(move |s| s.fill(hv.clone()))
     };
-    let line = on_down(line, ask(host, LibraryPress::Open(id)));
+    let line = on_down(line, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id));
 
     let mut over = stack().fill_width().height(50.0).group(&group).child(line);
     if !commands.is_empty() {
@@ -1395,6 +1402,6 @@ fn media_tile(
     if armed {
         card = card.border(2.0, paint(model.accent));
     }
-    on_down(card, ask(host, LibraryPress::Open(id)))
+    on_down(card, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id))
 }
 

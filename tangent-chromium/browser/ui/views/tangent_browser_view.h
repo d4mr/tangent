@@ -915,6 +915,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsOpened(const base::DictValue& event);
   void OnEventDownloadsClosed(const base::DictValue& event);
   void OnEventDownloadsQuery(const base::DictValue& event);
+  void OnEventDownloadsContextRequested(const base::DictValue& event);
   void OnEventDownloadsOpen(const base::DictValue& event);
   void OnEventDownloadsRemove(const base::DictValue& event);
   void OnEventDownloadsShowMore(const base::DictValue& event);

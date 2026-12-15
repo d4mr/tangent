@@ -1819,6 +1819,19 @@ void TangentBrowserView::OnEventDownloadsQuery(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventDownloadsContextRequested(
+    const base::DictValue& event) {
+  const auto id = event.FindInt("id");
+  if (id && *id > 0 && downloads_controller_) {
+    // Capture the item before yielding. File lookup also keeps the native
+    // menu's nested run loop outside the Secant input callback.
+    downloads_controller_->PrepareFileMenu(
+        static_cast<uint32_t>(*id),
+        base::BindOnce(&TangentContextMenus::ShowDownloadMenu,
+                       context_menus_->GetWeakPtr()));
+  }
+}
+
 void TangentBrowserView::OnEventDownloadsOpen(const base::DictValue& event) {
   std::optional<int> id = event.FindInt("id");
   if (id && downloads_controller_) {

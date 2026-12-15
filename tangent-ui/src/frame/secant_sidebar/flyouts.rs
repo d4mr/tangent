@@ -256,6 +256,7 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         list = list.child(
             row()
                 .key(format!("recent-{id}"))
+                .on_context_menu(secant_library::download_context(host, id))
                 .fill_width()
                 .height(FILE_ROW)
                 .align(Align::Center)

@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_util.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -32,6 +33,7 @@
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "base/values.h"
@@ -198,6 +200,39 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, HistoryLoadsBeforeFirstTransfer) {
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return manager()->IsManagerInitialized(); }));
   EXPECT_TRUE(Downloads().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, FileMenuRechecksBindingAndHidesOnlyHistory) {
+  DownloadTestFileActivityObserver chooser(view_->DisplayedProfile());
+  chooser.EnableFileChooser(true);
+  manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+      embedded_test_server()->GetURL("/pdf/test.pdf"),
+      TRAFFIC_ANNOTATION_FOR_TESTS));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto items = Downloads();
+    return items.size() == 1 && items.front()->GetState() == DownloadItem::COMPLETE;
+  }));
+  using Menu = TangentDownloadsController::FileMenu;
+  using Action = TangentDownloadsController::FileAction;
+  const uint32_t id = Downloads().front()->GetId();
+  const auto path = Downloads().front()->GetTargetFilePath();
+  auto* controller = view_->downloads_controller_for_testing();
+  base::test::TestFuture<Menu> first;
+  controller->PrepareFileMenu(id, first.GetCallback());
+  Menu stale = first.Take();
+  EXPECT_EQ(stale.copy_label, u"Copy PDF");
+  EXPECT_FALSE(stale.open_label.empty());
+  controller->RebindProfile(nullptr);
+  controller->RebindProfile(view_->DisplayedProfile());
+  std::move(stale.execute).Run(Action::kHide);
+  ASSERT_TRUE(manager()->GetDownload(id));
+
+  base::test::TestFuture<Menu> second;
+  controller->PrepareFileMenu(id, second.GetCallback());
+  std::move(second.Take().execute).Run(Action::kHide);
+  EXPECT_FALSE(manager()->GetDownload(id));
+  base::ScopedAllowBlockingForTesting allow;
+  EXPECT_TRUE(base::PathExists(path));
 }
 
 // Exercise the viewer button itself. A successful file-picker write alone

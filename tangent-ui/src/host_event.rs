@@ -206,6 +206,9 @@ pub enum HostEvent {
         id: u32,
         command: DownloadCommand,
     },
+    DownloadsContextRequested {
+        id: u32,
+    },
     DownloadsOpen {
         id: u32,
     },

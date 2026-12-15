@@ -14,6 +14,7 @@
 
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "tangent/browser/ui/views/tangent_downloads_controller.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/menus/simple_menu_model.h"
 
@@ -46,6 +47,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   TangentContextMenus& operator=(const TangentContextMenus&) = delete;
   ~TangentContextMenus() override;
 
+  void ShowDownloadMenu(TangentDownloadsController::FileMenu menu);
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(workspace::SavedTarget target);
   void ShowSavedTabContextMenu(workspace::SavedTarget target);
@@ -131,6 +133,8 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
   std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
+  base::OnceCallback<void(TangentDownloadsController::FileAction)>
+      download_action_;
   bool menu_command_executed_ = false;
   std::string menu_target_space_id_;
   workspace::ProfileKey menu_target_space_profile_key_;

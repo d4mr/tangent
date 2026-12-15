@@ -675,6 +675,39 @@ void TangentContextMenus::RunContextMenu(
                                 ui::mojom::MenuSourceType::kMouse);
 }
 
+void TangentContextMenus::ShowDownloadMenu(
+    TangentDownloadsController::FileMenu menu) {
+  using Action = TangentDownloadsController::FileAction;
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  auto add = [&](Action action, const std::u16string& label) {
+    model->AddItem(static_cast<int>(action), label);
+  };
+  menu_disabled_commands_.clear();
+  const bool file = !menu.copy_label.empty();
+  if (file) {
+    add(Action::kCopy, menu.copy_label);
+    model->AddSeparator(ui::NORMAL_SEPARATOR);
+    if (menu.messages) {
+      add(Action::kMessages, u"Send via iMessage");
+    }
+    if (menu.air_drop) {
+      add(Action::kAirDrop, u"AirDrop");
+    }
+    if (menu.messages || menu.air_drop) {
+      model->AddSeparator(ui::NORMAL_SEPARATOR);
+    }
+    add(Action::kOpen, menu.open_label);
+    add(Action::kReveal, u"Show in Finder");
+    model->AddSeparator(ui::NORMAL_SEPARATOR);
+  }
+  add(Action::kHide, u"Hide from Tangent");
+  if (file) {
+    add(Action::kTrash, u"Move to Trash");
+  }
+  download_action_ = std::move(menu.execute);
+  RunContextMenu(std::move(model));
+}
+
 void TangentContextMenus::ShowSpaceContextMenu(const std::string& space_id) {
   TangentWorkspaceService* const service =
       TangentWorkspaceService::GetInstance();
@@ -1538,6 +1571,14 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
   menu_command_executed_ = true;
   if (multi_tab_menu_ && command_id >= kMultiTabCopy) {
     ExecuteMultiTabCommand(command_id);
+    return;
+  }
+  using FileAction = TangentDownloadsController::FileAction;
+  if (command_id >= static_cast<int>(FileAction::kCopy) &&
+      command_id <= static_cast<int>(FileAction::kTrash)) {
+    if (download_action_) {
+      std::move(download_action_).Run(static_cast<FileAction>(command_id));
+    }
     return;
   }
   const auto resolve_menu_tab = [this]() {

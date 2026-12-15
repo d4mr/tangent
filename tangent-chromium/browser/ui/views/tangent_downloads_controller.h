@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -74,6 +75,19 @@ class TangentDownloadsController
   // `id` only while ActionsFor(item) carries its bit, else refuses.
   void HandleDownloadsCommand(uint32_t id, Command command);
 
+  // The menu owns a single-use action scoped to this profile binding.
+  // File operations are available only for a safe, complete, regular file.
+  enum class FileAction { kCopy = 960, kMessages, kAirDrop, kOpen, kReveal,
+                          kHide, kTrash };
+  struct FileMenu {
+    std::u16string copy_label;
+    std::u16string open_label;
+    bool messages = false;
+    bool air_drop = false;
+    base::OnceCallback<void(FileAction)> execute;
+  };
+  void PrepareFileMenu(uint32_t id, base::OnceCallback<void(FileMenu)> ready);
+
   // Shrinks the Library page so a test can page with a handful of downloads.
   void SetPageSizeForTesting(size_t page_size);
 
@@ -90,6 +104,7 @@ class TangentDownloadsController
                            download::DownloadItem* item) override;
 
  private:
+  struct FileTarget;
   content::DownloadManager* download_manager() const;
 
   // Re-pushes the Library list for the retained query and page count.
