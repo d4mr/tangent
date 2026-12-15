@@ -481,6 +481,16 @@ index c8c2b05..ec01623 100644
          delegate_->CreateHistoricalSplit(split_id);
        }
      }
+@@ -5526,6 +5526,9 @@
+     split_indices.emplace_back(GetIndexOfTab(tab));
+   }
+ 
++  // Replacing an inactive member adds its new index at the end. It
++  // can precede another surviving member in a split of three or more.
++  std::ranges::sort(split_indices);
+   // Insert the active index into the sorted `indices`.
+   auto position =
+       lower_bound(split_indices.begin(), split_indices.end(), active_index());
 diff --git a/chrome/browser/ui/tabs/split_tab_metrics.cc b/chrome/browser/ui/tabs/split_tab_metrics.cc
 index d2d3a1d..0d62579 100644
 --- a/chrome/browser/ui/tabs/split_tab_metrics.cc
@@ -518,3 +528,116 @@ index 6382385..61ecb82 100644
  
    const int last_active_index =
        GetIndexOfLastActiveTab(tab_strip_model, split_id);
+diff --git a/components/bookmarks/browser/model_loader.cc b/components/bookmarks/browser/model_loader.cc
+--- a/components/bookmarks/browser/model_loader.cc
++++ b/components/bookmarks/browser/model_loader.cc
+@@ -6,12 +6,14 @@
+ 
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/hash/hash.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_string_value_serializer.h"
++#include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/numerics/clamped_math.h"
+ #include "base/synchronization/waitable_event.h"
+@@ -328,15 +330,15 @@
+ 
+   // Decode local-or-syncable bookmarks.
+   {
+-    const StorageFileReadConfig local_or_syncable_storage_file_read_config =
++    StorageFileReadConfig local_or_syncable_storage_file_read_config =
+         DetermineStorageFileReadConfig(local_or_syncable_file_path,
+                                        encrypted_local_or_syncable_file_path);
+-    const StorageFileEncryptionType local_or_syncable_encryption_type =
++    StorageFileEncryptionType local_or_syncable_encryption_type =
+         local_or_syncable_storage_file_read_config
+             .primary_source_encryption_type;
+     std::string sync_metadata_str;
+     int64_t max_node_id = 0;
+-    const base::expected<std::string, metrics::BookmarksFileLoadResult>
++    base::expected<std::string, metrics::BookmarksFileLoadResult>
+         json_string = ReadFile(encryptor, local_or_syncable_encryption_type,
+                                local_or_syncable_encryption_type ==
+                                        StorageFileEncryptionType::kEncrypted
+@@ -345,6 +347,34 @@
+                                metrics::StorageFileForUma::kLocalOrSyncable);
+     base::expected<base::DictValue, metrics::BookmarksFileLoadResult>
+         root_dict = json_string.and_then(DeserializeStringToDict);
++    // Tangent development builds can inherit a dual-written bookmark store
++    // from a different mock keychain. A present encrypted file need not be
++    // readable. Prefer it whenever it loads, even if the tree is empty.
++    // Never substitute a stale mirror for a real keychain or account store.
++    const bool try_local_mirror =
++        !root_dict.has_value() &&
++        local_or_syncable_encryption_type == StorageFileEncryptionType::kEncrypted &&
++        (root_dict.error() == metrics::BookmarksFileLoadResult::kDecryptionFailed ||
++         root_dict.error() == metrics::BookmarksFileLoadResult::kJSONParsingFailed) &&
++        ShouldWriteBookmarksToSecondaryFileOnDisk() &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch("use-mock-keychain") &&
++        base::PathExists(local_or_syncable_file_path);
++    if (try_local_mirror) {
++      OnFileLoaded(metrics::StorageFileForUma::kLocalOrSyncable,
++                   local_or_syncable_encryption_type,
++                   local_or_syncable_storage_file_read_config,
++                   root_dict.error());
++      LOG(WARNING) << "Tangent local bookmarks: encrypted read failed ("
++                   << static_cast<int>(root_dict.error())
++                   << "), trying the dual-write mirror";
++      local_or_syncable_encryption_type = StorageFileEncryptionType::kClearText;
++      local_or_syncable_storage_file_read_config = {
++          local_or_syncable_encryption_type, /*is_clear_text_fallback=*/true};
++      json_string = ReadFile(encryptor, local_or_syncable_encryption_type,
++                             local_or_syncable_file_path,
++                             metrics::StorageFileForUma::kLocalOrSyncable);
++      root_dict = json_string.and_then(DeserializeStringToDict);
++    }
+     BookmarkCodec codec;
+     if (!root_dict.has_value()) {
+       OnFileLoaded(metrics::StorageFileForUma::kLocalOrSyncable,
+@@ -374,7 +404,11 @@
+                    local_or_syncable_encryption_type,
+                    local_or_syncable_storage_file_read_config,
+                    metrics::BookmarksFileLoadResult::kSuccess);
+-      if (local_or_syncable_storage_file_read_config.is_clear_text_fallback) {
++      if (try_local_mirror) {
++        // Preserve both originals. Only a subsequent real bookmark edit
++        // should replace an unreadable store via the normal dual writer.
++        LOG(WARNING) << "Tangent local bookmarks: loaded dual-write mirror";
++      } else if (local_or_syncable_storage_file_read_config.is_clear_text_fallback) {
+         // We were supposed to use the encrypted file but it is missing.
+         // Recreate it on a different task after model loading is complete.
+         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+--- a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+@@ -115,13 +115,17 @@
+     const std::vector<tabs::TabInterface*> tabs_in_split =
+         split_data->ListTabs();
+ 
+-    int tab_index_in_split = std::distance(
+-        tabs_in_split.begin(),
+-        std::find(tabs_in_split.begin(), tabs_in_split.end(), tab));
+-    title = l10n_util::GetStringFUTF16(
+-        GetAccessibleTabLabelFormatStringForSplit(
+-            split_data->visual_data()->split_layout(), tab_index_in_split),
+-        title);
++    // Left/right and top/bottom labels only describe a pair. Keep each
++    // tab's own accessible title in larger Tangent splits.
++    if (tabs_in_split.size() == 2) {
++      int tab_index_in_split = std::distance(
++          tabs_in_split.begin(),
++          std::find(tabs_in_split.begin(), tabs_in_split.end(), tab));
++      title = l10n_util::GetStringFUTF16(
++          GetAccessibleTabLabelFormatStringForSplit(
++              split_data->visual_data()->split_layout(), tab_index_in_split),
++          title);
++    }
+   }
+ 
+   if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
