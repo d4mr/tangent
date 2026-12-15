@@ -734,7 +734,7 @@ index 94d977b..b55f990 100644
    if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
      PrefService* local_state = g_browser_process->local_state();
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
-index e9687f7..90af02e 100644
+index e9687f7..0fad760 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
 @@ -4,6 +4,8 @@
@@ -746,7 +746,18 @@ index e9687f7..90af02e 100644
  #include <stddef.h>
  
  #include <optional>
-@@ -819,16 +821,8 @@ void StartupBrowserCreator::LaunchBrowser(
+@@ -320,7 +322,9 @@ StartupProfileMode GetStartupProfileMode(
+     return StartupProfileMode::kBrowserWindow;
+   }
+ 
+-  return ProfilePicker::GetStartupMode();
++  // Tangent's picker is disabled. A plain launch with several profiles
++  // must still open a window for the last-used profile.
++  return StartupProfileMode::kBrowserWindow;
+ }
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -819,16 +823,8 @@ void StartupBrowserCreator::LaunchBrowser(
  
    if (!IsSilentLaunchEnabled(command_line, profile)) {
  #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -765,7 +776,7 @@ index e9687f7..90af02e 100644
  #endif
  
      // `TopChromeWebUIProfile` exists by now, and the startup window does not.
-@@ -916,6 +910,16 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+@@ -916,6 +912,16 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
  #endif  // BUILDFLAG(IS_CHROMEOS)
    }
  
@@ -782,7 +793,7 @@ index e9687f7..90af02e 100644
    // `last_opened_profiles` will be empty in the following circumstances:
    // - This is the first launch. `profile` is the initial profile.
    // - The user exited the browser by closing all windows for all profiles.
-@@ -924,7 +928,7 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+@@ -924,7 +930,7 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
    //   `profile` is the last used incognito profile. Restoring it will create a
    //   browser window for the corresponding original profile.
    // - All of the last opened profiles fail to initialize.
@@ -791,7 +802,7 @@ index e9687f7..90af02e 100644
      if (CanOpenProfileOnStartup(profile_info)) {
        Profile* profile_to_open = profile->IsGuestSession()
                                       ? profile->GetPrimaryOTRProfile(
-@@ -983,7 +987,8 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+@@ -983,7 +989,8 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
  #endif  // BUILDFLAG(IS_CHROMEOS)
    }
    ProcessLastOpenedProfiles(command_line, cur_dir, process_startup,
@@ -801,7 +812,7 @@ index e9687f7..90af02e 100644
  }
  
  // static
-@@ -1804,22 +1809,13 @@ StartupProfilePathInfo GetStartupProfilePath(
+@@ -1804,22 +1811,13 @@ StartupProfilePathInfo GetStartupProfilePath(
              .mode = StartupProfileMode::kBrowserWindow};
    }
  

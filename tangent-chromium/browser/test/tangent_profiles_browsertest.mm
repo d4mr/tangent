@@ -3,6 +3,7 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/workspace/profile_key.h"
@@ -143,6 +144,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(second->GetPath(), expected);
   auto* third = CreateProfile(u"Third");
   ASSERT_TRUE(third);
+  // A plain launch must bypass Chromium's inert picker, even when the
+  // preference is on. The initial ID remains fixed as the last-used ID moves.
+  auto* local_state = g_browser_process->local_state();
+  local_state->SetBoolean(prefs::kBrowserShowProfilePickerOnStartup, true);
+  profiles::SetLastUsedProfile(second->GetBaseName());
+  const auto startup = GetStartupProfilePath(
+      base::FilePath(), base::CommandLine(base::CommandLine::NO_PROGRAM),
+      /*ignore_profile_picker=*/false);
+  EXPECT_EQ(startup.mode, StartupProfileMode::kBrowserWindow);
+  EXPECT_EQ(startup.path, second->GetPath());
+  EXPECT_EQ(InitialProfileDirectory(), doomed.BaseName());
   const auto root = manager->user_data_dir();
   ASSERT_TRUE(base::WriteFile(root.AppendASCII("retired-id"), profile_key_));
   for (Profile* profile : {second, third}) {
