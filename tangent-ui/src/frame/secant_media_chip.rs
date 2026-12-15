@@ -36,7 +36,9 @@ const EXPAND_IN_DURATION: f64 = 0.22;
 const EXPAND_OUT_DURATION: f64 = 0.16;
 const HOVER_OUT_GRACE: f64 = 0.05;
 const CARD_RADIUS: f32 = 10.0;
-const PLAY_PAUSE_SIZE: f32 = 15.0;
+// Equal end slots keep the transport centered on the card in every mute state.
+const END_SLOT: f32 = 26.0;
+const PLAY_PAUSE_SIZE: f32 = 18.0;
 const SPEAKER_SIZE: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -304,7 +306,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     };
     let art_slot = column()
         .key("media-artwork-slot")
-        .size(22.0, 22.0)
+        .size(END_SLOT, END_SLOT)
         .align(Align::Center)
         .justify(Justify::Center)
         .decorative()
@@ -377,7 +379,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             cx,
             model,
             "media-mute",
-            26.0,
+            END_SLOT,
             SPEAKER_SIZE,
             Some(glyph(if muted { Glyph::SpeakerMuted } else { Glyph::Speaker })),
             if muted { Ink::Primary } else { Ink::Quiet },
@@ -391,7 +393,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             btn
         }
     } else {
-        disabled_icon_slot("media-mute", 26.0, SPEAKER_SIZE, Some(glyph(Glyph::Speaker)))
+        disabled_icon_slot("media-mute", END_SLOT, SPEAKER_SIZE, Some(glyph(Glyph::Speaker)))
     };
 
     let transport = row()
@@ -687,6 +689,8 @@ mod tests {
         let compact_play = ui.rect_of_key("media-play-pause").expect("play");
         let compact_next = ui.rect_of_key("media-next").expect("next");
         let compact_mute = ui.rect_of_key("media-mute").expect("mute");
+        let center_x = |rect: [f32; 4]| rect[0] + rect[2] * 0.5;
+        assert_eq!(center_x(compact_play), center_x(compact_card), "transport centered on the card");
         assert!((compact_card[3] - COMPACT_HEIGHT).abs() < 0.01);
         assert!(ui.rect_of_key("media-pip").is_none(), "PiP hidden at rest");
 
