@@ -143,4 +143,25 @@ bool OffersCheck(Phase phase, bool sparkle_can_check) {
   return false;
 }
 
+
+bool MatchesNoticeAction(std::string_view phase,
+                         std::string_view build,
+                         std::string_view expected_build,
+                         std::string_view action) {
+  if (build.empty() || build != expected_build) {
+    return false;
+  }
+  if (phase == "installed") {
+    return action == "acknowledge";
+  }
+  return (phase == PhaseName(Phase::kAvailable) &&
+          (action == "download" || action == "dismiss")) ||
+         (phase == PhaseName(Phase::kReadyOnQuit) &&
+          (action == "restart" || action == "dismiss"));
+}
+
+bool InstalledStagedBuild(std::string_view installed, std::string_view staged) {
+  return !staged.empty() && installed == staged;
+}
+
 }  // namespace tangent::updater

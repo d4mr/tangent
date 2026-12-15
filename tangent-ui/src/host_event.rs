@@ -209,6 +209,7 @@ pub enum HostEvent {
     DownloadsOpen {
         id: u32,
     },
+    UpdateNotice { build: String, action: String },
     DownloadsOpened,
     DownloadsQuery {
         query: String,

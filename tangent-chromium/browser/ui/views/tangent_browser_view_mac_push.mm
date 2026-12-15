@@ -5,6 +5,7 @@
 // and handed to the loaded bridge (tangent_gpui_bridge_mac_internal.h).
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/update/tangent_updater_mac.h"
 #include "tangent/browser/webkit/tangent_content_engine_core.h"
 
 #import <Cocoa/Cocoa.h>
@@ -493,6 +494,12 @@ void SetSiteControlsGpuiMac(uintptr_t handle,
 void EndSiteControlsGpuiMac(uintptr_t handle) {
   CallWindow(handle, &TangentGpuiApi::window_set_site_controls,
              static_cast<const TangentSiteControlsInfo*>(nullptr));
+}
+
+void SetUpdateNoticeGpuiMac(uintptr_t handle, const updater::Notice& notice) {
+  CallWindow(handle, &TangentGpuiApi::window_set_update_notice,
+             notice.phase.c_str(), notice.build.c_str(), notice.version.c_str(),
+             notice.notes.c_str());
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {

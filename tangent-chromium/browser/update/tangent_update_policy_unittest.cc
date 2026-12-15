@@ -21,6 +21,25 @@ LaunchFacts Eligible() {
   return facts;
 }
 
+TEST(TangentUpdatePolicyTest, NoticePressCannotChangeMeaningBetweenWindows) {
+  EXPECT_TRUE(MatchesNoticeAction("available", "12", "12", "download"));
+  EXPECT_FALSE(MatchesNoticeAction("ready-on-quit", "12", "12", "download"));
+  EXPECT_FALSE(MatchesNoticeAction("ready-on-quit", "13", "12", "restart"));
+  EXPECT_TRUE(MatchesNoticeAction("ready-on-quit", "12", "12", "restart"));
+  EXPECT_FALSE(MatchesNoticeAction("available", "12", "12", "restart"));
+  EXPECT_FALSE(MatchesNoticeAction("installed", "12", "12", "restart"));
+  EXPECT_FALSE(MatchesNoticeAction("installed", "12", "12", "dismiss"));
+  EXPECT_TRUE(MatchesNoticeAction("installed", "12", "12", "acknowledge"));
+  EXPECT_FALSE(MatchesNoticeAction("", "", "", "restart"));
+}
+
+TEST(TangentUpdatePolicyTest, CompletionNeedsTheExactStagedBuild) {
+  EXPECT_FALSE(InstalledStagedBuild("", ""));
+  EXPECT_FALSE(InstalledStagedBuild("12", ""));
+  EXPECT_FALSE(InstalledStagedBuild("12", "13"));
+  EXPECT_TRUE(InstalledStagedBuild("13", "13"));
+}
+
 TEST(TangentUpdatePolicyTest, FullyConfiguredBrowserIsEligible) {
   EXPECT_EQ(Refusal::kNone, EvaluateLaunch(Eligible()));
 }

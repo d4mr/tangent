@@ -861,6 +861,10 @@ void SetSiteControlsPushCallbackForTesting(
 void SetZoomPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t, int, bool)> callback);
 // Local hour (0–23) for the empty-state greeting; 255 leaves the fallback.
+namespace updater {
+struct Notice;
+}
+void SetUpdateNoticeGpuiMac(uintptr_t handle, const updater::Notice& notice);
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour);
 // Page theme color (0xRRGGBBAA; 0 alpha = none) tinting the URL strip.
 void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba);

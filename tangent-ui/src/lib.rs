@@ -2292,6 +2292,31 @@ ffi_window_list_setter! {
 }
 
 ffi_window_setter! {
+    /// Borrowed, NUL-terminated strings, copied during the call.
+    fn tangent_gpui_window_set_update_notice(
+        phase: *const c_char,
+        build: *const c_char,
+        version: *const c_char,
+        notes: *const c_char,
+    ) => |state| {
+        use crate::state::{UpdateNotice, UpdatePhase};
+        let phase = match c_str_to_string(phase).as_str() {
+            "available" => UpdatePhase::Available,
+            "ready-on-quit" => UpdatePhase::Ready,
+            "installed" => UpdatePhase::Installed,
+            _ => return state.update_notice.take().is_some(),
+        };
+        let build = c_str_to_string(build);
+        let notice = (!build.is_empty()).then(|| UpdateNotice {
+            phase, build, version: c_str_to_string(version), notes: c_str_to_string(notes),
+        });
+        let changed = state.update_notice != notice;
+        state.update_notice = notice;
+        changed
+    }
+}
+
+ffi_window_setter! {
     /// Set ONE window's local hour (0–23) for the empty-state greeting. Pushed by
     /// the host on state syncs; 255 (or >23) leaves the greeting on its fallback.
     fn tangent_gpui_window_set_local_hour(hour: u8) => |state| {
@@ -4033,8 +4058,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x9671_d71b_dafb_2102,
     0x03f4_a5e3_afec_9a71,
-    0x3e92_f9d0_1f29_5fb6,
-    0x7006_298e_c1b1_e73b,
+    0x5ecd_cf9d_b702_caa8,
+    0x7012_f08b_6ae1_8648,
 ];
 
 #[cfg(test)]

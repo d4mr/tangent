@@ -1451,6 +1451,7 @@ pub struct WindowState {
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
+    pub update_notice: Option<UpdateNotice>,
     /// The profile's Reading List entries (newest-first), pushed by the host's
     /// ReadingListBridge. Rendered as a collapsible sidebar section.
     pub reading_list: Vec<ReadingListEntry>,
@@ -1761,6 +1762,7 @@ impl WindowState {
             settings_open: false,
             site_controls: None,
             site_controls_ended: 0,
+            update_notice: None,
             local_hour: 255,
             reading_list: Vec::new(),
             history: Vec::new(),
@@ -5617,4 +5619,21 @@ mod divider_drag_tests {
         assert_eq!(COMMITTED.with(|count| count.get()), 1);
         assert_eq!(state.borrow().devtools_dock.side, DockSide::Undocked);
     }
+}
+
+
+/// A projection of the app's update driver. Only the driver can act on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdatePhase {
+    Available,
+    Ready,
+    Installed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNotice {
+    pub phase: UpdatePhase,
+    pub build: String,
+    pub version: String,
+    pub notes: String,
 }

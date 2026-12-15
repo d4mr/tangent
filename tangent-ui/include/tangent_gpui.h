@@ -1098,6 +1098,13 @@ void tangent_gpui_window_set_page_engine(void* window, uint8_t engine);
  * any value > 23) leaves the greeting on its fallback. */
 void tangent_gpui_window_set_local_hour(void* window, uint8_t hour);
 
+/* Browser-wide Sparkle offer. Empty phase clears this window's copy. */
+void tangent_gpui_window_set_update_notice(void* window,
+                                           const char* phase,
+                                           const char* build,
+                                           const char* version,
+                                           const char* notes);
+
 /* Set or clear the latest controllable media session. Identity is the
  * profile_key + 16-byte Tangent UUID pair; NULL tab_id clears the chip.
  * Strings/image bytes are copied. */
@@ -1539,6 +1546,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_displayed_loading) \
   X(window_set_zoom) \
   X(window_set_site_controls) \
+  X(window_set_update_notice) \
   X(window_set_local_hour) \
   X(window_set_url_bar_color) \
   X(window_set_fullscreen) \

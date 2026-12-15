@@ -143,11 +143,12 @@ inline constexpr std::string_view kThemeBackdrop = "theme_backdrop";
 inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
 inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kTranslatePage = "translate_page";
+inline constexpr std::string_view kUpdateNotice = "update_notice";
 inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remembered";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 130> kAll = {
+inline constexpr std::array<std::string_view, 131> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -275,6 +276,7 @@ inline constexpr std::array<std::string_view, 130> kAll = {
     kTransientUiClosed,
     kTransientUiOpened,
     kTranslatePage,
+    kUpdateNotice,
     kWebkitOriginRemembered,
     kWindowDragZones,
     kZoomReset,

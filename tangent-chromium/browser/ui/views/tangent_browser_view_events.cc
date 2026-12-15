@@ -3,6 +3,7 @@
 
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/update/tangent_updater_mac.h"
 
 #include "base/task/bind_post_task.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
@@ -1785,6 +1786,14 @@ void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
   const std::string* url = event.FindString("url");
   if (url && history_controller_) {
     history_controller_->HandleHistoryDelete(*url);
+  }
+}
+
+void TangentBrowserView::OnEventUpdateNotice(const base::DictValue& event) {
+  const auto* build = event.FindString("build");
+  const auto* action = event.FindString("action");
+  if (build && action) {
+    updater::ActOnNotice(*build, *action);
   }
 }
 

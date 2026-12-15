@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -909,6 +910,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventHistoryQuery(const base::DictValue& event);
   void OnEventHistoryOpen(const base::DictValue& event);
   void OnEventHistoryDelete(const base::DictValue& event);
+  void OnEventUpdateNotice(const base::DictValue& event);
   void OnEventDownloadsOpened(const base::DictValue& event);
   void OnEventDownloadsClosed(const base::DictValue& event);
   void OnEventDownloadsQuery(const base::DictValue& event);
@@ -982,6 +984,7 @@ class TangentBrowserView : public BrowserView,
   raw_ptr<TangentBrowserViewLayout> tangent_layout_ = nullptr;
 
   // Opaque handle to the GPUI window (TangentWindowHandle in tangent-ui).
+  base::CallbackListSubscription notice_subscription_;
   uintptr_t gpui_handle_ = 0;
 
   // Docked search accepts typing while the page keeps its own pointer input.

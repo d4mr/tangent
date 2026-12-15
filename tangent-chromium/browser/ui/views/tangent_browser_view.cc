@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/update/tangent_updater_mac.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "content/public/common/content_switches.h"
@@ -83,6 +84,7 @@ TangentBrowserView::~TangentBrowserView() {
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
+  notice_subscription_ = {};
   onboarding_import_.Reset();
   extensions_->ClosePopup();
   displayed_loading_observer_.reset();
@@ -1374,6 +1376,8 @@ bool TangentBrowserView::InitGpuiBridge() {
     // The menu bar's Tangent commands come from Rust's table; the first
     // window with a loaded bridge installs them, once per process.
     InstallCommandBindingsMac();
+    notice_subscription_ = updater::ObserveNotice(
+        base::BindRepeating(&SetUpdateNoticeGpuiMac, gpui_handle_));
     // Only a window whose chrome is the Secant overlay: GPUI's fields take
     // their text as keys, as they always have.
     if (TangentSecantTextInput::SupportedFor(gpui_handle_)) {

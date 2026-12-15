@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_UPDATE_TANGENT_UPDATE_POLICY_H_
 
 #include <string>
+#include <string_view>
 
 // Pure decisions of Tangent's Sparkle 2 updater (docs/releases.md). No AppKit,
 // no Sparkle: tangent_updater_mac.mm gathers the facts and applies the answer,
@@ -76,6 +77,15 @@ const char* PhaseName(Phase phase);
 bool OffersRestart(Phase phase);
 // Check for Updates is offered unless a check, download or restart is live.
 bool OffersCheck(Phase phase, bool sparkle_can_check);
+
+
+// A queued sidebar press names both the displayed build and the specific
+// operation. A delayed Download must never turn into a Restart.
+bool MatchesNoticeAction(std::string_view phase,
+                         std::string_view build,
+                         std::string_view expected_build,
+                         std::string_view action);
+bool InstalledStagedBuild(std::string_view installed, std::string_view staged);
 
 }  // namespace tangent::updater
 

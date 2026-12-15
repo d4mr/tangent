@@ -23,14 +23,36 @@
 #import <objc/runtime.h>
 
 #include <string>
+#include <utility>
 
 #include "base/command_line.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/update/tangent_update_policy.h"
 
+@class TangentUpdaterController;
+
 namespace tu = tangent::updater;
+
+namespace {
+NSString* const kStagedNotice = @"TangentStagedUpdateNotice";
+
+auto& NoticeObservers() {
+  static base::NoDestructor<base::RepeatingCallbackList<void(const tu::Notice&)>>
+      observers;
+  return *observers;
+}
+
+TangentUpdaterController* g_controller = nil;
+tu::Notice CurrentNotice();
+
+void PublishNotice() {
+  const auto notice = CurrentNotice();
+  NoticeObservers().Notify(notice);
+}
+}  // namespace
 
 // Sparkle 2.11.0 API, declared locally so no Sparkle symbol is linked.
 @protocol TangentSPUUpdater <NSObject>
@@ -49,6 +71,7 @@ namespace tu = tangent::updater;
 @protocol TangentSUAppcastItem <NSObject>
 @property(nonatomic, readonly) NSString* displayVersionString;
 @property(nonatomic, readonly) NSString* versionString;
+@property(nonatomic, readonly) NSString* itemDescription;
 @end
 
 @protocol TangentSPUUserUpdateState <NSObject>
@@ -64,6 +87,8 @@ namespace tu = tangent::updater;
 @interface TangentUpdaterController : NSObject <NSMenuItemValidation>
 - (instancetype)initWithUpdaterClass:(Class)updaterClass;
 - (BOOL)start;
+- (tu::Notice)notice;
+- (void)performNoticeAction:(const std::string&)action;
 @end
 
 @implementation TangentUpdaterController {
@@ -74,6 +99,9 @@ namespace tu = tangent::updater;
   void (^_retryQuit)(void);
   NSString* _lastResult;
   NSString* _foundVersion;
+  NSDictionary* _release;
+  NSDictionary* _installed;
+  NSString* _dismissedBuild;
   uint64_t _expectedLength;
   uint64_t _receivedLength;
   NSMenuItem* _actionItem;
@@ -89,6 +117,16 @@ namespace tu = tangent::updater;
     _updaterClass = updaterClass;
     _phase = tu::Phase::kIdle;
     _lastResult = @"Not checked yet";
+    NSDictionary* staged =
+        [NSUserDefaults.standardUserDefaults dictionaryForKey:kStagedNotice];
+    NSString* running = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
+    if ([staged[@"build"] isKindOfClass:NSString.class] &&
+        [staged[@"version"] isKindOfClass:NSString.class] &&
+        [staged[@"notes"] isKindOfClass:NSString.class] &&
+        tu::InstalledStagedBuild(base::SysNSStringToUTF8(running ?: @""),
+                                 base::SysNSStringToUTF8(staged[@"build"]))) {
+      _installed = staged;
+    }
   }
   return self;
 }
@@ -121,12 +159,44 @@ namespace tu = tangent::updater;
 
 #pragma mark - Phase (the one visible state)
 
+- (tu::Notice)notice {
+  bool offering = _phase == tu::Phase::kAvailable || tu::OffersRestart(_phase);
+  NSDictionary* item = offering ? _release : _installed;
+  if (!item || [item[@"build"] isEqualToString:_dismissedBuild]) {
+    return {};
+  }
+  return {offering ? tu::PhaseName(_phase) : "installed",
+          base::SysNSStringToUTF8(item[@"build"]),
+          base::SysNSStringToUTF8(item[@"version"]),
+          base::SysNSStringToUTF8(item[@"notes"])};
+}
+
+- (void)performNoticeAction:(const std::string&)action {
+  if (action == "acknowledge") {
+    _installed = nil;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kStagedNotice];
+    PublishNotice();
+  } else if (action == "dismiss") {
+    _dismissedBuild = _foundVersion;
+    PublishNotice();
+  } else {
+    // The same validation and Sparkle session as the application menu.
+    [self tangentUpdateAction:nil];
+  }
+}
+
 - (void)setPhase:(tu::Phase)phase result:(NSString*)result {
   _phase = phase;
+  if (tu::OffersRestart(phase) && _release) {
+    // Keep only the signed plain-text notes and target, never an install flag.
+    [NSUserDefaults.standardUserDefaults setObject:_release forKey:kStagedNotice];
+    _installed = nil;
+  }
   if (result) {
     _lastResult = [result copy];
   }
   [self refreshMenu];
+  PublishNotice();
 }
 
 #pragma mark - Menu projection
@@ -281,6 +351,12 @@ namespace tu = tangent::updater;
     _restartRequested = NO;
   }
   _foundVersion = [item.versionString copy];
+  NSString* notes = item.itemDescription ?: @"";
+  _release = @{
+    @"build" : _foundVersion ?: @"",
+    @"version" : item.displayVersionString ?: _foundVersion ?: @"",
+    @"notes" : notes.length <= 32000 ? notes : @"",
+  };
   tu::FoundStage stage = static_cast<tu::FoundStage>(state.stage);
   tu::Choice choice =
       tu::ChoiceForFoundUpdate(stage, state.userInitiated, _restartRequested);
@@ -397,11 +473,15 @@ namespace tu = tangent::updater;
 
 @end
 
+namespace {
+tu::Notice CurrentNotice() {
+  return g_controller ? [g_controller notice] : tu::Notice{};
+}
+}  // namespace
+
 namespace tangent::updater {
 
 namespace {
-
-TangentUpdaterController* g_controller = nil;
 
 bool IsTestOrDevLaunch(const base::CommandLine& command_line) {
   // run-tangent.sh, snapshots and browser tests all pass at least one.
@@ -487,6 +567,7 @@ void StartOnce() {
       [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class];
   if ([controller start]) {
     g_controller = controller;
+    PublishNotice();
   }
 }
 
@@ -504,6 +585,24 @@ void StartBrowserUpdater() {
   // this same (browser main) thread, so the app menu is final by then.
   dispatch_async(dispatch_get_main_queue(), ^{
     StartOnce();
+  });
+}
+
+base::CallbackListSubscription ObserveNotice(
+    base::RepeatingCallback<void(const Notice&)> observer) {
+  if (g_controller) {
+    observer.Run([g_controller notice]);
+  }
+  return NoticeObservers().Add(std::move(observer));
+}
+
+void ActOnNotice(std::string build, std::string action) {
+  // Return from the UI callback before potentially entering a quit loop.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    const auto current = CurrentNotice();
+    if (MatchesNoticeAction(current.phase, current.build, build, action)) {
+      [g_controller performNoticeAction:action];
+    }
   });
 }
 
