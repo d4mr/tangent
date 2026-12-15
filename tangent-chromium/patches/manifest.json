@@ -7,6 +7,7 @@
   "splits.patch": "Keep two to four tabs in one live split through membership changes, close and restore.",
   "sessions.patch": "Restore physical hosts and viewport state separately.",
   "signin.patch": "Remove account and sync entry points from desktop profiles, history and settings.",
+  "profiles.patch": "Allocate permanent profile directory IDs and include them in downgrade snapshots.",
   "privacy.patch": "Configure the network, reputation and data collection services shipped by Tangent.",
   "prompts.patch": "Attach native prompts and bubbles to their page.",
   "appearance.patch": "Apply the desktop product name, menus and platform appearance.",

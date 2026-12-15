@@ -17,6 +17,8 @@
 # chrome and fails with duplicate symbols.
 
 tangent_ui_sources = [
+  "//tangent/browser/profile_directory.cc",
+  "//tangent/browser/profile_directory.h",
   "//tangent/browser/agent/tangent_agent_bridge.h",
   "//tangent/browser/agent/tangent_agent_sessions.cc",
   "//tangent/browser/agent/tangent_agent_sessions.h",

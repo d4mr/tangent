@@ -1,0 +1,92 @@
+diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
+index 359a6ff..df28dbc 100644
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/profiles/profile_manager.h"
+ 
++#include "tangent/browser/profile_directory.h"
++
+ #include <stdint.h>
+ 
+ #include <algorithm>
+@@ -932,9 +934,7 @@ base::FilePath ProfileManager::GetInitialProfileDir() {
+     return startup_data->GetProfilePath().BaseName();
+   }
+ #endif
+-  base::FilePath relative_profile_dir;
+-  // TODO(mirandac): should not automatically be default profile.
+-  return relative_profile_dir.AppendASCII(chrome::kInitialProfile);
++  return tangent::InitialProfileDirectory();
+ }
+ 
+ base::FilePath ProfileManager::GetLastUsedProfileDir() {
+@@ -1118,32 +1118,11 @@ base::FilePath ProfileManager::GetSystemProfilePath() {
+ #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+ 
+ base::FilePath ProfileManager::GenerateNextProfileDirectoryPath() {
+-  PrefService* local_state = g_browser_process->local_state();
+-  CHECK(local_state, base::NotFatalUntil::M162);
+-  CHECK(profiles::IsMultipleProfilesEnabled(), base::NotFatalUntil::M162);
+-  int next_directory = local_state->GetInteger(prefs::kProfilesNumCreated);
+-  base::FilePath new_path = GetNextExpectedProfileDirectoryPath();
+-  local_state->SetInteger(prefs::kProfilesNumCreated, ++next_directory);
+-  return new_path;
++  return user_data_dir_.Append(tangent::TakeNextProfileDirectory());
+ }
+ 
+ base::FilePath ProfileManager::GetNextExpectedProfileDirectoryPath() {
+-  PrefService* local_state = g_browser_process->local_state();
+-  CHECK(local_state, base::NotFatalUntil::M162);
+-
+-  CHECK(profiles::IsMultipleProfilesEnabled(), base::NotFatalUntil::M162);
+-
+-  // Create the next profile in the next available directory slot.
+-  int next_directory = local_state->GetInteger(prefs::kProfilesNumCreated);
+-  std::string profile_name = chrome::kMultiProfileDirPrefix;
+-  profile_name.append(base::NumberToString(next_directory));
+-  base::FilePath new_path = user_data_dir_;
+-#if BUILDFLAG(IS_WIN)
+-  new_path = new_path.Append(base::ASCIIToWide(profile_name));
+-#else
+-  new_path = new_path.Append(profile_name);
+-#endif
+-  return new_path;
++  return user_data_dir_.Append(tangent::PeekNextProfileDirectory());
+ }
+ 
+ ProfileAttributesStorage& ProfileManager::GetProfileAttributesStorage() {
+diff --git a/chrome/browser/downgrade/snapshot_manager.cc b/chrome/browser/downgrade/snapshot_manager.cc
+index 8109213..9c1a543 100644
+--- a/chrome/browser/downgrade/snapshot_manager.cc
++++ b/chrome/browser/downgrade/snapshot_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/downgrade/snapshot_manager.h"
+ 
++#include "tangent/browser/profile_directory.h"
++
+ #include <utility>
+ 
+ #include "base/files/file_enumerator.h"
+@@ -86,18 +88,7 @@ void CopyItemToSnapshotDirectory(const base::FilePath& relative_path,
+ // Returns true if |base_name| matches a user profile directory's format. This
+ // function will ignore the "System Profile" directory.
+ bool IsProfileDir(const base::FilePath& base_name) {
+-  // The initial profile ("Default") is an easy one.
+-  if (base_name == base::FilePath().AppendASCII(chrome::kInitialProfile))
+-    return true;
+-  // Other profile dirs begin with "Profile " and end with a number.
+-  const base::FilePath prefix(
+-      base::FilePath().AppendASCII(chrome::kMultiProfileDirPrefix));
+-  int number;
+-  return base::StartsWith(base_name.value(), prefix.value(),
+-                          base::CompareCase::SENSITIVE) &&
+-         base::StringToInt(base::FilePath::StringViewType(base_name.value())
+-                               .substr(prefix.value().length()),
+-                           &number);
++  return tangent::IsProfileId(base_name);
+ }
+ 
+ // Returns a list of profile directory base names under |user_data_dir|.
