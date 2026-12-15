@@ -170,14 +170,11 @@ class Monitor final : public TangentFrameMonitor {
     auto id = PageSink();
     if (id.is_valid()) {
       auto* manager = content::GetContextFactory()->GetHostFrameSinkManager();
-      if (auto* metrics = manager->GetFrameSinksMetricsRecorder()) {
-        metrics->GetPresentedFrameCount(
-            id, mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-                    base::BindOnce(&Monitor::Update, weak_factory_.GetWeakPtr(),
-                                   id),
-                    std::optional<uint64_t>()));
-        return;
-      }
+      manager->GetPresentedFrameCount(
+          id, mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                  base::BindOnce(&Monitor::Update, weak_factory_.GetWeakPtr(), id),
+                  std::optional<uint64_t>()));
+      return;
     }
     Update(id, std::nullopt);
   }

@@ -93,6 +93,13 @@ IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
   EXPECT_TRUE(SettlesAsleep());
 }
 
+IN_PROC_BROWSER_TEST_F(TangentFrameClockTest, MonitorLeavesAnIdleWindowAsleep) {
+  constexpr char kToggle[] = R"({"type":"toggle_frame_rate_monitor"})";
+  view_->OnGpuiEvent(kToggle);
+  EXPECT_TRUE(SettlesAsleep());
+  view_->OnGpuiEvent(kToggle);
+}
+
 // Waking from sleep runs the frame inside the call: the next input's frame
 // does not wait for a display link to spin back up.
 IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
