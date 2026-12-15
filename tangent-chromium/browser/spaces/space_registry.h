@@ -232,9 +232,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   // ProfileManagerObserver — keeps profile_keep_alives_ in sync with which
   // referenced profiles are actually loaded, and implements the
   // profile-deletion rebind (docs/tab-model.md, "Profile binding and
-  // lifetime"): spaces bound to a permanently-deleted profile re-bind to the
-  // default profile; the runtime host retirement runs through the workspace
-  // service (posted).
+  // lifetime"). A surviving or newly created profile takes the spaces.
+  // The workspace service retires the old hosts in a posted task.
   void OnProfileAdded(Profile* profile) override;
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
   void OnProfileManagerDestroying() override;

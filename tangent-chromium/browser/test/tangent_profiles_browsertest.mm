@@ -4,8 +4,8 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include "tangent/browser/profile_directory.h"
-#include "tangent/browser/workspace/profile_key.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::presentation_test {
 
@@ -36,7 +36,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   }
 }
 
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PRE_PermanentProfileById) {
   auto* manager = g_browser_process->profile_manager();
   auto& storage = manager->GetProfileAttributesStorage();
   const auto before = storage.GetNumberOfProfiles();
@@ -45,7 +46,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
   const auto path = root.AppendASCII(id);
   base::test::TestFuture<ProfileResult> created, joined, exists;
   CreateProfileWithId(u"Work", id, created.GetCallback());
-  CreateProfileWithId(u"Work", id, joined.GetCallback());
+  CreateProfileWithId(u"Concurrent retry", id, joined.GetCallback());
   ASSERT_TRUE(created.Get().has_value());
   EXPECT_EQ(joined.Get(), created.Get());
   EXPECT_EQ(created.Get().value()->GetPath(), path);
@@ -62,13 +63,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
   const auto orphan = manager->GenerateNextProfileDirectoryPath();
   ASSERT_TRUE(base::CreateDirectory(orphan));
   ASSERT_TRUE(base::WriteFile(orphan.AppendASCII("witness"), "preserved"));
-  base::test::TestFuture<ProfileResult> resumed;
-  CreateProfileWithId(u"Resumed", orphan.BaseName().value(),
-                      resumed.GetCallback());
-  ASSERT_TRUE(resumed.Get().has_value());
-  EXPECT_EQ(resumed.Get().value()->GetPath(), orphan);
-  EXPECT_EQ(ReadOptionalFile(orphan.AppendASCII("witness")), "preserved");
-
   // Interrupted after registration, before any directory could be written.
   const auto registered = manager->GenerateNextProfileDirectoryPath();
   ProfileAttributesInitParams params;
@@ -76,11 +70,46 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
   params.profile_name = u"Registered";
   params.icon_index = profiles::GetPlaceholderAvatarIndex();
   storage.AddProfile(std::move(params));
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("supplied-id"), id));
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("directory-only"),
+                              orphan.BaseName().value()));
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("registered-only"),
+                              registered.BaseName().value()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
+  auto* manager = g_browser_process->profile_manager();
+  auto& storage = manager->GetProfileAttributesStorage();
+  const auto root = manager->user_data_dir();
+  const auto supplied = ReadOptionalFile(root.AppendASCII("supplied-id"));
+  const auto directory = ReadOptionalFile(root.AppendASCII("directory-only"));
+  const auto entry = ReadOptionalFile(root.AppendASCII("registered-only"));
+  ASSERT_TRUE(supplied && directory && entry);
+  const auto path = root.AppendASCII(*supplied);
+  const auto orphan = root.AppendASCII(*directory);
+  const auto registered = root.AppendASCII(*entry);
+  base::test::TestFuture<ProfileResult> retried;
+  CreateProfileWithId(u"Restart retry", *supplied, retried.GetCallback());
+  ASSERT_TRUE(retried.Get().has_value());
+  EXPECT_EQ(retried.Get().value()->GetPath(), path);
+  EXPECT_EQ(ReadOptionalFile(path.AppendASCII("witness")), "preserved");
+  ASSERT_TRUE(storage.GetProfileAttributesWithPath(path));
+  EXPECT_EQ(storage.GetProfileAttributesWithPath(path)->GetLocalProfileName(),
+            u"Work");
+
+  base::test::TestFuture<ProfileResult> resumed;
+  CreateProfileWithId(u"Resumed", orphan.BaseName().value(),
+                      resumed.GetCallback());
+  ASSERT_TRUE(resumed.Get().has_value());
+  EXPECT_EQ(resumed.Get().value()->GetPath(), orphan);
+  EXPECT_EQ(ReadOptionalFile(orphan.AppendASCII("witness")), "preserved");
+
   base::test::TestFuture<ProfileResult> recovered;
   CreateProfileWithId(u"Other", registered.BaseName().value(),
                       recovered.GetCallback());
   ASSERT_TRUE(recovered.Get().has_value());
   EXPECT_EQ(recovered.Get().value()->GetPath(), registered);
+  ASSERT_TRUE(storage.GetProfileAttributesWithPath(registered));
   EXPECT_EQ(
       storage.GetProfileAttributesWithPath(registered)->GetLocalProfileName(),
       u"Registered");
@@ -101,7 +130,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
     ASSERT_FALSE(rejected.Get().has_value());
     EXPECT_EQ(rejected.Get().error(), ProfileError::kInvalidInput);
   }
-  EXPECT_EQ(storage.GetNumberOfProfiles(), before + 3);
+  EXPECT_EQ(storage.GetNumberOfProfiles(), 4u);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

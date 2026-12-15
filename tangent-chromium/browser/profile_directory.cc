@@ -20,7 +20,6 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
-
 #include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent {
@@ -142,12 +141,16 @@ void CreateProfileWithId(std::u16string name,
       base::BindOnce(
           [](base::FilePath path, std::u16string name, Profile* created) {
             // Chromium reads this pref into ProfileAttributesStorage during
-            // final initialization. Preserve existing names on every retry.
+            // final initialization. Only the first caller joining a new load
+            // may replace Chromium's auto-generated name.
             if (created && created->GetPath() == path &&
                 created->IsNewProfile() && !ProfileDeletionPending(path) &&
+                created->GetPrefs()->GetBoolean(prefs::kProfileUsingDefaultName) &&
                 !g_browser_process->profile_manager()
                      ->GetProfileAttributesStorage()
                      .GetProfileAttributesWithPath(path)) {
+              created->GetPrefs()->SetBoolean(prefs::kProfileUsingDefaultName,
+                                              false);
               created->GetPrefs()->SetString(prefs::kProfileName,
                                              base::UTF16ToUTF8(name));
             }
