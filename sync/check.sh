@@ -22,6 +22,8 @@ quick() {
   RUNS="$1" cargo_test --test random
   cargo_test --test speed
   RUNS="$2" cargo_test --test cookies
+  say "Browsers: ${4} histories of Chromium's data, with crashes, lost files and an older version"
+  (cd chromium && RUNS="$4" nice cargo test --release --quiet)
   say "Known values, in a second implementation"
   node ../docs/sync-protocol/check_vectors.mjs
   say "Server"
@@ -51,9 +53,9 @@ against() {
 }
 
 case "${1:-quick}" in
-  quick) quick 3000 2000 10 ;;
+  quick) quick 3000 2000 10 600 ;;
   long)
-    quick 100000 50000 200
+    quick 100000 50000 200 40000
     say "The rules as models"
     for rules in account_rules sync_rules; do nice python3 "../docs/sync-protocol/$rules.py"; done
     say "Breaking each rule on purpose"

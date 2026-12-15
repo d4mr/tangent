@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { network } from "../src/http.ts";
+import { Secrets } from "../src/secrets.ts";
 import { Account, Client, DAY, bytes, fails, newDevice, newEmail, newPassword, newRecovery, ok, openSocket, otherCode, record, type Device } from "./client.ts";
 import { startServer, type Options, type TestServer } from "./server.ts";
 
@@ -396,13 +397,20 @@ describe("a server of its own", { concurrency: true }, () => {
       }));
     }));
 
-  test("without a proper secret does nothing", () =>
-    using({ secret: "too short" }, async (client) => {
-      for (const path of ["/v1/codes", "/v1/salts"]) {
-        const { status, body } = await client.post(path, { email: newEmail(), for: "sign-up" });
-        assert.deepEqual([status, body.error], [503, "unavailable"]);
-      }
-    }));
+  for (const [what, options] of Object.entries({
+    "without a proper secret": { secret: "too short" },
+    "with another secret than the configuration says": { secretCheck: new Secrets("the secret that the accounts were made with").check() },
+    "if the configuration doesn't say which secret": { secretCheck: "" },
+  }))
+    test(`${what} does nothing`, () =>
+      using(options, async (client, { url }) => {
+        for (const path of ["/v1/codes", "/v1/salts"]) {
+          const { status, body } = await client.post(path, { email: newEmail(), for: "sign-up" });
+          assert.deepEqual([status, body.error], [503, "unavailable"]);
+        }
+        const authorization = `Bearer ${[bytes(16), bytes(16), bytes(32)].join(".")}`;
+        assert.equal((await fetch(`${url}/v1/account`, { headers: { authorization } })).status, 503);
+      }));
 });
 
 test("nothing secret is stored in the clear or logged", async () => {

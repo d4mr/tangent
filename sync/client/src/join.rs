@@ -13,13 +13,15 @@ type Own = (Key, Value, i64);
 
 /// The device's own records, under the account's IDs where both have the same thing.
 pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
-    let mut taken = HashSet::new();
+    // What already has the account's ID, for example because this device joined before, is never anything else.
+    let ids: HashSet<&Key> = account.iter().filter(|c| !c.deleted).map(|c| &c.key).collect();
+    let mut taken: HashSet<Key> = own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned().collect();
     let theirs = |kind: &'static str| account.iter().filter(move |c| c.key.kind == kind && !c.deleted);
     let same = |a: &Value, b: &Contents, fields: &[&str]| b.value.as_ref().is_some_and(|b| fields.iter().all(|f| a[f] == b[f]));
 
     let mut profiles: HashMap<String, String> = HashMap::new();
     let only = own.iter().filter(|o| o.0.kind == "profile").count() == 1 && theirs("profile").count() == 1;
-    for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile") {
+    for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile" && !ids.contains(&o.0)) {
         let found = theirs("profile").find(|c| (only || same(value, c, &["title"])) && !taken.contains(&c.key));
         if let Some(c) = found {
             taken.insert(c.key.clone());
@@ -33,8 +35,10 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
         }
     }
 
+    taken.extend(own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned()); // now in the account's profiles
+
     let mut spaces: HashMap<String, String> = HashMap::new();
-    for (key, value, _) in own.iter().filter(|o| o.0.kind == "space") {
+    for (key, value, _) in own.iter().filter(|o| o.0.kind == "space" && !ids.contains(&o.0)) {
         if let Some(c) = theirs("space").find(|c| same(value, c, &["title", "profile"]) && !taken.contains(&c.key)) {
             taken.insert(c.key.clone());
             spaces.insert(key.name.clone(), c.key.name.clone());
@@ -65,7 +69,7 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
                 other => other,
             };
             value["parent"] = json!(parent.text());
-            let there = account_items.get(&parent);
+            let there = account_items.get(&parent).filter(|_| !ids.contains(&*key));
             let found = there.into_iter().flatten().find(|c| same(value, c, &["type", "title", "url"]) && !taken.contains(&c.key));
             placed.insert(key.name.clone());
             if let Some(c) = found {
@@ -80,7 +84,7 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
     }
 
     let mut others: HashMap<String, String> = HashMap::new();
-    for (key, value, _) in &own {
+    for (key, value, _) in own.iter().filter(|o| !ids.contains(&o.0)) {
         let fields: &[&str] = match key.kind.as_str() {
             "card" => &["number"],
             "iban" => &["iban"],
@@ -203,6 +207,20 @@ mod tests {
         let new: Vec<&Own> = second.iter().filter(|o| !known.contains(&o.0)).collect();
         assert_eq!(new.len(), 1);
         assert_eq!([&new[0].1["profile"], &new[0].1["title"], &new[0].1["parent"]], ["profile-a", "y", "item:folder-a"]);
+    }
+
+    #[test]
+    fn joining_again_changes_no_ids() {
+        // This device already took over the first twin. It also has one of its own, and that one comes first.
+        let account = contents(&setup("a", "Personal", &[]));
+        let mut again = setup("a", "Personal", &[]);
+        again.retain(|o| o.0.name != "twin2-a");
+        again.insert(0, item("profile-a", "mine", "link", "twin", "favorites"));
+        again.push((Key::new("search", "profile-a", "mine"), json!({"keyword": "w", "url": "https://w.example/%s"}), 0));
+        let names: Vec<String> = rename(again.clone(), &account).into_iter().map(|o| o.0.name).collect();
+        let mut wanted: Vec<String> = again.into_iter().map(|o| o.0.name).collect();
+        wanted[0] = "twin2-a".into(); // the one that's still free
+        assert_eq!(names, wanted);
     }
 
     #[test]

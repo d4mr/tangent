@@ -25,6 +25,8 @@ struct Mac {
     expect: Option<String>,
     /// The site changed a cookie and sync hasn't looked yet.
     dirty: bool,
+    /// What was deleted since sync last looked.
+    removed: Vec<Cookie>,
     /// Quit while cookies were being replaced. The app finishes that before the person can do anything.
     halfway: bool,
 }
@@ -60,9 +62,9 @@ impl Mac {
 
     /// The browser reports the site's cookies. Without a change by the site, that must never send anything.
     fn report(&mut self, now: i64) -> Result<(), String> {
-        let (all, dirty) = (self.all(), std::mem::take(&mut self.dirty));
+        let (all, dirty, removed) = (self.all(), std::mem::take(&mut self.dirty), std::mem::take(&mut self.removed));
         let before = self.engine.as_ref().unwrap().waiting().unwrap();
-        self.jar().changed(SITE, &all, now).unwrap();
+        self.jar().changed(SITE, &all, &removed, now).unwrap();
         let after = self.engine.as_ref().unwrap().waiting().unwrap();
         if !dirty && after != before { Err("cookies that came from sync were sent again".into()) } else { Ok(()) }
     }
@@ -124,6 +126,7 @@ impl Mac {
     }
 
     fn restart(&mut self) {
+        self.removed.clear();
         let engine = self.engine.take().unwrap();
         let session = engine.session().clone();
         self.engine = Some(Engine::open(engine.close(), session, choice()).unwrap());
@@ -143,7 +146,7 @@ fn history(seed: u64) -> Result<(), String> {
     let mut macs: Vec<Mac> = (0..3)
         .map(|_| {
             let engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
-            Mac { engine: Some(engine), browser: BTreeMap::new(), skew: [-30 * HOUR, 0, 50 * HOUR][dice.roll(3)], joined: false, expect: None, dirty: false, halfway: false }
+            Mac { engine: Some(engine), browser: BTreeMap::new(), skew: [-30 * HOUR, 0, 50 * HOUR][dice.roll(3)], joined: false, expect: None, dirty: false, removed: Vec::new(), halfway: false }
         })
         .collect();
     for mac in macs.iter_mut().take(1 + dice.roll(3)) {
@@ -190,6 +193,7 @@ fn history(seed: u64) -> Result<(), String> {
             }
             14..17 if !mac.browser.is_empty() && !mac.halfway => {
                 // Clears cookies. Nobody else notices, and this device doesn't get them back.
+                mac.removed = mac.all();
                 mac.browser.clear();
                 mac.dirty = false;
                 mac.report(now)?;
@@ -205,7 +209,7 @@ fn history(seed: u64) -> Result<(), String> {
                 let sign_in = mac.sign_ins().pop_first().unwrap().parse().unwrap();
                 let name = ["session", "token", "visitor", "extra"][dice.roll(4)];
                 if name == "extra" && dice.chance(40.0) {
-                    mac.browser.remove(name);
+                    mac.removed.extend(mac.browser.remove(name));
                 } else {
                     mac.browser.insert(name.into(), cookie(name, sign_in, n));
                 }
@@ -214,13 +218,20 @@ fn history(seed: u64) -> Result<(), String> {
                     mac.report(now)?;
                 }
             }
-            50..62 => {
-                if !mac.browser.is_empty() {
-                    mac.report(now)?;
+            50..62 => mac.report(now)?,
+            62..66 => mac.restart(),
+            66..70 if !mac.browser.is_empty() => {
+                // After an update the browser can't read some of them, or any.
+                let id = mac.sign_ins().pop_first().unwrap();
+                let left = if dice.chance(50.0) { 0 } else { dice.roll(4) };
+                mac.browser = std::mem::take(&mut mac.browser).into_iter().take(left).collect();
+                mac.restart();
+                let shared = mac.engine.as_ref().unwrap().list("cookie", "p").unwrap();
+                if left == 0 && !shared.iter().any(|c| c.value.as_ref().unwrap()["value"].as_str().unwrap().starts_with(&format!("{id}:"))) {
+                    mac.expect = None; // they were only here
                 }
             }
-            62..66 => mac.restart(),
-            66..84 => drop(mac.sync(&net, false)),
+            70..84 => drop(mac.sync(&net, false)),
             _ => mac.apply(now, if dice.chance(30.0) { dice.roll(4) } else { 99 }),
         }
         if trace {
@@ -242,9 +253,7 @@ fn history(seed: u64) -> Result<(), String> {
             let now = net.0.borrow().now + mac.skew;
             mac.sync(&net, true);
             mac.apply(now, 99);
-            if !mac.browser.is_empty() {
-                mac.report(now)?;
-            }
+            mac.report(now)?;
             mac.sync(&net, true);
         }
     }
@@ -292,6 +301,65 @@ fn a_sign_in_is_never_seen_without_its_cookies() {
         assert!(changes.is_empty() || changes[0].set.len() == many.len());
     }
     assert!(uploads > 1);
+}
+
+/// The site replaces its cookie on one device. Before the other has it, it uses the old one and the site signs it out. That must not spread.
+#[test]
+fn being_late_signs_nobody_out() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, false, &clock), Ok(Progress::Idle)));
+    let [a, b] = &mut engines;
+    let (old, new) = (cookie("token", 1, 0), cookie("token", 1, 1));
+    let other = cookie("visitor", 1, 0);
+    Jar::new(a, "p").unwrap().signed_in(SITE, &[old.clone(), other.clone()], clock()).unwrap();
+    for e in [&mut *a, &mut *b] {
+        e.sync(&net, false, &clock).unwrap();
+    }
+    for change in Jar::new(b, "p").unwrap().changes(&|_| false, clock()).unwrap() {
+        Jar::new(b, "p").unwrap().applied(&change).unwrap();
+    }
+    net.0.borrow_mut().now += 1000;
+    Jar::new(a, "p").unwrap().changed(SITE, &[new.clone(), other.clone()], &[], clock()).unwrap();
+    a.sync(&net, false, &clock).unwrap();
+    net.0.borrow_mut().now += 1000;
+    // What the app does when a site removes a cookie: download first, then say what changed.
+    b.sync(&net, false, &clock).unwrap();
+    Jar::new(b, "p").unwrap().changed(SITE, &[other.clone()], &[old.clone()], clock()).unwrap();
+    assert_eq!(b.waiting(), Ok(0), "the sign-out would reach the first device");
+    let changes = Jar::new(b, "p").unwrap().changes(&|_| true, clock()).unwrap();
+    assert_eq!(changes[0].set, [new], "and this one is signed in again");
+}
+
+/// An update can't read the cookies any more and starts with none, or with what a site has set since. That signs nobody out.
+#[test]
+fn lost_cookies_come_back() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let clock = || net.0.borrow().now;
+    let mut e = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
+    assert_eq!(e.sync(&net, false, &clock), Ok(Progress::Idle));
+    let all: Vec<Cookie> = fresh(1).into_values().collect();
+    let visitor = cookie("visitor", 1, 7);
+    Jar::new(&mut e, "p").unwrap().signed_in(SITE, &all, clock()).unwrap();
+    e.sync(&net, false, &clock).unwrap();
+    for left in [vec![], vec![visitor.clone()]] {
+        net.0.borrow_mut().now += 1000;
+        Jar::new(&mut e, "p").unwrap().changed(SITE, &left, &[], clock()).unwrap();
+        let changes = Jar::new(&mut e, "p").unwrap().changes(&|_| !left.is_empty(), clock()).unwrap();
+        assert_eq!(changes.len(), 1, "with {} left", left.len());
+        assert!(!changes[0].clear && changes[0].remove.is_empty());
+        let names = |all: &[Cookie]| all.iter().map(|c| c.name.clone()).collect::<BTreeSet<_>>();
+        let missing: Vec<Cookie> = all.iter().filter(|c| !names(&left).contains(&c.name)).cloned().collect();
+        assert_eq!(names(&changes[0].set), names(&missing));
+        Jar::new(&mut e, "p").unwrap().applied(&changes[0]).unwrap();
+        e.sync(&net, false, &clock).unwrap();
+        assert!(e.list("cookie", "p").unwrap().iter().all(|c| c.value.as_ref().unwrap()["value"] != ""), "nobody else loses one");
+    }
 }
 
 #[test]

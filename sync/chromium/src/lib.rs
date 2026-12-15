@@ -1,0 +1,12 @@
+//! Connects a Chromium browser to the Tangent Sync Protocol.
+
+pub mod bridge;
+mod items;
+pub mod position;
+mod proto;
+pub mod settings;
+pub mod types;
+
+pub use bridge::{Bridge, Committed, Entity, Given, Updates};
+pub use proto::{Field, Message};
+pub use types::Type;

@@ -13,5 +13,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["src", "test", "secret.ts", "cloudflare.config.ts", "vite.config.ts"]
 }

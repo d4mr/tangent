@@ -18,7 +18,7 @@ const MAX_NUMBER = Number.MAX_SAFE_INTEGER;
 
 const accountObject = (env: Env, id: string) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id));
 const addressObject = (env: Env, address: string) =>
-  env.ADDRESSES.get(env.ADDRESSES.idFromName(new Secrets(env.SERVER_SECRET).addressName(address)));
+  env.ADDRESSES.get(env.ADDRESSES.idFromName(Secrets.of(env).addressName(address)));
 
 /** Seconds that this network has to wait, or 0. */
 async function networkWait({ env, request }: Call): Promise<number> {
@@ -38,7 +38,7 @@ async function checkNetwork(call: Call): Promise<void> {
 async function strangersAccount(call: Call, address: string) {
   const blocked = await networkWait(call);
   const { account, wait } = await addressObject(call.env, address).look(blocked === 0);
-  return { object: accountObject(call.env, account ?? new Secrets(call.env.SERVER_SECRET).nobody(address)), wait: Math.max(wait, blocked) };
+  return { object: accountObject(call.env, account ?? Secrets.of(call.env).nobody(address)), wait: Math.max(wait, blocked) };
 }
 
 /** Who makes a call that works with a signed-in device, or with an address and an emailed code. */
@@ -96,7 +96,7 @@ const calls: Record<string, Handler> = {
     if (purpose === "sign-up" || purpose === "new-address") return addressObject(call.env, address).sendCode(address, purpose);
     const { account, wait } = await addressObject(call.env, address).lookForCode();
     if (wait > 0) throw slowDown(wait);
-    return accountObject(call.env, account ?? new Secrets(call.env.SERVER_SECRET).nobody(address)).code({ email: address, purpose });
+    return accountObject(call.env, account ?? Secrets.of(call.env).nobody(address)).code({ email: address, purpose });
   }),
 
   "POST /v1/accounts": evenly(async (call) => {
@@ -113,7 +113,7 @@ const calls: Record<string, Handler> = {
     const address = email(call.body.email);
     await checkNetwork(call);
     const { account } = await addressObject(call.env, address).look(false);
-    return accountObject(call.env, account ?? new Secrets(call.env.SERVER_SECRET).nobody(address)).read("salts", { email: address });
+    return accountObject(call.env, account ?? Secrets.of(call.env).nobody(address)).read("salts", { email: address });
   }),
 
   "POST /v1/sign-in": evenly(async (call) => {

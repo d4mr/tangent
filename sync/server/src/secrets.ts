@@ -2,7 +2,7 @@
 import { createCipheriv, createDecipheriv, createHmac, createHash, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { SETTINGS } from "./wire.ts";
 
-type Label = "addresses" | "codes" | "locks" | "logins" | "nobody" | "salts";
+type Label = "addresses" | "check" | "codes" | "locks" | "logins" | "nobody" | "salts";
 
 export const randomId = () => randomBytes(16).toString("base64url");
 export const randomToken = () => randomBytes(32).toString("base64url");
@@ -23,6 +23,19 @@ export class Secrets {
     if (!secret || secret.length < 32) throw new Error("SERVER_SECRET must have at least 32 characters");
     this.#secret = secret;
   }
+
+  /**
+   * With another secret every account would seem not to exist, and people would sign up again. So the configuration says which secret it must be, and with
+   * any other one nothing works.
+   */
+  static of(env: { SERVER_SECRET: string | undefined; SECRET_CHECK: string }): Secrets {
+    const secrets = new Secrets(env.SERVER_SECRET);
+    if (!same(secrets.check(), env.SECRET_CHECK)) throw new Error("SERVER_SECRET isn't the one that SECRET_CHECK belongs to");
+    return secrets;
+  }
+
+  /** Shows which secret this is without giving it away. */
+  check = () => this.mac("check").slice(0, 16);
 
   #key(label: Label): Buffer {
     const known = this.#keys.get(label);

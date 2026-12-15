@@ -13,6 +13,9 @@ use crate::engine::Engine;
 use crate::record::{Contents, Key, new_id};
 use crate::wire::{Bytes, Error};
 
+/// The records this module is about.
+pub const KINDS: &[&str] = &["cookie", "sign-in", "sign-in-joined", "sign-in-ended"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cookie {
     pub name: String,
@@ -113,19 +116,22 @@ impl<'e> Jar<'e> {
     }
 
     /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
-    /// change was [`Jar::applied`]. So what sync set itself is no difference, and nothing can arrive late.
-    pub fn changed(&mut self, site: &str, cookies: &[Cookie], now: i64) -> Result<(), Error> {
+    /// change was [`Jar::applied`]. So what sync set itself is no difference, and nothing can arrive late. `removed` are those that the site,
+    /// the person or the browser deleted since the last call, without what sync itself removed. One that's just missing was lost, for
+    /// example because an update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the
+    /// browser starts.
+    pub fn changed(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64) -> Result<(), Error> {
         let mut state = self.site(site)?;
         if state.off || state.switching {
             return Ok(());
         }
-        if cookies.is_empty() {
+        if cookies.is_empty() && !removed.is_empty() {
             // Clearing cookies isn't signing out. This device just stops following.
             state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };
             return self.save(Vec::new(), site, &state, now);
         }
         let Some(id) = state.sign_in.clone() else { return Ok(()) };
-        let waiting: BTreeSet<Key> = self.engine.arrived(self.profile)?.into_iter().map(|c| c.key).collect();
+        let waiting: BTreeSet<Key> = self.engine.arrived(KINDS, self.profile)?.into_iter().map(|c| c.key).collect();
         let shared = self.engine.list("cookie", self.profile)?.into_iter().filter(|c| c.key.part(0) == site && c.key.part(1) == id && !waiting.contains(&c.key));
         let mut shared: BTreeMap<Key, Value> = shared.filter_map(|c| Some((c.key, c.value?))).collect();
         let mut edits = Vec::new();
@@ -135,9 +141,17 @@ impl<'e> Jar<'e> {
                 edits.push((key, new));
             }
         }
+        let removed: BTreeSet<Key> = removed.iter().map(|c| self.cookie_key(site, &id, c)).collect();
+        let corrected = self.engine.corrected(now)?;
         for (key, old) in shared {
-            let gone = serde_json::from_value::<Cookie>(old).ok().filter(|c| c.expires != Some(0));
-            edits.extend(gone.map(|c| (key, json!(Cookie { value: String::new(), expires: Some(0), ..c }))));
+            let Ok(old) = serde_json::from_value::<Cookie>(old) else { continue };
+            if removed.contains(&key) {
+                if old.expires != Some(0) {
+                    edits.push((key, json!(Cookie { value: String::new(), expires: Some(0), ..old })));
+                }
+            } else if !old.removed(corrected) {
+                self.engine.arrive_again_one(&key)?;
+            }
         }
         if edits.is_empty() { Ok(()) } else { self.save(edits, site, &state, now) }
     }
@@ -158,8 +172,8 @@ impl<'e> Jar<'e> {
                 cookies.entry((c.key.part(0).into(), c.key.part(1).into())).or_default().push((c, cookie));
             }
         }
-        let fresh: BTreeSet<Key> = self.engine.arrived(self.profile)?.into_iter().map(|c| c.key).collect();
-        let mut sites: BTreeSet<String> = self.known()?.into_iter().collect();
+        let fresh: BTreeSet<Key> = self.engine.arrived(KINDS, self.profile)?.into_iter().map(|c| c.key).collect();
+        let mut sites: BTreeSet<String> = self.sites()?.into_iter().collect();
         for kind in ["sign-in", "sign-in-joined"] {
             sites.extend(self.engine.list(kind, self.profile)?.into_iter().map(|c| c.key.name));
         }
@@ -235,7 +249,8 @@ impl<'e> Jar<'e> {
         Ok(self.engine.db().query_row(sql, [self.profile, site], row).optional()?.unwrap_or_default())
     }
 
-    fn known(&self) -> Result<Vec<String>, Error> {
+    /// All that sync has had to do with here.
+    pub fn sites(&self) -> Result<Vec<String>, Error> {
         let mut rows = self.engine.db().prepare("SELECT site FROM sites WHERE profile = ?")?;
         Ok(rows.query_map([self.profile], |r| r.get(0))?.collect::<Result<_, _>>()?)
     }

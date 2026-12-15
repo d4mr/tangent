@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { Secrets } from "../src/secrets.ts";
 
 export interface Answer { status: number; body: any; headers: Headers }
 export interface Hooks { (name: string, input: object): Promise<any> }
@@ -27,7 +28,7 @@ class Collector extends Log {
 }
 
 /** `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
-export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string }
+export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string }
 
 /** The server to test: the one at SYNC_SERVER if that's set. */
 export async function findServer(): Promise<TestServer> {
@@ -44,6 +45,7 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
     mainFields: ["module", "main"], conditions: ["workerd", "worker"], external: ["cloudflare:*", "node:*"],
   });
   const logs: string[] = [];
+  const secret = options.secret ?? randomBytes(32).toString("hex");
   const miniflare = new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", port: options.port ?? 0, cf: false,
     handleStructuredLogs: ({ message }) => void logs.push(message),
@@ -58,7 +60,7 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
       ...(options.real && { email: { send_email: [{ name: "EMAIL" }] } }),
       ratelimits: { NETWORK_LIMIT: { namespace_id: "1", simple: { limit: options.networkLimit ?? 1_000_000, period: 60 } } },
       bindings: {
-        SERVER_SECRET: options.secret ?? randomBytes(32).toString("hex"), EMAIL_FROM: "sync@example.com",
+        SERVER_SECRET: secret, SECRET_CHECK: options.secretCheck ?? (secret.length < 32 ? "" : new Secrets(secret).check()), EMAIL_FROM: "sync@example.com",
         STORE_LIMIT_MB: options.storeLimit ?? 500, EVEN_ANSWER_MS: options.evenAnswer ?? 0,
       },
     }],

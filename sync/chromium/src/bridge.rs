@@ -1,0 +1,1193 @@
+//! Keeps the browser's data and the records in step. Docs: docs/sync-protocol.md
+//!
+//! The browser has its own names for things, so `app_shown` remembers for each of them which record it is, and what the browser last showed
+//! or was given. Comparing that with the records says what to give it next. Nothing here is lost if the process ends at any moment:
+//!
+//! - What Chromium's sync code was given has a number, which Chromium stores together with the data. After a crash it names the last number it
+//!   stored, and everything after that is given again.
+//! - Everywhere else the browser confirms what it has stored with [`Bridge::taken`].
+//! - Both can repeat what they said before, and that changes nothing.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+use tangent_sync::record::visit_deleted;
+use tangent_sync::tree::{Place, Shown, arrange, between};
+use tangent_sync::{Contents, Engine, Error, Key, new_id};
+
+use crate::items::{self, Found, Item, Own};
+use crate::position;
+use crate::proto::Message;
+use crate::types::{self, Type};
+
+/// One entry of Chromium's data, as in `sync_pb.SyncEntity`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Entity {
+    pub hash: String,
+    /// Only for Chromium's own folders.
+    pub permanent: String,
+    pub version: i64,
+    pub deleted: bool,
+    pub time: i64,
+    /// What's inside the field of `EntitySpecifics` for its type.
+    pub contents: Message,
+}
+
+impl Entity {
+    pub fn read(t: Type, entity: &Message) -> Option<Entity> {
+        let deleted = entity.number(18) == Some(1);
+        let contents = entity.message(21).and_then(|all| all.message(t as u32));
+        let contents = if t == Type::Passwords { contents.and_then(|c| c.message(2)) } else { contents };
+        Some(Entity {
+            hash: entity.text(23)?.into(),
+            permanent: String::new(),
+            version: entity.number(4).unwrap_or(0),
+            deleted,
+            time: entity.number(5).unwrap_or(0),
+            contents: if deleted { Message::default() } else { contents? },
+        })
+    }
+
+    pub fn write(&self, t: Type) -> Message {
+        let mut entity = Message::default();
+        entity.add(1, if self.permanent.is_empty() { &self.hash } else { &self.permanent }.as_str());
+        entity.add(4, self.version);
+        entity.add(5, self.time);
+        entity.add(6, self.time);
+        if !self.permanent.is_empty() {
+            entity.add(10, self.permanent.as_str());
+        }
+        entity.add(18, self.deleted);
+        let (mut contents, mut all) = (self.contents.clone(), Message::default());
+        if !self.deleted {
+            if t == Type::Passwords {
+                let mut password = Message::default();
+                password.add(2, contents);
+                contents = password;
+            }
+            all.add(t as u32, contents);
+        }
+        entity.add(21, all);
+        if !self.hash.is_empty() {
+            entity.add(23, self.hash.as_str());
+        }
+        entity
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Committed {
+    /// Chromium stores it with the data.
+    pub number: i64,
+    /// These can't be stored yet. Chromium offers them again.
+    pub later: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Updates {
+    /// `None`: there's nothing to do.
+    pub number: Option<i64>,
+    pub entities: Vec<Entity>,
+    /// The browser has to make the folder for favorites, or for these spaces. Then there is more to give.
+    pub needs_favorites: bool,
+    pub needs_spaces: Vec<String>,
+}
+
+/// Something from another device for the parts of the browser that Chromium's sync code doesn't cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Given {
+    pub name: String,
+    /// What it's called here, if it's here.
+    pub local: Option<String>,
+    /// `None`: it was deleted.
+    pub value: Option<Value>,
+    /// For [`Bridge::taken`].
+    pub time: i64,
+}
+
+/// What was staged until [`Bridge::join`].
+#[derive(Default)]
+struct Staged {
+    chromium: BTreeMap<(String, Type), BTreeMap<String, Message>>,
+    plain: BTreeMap<(String, String), Vec<(String, Value)>>,
+}
+
+pub struct Bridge {
+    device: String,
+    staged: Staged,
+    /// The last number each type was told.
+    told: HashMap<(String, Type), i64>,
+    /// How many changes the database had seen when a profile's bookmarks were last compared.
+    compared: HashMap<String, i64>,
+    /// What [`Bridge::take`] gave: profile, part and name, with the time and value of the record.
+    given: HashMap<[String; 3], (i64, Option<Value>)>,
+    /// The order that the browser was told.
+    ordered: HashMap<String, Vec<String>>,
+}
+
+struct Known {
+    local: String,
+    name: String,
+    digest: Option<Vec<u8>>,
+    called: String,
+    tab: Option<String>,
+}
+
+/// In place of a part: whether the history that's here was compared with the account's. If there's nothing, [`Bridge::add_visits`] comes first.
+const HISTORY: &str = "history";
+/// Everything that's here is in the table, so what the account has from this device beyond that was lost here.
+const LISTED: i64 = 0;
+const COMPARED: i64 = 1;
+
+/// Instead of a digest. `None` there means that it has to be given again.
+const GONE: &[u8] = &[0];
+const OWN: &[u8] = &[1];
+const TAKEN: &[u8] = &[2];
+/// The browser has a name for it and is about to make it.
+const ANNOUNCED: &[u8] = &[3];
+/// This version of the browser can't use what the account has. What the browser has itself follows.
+const PASSED: u8 = 4;
+
+impl Bridge {
+    /// `version` is the browser's. After an update it's given what the one before had no use for.
+    pub fn open(engine: &mut Engine, device: &str, version: &str) -> Result<Bridge, Error> {
+        engine.db().execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_shown(
+               profile TEXT NOT NULL, part TEXT NOT NULL,
+               local TEXT NOT NULL,    -- what the browser calls it
+               name TEXT NOT NULL,     -- what records call it
+               digest BLOB,            -- for the parts of the browser without sync code of their own: the whole value
+               number INTEGER NOT NULL,
+               called TEXT NOT NULL,   -- the ID in the browser, where `local` is only a hash of it
+               tab TEXT,
+               PRIMARY KEY(profile, part, local)) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS app_by_name ON app_shown(profile, part, name);
+             CREATE INDEX IF NOT EXISTS app_again ON app_shown(profile, part) WHERE digest IS NULL;
+             -- Items that got another ID when they were joined. Moving a space copies them to another profile with the ID they have here.
+             CREATE TABLE IF NOT EXISTS app_renamed(local TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS app_joined(profile TEXT, part TEXT, number INTEGER, PRIMARY KEY(profile, part)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS app_order(part TEXT PRIMARY KEY, locals TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
+             INSERT OR IGNORE INTO app_number VALUES (1, 0, '');",
+        )?;
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), told: HashMap::new(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new() };
+        if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
+            bridge.give_passed(engine)?;
+        }
+        Ok(bridge)
+    }
+
+    fn give_passed(&self, engine: &mut Engine) -> Result<(), Error> {
+        let passed: Vec<(String, String, String, String)> = {
+            let mut find = engine.db().prepare("SELECT profile, part, local, name FROM app_shown WHERE substr(digest, 1, 1) = ?")?;
+            find.query_map([[PASSED]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+        };
+        for (profile, part, local, name) in passed {
+            let shared = self.shared(engine, "profile", &profile)?.unwrap_or_default();
+            engine.arrive_again_one(&Key::new(kind(&part), &shared, &name))?;
+            self.show(engine, &profile, &part, &local, &name, Some(ANNOUNCED), 0, &local, None)?;
+        }
+        Ok(())
+    }
+
+    // ---- Joining (5.5) ----
+
+    /// Whether the browser's own data was already compared with the account's. If not, it's collected until [`Bridge::join`].
+    pub fn joined(&self, engine: &Engine, profile: &str, part: &str) -> Result<bool, Error> {
+        Ok(matches!(part, "tabs" | "device") || self.join_number(engine, profile, part)?.is_some())
+    }
+
+    fn join_number(&self, engine: &Engine, profile: &str, part: &str) -> Result<Option<i64>, Error> {
+        if part.starts_with("visit") {
+            return Ok(Some(0)); // can't be on two devices already
+        }
+        let mut find = engine.db().prepare_cached("SELECT number FROM app_joined WHERE profile = ? AND part = ?")?;
+        Ok(find.query_row([profile, part], |r| r.get(0)).optional()?)
+    }
+
+    /// Puts what was collected in these profiles next to what the account has. Fails with `Broken` as long as the first sync isn't finished.
+    pub fn join(&mut self, engine: &mut Engine, profiles: &[&str], now: i64) -> Result<(), Error> {
+        struct Mine {
+            profile: String,
+            part: String,
+            local: String,
+            called: String,
+            tab: Option<String>,
+            digest: Vec<u8>,
+        }
+        let number = self.next(engine)?;
+        let (mut mine, mut own, mut done) = (Vec::new(), Vec::new(), Vec::new());
+        for profile in profiles {
+            for ((of, t), entities) in &self.staged.chromium {
+                if of != profile {
+                    continue;
+                }
+                done.push((of.clone(), t.kind().to_string()));
+                let Some(shared) = self.shared(engine, "profile", of)? else { return Err(Error::Broken("join the profiles first")) };
+                let part = t.kind().to_string();
+                if *t == Type::Bookmarks {
+                    let found: Vec<_> = entities.iter().filter_map(|(hash, m)| Some((hash, items::read(m)?))).collect();
+                    for (hash, found) in &found {
+                        if let Found::Own { id, what } = found {
+                            self.show(engine, of, &part, hash, &own_name(what), Some(OWN), number, id, None)?;
+                        }
+                    }
+                    for (hash, found) in found {
+                        let Found::Item(item) = found else { continue };
+                        let Some(parent) = self.parent(engine, of, &item.parent)? else { continue };
+                        let digest = types::marks(&items::shown(&item.value, &item.parent, &item.position));
+                        let mut value = item.value;
+                        (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(position::to_order(&item.position)), json!(shared));
+                        own.push((Key::new("item", "", &self.item_name(engine, &item.id)?), without_nulls(value), now));
+                        mine.push(Mine { profile: of.clone(), part: part.clone(), local: hash.clone(), called: item.id, tab: item.tab, digest });
+                    }
+                } else {
+                    for (hash, m) in entities {
+                        let Some(name) = types::name(*t, m, &self.device) else { continue };
+                        let value = without_nulls(types::read(*t, m));
+                        let digest = types::marks(&types::core(*t, &value));
+                        let time = value["used"].as_i64().unwrap_or(now);
+                        own.push((Key::new(t.kind(), &shared, &name), value, time));
+                        mine.push(Mine { profile: of.clone(), part: part.clone(), local: hash.clone(), called: name, tab: None, digest });
+                    }
+                }
+            }
+            for ((of, part), entries) in &self.staged.plain {
+                if of != profile {
+                    continue;
+                }
+                done.push((of.clone(), part.clone()));
+                let Some(entries) = self.translate(engine, of, part, entries.clone())? else { return Err(Error::Broken("join the profiles first")) };
+                let shared = self.shared(engine, "profile", of)?.unwrap_or_default();
+                let mut last = None;
+                if ordered(part) {
+                    self.save_order(engine, part, &entries)?;
+                }
+                for (local, value) in entries {
+                    let (digest, mut value) = (value.to_string().into_bytes(), without_nulls(value));
+                    if ordered(part) {
+                        value["order"] = json!(between(last.as_deref(), None));
+                        last = value["order"].as_str().map(String::from);
+                    }
+                    own.push((Key::new(kind(part), &shared, &self.new_name(engine, &shared, part, &local)?), value, now));
+                    mine.push(Mine { profile: of.clone(), part: part.clone(), called: local.clone(), local, tab: None, digest });
+                }
+            }
+        }
+        engine.join_with(own, now, |tx, names| {
+            for (mine, key) in mine.iter().zip(names) {
+                show(tx, &mine.profile, &mine.part, &mine.local, &key.name, Some(&mine.digest), number, &mine.called, mine.tab.as_deref())?;
+                if mine.part == "item" && mine.called != key.name {
+                    tx.execute("INSERT OR REPLACE INTO app_renamed VALUES (?, ?)", [&mine.called, &key.name])?;
+                }
+            }
+            for (profile, part) in done {
+                tx.execute("INSERT OR REPLACE INTO app_joined VALUES (?, ?, ?)", params![profile, part, number])?;
+            }
+            Ok(())
+        })?;
+        self.staged.chromium.retain(|(p, _), _| !profiles.contains(&p.as_str()));
+        self.staged.plain.retain(|(p, _), _| !profiles.contains(&p.as_str()));
+        Ok(())
+    }
+
+    // ---- Types that Chromium's own sync code looks after ----
+
+    /// Chromium starts a type. `stored` is the last number that it stored with its data. Returns whether it can go on from there. If not, it
+    /// must forget what it knows about syncing this type, take [`Bridge::first`] and then commit everything it has.
+    pub fn start(&mut self, engine: &mut Engine, profile: &str, t: Type, stored: Option<i64>) -> Result<bool, Error> {
+        let (part, place) = (t.kind(), (profile.to_string(), t));
+        self.staged.chromium.remove(&place);
+        // What it stored before joining was finished says nothing about what came out of that.
+        let Some(stored) = stored.filter(|n| self.join_number(engine, profile, part).is_ok_and(|joined| joined.is_some_and(|j| j <= *n))) else {
+            if let Some(shared) = self.shared(engine, "profile", profile)? {
+                engine.arrive_again(Some(part), &shared)?;
+                let of = if t == Type::Bookmarks { "" } else { &shared };
+                // A folder stays if something is in it by now.
+                let used: HashSet<String> = engine.list(part, of)?.iter().filter_map(|c| Some(c.value.as_ref()?["parent"].as_str()?.strip_prefix("item:")?.into())).collect();
+                let names = self.all(engine, profile, part, false)?.into_iter().map(|k| k.name).filter(|n| !used.contains(n));
+                let keys: Vec<Key> = names.map(|n| Key::new(part, of, &n)).collect();
+                engine.unjoin(&keys)?;
+            }
+            engine.db().execute("DELETE FROM app_joined WHERE profile = ? AND part = ?", [profile, part])?;
+            if t == Type::Visits {
+                engine.db().execute("DELETE FROM app_joined WHERE profile = ? AND part = ?", [profile, HISTORY])?;
+            }
+            engine.db().execute("DELETE FROM app_shown WHERE profile = ? AND part = ?", [profile, part])?;
+            self.told.remove(&place);
+            self.compared.remove(profile);
+            self.staged.chromium.insert(place, BTreeMap::new());
+            return Ok(false);
+        };
+        self.told.insert(place, stored);
+        self.compared.remove(profile);
+        let here = params![profile, part, stored, GONE];
+        // What it has stored needs no row, unless an earlier crash lost it and it hasn't been given again yet.
+        engine.db().execute("DELETE FROM app_shown WHERE profile = ?1 AND part = ?2 AND number <= ?3 AND (digest = ?4 OR (?2 LIKE 'visit%' AND digest NOT NULL))", here)?;
+        engine.db().execute("UPDATE app_shown SET digest = NULL WHERE profile = ?1 AND part = ?2 AND number > ?3", params![profile, part, stored])?;
+        Ok(true)
+    }
+
+    /// Which of Tangent's own folders there are right now. Say it before [`Bridge::updates`] of bookmarks. Chromium doesn't report a folder that
+    /// was made and removed again, or one that was lost in a crash.
+    pub fn folders(&self, engine: &Engine, profile: &str, folders: Vec<Message>) -> Result<(), Error> {
+        let part = Type::Bookmarks.kind();
+        let known = self.all(engine, profile, part, false)?.into_iter().filter(|k| k.name.starts_with('=')).map(|k| (k.name, k.called));
+        let here = folders.iter().filter_map(items::read).filter_map(|f| if let Found::Own { id, what } = f { Some((own_name(&what), id)) } else { None });
+        if known.collect::<HashSet<_>>() == here.collect::<HashSet<_>>() {
+            return Ok(());
+        }
+        engine.db().execute("DELETE FROM app_shown WHERE profile = ? AND part = ? AND name LIKE '=%'", [profile, part])?;
+        for folder in folders {
+            if let Some(Found::Own { id, what }) = items::read(&folder) {
+                self.show(engine, profile, part, &Type::Bookmarks.hash(&id), &own_name(&what), Some(OWN), 0, &id, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What a type gets first. It's empty apart from the folders that Chromium always has. Everything else follows once it has told what
+    /// it has itself. That way Chromium never decides between its data and the account's.
+    pub fn first(&self, t: Type) -> Vec<Entity> {
+        let folders: &[&str] = if t == Type::Bookmarks { &items::PERMANENT } else { &[] };
+        folders.iter().map(|name| Entity { permanent: (*name).into(), version: 1, ..Entity::default() }).collect()
+    }
+
+    /// Changes made in the browser. They're stored when this returns.
+    pub fn commit(&mut self, engine: &mut Engine, profile: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
+        let number = self.next(engine)?;
+        if !self.joined(engine, profile, t.kind())? {
+            let all = self.staged.chromium.entry((profile.into(), t)).or_default();
+            for entity in entities {
+                if entity.deleted { all.remove(&entity.hash) } else { all.insert(entity.hash, entity.contents) };
+            }
+            return Ok(Committed { number, later: Vec::new() });
+        }
+        let Some(shared) = self.shared(engine, "profile", profile)? else {
+            return Ok(Committed { number, later: entities.into_iter().map(|e| e.hash).collect() });
+        };
+        let later = match t {
+            Type::Bookmarks => self.commit_items(engine, profile, &shared, entities, number, now)?,
+            Type::VisitDeletions => {
+                for entity in entities.iter().filter(|e| !e.deleted) {
+                    for (i, (value, until)) in types::deletions(&entity.contents).into_iter().enumerate() {
+                        let name = types::id_from(&[&entity.hash, &i.to_string()]);
+                        // The page may have been opened again since then.
+                        self.delete_visits(engine, &shared, &name, value, until.min(now))?;
+                        // If history is older after a crash, it gets its own deletion back.
+                        self.show(engine, profile, t.kind(), &t.hash(&name), &name, Some(TAKEN), number, &name, None)?;
+                    }
+                }
+                Vec::new()
+            }
+            _ => {
+                for entity in entities {
+                    self.commit_one(engine, profile, &shared, t, entity, number, now)?;
+                }
+                Vec::new()
+            }
+        };
+        self.told.insert((profile.into(), t), number);
+        Ok(Committed { number, later })
+    }
+
+    fn commit_one(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entity: Entity, number: i64, now: i64) -> Result<(), Error> {
+        let part = t.kind();
+        let known = self.known(engine, profile, part, &entity.hash)?;
+        if t != Type::Visits && known.as_ref().is_some_and(|k| k.digest.is_none()) {
+            return Ok(()); // after a crash, so it's from before something that it will now be given again
+        }
+        if entity.deleted {
+            let Some(known) = known else { return Ok(()) };
+            self.delete(engine, Key::new(part, shared, &known.name), now)?;
+            // After a crash it may be there again.
+            return self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, None);
+        }
+        // Only history that was uploaded later can be from another device.
+        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !d.is_empty()).unwrap_or(&self.device);
+        let Some(called) = types::name(t, &entity.contents, device) else { return Ok(()) };
+        let name = known.as_ref().map_or(called.clone(), |k| k.name.clone());
+        let mut value = types::read(t, &entity.contents);
+        if t == Type::Visits {
+            value["device"] = json!(device);
+        }
+        let key = Key::new(part, shared, &name);
+        let old = engine.get(&key)?.and_then(|c| c.value);
+        let before = known.and_then(|k| k.digest).unwrap_or_default();
+        let mut edit = types::changed(&before, &types::core(t, &value), &value);
+        if edit != json!({}) && old.as_ref().is_none_or(|old| types::core(t, &over(old, &edit)) != types::core(t, old)) {
+            types::send_along(t, old.as_ref(), &value, &mut edit);
+            engine.edit(key.clone(), if old.is_some() { edit } else { value.clone() }, now)?;
+        }
+        let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
+        let shown = types::core(t, &over(&stored, &value));
+        if shown != types::core(t, &stored) {
+            engine.arrive_again_one(&key)?; // others changed something else in it
+        }
+        self.show(engine, profile, part, &entity.hash, &name, Some(&types::marks(&shown)), number, &called, None)
+    }
+
+    /// What the browser must change. Once it has done that, it stores the number.
+    pub fn updates(&mut self, engine: &mut Engine, profile: &str, t: Type) -> Result<Updates, Error> {
+        let part = t.kind();
+        if t == Type::Visits && self.wants_visits(engine, profile)? {
+            return Ok(Updates::default());
+        }
+        let joined = self.join_number(engine, profile, part)?;
+        let Some(shared) = self.shared(engine, "profile", profile)?.filter(|_| joined.is_some()) else { return Ok(Updates::default()) };
+        let mut updates = if t == Type::Bookmarks { self.update_items(engine, profile, &shared)? } else { self.update_others(engine, profile, &shared, t)? };
+        // After joining it's told a number even if nothing changes, or it would have to join again next time.
+        let told = self.told.entry((profile.into(), t)).or_insert(-1);
+        if updates.entities.is_empty() && Some(*told) >= joined {
+            updates.number = None;
+        } else if let Some(number) = updates.number {
+            *told = number;
+        }
+        Ok(updates)
+    }
+
+    fn update_others(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type) -> Result<Updates, Error> {
+        let part = t.kind();
+        let (arrived, again) = (engine.arrived(&[part], shared)?, self.all(engine, profile, part, true)?);
+        let number = self.next(engine)?;
+        let mut todo: BTreeMap<String, Option<Contents>> = BTreeMap::new();
+        for known in again {
+            let contents = engine.get(&Key::new(part, shared, &known.name))?;
+            todo.insert(known.name, contents);
+        }
+        todo.extend(arrived.iter().map(|c| (c.key.name.clone(), Some(c.clone()))));
+        let deletions = if t == Type::Visits && !todo.is_empty() { engine.list(Type::VisitDeletions.kind(), shared)? } else { Vec::new() };
+
+        let listed = t == Type::Visits && self.join_number(engine, profile, HISTORY)? == Some(LISTED);
+        if listed {
+            self.history(engine, profile, COMPARED)?;
+        }
+
+        let mut entities = Vec::new();
+        for (name, contents) in todo {
+            let known = self.by_name(engine, profile, part, &name)?;
+            let time = contents.as_ref().map_or(0, |c| c.time);
+            let value = contents.as_ref().filter(|c| t != Type::Visits || !visit_deleted(c, &deletions)).and_then(|c| c.value.clone());
+            let Some(mut value) = value else {
+                if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {
+                    if t == Type::Visits {
+                        // `visits-deleted` removes them. Chromium ends if it's told to delete a visit.
+                        self.forget(engine, profile, part, &known.local)?;
+                        continue;
+                    }
+                    self.show(engine, profile, part, &known.local, &name, Some(GONE), number, &known.called, None)?;
+                    entities.push(Entity { hash: known.local, version: number, deleted: true, time, ..Entity::default() });
+                }
+                continue;
+            };
+            if t == Type::Visits && value["device"] == self.device {
+                if known.as_ref().map_or(!listed, |k| k.digest.is_some()) {
+                    continue;
+                }
+                // It was lost in a crash, or the profile was deleted and is back. Chromium only takes visits from other devices.
+                value["device"] = json!(types::id_from(&[&self.device, "before"]));
+            }
+            let digest = types::marks(&types::core(t, &value));
+            if known.as_ref().is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
+                continue;
+            }
+            value["time"] = json!(time);
+            let called = known.as_ref().map_or(name.as_str(), |k| &k.called);
+            let Some(contents) = types::write(t, called, &value) else { continue };
+            let hash = known.as_ref().map_or_else(|| t.hash(&types::tag(t, called, &contents)), |k| k.local.clone());
+            // Two records can be the same thing to Chromium. It keeps the first.
+            if self.known(engine, profile, part, &hash)?.is_some_and(|k| k.name != name && k.digest.as_deref() != Some(GONE)) {
+                continue;
+            }
+            self.show(engine, profile, part, &hash, &name, Some(&digest), number, called, None)?;
+            entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
+        }
+        engine.applied(&arrived)?;
+        Ok(Updates { number: Some(number), entities, ..Updates::default() })
+    }
+
+    /// Whether history waits for [`Bridge::add_visits`]. Chromium doesn't offer visits from before it started this type.
+    pub fn wants_visits(&self, engine: &Engine, profile: &str) -> Result<bool, Error> {
+        Ok(self.shared(engine, "profile", profile)?.is_some() && self.join_number(engine, profile, HISTORY)?.is_none())
+    }
+
+    fn history(&self, engine: &Engine, profile: &str, state: i64) -> Result<(), Error> {
+        engine.db().execute("INSERT OR REPLACE INTO app_joined VALUES (?, ?, ?)", params![profile, HISTORY, state])?;
+        Ok(())
+    }
+
+    /// All visits that Chromium has stored since it stored a number for this type, of at least the last 90 days and also those from other devices.
+    pub fn add_visits(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64) -> Result<(), Error> {
+        let Some(shared) = self.shared(engine, "profile", profile)? else { return Ok(()) };
+        for contents in visits {
+            let t = Type::Visits;
+            let hash = t.hash(&types::tag(t, "", &contents));
+            if contents.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000) {
+                self.commit_one(engine, profile, &shared, t, Entity { hash, contents, ..Entity::default() }, 0, now)?;
+            }
+        }
+        self.history(engine, profile, LISTED)
+    }
+
+    fn delete_visits(&self, engine: &mut Engine, shared: &str, name: &str, value: Value, now: i64) -> Result<(), Error> {
+        let key = Key::new(Type::VisitDeletions.kind(), shared, name);
+        if engine.get(&key)?.is_some() {
+            return Ok(());
+        }
+        engine.edit(key.clone(), value, now)?;
+        let deletion: Vec<Contents> = engine.get(&key)?.into_iter().collect();
+        engine.applied(&deletion)?;
+        for visit in engine.list(Type::Visits.kind(), shared)? {
+            if visit_deleted(&visit, &deletion) {
+                engine.delete(visit.key, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Bookmarks ----
+
+    fn commit_items(&self, engine: &mut Engine, profile: &str, shared: &str, entities: Vec<Entity>, number: i64, now: i64) -> Result<Vec<String>, Error> {
+        let part = Type::Bookmarks.kind();
+        let (mut found, mut gone, mut later) = (Vec::new(), Vec::new(), Vec::new());
+        for entity in entities {
+            let known = self.known(engine, profile, part, &entity.hash)?;
+            if known.as_ref().is_some_and(|k| k.digest.is_none()) {
+                continue; // as in `commit_one`
+            }
+            if entity.deleted {
+                if let Some(known) = known {
+                    if known.name.starts_with('=') {
+                        self.forget(engine, profile, part, &entity.hash)?;
+                    } else {
+                        self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, None)?;
+                        gone.push(known.name);
+                    }
+                }
+                continue;
+            }
+            match items::read(&entity.contents) {
+                Some(Found::Own { id, what }) => self.show(engine, profile, part, &entity.hash, &own_name(&what), Some(OWN), number, &id, None)?,
+                Some(Found::Item(item)) => found.push((entity.hash, item)),
+                None => {}
+            }
+        }
+        for (hash, item) in found {
+            let known = self.known(engine, profile, part, &hash)?;
+            let name = if let Some(known) = &known { known.name.clone() } else { self.item_name(engine, &item.id)? };
+            let Some(parent) = self.parent(engine, profile, &item.parent)? else {
+                later.push(hash);
+                continue;
+            };
+            let key = Key::new(part, "", &name);
+            let old = engine.get(&key)?.and_then(|c| c.value);
+            let old_order = old.as_ref().and_then(|o| o["order"].as_str()).filter(|o| position::from_order(o, &name) == item.position);
+            let order = old_order.map_or_else(|| position::to_order(&item.position), String::from);
+            let here = items::shown(&item.value, &item.parent, &item.position);
+            let mut value = item.value;
+            (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
+            let before = known.and_then(|k| k.digest).unwrap_or_default();
+            let mut edit = types::changed(&before, &here, &value);
+            // For an item in a space or folder the profile only says where it belongs if that folder is gone.
+            if edit.get("parent").is_some() && !parent.contains(':') {
+                edit["profile"] = json!(shared);
+            }
+            let differs = |old: &Value| {
+                let new = over(old, &edit);
+                ["parent", "order", "profile"].iter().any(|f| old[f] != new[f]) || items::core(old) != items::core(&new)
+            };
+            if edit != json!({}) && old.as_ref().is_none_or(differs) {
+                types::send_along(Type::Bookmarks, old.as_ref(), &value, &mut edit);
+                engine.edit(key.clone(), if old.is_some() { edit } else { value.clone() }, now)?;
+            }
+            let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
+            let marks = types::marks(&items::shown(&over(&stored, &value), &item.parent, &item.position));
+            self.show(engine, profile, part, &hash, &name, Some(&marks), number, &item.id, item.tab.as_deref())?;
+        }
+        if !gone.is_empty() {
+            // Moving a space to another profile removes its items here, too. Then they're still somewhere else.
+            let shown = arrangement(engine)?;
+            let homes = homes(&shown);
+            for name in gone {
+                if homes.get(name.as_str()).is_none_or(|home| *home == shared) {
+                    self.delete(engine, Key::new(part, "", &name), now)?;
+                }
+            }
+        }
+        Ok(later)
+    }
+
+    /// Compares everything the profile should show with what it shows. Moving one space can affect several profiles and all its items.
+    fn update_items(&mut self, engine: &mut Engine, profile: &str, shared: &str) -> Result<Updates, Error> {
+        let changes = |engine: &Engine| engine.db().query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+        if self.compared.get(profile) == Some(&changes(engine)?) {
+            return Ok(Updates::default());
+        }
+        let (part, number) = (Type::Bookmarks.kind(), self.next(engine)?);
+        let arrived = engine.arrived(&[part], "")?;
+        let shown = arrangement(engine)?;
+        let records: HashMap<String, Contents> =
+            engine.list_with_deletions(part, "")?.into_iter().map(|c| (c.key.name.clone(), c)).collect();
+        let known: HashMap<String, Known> = self.all(engine, profile, part, false)?.into_iter().map(|k| (k.name.clone(), k)).collect();
+
+        let mut updates = Updates { number: Some(number), ..Updates::default() };
+        let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string()), (Place::Bookmarks(shared.into()), items::OTHER.to_string())];
+        let favorites = Place::Favorites(shared.into());
+        match known.get(&own_name(&Own::Favorites)) {
+            Some(folder) => open.push((favorites, folder.called.clone())),
+            None => updates.needs_favorites = shown.items.contains_key(&favorites),
+        }
+        for space in shown.spaces.get(shared).into_iter().flatten() {
+            let place = Place::Space(space.clone());
+            let Some(here) = self.by_name(engine, "", "space", space)?.map(|k| k.local) else { continue };
+            match known.get(&own_name(&Own::Space(here.clone()))) {
+                Some(folder) => open.push((place, folder.called.clone())),
+                None if shown.items.contains_key(&place) => updates.needs_spaces.push(here),
+                None => {}
+            }
+        }
+
+        let mut wanted = HashSet::new();
+        while let Some((place, parent)) = open.pop() {
+            for name in shown.items.get(&place).into_iter().flatten() {
+                let Some(record) = records.get(name) else { continue };
+                let Some(value) = &record.value else { continue };
+                let row = known.get(name);
+                wanted.insert(name.clone());
+                // Its folder was made here and comes next.
+                let unknown = value["parent"].as_str().and_then(|p| p.strip_prefix("item:")).is_some_and(|folder| !records.contains_key(folder));
+                let id = row.map_or(name.as_str(), |k| &k.called);
+                if unknown && row.is_some() {
+                    continue;
+                }
+                open.push((Place::Folder(name.clone()), id.to_string()));
+                let order = value["order"].as_str().unwrap_or("");
+                let position = position::from_order(order, name);
+                let digest = types::marks(&items::shown(value, &parent, &position));
+                if row.is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
+                    continue;
+                }
+                let tab = row.and_then(|k| k.tab.clone());
+                let item = Item { id: id.into(), parent: parent.clone(), position, value: value.clone(), tab };
+                let Some(contents) = items::write(&item).filter(|_| is_id(id)) else { continue };
+                let hash = Type::Bookmarks.hash(id);
+                self.show(engine, profile, part, &hash, name, Some(&digest), number, id, item.tab.as_deref())?;
+                updates.entities.push(Entity { hash, version: number, time: record.time, contents, ..Entity::default() });
+            }
+        }
+        for (name, known) in &known {
+            if !wanted.contains(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
+                self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, None)?;
+                let time = records.get(name).map_or(0, |r| r.time);
+                updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
+            }
+        }
+        engine.applied(&arrived)?;
+        self.compared.insert(profile.into(), changes(engine)?);
+        Ok(updates)
+    }
+
+    /// What an item's `parent` is called in records. `None`: it's in a space that isn't known yet.
+    fn parent(&self, engine: &Engine, profile: &str, id: &str) -> Result<Option<String>, Error> {
+        if let Some(place) = items::permanent(id) {
+            return Ok(Some(place.into()));
+        }
+        let known = self.known(engine, profile, Type::Bookmarks.kind(), &Type::Bookmarks.hash(id))?;
+        let name = if let Some(known) = known { known.name } else { self.item_name(engine, id)? };
+        Ok(match name.strip_prefix('=') {
+            None => Some(format!("item:{name}")),
+            Some("root") => Some("bookmarks".into()),
+            Some("favorites") => Some("favorites".into()),
+            Some(space) => self.shared(engine, "space", space.trim_start_matches("space:"))?.map(|s| format!("space:{s}")),
+        })
+    }
+
+    /// What an item is called in records that wasn't in this profile before.
+    fn item_name(&self, engine: &Engine, id: &str) -> Result<String, Error> {
+        let mut find = engine.db().prepare_cached("SELECT name FROM app_renamed WHERE local = ?")?;
+        Ok(find.query_row([id], |r| r.get(0)).optional()?.unwrap_or(id.into()))
+    }
+
+    // ---- Everything else ----
+
+    /// Everything the browser has of one part, such as all search engines of a profile. A part is a kind, or a kind and the first part of its
+    /// names, like `site-setting/zoom`. An entry that can't be read is `null`. If one is missing without [`Bridge::removed`], it was lost: after an
+    /// update, or because a file was damaged. Both are given again, and nobody else notices. A field that this browser knows and that isn't
+    /// set is `null`. For profiles and spaces the order counts.
+    ///
+    /// This compares with what the browser showed before, not with the records, because it may not know yet what other devices changed.
+    pub fn offer(&mut self, engine: &mut Engine, profile: &str, part: &str, mut entries: Vec<(String, Value)>, now: i64) -> Result<(), Error> {
+        entries.retain(|(_, value)| !value.is_null());
+        if !self.joined(engine, profile, part)? {
+            self.staged.plain.insert((profile.into(), part.into()), entries);
+            return Ok(());
+        }
+        let shared = if profile.is_empty() { Some(String::new()) } else { self.shared(engine, "profile", profile)? };
+        let Some((shared, entries)) = shared.zip(self.translate(engine, profile, part, entries)?) else { return Ok(()) };
+        if part == "profile" {
+            for gone in engine.list_with_deletions(part, "")?.into_iter().filter(|p| p.deleted) {
+                engine.applied_all(&gone.key.name)?;
+            }
+        }
+        let mut known: HashMap<String, Known> = self.all(engine, profile, part, false)?.into_iter().map(|k| (k.local.clone(), k)).collect();
+        let arrived: HashSet<String> = engine.arrived(&[kind(part)], &shared)?.into_iter().map(|c| c.key.name).collect();
+        let key = |name: &str| Key::new(kind(part), &shared, name);
+        let orders = if ordered(part) { Some(self.orders(engine, part, &entries, &known)?) } else { None };
+        for (i, (local, value)) in entries.iter().enumerate() {
+            let row = known.remove(local);
+            let name = row.as_ref().map_or_else(|| self.new_name(engine, &shared, part, local), |k| Ok(k.name.clone()))?;
+            let differs = |old: &Value| if whole(part) { old != value } else { changed_fields(Some(old), value) != json!({}) };
+            let last = row.as_ref().and_then(|k| k.digest.as_deref());
+            let announced = last == Some(ANNOUNCED);
+            let last: Option<Value> = last.and_then(|l| serde_json::from_slice(l.strip_prefix(&[PASSED]).unwrap_or(l)).ok());
+            let same = announced || last.as_ref().is_some_and(|l| !differs(l));
+            let record = engine.get(&key(&name))?.and_then(|c| c.value);
+            let mut edit = if same {
+                json!({})
+            } else if whole(part) {
+                value.clone()
+            } else {
+                changed_fields(last.as_ref().filter(|_| record.is_some()), value)
+            };
+            // If another device deleted it and nothing changed here, it stays deleted.
+            if let Some(orders) = &orders && record.as_ref().map_or(!same, |r| r["order"] != orders[i]) {
+                edit["order"] = json!(orders[i]);
+            }
+            if !same && record.as_ref().is_some_and(|r| !differs(r)) {
+                if arrived.contains(&name) {
+                    continue; // It has just been given this, and may not have stored it yet.
+                }
+            } else if whole(part) && !same {
+                engine.replace(key(&name), edit, now)?;
+            } else if edit != json!({}) && !whole(part) {
+                engine.edit(key(&name), edit, now)?;
+                let stored = engine.get(&key(&name))?.and_then(|c| c.value);
+                if stored.as_ref().is_none_or(differs) {
+                    engine.arrive_again_one(&key(&name))?;
+                }
+            }
+            if !same {
+                self.show(engine, profile, part, local, &name, Some(value.to_string().as_bytes()), 0, local, None)?;
+            }
+        }
+        if ordered(part) {
+            self.save_order(engine, part, &entries)?;
+        }
+        for (local, missing) in known {
+            let key = key(&missing.name);
+            if engine.get(&key)?.is_none_or(|c| c.deleted) {
+                if !arrived.contains(&missing.name) {
+                    self.forget(engine, profile, part, &local)?;
+                }
+            } else if !missing.digest.as_deref().is_some_and(|d| d == ANNOUNCED || d[0] == PASSED) {
+                engine.arrive_again_one(&key)?;
+                self.show(engine, profile, part, &local, &missing.name, Some(ANNOUNCED), 0, &local, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The person, a site or the browser itself deleted this. It's the only thing that deletes anything: what's just missing in
+    /// [`Bridge::offer`] was lost, and is given again.
+    pub fn removed(&mut self, engine: &mut Engine, profile: &str, part: &str, local: &str, now: i64) -> Result<(), Error> {
+        let shared = if profile.is_empty() { Some(String::new()) } else { self.shared(engine, "profile", profile)? };
+        let Some((shared, gone)) = shared.zip(self.known(engine, profile, part, local)?.map(|k| k.name)) else { return Ok(()) };
+        let key = Key::new(kind(part), &shared, &gone);
+        if engine.get(&key)?.is_none_or(|c| c.deleted) {
+            return Ok(()); // another device did, and the browser has just followed
+        }
+        match part {
+            "profile" => {
+                for record in engine.list_profile(&gone)? {
+                    engine.delete(record.key, now)?;
+                }
+                let shown = arrangement(engine)?;
+                let homes = homes(&shown);
+                for (item, _) in homes.iter().filter(|(_, home)| **home == gone) {
+                    self.delete(engine, Key::new("item", "", item), now)?;
+                }
+                for space in shown.spaces.get(&gone).into_iter().flatten() {
+                    self.delete(engine, Key::new("space", "", space), now)?;
+                }
+            }
+            "space" => {
+                let shown = arrangement(engine)?;
+                let mut open = vec![Place::Space(gone.clone())];
+                while let Some(place) = open.pop() {
+                    for item in shown.items.get(&place).into_iter().flatten() {
+                        open.push(Place::Folder(item.clone()));
+                        self.delete(engine, Key::new("item", "", item), now)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.delete(engine, key, now)?;
+        self.forget(engine, profile, part, local)?;
+        if part == "profile" {
+            self.forget_profile(engine, local)?;
+        }
+        Ok(())
+    }
+
+    /// What came from other devices. The browser offers its own first, changes what's in here, and confirms each with [`Bridge::taken`].
+    ///
+    /// If that deletes the last profile, the browser confirms it and keeps the profile, and starts all its types again. It's then a new one.
+    pub fn take(&mut self, engine: &Engine, profile: &str, part: &str) -> Result<Vec<Given>, Error> {
+        if !self.joined(engine, profile, part)? {
+            return Ok(Vec::new());
+        }
+        let shared = if profile.is_empty() { String::new() } else { self.shared(engine, "profile", profile)?.unwrap_or_default() };
+        let mut given = Vec::new();
+        for record in engine.arrived(&[kind(part)], &shared)? {
+            if part.split_once('/').is_some_and(|(_, first)| record.key.part(0) != first) {
+                continue;
+            }
+            let (mut value, name) = (record.value.clone(), record.key.name);
+            if part == "space" && let Some(value) = &mut value {
+                // It waits until its profile is here. If that was deleted, it belongs to the first one (8.1).
+                let Some(mut home) = value["profile"].as_str().map(String::from) else { continue };
+                if engine.get(&Key::new("profile", "", &home))?.is_some_and(|p| p.deleted) {
+                    let shown = arrangement(engine)?;
+                    home = shown.spaces.into_iter().find(|(_, spaces)| spaces.contains(&name)).map(|(p, _)| p).unwrap_or(home);
+                }
+                let Some(profile) = self.by_name(engine, "", "profile", &home)? else { continue };
+                value["profile"] = json!(profile.local);
+            }
+            let local = self.by_name(engine, profile, part, &name)?.map(|k| k.local);
+            self.given.insert([profile, part, &name].map(String::from), (record.time, record.value));
+            given.push(Given { name, local, value, time: record.time });
+        }
+        Ok(given)
+    }
+
+    /// The browser has stored something it was given, and calls it `local`. Without a `time` this only says what it will be called, so
+    /// that the browser can say so before it makes it.
+    pub fn taken(&mut self, engine: &mut Engine, profile: &str, part: &str, name: &str, local: &str, time: Option<i64>) -> Result<(), Error> {
+        let Some(time) = time else {
+            return if self.known(engine, profile, part, local)?.is_none() {
+                if part == "profile" {
+                    engine.arrive_again(None, name)?; // it may have been here before
+                }
+                self.show(engine, profile, part, local, name, Some(ANNOUNCED), 0, local, None)
+            } else {
+                Ok(())
+            };
+        };
+        match self.given.remove(&[profile, part, name].map(String::from)) {
+            Some((t, Some(value))) if t == time => {
+                self.show(engine, profile, part, local, name, Some(value.to_string().as_bytes()), 0, local, None)?;
+            }
+            Some((t, None)) if t == time => {
+                self.forget(engine, profile, part, local)?;
+                if part == "profile" {
+                    self.forget_profile(engine, local)?;
+                }
+            }
+            _ => return Ok(()), // there's a newer one by now
+        }
+        self.done_with(engine, profile, part, name, time)
+    }
+
+    /// Instead of [`Bridge::taken`]: this version of the browser doesn't know this setting, or can't use such a value. It stays in the account
+    /// and in the browser as it is, and an update of the browser is given it again.
+    pub fn passed(&mut self, engine: &mut Engine, profile: &str, part: &str, given: &Given) -> Result<(), Error> {
+        self.given.remove(&[profile, part, &given.name].map(String::from));
+        let local = given.local.as_deref().unwrap_or(&given.name);
+        if given.value.is_some() {
+            let before = self.known(engine, profile, part, local)?.and_then(|k| k.digest).filter(|d| d != ANNOUNCED).unwrap_or_default();
+            let digest: Vec<u8> = if before.first() == Some(&PASSED) { before } else { [&[PASSED], &before[..]].concat() };
+            self.show(engine, profile, part, local, &given.name, Some(&digest), 0, local, None)?;
+        } else {
+            self.forget(engine, profile, part, local)?;
+        }
+        self.done_with(engine, profile, part, &given.name, given.time)
+    }
+
+    fn done_with(&self, engine: &mut Engine, profile: &str, part: &str, name: &str, time: i64) -> Result<(), Error> {
+        let shared = if profile.is_empty() { String::new() } else { self.shared(engine, "profile", profile)?.unwrap_or_default() };
+        let record = engine.get(&Key::new(kind(part), &shared, name))?;
+        engine.applied(&record.map(|r| Contents { time, ..r }).into_iter().collect::<Vec<_>>())
+    }
+
+    /// All profiles or spaces that are here, in the account's order. The browser then shows them like that.
+    pub fn order(&mut self, engine: &Engine, part: &str) -> Result<Vec<String>, Error> {
+        let mut all = engine.list(part, "")?;
+        all.sort_by_cached_key(|c| (c.value.as_ref().and_then(|v| v["order"].as_str()).unwrap_or("").to_string(), c.key.name.clone()));
+        let here = all.iter().map(|c| self.by_name(engine, "", part, &c.key.name));
+        let order: Vec<String> = here.filter_map(|k| k.map(|k| k.map(|k| k.local)).transpose()).collect::<Result<_, _>>()?;
+        self.ordered.insert(part.into(), order.clone());
+        Ok(order)
+    }
+
+    /// The order of each entry. As long as the person didn't move any, those that exist keep theirs.
+    fn orders(&self, engine: &Engine, part: &str, entries: &[(String, Value)], known: &HashMap<String, Known>) -> Result<Vec<String>, Error> {
+        let mut old = Vec::new();
+        for (local, _) in entries {
+            let record = known.get(local).map(|k| engine.get(&Key::new(part, "", &k.name))).transpose()?.flatten();
+            old.push(record.and_then(|r| Some((r.value?["order"].as_str()?.to_string(), r.key.name))));
+        }
+        let saved: Option<String> = engine.db().query_row("SELECT locals FROM app_order WHERE part = ?", [part], |r| r.get(0)).optional()?;
+        let saved: Vec<String> = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let now: Vec<&String> = entries.iter().map(|e| &e.0).collect();
+        let unmoved = |before: &[String]| {
+            let of = |list: &mut dyn Iterator<Item = &String>, other: &dyn Fn(&String) -> bool| list.filter(|l| other(l)).cloned().collect::<Vec<_>>();
+            of(&mut before.iter(), &|l| now.contains(&l)) == of(&mut now.iter().copied(), &|l| before.contains(l))
+        };
+        if !unmoved(&saved) && !self.ordered.get(part).is_some_and(|told| unmoved(told)) {
+            return Ok(in_order(old));
+        }
+        let mut all: Vec<String> = old.iter().flatten().map(|o| o.0.clone()).collect();
+        let mut orders: Vec<String> = Vec::new();
+        for order in old {
+            orders.push(order.map(|o| o.0).unwrap_or_else(|| {
+                let last = orders.last().map(String::as_str);
+                let next = all.iter().map(String::as_str).filter(|o| last.is_none_or(|l| l < *o)).min();
+                between(last, next)
+            }));
+            all.extend(orders.last().cloned());
+        }
+        Ok(orders)
+    }
+
+    fn save_order(&self, engine: &Engine, part: &str, entries: &[(String, Value)]) -> Result<(), Error> {
+        let locals = json!(entries.iter().map(|e| &e.0).collect::<Vec<_>>()).to_string();
+        engine.db().execute("INSERT OR REPLACE INTO app_order SELECT ?1, ?2 WHERE NOT EXISTS(SELECT 1 FROM app_order WHERE part = ?1 AND locals = ?2)", [part, &locals])?;
+        Ok(())
+    }
+
+    /// The shared ID of a profile or space.
+    pub fn shared(&self, engine: &Engine, part: &str, local: &str) -> Result<Option<String>, Error> {
+        Ok(self.known(engine, "", part, local)?.map(|k| k.name))
+    }
+
+    /// Puts shared IDs where the browser has its own. `None` if one of them isn't known yet.
+    fn translate(&self, engine: &Engine, profile: &str, part: &str, mut entries: Vec<(String, Value)>) -> Result<Option<Vec<(String, Value)>>, Error> {
+        for (local, value) in &mut entries {
+            match part {
+                "space" => {
+                    let home = value["profile"].as_str().unwrap_or("").to_string();
+                    let staged = || self.staged.plain.get(&(profile.to_string(), "profile".to_string())).map(|all| all.iter().any(|p| p.0 == home));
+                    value["profile"] = match self.shared(engine, "profile", &home)? {
+                        Some(shared) => json!(shared),
+                        None if staged() == Some(true) => json!(self.new_name(engine, "", "profile", &home)?),
+                        None => return Ok(None),
+                    };
+                }
+                "tabs" => {
+                    let Some(space) = self.shared(engine, "space", local)? else { return Ok(None) };
+                    *local = space;
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(entries))
+    }
+
+    /// What a record is called that this device makes.
+    fn new_name(&self, engine: &Engine, shared: &str, part: &str, local: &str) -> Result<String, Error> {
+        Ok(match part {
+            "tabs" => format!("{}\n{local}", self.device),
+            // The folder of a profile is called the same on every computer, so the ID is made from that and the device. It has to be the same
+            // each time, in case this is interrupted, and a new one if that was deleted before.
+            "profile" | "space" | "card" | "iban" | "search" if !is_id(local) => {
+                let mut n = 0;
+                loop {
+                    let name = types::id_from(&[&self.device, part, local, &n.to_string()]);
+                    if engine.get(&Key::new(kind(part), shared, &name))?.is_none_or(|c| !c.deleted) {
+                        return Ok(name);
+                    }
+                    n += 1;
+                }
+            }
+            _ => local.into(),
+        })
+    }
+
+    fn forget_profile(&self, engine: &Engine, local: &str) -> Result<(), Error> {
+        engine.db().execute("DELETE FROM app_shown WHERE profile = ?", [local])?;
+        engine.db().execute("DELETE FROM app_joined WHERE profile = ?", [local])?;
+        Ok(())
+    }
+
+    fn delete(&self, engine: &mut Engine, key: Key, now: i64) -> Result<(), Error> {
+        if engine.get(&key)?.is_some_and(|c| !c.deleted) { engine.delete(key, now) } else { Ok(()) }
+    }
+
+    // ---- The table ----
+
+    fn next(&self, engine: &Engine) -> Result<i64, Error> {
+        Ok(engine.db().query_row("UPDATE app_number SET number = number + 1 RETURNING number", [], |r| r.get(0))?)
+    }
+
+    #[allow(clippy::too_many_arguments)] // the columns
+    fn show(
+        &self, engine: &Engine, profile: &str, part: &str, local: &str, name: &str, digest: Option<&[u8]>, number: i64, called: &str, tab: Option<&str>,
+    ) -> Result<(), Error> {
+        show(engine.db(), profile, part, local, name, digest, number, called, tab)
+    }
+
+    fn forget(&self, engine: &Engine, profile: &str, part: &str, local: &str) -> Result<(), Error> {
+        engine.db().execute("DELETE FROM app_shown WHERE profile = ? AND part = ? AND local = ?", [profile, part, local])?;
+        Ok(())
+    }
+
+    fn known(&self, engine: &Engine, profile: &str, part: &str, local: &str) -> Result<Option<Known>, Error> {
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND local = ?"))?;
+        Ok(find.query_row([profile, part, local], known).optional()?)
+    }
+
+    fn by_name(&self, engine: &Engine, profile: &str, part: &str, name: &str) -> Result<Option<Known>, Error> {
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ?"))?;
+        Ok(find.query_row([profile, part, name], known).optional()?)
+    }
+
+    fn all(&self, engine: &Engine, profile: &str, part: &str, only_again: bool) -> Result<Vec<Known>, Error> {
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND (digest IS NULL OR NOT ?)"))?;
+        Ok(find.query_map(params![profile, part, only_again], known)?.collect::<Result<_, _>>()?)
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // the columns
+fn show(
+    db: &Connection, profile: &str, part: &str, local: &str, name: &str, digest: Option<&[u8]>, number: i64, called: &str, tab: Option<&str>,
+) -> Result<(), Error> {
+    let mut put = db.prepare_cached("INSERT OR REPLACE INTO app_shown VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?;
+    put.execute(params![profile, part, local, name, digest, number, called, tab])?;
+    Ok(())
+}
+
+const KNOWN: &str = "SELECT local, name, digest, called, tab FROM app_shown WHERE profile = ? AND part = ?";
+
+fn known(row: &Row) -> rusqlite::Result<Known> {
+    Ok(Known { local: row.get(0)?, name: row.get(1)?, digest: row.get(2)?, called: row.get(3)?, tab: row.get(4)? })
+}
+
+fn own_name(what: &Own) -> String {
+    match what {
+        Own::Root => "=root".into(),
+        Own::Favorites => "=favorites".into(),
+        Own::Space(id) => format!("=space:{id}"),
+    }
+}
+
+fn kind(part: &str) -> &str {
+    part.split('/').next().unwrap_or(part)
+}
+
+fn ordered(part: &str) -> bool {
+    matches!(part, "profile" | "space")
+}
+
+/// The browser's value is all there is, instead of some fields of it.
+fn whole(part: &str) -> bool {
+    matches!(kind(part), "setting" | "site-setting" | "tabs" | "word")
+}
+
+fn is_id(text: &str) -> bool {
+    text.len() == 36 && text.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+}
+
+fn arrangement(engine: &Engine) -> Result<Shown, Error> {
+    Ok(arrange(&engine.list("profile", "")?, &engine.list("space", "")?, &engine.list_with_deletions("item", "")?))
+}
+
+/// The profile that each item is shown in.
+fn homes(shown: &Shown) -> HashMap<&str, &str> {
+    let spaces: HashMap<&str, &str> = shown.spaces.iter().flat_map(|(p, all)| all.iter().map(move |s| (s.as_str(), p.as_str()))).collect();
+    let mut homes = HashMap::new();
+    let mut open: Vec<(&Place, &str)> = Vec::new();
+    for place in shown.items.keys() {
+        match place {
+            Place::Favorites(p) | Place::Bar(p) | Place::Bookmarks(p) => open.push((place, p)),
+            Place::Space(s) => open.extend(spaces.get(s.as_str()).map(|p| (place, *p))),
+            Place::Folder(_) => {}
+        }
+    }
+    while let Some((place, home)) = open.pop() {
+        for name in shown.items.get(place).into_iter().flatten() {
+            homes.insert(name.as_str(), home);
+            open.extend(shown.items.get_key_value(&Place::Folder(name.clone())).map(|(p, _)| (p, home)));
+        }
+    }
+    homes
+}
+
+/// Those fields of `new` that differ from `old`. `null` is the same as a missing one.
+fn changed_fields(old: Option<&Value>, new: &Value) -> Value {
+    let mut changed = new.clone();
+    if let (Some(old), Value::Object(fields)) = (old, &mut changed) {
+        fields.retain(|name, v| old.get(name).unwrap_or(&Value::Null) != v);
+    }
+    changed
+}
+
+/// What `old` becomes by this edit.
+fn over(old: &Value, edit: &Value) -> Value {
+    let (mut new, Value::Object(edit)) = (old.clone(), edit) else { return edit.clone() };
+    if let Value::Object(fields) = &mut new {
+        for (name, value) in edit {
+            if value.is_null() { fields.remove(name) } else { fields.insert(name.clone(), value.clone()) };
+        }
+    }
+    new
+}
+
+fn without_nulls(mut value: Value) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.retain(|_, v| !v.is_null());
+    }
+    value
+}
+
+/// Gives everything an order, and changes as few as possible of those that exist. Two with the same order are sorted by name.
+fn in_order(old: Vec<Option<(String, String)>>) -> Vec<String> {
+    // The longest run that's already in order. There are only a few spaces, so the simple way is enough.
+    let mut best: Vec<(usize, Option<usize>)> = Vec::new();
+    for (i, order) in old.iter().enumerate() {
+        let before = (0..i).filter(|j| order.is_some() && old[*j].is_some() && old[*j] < *order).max_by_key(|j| best[*j].0);
+        best.push((before.map_or(0, |j| best[j].0) + usize::from(order.is_some()), before));
+    }
+    let mut keep = HashSet::new();
+    let mut at = (0..old.len()).filter(|i| old[*i].is_some()).max_by_key(|i| best[*i].0);
+    while let Some(i) = at {
+        keep.insert(i);
+        at = best[i].1;
+    }
+    let mut new: Vec<(String, String)> = Vec::new();
+    for (i, entry) in old.iter().enumerate() {
+        let entry = entry.clone().unwrap_or_default();
+        if keep.contains(&i) && new.last().is_none_or(|last| *last < entry) {
+            new.push(entry);
+            continue;
+        }
+        let last = new.last().map(|l| l.0.as_str());
+        let next = (i + 1..old.len()).filter(|j| keep.contains(j)).filter_map(|j| old[j].as_ref()).map(|n| n.0.as_str()).find(|n| last.is_none_or(|l| l < *n));
+        new.push((between(last, next), entry.1));
+    }
+    new.into_iter().map(|n| n.0).collect()
+}
+
+/// For those who make a new one and need an ID for it.
+pub fn new_local_id() -> String {
+    new_id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_moved_gets_a_new_order() {
+        let order = |all: &[Option<&str>]| in_order(all.iter().enumerate().map(|(i, o)| o.map(|o| (o.into(), i.to_string()))).collect());
+        assert_eq!(order(&[Some("1"), Some("2"), Some("3")]), ["1", "2", "3"]);
+        let moved = order(&[Some("3"), Some("1"), Some("2")]);
+        assert_eq!(moved[1..], ["1", "2"]);
+        assert_eq!(order(&[Some("5"), Some("5"), Some("7")]), ["5", "5", "7"], "they're sorted by name");
+        for all in [&[None, None, None][..], &[Some("5"), None, Some("5"), Some("1")], &[Some("9"), Some("8"), Some("7")], &[]] {
+            let new = order(all);
+            assert!(new.len() == all.len() && new.is_sorted_by(|a, b| a < b), "{new:?}");
+        }
+    }
+}

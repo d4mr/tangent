@@ -5,7 +5,8 @@
   "scripts": {
     "test": "node --test --test-concurrency=3 test/*.test.ts",
     "typecheck": "tsc",
-    "local": "node test/local.ts"
+    "local": "node test/local.ts",
+    "secret": "node secret.ts"
   },
   "engines": {
     "node": ">=24"

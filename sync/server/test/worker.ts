@@ -90,7 +90,7 @@ const facts = (ctx: DurableObjectState, table: string) =>
 async function hook(name: string, input: any, env: Env): Promise<unknown> {
   const account = () => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(input.account)) as unknown as DurableObjectStub<AccountObject>;
   const address = () =>
-    env.ADDRESSES.get(env.ADDRESSES.idFromName(new Secrets(env.SERVER_SECRET).addressName(input.email))) as unknown as DurableObjectStub<AddressObject>;
+    env.ADDRESSES.get(env.ADDRESSES.idFromName(Secrets.of(env).addressName(input.email))) as unknown as DurableObjectStub<AddressObject>;
   switch (name) {
     case "mail": return mailbox.filter(({ to }) => to === input.to);
     case "clock": return (ahead = input.ahead);

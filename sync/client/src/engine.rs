@@ -78,7 +78,7 @@ impl Engine {
              CREATE INDEX IF NOT EXISTS by_kind ON items(kind, profile, gone, waiting);
              CREATE INDEX IF NOT EXISTS by_time ON items(kind, time);
              CREATE INDEX IF NOT EXISTS is_waiting ON items(time, id) WHERE waiting;
-             CREATE INDEX IF NOT EXISTS is_fresh ON items(profile) WHERE fresh;
+             CREATE INDEX IF NOT EXISTS is_fresh ON items(profile, kind) WHERE fresh;
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB NOT NULL, sealed BLOB NOT NULL, at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;",
@@ -115,6 +115,11 @@ impl Engine {
     /// so an app that doesn't know a field can't lose it.
     pub fn edit(&mut self, key: Key, value: Value, now: i64) -> Result<(), Error> {
         self.change(key, now, |old| Change::Value(overlay(old.and_then(|c| c.value.clone()), value)))
+    }
+
+    /// The same, but fields that aren't mentioned are gone. For values whose fields have no meaning here, like those of extensions.
+    pub fn replace(&mut self, key: Key, value: Value, now: i64) -> Result<(), Error> {
+        self.change(key, now, |_| Change::Value(value))
     }
 
     pub fn delete(&mut self, key: Key, now: i64) -> Result<(), Error> {
@@ -170,7 +175,8 @@ impl Engine {
         Ok(now + self.state::<i64>("clock")?.unwrap_or(0))
     }
 
-    pub(crate) fn db(&self) -> &Connection {
+    /// The app can keep tables of its own next to the engine's, so that all of it is removed together. Their names start with `app_`.
+    pub fn db(&self) -> &Connection {
         &self.db
     }
 
@@ -182,6 +188,16 @@ impl Engine {
     /// full read. Returns what the account calls each of them, in the same order, so that the browser can take over the IDs.
     /// Every value that ends by itself comes with its own time, which says how long it still lives.
     pub fn join(&mut self, own: Vec<(Key, Value, i64)>, now: i64) -> Result<Vec<Key>, Error> {
+        self.join_with(own, now, |_, _| Ok(()))
+    }
+
+    /// The app can remember those names in the same transaction.
+    pub fn join_with(
+        &mut self,
+        own: Vec<(Key, Value, i64)>,
+        now: i64,
+        also: impl FnOnce(&Transaction, &[Key]) -> Result<(), Error>,
+    ) -> Result<Vec<Key>, Error> {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
@@ -200,8 +216,19 @@ impl Engine {
         }
         // The next full read compares them with the account.
         set(&tx, "read everything", true)?;
+        let names: Vec<Key> = own.into_iter().map(|(key, ..)| key).collect();
+        also(&tx, &names)?;
         tx.commit()?;
-        Ok(own.into_iter().map(|(key, ..)| key).collect())
+        Ok(names)
+    }
+
+    /// Takes back [`Engine::join`] for what hasn't been compared with the account yet. The app is about to offer it again.
+    pub fn unjoin(&mut self, keys: &[Key]) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        for key in keys {
+            tx.execute("DELETE FROM items WHERE id = ? AND time = 0", [key.id(&self.session.master).0])?;
+        }
+        Ok(tx.commit()?)
     }
 
     // ---- What the browser asks ----
@@ -216,18 +243,41 @@ impl Engine {
         self.select("kind = ?1 AND profile = ?2 AND NOT gone", params![kind, profile])
     }
 
+    /// Everything in a profile, of any kind.
+    pub fn list_profile(&self, profile: &str) -> Result<Vec<Contents>, Error> {
+        self.select("profile = ?1 AND NOT gone", params![profile])
+    }
+
     /// Deletions too, because folders need them (8.1).
     pub fn list_with_deletions(&self, kind: &str, profile: &str) -> Result<Vec<Contents>, Error> {
         self.select("kind = ?1 AND profile = ?2", params![kind, profile])
     }
 
     /// What came from other devices and hasn't been applied in this profile yet. A profile that isn't loaded can wait.
-    pub fn arrived(&self, profile: &str) -> Result<Vec<Contents>, Error> {
-        self.select("fresh AND profile = ?1", params![profile])
+    pub fn arrived(&self, kinds: &[&str], profile: &str) -> Result<Vec<Contents>, Error> {
+        self.select("fresh AND profile = ?1 AND kind IN (SELECT value FROM json_each(?2))", params![profile, json!(kinds).to_string()])
     }
 
     pub fn has_arrived(&self) -> Result<bool, Error> {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE fresh)", [], |r| r.get(0))?)
+    }
+
+    /// The browser lost what it had of this kind, or of all kinds, so everything counts as arrived again.
+    pub fn arrive_again(&mut self, kind: Option<&str>, profile: &str) -> Result<(), Error> {
+        self.db.execute("UPDATE items SET fresh = 1 WHERE profile = ?1 AND (?2 IS NULL OR kind = ?2)", params![profile, kind])?;
+        Ok(())
+    }
+
+    /// The browser shows something else than this record, for example because an edit was combined with one from another device.
+    pub fn arrive_again_one(&mut self, key: &Key) -> Result<(), Error> {
+        self.db.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
+        Ok(())
+    }
+
+    /// This profile is gone, so nobody will show what still arrives in it.
+    pub fn applied_all(&mut self, profile: &str) -> Result<(), Error> {
+        self.db.execute("UPDATE items SET fresh = 0 WHERE fresh AND profile = ?", [profile])?;
+        Ok(())
     }
 
     /// The browser now shows these. One that changed again meanwhile stays in the list.
@@ -715,7 +765,10 @@ impl Taker {
         // Their deletion can be dated in the future, by a device whose clock is wrong.
         let time = self.now.max(theirs.map_or(1, |t| t.time + 1));
         match theirs.and_then(|t| t.value.as_ref()) {
-            None => put(tx, &self.session, &Contents { time, ..mine }, true, false),
+            None => {
+                let fresh = tx.query_row("SELECT fresh FROM items WHERE id = ?", [id.0], |r| r.get(0))?; // the browser may have lost it since
+                put(tx, &self.session, &Contents { time, ..mine }, true, fresh)
+            }
             Some(value) if Some(value) == mine.value.as_ref() => Ok(()),
             Some(_) if matches!(mine.key.kind.as_str(), "password" | "card") => {
                 put(tx, &self.session, &Contents { time, ..join::copy(mine) }, true, true)
@@ -769,7 +822,8 @@ fn set(db: &Connection, name: &str, value: impl rusqlite::ToSql) -> Result<(), E
 
 fn overlay(old: Option<Value>, new: Value) -> Value {
     match (old, new) {
-        (Some(Value::Object(mut old)), Value::Object(new)) => {
+        (old, Value::Object(new)) => {
+            let mut old = if let Some(Value::Object(old)) = old { old } else { Default::default() };
             for (name, value) in new {
                 if value.is_null() { old.remove(&name) } else { old.insert(name, value) };
             }

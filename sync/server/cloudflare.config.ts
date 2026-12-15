@@ -22,6 +22,8 @@ export default defineConfig({
       EMAIL: bindings.sendEmail(),
       NETWORK_LIMIT: bindings.rateLimit({ namespace: "31701", simple: { limit: 60, period: 60 } }),
       SERVER_SECRET: bindings.secret(),
+      // `npm run secret` prints it. Nothing works with any other secret.
+      SECRET_CHECK: bindings.text(""),
       EMAIL_FROM: bindings.text("sync@example.com"),
       STORE_LIMIT_MB: bindings.json(500),
       EVEN_ANSWER_MS: bindings.json(700),

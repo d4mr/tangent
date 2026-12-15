@@ -105,7 +105,7 @@ fn the_life_of_an_account() {
     idle(server, &mut imac);
     assert_eq!(all(&mac, &profiles), all(&imac, &profiles));
     assert!(all(&imac, &profiles).len() > 600);
-    assert_eq!(imac.arrived("").unwrap().len(), 3 + 12 + 12 * 21);
+    assert_eq!(imac.arrived(&["profile", "space", "item"], "").unwrap().len(), 3 + 12 + 12 * 21);
 
     // Live: what one device does arrives at the other over the socket, without another download.
     let mut socket = server.socket(&b);

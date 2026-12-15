@@ -12,6 +12,8 @@ export interface Env {
   EMAIL: SendEmail;
   NETWORK_LIMIT: RateLimit;
   SERVER_SECRET: string;
+  /** Which secret that must be. It isn't secret itself. */
+  SECRET_CHECK: string;
   EMAIL_FROM: string;
   /** How much an account's store can hold. */
   STORE_LIMIT_MB: number;
@@ -32,7 +34,7 @@ export abstract class SyncObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = sqlite(ctx.storage.sql);
-    this.secrets = new Secrets(env.SERVER_SECRET);
+    this.secrets = Secrets.of(env);
   }
 
   /** The tests replace these three in a subclass. Nothing in the configuration can. */
