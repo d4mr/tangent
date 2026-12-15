@@ -1,4 +1,5 @@
 {
+  "frame-rate.patch": "Read per-sink presentation counts without starting a global trace.",
   "fullscreen.patch": "Route fullscreen to the presenting viewport and style its notice.",
   "media.patch": "Route sidebar and PiP mute to the selected player and customize PiP controls and gestures.",
   "extensions.patch": "Project logical tab and space identity through Chromium extension APIs.",

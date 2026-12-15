@@ -1,0 +1,140 @@
+diff --git a/components/viz/host/host_frame_sink_manager.cc b/components/viz/host/host_frame_sink_manager.cc
+index 427fd28..9b32c05 100644
+--- a/components/viz/host/host_frame_sink_manager.cc
++++ b/components/viz/host/host_frame_sink_manager.cc
+@@ -728,17 +728,20 @@ void HostFrameSinkManager::UpdateDebugRendererSettings(
+ 
+ mojom::FrameSinksMetricsRecorder&
+ HostFrameSinkManager::GetFrameSinksMetricsRecorderForTest() {
+-  if (metrics_recorder_remote_) {
+-    return *metrics_recorder_remote_.get();
+-  }
+-
+   CHECK(frame_sink_manager_);
+-  mojo::PendingRemote<mojom::FrameSinksMetricsRecorder> metric_recorder;
+-  frame_sink_manager_->CreateMetricsRecorderForTest(  // IN-TEST
+-      metric_recorder.InitWithNewPipeAndPassReceiver());
+-  metrics_recorder_remote_.Bind(std::move(metric_recorder));
++  return *GetFrameSinksMetricsRecorder();
++}
+ 
+-  return *metrics_recorder_remote_.get();
++mojom::FrameSinksMetricsRecorder*
++HostFrameSinkManager::GetFrameSinksMetricsRecorder() {
++  if (!frame_sink_manager_) {
++    return nullptr;
++  }
++  if (!metrics_recorder_remote_) {
++    frame_sink_manager_->CreateMetricsRecorderForTest(
++        metrics_recorder_remote_.BindNewPipeAndPassReceiver());
++  }
++  return metrics_recorder_remote_.get();
+ }
+ 
+ mojom::FrameSinkManagerTestApi&
+diff --git a/components/viz/host/host_frame_sink_manager.h b/components/viz/host/host_frame_sink_manager.h
+index 17b3435..d82f0f3 100644
+--- a/components/viz/host/host_frame_sink_manager.h
++++ b/components/viz/host/host_frame_sink_manager.h
+@@ -353,6 +353,8 @@ class VIZ_HOST_EXPORT HostFrameSinkManager
+ 
+   void UpdateDebugRendererSettings(const DebugRendererSettings& debug_settings);
+ 
++  // Null while reconnecting to Viz. The metrics pipe is shared with tests.
++  mojom::FrameSinksMetricsRecorder* GetFrameSinksMetricsRecorder();
+   mojom::FrameSinksMetricsRecorder& GetFrameSinksMetricsRecorderForTest();
+   mojom::FrameSinkManagerTestApi& GetFrameSinkManagerTestApi();
+ 
+diff --git a/components/viz/service/frame_sinks/compositor_frame_sink_support.cc b/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
+index 4cb47bd..619f232 100644
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
+@@ -1144,6 +1144,11 @@ void CompositorFrameSinkSupport::DidPresentCompositorFrame(
+   CHECK(!frame_timing_details_.contains(frame_token));
+   frame_timing_details_.emplace(frame_token, details);
+ 
++  // Tangent samples this cumulative counter without per-frame IPC or tracing.
++  if (!feedback.failed()) {
++    ++presented_frames_;
++  }
++
+   if (!feedback.failed() && frame_sink_manager_->frame_counter()) {
+     frame_sink_manager_->frame_counter()->AddPresentedFrame(frame_sink_id_,
+                                                             feedback.timestamp);
+diff --git a/components/viz/service/frame_sinks/compositor_frame_sink_support.h b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+index ee16221..441365f 100644
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.h
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+@@ -110,6 +110,8 @@ class VIZ_SERVICE_EXPORT CompositorFrameSinkSupport
+     return last_created_surface_id_;
+   }
+ 
++  uint64_t presented_frames() const { return presented_frames_; }
++
+   bool is_root() const { return is_root_; }
+ 
+   FrameSinkManagerImpl* frame_sink_manager() { return frame_sink_manager_; }
+@@ -377,6 +379,7 @@ class VIZ_SERVICE_EXPORT CompositorFrameSinkSupport
+   raw_ptr<LayerContextImpl> resource_return_delegate_ = nullptr;
+ 
+   const FrameSinkId frame_sink_id_;
++  uint64_t presented_frames_ = 0;
+   SurfaceId last_activated_surface_id_;
+   SurfaceId last_created_surface_id_;
+ 
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+index bde8195..6b16929 100644
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+@@ -1488,6 +1488,14 @@ FrameSinkManagerImpl::GetViewTransitionResourcesCapturedCallback() {
+       weak_factory_.GetWeakPtr());
+ }
+ 
++void FrameSinkManagerImpl::GetPresentedFrameCount(
++    const FrameSinkId& id,
++    GetPresentedFrameCountCallback callback) {
++  auto* sink = GetFrameSinkForId(id);
++  std::move(callback).Run(sink ? std::optional(sink->presented_frames())
++                               : std::nullopt);
++}
++
+ void FrameSinkManagerImpl::StartFrameCounting(base::TimeTicks start_time,
+                                               base::TimeDelta bucket_size) {
+   CHECK(!frame_counter_.has_value());
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.h b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+index 9100642..eb6b569 100644
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.h
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+@@ -230,6 +230,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   void RequestInputBack() override;
+ 
+   // mojom::FrameSinksMetricsTracker implementation:
++  void GetPresentedFrameCount(const FrameSinkId& id,
++                              GetPresentedFrameCountCallback callback) override;
+   void StartFrameCounting(base::TimeTicks start_time,
+                           base::TimeDelta bucket_size) override;
+   void StopFrameCounting(StopFrameCountingCallback callback) override;
+diff --git a/services/viz/privileged/mojom/compositing/frame_sinks_metrics_recorder.mojom b/services/viz/privileged/mojom/compositing/frame_sinks_metrics_recorder.mojom
+index 4df5405..18b0b44 100644
+--- a/services/viz/privileged/mojom/compositing/frame_sinks_metrics_recorder.mojom
++++ b/services/viz/privileged/mojom/compositing/frame_sinks_metrics_recorder.mojom
+@@ -8,7 +8,7 @@ import "mojo/public/mojom/base/time.mojom";
+ import "services/viz/public/mojom/compositing/compositor_frame_sink.mojom";
+ import "services/viz/public/mojom/compositing/frame_sink_id.mojom";
+ 
+-// Note: These mojo definitions are intended for exclusive use in testing.
++// Note: The recording sessions and their data are for testing only.
+ 
+ // Container for collected data for a given frame sink.
+ struct FrameCountingPerSinkData {
+@@ -38,6 +38,10 @@ struct OverdrawData {
+ 
+ // The interface allows clients to collect metrics related to frame sinks.
+ interface FrameSinksMetricsRecorder {
++  // Tangent's read-only sample is independent of global test recording.
++  // A missing sink has no reading, distinct from a stationary page.
++  GetPresentedFrameCount(FrameSinkId id) => (uint64? count);
++
+   // Starts frame counting per frame sink on the viz.
+   StartFrameCounting(mojo_base.mojom.TimeTicks start_time,
+                      mojo_base.mojom.TimeDelta bucket_size);
