@@ -4,7 +4,7 @@ use super::*;
 use crate::frame::{
     drag_regions::probe_keys, secant_favicons, secant_library, secant_overlay::OverlayPaint,
 };
-use crate::state::{DownloadKind, DownloadRow, LibrarySection};
+use crate::state::{DownloadKind, DownloadRow};
 use secant::list::{VirtualList, virtual_list};
 
 pub(crate) const PANEL: &str = "sidebar-hover-panel";
@@ -25,6 +25,7 @@ struct Hover {
 
 #[derive(Clone, Default, PartialEq)]
 struct Anchors {
+    cover: f32,
     trigger: Option<[f32; 4]>,
     tray: Option<[f32; 4]>,
     link: Option<[f32; 4]>,
@@ -34,7 +35,7 @@ pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
     if inside {
         let same = act.read::<Hover>().target.as_ref() == Some(&target);
         let delay = if target == Trigger::Downloads {
-            0.18
+            0.11
         } else {
             0.38
         };
@@ -54,7 +55,15 @@ pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
     } else if act.read::<Hover>().target.as_ref() == Some(&target) {
         // Give the pointer time to cross the sidebar edge into the panel.
         if act.read::<Hover>().open {
-            act.after(TIMER, 0.19, dismiss);
+            act.after(
+                TIMER,
+                if target == Trigger::Downloads {
+                    0.075
+                } else {
+                    0.19
+                },
+                dismiss,
+            );
         } else {
             dismiss(act);
         }
@@ -73,11 +82,11 @@ pub(crate) fn reset(ui: &mut Ui) {
 
 pub(crate) fn follow_layout(ui: &mut Ui) {
     let hover = ui.read::<Hover>();
-    let flying = ui
-        .read::<OverlayPaint>()
-        .arrival
+    let paint = ui.read::<OverlayPaint>();
+    let flying = paint.arrival
         .is_some_and(|(_, start)| ui.now() - start < 0.68);
-    let tray = (flying || hover.target == Some(Trigger::Downloads))
+    let count = paint.recent.len();
+    let tray = (flying || count > 0 || hover.target == Some(Trigger::Downloads))
         .then(|| ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads"))
         .flatten();
     let trigger = match &hover.target {
@@ -96,7 +105,14 @@ pub(crate) fn follow_layout(ui: &mut Ui) {
                 .or_else(|| ui.rect_of_key_in(probe_keys::SIDEBAR_URL_BAR, "copy"))
         })
         .flatten();
+    let cover = match (tray, ui.rect_of_key("space-sheet")) {
+        (Some([_, bottom, _, _]), Some([_, y, _, h])) if count > 0 => {
+            (y + h - (bottom - recent_height(count, bottom))).max(0.0)
+        }
+        _ => 0.0,
+    };
     let anchors = Anchors {
+        cover,
         trigger,
         tray,
         link,
@@ -175,65 +191,112 @@ fn file_mark(dl: &DownloadRow, size: f32, dark: bool) -> El {
     secant_library::thumb(DownloadKind::of(dl), dl.icon_png.as_ref(), size, dark)
 }
 
-fn recent(cx: &Cx, host: &Rc<Host>, paint: &OverlayPaint, y: f32, width: f32) -> El {
-    let open = host.clone();
-    let mut list = column().fill_width().grow().scroll();
-    for dl in &paint.recent {
-        let open = host.clone();
-        let id = dl.id;
-        let info = crate::frame::library::recent_detail(dl);
-        list = list.child(
-            item(
-                cx,
-                &dl.filename,
-                &info,
-                file_mark(dl, 28.0, cx.theme().dark),
-            )
-            .key(format!("recent-{id}"))
-            .on_press(move |act| {
-                dismiss(act);
-                open.emit(HostEvent::DownloadsOpen { id });
-            }),
-        );
+const FILE_ROW: f32 = 56.0;
+const REVEAL: Spring = Spring::new(0.19, 0.0);
+
+fn recent_height(count: usize, bottom: f32) -> f32 {
+    (count as f32 * FILE_ROW).min((bottom - super::LIGHTS_HEIGHT).max(0.0))
+}
+
+/// Fade only the content being covered. The actual space underlay, its
+/// grain, and the footer remain in place throughout the transition.
+pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Option<El>) {
+    let anchors = cx.read::<Anchors>();
+    if anchors.cover <= 0.0 {
+        return (sheet, media);
     }
-    let height = (paint.recent.len() as f32 * 44.0 + 44.0).min((y - 8.0).max(44.0));
-    let g = glaze(cx);
-    shell(cx, Trigger::Downloads)
-        .left(8.0)
-        .top(y - height)
+    let hover = cx.read::<Hover>();
+    let showing = hover.open && hover.target == Some(Trigger::Downloads);
+    let strength = if showing { 1.0 } else { 0.0 };
+    let mask = OpacityMask::bottom(anchors.cover, 104.0).strength(strength);
+    // Let the departing files clear the tab titles before the titles return.
+    let fade = if showing || cx.reduced_motion() {
+        Spring::new(0.15, 0.0)
+    } else {
+        REVEAL.delay(0.055)
+    };
+    let sheet = sheet.opacity_mask(mask).animate_look(fade);
+    let media = media.map(|row| row.opacity(1.0 - strength).animate_look(fade));
+    (sheet, media)
+}
+
+fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width: f32) -> El {
+    let height = recent_height(paint.recent.len(), bottom);
+    let mut list = column()
+        .key(PANEL)
+        .left(0.0)
+        .top(bottom - height)
         .size(width, height)
         .role(Role::Group)
         .label("Recent downloads")
-        .child(list)
-        .child(
+        .on_hover(|act, over| hover(act, Trigger::Downloads, over))
+        .on_press_outside(dismiss)
+        .on_press_through(|_| {})
+        .clip();
+    if height < FILE_ROW * paint.recent.len() as f32 {
+        list = list.scroll();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let mut refresh = 60;
+    let g = glaze(cx);
+    // The last file to arrive sits closest to the tray. Each row rises a
+    // little farther than the one beneath it, then settles at its own slot.
+    for (distance, dl) in paint.recent.iter().enumerate().rev() {
+        let open = host.clone();
+        let id = dl.id;
+        let age = now.saturating_sub(dl.time_unix_sec).max(0);
+        refresh = refresh.min(if age < 60 { 1 } else { 60 - age % 60 });
+        let info = crate::frame::library::recent_detail(dl, now);
+        let shift = 18.0 + 8.0 * distance as f32;
+        let style = move |s: El| s.opacity(0.0).translate(0.0, shift);
+        list = list.child(
             row()
-                .height(32.0)
+                .key(format!("recent-{id}"))
                 .fill_width()
-                .radius(8.0)
-                .padding_xy(9.0, 0.0)
+                .height(FILE_ROW)
                 .align(Align::Center)
-                .justify(Justify::Between)
-                .role(Role::Button)
-                .label("View Library")
+                .padding_xy(8.0, 0.0)
+                .gap(12.0)
                 .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(dl.filename.clone())
+                .radius(10.0)
                 .hover(move |s| s.fill(g.row_hover))
                 .on_press(move |act| {
                     dismiss(act);
-                    open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
+                    open.emit(HostEvent::DownloadsOpen { id });
                 })
+                .child(file_mark(dl, 40.0, cx.theme().dark))
                 .child(
-                    text("View Library")
-                        .font_size(12.0)
-                        .weight(500.0)
-                        .ink(Ink::Quiet),
+                    column()
+                        .grow()
+                        .min_width(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(dl.filename.clone())
+                                .font_size(14.0)
+                                .weight(500.0)
+                                .ink(Ink::Primary)
+                                .truncate(),
+                        )
+                        .child(
+                            text(info)
+                                .font_size(12.0)
+                                .weight(500.0)
+                                .ink(Ink::Quiet)
+                                .truncate(),
+                        ),
                 )
-                .child(
-                    icon(&glyph(Glyph::ChevronRight))
-                        .size(12.0, 12.0)
-                        .ink(Ink::Quiet)
-                        .decorative(),
-                ),
-        )
+                .enter(style)
+                .exit(style)
+                .animate_look(REVEAL),
+        );
+    }
+    let next = cx.now() + refresh as f64;
+    cx.rebuild_at("recent-age", Some(next));
+    list
 }
 
 fn activate(act: &mut Act, host: &Host, folder: &SavedKey, target: &SavedTarget) {
@@ -406,13 +469,7 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
     {
         match target {
             Trigger::Downloads if !paint.recent.is_empty() => {
-                return Some(recent(
-                    cx,
-                    host,
-                    paint,
-                    y,
-                    (sidebar.presence.width - 16.0).min(340.0),
-                ));
+                return Some(recent(cx, host, paint, y, sidebar.presence.width));
             }
             Trigger::Folder(key) => {
                 return cx.component(&format!("search-{}", key.uuid()), |cx| {

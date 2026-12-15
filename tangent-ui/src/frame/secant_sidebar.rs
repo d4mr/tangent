@@ -2742,12 +2742,14 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .clip()
         .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
         .children(inert);
+    let media = (!live_is_draft).then(|| media_slot(cx, extras, width, host));
+    let (sheet, media) = flyouts::beneath_recents(cx, sheet, media);
     let footer = column()
         .fill_width()
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .gap(FOOTER_GAP)
         .margin_sides([0.0, FOOTER_GAP, 0.0, 0.0])
-        .children((!live_is_draft).then(|| media_slot(cx, extras, width, host)))
+        .children(media)
         .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. In Sidebar URL Bar mode, compact Back,
@@ -3217,6 +3219,7 @@ mod drag_drop_tests {
         {
             let mut state = host.state.borrow_mut();
             state.width = 1028.0;
+            state.tabs = (0..24).map(test_frame::tab).collect();
             state.empty_state = false;
             state.url_text = "https://example.com/report.pdf".into();
         }
@@ -3227,6 +3230,9 @@ mod drag_drop_tests {
             time_unix_sec: 0, id: 14, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
             state: crate::state::DownloadState::Complete, actions: Default::default(),
         });
+        for id in [13, 12, 11] {
+            paint.recent.push(crate::state::DownloadRow { id, filename: format!("{id}.pdf"), ..paint.recent[0].clone() });
+        }
         paint.arrival = Some((14, 0.1));
         root.layout(paint.clone(), 1028.0, 800.0, 0.1);
         root.layout(paint.clone(), 1028.0, 800.0, 0.16);
@@ -3241,9 +3247,21 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key("download-arrival").is_none());
         let tray = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
         hover_at(&mut root, &paint, tray, 1.0);
-        assert!(root.ui().find_label("View Library").is_some());
+        assert!(root.ui().find_label("View Library").is_none());
+        for i in 1..=36 {
+            root.layout(paint.clone(), 1028.0, 800.0, 1.65 + i as f64 / 120.0);
+        }
+        let mask = root.ui().scene().prims.iter().find_map(|p| match p {
+            secant::scene::Prim::Layer(layer) => layer.mask,
+            _ => None,
+        }).expect("the tab column fades into the space theme");
+        assert!(mask.strength > 0.95);
+        let oldest = root.ui().rect_of_key("recent-11").unwrap();
         let file = root.ui().rect_of_key("recent-14").unwrap();
-        hover_at(&mut root, &paint, file, 1.7);
+        assert_eq!(file[1] - oldest[1], 3.0 * 56.0);
+        assert_eq!(file[1] + file[3], tray[1]);
+        assert_eq!(file[0], 0.0);
+        hover_at(&mut root, &paint, file, 2.0);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         let [x, y, w, h] = file;
         for down in [true, false] {
@@ -3251,13 +3269,23 @@ mod drag_drop_tests {
                 x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
             });
         }
-        root.layout(paint.clone(), 1028.0, 800.0, 2.4);
+        root.layout(paint.clone(), 1028.0, 800.0, 2.66);
         assert!(test_frame::take_events().iter().any(|e| e.contains("downloads_open") && e.contains("14")));
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
-        hover_at(&mut root, &paint, tray, 2.5);
+        // With the pointer released, the exiting rows no longer intercept
+        // input. Give them a head start before bringing the tabs back.
+        for i in 1..=4 { root.layout(paint.clone(), 1028.0, 800.0, 2.66 + i as f64 / 120.0); }
+        assert!(root.ui().scene().prims.iter().any(|p| matches!(p,
+            secant::scene::Prim::Layer(layer) if layer.mask.is_some_and(|m| m.strength > 0.90)
+        )));
+        hover_at(&mut root, &paint, tray, 2.8);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
-        hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 3.2);
+        hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 3.5);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
+        for i in 1..=70 { root.layout(paint.clone(), 1028.0, 800.0, 4.15 + i as f64 / 120.0); }
+        assert!(!root.ui().scene().prims.iter().any(|p| matches!(p,
+            secant::scene::Prim::Layer(layer) if layer.mask.is_some()
+        )));
     }
 
     fn large_sidebar(nested: bool, today: usize) -> (Ui, Vec<String>, Vec<String>) {

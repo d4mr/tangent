@@ -576,14 +576,16 @@ fn format_bytes(bytes: i64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-pub(super) fn recent_detail(row: &DownloadRow) -> String {
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+pub(super) fn recent_detail(row: &DownloadRow, seconds: i64) -> String {
     let age = seconds.saturating_sub(row.time_unix_sec);
-    let when = match age {
-        ..=59 => "Just now".to_owned(),
-        60..=3599 => format!("{} min ago", age / 60),
-        3600..=86399 => format!("{} hr ago", age / 3600),
+    match age {
+        ..=0 => "Just now".to_owned(),
+        1 => "1 second ago".into(),
+        2..=59 => format!("{age} seconds ago"),
+        60..=119 => "1 minute ago".into(),
+        120..=3599 => format!("{} minutes ago", age / 60),
+        3600..=7199 => "1 hour ago".into(),
+        7200..=86399 => format!("{} hours ago", age / 3600),
         _ => {
             let (date, now) = (LocalTime::of(row.time_unix_sec), LocalTime::of(seconds));
             match DayGroup::of(&date, &now) {
@@ -591,11 +593,6 @@ pub(super) fn recent_detail(row: &DownloadRow) -> String {
                 _ => date.short_label(&now),
             }
         }
-    };
-    if row.received_bytes > 0 {
-        format!("{when} · {}", format_bytes(row.received_bytes))
-    } else {
-        when
     }
 }
 
