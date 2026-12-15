@@ -21,7 +21,6 @@ struct Disclosure {
     hovering: Cell<bool>,
     entered: Cell<Option<f64>>,
     pinned: Cell<bool>,
-    settings: Cell<bool>,
     closed: Cell<bool>,
     motion: Cell<ExpandAnim>,
 }
@@ -29,7 +28,6 @@ struct Disclosure {
 impl Disclosure {
     fn close(&self) {
         self.pinned.set(false);
-        self.settings.set(false);
         self.closed.set(self.entered.get().is_some());
     }
 }
@@ -129,7 +127,7 @@ fn notes(host: &Rc<Host>) -> impl Fn(&mut Act) + 'static {
     }
 }
 
-pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El {
+pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<Host>) -> El {
     let installed = notice.phase == UpdatePhase::Installed;
     let (title, verb, request) = match notice.phase {
         UpdatePhase::Available => ("Update available", "Download update", "download"),
@@ -156,7 +154,7 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
     } else {
         age.map_or(0.0, |s| ((s / DWELL).min(1.0) as f32 * std::f32::consts::PI).sin())
     };
-    let flowing = !still && reveal > 0. && !state.settings.get();
+    let flowing = !still && reveal > 0.;
     cx.animate_while(running || waiting || flowing);
 
     let dark = cx.theme().dark;
@@ -169,12 +167,12 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
     };
     let sky = if dark {
         Gradient::linear(132.)
-            .stop(0., tint(0.32, 0.085, -8.))
-            .stop(1., tint(0.25, 0.05, 12.))
+            .stop(0., tint(0.315, 0.055, -8.))
+            .stop(1., tint(0.275, 0.042, 12.))
     } else {
         Gradient::linear(132.)
-            .stop(0., tint(0.99, 0.012, -8.))
-            .stop(1., tint(0.935, 0.048, 12.))
+            .stop(0., tint(0.985, 0.012, -8.))
+            .stop(1., tint(0.955, 0.032, 12.))
     };
     let enabled = open && reveal >= 0.999;
     let release_link = row()
@@ -184,7 +182,9 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
         .child(symbol(Glyph::Forward, 14.).rotate(-45.).ink(accent));
     let mut caption = row().height(15.);
     if !installed {
-        caption = caption.opacity(1. - reveal).child(
+        // Hand the same line over to the link without drawing two
+        // strings on top of each other during the transition.
+        caption = caption.opacity((1. - 2. * reveal).max(0.)).child(
             text(format!("Tangent {}", notice.version))
                 .font_size(11.5)
                 .ink(Ink::Quiet)
@@ -242,7 +242,7 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
                 .focusable()
                 .disabled(!enabled)
                 .label("Release notes")
-                .opacity(reveal)
+                .opacity((2. * reveal - 1.).max(0.))
                 .cursor(Cursor::Pointer)
                 .on_press(notes(host));
         }
@@ -282,14 +282,11 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
         .squircle()
         .fill(sky)
         .grain(if dark { 0.068 } else { 0.022 })
-        .hairline(Paint::white(if dark { 0.18 } else { 0.8 }))
+        .shadow(Shadow::drop(3., 12.).paint(Paint::black(if dark { 0.14 } else { 0.08 })))
         .on_hover(move |act, inside| {
             hover.hovering.set(inside);
             if !inside {
                 hover.closed.set(false);
-                if !hover.pinned.get() {
-                    hover.settings.set(false);
-                }
                 hover.entered.set(None);
             }
             act.request_frame();
@@ -309,28 +306,8 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
         })
         .child(header);
     if reveal > 0.0 {
-        let settings = state.settings.get();
-        let swap = state.clone();
-        let prefs = row()
-            .key("update-settings")
-            .size(33., 33.)
-            .shrink(0.)
-            .radius(9.)
-            .role(Role::Button)
-            .label(if settings { "Back to update" } else { "Update settings" })
-            .focusable()
-            .disabled(!enabled)
-            .cursor(Cursor::Pointer)
-            .justify(Justify::Center)
-            .align(Align::Center)
-            .fill(if dark { Paint::white(0.08) } else { Paint::black(0.05) })
-            .hover(|s| s.fill(Tok::Hover))
-            .press_scale(0.94)
-            .child(symbol(if settings { Glyph::Back } else { Glyph::Cog }, 20.).ink(Ink::Primary))
-            .on_press(move |act| {
-                swap.settings.set(!settings);
-                act.request_frame();
-            });
+        // The two actions share the same row, even at minimum sidebar width.
+        let narrow = width < 248.;
         let mut details = row()
             .fill_width()
             .height(ACTION_HEIGHT)
@@ -339,27 +316,51 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
             .opacity(reveal)
             .gap(6.);
         let checked = notice.automatic_downloads == Some(true);
-        let mut check = row()
+        // Let the checkbox follow the expanding card, with a short, soft
+        // overshoot. Driving it from reveal keeps interrupted hovers reversible.
+        let arrive = ((reveal - 0.35) / 0.65).clamp(0., 1.);
+        let pop = 1. + 0.08 * (arrive * std::f32::consts::PI).sin() - 0.4 * (1. - arrive).powi(2);
+        let check = row()
             .size(15., 15.)
+            .shrink(0.)
             .radius(5.)
             .align(Align::Center)
             .justify(Justify::Center)
-            .hairline(Ink::Quiet);
-        if checked {
-            check = check.fill(accent).child(symbol(Glyph::Check, 15.).ink(if dark {
-                Paint::black(1.)
+            .fill(if checked {
+                accent
+            } else if dark {
+                Paint::white(0.11)
             } else {
-                Paint::white(1.)
-            }));
-        }
+                Paint::black(0.06)
+            })
+            .hairline(if checked {
+                Paint::Clear
+            } else if dark {
+                Paint::white(0.27)
+            } else {
+                Paint::black(0.24)
+            })
+            .animate_look(secant::motion::SNAPPY)
+            .scale(pop)
+            .child(
+                symbol(Glyph::Check, 15.)
+                    .ink(if dark { Paint::black(1.) } else { Paint::white(1.) })
+                    .scale(if checked { 1. } else { 0.5 })
+                    .opacity(if checked { 1. } else { 0. })
+                    .animate(secant::motion::SNAPPY),
+            );
+        let tip = cx.theme().clone();
         let auto = row()
             .key("update-automatic")
             .height(33.)
-            .grow()
-            .min_width(0.)
+            .width(if narrow { 58. } else { 114. })
+            .shrink(0.)
+            .padding_xy(4., 0.)
             .align(Align::Center)
-            .justify(Justify::Center)
             .gap(6.)
+            .opacity(arrive)
+            .translate(-9. * (1. - arrive), 0.)
+            .tooltip(move || secant_kit::tooltip(&tip, "Automatically download updates"))
             .role(Role::Checkbox)
             .selected(checked)
             .label("Automatically download updates")
@@ -376,9 +377,14 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
                 },
             ))
             .child(check)
-            .child(text("Auto-download").font_size(12.).ink(Ink::Primary));
+            .child(
+                text(if narrow { "Auto" } else { "Auto-download" })
+                    .font_size(11.5)
+                    .weight(520.)
+                    .ink(Ink::Primary),
+            );
         // Work in elapsed seconds, not frames. No motion clock when the
-        // action is hidden, settings are open or Reduce Motion is enabled.
+        // action is hidden or Reduce Motion is enabled.
         let phase = if flowing {
             (now.rem_euclid(4.8) * std::f64::consts::TAU / 4.8) as f32
         } else {
@@ -407,7 +413,6 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
                     .stop(1., tint(0.415, 0.185, -4.)),
             )
             .grain(0.044)
-            .hairline(Paint::white(0.22))
             .press_scale(0.97)
             .on_press(action(host, notice, request))
             .child(
@@ -423,7 +428,7 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
             )
             .child(
                 text(if request == "restart" {
-                    "Restart now"
+                    if narrow { "Restart" } else { "Restart now" }
                 } else {
                     "Download"
                 })
@@ -432,7 +437,7 @@ pub(super) fn element(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>) -> El
                 .weight(610.)
                 .ink(Paint::white(1.)),
             );
-        details = details.child(if settings { auto } else { button }).child(prefs);
+        details = details.child(auto).child(button);
         if !enabled {
             details = details.pass_through();
         }
@@ -462,7 +467,7 @@ mod tests {
                 .size(width, 160.)
                 .padding_xy(8., 8.)
                 .justify(Justify::End)
-                .child(element(cx, &notice, &host))
+                .child(element(cx, width - 16., &notice, &host))
         });
         ui.frame_at(width, 160., 0.);
         ui.frame_at(width, 160., 0.016);
@@ -519,6 +524,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_downloads_and_the_action_share_one_row_without_moving_the_button() {
+        for width in [200., 263., 264., 320.] {
+            let mut ui = scene(UpdatePhase::Available, Appearance::Light, width);
+            hover(&mut ui, width);
+            for t in [0.3, 0.38] {
+                ui.frame_at(width, 160., t);
+            }
+            let button = ui.rect_of_key("update-action").unwrap();
+            ui.frame_at(width, 160., 0.6);
+            let [x, y, w, h] = ui.rect_of_key("update-automatic").unwrap();
+            let [bx, by, bw, bh] = ui.rect_of_key("update-action").unwrap();
+            assert_eq!(button[0], bx);
+            assert_eq!(button[2], bw);
+            assert_eq!((y, h), (by, bh));
+            assert!(x + w < bx && bx + bw < width);
+            let [tx, _, tw, _] = ui.rect_of_key("update-action-label").unwrap();
+            assert!(tx >= bx + 22. && tx + tw <= bx + bw - 5.);
+            assert!(test_frame::take_events().is_empty());
+        }
+    }
+
+    #[test]
     fn idle_time_does_not_count_towards_dwell_and_the_setting_is_not_a_restart() {
         let mut ui = scene(UpdatePhase::Ready, Appearance::Dark, 200.);
         ui.input(Input::PointerMove { x: 65., y: 130. });
@@ -529,8 +556,7 @@ mod tests {
         for t in [10.3, 10.6] {
             ui.frame_at(200., 160., t);
         }
-        click(&mut ui, "update-settings");
-        assert!(ui.rect_of_key("update-action").is_none());
+        assert!(ui.rect_of_key("update-action").is_some());
         click(&mut ui, "update-automatic");
         assert_eq!(
             test_frame::take_events(),
@@ -588,10 +614,6 @@ mod tests {
         ui.frame_at(260., 160., 9.);
         ui.frame_at(260., 160., 15.);
         assert!(ui.animating());
-        click(&mut ui, "update-settings");
-        assert!(!ui.animating());
-        click(&mut ui, "update-settings");
-        assert!(ui.animating());
         ui.set_reduced_motion(true);
         ui.settle(260., 160., 1. / 60., 20);
         assert!(!ui.animating());
@@ -614,6 +636,8 @@ mod tests {
                 ui.settle(200., 160., 1. / 60., 10);
                 assert_eq!(ui.theme().dark, mode == Mode::Dark, "{}", preset.name);
                 let [x, _, w, _] = ui.rect_of_key("update-action").unwrap();
+                let [ax, _, aw, _] = ui.rect_of_key("update-automatic").unwrap();
+                assert!(ax + aw < x);
                 let [tx, _, tw, _] = ui.rect_of_key("update-action-label").unwrap();
                 assert!(tx >= x + 22. && tx + tw <= x + w - 6., "{}", preset.name);
                 assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT + ACTION_HEIGHT);
@@ -653,7 +677,13 @@ mod tests {
                 for width in [200., 320.] {
                     let mut ui = scene(phase, mode, width);
                     hover(&mut ui, width);
-                    for (name, t) in [("compact", 0.03), ("lift", 0.14), ("start", 0.30), ("open", 0.6)] {
+                    for (name, t) in [
+                        ("compact", 0.03),
+                        ("lift", 0.14),
+                        ("start", 0.30),
+                        ("arriving", 0.375),
+                        ("open", 0.6),
+                    ] {
                         ui.frame_at(width, 160., t);
                         if name != "start" {
                             snapshot(

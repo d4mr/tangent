@@ -1903,7 +1903,7 @@ fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) 
     };
     // Both cards yield to the recent downloads overlay as one footer.
     column().fill_width().gap(FOOTER_GAP)
-        .child(update::element(cx, notice, host))
+        .child(update::element(cx, width, notice, host))
         .children(player)
 }
 
