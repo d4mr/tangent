@@ -56,6 +56,17 @@ class OffscreenDisplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             display.ensure_display(self.root, self.state)
 
+    @patch("offscreen_display.shared_chromium_dir")
+    def test_build_cache_can_live_apart_from_the_source_pair(self, shared):
+        shared.return_value = self.root / "cache/browser/chromium"
+        checkout = self.root / "source/tangent-browser"
+        self.assertEqual(display.display_source(checkout), self.root / "cache/secant")
+        sibling = checkout.parent / "secant"
+        build = sibling / "tools/vdisplay/build.sh"
+        build.parent.mkdir(parents=True)
+        build.touch()
+        self.assertEqual(display.display_source(checkout), sibling)
+
     def test_old_binary_cannot_ignore_display(self):
         self.helper.write_bytes(b"old test executable")
         with self.assertRaisesRegex(RuntimeError, "Rebuild"):

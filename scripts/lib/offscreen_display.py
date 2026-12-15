@@ -17,6 +17,14 @@ LABEL = "place.tangent.test-display"
 CACHE = Path.home() / "Library/Caches/secant-vdisplay.json"
 
 
+def display_source(checkout: Path) -> Path:
+    """Use the same Secant sibling as Cargo, even with a remote Chromium cache."""
+    sibling = checkout.parent / "secant"
+    if (sibling / "tools/vdisplay/build.sh").is_file():
+        return sibling
+    return shared_chromium_dir(checkout).parent.parent / "secant"
+
+
 def running_display(state: Path) -> int | None:
     try:
         info = json.loads(state.read_text())
@@ -71,7 +79,7 @@ if __name__ == "__main__":
         if len(sys.argv) > 1:
             require_guard(Path(sys.argv[1]))
         root = Path(__file__).resolve().parents[2]
-        secant = shared_chromium_dir(root).parent.parent / "secant"
+        secant = display_source(root)
         print(ensure_display(secant, CACHE))
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Refusing to run on the desktop. {error}")
