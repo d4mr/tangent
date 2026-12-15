@@ -167,8 +167,32 @@ fn dismiss(host: &Rc<Host>, notice: &UpdateNotice) -> El {
 
 // The menu, sidebar and About all use Sparkle’s measured whole percent.
 // An unknown length is a moving highlight, never a made-up percentage.
-pub(crate) fn progress(cx: &mut Cx, percent: Option<u8>, label: &str) -> El {
+pub(crate) fn progress(cx: &mut Cx, key: &'static str, percent: Option<u8>, label: &str) -> El {
+    // Smooth the paint only. Text and accessibility report the actual sample.
+    // A newly opened view starts at its current value, never back at zero.
+    let now = cx.now();
+    let target = f32::from(percent.unwrap_or_default());
+    let fill = cx.component(key, |cx| {
+        let state = cx.state("fill", || Rc::new(Cell::new((now, target, target)))).get(cx);
+        let (start, from, to) = state.get();
+        let t = ((now - start) / 0.18).clamp(0., 1.) as f32;
+        let current = if t >= 1. {
+            to
+        } else {
+            from + (to - from) * (1. - (1. - t).powi(3))
+        };
+        if cx.reduced_motion() || cx.instant() || percent.is_none() || target < current {
+            state.set((now, target, target));
+            return target;
+        }
+        if to != target {
+            state.set((now, current, target));
+        }
+        cx.animate_while(current != target);
+        current
+    });
     let mut track = row()
+        .key(key)
         .fill_width()
         .height(5.)
         .radius(2.5)
@@ -182,10 +206,11 @@ pub(crate) fn progress(cx: &mut Cx, percent: Option<u8>, label: &str) -> El {
         });
     if let Some(value) = percent {
         track = track.value(format!("{value}%"));
-        if value > 0 {
+        if fill > 0. {
             track = track.child(
                 el().height(5.)
-                    .width_pct(f32::from(value))
+                    .width_pct(fill)
+                    .key("measured-fill")
                     .radius(2.5)
                     .fill(Tok::Accent),
             );
@@ -207,7 +232,7 @@ pub(crate) fn progress(cx: &mut Cx, percent: Option<u8>, label: &str) -> El {
     track
 }
 
-fn transfer(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>, title: &str, percent: Option<u8>) -> El {
+fn transfer_header(cx: &mut Cx, title: &str, percent: Option<u8>, remaining: f32) -> El {
     let dark = cx.theme().dark;
     let mut line = row().fill_width().align(Align::Center).gap(4.).child(
         text(title)
@@ -222,40 +247,41 @@ fn transfer(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>, title: &str, pe
         line = line.child(text(format!("{value}%")).font_size(11.5).weight(560.).ink(Ink::Quiet));
     }
     row()
-        .key("update-card")
-        .fill_width()
-        .height(COMPACT)
-        .padding_xy(7., 0.)
-        .align(Align::Center)
+        .grow()
+        .min_width(0.)
         .gap(6.)
-        .radius(13.)
-        .squircle()
-        .fill(background(cx.theme().spec.seed, dark))
-        .grain(if dark { 0.068 } else { 0.022 })
-        .shadow(Shadow::drop(3., 12.).paint(Paint::black(if dark { 0.14 } else { 0.08 })))
-        .child(mark(false, 0., cx.theme().spec.seed, dark))
+        .align(Align::Center)
+        .child(mark(false, remaining, cx.theme().spec.seed, dark))
         .child(
             column()
                 .grow()
                 .min_width(0.)
                 .gap(6.)
+                .opacity(1. - remaining.powi(3))
+                .translate(0., 6. * remaining)
                 .child(line)
-                .child(progress(cx, percent, title).key("update-progress")),
+                .child(progress(cx, "update-progress", percent, title)),
         )
-        .child(dismiss(host, notice))
 }
 
 pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<Host>) -> El {
     let installed = notice.phase == UpdatePhase::Installed;
+    // A recheck, unknown length, byte samples and extraction are one
+    // continuous presentation of this offer, never a new card per sample.
+    let transfer = match notice.phase {
+        UpdatePhase::Downloading(percent) => Some(("Downloading", percent)),
+        UpdatePhase::Preparing => Some(("Preparing…", None)),
+        _ => None,
+    };
     let (title, verb, request) = match notice.phase {
-        UpdatePhase::Available => ("Update available", "Download update", "download"),
+        UpdatePhase::Available | UpdatePhase::Downloading(_) | UpdatePhase::Preparing => {
+            ("Update available", "Download update", "download")
+        }
         UpdatePhase::Ready => ("Update ready", "Restart and update", "restart"),
         UpdatePhase::Installed => ("Tangent updated", "Release notes", "acknowledge"),
-        UpdatePhase::Downloading(percent) => return transfer(cx, notice, host, "Downloading", percent),
-        UpdatePhase::Preparing => return transfer(cx, notice, host, "Preparing…", None),
         _ => return el(),
     };
-    let state = cx.component(&format!("update-{}-{:?}", notice.build, notice.phase), |cx| {
+    let state = cx.component(&format!("update-{}-{request}", notice.build), |cx| {
         cx.state("disclosure", || Rc::new(Disclosure::default())).get(cx)
     });
     let now = cx.now();
@@ -265,7 +291,10 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         state.entered.set(Some(now));
     }
     let age = state.entered.get().map(|start| (now - start).max(0.0));
-    let open = !installed && !state.closed.get() && (state.pinned.get() || age.is_some_and(|s| s >= DWELL));
+    let open = transfer.is_none()
+        && !installed
+        && !state.closed.get()
+        && (state.pinned.get() || age.is_some_and(|s| s >= DWELL));
     let mut motion = state.motion.get();
     let (reveal, running) = motion.advance(if open { 1.0 } else { 0.0 }, now, still);
     state.motion.set(motion);
@@ -275,7 +304,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     } else {
         age.map_or(0.0, |s| ((s / DWELL).min(1.0) as f32 * std::f32::consts::PI).sin())
     };
-    let flowing = !still && reveal > 0.;
+    let flowing = !still && reveal > 0. && transfer.is_none();
     cx.animate_while(running || waiting || flowing);
 
     let dark = cx.theme().dark;
@@ -361,6 +390,11 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         }
         header = header.child(link);
     }
+    if let Some((status, percent)) = transfer {
+        // Retire the controls immediately, keeping their geometry just long
+        // enough to fade into the live header. The bottom edge stays put.
+        header = transfer_header(cx, status, percent, reveal);
+    }
     let close = dismiss(host, notice);
     let header = row()
         .fill_width()
@@ -414,6 +448,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .shrink(0.)
             .padding_xy(9., 0.)
             .opacity(reveal)
+            .translate(0., if transfer.is_some() { -10. * (1. - reveal) } else { 0. })
             .gap(6.);
         let checked = notice.automatic_downloads == Some(true);
         // Let the checkbox follow the expanding card, with a short, soft
@@ -447,7 +482,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .ink(if dark { Paint::black(1.) } else { Paint::white(1.) })
                     .scale(if checked { 1. } else { 0.5 })
                     .opacity(if checked { 1. } else { 0. })
-                    .animate(secant::motion::SNAPPY),
+                    .animate_look(secant::motion::SNAPPY),
             );
         let tip = cx.theme().clone();
         let auto = row()
@@ -589,6 +624,47 @@ mod tests {
         ui.input(Input::PointerUp { x, y });
         let width = ui.rect_of_key("update-card").unwrap()[2] + 16.;
         ui.settle(width, 160., 1. / 60., 20);
+    }
+
+    #[test]
+    fn an_expanded_offer_folds_into_progress_without_restarting_for_each_sample() {
+        let (_, state) = test_frame::mount(|_| {});
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let phase = Rc::new(Cell::new(UpdatePhase::Available));
+        let source = phase.clone();
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let notice = UpdateNotice {
+                phase: source.get(),
+                build: "42".into(),
+                version: "1.2".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: true,
+            };
+            column()
+                .size(280., 160.)
+                .justify(Justify::End)
+                .child(element(cx, 280., &notice, &host))
+        });
+        ui.frame_at(280., 160., 0.);
+        hover(&mut ui, 280.);
+        for t in [0.3, 0.6] {
+            ui.frame_at(280., 160., t);
+        }
+        assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT + ACTION_HEIGHT);
+        phase.set(UpdatePhase::Downloading(None));
+        ui.frame_at(280., 160., 0.61);
+        ui.frame_at(280., 160., 0.67);
+        let [_, y, _, height] = ui.rect_of_key("update-card").unwrap();
+        assert!(height > COMPACT && height < COMPACT + ACTION_HEIGHT);
+        assert!((y + height - 160.).abs() < 0.01);
+        phase.set(UpdatePhase::Downloading(Some(34)));
+        ui.frame_at(280., 160., 0.75);
+        ui.frame_at(280., 160., 0.8);
+        let partial = ui.rect_of_key("measured-fill").unwrap()[2];
+        ui.frame_at(280., 160., 1.);
+        assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
+        assert!(partial > 0. && partial < ui.rect_of_key("measured-fill").unwrap()[2]);
+        assert!(!ui.animating());
     }
 
     #[test]

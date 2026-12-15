@@ -324,6 +324,12 @@ void PublishNotice() {
     return;
   }
   if (tu::OffersCheck(_phase, _updater.canCheckForUpdates)) {
+    if (_phase == tu::Phase::kAvailable) {
+      // A download resumes the offer by rechecking its appcast. Keep the
+      // same target visible while Sparkle obtains the content length.
+      _receivedLength = _expectedLength = 0;
+      [self setPhase:tu::Phase::kDownloading result:@"Starting download…"];
+    }
     [_updater checkForUpdates];
   }
 }
@@ -350,7 +356,9 @@ void PublishNotice() {
 }
 
 - (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancellation {
-  [self setPhase:tu::Phase::kChecking result:@"Checking…"];
+  if (_phase != tu::Phase::kDownloading && !_restartRequested) {
+    [self setPhase:tu::Phase::kChecking result:@"Checking…"];
+  }
 }
 
 - (void)showUpdateFoundWithAppcastItem:(id<TangentSUAppcastItem>)item

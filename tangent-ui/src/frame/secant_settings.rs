@@ -2509,9 +2509,9 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
             if let Some(percent) = value {
                 trailing = trailing.child(text(format!("{percent}%")).weight(600.).ink(Ink::Primary));
             }
-            bar = Some(update::progress(cx, value, title).key("settings-update-progress"));
+            bar = Some(update::progress(cx, "settings-update-progress", value, title));
         } else if n.phase == Preparing {
-            bar = Some(update::progress(cx, None, title).key("settings-update-progress"));
+            bar = Some(update::progress(cx, "settings-update-progress", None, title));
         }
         if let Some((label, request)) = command {
             trailing = trailing.child(push_button(craft, Weight::Raised, 32., button_label(label))
