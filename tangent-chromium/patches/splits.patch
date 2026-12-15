@@ -1,0 +1,273 @@
+diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.cc b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+@@ -25,6 +25,7 @@
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/gfx/range/range.h"
+ 
+@@ -316,8 +317,19 @@
+     }
+ 
+     case SplitTabChange::Type::kContentsChanged: {
+-      // No need to do anything here since split is still present and no visual
+-      // information changed.
++      // A membership change preserves the split and its visual data.
++      // A reorder alone changes no session membership.
++      const auto* delta = change.GetContentsChange();
++      if (delta->prev_tabs().size() != delta->new_tabs().size()) {
++        for (const auto& [tab, index] : delta->prev_tabs()) {
++          if (tab->GetSplit() != change.split_id) {
++            UpdateSplitTabSessionData(tab, std::nullopt);
++          }
++        }
++        for (const auto& [tab, index] : delta->new_tabs()) {
++          UpdateSplitTabSessionData(tab, change.split_id);
++        }
++      }
+       break;
+     }
+ 
+diff --git a/chrome/browser/ui/tabs/split_tab_metrics.cc b/chrome/browser/ui/tabs/split_tab_metrics.cc
+--- a/chrome/browser/ui/tabs/split_tab_metrics.cc
++++ b/chrome/browser/ui/tabs/split_tab_metrics.cc
+@@ -94,7 +94,8 @@
+                             const SplitTabId split_id) {
+   SplitTabData* split_data = tab_strip_model->GetSplitData(split_id);
+   std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
+-  CHECK(split_tabs.size() == 2);
++  CHECK_GE(split_tabs.size(), 2u);
++  CHECK_LE(split_tabs.size(), 4u);
+ 
+   int64_t split_event_id = base::RandUint64();
+ 
+@@ -112,7 +113,8 @@
+                             const SplitTabId split_id) {
+   SplitTabData* split_data = tab_strip_model->GetSplitData(split_id);
+   std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
+-  CHECK(split_tabs.size() == 2);
++  CHECK_GE(split_tabs.size(), 2u);
++  CHECK_LE(split_tabs.size(), 4u);
+ 
+   int64_t split_event_id = base::RandUint64();
+ 
+diff --git a/chrome/browser/ui/tabs/split_tab_util.cc b/chrome/browser/ui/tabs/split_tab_util.cc
+--- a/chrome/browser/ui/tabs/split_tab_util.cc
++++ b/chrome/browser/ui/tabs/split_tab_util.cc
+@@ -51,7 +51,7 @@
+   split_tabs::SplitTabData* const split_tab_data =
+       tab_strip_model->GetSplitData(split_id);
+   std::vector<tabs::TabInterface*> tabs_in_split = split_tab_data->ListTabs();
+-  CHECK_EQ(tabs_in_split.size(), 2U);
++  CHECK_GE(tabs_in_split.size(), 2U);
+ 
+   const int last_active_index =
+       GetIndexOfLastActiveTab(tab_strip_model, split_id);
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -2359,12 +2359,87 @@
+   return AddToNewSplit(std::move(indices), std::move(visual_data), source);
+ }
+ 
++bool TabStripModel::MoveTabForSplit(split_tabs::SplitTabId id,
++                                    tabs::TabHandle handle,
++                                    int to,
++                                    SplitMembership membership) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  auto* tab = handle.Get();
++  if (!tab || !ContainsSplit(id) || !ContainsIndex(to)) {
++    return false;
++  }
++  const int from = GetIndexOfTab(tab);
++  const auto before = GetTabsAndIndicesInSplit(id);
++  auto* lead = before.front().first;
++  if (!ContainsIndex(from) || tab->IsPinned() != lead->IsPinned() ||
++      tab->GetGroup() != lead->GetGroup()) {
++    return false;
++  }
++
++  const bool joining = membership == SplitMembership::kJoin;
++  const int start = before.front().second;
++  const int offset = to - (start - (from < start ? 1 : 0));
++  if (joining) {
++    if (tab->IsSplit() || before.size() >= 4 ||
++        static_cast<size_t>(offset) > before.size()) {
++      return false;
++    }
++  } else {
++    // Extraction may return a boundary tab to the same strip index.
++    const int end = before.back().second;
++    if (tab->GetSplit() != id || before.size() <= 2 ||
++        (to > start && to < end) ||
++        (from != to && MoveBreaksSplitContiguity(from, 1, to))) {
++      return false;
++    }
++  }
++
++  // Keep the split collection, its identity, and its visual data alive.
++  // Dispatch once, after both the parent and the selection are coherent.
++  ScopedSplitUpdate update(base::PassKey<TabStripModel>(),
++                           base::span_from_ref(tab));
++  TabStripSelectionChange selection(GetActiveTab(),
++                                    selection_model().GetListSelectionModel());
++  if (from != to) {
++    FixOpeners(from);
++  }
++  if (joining) {
++    contents_data_->MoveTabIntoSplit(tab, id, offset,
++                                     base::PassKey<TabStripModel>());
++  } else {
++    contents_data_->MoveTabRecursive(from, to, tab->GetGroup(), tab->IsPinned());
++  }
++  selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
++  const auto after = GetTabsAndIndicesInSplit(id);
++  if (joining && (selection_model_.IsSelected(lead) ||
++                  selection_model_.IsSelected(tab))) {
++    for (const auto& [member, index] : after) {
++      selection_model_.AddTabToSelection(member);
++    }
++  } else if (!joining && GetActiveTab() != tab) {
++    selection_model_.RemoveTabFromSelection(tab);
++  }
++
++  CompleteModelUpdateTransaction();
++  selection.new_tab = GetActiveTab();
++  selection.new_contents = GetActiveWebContents();
++  selection.new_model = selection_model().GetListSelectionModel();
++  if (from != to) {
++    SendMoveNotificationForTab(from, to, tab, selection);
++  } else if (selection.old_model != selection.new_model) {
++    OnChange(TabStripModelChange(TabStripModelChange::SelectionOnly()), selection);
++  }
++  NotifySplitTabContentsUpdated(id, before, after);
++  return true;
++}
++
+ void TabStripModel::RestoreSplit(split_tabs::SplitTabId split_id,
+                                  const std::vector<int>& indices,
+                                  split_tabs::SplitTabVisualData visual_data) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+   CHECK(std::ranges::is_sorted(indices));
+-  CHECK_EQ(indices.size(), 2u);
++  CHECK_GE(indices.size(), 2u);
++  CHECK_LE(indices.size(), 4u);
+ 
+   // Ideally these are consecutive indices from the restore flow and the pivot
+   // index does not matter. However, given there are numerous steps in restore
+@@ -5526,6 +5601,9 @@
+     split_indices.emplace_back(GetIndexOfTab(tab));
+   }
+ 
++  // Replacing an inactive member adds its new index at the end. It
++  // can precede another surviving member in a split of three or more.
++  std::ranges::sort(split_indices);
+   // Insert the active index into the sorted `indices`.
+   auto position =
+       lower_bound(split_indices.begin(), split_indices.end(), active_index());
+@@ -5775,12 +5853,16 @@
+       tab_to_remove->GetGroup();
+   std::optional<int> next_selected_index =
+       DetermineNewSelectedIndex(tab_to_remove);
+-  const bool removed_tab_is_split = tab_to_remove->IsSplit();
+-  if (removed_tab_is_split) {
+-    next_selected_index = GetIndexOfTab(
+-        GetSplitData(tab_to_remove->GetSplit().value())->ListTabs()[0]);
+-    RemoveSplitImpl(tab_to_remove->GetSplit().value(),
+-                    SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++  const auto old_split = tab_to_remove->GetSplit();
++  std::vector<std::pair<tabs::TabInterface*, int>> previous_members;
++  if (old_split) {
++    previous_members = GetTabsAndIndicesInSplit(*old_split);
++    next_selected_index = previous_members.front().second;
++    // A pair dissolves. Larger collections retain the remaining members.
++    if (previous_members.size() == 2) {
++      RemoveSplitImpl(*old_split,
++                      SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++    }
+   }
+ 
+   if (tab_detach_reason == tabs::TabInterface::DetachReason::kDelete) {
+@@ -5803,7 +5885,7 @@
+     selection_model_.Clear();
+   } else {
+     if (tab_to_remove == old_active_tab) {
+-      if (removed_tab_is_split) {
++      if (old_split) {
+         // If the removed tab was part of a split, we should go to the first tab
+         // in the split.
+         tabs::TabInterface* next_selected_tab =
+@@ -5830,6 +5912,10 @@
+     }
+   }
+ 
++  if (previous_members.size() > 2) {
++    NotifySplitTabContentsUpdated(*old_split, previous_members,
++                                  GetTabsAndIndicesInSplit(*old_split));
++  }
+   if (group_model_ && old_group) {
+     TabGroupStateChanged(tab_to_remove, old_group, std::nullopt);
+   }
+@@ -6949,7 +7035,7 @@
+       }
+     }
+     for (const auto& [split_id, count] : split_closing_counts) {
+-      if (count == 2) {
++      if (count == 2 && GetSplitData(split_id)->ListTabs().size() == 2) {
+         delegate_->CreateHistoricalSplit(split_id);
+       }
+     }
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -683,6 +683,14 @@
+                         tabs::TabHandle update_tab,
+                         SplitUpdateType update_type);
+ 
++  // Tangent: change one member of an existing collection in place. Both
++  // indices are strip indices, with `to` measured after the move.
++  enum class SplitMembership { kJoin, kLeave };
++  bool MoveTabForSplit(split_tabs::SplitTabId id,
++                       tabs::TabHandle tab,
++                       int to,
++                       SplitMembership membership);
++
+   // Reverses the order of tabs with `split_id`.
+   void ReverseTabsInSplit(split_tabs::SplitTabId split_id);
+ 
+diff --git a/components/tabs/impl/tab_strip_collection.cc b/components/tabs/impl/tab_strip_collection.cc
+--- a/components/tabs/impl/tab_strip_collection.cc
++++ b/components/tabs/impl/tab_strip_collection.cc
+@@ -453,6 +453,15 @@
+     MoveTabImpl(tab, tab_move_details);
+     insertion_index += 1;
+   }
++}
++
++void TabStripCollection::MoveTabIntoSplit(TabInterface* tab,
++                                          split_tabs::SplitTabId id,
++                                          size_t offset,
++                                          base::PassKey<TabStripModel>) {
++  auto* split = GetSplitTabCollection(id);
++  TabCollection::Position position{split->GetHandle(), offset};
++  MoveTabImpl(tab, position);
+ }
+ 
+ void TabStripCollection::ReverseSplit(split_tabs::SplitTabId split_id) {
+diff --git a/components/tabs/public/tab_strip_collection.h b/components/tabs/public/tab_strip_collection.h
+--- a/components/tabs/public/tab_strip_collection.h
++++ b/components/tabs/public/tab_strip_collection.h
+@@ -119,6 +119,10 @@
+   void CreateSplit(split_tabs::SplitTabId split_id,
+                    const std::vector<TabInterface*>& tabs,
+                    split_tabs::SplitTabVisualData visual_data);
++  void MoveTabIntoSplit(TabInterface* tab,
++                        split_tabs::SplitTabId id,
++                        size_t offset,
++                        base::PassKey<TabStripModel>);
+   void ReverseSplit(split_tabs::SplitTabId split_id);
+   void Unsplit(split_tabs::SplitTabId split_id);
+   std::set<split_tabs::SplitTabId> ListSplits() const;

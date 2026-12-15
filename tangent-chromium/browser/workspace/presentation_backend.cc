@@ -860,39 +860,36 @@ public:
     return false;
   }
 
-  // A split remains one Chromium collection. Re-form it with the same id
-  // and visual data after placing the incoming tab in the requested gap.
-  bool ResizeSplit(ModelSplit& split, content::WebContents* incoming,
-                   int destination, const std::vector<TransplantPane>& next) {
+  // Keep the collection alive, including during rollback. A successful call
+  // must prove both strip position and the complete ordered membership.
+  bool MoveSplitMember(const ModelSplit& split, content::WebContents* incoming,
+                       int destination, TabStripModel::SplitMembership membership,
+                       const std::vector<TransplantPane>& expected) {
     auto* model = split.model.get();
-    // If a failed insertion already removed the collection, rollback
-    // still has its original visual data and can re-form the old panes.
-    if (model->ContainsSplit(split.id)) {
-      model->RemoveSplit(split.id);
-    }
     const int from = model->GetIndexOfWebContents(incoming);
-    if (!model->ContainsIndex(from) || !model->ContainsIndex(destination) ||
-        model->GetSplitForTab(from)) {
+    if (!model->ContainsIndex(from) || !model->ContainsSplit(split.id)) {
       return false;
     }
-    if (from != destination) {
-      model->MoveWebContentsAt(from, destination, false);
-    }
-    std::vector<int> indices;
-    for (const auto& pane : next) {
-      const int index = model->GetIndexOfWebContents(pane.contents);
-      if (!model->ContainsIndex(index) || model->GetSplitForTab(index) ||
-          (!indices.empty() && index != indices.back() + 1)) {
+    const bool joining = membership == TabStripModel::SplitMembership::kJoin;
+    // A refused join has no model effect. Verify the old state below.
+    if (joining || model->GetSplitForTab(from) == split.id) {
+      if (!model->MoveTabForSplit(split.id, model->GetTabAtIndex(from)->GetHandle(),
+                                  destination, membership)) {
         return false;
       }
-      indices.push_back(index);
     }
-    model->RestoreSplit(split.id, indices, split.visual);
+    if (!model->ContainsSplit(split.id) ||
+        model->GetIndexOfWebContents(incoming) != destination ||
+        (!joining && model->GetSplitForTab(destination))) {
+      return false;
+    }
     auto* data = model->GetSplitData(split.id);
-    return data && model->GetIndexOfWebContents(incoming) == destination &&
-           std::ranges::equal(data->ListTabs(), next, [](auto* tab, const auto& pane) {
-             return tab->GetContents() == pane.contents;
-           });
+    return data->visual_data()->split_layout() == split.visual.split_layout() &&
+           data->visual_data()->split_ratio() == split.visual.split_ratio() &&
+           std::ranges::equal(data->ListTabs(), expected,
+                              [](auto* tab, const auto& pane) {
+                                return tab->GetContents() == pane.contents;
+                              });
   }
 
   PresentationReplaceResult InsertSplitPane(
@@ -928,9 +925,11 @@ public:
       return result;
     }
     const int destination = start - (from < start ? 1 : 0) + at;
-    if (!ResizeSplit(*split, incoming, destination, panes)) {
+    if (!MoveSplitMember(*split, incoming, destination,
+                         TabStripModel::SplitMembership::kJoin, panes)) {
       result.previous_restored =
-          ResizeSplit(*split, incoming, from, split->panes) &&
+          MoveSplitMember(*split, incoming, from,
+                          TabStripModel::SplitMembership::kLeave, split->panes) &&
           RestoreSelection(model, result.split_original_selection) &&
           transplant->ReplaceAttachedSplit(split->panes, original.active_pane, ratio);
       return result;
@@ -960,7 +959,8 @@ public:
     auto* incoming = panes[shown.active_pane].contents.get();
     panes.erase(panes.begin() + shown.active_pane);
     const double ratio = transplant->split_ratio();
-    return ResizeSplit(*split, incoming, *result.inserted_from, panes) &&
+    return MoveSplitMember(*split, incoming, *result.inserted_from,
+                           TabStripModel::SplitMembership::kLeave, panes) &&
            ResolveModelSplit(browser, original, {}).has_value() &&
            RestoreSelection(split->model, result.split_original_selection) &&
            transplant->ReplaceAttachedSplit(panes, original.active_pane, ratio);

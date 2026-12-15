@@ -3,6 +3,8 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "components/tabs/public/split_tab_data.h"
+
 namespace tangent::presentation_test {
 
 class SplitChangeRecorder : public TabStripModelObserver {
@@ -85,14 +87,27 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     ExpectAttachmentAgreement(host);
     ExpectSystemInvariants();
   };
+  auto* model = host->tab_strip_model();
+  const auto id = model->GetSplitForTab(model->active_index());
+  ASSERT_TRUE(id);
+  auto collection = model->GetSplitData(*id)->GetCollectionHandle();
+  SplitChangeRecorder changes(model);
   view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
   drop(b, c, "left");
+  EXPECT_TRUE(changes.changes().empty());
   check({a, b}, 0);
   drop(b, c, "left");
   check({a, c, b}, 1);
   drop(b, d, "right");
   check({a, c, b, d}, 3);
+  ASSERT_EQ(changes.changes().size(), 2u);
+  for (const auto change : changes.changes()) {
+    EXPECT_EQ(change, SplitTabChange::Type::kContentsChanged);
+  }
+  ASSERT_TRUE(model->ContainsSplit(*id));
+  EXPECT_EQ(model->GetSplitData(*id)->GetCollectionHandle(), collection);
   drop(a, e, "left");
+  EXPECT_EQ(changes.changes().size(), 2u);
   check({a, c, b, d}, 3);
   drop(d, e, nullptr);
   check({a, c, b, e}, 3);
@@ -105,12 +120,19 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   check({d, c, b, e}, 0);
   SelectTab(c);
   check({d, c, b, e}, 1);
+  ASSERT_TRUE(service_->CloseTab(TabTarget(e)));
+  base::RunLoop().RunUntilIdle();
+  check({d, c, b}, 1);
+  ASSERT_TRUE(service_->CloseTab(TabTarget(c)));
+  base::RunLoop().RunUntilIdle();
+  check({d, b}, 0);
+  SelectTab(b);
   base::DictValue separate;
   separate.Set("type", "split_close");
-  separate.Set("target", TabTargetJson(c));
+  separate.Set("target", TabTargetJson(b));
   view_->OnGpuiEvent(EventJson(std::move(separate)));
   base::RunLoop().RunUntilIdle();
-  ExpectSingle(space, c, host);
+  ExpectSingle(space, b, host);
   ExpectSystemInvariants();
 }
 
