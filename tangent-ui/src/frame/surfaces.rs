@@ -543,7 +543,7 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     let app = ui.app_cards.iter().flat_map(|card| {
         feedback_stops(card, ui).into_iter().map(|stop| KeyCursor { id: card.key(), stop })
     });
-    let surfaces = [Pane::Leading, Pane::Trailing]
+    let surfaces = [Pane::Leading, Pane::Trailing, Pane::Third, Pane::Fourth]
         .into_iter()
         .flat_map(|pane| live.iter().filter(move |s| s.pane == pane))
         .flat_map(|surface| {
@@ -557,8 +557,14 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
 /// beside any docked DevTools), the leading pane's cards hugging its leading
 /// edge and the trailing pane's its trailing edge; a single page holds both.
 /// A Peek's surfaces are the Peek card's (`render_peek_find_row`).
-pub(super) fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 2]) -> (f32, f32, f32) {
-    let page = if pane == Pane::Trailing && panes[1].page_w > 0 { panes[1] } else { panes[0] };
+pub(super) fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 4]) -> (f32, f32, f32) {
+    let index = match pane {
+        Pane::Leading | Pane::Peek => 0,
+        Pane::Trailing => 1,
+        Pane::Third => 2,
+        Pane::Fourth => 3,
+    };
+    let page = if panes[index].page_w > 0 { panes[index] } else { panes[0] };
     let card_w = CARD_W.min(page.page_w as f32 - 2.0 * CARD_INSET).max(0.0);
     let left = if pane == Pane::Trailing {
         (page.page_x + page.page_w) as f32 - CARD_INSET - card_w
@@ -752,13 +758,13 @@ mod tests {
             assert!(left + width <= (layout.page_x + layout.page_w) as f32, "{pane:?} ends past its page");
         };
         let left_dock = DevToolsDock { side: DockSide::Left, width: 480.0, height: 320.0 };
-        let single = PaneFacts { split_ratio: None, devtools: [true, false], stacked: false };
+        let single = PaneFacts { split_ratio: None, pane_count: 1, devtools: [true, false, false, false], stacked: false };
         let panes = page_layout(island, single, left_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[0], &panes);
 
         let right_dock = DevToolsDock { side: DockSide::Right, ..left_dock };
-        let split = PaneFacts { split_ratio: Some(0.5), devtools: [false, true], stacked: false };
+        let split = PaneFacts { split_ratio: Some(0.5), pane_count: 2, devtools: [false, true, false, false], stacked: false };
         let panes = page_layout(island, split, right_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[1], &panes);

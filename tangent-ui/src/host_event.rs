@@ -738,6 +738,9 @@ pub enum HostEvent {
     SplitReplacePane {
         target: TabTarget,
         replacement: TabTarget,
+        /// Edge drops insert on this side. A center drop replaces the pane.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        side: Option<SplitSide>,
     },
     /// Save the split `target` is a pane of as one Saved item, in front of
     /// the space-root row `before_saved_id` (`null` = append).
@@ -1057,6 +1060,7 @@ mod tests {
         assert_eq!(
             HostEvent::SplitReplacePane {
                 target: tab_target(),
+                side: None,
                 replacement: TabTarget::new(
                     crate::state::ProfileKey::new("Profile 1"),
                     uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),

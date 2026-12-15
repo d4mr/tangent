@@ -7,6 +7,7 @@
 #include <set>
 
 #include "chrome/browser/ui/browser_commands.h"
+#include "base/strings/string_util.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -1169,7 +1170,7 @@ bool TangentContextMenus::ShowSplitContextMenu(
     return false;
   }
   const std::vector<tabs::TabInterface*> panes = data->ListTabs();
-  if (panes.size() != 2) {
+  if (panes.size() < 2 || panes.size() > menu_target_split_panes_.size()) {
     return false;
   }
   menu_target_tab_ = command;
@@ -1178,20 +1179,25 @@ bool TangentContextMenus::ShowSplitContextMenu(
       data->visual_data()->split_layout() == split_tabs::SplitTabLayout::kStacked;
   auto menu = std::make_unique<ui::SimpleMenuModel>(this);
   menu->AddItem(kSplitMenuSeparate, u"Separate Tabs");
-  menu->AddItem(kSplitMenuSwap, u"Swap Sides");
+  menu_target_split_panes_ = {};
+  const bool pair = panes.size() == 2;
+  if (pair) {
+    menu->AddItem(kSplitMenuSwap, u"Swap Sides");
+  }
   // Only while the panes are uneven.
-  if (std::abs(data->visual_data()->split_ratio() - 0.5) > 0.005) {
+  if (pair && std::abs(data->visual_data()->split_ratio() - 0.5) > 0.005) {
     menu->AddItem(kSplitMenuResetRatio, menu_split_stacked_
                                             ? u"Reset to Equal Heights"
                                             : u"Reset to Equal Widths");
   }
   menu->AddItem(kSplitMenuLayout, menu_split_stacked_ ? u"Place Side by Side"
                                                       : u"Stack Vertically");
-  menu->AddSeparator(ui::NORMAL_SEPARATOR);
   if (menu_target_split_folder_) {
+    menu->AddSeparator(ui::NORMAL_SEPARATOR);
     menu->AddItem(kSplitMenuUnsave, u"Unsave Split");
     AddSavedSplitItems(*menu, *menu_target_split_folder_);
-  } else {
+  } else if (pair) {
+    menu->AddSeparator(ui::NORMAL_SEPARATOR);
     menu->AddItem(kSplitMenuSave, u"Save Split");
   }
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
@@ -1201,12 +1207,14 @@ bool TangentContextMenus::ShowSplitContextMenu(
     const int base = kSplitMenuPaneBase +
                      static_cast<int>(pane) * kSplitMenuPaneStride;
     auto submenu = std::make_unique<ui::SimpleMenuModel>(this);
-    submenu->AddItem(base + kSplitPaneSeparate, u"Separate from Split");
+    if (pair) {
+      submenu->AddItem(base + kSplitPaneSeparate, u"Separate from Split");
+    }
     submenu->AddItem(base + kSplitPaneCopyLink, u"Copy Link");
     submenu->AddItem(base + kSplitPaneRename, u"Rename…");
     // A WebKit pane's links never reach Chromium's navigation path, so the
     // toggle could not keep its word there.
-    if (!TangentContentEngine::IsCarrier(pane_contents)) {
+    if (pair && !TangentContentEngine::IsCarrier(pane_contents)) {
       submenu->AddCheckItem(base + kSplitPaneLinksInOtherPane,
                             u"Open Links in Other Pane");
     }
@@ -1220,12 +1228,12 @@ bool TangentContextMenus::ShowSplitContextMenu(
       title = base::UTF8ToUTF16(
           TangentDisplayUrl(pane_contents->GetVisibleURL()));
     }
-    menu->AddSubMenu(pane == 0 ? kSplitMenuPane0 : kSplitMenuPane1, title,
+    menu->AddSubMenu(kSplitMenuPane0 + static_cast<int>(pane), title,
                      split_pane_menu_models_[pane].get());
   }
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
-  menu->AddItem(kSplitMenuCopyBothLinks, u"Copy Both Links");
-  menu->AddItem(kSplitMenuCloseBoth, u"Close Both Tabs");
+  menu->AddItem(kSplitMenuCopyBothLinks, pair ? u"Copy Both Links" : u"Copy All Links");
+  menu->AddItem(kSplitMenuCloseBoth, pair ? u"Close Both Tabs" : u"Close All Tabs");
   RunContextMenu(std::move(menu));
   return true;
 }
@@ -1279,15 +1287,18 @@ void TangentContextMenus::AddSavedSplitItems(
 }
 
 std::u16string TangentContextMenus::SplitLinks() const {
-  std::array<std::string, 2> links;
+  std::vector<std::string> links;
   if (menu_target_split_panes_[0] && menu_target_split_panes_[1]) {
-    for (size_t pane = 0; pane < links.size(); ++pane) {
+    for (const auto& target : menu_target_split_panes_) {
+      if (!target) {
+        break;
+      }
       const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
-          *menu_target_split_panes_[pane]);
+          *target);
       if (!resolved) {
         return std::u16string();
       }
-      links[pane] = TangentDisplayUrl(resolved.contents->GetVisibleURL());
+      links.push_back(TangentDisplayUrl(resolved.contents->GetVisibleURL()));
     }
   } else if (menu_target_split_folder_) {
     const std::optional<TangentSavedTabBridge::SavedSplit> split =
@@ -1295,17 +1306,17 @@ std::u16string TangentContextMenus::SplitLinks() const {
     if (!split) {
       return std::u16string();
     }
-    for (size_t pane = 0; pane < links.size(); ++pane) {
-      links[pane] = TangentDisplayUrl(split->panes[pane].url);
+    for (const auto& pane : split->panes) {
+      links.push_back(TangentDisplayUrl(pane.url));
     }
   } else {
     return std::u16string();
   }
-  return base::UTF8ToUTF16(links[0] + "\n" + links[1]);
+  return base::UTF8ToUTF16(base::JoinString(links, "\n"));
 }
 
 void TangentContextMenus::ExecuteSplitPaneCommand(int pane, int item) {
-  if (pane < 0 || pane > 1 || !menu_target_split_panes_[pane]) {
+  if (static_cast<size_t>(pane) >= menu_target_split_panes_.size() || !menu_target_split_panes_[pane]) {
     return;
   }
   const workspace::TabTarget& target = *menu_target_split_panes_[pane];
@@ -1359,7 +1370,7 @@ void TangentContextMenus::ShowDevToolsDockMenu(int pane, std::string side) {
 
 bool TangentContextMenus::IsCommandIdChecked(int command_id) const {
   if (command_id >= kSplitMenuPaneBase &&
-      command_id < kSplitMenuPaneBase + 2 * kSplitMenuPaneStride &&
+      command_id < kSplitMenuPaneBase + 4 * kSplitMenuPaneStride &&
       (command_id - kSplitMenuPaneBase) % kSplitMenuPaneStride ==
           kSplitPaneLinksInOtherPane) {
     const auto& pane =
@@ -2149,7 +2160,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
     case kSplitMenuCloseBoth:
       // Each close re-resolves its own pane; the trailing one first, so the
       // leading tab's close never reorders what the second names.
-      for (int pane = 1; pane >= 0; --pane) {
+      for (int pane = 3; pane >= 0; --pane) {
         if (menu_target_split_panes_[pane] &&
             TangentWorkspaceService::GetInstance()->Resolve(
                 *menu_target_split_panes_[pane])) {
@@ -2159,6 +2170,8 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       return;
     case kSplitMenuPane0:
     case kSplitMenuPane1:
+    case browser_view_internal::kSplitMenuPane2:
+    case browser_view_internal::kSplitMenuPane3:
       return;  // Parents of the pane submenus; no direct action.
     case kTabMenuRemoveFavorite: {
       const auto target = resolve_menu_tab();
@@ -2281,7 +2294,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       return;  // Parent of the submenu; no direct action.
     default: {
       if (command_id >= kSplitMenuPaneBase &&
-          command_id < kSplitMenuPaneBase + 2 * kSplitMenuPaneStride) {
+          command_id < kSplitMenuPaneBase + 4 * kSplitMenuPaneStride) {
         const int offset = command_id - kSplitMenuPaneBase;
         ExecuteSplitPaneCommand(offset / kSplitMenuPaneStride,
                                 offset % kSplitMenuPaneStride);

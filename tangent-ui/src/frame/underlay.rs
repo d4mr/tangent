@@ -42,7 +42,7 @@
 
 use crate::ui_types::Hsla;
 
-use crate::devtools_dock::{DevToolsDock, PaneFacts, page_layout, shown_ratio_on, stacked_bar_top};
+use crate::devtools_dock::{DevToolsDock, PaneFacts, page_layout};
 use crate::state::{TOP_BAR_HEIGHT, WindowState, island_edges};
 use crate::theme::{FrameFinish, FramePaint, Theme};
 
@@ -82,11 +82,11 @@ pub(crate) struct UnderlayFacts {
     /// Each shown pane's URL bar / page background color (opaque fallback
     /// when a pane is widening faster than Chromium's Viz compositor can
     /// submit a wider frame, preventing dark/black resize tearing).
-    pane_colors: [Option<Hsla>; 2],
+    pane_colors: [Option<Hsla>; 4],
     /// Panes displaying a Secant-rendered native page (`tangent://settings`)
     /// that use translucent Space-tinted glass (`PageCardSurface::Glass`) so
     /// the live Space gradient, grain, and macOS desktop vibrancy shine through.
-    pane_glass: [bool; 2],
+    pane_glass: [bool; 4],
     /// Neutral page fill matching `secant_kit::chrome::page_fill` when a
     /// pane has not reported a `url_bar_color` (or for a docked DevTools card).
     default_page_color: Hsla,
@@ -108,42 +108,32 @@ pub(crate) fn default_page_fill(theme: &Theme) -> Hsla {
     }
 }
 
-fn capture_pane_colors(state: &WindowState) -> [Option<Hsla>; 2] {
-    if let Some([first, second]) = state.split_panes() {
-        let active = state.active_tab_id.as_ref();
-        let first_color = if active == Some(&first.key) {
-            state.url_bar_color.or(first.url_bar_color)
-        } else {
-            first.url_bar_color
-        };
-        let second_color = if active == Some(&second.key) {
-            state.url_bar_color.or(second.url_bar_color)
-        } else {
-            second.url_bar_color
-        };
-        [first_color, second_color]
-    } else {
-        [state.url_bar_color, None]
+fn capture_pane_colors(state: &WindowState) -> [Option<Hsla>; 4] {
+    let mut colors = [state.url_bar_color, None, None, None];
+    if let Some(panes) = state.split_panes() {
+        for (i, pane) in panes.iter().enumerate() {
+            colors[i] = if state.active_tab_id.as_ref() == Some(&pane.key) {
+                state.url_bar_color.or(pane.url_bar_color)
+            } else {
+                pane.url_bar_color
+            };
+        }
     }
+    colors
 }
 
-fn capture_pane_glass(state: &WindowState) -> [bool; 2] {
-    if state.empty_state {
-        return [false, false];
+fn capture_pane_glass(state: &WindowState) -> [bool; 4] {
+    let mut glass = [false; 4];
+    if !state.empty_state {
+        if let Some(panes) = state.split_panes() {
+            for (i, pane) in panes.iter().enumerate() {
+                glass[i] = crate::state::is_secant_native_page_url(&pane.url);
+            }
+        } else {
+            glass[0] = state.tabs.iter().any(|tab| Some(&tab.key) == state.active_tab_id.as_ref() && crate::state::is_secant_native_page_url(&tab.url));
+        }
     }
-    if let Some([first, second]) = state.split_panes() {
-        [
-            crate::state::is_secant_native_page_url(&first.url),
-            crate::state::is_secant_native_page_url(&second.url),
-        ]
-    } else {
-        let active = state
-            .active_tab_id
-            .as_ref()
-            .and_then(|id| state.tabs.iter().find(|t| &t.key == id))
-            .is_some_and(|t| crate::state::is_secant_native_page_url(&t.url));
-        [active, false]
-    }
+    glass
 }
 
 impl UnderlayFacts {
@@ -240,21 +230,13 @@ impl UnderlayFacts {
             (fh - bar_h).round().max(0.0) as i32,
         );
         let panes = page_layout(flush_page, self.page_panes, self.devtools_dock);
-        let stacked_lower_top = self
-            .page_panes
-            .split_ratio
-            .filter(|_| self.page_panes.stacked)
-            .map(|ratio| {
-                let shown = shown_ratio_on(ratio, flush_page, true);
-                stacked_bar_top(flush_page, shown) as f32
-            });
         let mut cards = Vec::with_capacity(4);
-        let count = if self.page_panes.split_ratio.is_some() { 2 } else { 1 };
+        let count = self.page_panes.count();
         for (index, pane) in panes.iter().take(count).enumerate() {
             if pane.page_w <= 0 || pane.page_h <= 0 {
                 continue;
             }
-            let bar_top = if index == 1 { stacked_lower_top.unwrap_or(ft) } else { ft };
+            let bar_top = if self.page_panes.stacked && index > 0 { pane.page_y as f32 - bar_h } else { ft };
             let px = pane.page_x as f32;
             let py = pane.page_y as f32;
             let pw = pane.page_w as f32;

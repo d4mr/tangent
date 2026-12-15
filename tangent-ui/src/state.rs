@@ -2483,11 +2483,10 @@ impl WindowState {
 
     /// The shown split's panes in their displayed order (leading first),
     /// or `None` when the shown tab is in no split.
-    pub fn split_panes(&self) -> Option<[&Tab; 2]> {
+    pub fn split_panes(&self) -> Option<Vec<&Tab>> {
         let shown = self.split_shown()?;
-        let mut panes = self.tabs.iter().filter(|tab| tab.split_group == shown.split_group);
-        let (first, second) = (panes.next()?, panes.next()?);
-        Some([first, second])
+        let panes: Vec<_> = self.tabs.iter().filter(|tab| tab.split_group == shown.split_group).collect();
+        (panes.len() == self.page_panes.count().max(2)).then_some(panes)
     }
 
     /// What the command bar offers before anything is typed: the open tabs of
@@ -2830,7 +2829,7 @@ impl WindowState {
 
     /// Each pane's page | divider | DevTools placement: a function of the
     /// page rect, the host's pane facts and the split fact.
-    pub fn page_layout(&self) -> [crate::devtools_dock::PaneLayout; 2] {
+    pub fn page_layout(&self) -> [crate::devtools_dock::PaneLayout; 4] {
         crate::devtools_dock::page_layout(self.page_rect(), self.shown_pane_facts(), self.devtools_dock)
     }
 
@@ -2860,6 +2859,7 @@ impl WindowState {
 
     /// The split divider's rect, `None` without a split.
     pub fn split_divider(&self) -> Option<crate::devtools_dock::Rect> {
+        if self.page_panes.count() > 2 { return None; }
         Some(crate::devtools_dock::split_divider_on(self.page_rect(), self.shown_split_ratio()?, self.split_stacked()))
     }
 
@@ -2873,10 +2873,9 @@ impl WindowState {
         if self.empty_state || self.fullscreen || self.space_draft_layout_active() {
             return None;
         }
-        if let Some([first, second]) = self.split_panes() {
-            let active_idx = if self.active_tab_id.as_ref() == Some(&second.key) { 1 } else { 0 };
-            let panes = [first, second];
-            for idx in [active_idx, 1 - active_idx] {
+        if let Some(panes) = self.split_panes() {
+            let active_idx = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())?;
+            for idx in std::iter::once(active_idx).chain((0..panes.len()).filter(|&i| i != active_idx)) {
                 if matches_url(&panes[idx].url) {
                     let layout = self.page_layout()[idx];
                     if layout.page_w > 0 && layout.page_h > 0 {
@@ -2937,28 +2936,13 @@ impl WindowState {
         let (_, top, right, _) = island_edges(self.width as f32, self.height as f32, sidebar_width, self.peek_recede);
         if self.peek_recede == 0.0
             && !self.fullscreen_hides_chrome()
-            && let (Some([first, second]), Some(ratio), Some(active_target)) =
-                (self.split_panes(), self.shown_split_ratio(), self.active_tab_id.as_ref())
+            && let Some(panes) = self.split_panes()
+            && self.shown_split_ratio().is_some()
+            && let Some(active) = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())
         {
-            let active = if &first.key == active_target {
-                Some(0)
-            } else if &second.key == active_target {
-                Some(1)
-            } else {
-                None
-            };
-            if let Some(active) = active {
-                let island = self.page_rect();
-                let stacked = self.split_stacked();
-                let rects = crate::devtools_dock::split_panes_on(island, ratio, stacked);
-                let (x, _, w, _) = rects[active];
-                let strip_top = if stacked && active == 1 {
-                    crate::devtools_dock::stacked_bar_top(island, ratio) as f32
-                } else {
-                    top
-                };
-                return ((x + w) as f32, strip_top);
-            }
+            let (x, y, w, _) = self.shown_pane_facts().rects(self.page_rect())[active];
+            let strip_top = if self.split_stacked() && active > 0 { y as f32 - TOP_BAR_HEIGHT } else { top };
+            return ((x + w) as f32, strip_top);
         }
         if !self.has_top_bar() {
             let w: f32 = self.sidebar_width.into();
@@ -5554,7 +5538,7 @@ mod divider_drag_tests {
             None,
         )));
         let mut window = state.borrow_mut();
-        window.page_panes = PaneFacts { split_ratio: None, devtools: [true, false], stacked: false };
+        window.page_panes = PaneFacts { split_ratio: None, pane_count: 1, devtools: [true, false, false, false], stacked: false };
         let layout = window.page_layout()[0];
         window.divider_drag = Some(DividerDrag {
             pane: 0,

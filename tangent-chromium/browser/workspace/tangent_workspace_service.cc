@@ -1300,11 +1300,12 @@ void TangentWorkspaceService::ReplaceSplitPane(const std::string &viewport_id,
                                                TabTarget target,
                                                TabTarget replacement,
                                                bool replacement_active,
-                                               TabSelectionCallback callback) {
+                                               TabSelectionCallback callback,
+                                               std::optional<workspace::SplitSide> insert_side) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->ReplaceSplitPane(ViewportId(viewport_id), std::move(target),
                                  std::move(replacement), replacement_active,
-                                 std::move(callback));
+                                 std::move(callback), insert_side);
 }
 
 void TangentWorkspaceService::OpenUrlReplacingOtherPane(
@@ -1738,7 +1739,7 @@ content::WebContents *TangentWorkspaceService::DisplayedContents(
   return displayed ? production::ResolveTabInHost(host, displayed->tab_id) : nullptr;
 }
 
-std::optional<std::array<content::WebContents *, 2>>
+std::optional<std::vector<content::WebContents *>>
 TangentWorkspaceService::DisplayedSplitContents(
     const std::string &viewport_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -1753,7 +1754,7 @@ TangentWorkspaceService::DisplayedSplitContents(
   }
   Browser *space_host = CommittedSpaceBrowser(viewport_id);
   Browser *favorites_host = FavoritesHostBrowser(viewport_id);
-  std::array<content::WebContents *, 2> contents;
+  std::vector<content::WebContents *> contents(split->panes.size());
   for (size_t pane = 0; pane < contents.size(); ++pane) {
     const DisplayedTab &displayed = split->panes[pane];
     contents[pane] = production::ResolveTabInHost(

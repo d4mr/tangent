@@ -242,7 +242,7 @@ TangentInvariantResult TangentInvariants::Check() {
     }
     // Check both routes even when no dialog is open. Chromium can install
     // the owning Browser's delegate independently of native attachment.
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < TransplantController::kMaxPanes; ++i) {
       auto *page = transplant->pane_contents(i);
       if (!page) {
         continue;
@@ -274,13 +274,9 @@ TangentInvariantResult TangentInvariants::Check() {
                                single->tab_id.value()}));
       }
     } else {
-      const std::optional<std::array<content::WebContents *, 2>> expected =
+      const std::optional<std::vector<content::WebContents *>> expected =
           service->DisplayedSplitContents(viewport.id.value());
-      if (!expected || pane_count != 2 ||
-          transplant->pane_contents(0) != (*expected)[0] ||
-          transplant->pane_contents(1) != (*expected)[1] ||
-          !transplant->pane_is_attached(0) ||
-          !transplant->pane_is_attached(1)) {
+      if (!expected || !transplant->MatchesPanes(*expected)) {
         AddError(&result,
                  base::StrCat({"viewport ", viewport.id.value(),
                                " split attachments disagree with display"}));
@@ -690,7 +686,7 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
     if (!presenter) {
       continue;
     }
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       content::WebContents *frontend = presenter->BoundFrontendContents(pane);
       content::WebContents *toolbox = presenter->BoundToolboxContents(pane);
       for (const auto &[contents, endpoint] :

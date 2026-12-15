@@ -243,6 +243,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         // range. A granted split claims BOTH panes and remembers the ACTIVE
         // pane.
         DisplayedSplit split;
+        split.panes.resize(2);
         split.split_id = TabId("split-" + std::to_string(a % kPoolSize));
         split.panes[0] = DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
         split.panes[1] =

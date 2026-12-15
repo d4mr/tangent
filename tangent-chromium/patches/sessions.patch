@@ -14,7 +14,7 @@ index ebf99a6..9be5c7d 100644
    }
  #elif BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
-index dc66f40..332c3cc 100644
+index dc66f40..e7a7d5e 100644
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
 @@ -4,6 +4,11 @@
@@ -166,7 +166,19 @@ index dc66f40..332c3cc 100644
      }
  
      if (browser_to_activate && browser_to_activate->GetType() ==
-@@ -1425,6 +1479,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1138,9 +1192,8 @@
+             browser->GetTabStripModel()->GetIndexOfTab(tab));
+       }
+ 
+-      // The number of supported split tabs is 2. Do not attempt to restore
+-      // more than this to future proof it.
+-      if (tab_contents_list.size() == 2) {
++      // Tangent restores a complete live split with up to four panes.
++      if (tab_contents_list.size() >= 2 && tab_contents_list.size() <= 4) {
+         browser->GetTabStripModel()->RestoreSplit(
+             split_id, tab_index_list, split_tabs::SplitTabVisualData());
+       }
+@@ -1425,6 +1478,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        }
      }
  
@@ -175,7 +187,7 @@ index dc66f40..332c3cc 100644
      BrowserWindowInterface* browser_window =
          waap::CreateBrowserWindowAndRecordCreationSource(
              std::move(params), waap::NewWindowCreationSource::kSessionRestore);
-@@ -1444,6 +1500,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1444,6 +1499,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        return;
      }
  
@@ -188,7 +200,7 @@ index dc66f40..332c3cc 100644
      browser->GetWindow()->Show();
      BrowserInitState::From(browser)->set_is_session_restore(false);
    }
-@@ -1620,6 +1682,29 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1620,6 +1681,29 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
    // Set to true if reading the last commands encountered an error.
    bool read_error_ = false;
  

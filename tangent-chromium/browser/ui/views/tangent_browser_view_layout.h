@@ -101,10 +101,9 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   GpuiPageLayout Placed() const;
 
   struct PaneFacts {
-    bool split = false;
+    uint32_t pane_count = 0;
     float split_ratio = 0.0f;
-    bool devtools0 = false;
-    bool devtools1 = false;
+    uint32_t devtools_mask = 0;
     bool split_stacked = false;
     bool operator==(const PaneFacts&) const = default;
   };

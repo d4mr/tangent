@@ -90,7 +90,7 @@ pub(crate) struct PromptsModel {
 impl PromptsModel {
     pub(crate) fn capture(state: &WindowState, facts: &PromptFacts) -> Self {
         let panes = state.page_layout();
-        let columns = [Pane::Leading, Pane::Trailing]
+        let columns = [Pane::Leading, Pane::Trailing, Pane::Third, Pane::Fourth]
             .into_iter()
             .filter_map(|pane| {
                 let cards: Vec<Surface> = state.surfaces.iter().filter(|s| s.pane == pane).cloned().collect();

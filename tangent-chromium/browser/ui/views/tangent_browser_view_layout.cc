@@ -105,7 +105,7 @@ GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout) {
   const gfx::Rect trailing = card(layout.panes[1]);
   GpuiDevToolsDivider divider;
   divider.column = true;
-  if (leading.IsEmpty() || trailing.IsEmpty()) {
+  if (leading.IsEmpty() || trailing.IsEmpty() || !layout.panes[2].page.IsEmpty()) {
     return divider;
   }
   if (trailing.y() > leading.bottom()) {
@@ -245,7 +245,7 @@ void TangentBrowserViewLayout::PlacePanes() {
       clip_only_slide && extensions->ConsumeSidePanelClosePreWiden();
   const bool skip_pane_bounds = clip_only_slide && !pre_widen_single_pane;
 
-  for (int pane = 0; pane < 2; ++pane) {
+  for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
     if (skip_pane_bounds) {
       break;
     }
@@ -408,20 +408,22 @@ void TangentBrowserViewLayout::PushPaneFacts() {
   TangentDevToolsDockPresenter* devtools =
       browser_view_->devtools_dock_presenter();
   PaneFacts facts;
-  facts.split = transplant && transplant->is_split() &&
-                transplant->pane_host_view(1);
-  facts.split_ratio =
-      facts.split ? static_cast<float>(transplant->split_ratio()) : 0.0f;
-  facts.devtools0 = devtools && devtools->BoundFrontendContents(0);
-  facts.devtools1 = devtools && devtools->BoundFrontendContents(1);
-  facts.split_stacked =
-      facts.split && PaneSplitStacked(transplant->pane_contents(0));
+  facts.pane_count = transplant ? transplant->pane_count() : 0;
+  if (facts.pane_count >= 2) {
+    facts.split_ratio = static_cast<float>(transplant->split_ratio());
+    facts.split_stacked = PaneSplitStacked(transplant->pane_contents(0));
+  }
+  for (uint32_t i = 0; devtools && i < facts.pane_count; ++i) {
+    if (devtools->BoundFrontendContents(i)) {
+      facts.devtools_mask |= 1u << i;
+    }
+  }
   if (pushed_pane_facts_ == facts) {
     return;
   }
   pushed_pane_facts_ = facts;
-  SetPagePanesGpuiMac(browser_view_->gpui_handle(), facts.split,
-                      facts.split_ratio, facts.devtools0, facts.devtools1,
+  SetPagePanesGpuiMac(browser_view_->gpui_handle(), facts.pane_count,
+                      facts.split_ratio, facts.devtools_mask,
                       facts.split_stacked);
 }
 
@@ -520,8 +522,14 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   // split's SplitTabVisualData ratio (cached on the transplant from the
   // authoritative host model), pushed below as a fact.
   TransplantController* transplant = browser_view_->transplant_controller();
-  views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
-  views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
+  const auto is_pane = [transplant](views::View* child) {
+    for (int i = 0; transplant && i < TransplantController::kMaxPanes; ++i) {
+      if (child == transplant->pane_host_view(i)) {
+        return true;
+      }
+    }
+    return false;
+  };
   PeekOverlayPresenter* peek =
       transplant ? transplant->peek_presenter() : nullptr;
   TangentDevToolsDockPresenter* devtools =
@@ -573,8 +581,7 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   views::View* contents_container_view = browser_view_->contents_container();
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == chrome_pane ||
-        child == contents_container_view || child == pane0 ||
-        child == pane1 || child == peek_scrim ||
+        child == contents_container_view || is_pane(child) || child == peek_scrim ||
         (transplant && transplant->OwnsStockSurfaceView(child)) ||
         (devtools && devtools->IsManagedView(child))) {
       continue;

@@ -140,7 +140,7 @@ pub(crate) struct TopBarModel {
     pub panes: Option<PaneBars>,
 }
 
-/// A split's two bars: each card's edges, the shown one, and what the
+/// A split's bars: each card's edges, the shown one, and what the
 /// other pane's bar shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaneBars {
@@ -149,13 +149,13 @@ pub(crate) struct PaneBars {
     /// The shown tab: its bar's close button closes it.
     pub active_target: crate::state::TabKey,
     /// Each card's left and right edges.
-    pub spans: [(f32, f32); 2],
+    pub spans: Vec<(f32, f32)>,
     /// Each card's strip top: both the island's top side by side; stacked,
     /// the lower card's bar stands under the gap below the upper page.
-    pub tops: [f32; 2],
+    pub tops: Vec<f32>,
     /// Each card's bottom edge (its page's): the ring runs to it.
-    pub bottoms: [f32; 2],
-    pub inactive: InactiveBar,
+    pub bottoms: Vec<f32>,
+    pub inactive: Vec<(usize, InactiveBar)>,
 }
 
 /// The other pane's bar: its own tab's history, address and colour. Never
@@ -184,7 +184,7 @@ pub(crate) const PANE_CLOSE: &str = "pane-close";
 pub(crate) const PANE_RING: &str = "pane-ring";
 /// Each card's own ring, by place (leading first): fixed to its card, it
 /// fades in as the card is shown and out as it stops being so.
-const PANE_RINGS: [&str; 2] = ["pane-ring-0", "pane-ring-1"];
+const PANE_RINGS: [&str; 4] = ["pane-ring-0", "pane-ring-1", "pane-ring-2", "pane-ring-3"];
 
 /// A pane's bar's key: its tab's, never its role's. A pane shown in turn
 /// keeps its bar where it is (only what the bar offers changes), so no
@@ -197,27 +197,16 @@ const RING: f32 = 1.5;
 
 impl PaneBars {
     fn of(state: &WindowState, top: f32) -> Option<Self> {
-        let [first, second] = state.split_panes()?;
-        let ratio = state.shown_split_ratio()?;
+        let panes = state.split_panes()?;
+        let facts = state.shown_pane_facts();
+        facts.split_ratio?;
         let active_target = state.active_tab_id.clone()?;
-        let active = if first.key == active_target { 0 } else if second.key == active_target { 1 } else { return None };
-        let other = if active == 0 { second } else { first };
-        let island = state.page_rect();
-        let stacked = state.split_stacked();
-        let rects = crate::devtools_dock::split_panes_on(island, ratio, stacked);
-        let span = |(x, _, w, _): crate::devtools_dock::Rect| (x as f32, (x + w) as f32);
-        let bottom = |(_, y, _, h): crate::devtools_dock::Rect| (y + h) as f32;
-        // The upper (or both) strip(s) cap the island at `top`; a stacked
-        // lower card's strip stands right above its own page.
-        let tops = if stacked { [top, crate::devtools_dock::stacked_bar_top(island, ratio) as f32] } else { [top; 2] };
-        let page = super::page_identity::project_page_identity(&other.url, other.security_level);
-        Some(Self {
-            active,
-            active_target,
-            spans: [span(rects[0]), span(rects[1])],
-            tops,
-            bottoms: [bottom(rects[0]), bottom(rects[1])],
-            inactive: InactiveBar {
+        let active = panes.iter().position(|tab| tab.key == active_target)?;
+        let rects = facts.rects(state.page_rect());
+        let rects = &rects[..panes.len()];
+        let inactive = panes.iter().enumerate().filter(|(i, _)| *i != active).map(|(i, other)| {
+            let page = super::page_identity::project_page_identity(&other.url, other.security_level);
+            (i, InactiveBar {
                 target: other.key.clone(),
                 title: other.title.clone(),
                 back: other.can_go_back,
@@ -234,7 +223,15 @@ impl PaneBars {
                 } else {
                     None
                 },
-            },
+            })
+        }).collect();
+        Some(Self {
+            active,
+            active_target,
+            spans: rects.iter().map(|&(x, _, w, _)| (x as f32, (x + w) as f32)).collect(),
+            tops: rects.iter().enumerate().map(|(i, rect)| if facts.stacked && i > 0 { rect.1 as f32 - crate::state::TOP_BAR_HEIGHT } else { top }).collect(),
+            bottoms: rects.iter().map(|&(_, y, _, h)| (y + h) as f32).collect(),
+            inactive,
         })
     }
 }
@@ -859,14 +856,13 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     };
     // A split: each card's bar under its own tab's key, in card order, so a
     // pane shown in turn keeps its bar's place; then each card's ring.
-    let other = 1 - panes.active;
-    let mut bars: [Option<El>; 2] = [None, None];
+    let mut bars: Vec<Option<El>> = (0..panes.spans.len()).map(|_| None).collect();
     bars[panes.active] = Some(stack().key(pane_bar_key(&panes.active_target)).inset(0.0).children(cap).child(shown));
-    bars[other] = Some(
-        cx.scope(INACTIVE_BAR, |cx| inactive_bar(cx, &panes.inactive, panes.spans[other], panes.tops[other], model.top, host))
-            .key(pane_bar_key(&panes.inactive.target)),
-    );
-    let rings = [ring(cx, panes, 0), ring(cx, panes, 1)];
+    for (index, bar) in &panes.inactive {
+        let key = pane_bar_key(&bar.target);
+        bars[*index] = Some(cx.scope(key.clone(), |cx| inactive_bar(cx, bar, panes.spans[*index], panes.tops[*index], model.top, host)).key(key));
+    }
+    let rings = (0..panes.spans.len()).map(|i| ring(cx, panes, i)).collect::<Vec<_>>();
     stack().fill_width().fill_height().children(bars.into_iter().flatten()).children(rings)
 }
 

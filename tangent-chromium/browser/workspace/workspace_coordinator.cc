@@ -569,12 +569,13 @@ void WorkspaceCoordinator::ReplaceSplitPane(ViewportId viewport_id,
                                             TabTarget target,
                                             TabTarget replacement,
                                             bool replacement_active,
-                                            TabSelectionCallback callback) {
+                                            TabSelectionCallback callback,
+                                            std::optional<SplitSide> insert_side) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceReplaceSplitPane,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(target), std::move(replacement),
-                         replacement_active, std::move(callback)),
+                         replacement_active, std::move(callback), insert_side),
           std::nullopt, scope);
 }
 
@@ -2931,7 +2932,8 @@ void WorkspaceCoordinator::ReduceSetSplitLayout(ViewportId viewport_id,
 
 void WorkspaceCoordinator::ReduceReplaceSplitPane(
     ViewportId viewport_id, TabTarget target, TabTarget replacement,
-    bool replacement_active, TabSelectionCallback callback) {
+    bool replacement_active, TabSelectionCallback callback,
+    std::optional<SplitSide> insert_side) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
       std::move(callback).Run(outcome);
@@ -2943,7 +2945,13 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
     return;
   }
   const DisplayedSplitTarget split = std::get<DisplayedSplitTarget>(resolved);
-  const int pane = split.split.panes[0].tab_id == target.tab_id ? 0 : 1;
+  const auto found = std::ranges::find(split.split.panes, target.tab_id, &DisplayedTab::tab_id);
+  if (found == split.split.panes.end() ||
+      (insert_side && split.split.panes.size() >= kMaxSplitPanes)) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const int pane = static_cast<int>(found - split.split.panes.begin());
   const bool replacement_is_pane =
       std::ranges::any_of(split.split.panes, [&](const DisplayedTab &shown) {
         return shown.tab_id == replacement.tab_id;
@@ -2961,6 +2969,25 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
   const std::vector<TabId> excluded =
       TabsDisplayedByOtherViewports(viewport_id, split.profile_key);
   presentation_backend_->BeginModelMutationSuppression();
+  if (insert_side) {
+    const int at = pane + (*insert_side == SplitSide::kRight ? 1 : 0);
+    const bool inserted = RunPresentationTransaction(
+        viewport_id,
+        base::BindOnce(&PresentationBackend::InsertSplitPane,
+                       base::Unretained(&*presentation_backend_), viewport_id,
+                       split.host, split.profile_key, split.split, at,
+                       replacement.tab_id, excluded),
+        {},
+        base::BindOnce(&PresentationBackend::UndoInsertSplitPane,
+                       base::Unretained(&*presentation_backend_), viewport_id,
+                       split.host, split.profile_key, split.split),
+        "split-insert-pane");
+    PublishIfChanged();
+    presentation_backend_->EndModelMutationSuppression();
+    finish(inserted ? TabSelectionOutcome::kSelected
+                    : TabSelectionOutcome::kPresentationFailed);
+    return;
+  }
   const bool replaced = RunPresentationTransaction(
       viewport_id,
       base::BindOnce(&PresentationBackend::ReplaceSplitPane,
@@ -3012,6 +3039,10 @@ void WorkspaceCoordinator::ReduceOpenUrlReplacingOtherPane(
     return;
   }
   const DisplayedSplitTarget split = std::get<DisplayedSplitTarget>(resolved);
+  if (split.split.panes.size() != 2) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
   // The OTHER pane is replaced; the source pane keeps the user's focus.
   const int pane = split.split.panes[0].tab_id == source.tab_id ? 1 : 0;
   const std::vector<TabId> excluded =

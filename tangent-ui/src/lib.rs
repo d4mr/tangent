@@ -553,7 +553,7 @@ pub struct PageLayoutInfo {
     pub island_w: i32,
     pub island_h: i32,
     pub corner_radius: i32,
-    pub panes: [PaneLayoutInfo; 2],
+    pub panes: [PaneLayoutInfo; 4],
 }
 
 #[repr(C)]
@@ -952,6 +952,8 @@ const SURFACE_PANE_LEADING: u32 = 0;
 const SURFACE_PANE_TRAILING: u32 = 1;
 /// `TANGENT_SURFACE_PANE_PEEK`.
 const SURFACE_PANE_PEEK: u32 = 2;
+const SURFACE_PANE_THIRD: u32 = 3;
+const SURFACE_PANE_FOURTH: u32 = 4;
 /// `TANGENT_SURFACE_KIND_PERMISSION`.
 const SURFACE_KIND_PERMISSION: u32 = 1;
 /// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
@@ -1492,6 +1494,8 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         pane: match info.pane {
             SURFACE_PANE_LEADING => Pane::Leading,
             SURFACE_PANE_TRAILING => Pane::Trailing,
+            SURFACE_PANE_THIRD => Pane::Third,
+            SURFACE_PANE_FOURTH => Pane::Fourth,
             SURFACE_PANE_PEEK => Pane::Peek,
             _ => return None,
         },
@@ -1904,15 +1908,16 @@ ffi_window_setter! {
     /// share of it (`split_ratio`, read only when `split`), and which panes
     /// have DevTools docked (verified attachments). The layout follows.
     fn tangent_gpui_window_set_page_panes(
-        split: bool,
+        pane_count: u32,
         split_ratio: f32,
-        devtools0: bool,
-        devtools1: bool,
+        devtools_mask: u32,
         split_stacked: bool,
     ) => |state| {
+        let split = (2..=4).contains(&pane_count);
         let facts = crate::devtools_dock::PaneFacts {
             split_ratio: split.then_some(split_ratio),
-            devtools: [devtools0, devtools1],
+            pane_count: pane_count.clamp(1, 4) as usize,
+            devtools: std::array::from_fn(|i| devtools_mask & (1 << i) != 0),
             stacked: split && split_stacked,
         };
         // The host's answer to a split-ratio request, or facts moved under
@@ -4058,10 +4063,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x9671_d71b_dafb_2102,
-    0x03f4_a5e3_afec_9a71,
-    0x791c_bd7b_1fe9_9508,
-    0x6d91_2c1b_4060_9042,
+    0xd9f6_2840_49ad_788c,
+    0x8c47_69fd_37c1_3b43,
+    0x1b34_f11d_dcd7_188a,
+    0xa72f_1b91_cca0_79f8,
 ];
 
 #[cfg(test)]

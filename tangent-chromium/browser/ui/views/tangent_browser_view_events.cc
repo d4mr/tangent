@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/sync/tangent_account_mac.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
@@ -1170,7 +1171,7 @@ content::WebContents* TangentBrowserView::NavTargetContents(
   // Only a page this window presents: the target is a pane's identity,
   // resolved against what the presenter actually holds, never a lookup that
   // could reach a tab some other window shows.
-  for (int pane = 0; pane < 2; ++pane) {
+  for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
     content::WebContents* contents = transplant_controller_->pane_contents(pane);
     const base::Uuid* uuid = contents ? TangentTabId::Get(contents) : nullptr;
     if (uuid && uuid->AsLowercaseString() == target->tab_id.value() &&
@@ -1600,13 +1601,15 @@ void TangentBrowserView::OnEventSplitReplacePane(
       replacement ? replacement->FindString("profile_key") : nullptr;
   const std::string* tab_id =
       replacement ? replacement->FindString("tab_id") : nullptr;
-  if (!target || !profile_key || !tab_id) {
+  bool malformed = false;
+  const auto side = ParseSplitSide(event, &malformed);
+  if (malformed || !target || !profile_key || !tab_id) {
     LOG(ERROR) << "split_replace_pane: malformed event";
     return;
   }
   HandleSplitReplacePane(std::move(*target),
                          workspace::TabTarget{workspace::ProfileKey(*profile_key),
-                                              workspace::TabId(*tab_id)});
+                                              workspace::TabId(*tab_id)}, side);
 }
 
 void TangentBrowserView::OnEventSplitSave(const base::DictValue& event) {

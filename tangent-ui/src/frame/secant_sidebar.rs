@@ -305,7 +305,7 @@ impl Host {
         self.bridge.emit(event);
     }
 
-    fn tab_pressed(&self, id: &EntryId, modifiers: Modifiers) {
+    pub(super) fn tab_pressed(&self, id: &EntryId, modifiers: Modifiers) {
         let event = {
             let mut state = self.state.borrow_mut();
             if selection_modifier(modifiers) {
@@ -876,7 +876,11 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
         None if entry.split_group != 0 => El::from(row),
         None => El::from(row.drag(entry.id.clone())).menu_press(secant::MenuPress::Through),
     };
-    let row = super::capture::on_row(cx, row, entry.capture, indent, &today_says(entry));
+    // A split changes the row's parent. Carry its on-screen position across
+    // that change so formation and Separate Tabs move the same live row.
+    let row = super::capture::on_row(cx, row, entry.capture, indent, &today_says(entry))
+        .shared(format!("today-pane-{}", row_key(&entry.id)))
+        .animate(secant::motion::SNAPPY);
     match renaming {
         Some(model) => super::secant_rename::over_row(cx, row, indent, model, Some(selected), host),
         None => row,

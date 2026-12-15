@@ -971,7 +971,8 @@ void TangentBrowserView::OnSplitShapeAnswered(
 
 void TangentBrowserView::HandleSplitReplacePane(
     workspace::TabTarget target,
-    workspace::TabTarget replacement) {
+    workspace::TabTarget replacement,
+    std::optional<workspace::SplitSide> side) {
   // The dropped tab becomes the active pane: it is what the user reached
   // for. A saved split's pane is never replaced: its rows are its panes.
   if (saved_tabs_->SavedSplitFolderOf(target)) {
@@ -992,7 +993,7 @@ void TangentBrowserView::HandleSplitReplacePane(
               view->SyncTabsToAllWindows();
             }
           },
-          weak_factory_.GetWeakPtr()));
+          weak_factory_.GetWeakPtr()), side);
 }
 
 // static

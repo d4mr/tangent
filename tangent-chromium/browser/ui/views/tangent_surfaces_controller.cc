@@ -274,8 +274,10 @@ TangentSurfacesController::ProjectedContents() const {
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   if (const auto split = service->DisplayedSplitContents(view_->viewport_id())) {
-    projected.push_back({split->at(0), Pane::kLeading});
-    projected.push_back({split->at(1), Pane::kTrailing});
+    constexpr std::array slots = {Pane::kLeading, Pane::kTrailing, Pane::kThird, Pane::kFourth};
+    for (size_t i = 0; i < split->size(); ++i) {
+      projected.push_back({split->at(i), slots.at(i)});
+    }
   } else if (content::WebContents* single =
                  service->DisplayedContents(view_->viewport_id())) {
     projected.push_back({single, Pane::kLeading});
@@ -318,6 +320,12 @@ void TangentSurfacesController::Refresh() {
           break;
         case Pane::kTrailing:
           row.pane = kGpuiSurfacePaneTrailing;
+          break;
+        case Pane::kThird:
+          row.pane = TANGENT_SURFACE_PANE_THIRD;
+          break;
+        case Pane::kFourth:
+          row.pane = TANGENT_SURFACE_PANE_FOURTH;
           break;
         case Pane::kPeek:
           row.pane = kGpuiSurfacePanePeek;

@@ -2276,7 +2276,7 @@ pub(super) fn extension_popup_scripts() -> Vec<Script> {
 
 fn docked(state: &mut WindowState) {
     page_seed(state);
-    state.page_panes.devtools = [true, false];
+    state.page_panes.devtools = [true, false, false, false];
 }
 
 fn docked_below(state: &mut WindowState) {
@@ -2286,7 +2286,7 @@ fn docked_below(state: &mut WindowState) {
 
 fn docked_in_both_panes(state: &mut WindowState) {
     page_seed(state);
-    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), devtools: [true, true], stacked: false };
+    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, devtools: [true, true, false, false], stacked: false };
 }
 
 pub(super) fn devtools_divider_scripts() -> Vec<Script> {
@@ -2308,7 +2308,7 @@ pub(super) fn devtools_divider_scripts() -> Vec<Script> {
         s("devtools_divider_panel_closes", docked, vec![
             DragHeld(first, At::Point("toward the page", 620.0, 450.0)),
             Frame("the panel closes", |frame| {
-                frame.state.borrow_mut().page_panes.devtools = [false, false];
+                frame.state.borrow_mut().page_panes.devtools = [false, false, false, false];
                 WindowState::deliver_viewport_geometry(&frame.state);
             }),
         ]),

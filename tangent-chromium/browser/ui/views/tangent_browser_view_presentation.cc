@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/tabs/tab_targets.h"
 
 #include "base/check_is_test.h"
@@ -137,8 +138,9 @@ void TangentBrowserView::EnsureIslandLayerOrder() {
   };
   consider(contents_container());
   if (transplant_controller_) {
-    consider(transplant_controller_->pane_host_view(0));
-    consider(transplant_controller_->pane_host_view(1));
+    for (int i = 0; i < TransplantController::kMaxPanes; ++i) {
+      consider(transplant_controller_->pane_host_view(i));
+    }
   }
   if (devtools_dock_presenter_) {
     for (views::View* child : children()) {
@@ -438,8 +440,8 @@ void TangentBrowserView::OnInactivePaneFocused(
             if (!transplant || !transplant->is_split()) {
               return;
             }
-            const int other = 1 - transplant->active_pane();
-            if (transplant->pane_contents(other) != contents.get()) {
+            if (transplant->transplanted_contents() == contents.get() ||
+                !transplant->HasAttachedPane(contents.get())) {
               return;
             }
             self->HandleTabSelected(TabTargetForContents(contents.get()));
@@ -557,7 +559,7 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
   // a docked DevTools, a split's other page — showed sharp through the glass.
   TransplantController* transplant = transplant_controller();
   TangentDevToolsDockPresenter* devtools = devtools_dock_presenter();
-  for (int pane = 0; transplant && pane < 2; ++pane) {
+  for (int pane = 0; transplant && pane < TransplantController::kMaxPanes; ++pane) {
     views::View* host = transplant->pane_host_view(pane);
     if (!host || !transplant->pane_is_attached(pane)) {
       continue;
@@ -621,7 +623,7 @@ void TangentBrowserView::SyncContentFrameCapture() {
           engine && engine->surface()) {
         gfx::RectF pane_in_screen(GetBoundsInScreen());
         if (TransplantController* transplant = transplant_controller()) {
-          for (int pane = 0; pane < 2; ++pane) {
+          for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
             if (transplant->pane_contents(pane) == target &&
                 transplant->pane_host_view(pane)) {
               pane_in_screen =
@@ -998,7 +1000,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
       !pending_space.empty() && pending_space != ActiveSpaceIdString();
   bool revealed_pane = false;
   if (transplant_controller_) {
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       if (views::View* host = transplant_controller_->pane_host_view(pane)) {
         const bool secant_owned = IsTangentSettingsContents(
             transplant_controller_->pane_contents(pane));
@@ -1156,16 +1158,12 @@ TangentBrowserView::ProjectCommittedSurface() const {
                ? CommittedSurface::kContent
                : CommittedSurface::kAttachmentUnverified;
   }
-  const std::optional<std::array<content::WebContents*, 2>> expected =
+  const std::optional<std::vector<content::WebContents*>> expected =
       service->DisplayedSplitContents(viewport_id_);
   if (!expected) {
     return CommittedSurface::kAttachmentUnverified;
   }
-  return transplant_controller_->pane_count() == 2 &&
-                 transplant_controller_->pane_contents(0) == (*expected)[0] &&
-                 transplant_controller_->pane_contents(1) == (*expected)[1] &&
-                 transplant_controller_->pane_is_attached(0) &&
-                 transplant_controller_->pane_is_attached(1)
+  return transplant_controller_->MatchesPanes(*expected)
              ? CommittedSurface::kContent
              : CommittedSurface::kAttachmentUnverified;
 }

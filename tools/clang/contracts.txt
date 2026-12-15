@@ -321,6 +321,7 @@ tangent::production::ProductionPresentationBackend::MaterializeSavedRow -> TabSt
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::ActivateTabAt
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::MoveWebContentsAt
 tangent::production::ProductionPresentationBackend::ReplaceSplitPane -> TabStripModel::ActivateTabAt
+tangent::production::ProductionPresentationBackend::ResizeSplit -> TabStripModel::MoveWebContentsAt
 tangent::production::ProductionPresentationBackend::UndoCreatedSplit -> TabStripModel::MoveWebContentsAt
 tangent::production::ProductionSpaceHostBackend::ActivateFavorite -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::ActivateTab -> TabStripModel::ActivateTabAt

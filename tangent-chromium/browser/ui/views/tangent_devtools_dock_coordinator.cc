@@ -253,7 +253,7 @@ void TangentDevToolsDockCoordinator::ConvergeDockStates() {
     if (!transplant || !side) {
       continue;
     }
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       content::WebContents* inspected = transplant->pane_contents(pane);
       if (inspected &&
           DisplayContextRegistry::GetInstance()
@@ -293,7 +293,7 @@ void TangentDevToolsDockCoordinator::RefreshAllEndpoints() {
       continue;
     }
 
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       DesiredPane target;
       target.view = view;
       target.pane = pane;

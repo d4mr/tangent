@@ -1458,6 +1458,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
           // claims BOTH panes and mirrors the ACTIVE pane into the per-space
           // memory.
           DisplayedSplit split;
+          split.panes.resize(2);
           split.split_id = TabId("split-" + std::to_string(a));
           split.panes[0] = DisplayedTab{TabId("tab-" + std::to_string(a)),
                                         /*is_favorite=*/(b & 4) != 0};

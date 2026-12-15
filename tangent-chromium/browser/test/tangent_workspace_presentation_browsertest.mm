@@ -41,6 +41,76 @@ private:
 };
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SplitEdgeDropsKeepFourLivePanes) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto a = AddTab(host, true);
+  const auto b = AddTab(host, false);
+  const auto c = AddTab(host, false);
+  const auto d = AddTab(host, false);
+  const auto e = AddTab(host, false);
+  SelectSpace(space);
+  SelectTab(a);
+  view_->HandleSplitCreateForTesting(TabTarget(b));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(ExpectSplit(space, a, b, a, host));
+
+  auto drop = [&](const auto& target, const auto& incoming, const char* side) {
+    base::DictValue event;
+    event.Set("type", "split_replace_pane");
+    event.Set("target", TabTargetJson(target));
+    event.Set("replacement", TabTargetJson(incoming));
+    if (side) {
+      event.Set("side", side);
+    }
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+    base::RunLoop().RunUntilIdle();
+  };
+  auto check = [&](const std::vector<std::string>& ids, int active) {
+    ASSERT_TRUE(Record() && Record()->displayed);
+    const auto* split = std::get_if<DisplayedSplit>(&*Record()->displayed);
+    ASSERT_TRUE(split);
+    ASSERT_EQ(split->panes.size(), ids.size());
+    EXPECT_EQ(split->active_pane, active);
+    auto* native = view_->transplant_controller();
+    ASSERT_EQ(native->pane_count(), ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+      EXPECT_EQ(split->panes[i].tab_id, TabId(ids[i]));
+      EXPECT_EQ(service_->state().DisplayingViewport(ProfileKey(profile_key_), TabId(ids[i])), Record());
+      EXPECT_TRUE(native->pane_is_attached(i));
+      EXPECT_EQ(native->pane_contents(i), TangentTabId::FindInModel(
+          host->tab_strip_model(), base::Uuid::ParseLowercase(ids[i])));
+    }
+    ExpectAttachmentAgreement(host);
+    ExpectSystemInvariants();
+  };
+  view_->transplant_controller()->FailNextAttachmentReadBackForTesting();
+  drop(b, c, "left");
+  check({a, b}, 0);
+  drop(b, c, "left");
+  check({a, c, b}, 1);
+  drop(b, d, "right");
+  check({a, c, b, d}, 3);
+  drop(a, e, "left");
+  check({a, c, b, d}, 3);
+  drop(d, e, nullptr);
+  check({a, c, b, e}, 3);
+  EXPECT_FALSE(service_->state().DisplayingViewport(ProfileKey(profile_key_), TabId(d)));
+  SelectTab(d);
+  ExpectSingle(space, d, host);
+  SelectTab(c);
+  check({a, c, b, e}, 1);
+  base::DictValue separate;
+  separate.Set("type", "split_close");
+  separate.Set("target", TabTargetJson(c));
+  view_->OnGpuiEvent(EventJson(std::move(separate)));
+  base::RunLoop().RunUntilIdle();
+  ExpectSingle(space, c, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        PaneDropChecksItsPartnerAndMovesOneTab) {
   const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
   Browser *host = AddBoundSpace(space);

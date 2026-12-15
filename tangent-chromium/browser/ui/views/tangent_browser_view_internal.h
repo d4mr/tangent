@@ -511,6 +511,8 @@ enum SpaceMenuCommand {
   kSplitMenuCloseBoth,
   kSplitMenuPane0,
   kSplitMenuPane1,
+  kSplitMenuPane2,
+  kSplitMenuPane3,
   // Layout, Saved, and Copy Both Links; the saved-only items, and the unloaded
   // saved split's Open and Remove.
   kSplitMenuLayout,

@@ -119,7 +119,7 @@ class TangentDevToolsDockPresenter {
   void AttachFrontend(PaneEndpoint& endpoint, content::WebContents* frontend);
 
   raw_ptr<TangentBrowserView> browser_view_;
-  std::array<PaneEndpoint, 2> panes_;
+  std::array<PaneEndpoint, 4> panes_;
 };
 
 }  // namespace tangent

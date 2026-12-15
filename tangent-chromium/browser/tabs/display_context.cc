@@ -69,13 +69,9 @@ bool AttachmentAgrees(Browser* viewport_browser,
   }
   const workspace::DisplayedSplit* split =
       std::get_if<workspace::DisplayedSplit>(&*viewport->displayed);
-  const std::optional<std::array<content::WebContents*, 2>> expected =
+  const std::optional<std::vector<content::WebContents*>> expected =
       service->DisplayedSplitContents(viewport_id);
-  return split && expected && transplant->pane_count() == 2 &&
-         transplant->pane_is_attached(0) &&
-         transplant->pane_is_attached(1) &&
-         transplant->pane_contents(0) == (*expected)[0] &&
-         transplant->pane_contents(1) == (*expected)[1] &&
+  return split && expected && transplant->MatchesPanes(*expected) &&
          transplant->active_pane() == split->active_pane &&
          transplant->transplanted_contents() ==
              (*expected)[split->active_pane];
@@ -351,11 +347,11 @@ DisplayContext DisplayContextRegistry::ForContents(
     // Resolve already verified the complete native split attachment. Extend
     // the lookup to its non-active pane without inferring from host
     // membership or NSView parentage alone.
-    const std::optional<std::array<content::WebContents*, 2>> split =
+    const std::optional<std::vector<content::WebContents*>> split =
         context.owner_browser
             ? service->DisplayedSplitContents(context.viewport_id)
             : std::nullopt;
-    if (split && ((*split)[0] == contents || (*split)[1] == contents)) {
+    if (split && std::ranges::contains(*split, contents)) {
       context.contents = contents;
       context.contents_host = context.owner_browser;
       return context;

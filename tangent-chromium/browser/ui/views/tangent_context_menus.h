@@ -143,8 +143,8 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::optional<workspace::TabTarget> menu_target_tab_;
   // The split menu's panes, in order, captured as the tab target is; each
   // command re-resolves its own.
-  std::array<std::optional<workspace::TabTarget>, 2> menu_target_split_panes_;
-  std::array<std::unique_ptr<ui::SimpleMenuModel>, 2> split_pane_menu_models_;
+  std::array<std::optional<workspace::TabTarget>, 4> menu_target_split_panes_;
+  std::array<std::unique_ptr<ui::SimpleMenuModel>, 4> split_pane_menu_models_;
   // The split menu's saved split folder (unset for a split in Today) and
   // whether its layout was stacked when the menu opened.
   std::optional<workspace::SavedTarget> menu_target_split_folder_;

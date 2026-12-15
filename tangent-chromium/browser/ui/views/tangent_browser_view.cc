@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -1327,7 +1328,7 @@ void TangentBrowserView::GetAccessiblePanes(std::vector<views::View*>* panes) {
   // A pane's stock infobar strip, while it shows a bar, comes before the page,
   // as Chrome's infobar container does.
   if (transplant_controller_) {
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       PaneStockSurfaces* const stock =
           transplant_controller_->stock_surfaces(pane);
       if (stock && stock->strip()->GetVisible()) {

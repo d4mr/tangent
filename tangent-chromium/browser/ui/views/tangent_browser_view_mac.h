@@ -262,7 +262,7 @@ struct GpuiPaneLayout {
 struct GpuiPageLayout {
   gfx::Rect island;
   int corner_radius = 0;
-  std::array<GpuiPaneLayout, 2> panes;
+  std::array<GpuiPaneLayout, 4> panes;
 
   bool operator==(const GpuiPageLayout&) const = default;
 };
@@ -298,10 +298,9 @@ std::optional<bool> DevToolsDividerDragGpuiMac(uintptr_t handle);
 // which panes have DevTools docked (verified attachments), and whether the
 // split stacks its panes.
 void SetPagePanesGpuiMac(uintptr_t handle,
-                         bool split,
+                         uint32_t pane_count,
                          float split_ratio,
-                         bool devtools0,
-                         bool devtools1,
+                         uint32_t devtools_mask,
                          bool split_stacked);
 
 // The docked DevTools split gateway's host entries: the profile's saved split

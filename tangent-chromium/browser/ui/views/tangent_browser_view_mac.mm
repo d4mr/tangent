@@ -958,8 +958,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x9671d71bdafb2102ull, 0x03f4a5e3afec9a71ull,
-        0x791cbd7b1fe99508ull, 0x6d912c1b40609042ull,
+        0xd9f6284049ad788cull, 0x8c4769fd37c13b43ull,
+        0x1b34f11ddcd7188aull, 0xa72f1b91cca079f8ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1174,7 +1174,7 @@ void OnPageLayoutChanged(void* user_data, const TangentPageLayout* layout) {
   typed.corner_radius = layout->corner_radius;
   // The header's pane array as a fixed-extent span: indexing is checked, and
   // the two layouts' pane counts cannot drift apart.
-  const base::span<const TangentPaneLayout, 2> from_panes(layout->panes);
+  const base::span<const TangentPaneLayout, 4> from_panes(layout->panes);
   static_assert(from_panes.size() == std::tuple_size_v<decltype(typed.panes)>);
   for (size_t pane = 0; pane < typed.panes.size(); ++pane) {
     const TangentPaneLayout& from = from_panes[pane];

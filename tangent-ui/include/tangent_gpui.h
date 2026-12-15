@@ -145,11 +145,11 @@ typedef struct {
 
 /* The whole page placement of one viewport geometry (Rust: PageLayoutInfo):
  * the island and each pane in it, window space, logical px.
- * Layout: size 100, align 4. */
+ * Layout: size 180, align 4. */
 typedef struct {
     int32_t island_x, island_y, island_w, island_h;
     int32_t corner_radius;
-    TangentPaneLayout panes[2];
+    TangentPaneLayout panes[4];
 } TangentPageLayout;
 
 /* One user-visible regular Chromium profile. Sorted for display by the host;
@@ -385,6 +385,8 @@ typedef struct {
 #define TANGENT_SURFACE_PANE_LEADING 0u  /* the only pane, or a split's left */
 #define TANGENT_SURFACE_PANE_TRAILING 1u /* a split's right pane */
 #define TANGENT_SURFACE_PANE_PEEK 2u
+#define TANGENT_SURFACE_PANE_THIRD 3u
+#define TANGENT_SURFACE_PANE_FOURTH 4u
 
 /* Surface kinds; append-only. */
 #define TANGENT_SURFACE_KIND_PERMISSION 1u
@@ -1053,12 +1055,11 @@ void tangent_gpui_window_set_window_fullscreen(void* window,
  * strip falls back to the neutral viewport-top tone). */
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
 
-/* Docked DevTools split (docs/tab-model.md §4). The host's pane facts: a split and pane 0's share of it (`split_ratio`
- * read only when `split`), which panes have DevTools docked, and whether the
- * split stacks its panes (`split_stacked`, read only when `split`). */
-void tangent_gpui_window_set_page_panes(void* window, bool split,
-                                        float split_ratio, bool devtools0,
-                                        bool devtools1, bool split_stacked);
+/* The number of attached pages, host split ratio, docked DevTools bits
+ * in visual order and split orientation. */
+void tangent_gpui_window_set_page_panes(void* window, uint32_t pane_count,
+                                        float split_ratio, uint32_t devtools_mask,
+                                        bool split_stacked);
 /* The profile's saved split at window creation (the gateway's Restore
  * entry). side: 0 right, 1 bottom, 2 left, 3 undocked; extents in logical
  * px. */

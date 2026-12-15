@@ -21,6 +21,8 @@ pub enum Pane {
     Leading,
     /// The trailing pane of a split.
     Trailing,
+    Third,
+    Fourth,
     /// The attached Peek's page. That page is a native layer above the whole
     /// overlay, so its surfaces render in the Peek card's chrome, never over
     /// the page; the host sends only the kinds the card draws (a find bar).

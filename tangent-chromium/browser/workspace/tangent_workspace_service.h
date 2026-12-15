@@ -333,7 +333,8 @@ public:
                         workspace::TabTarget target,
                         workspace::TabTarget replacement,
                         bool replacement_active,
-                        TabSelectionCallback callback = {});
+                        TabSelectionCallback callback = {},
+                        std::optional<workspace::SplitSide> insert_side = std::nullopt);
   void OpenUrlReplacingOtherPane(const std::string &viewport_id,
                                  workspace::TabTarget source, const GURL &url,
                                  TabSelectionCallback callback = {});
@@ -457,7 +458,7 @@ public:
   // Resolves BOTH panes of a logically displayed Split in visual order.
   // Null when the viewport is not Split-shaped or either recorded pane no
   // longer resolves in its authoritative host.
-  std::optional<std::array<content::WebContents *, 2>>
+  std::optional<std::vector<content::WebContents *>>
   DisplayedSplitContents(const std::string &viewport_id) const;
   std::string DisplayingViewportId(const std::string &profile_key,
                                    const std::string &tab_id) const;

@@ -232,24 +232,26 @@ struct DisplayedTab {
   friend bool operator==(const DisplayedTab&, const DisplayedTab&) = default;
 };
 
-// A two-pane split presentation.
+// A split presentation.
 // The split FACT (which tabs are split, visual data) remains the host
 // TabStripModel's; this record carries only the identity needed to project
-// and claim it. BOTH panes hold display claims — display exclusivity spans
+// and claim it. All panes hold display claims — display exclusivity spans
 // every pane Chromium considers visible together.
+inline constexpr int kMaxSplitPanes = 4;
+
 struct DisplayedSplit {
   // Opaque host-model split identity.
   TabId split_id;
   // Pane order = host visual order.
-  std::array<DisplayedTab, 2> panes;
-  // 0 or 1.
+  std::vector<DisplayedTab> panes;
+  // Index into panes.
   int active_pane = 0;
 
   friend bool operator==(const DisplayedSplit&,
                          const DisplayedSplit&) = default;
 };
 
-// What a viewport presents: a single tab, a two-pane split, or (as
+// What a viewport presents: a single tab, a split, or (as
 // std::nullopt at the ViewportRecord field) Landing. "Active in another
 // window" is not a presentation: it is derived from claims and memory by
 // WorkspaceState::RemoteActiveTab, so it cannot outlive the claim it names.
@@ -293,7 +295,7 @@ struct ViewportRecord {
   // Null at Landing. This is what host activation, refresh preference, and
   // memory semantics key on.
   const DisplayedTab* active_displayed_tab() const;
-  // Every CLAIMED displayed tab: 1 entry for Single, 2 for Split, empty at
+  // Every CLAIMED displayed tab: 1 entry for Single, 2 to 4 for Split, empty at
   // Landing.
   // EVERY claim derivation must iterate ALL panes — display exclusivity
   // spans every pane Chromium considers visible together.

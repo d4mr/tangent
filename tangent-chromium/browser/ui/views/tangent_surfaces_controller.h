@@ -57,7 +57,7 @@ class TangentSurfacesController
   void OnTabSurfacesChanged(content::WebContents* contents) override;
 
  private:
-  enum class Pane { kLeading, kTrailing, kPeek };
+  enum class Pane { kLeading, kTrailing, kThird, kFourth, kPeek };
   struct Projected {
     raw_ptr<content::WebContents> contents;
     Pane pane;

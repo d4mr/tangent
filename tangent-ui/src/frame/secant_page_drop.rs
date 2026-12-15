@@ -1,10 +1,5 @@
-//! Page-edge drop targets: a tab
-//! dragged from the sidebar over the page card. Over a single page, a
-//! half-card target on the left or right edge forms a split with the tab
-//! landing on that side; over a split, the pane under the pointer lights
-//! and the drop puts the tab in that pane's place (the replaced tab stays
-//! open). The host decides; these only offer what it would take, and a
-//! refused drop leaves everything as it was.
+//! Page drops. A center replaces a page, an edge inserts beside it.
+//! Pointer regions stay fixed while the destination card animates.
 
 use std::rc::Rc;
 
@@ -28,12 +23,15 @@ pub(crate) enum PageDropAction {
     Create(SplitSide, EntryId),
     /// The dragged tab replaces this pane's tab.
     Replace(TabKey),
+    Insert(TabKey, SplitSide),
+    Select,
 }
 
 /// One target: its window rect and what a drop there does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PageDropZone {
     pub rect: (f32, f32, f32, f32),
+    pub hit: (f32, f32, f32, f32),
     pub action: PageDropAction,
     pub label: &'static str,
 }
@@ -63,49 +61,80 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
         .map(|tab| EntryId::Live(tab.key.clone()))
         .collect();
     let island = state.page_rect();
-    let zones = if let Some(panes) = state.split_panes() {
-        let ratio = state.shown_split_ratio()?;
-        let rects = crate::devtools_dock::split_panes_on(island, ratio, state.split_stacked());
-        let bar = crate::state::TOP_BAR_HEIGHT;
-        panes
-            .iter()
-            .zip(rects)
-            .enumerate()
-            .map(|(pane, (tab, (x, y, w, h)))| PageDropZone {
-                // A pane's card is its bar and its page.
-                rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
-                action: PageDropAction::Replace(tab.key.clone()),
-                label: if pane == 0 {
-                    "Replace the first pane"
-                } else {
-                    "Replace the second pane"
-                },
-            })
-            .collect()
+    let mut zones = Vec::new();
+    let bar = crate::state::TOP_BAR_HEIGHT;
+    let card = |(x, y, w, h): crate::devtools_dock::Rect| (x as f32, y as f32 - bar, w as f32, h as f32 + bar);
+    if state.split_shown().is_some() {
+        let panes = state.split_panes()?;
+        let facts = state.shown_pane_facts();
+        facts.split_ratio?;
+        if panes.len() != facts.count() || state.saved_tabs.iter().any(|row| row.tab_key.as_ref() == Some(shown)) {
+            return None;
+        }
+        let rects = facts.rects(island);
+        let next = crate::devtools_dock::PaneFacts { pane_count: panes.len() + 1, ..facts }.rects(island);
+        let stacked = facts.stacked;
+        let (x, y, w, h) = card(island);
+        let band = |a: f32, b: f32| if stacked { (x, a, w, b - a) } else { (a, y, b - a, h) };
+        let mut cursor = if stacked { y } else { x };
+        let mut last = cursor;
+        for (i, pane) in panes.iter().enumerate() {
+            let rect = card(rects[i]);
+            let (start, span) = if stacked { (rect.1, rect.3) } else { (rect.0, rect.2) };
+            let edge = if panes.len() < 4 { (span * 0.2).min(48.) } else { 0. };
+            if edge > 0. {
+                // One continuous hit band across a seam gives one haptic.
+                zones.push(PageDropZone {
+                    rect: card(next[i]),
+                    hit: band(cursor, start + edge),
+                    action: PageDropAction::Insert(pane.key.clone(), SplitSide::Left),
+                    label: if stacked { "Insert above" } else { "Insert to the left" },
+                });
+            }
+            last = start + span;
+            cursor = last - edge;
+            zones.push(PageDropZone {
+                rect,
+                hit: band(start + edge, cursor),
+                action: PageDropAction::Replace(pane.key.clone()),
+                label: ["Replace the first pane", "Replace the second pane", "Replace the third pane", "Replace the fourth pane"][i],
+            });
+        }
+        if panes.len() < 4 {
+            zones.push(PageDropZone {
+                rect: card(next[panes.len()]),
+                hit: band(cursor, last),
+                action: PageDropAction::Insert(panes.last()?.key.clone(), SplitSide::Right),
+                label: if stacked { "Insert below" } else { "Insert to the right" },
+            });
+        }
     } else {
         let anchor = state.split_anchor_entry()?;
         takes.extend(state.saved_split_partners().into_iter().map(|row| EntryId::Saved(row.key())));
-        let (x, y, w, h) = island;
-        let bar = if state.has_top_bar() {
-            crate::state::TOP_BAR_HEIGHT
-        } else {
-            0.0
+        let (x, y, w, h) = if state.has_top_bar() { card(island) } else {
+            (island.0 as f32, island.1 as f32, island.2 as f32, island.3 as f32)
         };
-        let (y, h) = (y as f32 - bar, h as f32 + bar);
-        let half = (w as f32 / 2.0).floor();
-        vec![
-            PageDropZone {
-                rect: (x as f32, y, half, h),
-                action: PageDropAction::Create(SplitSide::Left, anchor.clone()),
-                label: "Split to the left",
-            },
-            PageDropZone {
-                rect: (x as f32 + half, y, w as f32 - half, h),
-                action: PageDropAction::Create(SplitSide::Right, anchor),
-                label: "Split to the right",
-            },
-        ]
-    };
+        let half = (w / 2.).floor();
+        let edge = w / 4.;
+        zones.push(PageDropZone {
+            rect: (x, y, half, h),
+            hit: (x, y, edge, h),
+            action: PageDropAction::Create(SplitSide::Left, anchor.clone()),
+            label: "Split to the left",
+        });
+        zones.push(PageDropZone {
+            rect: (x + half, y, w - half, h),
+            hit: (x + w - edge, y, edge, h),
+            action: PageDropAction::Create(SplitSide::Right, anchor),
+            label: "Split to the right",
+        });
+        zones.push(PageDropZone {
+            rect: (x, y, w, h),
+            hit: (x + edge, y, w - 2. * edge, h),
+            action: PageDropAction::Select,
+            label: "Show this tab",
+        });
+    }
     if takes.is_empty() {
         return None;
     }
@@ -147,7 +176,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
         (Some(tab), Some(secant_kit::chrome::DropAim::Page { zone }))
             if model.takes.contains(&tab) =>
         {
-            model.zones.get(zone)
+            model.zones.get(zone).filter(|z| matches!(z.action, PageDropAction::Create(..)))
         }
         _ => None,
     };
@@ -192,9 +221,13 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
         Some(secant_kit::chrome::DropAim::Page { zone }) => Some(zone),
         _ => None,
     };
+    if let Some(zone) = shown.and_then(|i| model.zones.get(i)) {
+        secant_kit::chrome::page_ghost_size(cx, zone.rect.2, zone.rect.3);
+    }
     let accent = model.accent;
     let zones = model.zones.iter().enumerate().map(|(at, zone)| {
         let (x, y, w, h) = zone.rect;
+        let (hx, hy, hw, hh) = zone.hit;
         let action = zone.action.clone();
         let (drop, key) = (host.clone(), dragged.clone());
         let on = shown == Some(at);
@@ -218,10 +251,10 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
         };
         let on = if opening { visible > 16. } else { on };
         let card = el()
-            .left(inset + if at == 1 { trim } else { 0. })
-            .top(inset)
-            .right(inset + if at == 0 { trim } else { 0. })
-            .bottom(inset)
+            .left(x - hx + inset + if at == 1 { trim } else { 0. })
+            .top(y - hy + inset)
+            .size((w - trim - 2. * inset).max(0.), (h - 2. * inset).max(0.))
+            .pass_through()
             .squircle()
             .radius((model.radius - inset / 2.0).max(4.0))
             .fill(paint(Hsla {
@@ -251,9 +284,9 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
             .decorative();
         stack()
             .key(format!("page-drop-{at}"))
-            .left(x)
-            .top(y)
-            .size(w, h)
+            .left(hx)
+            .top(hy)
+            .size(hw, hh)
             .role(Role::Group)
             .label(zone.label)
             .on_drag_enter::<EntryId>(move |act| {
@@ -295,10 +328,17 @@ impl Host {
                 place_at_target: false,
             },
             (PageDropAction::Create(side, anchor), _) => return self.split_pair(dragged, anchor, *side),
-            (PageDropAction::Replace(_), EntryId::Saved(_)) => return,
+            (PageDropAction::Select, _) => return self.tab_pressed(dragged, secant::Modifiers::default()),
+            (PageDropAction::Replace(_) | PageDropAction::Insert(..), EntryId::Saved(_)) => return,
+            (PageDropAction::Insert(pane, side), EntryId::Live(dragged)) => HostEvent::SplitReplacePane {
+                target: pane.clone(),
+                replacement: dragged.clone(),
+                side: Some(*side),
+            },
             (PageDropAction::Replace(pane), EntryId::Live(dragged)) => HostEvent::SplitReplacePane {
                 target: pane.clone(),
                 replacement: dragged.clone(),
+                side: None,
             },
         };
         self.emit(event);

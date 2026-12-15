@@ -373,6 +373,8 @@ struct PresentationReplaceResult {
   // selection. Only populated by the explicit two-tab create effect.
   std::optional<std::array<int, 2>> split_original_indices;
   FavoriteHostSelectionReceipt split_original_selection;
+  // Original position of a live tab inserted into an existing split.
+  std::optional<int> inserted_from;
 };
 
 struct RebindViewportReceipt {
@@ -571,6 +573,15 @@ public:
                               const ProfileKey &profile_key,
                               const DisplayedSplit &displayed_split,
                               SplitLayout layout) = 0;
+  // Edge drops extend the named host split. The undo consumes the exact
+  // original presentation and the incoming tab's original strip position.
+  virtual PresentationReplaceResult InsertSplitPane(
+      const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
+      int, const TabId&, const std::vector<TabId>&) { return {}; }
+  virtual bool UndoInsertSplitPane(
+      const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
+      const PresentationReplaceResult&) { return false; }
+
   // Puts `replacement` in place of pane `pane` of the displayed split. The
   // replaced tab stays open in the host (UpdateTabInSplit kSwap: it takes
   // the replacement's old index). `replacement_active` makes the new pane
@@ -1079,7 +1090,8 @@ public:
   // tab of the same host that no viewport shows. The replaced tab stays open.
   void ReplaceSplitPane(ViewportId viewport_id, TabTarget target,
                         TabTarget replacement, bool replacement_active,
-                        TabSelectionCallback callback = {});
+                        TabSelectionCallback callback = {},
+                        std::optional<SplitSide> insert_side = std::nullopt);
   // Link to split: `source` is a displayed pane, and `url` opens in a new tab
   // that replaces the OTHER pane; `source` stays active.
   void OpenUrlReplacingOtherPane(ViewportId viewport_id, TabTarget source,
@@ -1326,7 +1338,8 @@ private:
                             SplitLayout layout, TabSelectionCallback callback);
   void ReduceReplaceSplitPane(ViewportId viewport_id, TabTarget target,
                               TabTarget replacement, bool replacement_active,
-                              TabSelectionCallback callback);
+                              TabSelectionCallback callback,
+                              std::optional<SplitSide> insert_side);
   void ReduceOpenUrlReplacingOtherPane(ViewportId viewport_id,
                                        TabTarget source, std::string url,
                                        TabSelectionCallback callback);

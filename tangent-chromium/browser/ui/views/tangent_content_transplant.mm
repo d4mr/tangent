@@ -609,7 +609,7 @@ void TransplantController::OnPaneContentsFocused(
   // Only the inactive pane of a split: the active pane's focus is the
   // presentation's own (the backend focuses it after every commit).
   if (!contents || !is_split() ||
-      pane_contents(1 - active_pane_) != contents) {
+      transplanted_contents() == contents || !HasAttachedPane(contents)) {
     return;
   }
   host_view_->OnInactivePaneFocused(contents);
@@ -740,7 +740,7 @@ TransplantController::TransplantController(TangentBrowserView *host_view)
   panes_[0].stock = std::make_unique<PaneStockSurfaces>(host_view_);
   panes_[0].observer = std::make_unique<PaneObserver>(this);
   peek_ = std::make_unique<PeekOverlayPresenter>(host_view_);
-  panes_[1].observer = std::make_unique<PaneObserver>(this);
+
   // A WebKit pane bypasses Chromium's RenderWidgetHost, so OnWebContentsFocused
   // never fires for it; subscribe to WebKit surface clicks/focus directly so
   // clicking into an inactive WebKit split pane activates it.
@@ -780,16 +780,16 @@ TransplantController::~TransplantController() {
 }
 
 views::View *TransplantController::pane_host_view(int pane) const {
-  return pane == 0 || pane == 1 ? panes_[pane].host.get() : nullptr;
+  return pane >= 0 && pane < kMaxPanes ? panes_[pane].host.get() : nullptr;
 }
 
 PaneStockSurfaces *TransplantController::stock_surfaces(int pane) const {
-  return pane == 0 || pane == 1 ? panes_[pane].stock.get() : nullptr;
+  return pane >= 0 && pane < kMaxPanes ? panes_[pane].stock.get() : nullptr;
 }
 
 views::View *
 TransplantController::StockAnchorFor(content::WebContents *contents) const {
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < kMaxPanes; ++i) {
     if (contents && panes_[i].contents == contents && panes_[i].stock &&
         pane_is_attached(i)) {
       return panes_[i].stock->anchor();
@@ -820,15 +820,15 @@ content::WebContents *TransplantController::transplanted_contents() const {
   // The ACTIVE pane: a Single always occupies pane 0 with active_pane_ == 0;
   // a Split's active pane is set by ReplaceAttachedSplit. Existing callers'
   // semantics — commands/dialogs/focus target the active pane.
-  return panes_[active_pane_ == 1 ? 1 : 0].contents;
+  return pane_contents(active_pane_);
 }
 
 content::WebContents *TransplantController::pane_contents(int pane) const {
-  return pane == 0 || pane == 1 ? panes_[pane].contents.get() : nullptr;
+  return pane >= 0 && pane < kMaxPanes ? panes_[pane].contents.get() : nullptr;
 }
 
 bool TransplantController::pane_is_attached(int pane) const {
-  if ((pane != 0 && pane != 1) || !host_view_ || !host_view_->GetWidget() ||
+  if ((pane < 0 || pane >= kMaxPanes) || !host_view_ || !host_view_->GetWidget() ||
       !panes_[pane].contents) {
     return false;
   }
@@ -860,13 +860,42 @@ Browser *TransplantController::OwningBrowserOf(content::WebContents *contents) {
   return browser && !tangent::IsCloseCommitted(browser) ? browser : nullptr;
 }
 
-void TransplantController::EnsureSecondaryHost() {
-  if (panes_[1].host || !host_view_) {
+size_t TransplantController::pane_count() const {
+  return std::ranges::count_if(panes_, [](const Pane& pane) {
+    return pane.contents != nullptr;
+  });
+}
+
+bool TransplantController::MatchesPanes(
+    const std::vector<content::WebContents*>& expected) const {
+  if (expected.size() != pane_count()) {
+    return false;
+  }
+  for (size_t i = 0; i < expected.size(); ++i) {
+    if (pane_contents(i) != expected[i] || !pane_is_attached(i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TransplantController::HasAttachedPane(content::WebContents* contents) const {
+  for (int i = 0; i < kMaxPanes; ++i) {
+    if (pane_contents(i) == contents && pane_is_attached(i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void TransplantController::EnsurePaneHost(int index) {
+  Pane& pane = panes_[index];
+  if (pane.host || !host_view_) {
     return;
   }
-  auto host = std::make_unique<TangentNativeViewHost>();
-  panes_[1].host = host_view_->AddChildView(std::move(host));
-  panes_[1].stock = std::make_unique<PaneStockSurfaces>(host_view_);
+  pane.host = host_view_->AddChildView(std::make_unique<TangentNativeViewHost>());
+  pane.stock = std::make_unique<PaneStockSurfaces>(host_view_);
+  pane.observer = std::make_unique<PaneObserver>(this);
 }
 
 bool TransplantController::AttachPane(int pane_index,
@@ -1017,52 +1046,33 @@ void TransplantController::DetachPane(int pane_index) {
 TransplantController::SavedPresentation
 TransplantController::CapturePresentation() const {
   SavedPresentation saved;
-  saved.split = is_split();
+  saved.ratio = split_ratio_;
   saved.active_pane = active_pane_;
-  for (int i = 0; i < 2; ++i) {
-    saved.panes[i].contents = panes_[i].contents;
-    saved.panes[i].home = OwningBrowserOf(panes_[i].contents);
+  for (const Pane& pane : panes_) {
+    if (pane.contents) {
+      saved.panes.push_back({pane.contents, OwningBrowserOf(pane.contents)});
+    }
   }
   return saved;
 }
 
 bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
-  // Best effort, mirroring the historical failed-replace restore: each pane
-  // is re-validated against its home model (the contents may have died in
-  // between — then the viewport legitimately shows Landing/one pane).
-  const auto valid = [](const TransplantPane &pane) {
-    return pane.contents && pane.home &&
-           pane.home->tab_strip_model()->GetIndexOfWebContents(pane.contents) !=
-               TabStripModel::kNoTab;
-  };
-  if (saved.split) {
-    if (!valid(saved.panes[0]) || !valid(saved.panes[1])) {
-      return false;
-    }
-    EnsureSecondaryHost();
-    if (!AttachPane(0, saved.panes[0].contents, saved.panes[0].home) ||
-        !AttachPane(1, saved.panes[1].contents, saved.panes[1].home)) {
+  if (saved.panes.empty()) {
+    return Detach();
+  }
+  std::vector<content::WebContents*> expected;
+  for (const TransplantPane& pane : saved.panes) {
+    if (!pane.contents || !pane.home ||
+        pane.home->tab_strip_model()->GetIndexOfWebContents(pane.contents) == TabStripModel::kNoTab ||
+        !AttachPane(expected.size(), pane.contents, pane.home)) {
       Detach();
       return false;
     }
-    active_pane_ = saved.active_pane;
-    return Shows(ReadAttached(), saved.panes[0].contents,
-                 saved.panes[1].contents);
+    expected.push_back(pane.contents);
   }
-  if (!saved.panes[0].contents && !saved.panes[1].contents) {
-    // The previous presentation was Landing: restored when nothing remains.
-    return Detach();
-  }
-  for (const TransplantPane &pane : saved.panes) {
-    if (valid(pane)) {
-      if (!AttachPane(0, pane.contents, pane.home)) {
-        return false;
-      }
-      active_pane_ = 0;
-      return Shows(ReadAttached(), pane.contents);
-    }
-  }
-  return false;
+  active_pane_ = saved.active_pane;
+  split_ratio_ = saved.ratio;
+  return ReadAttached().verified && MatchesPanes(expected);
 }
 
 bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
@@ -1087,9 +1097,7 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   // path replaces through here) so a failed attach can restore it whole
   // (strong guarantee — the coordinator commits only after this succeeds).
   const SavedPresentation previous = CapturePresentation();
-  const bool had_previous =
-      previous.panes[0].contents != nullptr ||
-      previous.panes[1].contents != nullptr;
+  const bool had_previous = !previous.panes.empty();
   const bool detached = Detach();
   const bool has_native_view = detached && new_contents->GetNativeView();
   if (!has_native_view || !AttachPane(0, new_contents, new_home)) {
@@ -1118,22 +1126,26 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
 }
 
 bool TransplantController::ReplaceAttachedSplit(
-    const std::array<TransplantPane, 2> &request, int active_pane,
+    const std::vector<TransplantPane> &request, int active_pane,
     double split_ratio, bool *previous_restored) {
   bool unreported = true;
   bool &restored_out = previous_restored ? *previous_restored : unreported;
   restored_out = true;
-  if (!panes_[0].host || (active_pane != 0 && active_pane != 1)) {
+  if (!panes_[0].host || request.size() < 2 || request.size() > kMaxPanes ||
+      static_cast<size_t>(active_pane) >= request.size()) {
     return false;
   }
-  content::WebContents *first = request[0].contents;
-  content::WebContents *second = request[1].contents;
-  if (!first || !second || first == second || !request[0].home ||
-      !request[1].home) {
-    return false;
+  std::vector<content::WebContents*> expected;
+  bool same = request.size() == pane_count();
+  for (const auto& pane : request) {
+    if (!pane.contents || !pane.home || !pane.contents->GetNativeView() ||
+        std::ranges::contains(expected, pane.contents.get())) {
+      return false;
+    }
+    same &= pane_contents(expected.size()) == pane.contents;
+    expected.push_back(pane.contents);
   }
-
-  if (panes_[0].contents == first && panes_[1].contents == second) {
+  if (same) {
     // The currently attached split. Adopt the (possibly moved) active pane
     // and ratio — the active-flip path deliberately needs no native
     // re-attach — and re-assert the NSViews/visibility like every other
@@ -1143,7 +1155,7 @@ bool TransplantController::ReplaceAttachedSplit(
     }
     active_pane_ = active_pane;
     split_ratio_ = split_ratio;
-    if (!Shows(ReassertAttached(), first, second)) {
+    if (!ReassertAttached().verified || !MatchesPanes(expected)) {
       restored_out = false;
       return false;
     }
@@ -1151,25 +1163,14 @@ bool TransplantController::ReplaceAttachedSplit(
     return true;
   }
 
-  // Fail with NO side effects while the previous presentation is still
-  // attached: a pane without a native view can never attach.
-  if (!first->GetNativeView() || !second->GetNativeView()) {
-    return false;
-  }
-
   const SavedPresentation previous = CapturePresentation();
-  const bool had_previous =
-      previous.panes[0].contents != nullptr ||
-      previous.panes[1].contents != nullptr;
-  const bool detached = Detach();
-  EnsureSecondaryHost();
-
-  // Checked effect, both-or-nothing: BOTH panes must
-  // attach, and the read-back must show both, before success is reported;
-  // any failure restores the previous presentation whole.
-  if (!detached || !AttachPane(0, first, request[0].home) ||
-      !AttachPane(1, second, request[1].home) ||
-      !Shows(ReadAttached(), first, second)) {
+  const bool had_previous = !previous.panes.empty();
+  bool attached = Detach();
+  for (size_t i = 0; attached && i < request.size(); ++i) {
+    EnsurePaneHost(i);
+    attached = AttachPane(i, request[i].contents, request[i].home);
+  }
+  if (!attached || !ReadAttached().verified || !MatchesPanes(expected)) {
     Detach();
     restored_out = RestorePresentation(previous);
     return false;
@@ -1185,14 +1186,19 @@ bool TransplantController::ReplaceAttachedSplit(
 }
 
 bool TransplantController::Detach() {
-  const std::array<content::WebContents *, 2> detached{
-      panes_[0].contents.get(), panes_[1].contents.get()};
+  std::vector<content::WebContents*> detached;
+  for (const auto& pane : panes_) {
+    if (pane.contents) {
+      detached.push_back(pane.contents);
+    }
+  }
   paint_failsafe_timer_.Stop();
   compositor_failsafe_timer_.Stop();
   awaiting_compositor_commit_ = false;
   ++reveal_generation_;
-  DetachPane(1);
-  DetachPane(0);
+  for (int i = kMaxPanes - 1; i >= 0; --i) {
+    DetachPane(i);
+  }
   active_pane_ = 0;
 
   // The detach receipt is read back, never inferred from cleared pointers.
@@ -1325,7 +1331,7 @@ void TransplantController::OnPaneContentsDestroyed(
   // but never re-bind into the home ContentsWebView (the home may be dying
   // too, and re-binding a doomed contents helps nobody).
   int index = -1;
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < kMaxPanes; ++i) {
     if (panes_[i].contents == contents) {
       index = i;
       break;
@@ -1354,15 +1360,15 @@ void TransplantController::OnPaneContentsDestroyed(
   if (pane.host && pane.host->native_view()) {
     pane.host->Detach();
   }
-  // A surviving other pane is promoted to the primary slot (the Pane structs
-  // — host, contents, observer — travel together, so the survivor keeps its
-  // own NativeViewHost and NSView untouched; only the slot label moves). The
-  // presentation is now Single-shaped for the layout until the deferred
-  // refresh re-resolves the authoritative state.
-  if (index == 0 && panes_[1].contents) {
-    std::swap(panes_[0], panes_[1]);
+  // Compact the surviving hosts in visual order before deferred refresh.
+  for (int i = index; i + 1 < kMaxPanes && panes_[i + 1].contents; ++i) {
+    std::swap(panes_[i], panes_[i + 1]);
   }
-  active_pane_ = 0;
+  if (active_pane_ > index) {
+    --active_pane_;
+  } else if (active_pane_ == index) {
+    active_pane_ = 0;
+  }
   // The host window lost (part of) its display; let it re-orchestrate
   // (re-resolve the committed presentation or fall into the space's empty
   // state). Deferred inside — we are mid WebContents teardown.

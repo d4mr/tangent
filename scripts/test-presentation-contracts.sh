@@ -25,6 +25,7 @@ tests=(
     TangentWorkspacePresentationTest.PipMuteTracksOnlyThePresentedPlayer
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio
     TangentWorkspacePresentationTest.AWindowThatLostItsTabClearsItsUrlBar
+    TangentWorkspacePresentationTest.SplitEdgeDropsKeepFourLivePanes
     TangentWorkspacePresentationTest.SplitCreateRejectsPaneClaimedBySecondViewport
     TangentWorkspacePresentationTest.SuccessfulSplitCreatePublishesEventsAfterVerifiedNativeEffect
     TangentWorkspacePresentationTest.FailedSplitCreateLeavesProductionSelectionAndOrderUntouched

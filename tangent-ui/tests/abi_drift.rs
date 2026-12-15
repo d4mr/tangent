@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x9671_d71b_dafb_2102;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x03f4_a5e3_afec_9a71;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x791c_bd7b_1fe9_9508;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6d91_2c1b_4060_9042;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xd9f6_2840_49ad_788c;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8c47_69fd_37c1_3b43;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x1b34_f11d_dcd7_188a;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa72f_1b91_cca0_79f8;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -753,7 +753,7 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentPageLayout
     assert_layout!(PageLayoutInfo {
-        size: 100, align: 4,
+        size: 180, align: 4,
         offsets: {
             island_x: 0, island_y: 4, island_w: 8, island_h: 12,
             corner_radius: 16, panes: 20,

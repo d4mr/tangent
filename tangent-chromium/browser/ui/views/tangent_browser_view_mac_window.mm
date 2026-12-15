@@ -530,13 +530,12 @@ std::optional<bool> DevToolsDividerDragGpuiMac(uintptr_t handle) {
 }
 
 void SetPagePanesGpuiMac(uintptr_t handle,
-                         bool split,
+                         uint32_t pane_count,
                          float split_ratio,
-                         bool devtools0,
-                         bool devtools1,
+                         uint32_t devtools_mask,
                          bool split_stacked) {
-  CallWindow(handle, &TangentGpuiApi::window_set_page_panes, split,
-             split_ratio, devtools0, devtools1, split_stacked);
+  CallWindow(handle, &TangentGpuiApi::window_set_page_panes, pane_count,
+             split_ratio, devtools_mask, split_stacked);
 }
 
 void RestoreDevToolsDockGpuiMac(uintptr_t handle,

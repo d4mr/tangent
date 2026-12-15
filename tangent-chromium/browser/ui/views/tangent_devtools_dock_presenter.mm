@@ -61,7 +61,7 @@ TangentDevToolsDockPresenter::~TangentDevToolsDockPresenter() {
 }
 
 bool TangentDevToolsDockPresenter::IsValidPane(int pane) const {
-  return pane == 0 || pane == 1;
+  return pane >= 0 && pane < 4;
 }
 
 content::WebContents*

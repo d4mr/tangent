@@ -58,7 +58,7 @@ struct AttachmentReceipt {
   bool verified = false;
   size_t pane_count = 0;
   int active_pane = 0;
-  std::array<raw_ptr<content::WebContents>, 2> panes{};
+  std::array<raw_ptr<content::WebContents>, 4> panes{};
 };
 
 // Complete immutable identity for one native Peek attachment request.
@@ -182,11 +182,11 @@ private:
   base::WeakPtrFactory<PeekOverlayPresenter> weak_factory_{this};
 };
 
-// View-transplant machinery (Architecture B), generalized to one or two panes
-//. Reparents the tab NSViews of a hidden, foreign-profile Browser
-// into the single visible Tangent window's content island, using the same
-// ViewsHostable / NativeViewHost path that tab-drag-between-windows rides.
-// See tangent_content_transplant.mm for the attach/detach contract.
+// View-transplant machinery for one to four panes. Reparents the tab NSViews of
+// a hidden, foreign-profile Browser into the single visible Tangent window's
+// content island, using the same ViewsHostable / NativeViewHost path that
+// tab-drag-between-windows rides. See tangent_content_transplant.mm for the
+// attach/detach contract.
 //
 // Owned by TangentBrowserView (the "host" window). Creates per-pane
 // NativeViewHost children of that view (the second lazily, on the first split
@@ -223,16 +223,16 @@ public:
   bool ReplaceAttached(content::WebContents *new_contents, Browser *new_home,
                        bool *previous_restored = nullptr);
 
-  // Checked presentation replace to a TWO-PANE SPLIT (Phase 3.5). `panes` is
-  // the host split's visual order (pane 0 left); `active_pane` selects which
-  // pane commands/dialogs/focus target; `split_ratio` is the host split's
-  // SplitTabVisualData ratio (pane 0's share of the island width), cached
-  // here for the layout. Never focuses — the backend focuses post-commit.
-  // Checked-effect discipline: BOTH panes attach before success is reported;
-  // on any failure restoration is best effort and reported through
-  // `previous_restored`. Re-requesting the currently attached split is a
-  // cheap no-op that still adopts `active_pane` and `split_ratio`.
-  bool ReplaceAttachedSplit(const std::array<TransplantPane, 2> &panes,
+  // Checked presentation replace to a SPLIT. `panes` is the host split's visual
+  // order (pane 0 left); `active_pane` selects which pane
+  // commands/dialogs/focus target; `split_ratio` is the host split's
+  // SplitTabVisualData ratio (pane 0's share of the island width), cached here
+  // for the layout. Never focuses — the backend focuses post-commit.
+  // Checked-effect discipline: all panes attach before success is reported; on
+  // any failure restoration is best effort and reported through
+  // `previous_restored`. Re-requesting the currently attached split is a cheap
+  // no-op that still adopts `active_pane` and `split_ratio`.
+  bool ReplaceAttachedSplit(const std::vector<TransplantPane> &panes,
                             int active_pane, double split_ratio,
                             bool *previous_restored = nullptr);
 
@@ -242,12 +242,12 @@ public:
   // island window. A no-op (nothing attached) is a verified detach.
   bool Detach();
 
-  bool has_transplant() const { return pane_contents(0) || pane_contents(1); }
-  bool is_split() const { return pane_contents(0) && pane_contents(1); }
-  size_t pane_count() const {
-    return static_cast<size_t>(pane_contents(0) != nullptr) +
-           static_cast<size_t>(pane_contents(1) != nullptr);
-  }
+  static constexpr int kMaxPanes = 4;
+  bool has_transplant() const { return pane_contents(0); }
+  bool is_split() const { return pane_count() >= 2; }
+  size_t pane_count() const;
+  bool MatchesPanes(const std::vector<content::WebContents*>& expected) const;
+  bool HasAttachedPane(content::WebContents* contents) const;
   int active_pane() const { return active_pane_; }
   double split_ratio() const { return split_ratio_; }
 
@@ -328,9 +328,9 @@ private:
 
   // Saved previous presentation for the both-or-nothing restore.
   struct SavedPresentation {
-    std::array<TransplantPane, 2> panes;
+    std::vector<TransplantPane> panes;
     int active_pane = 0;
-    bool split = false;
+    double ratio = 0.5;
   };
 
   // The per-pane attach primitive (never focuses): steps 1–3 of the attach
@@ -341,8 +341,8 @@ private:
   // The per-pane detach primitive: NSView back to parentless, role-aware
   // re-bind or explicit HIDDEN, JS-dialog unwire.
   void DetachPane(int pane);
-  // Lazily creates pane 1's NativeViewHost.
-  void EnsureSecondaryHost();
+  // Lazily creates each pane's NativeViewHost.
+  void EnsurePaneHost(int pane);
 
   SavedPresentation CapturePresentation() const;
   // Best-effort re-attach of a captured presentation (each pane re-validated
@@ -382,7 +382,7 @@ private:
   void FinishCompositorReveal(uint64_t expected_generation);
 
   raw_ptr<TangentBrowserView> host_view_;
-  std::array<Pane, 2> panes_;
+  std::array<Pane, kMaxPanes> panes_;
   std::unique_ptr<PeekOverlayPresenter> peek_;
   int active_pane_ = 0;
   double split_ratio_ = 0.5;

@@ -58,7 +58,7 @@ void ClearCommittedPresentation(
 }
 
 // The shape of a presentation, independent of any state: non-empty ids, a
-// valid active pane, two distinct panes. Fills `claims` with the tabs it
+// valid active pane, two to four distinct panes. Fills `claims` with the tabs it
 // would display. The one shape check every presentation reducer uses.
 Status ValidatePresentationShape(const DisplayedPresentation& presentation,
                                  std::vector<const DisplayedTab*>* claims) {
@@ -71,14 +71,21 @@ Status ValidatePresentationShape(const DisplayedPresentation& presentation,
   }
   if (const DisplayedSplit* split =
           std::get_if<DisplayedSplit>(&presentation)) {
-    if (IsEmpty(split->split_id) ||
-        (split->active_pane != 0 && split->active_pane != 1) ||
-        IsEmpty(split->panes[0].tab_id) ||
-        IsEmpty(split->panes[1].tab_id) ||
-        split->panes[0].tab_id == split->panes[1].tab_id) {
+    if (IsEmpty(split->split_id) || split->panes.size() < 2 ||
+        split->panes.size() > kMaxSplitPanes ||
+        static_cast<size_t>(split->active_pane) >= split->panes.size()) {
       return Status::kInvalidArgument;
     }
-    *claims = {&split->panes[0], &split->panes[1]};
+    claims->clear();
+    for (const auto& pane : split->panes) {
+      if (IsEmpty(pane.tab_id) ||
+          std::ranges::any_of(*claims, [&](const auto* other) {
+            return other->tab_id == pane.tab_id;
+          })) {
+        return Status::kInvalidArgument;
+      }
+      claims->push_back(&pane);
+    }
     return Status::kOk;
   }
   return Status::kInvalidArgument;
@@ -110,7 +117,8 @@ const DisplayedTab* ViewportRecord::active_displayed_tab() const {
     return nullptr;
   }
   // active_pane is setter/invariant-validated; index defensively anyway.
-  return &split->panes[split->active_pane == 1 ? 1 : 0];
+  return static_cast<size_t>(split->active_pane) < split->panes.size()
+             ? &split->panes[split->active_pane] : nullptr;
 }
 
 std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
@@ -124,8 +132,9 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
   }
   if (const DisplayedSplit* split =
           std::get_if<DisplayedSplit>(&*displayed)) {
-    tabs.push_back(&split->panes[0]);
-    tabs.push_back(&split->panes[1]);
+    for (const auto& pane : split->panes) {
+      tabs.push_back(&pane);
+    }
   }
   return tabs;
 }
@@ -1379,22 +1388,11 @@ Status WorkspaceState::TransferDisplayedPresentation(
 
   const DisplayedTab* resolved_active = nullptr;
   std::vector<const DisplayedTab*> resolved_claims;
-  if (DisplayedTab* single = std::get_if<DisplayedTab>(&winner_presentation)) {
-    resolved_active = single;
-    resolved_claims.push_back(single);
-  } else if (DisplayedSplit* split =
-                 std::get_if<DisplayedSplit>(&winner_presentation)) {
-    if (IsEmpty(split->split_id) ||
-        (split->active_pane != 0 && split->active_pane != 1) ||
-        IsEmpty(split->panes[0].tab_id) || IsEmpty(split->panes[1].tab_id) ||
-        split->panes[0].tab_id == split->panes[1].tab_id) {
-      return Status::kInvalidArgument;
-    }
-    resolved_active = &split->panes[split->active_pane];
-    resolved_claims = {&split->panes[0], &split->panes[1]};
-  } else {
+  if (ValidatePresentationShape(winner_presentation, &resolved_claims) != Status::kOk) {
     return Status::kInvalidArgument;
   }
+  const auto* split = std::get_if<DisplayedSplit>(&winner_presentation);
+  resolved_active = resolved_claims[split ? split->active_pane : 0];
   if (!resolved_active || *resolved_active != selected_tab) {
     return Status::kInvalidArgument;
   }
@@ -1596,20 +1594,11 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
       if (!viewport.committed_space_id) {
         return fail("displayed presentation without committed space");
       }
-      if (const DisplayedSplit* split =
-              std::get_if<DisplayedSplit>(&*viewport.displayed)) {
-        if (IsEmpty(split->split_id)) {
-          return fail("empty split identity");
-        }
-        if (split->active_pane != 0 && split->active_pane != 1) {
-          return fail("split active pane out of range");
-        }
-        if (split->panes[0].tab_id == split->panes[1].tab_id) {
-          return fail("split panes not distinct");
-        }
+      std::vector<const DisplayedTab*> claims;
+      if (ValidatePresentationShape(*viewport.displayed, &claims) != Status::kOk) {
+        return fail("invalid displayed presentation");
       }
-      // Exclusivity counts ALL panes: a split claims both tabs.
-      for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
+      for (const DisplayedTab* tab : claims) {
         if (IsEmpty(tab->tab_id)) {
           return fail("empty displayed tab id");
         }

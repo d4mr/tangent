@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -37,7 +38,7 @@ void TangentPeekPresentation::SetPresentation(float recede,
   }
   if (view_->transplant_controller_) {
     // A WebKit page sits above the compositor's scrim and carries its own.
-    for (int pane = 0; pane < 2; ++pane) {
+    for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       TangentContentEngine::ApplyScrim(
           view_->transplant_controller_->pane_contents(pane), scrim);
     }
