@@ -168,7 +168,7 @@ impl PeekModel {
                 address: bar.address,
                 marker: bar.page.marker.map(kit_marker),
                 zoom: bar.zoom,
-                translation: state.translation.as_ref().filter(|(_, peek)| *peek).map(|(id, _)| id.clone()),
+                translation: state.translation_button(true),
                 copied_ago: frame.copied_ago.filter(|ago| *ago < super::secant_top_bar::COPIED_FOR),
             }
         });

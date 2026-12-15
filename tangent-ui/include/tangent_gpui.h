@@ -910,13 +910,15 @@ void tangent_gpui_window_set_browser_settings_json(void* window,
                                                    const char* json);
 
 /* The active document's translation receipt, empty for original text. */
-void tangent_gpui_window_set_translation(void* window, const char* receipt,
-                                         bool on_peek);
+void tangent_gpui_window_set_translation(void* window, const char* document,
+                                         const char* receipt, bool on_peek);
 
-/* Present original strings, optional applied language pair and button anchor.
+/* Open Secant's translation controls for a document or show an error.
+ * Parent is used only by the platform translation service.
  * Exactly one main-thread reply with the new pair and values, a restore
  * request, or NULL for cancellation. JSON is borrowed only during each call. */
-void tangent_gpui_translate_page(void* parent, const char* json, void* context,
+void tangent_gpui_translate_page(void* window, void* parent, const char* json,
+                                 void* context,
                                  void (*done)(void*, const char*));
 
 /* Replace ONE window's live surfaces: every surface of every tab the window

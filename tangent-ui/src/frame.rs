@@ -105,7 +105,9 @@ pub(crate) mod secant_surfaces;
 pub(crate) mod secant_text_input;
 pub(crate) mod secant_theme_picker;
 pub(crate) mod secant_top_bar;
+mod secant_translation;
 mod secant_underlay;
+pub(crate) mod translation;
 mod sections;
 mod sidebar;
 pub(crate) mod sidebar_model;
@@ -537,6 +539,7 @@ impl BrowserFrame {
                 self.settle_feedback(alert, answer, answers);
             }
             secant_sidebar::RootRequest::SiteMenu(press) => self.site_menu_from_chrome(press),
+            secant_sidebar::RootRequest::Translation(action) => self.translation_action(action),
             secant_sidebar::RootRequest::FolderSearchFocused(focused) => self.folder_search_focused = focused,
             secant_sidebar::RootRequest::CardFieldFocused(focused) => {
                 self.card_field_focused_in_chrome(focused);
@@ -1537,7 +1540,8 @@ impl BrowserFrame {
 
     /// Closes the transient UI without a word to the host about the popup.
     fn end_transient_ui(&mut self) {
-        let was_open = self.site_menu.close() || self.extension_popup.is_some();
+        let translation = self.state.borrow_mut().translation_panel.take();
+        let was_open = self.site_menu.close() || self.extension_popup.is_some() || translation.is_some();
         self.extension_pending_id = None;
         self.extension_popup = None;
         self.extension_popup_placed.close();
@@ -2309,6 +2313,7 @@ impl BrowserFrame {
             && !overview_visible
             && !slide_live
             && !self.site_menu.is_open()
+            && self.state.borrow().translation_panel.is_none()
             && !palette_open
             && !history_open
             && !theme_open

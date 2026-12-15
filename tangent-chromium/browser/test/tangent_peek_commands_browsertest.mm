@@ -263,44 +263,35 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
         '<p> Hola </p><span>mundo</span><code>code</code><input value="private">';
   )JS"));
 
-  // First exercise the actual Swift popover. Dismissal must leave the
-  // page alone and release the request so the same command can run again.
-  NSMutableArray<NSPopover*>* panels = [NSMutableArray array];
-  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
-  id observer = [center addObserverForName:NSPopoverDidShowNotification
-                                    object:nil
-                                     queue:nil
-                                usingBlock:^(NSNotification* note) {
-                                  [panels addObject:note.object];
-                                }];
+  // The shared panel must take Escape before the attached Peek does.
+  // Cancellation releases the document so the next command can run.
+  auto& api = gpui_bridge_internal::g_api;
   view_->OnGpuiEvent(TypedEvent("translate_page"));
-  const bool shown = base::test::RunUntil([&] { return panels.count > 0; });
-  [center removeObserver:observer];
-  ASSERT_TRUE(shown);
-  NSPopover* panel = panels.firstObject;
-  EXPECT_TRUE(panel.shown);
-  EXPECT_EQ(panel.behavior, NSPopoverBehaviorTransient);
-  NSWindow* parent = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  EXPECT_FALSE(parent.attachedSheet);
-  [panel close];
-  ASSERT_TRUE(base::test::RunUntil([&] { return !panel.shown; }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return api.window_handle_key(reinterpret_cast<void*>(view_->gpui_handle()),
+                                 true, "tab-selection-escape", nullptr, 0,
+                                 false);
+  }));
   EXPECT_EQ(
       " Hola ",
       content::EvalJs(peek.peek, "document.querySelector('p').textContent"));
 
-  auto& api = gpui_bridge_internal::g_api;
   static base::NoDestructor<std::string> receipt;
   receipt->clear();
   base::AutoReset<decltype(api.window_set_translation)> capture(
-      &api.window_set_translation, +[](void*, const char* id, bool on_peek) {
+      &api.window_set_translation,
+      +[](void*, const char*, const char* id, bool on_peek) {
         if (on_peek) {
           *receipt = id;
         }
       });
   base::AutoReset<decltype(api.translate_page)> translate(
-      &api.translate_page, +[](void*, const char* input, void* context,
-                               void (*done)(void*, const char*)) {
+      &api.translate_page,
+      +[](void* window, void*, const char* input, void* context,
+          void (*done)(void*, const char*)) {
+        EXPECT_NE(window, nullptr);
         const std::string json(input);
+        EXPECT_NE(json.find(R"("peek":true)"), std::string::npos);
         EXPECT_NE(json.find(R"("Hola")"), std::string::npos);
         EXPECT_EQ(json.find("anchor"), std::string::npos);
         EXPECT_EQ(json.find("Hello"), std::string::npos);

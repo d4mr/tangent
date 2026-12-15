@@ -295,8 +295,7 @@ pub enum HostEvent {
     TranslatePage {
         #[serde(skip_serializing_if = "Option::is_none")]
         receipt: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        anchor: Option<AnchorRect>,
+        refresh: bool,
     },
     /// Signed inset in points. Positive opens the left side, negative the right.
     SplitPreview { offset: i32 },

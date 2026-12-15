@@ -97,12 +97,12 @@ content::RenderFrameHost* CurrentPage(Window window,
              : nullptr;
 }
 
-void Explain(NSWindow* parent, NSString* message) {
-  if (parent && !parent.attachedSheet) {
-    NSAlert* alert = [[NSAlert alloc] init];
-    alert.messageText = @"Translate Page";
-    alert.informativeText = message;
-    [alert beginSheetModalForWindow:parent completionHandler:nil];
+void Explain(uintptr_t handle, const char* message) {
+  auto json = base::WriteJson(base::DictValue().Set("error", message));
+  if (json) {
+    gpui_bridge_internal::g_api.translate_page(reinterpret_cast<void*>(handle),
+                                               nullptr, json->c_str(), nullptr,
+                                               [](void*, const char*) {});
   }
 }
 
@@ -110,6 +110,7 @@ void Explain(NSWindow* parent, NSString* message) {
 // original nodes. Only a verified write publishes a new pair and action.
 class Translation : public content::DocumentUserData<Translation> {
  public:
+  const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
   base::DictValue pair;
   std::string receipt;
   bool busy = false;
@@ -141,10 +142,16 @@ void Applied(std::unique_ptr<Request> request,
              base::DictValue pair,
              base::Value result) {
   auto* frame = request->document.AsRenderFrameHostIfValid();
-  if (!frame || !result.is_bool()) {
+  if (!frame) {
     return;
   }
   auto* state = Translation::GetForCurrentDocument(frame);
+  if (!result.is_bool()) {
+    if (CurrentPage(request->window, request->document)) {
+      Explain(request->window->gpui_handle(), "The page changed. Try again.");
+    }
+    return;
+  }
   const bool failed = !pair.empty() && !result.GetBool();
   state->pair = result.GetBool() ? std::move(pair) : base::DictValue();
   state->receipt = state->pair.empty()
@@ -153,8 +160,8 @@ void Applied(std::unique_ptr<Request> request,
   std::move(request->publish).Run();
   if (failed && CurrentPage(request->window, request->document) &&
       request->window->GetWidget()) {
-    Explain(request->window->GetWidget()->GetNativeWindow().GetNativeNSWindow(),
-            @"The page changed. Try translating it again.");
+    Explain(request->window->gpui_handle(),
+            "The page changed. Try translating it again.");
   }
 }
 
@@ -196,9 +203,9 @@ void Apply(std::unique_ptr<Request> request, size_t count, const char* result) {
       ISOLATED_WORLD_ID_TRANSLATE);
 }
 
-void ShowPopover(std::unique_ptr<Request> request,
-                 base::DictValue input,
-                 base::Value snapshot) {
+void PresentTranslation(std::unique_ptr<Request> request,
+                        base::DictValue input,
+                        base::Value snapshot) {
   auto* frame = CurrentPage(request->window, request->document);
   if (!frame || !request->window->GetWidget()) {
     return;
@@ -208,28 +215,29 @@ void ShowPopover(std::unique_ptr<Request> request,
   if (!parent || parent.attachedSheet) {
     return;
   }
+  const uintptr_t handle = request->window->gpui_handle();
   const auto* list = snapshot.GetIfList();
   if (!list || list->empty() || list->size() > 1500) {
     if (list && list->empty() &&
         !Translation::GetForCurrentDocument(frame)->pair.empty()) {
       Applied(std::move(request), base::DictValue(), base::Value(false));
     }
-    Explain(parent, @"There’s no readable page text to translate.");
+    Explain(handle, "There’s no readable page text to translate.");
     return;
   }
   const size_t count = list->size();
   input.Set("strings", std::move(snapshot));
   auto json = base::WriteJson(input);
   if (!json || json->size() > 650000) {
-    Explain(parent, @"There’s too much text to translate this page.");
+    Explain(handle, "There’s too much text to translate this page.");
     return;
   }
   using Reply = base::OnceCallback<void(const char*)>;
   auto reply = std::make_unique<Reply>(
       base::BindOnce(&Apply, std::move(request), count));
   gpui_bridge_internal::g_api.translate_page(
-      (__bridge void*)parent, json->c_str(), reply.release(),
-      [](void* context, const char* result) {
+      reinterpret_cast<void*>(handle), (__bridge void*)parent, json->c_str(),
+      reply.release(), [](void* context, const char* result) {
         std::unique_ptr<Reply> reply(static_cast<Reply*>(context));
         std::move(*reply).Run(result);
       });
@@ -246,7 +254,8 @@ void SetTranslationGpuiMac(uintptr_t handle,
           : nullptr;
   gpui_bridge_internal::CallWindow(
       handle, &gpui_bridge_internal::TangentGpuiApi::window_set_translation,
-      state ? state->receipt.c_str() : "", on_peek);
+      state ? state->id.c_str() : "", state ? state->receipt.c_str() : "",
+      on_peek);
 }
 
 void TangentBrowserView::OnEventTranslatePage(const base::DictValue& event) {
@@ -262,7 +271,8 @@ void TangentBrowserView::OnEventTranslatePage(const base::DictValue& event) {
     if (!page || TangentContentEngine::IsCarrier(page) ||
         !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
         !page->GetPrimaryMainFrame()->IsRenderFrameLive()) {
-      Explain(parent, @"Open a web page in a Chromium tab to translate it.");
+      Explain(gpui_handle_,
+              "Open a web page in a Chromium tab to translate it.");
       return;
     }
     auto* frame = page->GetPrimaryMainFrame();
@@ -275,9 +285,9 @@ void TangentBrowserView::OnEventTranslatePage(const base::DictValue& event) {
     if (!state->pair.empty()) {
       input.Set("pair", state->pair.Clone());
     }
-    if (const auto* anchor = event.FindDict("anchor")) {
-      input.Set("anchor", anchor->Clone());
-    }
+    input.Set("document", state->id);
+    input.Set("refresh", event.FindBool("refresh").value_or(false));
+    input.Set("peek", AttachedPeekPage().has_value());
     state->busy = true;
     auto request = std::make_unique<Request>();
     request->window = weak_factory_.GetWeakPtr();
@@ -286,10 +296,11 @@ void TangentBrowserView::OnEventTranslatePage(const base::DictValue& event) {
         base::BindOnce(&TangentBrowserView::SyncTabsToAllWindows);
     frame->ExecuteJavaScriptInIsolatedWorld(
         kCollect,
-        base::BindOnce(&ShowPopover, std::move(request), std::move(input)),
+        base::BindOnce(&PresentTranslation, std::move(request),
+                       std::move(input)),
         ISOLATED_WORLD_ID_TRANSLATE);
   } else {
-    Explain(parent, @"On-device translation requires macOS 15 or later.");
+    Explain(gpui_handle_, "On-device translation requires macOS 15 or later.");
   }
 }
 

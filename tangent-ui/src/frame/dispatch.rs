@@ -95,6 +95,7 @@ impl Drop for PoisonOnUnwind<'_> {
 /// never captured: a window destroyed meanwhile has no callbacks and the call
 /// is dropped instead of reaching a freed `user_data`.
 pub(crate) enum HostCall {
+    Translation(super::translation::Effect),
     /// Chrome->host intent (a [`HostEvent`] as JSON).
     Event {
         state: std::rc::Weak<RefCell<WindowState>>,
@@ -118,11 +119,12 @@ impl HostCall {
     /// presentation; those are discarded, never delivered. Geometry is
     /// read from state at delivery, so it is still a fact.
     fn survives_panic(&self) -> bool {
-        matches!(self, HostCall::ViewportGeometry { .. })
+        matches!(self, HostCall::ViewportGeometry { .. } | HostCall::Translation(super::translation::Effect::Reply(..) | super::translation::Effect::Job(_, _, _, None)))
     }
 
     fn deliver(self) {
         match self {
+            HostCall::Translation(effect) => effect.deliver(),
             HostCall::Event { state, json } => {
                 let Some(state) = state.upgrade() else {
                     return;

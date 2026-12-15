@@ -53,6 +53,7 @@ pub(crate) struct OverlayPaint {
     pub command_bar: Option<PaletteProjection>,
     /// The site menu, while it is open.
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
+    pub(super) translation: Option<super::translation::Model>,
     /// Landing, while the space is empty.
     pub landing: Option<super::secant_landing::LandingModel>,
     /// "Active in another window" overlay, while another viewport holds this tab.
@@ -213,6 +214,7 @@ impl OverlayPaint {
             && self.prompts.as_ref().is_none_or(|prompts| prompts.keys().is_empty())
             && !self.peek_attached
             && self.site_menu.is_none()
+            && self.translation.is_none()
     }
 
     /// The capture for one tick. HTML5 fullscreen paints no chrome.
@@ -339,7 +341,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, translation: state.translation_panel.as_ref().map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -635,6 +637,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     root = root.child(agent_element(&overlay.agent));
     if let (Some(menu), Some(host)) = (&overlay.site_menu, &host) {
         root = root.child(super::secant_site_menu::element(cx, menu, host));
+    }
+    if let (Some(model), Some(host)) = (&overlay.translation, &host) {
+        root = root.child(super::secant_translation::element(cx, model, host, overlay.width, overlay.height));
     }
     if let (Some(popup), Some(host)) = (&overlay.extension_popup, &host) {
         root = root.child(super::secant_extension_popup::element(cx, popup, host));
@@ -1062,6 +1067,7 @@ impl OverlayRoot {
             .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
             let panels = [
                 super::secant_onboarding::STAGE,
+                super::secant_translation::PANEL,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
                 super::secant_settings::BACKDROP,
@@ -1288,6 +1294,14 @@ impl OverlayRoot {
                 host.request(secant_sidebar::RootRequest::LandingFocused(on_landing));
             }
         }
+        // The palette can reveal the button for the first time. Settle its
+        // measured position on the next frame, including while bars resize.
+        if self.ui.rect_of_key(super::secant_translation::PANEL).is_some()
+            && self.ui.read::<OverlayPaint>().translation.as_ref().is_some_and(|m|
+                m.anchor != self.ui.rect_of_key(super::secant_top_bar::TRANSLATION_BUTTON))
+        {
+            self.touched = true;
+        }
         self.draft_profile_row = self.ui.rect_of_key(super::secant_space_draft::PROFILE_ROW);
         self.site_button_x = self
             .ui
@@ -1300,7 +1314,8 @@ impl OverlayRoot {
             .map(|[x, _, w, _]| x + w / 2.0);
         // A card's field (or the About sheet)
         // holds the keyboard so Chromium yields focus from the page while open.
-        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
+        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some()
+            || self.ui.rect_of_key(super::secant_translation::PANEL).is_some();
         let on_field = self.ui.focused_key().is_some_and(|key| {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
                 || key == super::secant_extensions::SEARCH_FIELD
@@ -1351,6 +1366,9 @@ impl OverlayRoot {
         }
         if let Some(draft) = &mut paint_spec.draft {
             draft.anchor = self.draft_profile_row;
+        }
+        if let Some(model) = &mut paint_spec.translation {
+            model.anchor = self.ui.rect_of_key(super::secant_top_bar::TRANSLATION_BUTTON);
         }
         let anchor_x = if paint_spec.site_menu_from_lock {
             self.lock_button_x.or(self.site_button_x)
@@ -1781,6 +1799,22 @@ impl OverlayRoot {
         // focus is on the page or in chrome), then fall through to sidebar
         // multi-selection clear.
         let sidebar_escape = name == "tab-selection-escape";
+        if is_down && modifiers(bits) == Modifiers::NONE
+            && self.ui.rect_of_key(super::secant_translation::PANEL).is_some()
+            && let Some(host) = &self.sidebar
+        {
+            use super::translation::Action;
+            if sidebar_escape || name == "escape" {
+                host.request(secant_sidebar::RootRequest::Translation(Action::Back));
+                return true;
+            }
+            if name == "enter" && self.ui.focused_key().is_none()
+                && self.ui.read::<OverlayPaint>().translation.as_ref().is_some_and(|m| m.picker.is_none())
+            {
+                host.request(secant_sidebar::RootRequest::Translation(Action::Submit));
+                return true;
+            }
+        }
         if is_down && (sidebar_escape || name == "escape")
             && modifiers(bits) == Modifiers::NONE && self.ui.rect_of_key(flyouts::PANEL).is_some()
         {
@@ -2221,6 +2255,7 @@ mod tests {
             prompts: None,
             command_bar: None,
             site_menu: None,
+            translation: None,
             landing: None,
             remote_active: None,
             onboarding: None,

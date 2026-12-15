@@ -343,7 +343,7 @@ impl TopBarModel {
             marker: bar.page.marker.map(kit_marker),
             marker_interactive: bar.marker_interactive,
             zoom: bar.zoom,
-            translation: state.translation.as_ref().filter(|(_, peek)| !peek && bar.page_shown).map(|(id, _)| id.clone()),
+            translation: state.translation_button(false).filter(|_| bar.page_shown),
             pinned: bar
                 .pinned_actions
                 .into_iter()
@@ -686,13 +686,12 @@ pub(crate) const TRANSLATION_BUTTON: &str = "page-translation";
 pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, receipt: &str, compact: bool) -> El {
     let host = host.clone();
     let receipt = receipt.to_owned();
-    toolbar_button(cx, Glyph::Translate, "Page translated • Change language or show original")
+    toolbar_button(cx, Glyph::Translate, if receipt.is_empty() { "Translate page" } else { "Page translated • Change language or show original" })
         .key(TRANSLATION_BUTTON)
         .active(true)
         .compact(compact)
-        .on_press(move |act| {
-            let anchor = act.pressed_at().map(|(x, y)| AnchorRect { x: x - 12., y: y - 12., w: 24., h: 24. });
-            host.emit(HostEvent::TranslatePage { receipt: Some(receipt.clone()), anchor });
+        .on_press(move |_| {
+            host.emit(HostEvent::TranslatePage { receipt: Some(receipt.clone()), refresh: false });
         })
         .into()
 }

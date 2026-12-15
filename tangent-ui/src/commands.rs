@@ -788,7 +788,7 @@ impl Command {
             C::SaveTab => Route::Browser(COMMAND_IDC_BOOKMARK_THIS_TAB),
             C::CloseTab => Route::Browser(COMMAND_IDC_CLOSE_TAB),
             C::FindInPage => Route::Browser(COMMAND_IDC_FIND),
-            C::TranslatePage => Route::Host(HostEvent::TranslatePage { receipt: None, anchor: None }),
+            C::TranslatePage => Route::Host(HostEvent::TranslatePage { receipt: None, refresh: false }),
             C::Reload => Route::Browser(COMMAND_IDC_RELOAD),
             C::Print => Route::Browser(COMMAND_IDC_PRINT),
             C::NewWindow => Route::Browser(COMMAND_IDC_NEW_WINDOW),

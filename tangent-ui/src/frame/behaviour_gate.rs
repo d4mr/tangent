@@ -3859,3 +3859,72 @@ fn history_without_more_has_no_button() {
     assert!(row.1[1] + row.1[3] <= panel_top + panel_height, "the row is inside the panel: {row:?}, {log:#?}");
     assert!(a11y.centre(Role::Button, super::history::HISTORY_SHOW_MORE).is_none());
 }
+
+#[test]
+fn translation_panel_tracks_the_icon_and_waits_for_the_renderer() {
+    use super::translation::{Reply, Stage};
+    use std::ffi::{c_char, c_void};
+    extern "C" fn reply(_: *mut c_void, _: *const c_char) {}
+    let mut driver = SecantDriver::mount_product(png_seed);
+    let respond = |driver: &mut SecantDriver, json: &str| {
+        driver.state.borrow_mut().translation_panel.as_mut().unwrap().fixture_response(json);
+        driver.settle();
+    };
+    let click = |driver: &mut SecantDriver, key: &str| {
+        let [x, y, w, h] = driver.rect_of_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        let (x, y) = (x + w / 2., y + h / 2.);
+        driver.mouse(2, x, y, u32::MAX, 0, 0);
+        driver.mouse(0, x, y, 0, 0, 1);
+        driver.mouse(1, x, y, 0, 0, 1);
+    };
+    let snapshot = r#"{"document":"one","strings":["Москва","Россия"]}"#;
+    driver.frame.open_translation(0, std::ptr::null_mut(), snapshot.into(), Reply::new(std::ptr::null_mut(), reply));
+    let ready = r#"{"status":"ready","pair":{"source":"ru","target":"en"},"languages":[{"id":"en","name":"English"},{"id":"fr","name":"French"},{"id":"ru","name":"Russian"}]}"#;
+    respond(&mut driver, ready);
+    driver.settle();
+    let check_tip = |driver: &mut SecantDriver| {
+        let [x, y, w, h] = driver.rect_of_key("page-translation").unwrap();
+        let [ax, ay, aw, _] = driver.rect_of_key("translation-arrow").unwrap();
+        assert!((ax + aw / 2. - x - w / 2.).abs() <= 0.5, "button {x} {w}, tip {ax} {aw}");
+        assert!((ay - y - h).abs() <= 2.);
+    };
+    check_tip(&mut driver);
+    click(&mut driver, "translation-target");
+    assert!(driver.rect_of_key("language-fr").is_some());
+    assert!(driver.key(&Keystroke::parse("escape")));
+    click(&mut driver, "translation-primary");
+    respond(&mut driver, r#"{"status":"progress","completed":1}"#);
+    assert!(driver.rect_of_key("translation-loader").is_some());
+    respond(&mut driver, r#"{"status":"result","values":["Moscow","Russia"]}"#);
+    assert_eq!(driver.state.borrow().translation_panel.as_ref().unwrap().model.stage, Stage::Applying);
+    assert!(driver.rect_of_key("translation-done").is_none());
+    driver.frame.project_translation("one".into(), "new".into(), false);
+    driver.settle();
+    check_tip(&mut driver);
+    assert!(driver.rect_of_key("translation-done").is_some());
+    assert!(driver.rect_of_key("translation-loader").is_none());
+    click(&mut driver, "translation-target");
+    click(&mut driver, "language-fr");
+    assert_eq!(driver.state.borrow().translation_panel.as_ref().unwrap().model.pair.target, "fr");
+    respond(&mut driver, &ready.replace(r#""target":"en""#, r#""target":"fr""#));
+    super::test_frame::take_events();
+    click(&mut driver, "translation-restore");
+    let events = super::test_frame::take_events();
+    assert!(events.iter().any(|e| e.contains("translate_page") && e.contains(r#""refresh":true"#)));
+    let fresh =
+        r#"{"document":"one","refresh":true,"pair":{"source":"ru","target":"en"},"strings":["Москва","Россия"]}"#;
+    driver.frame.open_translation(0, std::ptr::null_mut(), fresh.into(), Reply::new(std::ptr::null_mut(), reply));
+    assert_eq!(driver.state.borrow().translation_panel.as_ref().unwrap().model.stage, Stage::Restoring);
+    driver.frame.project_translation("one".into(), String::new(), false);
+    driver.settle();
+    assert!(driver.rect_of_key("translation-panel").is_none());
+    driver.state.borrow_mut().sidebar_url_bar = true;
+    driver.frame.open_translation(0, std::ptr::null_mut(), snapshot.into(), Reply::new(std::ptr::null_mut(), reply));
+    respond(&mut driver, ready);
+    driver.settle();
+    check_tip(&mut driver);
+    driver.frame.project_translation("other".into(), String::new(), false);
+    driver.settle();
+    assert!(driver.rect_of_key("translation-panel").is_none());
+    assert!(driver.rect_of_key("page-translation").is_none());
+}

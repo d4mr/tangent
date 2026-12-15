@@ -197,6 +197,7 @@ pub(crate) enum RootRequest {
     FolderSearchFocused(bool),
     /// A press on the site menu.
     SiteMenu(super::menus::SitePress),
+    Translation(super::translation::Action),
     /// Whether Landing's field holds keyboard focus now.
     LandingFocused(bool),
     /// Enter in Landing's field, with what it holds.

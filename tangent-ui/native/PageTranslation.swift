@@ -1,267 +1,159 @@
-// Copyright 2026 The Tangent Authors.
-// The popover owns the TranslationSession. Page text stays on this Mac.
+// Copyright 2026 The Tangent Authors
+// Apple Translation adapter. Secant owns the controls and the document reply.
 import AppKit
 import NaturalLanguage
 import SwiftUI
 import Translation
 
-private struct LanguagePair: Codable, Equatable {
-    var source: String
-    var target: String
-
+private struct Pair: Codable {
+    let source, target: String
     var from: Locale.Language { Locale.Language(identifier: source) }
     var to: Locale.Language { Locale.Language(identifier: target) }
 }
 
-private struct TranslationInput: Decodable {
-    struct Anchor: Decodable {
-        let x, y, w, h: Double
-    }
+private struct Input: Decodable {
     let strings: [String]
-    let pair: LanguagePair?
-    let anchor: Anchor?
+    let pair: Pair?
+    let translate, download: Bool
 
-    var initialPair: LanguagePair {
+    var initialPair: Pair {
         if let pair { return pair }
         let sample = String(strings.prefix(100).joined(separator: " ").prefix(5000))
         let language = NLLanguageRecognizer.dominantLanguage(for: sample)?.rawValue ?? "und"
         let preferred = Locale.preferredLanguages.first ?? Locale.current.identifier
-        return LanguagePair(source: Locale.Language(identifier: language).minimalIdentifier,
-                            target: Locale.Language(identifier: preferred).minimalIdentifier)
+        return Pair(source: Locale.Language(identifier: language).minimalIdentifier,
+                    target: Locale.Language(identifier: preferred).minimalIdentifier)
     }
 }
 
-private struct TranslationReply: Encodable {
-    var pair: LanguagePair?
+private struct Language: Encodable {
+    let id, name: String
+}
+
+private struct Event: Encodable {
+    let status: String
+    var pair: Pair?
+    var languages: [Language]?
+    var completed: Int?
     var values: [String]?
-    var restore = false
 }
 
-@available(macOS 15, *)
-private struct PageTranslation: View {
-    let input: TranslationInput
-    let finish: @MainActor (TranslationReply?) -> Void
+private typealias Callback = @convention(c) (UInt64, UInt64, UnsafePointer<CChar>?) -> Void
 
-    @State private var languages: [String] = []
-    @State private var pair: LanguagePair
-    @State private var availability: LanguageAvailability.Status?
-    @State private var request: TranslationSession.Configuration?
-    @State private var failure: String?
-    @State private var completed = 0
-
-    init(input: TranslationInput, finish: @escaping @MainActor (TranslationReply?) -> Void) {
-        self.input = input
-        self.finish = finish
-        _pair = State(initialValue: input.initialPair)
-    }
-
-    nonisolated private static func supportedLanguages() async -> [String] {
-        await LanguageAvailability().supportedLanguages.map(\.minimalIdentifier)
-    }
-
-    private func name(_ identifier: String) -> String {
-        if identifier == "und" { return "Choose a language" }
-        return Locale.current.localizedString(forIdentifier: identifier) ?? identifier
-    }
-
-    private func picker(_ title: String, _ selection: Binding<String>) -> some View {
-        Picker(title, selection: selection) {
-            if !languages.contains(selection.wrappedValue) {
-                Text(name(selection.wrappedValue)).tag(selection.wrappedValue)
-            }
-            ForEach(languages, id: \.self) { language in
-                Text(name(language)).tag(language)
-            }
-        }
-        .labelsHidden()
-        .accessibilityLabel(title)
-        .frame(maxWidth: .infinity)
-        .disabled(request != nil)
-    }
-
-    private var unchanged: Bool { pair == input.pair }
-    private var sameLanguage: Bool { pair.from.languageCode == pair.to.languageCode }
-
-    private var explanation: String {
-        if let failure { return failure }
-        if request != nil {
-            return completed == 0 && availability == .supported
-                ? "Preparing languages…" : "Translating on this Mac…"
-        }
-        if unchanged { return "Choose another language or show the original page." }
-        if pair.source == "und" { return "Choose the language of the original page." }
-        if sameLanguage { return "Choose a different language to translate into." }
-        switch availability {
-        case .installed: return "Page text stays on this Mac."
-        case .supported: return "Apple needs to download language data for offline translation. Page text stays on this Mac."
-        case .unsupported: return "Apple Translation doesn’t support this language pair."
-        default: return "Checking available languages…"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "translate").foregroundStyle(Color.accentColor)
-                Text(unchanged ? "Page translated" : "Translate page").font(.headline)
-                Spacer()
-                Button { finish(nil) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(request == nil ? "Close" : "Cancel translation")
-                .keyboardShortcut(.cancelAction)
-            }
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                GridRow {
-                    Text("From").foregroundStyle(.secondary)
-                    picker("From", $pair.source)
-                }
-                GridRow {
-                    Text("To").foregroundStyle(.secondary)
-                    picker("To", $pair.target)
-                }
-            }
-            Text(explanation)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if request != nil {
-                    ProgressView(value: Double(completed), total: Double(input.strings.count))
-                    Button("Cancel") { finish(nil) }
-                } else {
-                    if input.pair != nil {
-                        Button("Show Original") { finish(TranslationReply(restore: true)) }
-                    }
-                    Spacer()
-                    if unchanged {
-                        Button("Done") { finish(nil) }.keyboardShortcut(.defaultAction)
-                    } else {
-                        Button(availability == .supported ? "Download and Translate" : "Translate") {
-                            completed = 0
-                            failure = nil
-                            request = .init(source: pair.from, target: pair.to)
-                        }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(sameLanguage || pair.source == "und" ||
-                                  (availability != .installed && availability != .supported))
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(width: 334)
-        .fixedSize(horizontal: false, vertical: true)
-        .task(id: pair) {
-            availability = nil
-            failure = nil
-            if languages.isEmpty {
-                let supported = await Self.supportedLanguages()
-                guard !Task.isCancelled else { return }
-                languages = Set(supported).sorted { name($0).localizedCompare(name($1)) == .orderedAscending }
-            }
-            guard !unchanged, !sameLanguage, pair.source != "und" else { return }
-            let result = await LanguageAvailability().status(from: pair.from, to: pair.to)
-            guard !Task.isCancelled else { return }
-            availability = result
-        }
-        .translationTask(request, action: translate)
-    }
-
-    nonisolated private func translate(_ session: TranslationSession) async {
-        do {
-            if await availability == .supported { try await session.prepareTranslation() }
-            var translated: [String] = []
-            let strings = input.strings
-            for start in stride(from: 0, to: strings.count, by: 64) {
-                try Task.checkCancellation()
-                let end = min(start + 64, strings.count)
-                let batch = strings[start..<end].map { TranslationSession.Request(sourceText: $0) }
-                let responses = try await session.translations(from: batch)
-                translated.append(contentsOf: responses.map(\.targetText))
-                await MainActor.run { completed = end }
-            }
-            try Task.checkCancellation()
-            await finish(TranslationReply(pair: pair, values: translated))
-        } catch {
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                request = nil
-                failure = "Translation didn’t finish. The page is unchanged. Try again."
-            }
-        }
-    }
-}
-
-// Each window owns one transient popover. Outside clicks, Escape and window
-// closure release the host's document receipt through the same completion.
 @available(macOS 15, *)
 @MainActor
-private final class TranslationPopover: NSObject, NSPopoverDelegate {
-    private static var open: [ObjectIdentifier: TranslationPopover] = [:]
-    private let windowID: ObjectIdentifier
-    private let popover = NSPopover()
-    private let complete: (TranslationReply?) -> Void
+private final class Job {
+    static var jobs: [UInt64: Job] = [:]
+    let window, token: UInt64
+    let callback: Callback
+    var task: Task<Void, Never>?
+    var host: NSView?
 
-    init(parent: NSWindow, complete: @escaping (TranslationReply?) -> Void) {
-        self.windowID = ObjectIdentifier(parent)
-        self.complete = complete
-        super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(parentClosed),
-                                               name: NSWindow.willCloseNotification, object: parent)
+    init(_ window: UInt64, _ token: UInt64, _ callback: @escaping Callback) {
+        self.window = window
+        self.token = token
+        self.callback = callback
     }
 
-    func show(_ input: TranslationInput, in view: NSView) {
-        guard Self.open[windowID] == nil else {
-            complete(nil)
+    func stop() {
+        Self.jobs[window] = nil
+        task?.cancel()
+        host?.removeFromSuperview()
+        host = nil
+    }
+
+    func send(_ event: Event) {
+        guard Self.jobs[window] === self else { return }
+        if event.completed == nil { stop() }
+        guard let data = try? JSONEncoder().encode(event) else {
+            callback(window, token, nil)
             return
         }
-        Self.open[windowID] = self
-        let host = NSHostingController(rootView: PageTranslation(input: input) { [weak self] reply in
-            self?.finish(reply)
-        })
-        host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
-        popover.contentViewController = host
-        popover.behavior = .transient
-        popover.delegate = self
-        let anchor = input.anchor
-        let x = anchor.map { $0.x + $0.w / 2 } ?? view.bounds.midX
-        let y = anchor.map { $0.y + $0.h } ?? 36
-        let point = NSRect(x: x, y: view.isFlipped ? y : view.bounds.height - y, width: 1, height: 1)
-        popover.show(relativeTo: point, of: view, preferredEdge: .minY)
-        if !popover.isShown { finish(nil) }
+        String(decoding: data, as: UTF8.self).withCString { callback(window, token, $0) }
     }
 
-    @objc private func parentClosed() { finish(nil) }
-    func popoverDidClose(_ notification: Notification) { finish(nil) }
+    nonisolated static func supported() async -> [Language] {
+        let ids = await LanguageAvailability().supportedLanguages.map(\.minimalIdentifier)
+        return Set(ids).map {
+            Language(id: $0, name: Locale.current.localizedString(forIdentifier: $0) ?? $0)
+        }.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+    }
 
-    private func finish(_ reply: TranslationReply?) {
-        guard Self.open[windowID] === self else { return }
-        Self.open[windowID] = nil
-        popover.delegate = nil
-        popover.close()
-        complete(reply)
+    func start(_ input: Input, in parent: NSWindow) {
+        Self.jobs[window] = self
+        let pair = input.initialPair
+        if !input.translate {
+            task = Task {
+                let languages = await Self.supported()
+                let status: String
+                if pair.source == "und" {
+                    status = "unknown"
+                } else if pair.from.languageCode == pair.to.languageCode {
+                    status = "same"
+                } else {
+                    switch await LanguageAvailability().status(from: pair.from, to: pair.to) {
+                    case .installed: status = "ready"
+                    case .supported: status = "download"
+                    default: status = "unsupported"
+                    }
+                }
+                send(Event(status: status, pair: pair, languages: languages))
+            }
+            return
+        }
+        if #available(macOS 26, *), !input.download {
+            task = Task {
+                await translate(TranslationSession(installedSource: pair.from, target: pair.to), input)
+            }
+            return
+        }
+        // Older systems and language-pack consent require a view-bound session.
+        // This invisible task host has no controls and never takes focus.
+        guard let view = parent.contentView else { send(Event(status: "failed")); return }
+        let config = TranslationSession.Configuration(source: pair.from, target: pair.to)
+        let runner = Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+            .translationTask(config) { @Sendable [weak self] session in
+                await self?.translate(session, input)
+            }
+        let host = NSHostingView(rootView: runner)
+        host.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+        self.host = host
+        view.addSubview(host, positioned: .below, relativeTo: nil)
+    }
+
+    nonisolated func translate(_ session: TranslationSession, _ input: Input) async {
+        do {
+            if input.download { try await session.prepareTranslation() }
+            var values: [String] = []
+            for start in stride(from: 0, to: input.strings.count, by: 64) {
+                try Task.checkCancellation()
+                let end = min(start + 64, input.strings.count)
+                let batch = input.strings[start..<end].map { TranslationSession.Request(sourceText: $0) }
+                let responses = try await session.translations(from: batch)
+                values.append(contentsOf: responses.map(\.targetText))
+                await send(Event(status: "progress", completed: end))
+            }
+            try Task.checkCancellation()
+            await send(Event(status: "result", values: values))
+        } catch {
+            await send(Event(status: "failed"))
+        }
     }
 }
 
+// A superseding operation or a null request cancels the previous job.
+// The Rust handle is generational and the token identifies one operation.
 @MainActor
-@_cdecl("tangent_show_translation")
-public func showTranslation(_ window: UnsafeMutableRawPointer, _ json: UnsafePointer<CChar>,
-                            _ context: UnsafeMutableRawPointer,
-                            _ done: @escaping @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>?) -> Void) {
-    let parent = Unmanaged<NSWindow>.fromOpaque(window).takeUnretainedValue()
-    guard #available(macOS 15, *), parent.attachedSheet == nil, let view = parent.contentView,
-          let input = try? JSONDecoder().decode(TranslationInput.self, from: Data(String(cString: json).utf8)),
-          !input.strings.isEmpty else {
-        done(context, nil)
+@_cdecl("tangent_translation_job")
+public func translationJob(_ window: UInt64, _ token: UInt64, _ parent: UnsafeMutableRawPointer?,
+                           _ json: UnsafePointer<CChar>?,
+                           _ callback: @escaping @convention(c) (UInt64, UInt64, UnsafePointer<CChar>?) -> Void) {
+    guard #available(macOS 15, *) else { if json != nil { callback(window, token, nil) }; return }
+    Job.jobs[window]?.stop()
+    guard let json else { return }
+    guard let parent, let input = try? JSONDecoder().decode(Input.self, from: Data(String(cString: json).utf8)) else {
+        callback(window, token, nil)
         return
     }
-    TranslationPopover(parent: parent) { reply in
-        if let reply, let data = try? JSONEncoder().encode(reply) {
-            String(decoding: data, as: UTF8.self).withCString { done(context, $0) }
-        } else {
-            done(context, nil)
-        }
-    }.show(input, in: view)
+    Job(window, token, callback).start(input, in: Unmanaged<NSWindow>.fromOpaque(parent).takeUnretainedValue())
 }

@@ -4036,39 +4036,38 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
     )
 }
 
-ffi_window_setter! {
-    /// Only the currently presented document can supply a translation action.
-    fn tangent_gpui_window_set_translation(receipt: *const c_char, on_peek: bool) => |state| {
+/// Project only the document that receives page commands.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_translation(
+    window: *mut c_void,
+    document: *const c_char,
+    receipt: *const c_char,
+    on_peek: bool,
+) {
+    ffi_guard("tangent_gpui_window_set_translation", || (), || {
+        let Some(entry) = window_from(window) else { return };
+        let document = unsafe { c_str_to_string(document) };
         let receipt = unsafe { c_str_to_string(receipt) };
-        let translation = (!receipt.is_empty()).then_some((receipt, on_peek));
-        let changed = state.translation != translation;
-        state.translation = translation;
-        changed
-    }
+        frame::update_frame_later(&entry, move |frame| frame.project_translation(document, receipt, on_peek));
+    });
 }
 
-/// Present the translation popover independently of any borrowed frame state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_translate_page(
+    window: *mut c_void,
     parent: *mut c_void,
     json: *const c_char,
     context: *mut c_void,
     done: extern "C" fn(*mut c_void, *const c_char),
 ) {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        unsafe extern "C" {
-            fn tangent_show_translation(
-                parent: *mut c_void,
-                json: *const c_char,
-                context: *mut c_void,
-                done: extern "C" fn(*mut c_void, *const c_char),
-            );
-        }
-        tangent_show_translation(parent, json, context, done);
-    }
-    #[cfg(not(target_os = "macos"))]
-    done(context, ptr::null());
+    ffi_guard("tangent_gpui_translate_page", || (), || {
+        let reply = frame::translation::Reply::new(context, done);
+        let Some(entry) = window_from(window) else { return };
+        let json = unsafe { c_str_to_string(json) };
+        frame::update_frame_later(&entry, move |frame| {
+            frame.open_translation(window as usize as u64, parent, json, reply);
+        });
+    });
 }
 
 /// Bridge version.
@@ -4086,8 +4085,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0x4131_ff28_24bb_f42c,
-    0x2c9e_3aba_bbe1_645a,
+    0x1154_1d7c_8c79_ebea,
+    0xcb82_81cb_219e_0874,
 ];
 
 #[cfg(test)]
