@@ -10,6 +10,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PROFILE_ID = "aaaaaaaa-1111-4111-8111-111111111111"
 SCRIPT = ROOT / "scripts" / "reset-tangent-state.sh"
 
 
@@ -37,8 +38,8 @@ class ResetTangentStateTest(unittest.TestCase):
             root = Path(temp)
             profile = root / "profile"
             backup = root / "backups"
-            (profile / "Default" / "Sessions").mkdir(parents=True)
-            (profile / "Default" / "Sessions" / "session").write_text("tabs")
+            (profile / PROFILE_ID / "Sessions").mkdir(parents=True)
+            (profile / PROFILE_ID / "Sessions" / "session").write_text("tabs")
             (profile / "TangentSpaces.json").write_text(
                 '{"spaces":[{"id":"saved-space"}]}'
             )
@@ -46,7 +47,7 @@ class ResetTangentStateTest(unittest.TestCase):
             # SavedTabGroups is deliberately only a marker here: the reset
             # script promises not to mutate it, while TangentSpaces.json is
             # the lookup catalog that keeps its space UUID addressable.
-            (profile / "Default" / "SavedTabGroups").write_text("saved rows")
+            (profile / PROFILE_ID / "SavedTabGroups").write_text("saved rows")
 
             env = os.environ.copy()
             env["TANGENT_RESET_PROFILE_DIR"] = str(profile)
@@ -54,9 +55,9 @@ class ResetTangentStateTest(unittest.TestCase):
             subprocess.run([str(SCRIPT)], env=env, check=True, text=True)
 
             self.assertTrue((profile / "TangentSpaces.json").is_file())
-            self.assertTrue((profile / "Default" / "SavedTabGroups").is_file())
+            self.assertTrue((profile / PROFILE_ID / "SavedTabGroups").is_file())
             self.assertFalse((profile / "TangentNotes.json").exists())
-            self.assertFalse((profile / "Default" / "Sessions").exists())
+            self.assertFalse((profile / PROFILE_ID / "Sessions").exists())
 
     def test_local_state_reset_keeps_an_exact_undo_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -66,8 +67,11 @@ class ResetTangentStateTest(unittest.TestCase):
             profile.mkdir()
             original = (
                 '{\n  "profile": {"last_active_profiles": '
-                '["Profile 7"], "other": true},\n  "unrelated": 42\n}\n'
+                '["bbbbbbbb-2222-4222-8222-222222222222"], "other": true},\n  "unrelated": 42\n}\n'
             )
+            data = json.loads(original)
+            data["profile"]["last_used"] = PROFILE_ID
+            original = json.dumps(data, indent=2) + "\n"
             (profile / "Local State").write_text(original)
 
             result = self.run_reset(profile, backup)
@@ -75,8 +79,9 @@ class ResetTangentStateTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             state = json.loads((profile / "Local State").read_text())
             self.assertEqual(
-                state["profile"]["last_active_profiles"], ["Default"]
+                state["profile"]["last_active_profiles"], []
             )
+            self.assertEqual(state["profile"]["last_used"], PROFILE_ID)
             receipt = self.only_backup(backup) / "Local State"
             self.assertEqual(receipt.read_text(), original)
 
@@ -90,7 +95,7 @@ class ResetTangentStateTest(unittest.TestCase):
             profile.mkdir()
             local_state = profile / "Local State"
             original = (
-                '{"profile":{"last_active_profiles":["Profile 9"]},'
+                '{"profile":{"last_active_profiles":["aaaaaaaa-1111-4111-8111-111111111111"]},'
                 '"browser":{"enabled_labs_experiments":["keep-me"]}}\n'
             )
             local_state.write_text(original)

@@ -31,7 +31,7 @@ ViewportId ViewportFor(size_t index) {
 }
 
 ProfileKey ProfileFor(size_t index) {
-  return ProfileKey("profile-" + std::to_string(index % 3));
+  return ProfileKey("ca000000-0000-4000-8000-00000000000" + std::to_string(index % 3));
 }
 
 TabId TabFor(size_t index) {

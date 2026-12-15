@@ -734,7 +734,7 @@ index 94d977b..b55f990 100644
    if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
      PrefService* local_state = g_browser_process->local_state();
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
-index e9687f7..3b9b44f 100644
+index e9687f7..90af02e 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
 @@ -4,6 +4,8 @@
@@ -801,6 +801,35 @@ index e9687f7..3b9b44f 100644
  }
  
  // static
+@@ -1804,22 +1809,13 @@ StartupProfilePathInfo GetStartupProfilePath(
+             .mode = StartupProfileMode::kBrowserWindow};
+   }
+ 
+-  base::FilePath command_line_profile_directory =
+-      command_line.GetSwitchValuePath(switches::kProfileDirectory);
+-
+-  if (!command_line_profile_directory.empty() &&
+-      command_line.HasSwitch(switches::kIgnoreProfileDirectoryIfNotExists)) {
+-    base::FilePath profile_dir_path =
+-        user_data_dir.Append(command_line_profile_directory);
+-    // This is a blocking call to the filesystem, but unfortunately it is
+-    // required for startup to continue, as the
+-    // `kIgnoreProfileDirectoryIfNotExists` switch needs to check the file
+-    // system state to know if the profile directory exists.
++  base::FilePath command_line_profile_directory;
++  {
++    // The shared parser validates before appending a switch value and may
++    // check the filesystem for --ignore-profile-directory-if-not-exists.
+     base::ScopedAllowBlocking allow_blocking;
+-    if (IsProfileDirectoryMarkedForDeletion(profile_dir_path) ||
+-        !base::DirectoryExists(profile_dir_path)) {
+-      command_line_profile_directory = base::FilePath();
+-    }
++    command_line_profile_directory =
++        profiles::GetProfileDirFromCommandLine(command_line, user_data_dir);
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 index 23a5613..40a6f91 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc

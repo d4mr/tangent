@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/profile_directory.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -592,7 +593,9 @@ std::vector<ProfileAttributesEntry*> VisibleProfiles(ProfileManager* manager) {
       manager->GetProfileAttributesStorage()
           .GetAllProfilesAttributesSortedForDisplay();
   std::erase_if(profiles, [](ProfileAttributesEntry* entry) {
-    return !entry || entry->IsOmitted() || entry->IsSigninRequired();
+    return !entry || entry->IsOmitted() || entry->IsSigninRequired() ||
+           !IsProfileId(entry->GetPath().BaseName()) ||
+           ProfileDeletionPending(entry->GetPath());
   });
   return profiles;
 }
@@ -612,15 +615,8 @@ std::string ValidatedDefaultProfileKey(ProfileManager* manager) {
         return entry->GetPath() == last_used ||
                entry->GetPath().BaseName() == last_used;
       });
-  auto initial =
-      std::ranges::find_if(profiles, [](ProfileAttributesEntry* entry) {
-        return entry->GetPath().BaseName().AsUTF8Unsafe() ==
-               chrome::kInitialProfile;
-      });
   ProfileAttributesEntry* selected =
-      found != profiles.end()
-          ? *found
-          : (initial != profiles.end() ? *initial : profiles.front());
+      found != profiles.end() ? *found : profiles.front();
   return selected->GetPath().BaseName().AsUTF8Unsafe();
 }
 

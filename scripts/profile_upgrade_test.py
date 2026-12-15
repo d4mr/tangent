@@ -45,15 +45,15 @@ class ProfileUpgradeTest(unittest.TestCase):
             self.assertEqual(env["TANGENT_UPGRADE_TO"], str(new))
             self.assertEqual(env["TANGENT_TEST_DISPLAY"], "offscreen")
             calls.append((snapshot, test, profile))
-            default = profile / "Default"
+            directory = profile / "aaaaaaaa-1111-4111-8111-111111111111"
             if snapshot == old:
-                default.mkdir()
-                (default / "Secure Preferences").write_text("{}")
+                directory.mkdir()
+                (directory / "Secure Preferences").write_text("{}")
                 oracle = ("TangentSavedRestartOracle.txt" if "SavedRows" in test
                           else "TangentUpgradeExtension.txt")
-                (default / oracle).write_text("original")
+                (directory / oracle).write_text("original")
             elif mutation and test == upgrade.DATA:
-                mutation(default)
+                mutation(directory)
 
         with patch.object(upgrade, "launch", fake), patch.object(upgrade, "revision", str):
             upgrade.exercise(old, new)
@@ -75,6 +75,10 @@ class ProfileUpgradeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "reset protected preferences"):
             self.simulate(lambda d: (d / "Secure Preferences").write_text(
                 '{"prefs":{"preference_reset_time":"123"}}'))
+
+    def test_replaced_directory_fails_even_with_original_contents(self):
+        with self.assertRaisesRegex(RuntimeError, "profile directory"):
+            self.simulate(lambda d: d.rename(d.with_name("bbbbbbbb-2222-4222-8222-222222222222")))
 
     def test_new_extension_identity_is_a_failure(self):
         with self.assertRaisesRegex(RuntimeError, "original IDs"):

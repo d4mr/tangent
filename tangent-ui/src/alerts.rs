@@ -40,7 +40,21 @@ pub struct Reply {
 /// left TangentSpaces.json untouched and creates or saves no Spaces until
 /// relaunch. It informs and decides nothing, so OK is its only answer.
 /// TANGENT-CATALOG-UNREADABLE is the code the host's log carries for it.
-pub fn catalog_unavailable() -> Alert {
+pub fn catalog_unavailable(older_schema: bool) -> Alert {
+    if older_schema {
+        return Alert {
+            style: AlertStyle::Warning,
+            title: "These Spaces were made by an older Tangent".into(),
+            message: "This version can’t open or save these Spaces. Tangent left \
+                      TangentSpaces.json and its backup unchanged. Quit and use the \
+                      previous version to open them."
+                .into(),
+            buttons: vec!["OK".into()],
+            destructive: None,
+            checkbox: None,
+            input: None,
+        };
+    }
     Alert {
         style: AlertStyle::Warning,
         title: "Saved Spaces are unavailable".into(),
@@ -283,7 +297,11 @@ mod tests {
 
     #[test]
     fn the_catalog_alert_informs_and_offers_only_ok() {
-        let alert = catalog_unavailable();
+        let older = catalog_unavailable(true);
+        assert!(older.title.contains("made by an older Tangent"));
+        assert!(older.message.contains("unchanged"));
+        assert!(!older.message.contains("delete"));
+        let alert = catalog_unavailable(false);
         assert_eq!(alert.style, AlertStyle::Warning);
         assert_eq!(alert.title, "Saved Spaces are unavailable");
         assert!(alert.message.contains("TANGENT-CATALOG-UNREADABLE"));

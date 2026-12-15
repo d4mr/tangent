@@ -3,9 +3,187 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "tangent/browser/profile_directory.h"
+#include "tangent/browser/workspace/profile_key.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 
 namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PermanentProfileKinds) {
+  auto* manager = g_browser_process->profile_manager();
+  auto* regular = browser()->GetProfile();
+  auto* otr = regular->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(otr && otr->IsIncognitoProfile());
+  EXPECT_EQ(otr->GetPath(), regular->GetPath());
+  EXPECT_TRUE(ProfileRuntimeKey(otr).starts_with(profile_key_ + "#otr@"));
+  EXPECT_FALSE(
+      workspace::DurableProfileKey::CreateExact(ProfileRuntimeKey(otr)));
+  for (const auto& path : {ProfileManager::GetGuestProfilePath(),
+                           ProfileManager::GetSystemProfilePath()}) {
+    ASSERT_TRUE(profiles::IsValidProfileDirectoryName(path.BaseName()));
+    EXPECT_FALSE(
+        workspace::DurableProfileKey::CreateExact(path.BaseName().value()));
+    base::test::TestFuture<Profile*> loaded;
+    manager->CreateProfileAsync(path, loaded.GetCallback());
+    ASSERT_TRUE(loaded.Get());
+    EXPECT_EQ(loaded.Get()->GetPath(), path);
+    EXPECT_TRUE(loaded.Get()->IsOffTheRecord());
+    EXPECT_EQ(loaded.Get()->IsGuestSession(),
+              path == ProfileManager::GetGuestProfilePath());
+    EXPECT_EQ(loaded.Get()->IsSystemProfile(),
+              path == ProfileManager::GetSystemProfilePath());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, PermanentProfileById) {
+  auto* manager = g_browser_process->profile_manager();
+  auto& storage = manager->GetProfileAttributesStorage();
+  const auto before = storage.GetNumberOfProfiles();
+  const auto root = manager->user_data_dir();
+  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto path = root.AppendASCII(id);
+  base::test::TestFuture<ProfileResult> created, joined, exists;
+  CreateProfileWithId(u"Work", id, created.GetCallback());
+  CreateProfileWithId(u"Work", id, joined.GetCallback());
+  ASSERT_TRUE(created.Get().has_value());
+  EXPECT_EQ(joined.Get(), created.Get());
+  EXPECT_EQ(created.Get().value()->GetPath(), path);
+  ASSERT_TRUE(base::WriteFile(path.AppendASCII("witness"), "preserved"));
+  CreateProfileWithId(u"No rename", id, exists.GetCallback());
+  EXPECT_EQ(exists.Get(), created.Get());
+  ASSERT_TRUE(storage.GetProfileAttributesWithPath(path));
+  EXPECT_EQ(storage.GetProfileAttributesWithPath(path)->GetLocalProfileName(),
+            u"Work");
+  EXPECT_EQ(ReadOptionalFile(path.AppendASCII("witness")), "preserved");
+  EXPECT_EQ(storage.GetNumberOfProfiles(), before + 1);
+
+  // Interrupted after directory creation, before registration.
+  const auto orphan = manager->GenerateNextProfileDirectoryPath();
+  ASSERT_TRUE(base::CreateDirectory(orphan));
+  ASSERT_TRUE(base::WriteFile(orphan.AppendASCII("witness"), "preserved"));
+  base::test::TestFuture<ProfileResult> resumed;
+  CreateProfileWithId(u"Resumed", orphan.BaseName().value(),
+                      resumed.GetCallback());
+  ASSERT_TRUE(resumed.Get().has_value());
+  EXPECT_EQ(resumed.Get().value()->GetPath(), orphan);
+  EXPECT_EQ(ReadOptionalFile(orphan.AppendASCII("witness")), "preserved");
+
+  // Interrupted after registration, before any directory could be written.
+  const auto registered = manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params;
+  params.profile_path = registered;
+  params.profile_name = u"Registered";
+  params.icon_index = profiles::GetPlaceholderAvatarIndex();
+  storage.AddProfile(std::move(params));
+  base::test::TestFuture<ProfileResult> recovered;
+  CreateProfileWithId(u"Other", registered.BaseName().value(),
+                      recovered.GetCallback());
+  ASSERT_TRUE(recovered.Get().has_value());
+  EXPECT_EQ(recovered.Get().value()->GetPath(), registered);
+  EXPECT_EQ(
+      storage.GetProfileAttributesWithPath(registered)->GetLocalProfileName(),
+      u"Registered");
+
+  const auto pending = manager->GenerateNextProfileDirectoryPath();
+  MarkProfileDirectoryForDeletion(pending);
+  base::test::TestFuture<ProfileResult> refused;
+  CreateProfileWithId(u"Deleted", pending.BaseName().value(),
+                      refused.GetCallback());
+  ASSERT_FALSE(refused.Get().has_value());
+  EXPECT_EQ(refused.Get().error(), ProfileError::kDeletionPending);
+  EXPECT_FALSE(base::PathExists(pending));
+  EXPECT_FALSE(storage.GetProfileAttributesWithPath(pending));
+  for (const char* invalid : {"Default", "Profile 1", "System Profile",
+                              "AAAAAAAA-1111-4111-8111-111111111111", "../x"}) {
+    base::test::TestFuture<ProfileResult> rejected;
+    CreateProfileWithId(u"Invalid", invalid, rejected.GetCallback());
+    ASSERT_FALSE(rejected.Get().has_value());
+    EXPECT_EQ(rejected.Get().error(), ProfileError::kInvalidInput);
+  }
+  EXPECT_EQ(storage.GetNumberOfProfiles(), before + 3);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PRE_PermanentProfileDeleteFirst) {
+  auto* manager = g_browser_process->profile_manager();
+  const auto doomed = browser()->GetProfile()->GetPath();
+  auto expected = manager->GetNextExpectedProfileDirectoryPath();
+  auto* second = CreateProfile(u"Second");
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->GetPath(), expected);
+  auto* third = CreateProfile(u"Third");
+  ASSERT_TRUE(third);
+  const auto root = manager->user_data_dir();
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("retired-id"), profile_key_));
+  for (Profile* profile : {second, third}) {
+    const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    const auto key = profile->GetBaseName().value();
+    base::test::TestFuture<Status> result;
+    service_->CreateDetachedSpace(id, key, "Survivor", "phosphor:planet",
+                                  result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk);
+    ASSERT_TRUE(
+        base::WriteFile(profile->GetPath().AppendASCII("own-space"), id));
+  }
+  // Keep a real surviving viewport while Chromium closes the original.
+  SetBrowser(CreateBrowser(second));
+  view_ = nullptr;
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      doomed, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed); }));
+  for (const auto& space : service_->CatalogSnapshot().spaces) {
+    EXPECT_NE(space.profile_key.value(), profile_key_);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PermanentProfileDeleteFirst) {
+  auto* manager = g_browser_process->profile_manager();
+  const auto retired =
+      ReadOptionalFile(manager->user_data_dir().AppendASCII("retired-id"));
+  ASSERT_TRUE(retired);
+  auto entries =
+      manager->GetProfileAttributesStorage().GetAllProfilesAttributes();
+  ASSERT_EQ(entries.size(), 2u);
+  for (auto* entry : entries) {
+    const auto id = ReadOptionalFile(entry->GetPath().AppendASCII("own-space"));
+    ASSERT_TRUE(id);
+    const auto space = service_->FindSpace(*id);
+    ASSERT_TRUE(space);
+    EXPECT_EQ(space->profile_key.value(), entry->GetPath().BaseName().value());
+    EXPECT_NE(space->profile_key.value(), *retired);
+  }
+  auto* replacement = CreateProfile(u"Fourth");
+  ASSERT_TRUE(replacement);
+  EXPECT_NE(replacement->GetBaseName().value(), *retired);
+  EXPECT_TRUE(IsProfileId(replacement->GetBaseName()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PermanentProfileDeleteLast) {
+  auto* manager = g_browser_process->profile_manager();
+  ASSERT_EQ(manager->GetNumberOfProfiles(), 1u);
+  const auto doomed = browser()->GetProfile()->GetPath();
+  const auto before = service_->CatalogSnapshot();
+  ASSERT_FALSE(before.spaces.empty());
+  view_ = nullptr;
+  SetBrowser(nullptr);
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      doomed, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed); }));
+  const auto replacement = manager->GetLastUsedProfileDir();
+  EXPECT_NE(replacement, doomed);
+  EXPECT_TRUE(IsProfileId(replacement.BaseName()));
+  ASSERT_TRUE(manager->GetProfileByPath(replacement));
+  for (const auto& prior : before.spaces) {
+    const auto space = service_->FindSpace(prior.id.value());
+    ASSERT_TRUE(space);
+    EXPECT_EQ(space->profile_key.value(), replacement.BaseName().value());
+  }
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OverviewMovesPinnedAndOpenTabsByProfile) {
@@ -733,7 +911,7 @@ IN_PROC_BROWSER_TEST_F(
   SetSpacesPushCallbackForTesting(base::BindRepeating(
       [](size_t *count, size_t) { ++*count; }, &space_pushes));
   const base::FilePath late_path =
-      created->GetPath().DirName().AppendASCII("Profile Projection Late");
+      manager->GenerateNextProfileDirectoryPath();
   ProfileAttributesInitParams late;
   late.profile_path = late_path;
   late.profile_name = u"Late Projection";

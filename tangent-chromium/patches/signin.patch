@@ -120,7 +120,7 @@ index 3e4cdd5..fc58720 100644
  #endif
  
 diff --git a/chrome/browser/profiles/profiles_state.cc b/chrome/browser/profiles/profiles_state.cc
-index a8a67b1..b4cfe1e 100644
+index a8a67b1..fa750e1 100644
 --- a/chrome/browser/profiles/profiles_state.cc
 +++ b/chrome/browser/profiles/profiles_state.cc
 @@ -4,6 +4,8 @@
@@ -176,7 +176,15 @@ index a8a67b1..b4cfe1e 100644
  }
  
  base::FilePath GetProfileDirFromCommandLine(
-@@ -316,25 +297,9 @@ bool IsRegularOrGuestSession(const BrowserWindowInterface* browser) {
+@@ -134,6 +115,7 @@ base::FilePath GetProfileDirFromCommandLine(
+   base::FilePath profile_dir =
+       command_line.GetSwitchValuePath(switches::kProfileDirectory);
+   if (!IsValidProfileDirectoryName(profile_dir) ||
++      tangent::ProfileDeletionPending(user_data_dir.Append(profile_dir)) ||
+       profile_dir.value() == chrome::kSystemProfileDir ||
+       profile_dir.value() == chrome::kGuestProfileDir) {
+     return base::FilePath();
+@@ -316,25 +298,9 @@ bool IsRegularOrGuestSession(const BrowserWindowInterface* browser) {
    return profile->IsRegularProfile() || profile->IsGuestSession();
  }
  
@@ -205,7 +213,7 @@ index a8a67b1..b4cfe1e 100644
    return false;
  }
  
-@@ -352,37 +317,11 @@ bool IsGuestModeGloballyDisabledInternal() {
+@@ -352,37 +318,11 @@ bool IsGuestModeGloballyDisabledInternal() {
  }
  
  bool IsGuestModeEnabled() {

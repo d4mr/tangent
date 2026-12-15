@@ -40,7 +40,6 @@
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "content/public/browser/render_process_host.h"
 #include "components/split_tabs/split_tab_id.h"
@@ -61,6 +60,7 @@
 #include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/profile_directory.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
@@ -81,8 +81,8 @@ PlanCatalogInitialization(SpaceRegistry::LoadedCatalog loaded,
   switch (loaded.outcome) {
   case SpaceRegistry::LoadOutcome::kAbsent: {
     const std::string effective_default_profile = default_profile_key.empty()
-                                                      ? chrome::kInitialProfile
-                                                      : default_profile_key;
+        ? InitialProfileDirectory().AsUTF8Unsafe()
+        : default_profile_key;
     const std::optional<workspace::DurableProfileKey> durable_profile =
         workspace::DurableProfileKey::CreateExact(effective_default_profile);
     if (!durable_profile) {
@@ -131,8 +131,8 @@ PlanCatalogInitialization(SpaceRegistry::LoadedCatalog loaded,
   };
   if (!has_id(plan.startup_active_space_id)) {
     const std::string effective_default_profile = default_profile_key.empty()
-                                                      ? chrome::kInitialProfile
-                                                      : default_profile_key;
+        ? InitialProfileDirectory().AsUTF8Unsafe()
+        : default_profile_key;
     auto same_profile =
         std::ranges::find_if(plan.seeds, [&](const workspace::SpaceSeed &seed) {
           return seed.profile_key.value() == effective_default_profile;
@@ -864,7 +864,7 @@ void TangentWorkspaceService::RegisterViewport(const std::string &viewport_id,
     EnsureCatalogInitialized(
         viewport && viewport->GetProfile()
             ? viewport->GetProfile()->GetBaseName().AsUTF8Unsafe()
-            : chrome::kInitialProfile);
+            : InitialProfileDirectory().AsUTF8Unsafe());
   }
   coordinator_->RegisterViewport(ViewportId(viewport_id), std::move(callback),
                                  sealed_ephemeral);

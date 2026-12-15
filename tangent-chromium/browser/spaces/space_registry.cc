@@ -23,13 +23,12 @@
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
-#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "tangent/browser/profile_directory.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -44,7 +43,7 @@ constexpr size_t kMaxSpaces = 512;
 constexpr size_t kMaxProfileKeyBytes = 255;
 // The catalog's on-disk shape. A file without the key predates versioning and
 // has exactly the version-1 shape. Bump only with a parser for the new shape.
-constexpr int kCatalogSchemaVersion = 1;
+constexpr int kCatalogSchemaVersion = 2;
 constexpr char kSchemaVersionKey[] = "schema_version";
 constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
     kPersistenceRetryDelays = {
@@ -101,10 +100,6 @@ std::string ProfileDeletionTarget(
     const std::vector<std::string>& available_profile_keys) {
   const std::set<std::string> available(available_profile_keys.begin(),
                                         available_profile_keys.end());
-  if (deleted_key != chrome::kInitialProfile &&
-      available.contains(chrome::kInitialProfile)) {
-    return chrome::kInitialProfile;
-  }
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
     if (space.profile_key.value() != deleted_key &&
         available.contains(space.profile_key.value())) {
@@ -130,7 +125,8 @@ std::vector<std::string> AvailableProfileKeys() {
   for (ProfileAttributesEntry* entry :
        manager->GetProfileAttributesStorage().GetAllProfilesAttributes()) {
     if (!entry || entry->IsOmitted() || entry->IsSigninRequired() ||
-        IsProfileDirectoryMarkedForDeletion(entry->GetPath())) {
+        !IsProfileId(entry->GetPath().BaseName()) ||
+        ProfileDeletionPending(entry->GetPath())) {
       continue;
     }
     keys.push_back(entry->GetPath().BaseName().AsUTF8Unsafe());
@@ -138,11 +134,10 @@ std::vector<std::string> AvailableProfileKeys() {
   return keys;
 }
 
-// `from_newer_schema` is set when the file is a catalog this build is too old
-// to read, which is not corruption: its backup must not replace it.
+// A recognized but incompatible schema must never trigger backup recovery.
 SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
                                           bool* structurally_valid,
-                                          bool* from_newer_schema = nullptr) {
+                                          int* incompatible_schema = nullptr) {
   *structurally_valid = false;
   SpaceRegistry::LoadedCatalog catalog;
   if (contents.size() > kMaxCatalogBytes) {
@@ -155,20 +150,19 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
   }
   const base::DictValue& root = parsed->GetDict();
   const base::Value* schema_version = root.Find(kSchemaVersionKey);
-  if (schema_version) {
-    if (!schema_version->is_int() || schema_version->GetInt() < 1) {
-      return catalog;
+  if (schema_version &&
+      (!schema_version->is_int() || schema_version->GetInt() < 1)) {
+    return catalog;
+  }
+  const int version = schema_version ? schema_version->GetInt() : 1;
+  if (version != kCatalogSchemaVersion) {
+    if (incompatible_schema) {
+      *incompatible_schema = version;
     }
-    if (schema_version->GetInt() > kCatalogSchemaVersion) {
-      if (from_newer_schema) {
-        *from_newer_schema = true;
-      }
-      return catalog;
-    }
+    return catalog;
   }
   const bool has_active_space = root.Find("active_space") != nullptr;
-  if (root.size() != 1u + (has_active_space ? 1u : 0u) +
-                         (schema_version ? 1u : 0u) ||
+  if (root.size() != 2u + (has_active_space ? 1u : 0u) ||
       !root.Find("spaces")) {
     return catalog;
   }
@@ -898,17 +892,18 @@ void SpaceRegistry::Load() {
     return;  // First run only when the storage object is genuinely absent.
   }
   bool structurally_valid = false;
-  bool from_newer_schema = false;
+  int incompatible_schema = 0;
   LoadedCatalog catalog =
-      ParseCatalog(contents, &structurally_valid, &from_newer_schema);
+      ParseCatalog(contents, &structurally_valid, &incompatible_schema);
   if (structurally_valid) {
     AdoptLoadedCatalog(std::move(catalog), std::move(contents));
     return;
   }
-  if (from_newer_schema) {
-    LOG(ERROR) << "tangent-diag: TangentSpaces.json was written by a newer "
-                  "Tangent (schema above "
-               << kCatalogSchemaVersion
+  if (incompatible_schema) {
+    older_schema_ = incompatible_schema < kCatalogSchemaVersion;
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json was made by "
+               << (older_schema_ ? "an older" : "a newer")
+               << " Tangent (schema " << incompatible_schema
                << "); preserving it and blocking replacement until restart";
     return;
   }

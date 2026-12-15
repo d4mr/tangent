@@ -122,7 +122,7 @@ typedef struct {
     const char* name;          /* null-terminated UTF-8 */
     const char* icon;          /* null-terminated UTF-8: emoji or namespaced
                                 * vector id, e.g. "phosphor:house" */
-    const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
+    const char* profile_id;    /* permanent profile UUID (directory name) */
     uint32_t seed_colors[3];   /* per-space theme: up to 3 seed colors packed
                                 * 0xRRGGBBAA; 0 = unset (all-unset falls back
                                 * to the default dark theme) */
@@ -156,7 +156,7 @@ typedef struct {
  * omitted and sign-in-required profiles are excluded. Layout: size 16,
  * align 8. */
 typedef struct {
-    const char* key;   /* profile directory basename */
+    const char* key;   /* permanent profile UUID (directory name) */
     const char* name;  /* human-readable local profile name */
 } TangentProfileInfo;
 
@@ -981,7 +981,7 @@ void tangent_gpui_extension_refused(uint8_t kind,
  * relaunch. The chrome presents its own alert on the window, a native sheet
  * in its own words, once per window; nothing
  * comes back. */
-void tangent_gpui_window_catalog_unavailable(void* window);
+void tangent_gpui_window_catalog_unavailable(void* window, bool older_schema);
 
 /* ===== Window state from the host: scalars ===== */
 

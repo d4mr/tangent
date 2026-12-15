@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index 359a6ff..df28dbc 100644
+index 359a6ff..e6c5090 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
 @@ -4,6 +4,8 @@
@@ -22,6 +22,15 @@ index 359a6ff..df28dbc 100644
  }
  
  base::FilePath ProfileManager::GetLastUsedProfileDir() {
+@@ -986,7 +986,7 @@ bool ProfileManager::CanCreateProfileAtPath(const base::FilePath& path) const {
+     return false;
+   }
+ 
+-  if (IsProfileDirectoryMarkedForDeletion(path)) {
++  if (tangent::ProfileDeletionPending(path)) {
+     return false;
+   }
+ 
 @@ -1118,32 +1118,11 @@ base::FilePath ProfileManager::GetSystemProfilePath() {
  #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
  

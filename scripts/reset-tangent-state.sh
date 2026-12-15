@@ -10,7 +10,7 @@
 #   - TangentNotes.json       (per-space notes)
 #   - <profile>/Sessions/     (Chromium session restore — where stray
 #                              about:blank tabs come back from)
-#   - resets last_active_profiles -> ["Default"] in Local State after saving an
+#   - clears last_active_profiles in Local State after saving an
 #     exact, durable Local State backup
 # and PRESERVES: TangentSpaces.json, cookies, history, logins, extensions
 # state, saved tabs (SavedTabGroups DB), site data. The space catalog is part
@@ -136,7 +136,7 @@ for f in "${state_files[@]}"; do
     fi
 done
 
-# Session-restore state for every profile dir (Default, Profile 1, ...):
+# Session-restore state for every profile directory:
 # the fuzzer's leftover tabs come back from here.
 for sessions in "$PROFILE_DIR"/*/Sessions; do
     [ -d "$sessions" ] || continue
@@ -147,8 +147,8 @@ for sessions in "$PROFILE_DIR"/*/Sessions; do
     moved=$((moved + 1))
 done
 
-# Sanitize startup bookkeeping so only Default reopens (belt and braces —
-# the in-code startup gate filters this anyway). Local State is profile-wide
+# Clear the restore list. Leave last_used and startup selection to Chromium.
+# Local State is profile-wide
 # Chromium state, so the exact original bytes are durably backed up before an
 # atomic replacement. At every interruption point either the original is still
 # live or that complete receipt can be copied back.
@@ -167,8 +167,8 @@ except FileNotFoundError:
     sys.exit(0)
 state = json.loads(original)
 profile = state.setdefault("profile", {})
-if profile.get("last_active_profiles") != ["Default"]:
-    profile["last_active_profiles"] = ["Default"]
+if profile.get("last_active_profiles"):
+    profile["last_active_profiles"] = []
     original_mode = stat.S_IMODE(os.stat(path).st_mode)
 
     # O_EXCL refuses to overwrite a receipt if two resets share a timestamp.
@@ -210,7 +210,7 @@ if profile.get("last_active_profiles") != ["Default"]:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
-    print("reset: Local State last_active_profiles -> ['Default']")
+    print("reset: Local State last_active_profiles cleared")
 EOF
 if [ -f "$BACKUP_DIR/Local State" ]; then
     moved=$((moved + 1))
@@ -225,7 +225,7 @@ else
     if [ "$mode" = "--catalog" ]; then
         echo "WARNING: saved-tab rows were preserved, but their space UUIDs"
         echo "are unreachable until TangentSpaces.json is restored from backup."
-        echo "Next launch: one Default space, fresh Landing."
+        echo "Next launch: one Personal space, fresh Landing."
     else
         echo "Preserved: space catalog, cookies, history, logins, extensions,"
         echo "saved tabs, and the UUID links that make saved tabs reachable."

@@ -17,6 +17,11 @@
 #include <tuple>
 #include <vector>
 
+#include "base/command_line.h"
+#include "base/files/file_enumerator.h"
+#include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/common/chrome_switches.h"
+#include "tangent/browser/profile_directory.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/memory/raw_ptr.h"
@@ -903,6 +908,128 @@ class TangentUnreadableCatalogRestoreBrowserTest
     }
   }
 };
+
+// Directory identity survives both ordinary restart and loss of Local State.
+// The sidecar is an independent witness of the first run's actual UUIDs.
+class TangentProfileDirectoryTest : public TangentRestoreBrowserTest {
+ protected:
+  base::FilePath Root() const {
+    return base::PathService::CheckedGet(chrome::DIR_USER_DATA);
+  }
+
+  void ExpectSingleProfile() {
+    EXPECT_TRUE(base::Uuid::ParseLowercase(profile_key_).is_valid());
+    EXPECT_EQ(InitialProfileDirectory(),
+              browser()->GetProfile()->GetBaseName());
+    EXPECT_FALSE(base::PathExists(Root().AppendASCII("Default")));
+    base::FileEnumerator dirs(Root(), false, base::FileEnumerator::DIRECTORIES);
+    std::vector<std::string> ids;
+    for (auto path = dirs.Next(); !path.empty(); path = dirs.Next()) {
+      if (IsProfileId(path.BaseName())) {
+        ids.push_back(path.BaseName().AsUTF8Unsafe());
+      }
+    }
+    EXPECT_EQ(ids, std::vector<std::string>{profile_key_});
+  }
+
+  void CheckRestart() {
+    ExpectSingleProfile();
+    std::string witness;
+    ASSERT_TRUE(
+        base::ReadFileToString(Root().AppendASCII("first-profile"), &witness));
+    auto catalog = service_->CatalogSnapshot();
+    ASSERT_EQ(catalog.spaces.size(), 1u);
+    EXPECT_EQ(catalog.spaces.front().profile_key.value(), profile_key_);
+    EXPECT_EQ(witness, profile_key_ + "/" + catalog.spaces.front().id.value());
+  }
+};
+
+class TangentProfileRestartTest : public TangentProfileDirectoryTest {
+ protected:
+  bool SetUpUserDataDirectory() override {
+    return GetTestPreCount() != 0 ||
+           base::DeleteFile(Root().AppendASCII("Local State"));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentProfileRestartTest, PRE_PRE_PermanentIdentity) {
+  ExpectSingleProfile();
+  auto catalog = service_->CatalogSnapshot();
+  ASSERT_EQ(catalog.spaces.size(), 1u);
+  ASSERT_EQ(catalog.spaces.front().profile_key.value(), profile_key_);
+  ASSERT_TRUE(
+      base::WriteFile(Root().AppendASCII("first-profile"),
+                      profile_key_ + "/" + catalog.spaces.front().id.value()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProfileRestartTest, PRE_PermanentIdentity) {
+  CheckRestart();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProfileRestartTest, PermanentIdentity) {
+  CheckRestart();
+}
+
+class TangentInterruptedProfileTest : public TangentProfileDirectoryTest {
+ protected:
+  static constexpr char kInterrupted[] = "a9950e03-2705-43da-bf4a-e6ccd56711a3";
+
+  bool SetUpUserDataDirectory() override {
+    return base::CreateDirectory(Root().AppendASCII(kInterrupted));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentInterruptedProfileTest, RecoversDirectoryAlone) {
+  ExpectSingleProfile();
+  EXPECT_EQ(profile_key_, kInterrupted);
+}
+
+class TangentInvalidProfileSwitchTest : public TangentProfileDirectoryTest {
+ protected:
+  void SetUpCommandLine(base::CommandLine* line) override {
+    TangentProfileDirectoryTest::SetUpCommandLine(line);
+    line->AppendSwitchASCII(switches::kProfileDirectory, "Default");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentInvalidProfileSwitchTest, RejectsDefault) {
+  ExpectSingleProfile();
+  EXPECT_FALSE(
+      profiles::IsValidProfileDirectoryName(base::FilePath("Default")));
+}
+
+class TangentOlderCatalogTest
+    : public TangentUnreadableCatalogRestoreBrowserTest {
+ protected:
+  static constexpr char kOld[] = R"({"schema_version":1,"spaces":[]})";
+  static constexpr char kBackup[] = R"({"schema_version":2,"spaces":[]})";
+
+  bool SetUpUserDataDirectory() override {
+    const auto root = base::PathService::CheckedGet(chrome::DIR_USER_DATA);
+    return base::WriteFile(root.AppendASCII("TangentSpaces.json"), kOld) &&
+           base::WriteFile(root.AppendASCII("TangentSpaces.json.bak"), kBackup);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentOlderCatalogTest, PreservesBothFilesAndExplains) {
+  ASSERT_TRUE(service_->catalog_authority_unestablished());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    NSWindow* sheet = BrowserNSWindow().attachedSheet;
+    return sheet && SheetSays(sheet.contentView,
+                              @"These Spaces were made by an older Tangent");
+  }));
+  [BrowserNSWindow() endSheet:BrowserNSWindow().attachedSheet];
+  const auto root = base::PathService::CheckedGet(chrome::DIR_USER_DATA);
+  std::string contents;
+  ASSERT_TRUE(base::ReadFileToString(root.AppendASCII("TangentSpaces.json"),
+                                     &contents));
+  EXPECT_EQ(contents, kOld);
+  ASSERT_TRUE(base::ReadFileToString(root.AppendASCII("TangentSpaces.json.bak"),
+                                     &contents));
+  EXPECT_EQ(contents, kBackup);
+  EXPECT_FALSE(
+      base::PathExists(root.AppendASCII("TangentSpaces.json.corrupt")));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
                        PRE_PRE_RestoredHostsSurviveAnUnreadableCatalog) {

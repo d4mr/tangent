@@ -12,6 +12,7 @@
 #include "base/files/file_path.h"
 #include "base/files/safe_base_name.h"
 #include "base/types/strong_alias.h"
+#include "base/uuid.h"
 
 namespace tangent::workspace {
 
@@ -20,14 +21,14 @@ namespace tangent::workspace {
 using RuntimeProfileKey =
     base::StrongAlias<class RuntimeProfileKeyTag, std::string>;
 
-// A catalog profile key proven to be exactly one filesystem basename. The
+// A canonical lowercase UUID that is exactly one filesystem basename. The
 // exact-string comparison is intentional: SafeBaseName normalizes some input
 // shapes to their basename, while durable catalog ingress must reject every
 // non-canonical spelling (including embedded-NUL aliases).
 class DurableProfileKey {
  public:
   static std::optional<DurableProfileKey> CreateExact(std::string_view value) {
-    if (value.empty()) {
+    if (!base::Uuid::ParseLowercase(value).is_valid()) {
       return std::nullopt;
     }
     const std::string original(value);

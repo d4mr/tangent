@@ -2,6 +2,8 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
@@ -585,7 +587,7 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
            ->catalog_authority_unestablished()) {
     return;
   }
-  CatalogUnavailableGpuiMac(gpui_handle_);
+  CatalogUnavailableGpuiMac(gpui_handle_, SpaceRegistry::GetInstance()->older_schema());
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {

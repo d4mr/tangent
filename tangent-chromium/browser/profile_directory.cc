@@ -7,19 +7,28 @@
 
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
+
+#include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent {
 namespace {
 
 base::FilePath NewId() {
-  return base::FilePath::FromASCII(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  return base::FilePath::FromASCII(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
 }
 
 base::FilePath& Reservation() {
@@ -35,7 +44,8 @@ base::FilePath ChooseInitialDirectory(const base::FilePath& last_used) {
   base::FilePath first;
   for (auto path = dirs.Next(); !path.empty(); path = dirs.Next()) {
     const auto name = path.BaseName();
-    if (!IsProfileId(name) || base::IsLink(path) || ProfileDeletionPending(path)) {
+    if (!IsProfileId(name) || base::IsLink(path) ||
+        ProfileDeletionPending(path)) {
       continue;
     }
     if (name == last_used) {
@@ -65,7 +75,8 @@ bool ProfileDeletionPending(const base::FilePath& path) {
   // Across restarts the in-memory mark is gone before the asynchronous
   // cleanup has finished. Chromium removes the pref when cleanup completes.
   return IsProfileDirectoryMarkedForDeletion(path) ||
-         g_browser_process->local_state()->GetList(prefs::kProfilesDeleted)
+         g_browser_process->local_state()
+             ->GetList(prefs::kProfilesDeleted)
              .contains(path.BaseName().value());
 }
 
@@ -90,7 +101,58 @@ base::FilePath PeekNextProfileDirectory() {
 }
 
 base::FilePath TakeNextProfileDirectory() {
-  return Reservation().empty() ? NewId() : std::exchange(Reservation(), base::FilePath());
+  return Reservation().empty() ? NewId()
+                               : std::exchange(Reservation(), base::FilePath());
+}
+
+void CreateProfileWithId(std::u16string name,
+                         std::string_view id,
+                         base::OnceCallback<void(ProfileResult)> callback) {
+  auto key = workspace::DurableProfileKey::CreateExact(id);
+  name = base::TrimWhitespace(name, base::TRIM_ALL);
+  if (!key || name.empty() || name.size() > 256) {
+    std::move(callback).Run(base::unexpected(ProfileError::kInvalidInput));
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  const auto path = manager->user_data_dir().Append(key->basename().path());
+  if (ProfileDeletionPending(path)) {
+    std::move(callback).Run(base::unexpected(ProfileError::kDeletionPending));
+    return;
+  }
+
+  // CreateProfileAsync joins an in-flight load at this path. Never use
+  // CreateMultiProfileAsync here: it wipes its chosen directory first.
+  manager->CreateProfileAsync(
+      path,
+      base::BindOnce(
+          [](base::FilePath path, base::OnceCallback<void(ProfileResult)> done,
+             Profile* profile) {
+            if (ProfileDeletionPending(path)) {
+              std::move(done).Run(
+                  base::unexpected(ProfileError::kDeletionPending));
+            } else if (!profile || !profile->IsRegularProfile() ||
+                       profile->GetPath() != path) {
+              std::move(done).Run(base::unexpected(ProfileError::kLoadFailed));
+            } else {
+              std::move(done).Run(profile);
+            }
+          },
+          path, std::move(callback)),
+      base::BindOnce(
+          [](base::FilePath path, std::u16string name, Profile* created) {
+            // Chromium reads this pref into ProfileAttributesStorage during
+            // final initialization. Preserve existing names on every retry.
+            if (created && created->GetPath() == path &&
+                created->IsNewProfile() && !ProfileDeletionPending(path) &&
+                !g_browser_process->profile_manager()
+                     ->GetProfileAttributesStorage()
+                     .GetProfileAttributesWithPath(path)) {
+              created->GetPrefs()->SetString(prefs::kProfileName,
+                                             base::UTF16ToUTF8(name));
+            }
+          },
+          path, std::move(name)));
 }
 
 }  // namespace tangent

@@ -33,7 +33,7 @@ ViewportId Viewport(int value) {
 }
 
 ProfileKey Profile(int value) {
-  return ProfileKey("profile-" + std::to_string(value));
+  return ProfileKey("ca000000-0000-4000-8000-00000000000" + std::to_string(value));
 }
 
 TabId Tab(int value) { return TabId("tab-" + std::to_string(value)); }

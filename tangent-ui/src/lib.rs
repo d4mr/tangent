@@ -509,7 +509,7 @@ pub struct SpaceInfo {
     pub name: *const c_char,
     /// Space identity: emoji or namespaced vector id such as `phosphor:house`.
     pub icon: *const c_char,
-    /// Chrome profile directory key (null-terminated UTF-8, e.g. "Profile 1")
+    /// Permanent profile UUID, also the directory name (null-terminated UTF-8)
     pub profile_id: *const c_char,
     /// Up to 3 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
     /// a leading unset) falls back to `SpaceTheme::default_dark`.
@@ -1786,7 +1786,7 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
 /// there, a native sheet, once per window. OK is its only answer and it decides
 /// nothing, so nothing goes back.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_void, older_schema: bool) {
     ffi_guard("tangent_gpui_window_catalog_unavailable", || (), || {
         let Some(entry) = window_from(handle) else {
             return;
@@ -1798,7 +1798,7 @@ pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_
         // which reaches the host and can call back in.
         #[cfg(target_os = "macos")]
         let presented = unsafe {
-            alerts::present_sheet(entry.window.ns_view(), &alerts::catalog_unavailable(), |_| {})
+            alerts::present_sheet(entry.window.ns_view(), &alerts::catalog_unavailable(older_schema), |_| {})
         };
         #[cfg(not(target_os = "macos"))]
         let presented = false;
@@ -4085,8 +4085,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0x1154_1d7c_8c79_ebea,
-    0xcb82_81cb_219e_0874,
+    0xfee8_0be8_d369_9676,
+    0x8db3_e4c1_3ef1_f062,
 ];
 
 #[cfg(test)]

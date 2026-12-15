@@ -13,7 +13,7 @@ namespace {
 
 TEST(ProfileRestoreGateTest, QueuesDuringFlightAndDrainsAfterCompletion) {
   ProfileRestoreGate gate;
-  const ProfileKey profile("Default");
+  const ProfileKey profile("aaaaaaaa-1111-4111-8111-111111111111");
   std::vector<int> completed;
   auto callback = [&](int request) {
     return base::BindOnce(
@@ -45,7 +45,7 @@ TEST(ProfileRestoreGateTest, QueuesDuringFlightAndDrainsAfterCompletion) {
 // session and materialize its readable windows a second time.
 TEST(ProfileRestoreGateTest, CompletionIsFinal) {
   ProfileRestoreGate gate;
-  const ProfileKey profile("Profile 1");
+  const ProfileKey profile("bbbbbbbb-2222-4222-8222-222222222222");
   EXPECT_EQ(gate.Request(profile, base::BindOnce([](bool) {})),
             ProfileRestoreGate::RequestDisposition::kStartRestore);
   ASSERT_EQ(gate.Complete(profile).size(), 1u);
@@ -61,7 +61,7 @@ TEST(ProfileRestoreGateTest, CompletionIsFinal) {
 // afresh.
 TEST(ProfileRestoreGateTest, AbandonRestartsOnlyAnInFlightAttempt) {
   ProfileRestoreGate gate;
-  const ProfileKey profile("Profile 1");
+  const ProfileKey profile("bbbbbbbb-2222-4222-8222-222222222222");
   std::optional<bool> result;
   EXPECT_TRUE(gate.Abandon(profile).empty());
   EXPECT_FALSE(gate.has_profile(profile));
@@ -82,7 +82,7 @@ TEST(ProfileRestoreGateTest, AbandonRestartsOnlyAnInFlightAttempt) {
 
 TEST(ProfileRestoreGateTest, CompletedRequestsDoNotQueueOrRematerialize) {
   ProfileRestoreGate gate;
-  const ProfileKey profile("Default");
+  const ProfileKey profile("aaaaaaaa-1111-4111-8111-111111111111");
   int materializations = 0;
   bool host_bound = false;
   auto prepare = [&]() {
@@ -115,7 +115,7 @@ TEST(ProfileRestoreGateTest, CompletedRequestsDoNotQueueOrRematerialize) {
 
 TEST(ProfileRestoreGateTest, StartupCompletionBeforePrepareLatchesCompleted) {
   ProfileRestoreGate gate;
-  const ProfileKey profile("Default");
+  const ProfileKey profile("aaaaaaaa-1111-4111-8111-111111111111");
   EXPECT_TRUE(gate.Complete(profile).empty());
   EXPECT_EQ(gate.state(profile), ProfileRestoreGate::State::kCompleted);
 

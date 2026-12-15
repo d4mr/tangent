@@ -959,7 +959,7 @@ bool LoadGpuiBridgeDylib() {
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0xd9f6284049ad788cull, 0x8c4769fd37c13b43ull,
-        0x11541d7c8c79ebeaull, 0xcb8281cb219e0874ull,
+        0xfee80be8d3699676ull, 0x8db3e4c13ef1f062ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {

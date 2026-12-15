@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -81,15 +82,20 @@ def exercise(before: Path, candidate: Path) -> None:
             profile = root / "profile"
             profile.mkdir()
             original = None
+            original_directory = None
             for leg, (snapshot, name) in enumerate(
                     ((before, seed), (candidate, first), (candidate, test))):
                 launch(snapshot, profile, name, root / f"{leg}.xml", env)
-                default = profile / "Default"
-                identity = (default / oracle).read_bytes()
+                directories = [p for p in profile.iterdir() if p.is_dir() and
+                               re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", p.name)]
+                if len(directories) != 1 or (leg and directories[0] != original_directory):
+                    raise RuntimeError(f"{name} lost or replaced the profile directory")
+                original_directory = directories[0]
+                identity = (original_directory / oracle).read_bytes()
                 if not identity.strip() or (leg and identity != original):
                     raise RuntimeError(f"{name} lost or replaced the original IDs")
                 original = identity
-                prefs = json.loads((default / "Secure Preferences").read_bytes())
+                prefs = json.loads((original_directory / "Secure Preferences").read_bytes())
                 if prefs.get("prefs", {}).get("preference_reset_time"):
                     raise RuntimeError(f"{name} reset protected preferences")
 

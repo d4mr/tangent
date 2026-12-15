@@ -11,7 +11,6 @@
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/common/chrome_constants.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
@@ -488,7 +487,7 @@ void TangentBrowserView::OnEventProfileDelete(const base::DictValue& event) {
   if (!manager) {
     return;
   }
-  // Never delete the primary Default profile or the sole remaining profile.
+  // Keep at least one visible profile.
   const std::vector<ProfileAttributesEntry*> profiles = VisibleProfiles(manager);
   if (profiles.size() <= 1) {
     return;
@@ -500,8 +499,7 @@ void TangentBrowserView::OnEventProfileDelete(const base::DictValue& event) {
       break;
     }
   }
-  if (!target || target->GetPath().BaseName().AsUTF8Unsafe() ==
-                     chrome::kInitialProfile) {
+  if (!target) {
     return;
   }
   // Require spaces to be moved off the profile before deletion from Settings.

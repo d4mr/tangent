@@ -298,8 +298,8 @@ void ExtensionRefusedGpuiMac(const ExtensionRefusalFact& fact) {
       fact.tangent_version.c_str(), fact.user_data_dir.value().c_str());
 }
 
-void CatalogUnavailableGpuiMac(uintptr_t handle) {
-  CallWindow(handle, &TangentGpuiApi::window_catalog_unavailable);
+void CatalogUnavailableGpuiMac(uintptr_t handle, bool older_schema) {
+  CallWindow(handle, &TangentGpuiApi::window_catalog_unavailable, older_schema);
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,

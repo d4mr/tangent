@@ -104,7 +104,7 @@ struct Space {
   std::array<uint8_t, 16> id{};
   std::string name;
   std::string icon;
-  // Profile directory basename (e.g. "Default", "Profile 1").
+  // Permanent lowercase profile UUID and directory basename.
   workspace::DurableProfileKey profile_key;
   // Per-space theme (persisted). `theme_colors` holds up to 3 "#rrggbb" seed
   // strings (empty = default dark), `theme_grain` and `theme_translucency`
@@ -207,6 +207,8 @@ class SpaceRegistry : public ProfileManagerObserver {
     return load_outcome_ == LoadOutcome::kAuthorityUnestablished;
   }
 
+  bool older_schema() const { return older_schema_; }
+
   // Startup found the primary file corrupt and loaded its rolling backup. The
   // rejected bytes are kept beside it as TangentSpaces.json.corrupt.
   bool recovered_from_backup() const { return recovered_from_backup_; }
@@ -301,6 +303,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   // moved into the one-shot hydration hand-off, so the shared save gate cannot
   // drift from the outcome observed by the workspace service.
   LoadOutcome load_outcome_ = LoadOutcome::kAuthorityUnestablished;
+  bool older_schema_ = false;
   bool recovered_from_backup_ = false;
   // The bytes of the catalog on disk, as last proven readable (parsed at load
   // or written by Save). The next save's rolling backup.

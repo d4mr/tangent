@@ -339,7 +339,7 @@ impl SettingsModel {
                     SettingsProfile {
                         key: p.key.clone(),
                         name: p.name.clone(),
-                        is_default: p.key == browser.default_profile_key || p.key == "Default",
+                        is_default: p.key == browser.default_profile_key,
                         active: active_profile_key.as_deref() == Some(p.key.as_str()),
                         space_ids,
                     }
@@ -1628,7 +1628,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 .filter_map(|sid| model.spaces.iter().find(|s| &s.id == sid))
                 .collect();
             let is_renaming = active_rename.as_deref() == Some(profile.key.as_str());
-            let can_delete = !profile.is_default && bound_spaces.is_empty() && model.profiles.len() > 1;
+            let can_delete = bound_spaces.is_empty() && model.profiles.len() > 1;
 
             let header_row = if is_renaming {
                 let save_host = host.clone();

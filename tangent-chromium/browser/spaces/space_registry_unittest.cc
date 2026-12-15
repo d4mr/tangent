@@ -33,12 +33,12 @@ TEST(SpaceRegistryTest, AbsentStorageSeedsExactlyOneFirstRunSpace) {
       SpaceRegistry::CreateForTesting(storage_path, {});
 
   CatalogInitializationPlan plan = PlanCatalogInitialization(
-      registry->TakeLoadedCatalogForHydration(), "Default");
+      registry->TakeLoadedCatalogForHydration(), "aaaaaaaa-1111-4111-8111-111111111111");
 
   ASSERT_EQ(plan.load_outcome, SpaceRegistry::LoadOutcome::kAbsent);
   ASSERT_EQ(plan.seeds.size(), 1u);
   EXPECT_EQ(plan.seeds.front().name, "Personal");
-  EXPECT_EQ(plan.seeds.front().profile_key.value(), "Default");
+  EXPECT_EQ(plan.seeds.front().profile_key.value(), "aaaaaaaa-1111-4111-8111-111111111111");
   EXPECT_EQ(plan.startup_active_space_id, plan.seeds.front().id.value());
   workspace::WorkspaceState state;
   EXPECT_EQ(state.InitializeCatalog(std::move(plan.seeds)),
@@ -55,7 +55,7 @@ TEST(SpaceRegistryTest,
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
   ASSERT_TRUE(base::WriteFile(
       storage_path,
-      R"json({"spaces":[{"id":"not-a-uuid","profile":"Default"}]})json"));
+      R"json({"schema_version":2,"spaces":[{"id":"not-a-uuid","profile":"aaaaaaaa-1111-4111-8111-111111111111"}]})json"));
   std::unique_ptr<SpaceRegistry> registry =
       SpaceRegistry::CreateForTesting(storage_path, {});
 
@@ -64,7 +64,7 @@ TEST(SpaceRegistryTest,
   ASSERT_EQ(loaded.outcome,
             SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
   CatalogInitializationPlan plan =
-      PlanCatalogInitialization(std::move(loaded), "Default");
+      PlanCatalogInitialization(std::move(loaded), "aaaaaaaa-1111-4111-8111-111111111111");
 
   EXPECT_EQ(plan.load_outcome,
             SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
@@ -81,12 +81,12 @@ TEST(SpaceRegistryTest, ValidEmptyStorageRemainsAnEmptyLoadedCatalog) {
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   const base::FilePath storage_path =
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
-  ASSERT_TRUE(base::WriteFile(storage_path, R"json({"spaces":[]})json"));
+  ASSERT_TRUE(base::WriteFile(storage_path, R"json({"schema_version":2,"spaces":[]})json"));
   std::unique_ptr<SpaceRegistry> registry =
       SpaceRegistry::CreateForTesting(storage_path, {});
 
   CatalogInitializationPlan plan = PlanCatalogInitialization(
-      registry->TakeLoadedCatalogForHydration(), "Default");
+      registry->TakeLoadedCatalogForHydration(), "aaaaaaaa-1111-4111-8111-111111111111");
 
   EXPECT_EQ(plan.load_outcome, SpaceRegistry::LoadOutcome::kLoaded);
   EXPECT_TRUE(plan.seeds.empty())
@@ -100,11 +100,12 @@ TEST(SpaceRegistryTest, ValidEmptyStorageRemainsAnEmptyLoadedCatalog) {
 
 TEST(SpaceRegistryTest, MissingRequiredSpaceShapeDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Incomplete",
       "icon": "",
-      "profile": "Default"
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111"
     }]
   })json";
   bool valid = true;
@@ -114,12 +115,13 @@ TEST(SpaceRegistryTest, MissingRequiredSpaceShapeDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, UnknownDurableFieldsDiscardCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "unexpected": true,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Complete",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -135,11 +137,12 @@ TEST(SpaceRegistryTest, UnknownDurableFieldsDiscardCatalogWholesale) {
 
 TEST(SpaceRegistryTest, UnknownSpaceFieldsDiscardCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Complete",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "unexpected": true,
       "theme": {
         "colors": [],
@@ -156,11 +159,12 @@ TEST(SpaceRegistryTest, UnknownSpaceFieldsDiscardCatalogWholesale) {
 
 TEST(SpaceRegistryTest, UnknownThemeFieldsDiscardCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Complete",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -177,11 +181,12 @@ TEST(SpaceRegistryTest, UnknownThemeFieldsDiscardCatalogWholesale) {
 
 TEST(SpaceRegistryTest, RemovedPerSurfaceGlassFieldsDiscardCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Old glass shape",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -199,11 +204,12 @@ TEST(SpaceRegistryTest, RemovedPerSurfaceGlassFieldsDiscardCatalogWholesale) {
 
 TEST(SpaceRegistryTest, RemovedLucideIconShapeDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Legacy icon",
       "icon": "lucide:globe",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -219,11 +225,12 @@ TEST(SpaceRegistryTest, RemovedLucideIconShapeDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, NonCanonicalThemeNumberTypesDiscardCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Integer grain",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0,
@@ -239,11 +246,12 @@ TEST(SpaceRegistryTest, NonCanonicalThemeNumberTypesDiscardCatalogWholesale) {
 
 TEST(SpaceRegistryTest, OutOfRangeThemeValueDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Out of range",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -259,11 +267,12 @@ TEST(SpaceRegistryTest, OutOfRangeThemeValueDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, InvalidThemeColorDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Invalid color",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": ["not-a-color"],
         "grain": 0.0,
@@ -279,12 +288,13 @@ TEST(SpaceRegistryTest, InvalidThemeColorDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, UnknownActiveSpaceDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
+    "schema_version": 2,
     "active_space": "22222222-2222-4222-8222-222222222222",
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Only space",
       "icon": "",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "colors": [],
         "grain": 0.0,
@@ -300,19 +310,20 @@ TEST(SpaceRegistryTest, UnknownActiveSpaceDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, DuplicateIdDiscardsCatalogWholesale) {
   const std::string duplicate_catalog = R"json({
+    "schema_version": 2,
     "active_space": "11111111-1111-4111-8111-111111111111",
     "spaces": [
       {
         "id": "11111111-1111-4111-8111-111111111111",
         "name": "One",
         "icon": "",
-        "profile": "Default"
+        "profile": "aaaaaaaa-1111-4111-8111-111111111111"
       },
       {
         "id": "11111111-1111-4111-8111-111111111111",
         "name": "Duplicate",
         "icon": "",
-        "profile": "Profile 1"
+        "profile": "bbbbbbbb-2222-4222-8222-222222222222"
       }
     ]
   })json";
@@ -326,6 +337,7 @@ TEST(SpaceRegistryTest, DuplicateIdDiscardsCatalogWholesale) {
 
 TEST(SpaceRegistryTest, EmptyProfileDiscardsCatalogWholesale) {
   const std::string empty_profile_catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "22222222-2222-4222-8222-222222222222",
       "name": "Invalid",
@@ -344,10 +356,14 @@ TEST(SpaceRegistryTest, UnsafeProfileBasenamesLeaveAuthorityUnestablished) {
       R"json("..")json",          R"json("../Default")json",
       R"json("Default/Other")json", R"json("/tmp/Default")json",
       R"json("Default\u0000Other")json", R"json(".")json",
+      R"json("Default")json", R"json("Profile 1")json",
+      R"json("Guest Profile")json", R"json("System Profile")json",
+      R"json("AAAAAAAA-1111-4111-8111-111111111111")json",
+      R"json("aaaaaaaa-1111-4111-8111-111111111111#otr@42")json",
       R"json("Default/")json"};
   for (const std::string& profile : unsafe_profile_json) {
     const std::string catalog =
-        R"json({"spaces":[{"id":"22222222-2222-4222-8222-222222222222","name":"Invalid","icon":"","profile":)json" +
+        R"json({"schema_version":2,"spaces":[{"id":"22222222-2222-4222-8222-222222222222","name":"Invalid","icon":"","profile":)json" +
         profile +
         R"json(,"theme":{"colors":[],"grain":0.0,"appearance":0,"translucency":0.0}}]})json";
     bool valid = true;
@@ -363,10 +379,11 @@ TEST(SpaceRegistryTest, UnsafeProfileBasenamesLeaveAuthorityUnestablished) {
 
 TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
   const std::string out_of_range_catalog = R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "33333333-3333-4333-8333-333333333333",
       "name": "Invalid appearance",
-      "profile": "Default",
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
         "appearance": 1e100
       }
@@ -381,7 +398,7 @@ TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
 
 TEST(SpaceRegistryTest, OversizedCatalogIsRejectedBeforeJsonParsing) {
   std::string oversized(4 * 1024 * 1024 + 1, ' ');
-  oversized.append(R"json({"spaces":[]})json");
+  oversized.append(R"json({"schema_version":2,"spaces":[]})json");
   bool valid = true;
 
   SpaceRegistry::LoadedCatalog parsed =
@@ -404,10 +421,10 @@ TEST(SpaceRegistryTest,
   snapshot.revision = 1;
   snapshot.spaces.push_back(
       {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
-       workspace::ProfileKey("Default"), "Personal", "phosphor:house"});
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"), "Personal", "phosphor:house"});
   snapshot.spaces.push_back(
       {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
-       workspace::ProfileKey("Default"), "Work", "phosphor:briefcase"});
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"), "Work", "phosphor:briefcase"});
   std::string error;
   ASSERT_TRUE(registry->PersistSnapshotNow(
       workspace::ProjectDurableCatalogSnapshot(snapshot), &error))
@@ -438,10 +455,11 @@ TEST(SpaceRegistryTest,
   const base::FilePath storage_path =
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
   ASSERT_TRUE(base::WriteFile(storage_path, R"json({
+    "schema_version": 2,
     "spaces": [{
       "id": "11111111-1111-4111-8111-111111111111",
       "name": "Durable",
-      "profile": "Default"
+      "profile": "aaaaaaaa-1111-4111-8111-111111111111"
     }]
   })json"));
   ASSERT_TRUE(base::SetPosixFilePermissions(storage_path, 0));
@@ -459,7 +477,7 @@ TEST(SpaceRegistryTest,
   invented.revision = 1;
   invented.spaces.push_back(
       {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
-       workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"), "Invented", "phosphor:house"});
   std::string error;
 
   EXPECT_FALSE(registry->PersistSnapshotNow(
@@ -479,7 +497,7 @@ TEST(SpaceRegistryTest,
   const base::FilePath storage_path =
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
   const std::string corrupt_bytes =
-      R"json({"spaces":[{"id":"not-a-uuid","profile":"Default"}]})json";
+      R"json({"schema_version":2,"spaces":[{"id":"not-a-uuid","profile":"aaaaaaaa-1111-4111-8111-111111111111"}]})json";
   ASSERT_TRUE(base::WriteFile(storage_path, corrupt_bytes));
 
   size_t write_calls = 0;
@@ -499,7 +517,7 @@ TEST(SpaceRegistryTest,
   invented.revision = 1;
   invented.spaces.push_back(
       {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
-       workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"), "Invented", "phosphor:house"});
   std::string error;
 
   EXPECT_FALSE(registry->PersistSnapshotNow(
@@ -512,11 +530,11 @@ TEST(SpaceRegistryTest,
 }
 
 TEST(SpaceRegistryTest,
-     DefaultDeletionUsesAnAvailableProfileEvenWhenNoSpaceReferencesIt) {
+     FirstProfileDeletionUsesAnAvailableProfileEvenWhenNoSpaceReferencesIt) {
   workspace::WorkspaceSnapshot snapshot;
   snapshot.spaces.push_back(
       {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
-       workspace::ProfileKey("Default"),
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"),
        "Only space",
        "phosphor:house",
        {"#112233"},
@@ -526,8 +544,10 @@ TEST(SpaceRegistryTest,
        std::nullopt});
 
   EXPECT_EQ(SpaceRegistry::ProfileDeletionTargetForTesting(
-                "Default", snapshot, {"Default", "Profile 1"}),
-            "Profile 1");
+                "aaaaaaaa-1111-4111-8111-111111111111", snapshot,
+                {"aaaaaaaa-1111-4111-8111-111111111111",
+                 "bbbbbbbb-2222-4222-8222-222222222222"}),
+            "bbbbbbbb-2222-4222-8222-222222222222");
 }
 
 TEST(SpaceRegistryTest,
@@ -546,7 +566,7 @@ TEST(SpaceRegistryTest,
       },
       &calls));
 
-  queue.Start({"11111111-1111-4111-8111-111111111111"}, "Profile 1");
+  queue.Start({"11111111-1111-4111-8111-111111111111"}, "bbbbbbbb-2222-4222-8222-222222222222");
   task_environment.RunUntilIdle();
   task_environment.FastForwardBy(base::Seconds(1));
 
@@ -571,7 +591,7 @@ TEST(SpaceRegistryTest,
       },
       &calls));
 
-  queue.Start({first, second}, "Profile 1");
+  queue.Start({first, second}, "bbbbbbbb-2222-4222-8222-222222222222");
   task_environment.RunUntilIdle();
   task_environment.FastForwardBy(base::Seconds(10));
 
@@ -598,7 +618,7 @@ TEST(SpaceRegistryTest,
       },
       &calls));
 
-  queue.Start({first, second}, "Profile 1");
+  queue.Start({first, second}, "bbbbbbbb-2222-4222-8222-222222222222");
   // No time passes: the second space runs while the first backs off.
   task_environment.RunUntilIdle();
   EXPECT_EQ(calls[first], 1u);
@@ -619,7 +639,7 @@ TEST(SpaceRegistryTest, ProfileDeletionRebindGivesUpAfterBoundedRetries) {
       },
       &calls));
 
-  queue.Start({"11111111-1111-4111-8111-111111111111"}, "Profile 1");
+  queue.Start({"11111111-1111-4111-8111-111111111111"}, "bbbbbbbb-2222-4222-8222-222222222222");
   task_environment.FastForwardBy(base::Minutes(10));
   // The first attempt plus one retry per backoff delay.
   EXPECT_EQ(calls, 5u);
@@ -647,7 +667,7 @@ TEST(SpaceRegistryTest,
   snapshot.revision = 7;
   snapshot.spaces.push_back(
       {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
-       workspace::ProfileKey("Default"),
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"),
        "Durable",
        "phosphor:house",
        {"#112233"},
@@ -703,12 +723,12 @@ TEST(SpaceRegistryTest,
 }
 
 
-// A complete catalog as an older Tangent wrote it: no schema_version.
-std::string UnversionedCatalog(std::string_view name) {
+// A complete, readable catalog for backup recovery.
+std::string CurrentCatalog(std::string_view name) {
   return base::StrCat(
-      {R"json({"spaces":[{"id":"11111111-1111-4111-8111-111111111111","name":")json",
+      {R"json({"schema_version":2,"spaces":[{"id":"11111111-1111-4111-8111-111111111111","name":")json",
        name,
-       R"json(","icon":"","profile":"Default","theme":{"colors":[],"grain":0.0,"appearance":0,"translucency":0.0}}]})json"});
+       R"json(","icon":"","profile":"aaaaaaaa-1111-4111-8111-111111111111","theme":{"colors":[],"grain":0.0,"appearance":0,"translucency":0.0}}]})json"});
 }
 
 workspace::WorkspaceSnapshot NamedSnapshot(uint64_t revision,
@@ -717,7 +737,7 @@ workspace::WorkspaceSnapshot NamedSnapshot(uint64_t revision,
   snapshot.revision = revision;
   snapshot.spaces.push_back(
       {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
-       workspace::ProfileKey("Default"),
+       workspace::ProfileKey("aaaaaaaa-1111-4111-8111-111111111111"),
        name,
        "phosphor:house",
        {"#112233"},
@@ -748,7 +768,7 @@ TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndRollsItsBackup) {
       workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "First")));
   task_environment.RunUntilIdle();
   const std::string first = ReadOrEmpty(path);
-  EXPECT_NE(first.find("\"schema_version\": 1"), std::string::npos);
+  EXPECT_NE(first.find("\"schema_version\": 2"), std::string::npos);
   // The first save replaced nothing, so there is nothing to back up.
   EXPECT_FALSE(base::PathExists(backup));
 
@@ -767,30 +787,16 @@ TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndRollsItsBackup) {
   EXPECT_FALSE(reloaded->recovered_from_backup());
 }
 
-TEST(SpaceRegistryTest, UnversionedCatalogLoadsAndIsBackedUpByTheFirstSave) {
-  base::test::TaskEnvironment task_environment;
-  base::ScopedTempDir temp_dir;
-  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
-  const base::FilePath path =
-      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
-  const std::string unversioned = UnversionedCatalog("Old");
-  ASSERT_TRUE(base::WriteFile(path, unversioned));
-
-  std::unique_ptr<SpaceRegistry> registry =
-      SpaceRegistry::CreateForTesting(path, {});
-  SpaceRegistry::LoadedCatalog loaded =
-      registry->TakeLoadedCatalogForHydration();
-  ASSERT_EQ(loaded.outcome, SpaceRegistry::LoadOutcome::kLoaded);
-  ASSERT_EQ(loaded.spaces.size(), 1u);
-  EXPECT_EQ(loaded.spaces.front().name, "Old");
-  // Loading alone rewrites nothing.
-  EXPECT_EQ(ReadOrEmpty(path), unversioned);
-
-  registry->ProjectSnapshot(
-      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "Old")));
-  task_environment.RunUntilIdle();
-  EXPECT_NE(ReadOrEmpty(path).find("\"schema_version\": 1"), std::string::npos);
-  EXPECT_EQ(ReadOrEmpty(SpaceRegistry::BackupPathFor(path)), unversioned);
+TEST(SpaceRegistryTest, UnversionedCatalogIsAlsoAnOlderSchema) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const auto path = dir.GetPath().AppendASCII("TangentSpaces.json");
+  const std::string old = R"({"spaces":[]})";
+  ASSERT_TRUE(base::WriteFile(path, old));
+  auto registry = SpaceRegistry::CreateForTesting(path, {});
+  EXPECT_TRUE(registry->older_schema());
+  EXPECT_TRUE(registry->durable_authority_unestablished());
+  EXPECT_EQ(ReadOrEmpty(path), old);
 }
 
 TEST(SpaceRegistryTest, CorruptPrimaryRecoversFromBackupAndKeepsTheBadBytes) {
@@ -798,10 +804,10 @@ TEST(SpaceRegistryTest, CorruptPrimaryRecoversFromBackupAndKeepsTheBadBytes) {
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   const base::FilePath path =
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
-  const std::string truncated = R"json({"spaces":[{"id":"1111)json";
+  const std::string truncated = R"json({"schema_version":2,"spaces":[{"id":"1111)json";
   ASSERT_TRUE(base::WriteFile(path, truncated));
   ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
-                              UnversionedCatalog("Backup")));
+                              CurrentCatalog("Backup")));
 
   std::unique_ptr<SpaceRegistry> registry =
       SpaceRegistry::CreateForTesting(path, {});
@@ -841,15 +847,36 @@ TEST(SpaceRegistryTest, CorruptPrimaryAndBackupRefuseWithoutWritingAnything) {
   EXPECT_EQ(ReadOrEmpty(backup), "also not json");
 }
 
+TEST(SpaceRegistryTest, OlderSchemaIsPreservedEvenWithAReadableBackup) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const auto path = temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const auto backup = SpaceRegistry::BackupPathFor(path);
+  const std::string old = R"({"schema_version":1,"spaces":[]})";
+  const auto good = CurrentCatalog("Backup");
+  ASSERT_TRUE(base::WriteFile(path, old));
+  ASSERT_TRUE(base::WriteFile(backup, good));
+  auto registry = SpaceRegistry::CreateForTesting(path, {});
+  EXPECT_TRUE(registry->older_schema());
+  EXPECT_TRUE(registry->durable_authority_unestablished());
+  EXPECT_FALSE(registry->recovered_from_backup());
+  std::string error;
+  EXPECT_FALSE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "New")), &error));
+  EXPECT_EQ(ReadOrEmpty(path), old);
+  EXPECT_EQ(ReadOrEmpty(backup), good);
+  EXPECT_FALSE(base::PathExists(path.AddExtensionASCII("corrupt")));
+}
+
 TEST(SpaceRegistryTest, NewerSchemaIsRefusedAndNeverFallsBackToBackup) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   const base::FilePath path =
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
-  const std::string newer = R"json({"schema_version":2,"spaces":[]})json";
+  const std::string newer = R"json({"schema_version":3,"spaces":[]})json";
   ASSERT_TRUE(base::WriteFile(path, newer));
   ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
-                              UnversionedCatalog("Backup")));
+                              CurrentCatalog("Backup")));
 
   std::unique_ptr<SpaceRegistry> registry =
       SpaceRegistry::CreateForTesting(path, {});
@@ -880,7 +907,7 @@ TEST(SpaceRegistryTest, UnreadablePrimaryNeverFallsBackToBackup) {
   // says nothing about whether the catalog is good.
   ASSERT_TRUE(base::CreateDirectory(path));
   ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
-                              UnversionedCatalog("Backup")));
+                              CurrentCatalog("Backup")));
 
   std::unique_ptr<SpaceRegistry> registry =
       SpaceRegistry::CreateForTesting(path, {});
@@ -897,7 +924,7 @@ TEST(SpaceRegistryTest, RecoveryIsRefusedWhenTheBadBytesCannotBePreserved) {
       temp_dir.GetPath().AppendASCII("TangentSpaces.json");
   ASSERT_TRUE(base::WriteFile(path, "not json"));
   ASSERT_TRUE(base::WriteFile(SpaceRegistry::BackupPathFor(path),
-                              UnversionedCatalog("Backup")));
+                              CurrentCatalog("Backup")));
 
   std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
       path, base::BindRepeating(
