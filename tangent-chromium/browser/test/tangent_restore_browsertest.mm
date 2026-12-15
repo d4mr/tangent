@@ -26,6 +26,8 @@
 #include "base/uuid.h"
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/extensions/extension_garbage_collector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser.h"
@@ -49,6 +51,10 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "extensions/browser/background_script_executor.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/common/extension.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -437,6 +443,93 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     return service_->CommittedSpaceId(view_->viewport_id()) == kPathSpaceId;
   }));
   EXPECT_EQ(service_->InitialSpaceId(), kPathSpaceId);
+}
+
+// Three real process lifetimes. Only the first may install the extension.
+// The candidate must read the old data before writing anything of its own.
+class TangentProfileUpgradeTest : public TangentRestoreBrowserTest {
+ protected:
+  static constexpr char kOracle[] = "TangentUpgradeExtension.txt";
+  const GURL original_{"https://original.upgrade.test/"};
+  const GURL added_{"https://added.upgrade.test/"};
+
+  void RunInExtension(const std::string& id, const std::string& script) {
+    using Executor = extensions::BackgroundScriptExecutor;
+    auto result = Executor::ExecuteScript(
+        browser()->GetProfile(), id,
+        "(async () => {" + script +
+            "})().then(chrome.test.sendScriptResult,"
+            " e => chrome.test.sendScriptResult(e.message));",
+        Executor::ResultCapture::kSendScriptResult);
+    ASSERT_EQ(result, base::Value(true)) << result;
+  }
+
+  void CheckOriginalData() {
+    Profile* profile = browser()->GetProfile();
+    EXPECT_EQ("session=original", content::GetCookies(profile, original_));
+    const auto ids = ReadOracle(kOracle);
+    ASSERT_EQ(1u, ids.size());
+    const auto* extension = extensions::ExtensionRegistry::Get(profile)
+                                ->enabled_extensions().GetByID(ids[0]);
+    ASSERT_TRUE(extension) << "Installed extension missing or disabled";
+    ASSERT_TRUE(base::PathExists(extension->path().AppendASCII("worker.js")));
+    RunInExtension(ids[0], R"JS(
+      const data = await chrome.storage.local.get("original");
+      return data.original === "before upgrade";
+    )JS");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, PRE_PRE_ProfileData) {
+  Profile* profile = browser()->GetProfile();
+  ASSERT_TRUE(content::SetCookie(
+      profile, original_, "session=original; Secure; HttpOnly; Max-Age=86400"));
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "manifest_version": 3, "name": "Upgrade fixture", "version": "1",
+    "permissions": ["storage"], "background": {"service_worker": "worker.js"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "// No automatic initialization.");
+  extensions::ChromeTestExtensionLoader loader(profile);
+  loader.set_pack_extension(true);
+  auto extension = loader.LoadExtension(dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  ASSERT_TRUE(profile->GetPath().IsParent(extension->path()));
+  WriteOracle(kOracle, {extension->id()});
+  ASSERT_NO_FATAL_FAILURE(RunInExtension(extension->id(), R"JS(
+    await chrome.storage.local.set({original: "before upgrade"});
+    return true;
+  )JS"));
+  CheckOriginalData();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, PRE_ProfileData) {
+  ASSERT_NO_FATAL_FAILURE(CheckOriginalData());
+  Profile* profile = browser()->GetProfile();
+  ASSERT_TRUE(content::SetCookie(
+      profile, added_, "session=added; Secure; HttpOnly; Max-Age=86400"));
+  const auto ids = ReadOracle(kOracle);
+  ASSERT_EQ(1u, ids.size());
+  ASSERT_NO_FATAL_FAILURE(RunInExtension(ids[0], R"JS(
+    await chrome.storage.local.set({added: "after upgrade"});
+    return true;
+  )JS"));
+  // Exercise startup cleanup before the next launch without a 30s sleep.
+  auto* collector = extensions::ExtensionGarbageCollector::Get(profile);
+  ASSERT_TRUE(collector);
+  collector->GarbageCollectExtensionsForTest();
+  base::RunLoop().RunUntilIdle();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, ProfileData) {
+  ASSERT_NO_FATAL_FAILURE(CheckOriginalData());
+  EXPECT_EQ("session=added", content::GetCookies(browser()->GetProfile(), added_));
+  const auto ids = ReadOracle(kOracle);
+  ASSERT_EQ(1u, ids.size());
+  RunInExtension(ids[0], R"JS(
+    const data = await chrome.storage.local.get("added");
+    return data.added === "after upgrade";
+  )JS");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
