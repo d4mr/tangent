@@ -33,7 +33,7 @@ const SHEET_WIDTH: f32 = 348.0;
 /// How long a copy's confirmation stands before the control reads as itself.
 const COPIED_HOLD_SECS: f64 = 1.6;
 /// The Chromium milestone this build embeds.
-pub(super) const CHROMIUM_MAJOR: &str = "156";
+pub(super) const CHROMIUM_MAJOR: &str = "160";
 /// The line under the product's name.
 pub(super) const TAGLINE: &str = "A calm, fast browser for macOS";
 

@@ -158,16 +158,20 @@ void PublishNotice() {
 #pragma mark - Phase (the one visible state)
 
 - (tu::Notice)notice {
-  bool offering = _phase == tu::Phase::kAvailable || tu::OffersRestart(_phase);
-  NSDictionary* item = offering ? _release : _installed;
-  if (!item || [item[@"build"] isEqualToString:_dismissedBuild]) {
-    return {};
-  }
-  return {offering ? tu::PhaseName(_phase) : "installed",
-          base::SysNSStringToUTF8(item[@"build"]),
-          base::SysNSStringToUTF8(item[@"version"]),
+  const bool installed = _installed && (_phase == tu::Phase::kIdle ||
+                                         _phase == tu::Phase::kUpToDate);
+  const bool downloading = _phase == tu::Phase::kDownloading;
+  const bool offer = _phase == tu::Phase::kAvailable || downloading ||
+                     _phase == tu::Phase::kPreparing || tu::OffersRestart(_phase);
+  NSDictionary* item = installed ? _installed : (offer ? _release : nil);
+  return {installed ? "installed" : tu::PhaseName(_phase),
+          base::SysNSStringToUTF8(item[@"build"] ?: @""),
+          base::SysNSStringToUTF8(item[@"version"] ?: @""),
           static_cast<bool>(_updater.automaticallyChecksForUpdates),
-          static_cast<bool>(_updater.automaticallyDownloadsUpdates)};
+          static_cast<bool>(_updater.automaticallyDownloadsUpdates),
+          item && ![item[@"build"] isEqualToString:_dismissedBuild],
+          downloading ? tu::DownloadPercent(_receivedLength, _expectedLength)
+                      : -1};
 }
 
 - (void)performNoticeAction:(const std::string&)action {
@@ -262,9 +266,8 @@ void PublishNotice() {
                        info[@"CFBundleVersion"] ?: @"?"];
   NSString* detail = _lastResult;
   if (_phase == tu::Phase::kDownloading && _expectedLength > 0) {
-    detail = [NSString
-        stringWithFormat:@"Downloading %llu%%",
-                         _receivedLength * 100 / _expectedLength];
+    detail = [NSString stringWithFormat:@"Downloading %d%%",
+        tu::DownloadPercent(_receivedLength, _expectedLength)];
   }
   return [NSString stringWithFormat:@"Tangent %@ · %@ · %@", version, channel,
                                     detail];
@@ -366,9 +369,12 @@ void PublishNotice() {
       tu::ChoiceForFoundUpdate(stage, state.userInitiated, _restartRequested);
   if (choice == tu::Choice::kInstall) {
     if (stage != tu::FoundStage::kInstalling) {
-      [self setPhase:tu::Phase::kDownloading
-              result:[NSString stringWithFormat:@"Downloading %@",
-                                                _foundVersion]];
+      _receivedLength = _expectedLength = 0;
+      if (stage == tu::FoundStage::kDownloaded) {
+        [self setPhase:tu::Phase::kPreparing result:@"Preparing update…"];
+      } else {
+        [self setPhase:tu::Phase::kDownloading result:@"Downloading update…"];
+      }
     }
   } else if (stage == tu::FoundStage::kInstalling) {
     [self setPhase:tu::Phase::kReadyOnQuit
@@ -390,7 +396,7 @@ void PublishNotice() {
 - (void)showUpdateNotFoundWithError:(NSError*)error
                     acknowledgement:(void (^)(void))acknowledgement {
   _restartRequested = NO;
-  [self setPhase:tu::Phase::kIdle result:@"Up to date"];
+  [self setPhase:tu::Phase::kUpToDate result:@"Up to date"];
   acknowledgement();
 }
 
@@ -407,18 +413,31 @@ void PublishNotice() {
 - (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation {
   _expectedLength = 0;
   _receivedLength = 0;
-  [self setPhase:tu::Phase::kDownloading result:nil];
+  [self setPhase:tu::Phase::kDownloading result:@"Downloading update…"];
 }
 
 - (void)showDownloadDidReceiveExpectedContentLength:(uint64_t)length {
-  _expectedLength = length;
+  if (_phase == tu::Phase::kDownloading && _expectedLength != length) {
+    _expectedLength = length;
+    [self refreshMenu];
+    PublishNotice();
+  }
 }
 
 - (void)showDownloadDidReceiveDataOfLength:(uint64_t)length {
+  if (_phase != tu::Phase::kDownloading) {
+    return;
+  }
+  const int previous = tu::DownloadPercent(_receivedLength, _expectedLength);
   _receivedLength += length;
+  if (previous != tu::DownloadPercent(_receivedLength, _expectedLength)) {
+    [self refreshMenu];
+    PublishNotice();
+  }
 }
 
 - (void)showDownloadDidStartExtractingUpdate {
+  [self setPhase:tu::Phase::kPreparing result:@"Preparing update…"];
 }
 
 - (void)showExtractionReceivedProgress:(double)progress {
@@ -462,7 +481,8 @@ void PublishNotice() {
   _restartRequested = NO;
   // Sparkle ends every session here, including one that staged an update for
   // quit. Only transient phases return to idle.
-  if (_phase == tu::Phase::kChecking || _phase == tu::Phase::kDownloading) {
+  if (_phase == tu::Phase::kChecking || _phase == tu::Phase::kDownloading ||
+      _phase == tu::Phase::kPreparing) {
     [self setPhase:tu::Phase::kIdle result:nil];
   }
 }

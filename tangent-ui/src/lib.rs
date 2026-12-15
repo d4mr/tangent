@@ -2304,16 +2304,26 @@ ffi_window_setter! {
         version: *const c_char,
         automatic_checks: bool,
         automatic_downloads: bool,
+        sidebar_visible: bool,
+        percent: i32,
     ) => |state| {
         use crate::state::{UpdateNotice, UpdatePhase};
         let phase = match c_str_to_string(phase).as_str() {
+            "idle" => UpdatePhase::Idle,
+            "checking" => UpdatePhase::Checking,
+            "up-to-date" => UpdatePhase::UpToDate,
+            "error" => UpdatePhase::Error,
+            "downloading" => UpdatePhase::Downloading(u8::try_from(percent).ok().filter(|p| *p <= 100)),
+            "preparing" => UpdatePhase::Preparing,
+            "restarting" => UpdatePhase::Restarting,
             "available" => UpdatePhase::Available,
             "ready-on-quit" => UpdatePhase::Ready,
             "installed" => UpdatePhase::Installed,
             _ => return state.update_notice.take().is_some(),
         };
         let build = c_str_to_string(build);
-        let notice = (!build.is_empty()).then(|| UpdateNotice {
+        let notice = Some(UpdateNotice {
+            sidebar_visible: sidebar_visible && !build.is_empty(),
             phase, build, version: c_str_to_string(version),
             automatic_downloads: automatic_checks.then_some(automatic_downloads),
         });
@@ -4065,8 +4075,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0x1b34_f11d_dcd7_188a,
-    0xa72f_1b91_cca0_79f8,
+    0xaf8c_e448_2c46_70bd,
+    0xade3_0d01_63d8_226c,
 ];
 
 #[cfg(test)]

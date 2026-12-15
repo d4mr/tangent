@@ -21,6 +21,26 @@ LaunchFacts Eligible() {
   return facts;
 }
 
+TEST(TangentUpdatePolicyTest, DownloadProgressAndDismissal) {
+  EXPECT_EQ(-1, DownloadPercent(9, 0));
+  EXPECT_EQ(0, DownloadPercent(0, 93));
+  EXPECT_EQ(33, DownloadPercent(1, 3));
+  EXPECT_EQ(50, DownloadPercent(UINT64_MAX / 2, UINT64_MAX));
+  EXPECT_EQ(100, DownloadPercent(103, 100));
+  for (const auto* phase : {"downloading", "preparing"}) {
+    EXPECT_TRUE(MatchesNoticeAction(phase, "12", "12", "dismiss"));
+    EXPECT_FALSE(MatchesNoticeAction(phase, "12", "12", "restart"));
+    EXPECT_FALSE(MatchesNoticeAction(phase, "12", "12", "check"));
+    EXPECT_FALSE(MatchesNoticeAction(phase, "12", "11", "dismiss"));
+  }
+  EXPECT_TRUE(MatchesNoticeAction("idle", "", "", "check"));
+  EXPECT_TRUE(MatchesNoticeAction("up-to-date", "", "", "check"));
+  EXPECT_TRUE(MatchesNoticeAction("error", "", "", "check"));
+  EXPECT_FALSE(MatchesNoticeAction("checking", "", "", "check"));
+  EXPECT_FALSE(MatchesNoticeAction("ready-on-quit", "12", "", "check"));
+  EXPECT_FALSE(OffersCheck(Phase::kPreparing, true));
+}
+
 TEST(TangentUpdatePolicyTest, NoticePressCannotChangeMeaningBetweenWindows) {
   EXPECT_TRUE(MatchesNoticeAction("available", "12", "12", "download"));
   EXPECT_FALSE(MatchesNoticeAction("ready-on-quit", "12", "12", "download"));

@@ -10,7 +10,7 @@
 //! the gate's driver).
 
 pub(crate) mod flyouts;
-mod update;
+pub(super) mod update;
 
 use std::cell::RefCell;
 use std::rc::Rc;

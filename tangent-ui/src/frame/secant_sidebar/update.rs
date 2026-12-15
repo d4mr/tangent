@@ -106,7 +106,7 @@ fn tone(seed: Seed, l: f32, c: f32, shift: f32) -> Oklch {
     Oklch::new(l, (c * seed.s.sqrt()).min(secant::color::gamut_max_chroma(l, hue)), hue)
 }
 
-fn action(host: &Rc<Host>, notice: &UpdateNotice, action: &'static str) -> impl Fn(&mut Act) + 'static {
+pub(crate) fn action(host: &Rc<Host>, notice: &UpdateNotice, action: &'static str) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     let build = notice.build.clone();
     move |_| {
@@ -117,7 +117,7 @@ fn action(host: &Rc<Host>, notice: &UpdateNotice, action: &'static str) -> impl 
     }
 }
 
-fn notes(host: &Rc<Host>) -> impl Fn(&mut Act) + 'static {
+pub(crate) fn notes(host: &Rc<Host>) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     move |_| {
         host.emit(HostEvent::Navigate {
@@ -127,12 +127,133 @@ fn notes(host: &Rc<Host>) -> impl Fn(&mut Act) + 'static {
     }
 }
 
+fn background(seed: Seed, dark: bool) -> Gradient {
+    let tint = |l, c, shift| Paint::Raw(tone(seed, l, c, shift), 1.);
+    if dark {
+        Gradient::linear(132.)
+            .stop(0., tint(0.315, 0.055, -8.))
+            .stop(1., tint(0.275, 0.042, 12.))
+    } else {
+        Gradient::linear(132.)
+            .stop(0., tint(0.985, 0.012, -8.))
+            .stop(1., tint(0.955, 0.032, 12.))
+    }
+}
+
+fn dismiss(host: &Rc<Host>, notice: &UpdateNotice) -> El {
+    row()
+        .key("update-dismiss")
+        .size(22., 24.)
+        .radius(7.)
+        .role(Role::Button)
+        .label("Dismiss update notice")
+        .focusable()
+        .cursor(Cursor::Pointer)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .hover(|s| s.fill(Tok::Hover))
+        .press_scale(0.93)
+        .child(icon(&glyph(Glyph::Close)).size(13., 13.).ink(Ink::Quiet).decorative())
+        .on_press(action(
+            host,
+            notice,
+            if notice.phase == UpdatePhase::Installed {
+                "acknowledge"
+            } else {
+                "dismiss"
+            },
+        ))
+}
+
+// The menu, sidebar and About all use Sparkle’s measured whole percent.
+// An unknown length is a moving highlight, never a made-up percentage.
+pub(crate) fn progress(cx: &mut Cx, percent: Option<u8>, label: &str) -> El {
+    let mut track = row()
+        .fill_width()
+        .height(5.)
+        .radius(2.5)
+        .clip()
+        .role(Role::ProgressBar)
+        .label(label)
+        .fill(if cx.theme().dark {
+            Paint::white(0.12)
+        } else {
+            Paint::black(0.09)
+        });
+    if let Some(value) = percent {
+        track = track.value(format!("{value}%"));
+        if value > 0 {
+            track = track.child(
+                el().height(5.)
+                    .width_pct(f32::from(value))
+                    .radius(2.5)
+                    .fill(Tok::Accent),
+            );
+        }
+    } else {
+        let moving = !cx.reduced_motion() && !cx.instant();
+        cx.animate_while(moving);
+        let t = if moving { (cx.now() * 2.7).sin() as f32 } else { 0. };
+        let center = 0.5 + 0.31 * t;
+        track = track.child(
+            el().fill_width().height(5.).fill(
+                Gradient::horizontal()
+                    .stop(center - 0.19, Paint::Clear)
+                    .stop(center, Tok::Accent)
+                    .stop(center + 0.19, Paint::Clear),
+            ),
+        );
+    }
+    track
+}
+
+fn transfer(cx: &mut Cx, notice: &UpdateNotice, host: &Rc<Host>, title: &str, percent: Option<u8>) -> El {
+    let dark = cx.theme().dark;
+    let mut line = row().fill_width().align(Align::Center).gap(4.).child(
+        text(title)
+            .grow()
+            .min_width(0.)
+            .font_size(12.)
+            .weight(620.)
+            .ink(Ink::Primary)
+            .truncate(),
+    );
+    if let Some(value) = percent {
+        line = line.child(text(format!("{value}%")).font_size(11.5).weight(560.).ink(Ink::Quiet));
+    }
+    row()
+        .key("update-card")
+        .fill_width()
+        .height(COMPACT)
+        .padding_xy(7., 0.)
+        .align(Align::Center)
+        .gap(6.)
+        .radius(13.)
+        .squircle()
+        .fill(background(cx.theme().spec.seed, dark))
+        .grain(if dark { 0.068 } else { 0.022 })
+        .shadow(Shadow::drop(3., 12.).paint(Paint::black(if dark { 0.14 } else { 0.08 })))
+        .child(mark(false, 0., cx.theme().spec.seed, dark))
+        .child(
+            column()
+                .grow()
+                .min_width(0.)
+                .gap(6.)
+                .child(line)
+                .child(progress(cx, percent, title).key("update-progress")),
+        )
+        .child(dismiss(host, notice))
+}
+
 pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<Host>) -> El {
     let installed = notice.phase == UpdatePhase::Installed;
     let (title, verb, request) = match notice.phase {
         UpdatePhase::Available => ("Update available", "Download update", "download"),
         UpdatePhase::Ready => ("Update ready", "Restart and update", "restart"),
         UpdatePhase::Installed => ("Tangent updated", "Release notes", "acknowledge"),
+        UpdatePhase::Downloading(percent) => return transfer(cx, notice, host, "Downloading", percent),
+        UpdatePhase::Preparing => return transfer(cx, notice, host, "Preparing…", None),
+        _ => return el(),
     };
     let state = cx.component(&format!("update-{}-{:?}", notice.build, notice.phase), |cx| {
         cx.state("disclosure", || Rc::new(Disclosure::default())).get(cx)
@@ -165,15 +286,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     } else {
         tint(0.45, 0.20, 0.)
     };
-    let sky = if dark {
-        Gradient::linear(132.)
-            .stop(0., tint(0.315, 0.055, -8.))
-            .stop(1., tint(0.275, 0.042, 12.))
-    } else {
-        Gradient::linear(132.)
-            .stop(0., tint(0.985, 0.012, -8.))
-            .stop(1., tint(0.955, 0.032, 12.))
-    };
+    let sky = background(seed, dark);
     let enabled = open && reveal >= 0.999;
     let release_link = row()
         .align(Align::Center)
@@ -248,20 +361,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         }
         header = header.child(link);
     }
-    let close = row()
-        .key("update-dismiss")
-        .size(22., 24.)
-        .radius(7.)
-        .role(Role::Button)
-        .label("Dismiss update notice")
-        .focusable()
-        .cursor(Cursor::Pointer)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .hover(|s| s.fill(Tok::Hover))
-        .press_scale(0.93)
-        .child(icon(&glyph(Glyph::Close)).size(13., 13.).ink(Ink::Quiet).decorative())
-        .on_press(action(host, notice, if installed { "acknowledge" } else { "dismiss" }));
+    let close = dismiss(host, notice);
     let header = row()
         .fill_width()
         .height(COMPACT)
@@ -461,6 +561,7 @@ mod tests {
             build: "123".into(),
             version: "1.2.0".into(),
             automatic_downloads: Some(true),
+            sidebar_visible: true,
         };
         let mut ui = Ui::new(PALETTES[0].spec(mode), move |cx| {
             column()
@@ -488,6 +589,26 @@ mod tests {
         ui.input(Input::PointerUp { x, y });
         let width = ui.rect_of_key("update-card").unwrap()[2] + 16.;
         ui.settle(width, 160., 1. / 60., 20);
+    }
+
+    #[test]
+    fn transfer_is_dismissible_but_cannot_restart_or_cancel() {
+        for phase in [
+            UpdatePhase::Downloading(None),
+            UpdatePhase::Downloading(Some(43)),
+            UpdatePhase::Preparing,
+        ] {
+            let mut ui = scene(phase, Appearance::Dark, 200.);
+            hover(&mut ui, 200.);
+            ui.frame_at(200., 160., 0.9);
+            assert!(ui.rect_of_key("update-progress").is_some());
+            assert!(ui.rect_of_key("update-action").is_none());
+            click(&mut ui, "update-dismiss");
+            assert_eq!(
+                test_frame::take_events(),
+                [r#"{"type":"update_notice","build":"123","action":"dismiss"}"#]
+            );
+        }
     }
 
     #[test]

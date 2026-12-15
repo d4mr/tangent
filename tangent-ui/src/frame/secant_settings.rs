@@ -183,7 +183,7 @@ impl SettingsSection {
             Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
             Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance.",
             Self::Privacy => "HTTPS, cookies, tracking protection, passwords, autofill and Chromium pages.",
-            Self::About => "This build, its engines, and what to paste into a bug report.",
+            Self::About => "Updates, browser engines and diagnostics.",
         }
     }
 
@@ -263,6 +263,7 @@ pub(crate) struct SettingsModel {
     pub saved_tabs: usize,
     pub browser_settings: BrowserSettingsSnapshot,
     pub about: AboutModel,
+    pub update: Option<crate::state::UpdateNotice>,
 }
 
 /// The host of `url` without its scheme, path or a leading `www.`.
@@ -372,6 +373,7 @@ impl SettingsModel {
             saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
             browser_settings: state.browser_settings.clone(),
             about: AboutModel::capture(state),
+            update: state.update_notice.clone(),
         }
     }
 }
@@ -2480,6 +2482,49 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
 
 // --- About ----------------------------------------------------------------
 
+fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
+    use super::secant_sidebar::update;
+    use crate::state::UpdatePhase::*;
+    let notice = model.update.as_ref();
+    let (title, detail, command) = match notice.map(|n| n.phase) {
+        None => ("Updates unavailable", "This build does not run the automatic updater.", None),
+        Some(Idle) => ("Software updates", "Check for a newer version of Tangent.", Some(("Check for updates", "check"))),
+        Some(Checking) => ("Checking for updates…", "Looking for the latest version of Tangent.", None),
+        Some(UpToDate | Installed) => ("Tangent is up to date", "You have the latest version.", Some(("Check again", "check"))),
+        Some(Error) => ("Update failed", "Tangent couldn’t complete the update.", Some(("Try again", "check"))),
+        Some(Available) => ("Update available", "", Some(("Download update", "download"))),
+        Some(Downloading(_)) => ("Downloading update", "", None),
+        Some(Preparing) => ("Preparing update", "You can keep browsing.", None),
+        Some(Ready) => ("Update ready", "Restart now or install when you quit Tangent.", Some(("Restart now", "restart"))),
+        Some(Restarting) => ("Restarting to update…", "Finishing the update.", None),
+    };
+    let mut info = row_text(title, detail);
+    let mut trailing = row().align(Align::Center).gap(8.);
+    let mut bar = None;
+    if let Some(n) = notice {
+        if matches!(n.phase, Available | Downloading(_)) {
+            info = row_text(title, &format!("Tangent {}", n.version));
+        }
+        if let Downloading(value) = n.phase {
+            if let Some(percent) = value {
+                trailing = trailing.child(text(format!("{percent}%")).weight(600.).ink(Ink::Primary));
+            }
+            bar = Some(update::progress(cx, value, title).key("settings-update-progress"));
+        } else if n.phase == Preparing {
+            bar = Some(update::progress(cx, None, title).key("settings-update-progress"));
+        }
+        if let Some((label, request)) = command {
+            trailing = trailing.child(push_button(craft, Weight::Raised, 32., button_label(label))
+                .key("settings-update-action").label(label).on_press(update::action(host, n, request)));
+        }
+    }
+    let status = column().key("settings-update-status").fill_width().padding_xy(14., 12.).gap(10.)
+        .child(row().fill_width().align(Align::Center).gap(12.).child(info).child(trailing))
+        .children(bar);
+    let notes = link_row(craft, ph::ABOUT, "Release notes", "See what’s new in Tangent.", None, Mark::Out, update::notes(host));
+    group(Some("Updates"), rows(craft, 14., [status, notes]), None)
+}
+
 fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
     let roomy = plan.measure >= 520.0;
@@ -2517,6 +2562,7 @@ fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) 
         .fill_width()
         .gap(GROUP_GAP)
         .child(rows(&craft, 14.0, [identity]))
+        .child(update_status(cx, &craft, model, host))
         .child(pair(plan, group(Some("Build"), build_card(&craft, &model.about), Some(&session)), group(Some("Diagnostics"), report, None)))
 }
 
@@ -2820,6 +2866,7 @@ mod tests {
             page_engine: PageEngine::Chromium,
             saved_tabs: 9,
             browser_settings: BrowserSettingsSnapshot::default(),
+            update: None,
             about: AboutModel { version: "0.1.0".into(), arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
         }
     }
@@ -3250,6 +3297,65 @@ mod tests {
         ] {
             press(&mut ui, label);
             assert!(matches!(&host.take_requests()[..], [RootRequest::NavigateChromeUrl(opened)] if opened == url), "{label}");
+        }
+    }
+
+    #[test]
+    fn about_keeps_the_updater_when_the_sidebar_notice_is_dismissed() {
+        use crate::state::{UpdateNotice, UpdatePhase::*};
+        let spec = PALETTES[0].spec(Appearance::Dark);
+        for phase in [None, Some(Idle), Some(Checking), Some(UpToDate), Some(Error),
+                      Some(Available), Some(Downloading(None)), Some(Downloading(Some(47))),
+                      Some(Preparing), Some(Ready), Some(Restarting), Some(Installed)] {
+            let update = phase.map(|phase| UpdateNotice {
+                phase, build: "42".into(), version: "1.2.0".into(),
+                automatic_downloads: Some(true), sidebar_visible: false,
+            });
+            let (mut ui, _) = page(spec, SettingsModel { update, ..model() });
+            open(&mut ui, SettingsSection::About);
+            assert!(ui.rect_of_key("settings-update-status").is_some());
+            assert!(ui.find_label("Release notes").is_some());
+            assert_eq!(ui.rect_of_key("settings-update-progress").is_some(), matches!(phase, Some(Downloading(_) | Preparing)));
+            assert_eq!(ui.rect_of_key("settings-update-action").is_some(), matches!(phase, Some(Idle | Error | UpToDate | Available | Ready | Installed)));
+            if phase == Some(Ready) {
+                assert!(ui.find_label("Restart now").is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn about_sends_the_displayed_operation_for_the_offered_build() {
+        use super::super::{HostBridge, test_frame};
+        use crate::state::{UpdateNotice, UpdatePhase::*};
+        for (phase, build, action) in [(Idle, "", "check"), (Available, "12", "download"), (Ready, "12", "restart")] {
+            let (_, state) = test_frame::mount(|_| {});
+            let host = Host::new(state.clone(), HostBridge::for_window(state));
+            let update = Some(UpdateNotice { phase, build: build.into(), version: "1.2.0".into(),
+                automatic_downloads: Some(true), sidebar_visible: false });
+            let m = SettingsModel { update, ..model() };
+            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Light), move |cx| {
+                let craft = page_craft(cx.theme());
+                update_status(cx, &craft, &m, &host)
+            });
+            ui.frame_at(520., 220., 0.);
+            test_frame::take_events();
+            press_key_in(&mut ui, (520., 220.), "settings-update-action");
+            assert_eq!(test_frame::take_events(), [format!(r#"{{"type":"update_notice","build":"{build}","action":"{action}"}}"#)]);
+        }
+    }
+
+    #[test]
+    #[ignore = "Set TANGENT_SECANT_PNG_DIR to inspect the update section"]
+    fn about_update_pngs() {
+        use crate::state::{UpdateNotice, UpdatePhase::*};
+        let mut gpu = secant::gpu::Headless::new().unwrap();
+        for (phase, name) in [(Available, "available"), (Downloading(Some(47)), "progress"), (Ready, "ready")] {
+            let update = Some(UpdateNotice { phase, build: "42".into(), version: "1.2.0".into(),
+                automatic_downloads: Some(true), sidebar_visible: false });
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark),
+                SettingsModel { update, island: island(SMALL, SIDEBAR), ..model() }, SMALL);
+            open_in(&mut ui, SMALL, SettingsSection::About);
+            snapshot(&mut gpu, &ui, SMALL, &format!("about-update-{name}"));
         }
     }
 

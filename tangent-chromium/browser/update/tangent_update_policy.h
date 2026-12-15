@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_UPDATE_TANGENT_UPDATE_POLICY_H_
 #define TANGENT_BROWSER_UPDATE_TANGENT_UPDATE_POLICY_H_
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -65,13 +66,17 @@ Choice ChoiceForReadyToInstall(bool restart_requested);
 enum class Phase {
   kIdle,
   kChecking,
+  kUpToDate,
   kAvailable,     // Found by a scheduled check; not downloading.
   kDownloading,
+  kPreparing,
   kReadyOnQuit,   // Staged; installs on normal quit or Restart to Update.
   kRestarting,    // Restart requested; Chromium's quit flow may cancel it.
   kError,
 };
 
+// -1 means no trustworthy total yet. Only whole percent changes need a repaint.
+int DownloadPercent(uint64_t received, uint64_t expected);
 const char* PhaseName(Phase phase);
 // Restart to Update is offered only for a staged update.
 bool OffersRestart(Phase phase);
@@ -79,7 +84,7 @@ bool OffersRestart(Phase phase);
 bool OffersCheck(Phase phase, bool sparkle_can_check);
 
 
-// A queued sidebar press names both the displayed build and the specific
+// A queued sidebar or About press names both the displayed build and the specific
 // operation. A delayed Download must never turn into a Restart.
 bool MatchesNoticeAction(std::string_view phase,
                          std::string_view build,

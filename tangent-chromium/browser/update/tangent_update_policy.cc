@@ -101,16 +101,30 @@ Choice ChoiceForReadyToInstall(bool restart_requested) {
   return restart_requested ? Choice::kInstall : Choice::kDismiss;
 }
 
+int DownloadPercent(uint64_t received, uint64_t expected) {
+  if (!expected) {
+    return -1;
+  }
+  if (received >= expected) {
+    return 100;
+  }
+  return static_cast<int>(100.0 * received / expected);
+}
+
 const char* PhaseName(Phase phase) {
   switch (phase) {
     case Phase::kIdle:
       return "idle";
     case Phase::kChecking:
       return "checking";
+    case Phase::kUpToDate:
+      return "up-to-date";
     case Phase::kAvailable:
       return "available";
     case Phase::kDownloading:
       return "downloading";
+    case Phase::kPreparing:
+      return "preparing";
     case Phase::kReadyOnQuit:
       return "ready-on-quit";
     case Phase::kRestarting:
@@ -133,10 +147,12 @@ bool OffersCheck(Phase phase, bool sparkle_can_check) {
     case Phase::kChecking:
     case Phase::kDownloading:
     case Phase::kRestarting:
+    case Phase::kPreparing:
     case Phase::kReadyOnQuit:
       return false;
     case Phase::kIdle:
     case Phase::kAvailable:
+    case Phase::kUpToDate:
     case Phase::kError:
       return true;
   }
@@ -148,8 +164,18 @@ bool MatchesNoticeAction(std::string_view phase,
                          std::string_view build,
                          std::string_view expected_build,
                          std::string_view action) {
+  // An idle check has no target build. Never let one queued from About
+  // become a download or restart after the updater changes state.
+  if (action == "check") {
+    return build == expected_build &&
+           (phase == "idle" || phase == "up-to-date" || phase == "error" ||
+            phase == "installed");
+  }
   if (build.empty() || build != expected_build) {
     return false;
+  }
+  if (phase == "downloading" || phase == "preparing") {
+    return action == "dismiss";
   }
   if (phase == "installed") {
     return action == "acknowledge";

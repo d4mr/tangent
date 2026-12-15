@@ -5613,7 +5613,14 @@ mod divider_drag_tests {
 /// A projection of the app's update driver. Only the driver can act on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    Error,
     Available,
+    Downloading(Option<u8>),
+    Preparing,
+    Restarting,
     Ready,
     Installed,
 }
@@ -5624,4 +5631,5 @@ pub struct UpdateNotice {
     pub build: String,
     pub version: String,
     pub automatic_downloads: Option<bool>,
+    pub sidebar_visible: bool,
 }

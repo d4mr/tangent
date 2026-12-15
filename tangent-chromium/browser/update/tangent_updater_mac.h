@@ -26,6 +26,9 @@ struct Notice {
   std::string version;
   bool automatic_checks = false;
   bool automatic_downloads = false;
+  // Dismissal affects the sidebar only. About keeps the same live state.
+  bool sidebar_visible = false;
+  int percent = -1;
 };
 
 // Sends the current snapshot on subscribe, including to late windows.
