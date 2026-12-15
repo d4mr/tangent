@@ -1036,6 +1036,12 @@ void tangent_gpui_window_set_page(void* window,
                                   const char* url,
                                   uint8_t security_level);
 
+/* Reply to a Back hold. Only the window with this pending request may
+ * display the rows (entry id, title and optional hex-encoded PNG). */
+void tangent_gpui_window_set_back_history(void* window,
+                                          int32_t request,
+                                          const char* rows);
+
 /* Update a window's nav-cluster state (active tab's back/forward stack). */
 void tangent_gpui_window_set_nav_state(void* window,
                                        bool can_go_back,
@@ -1631,7 +1637,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_on_frame_ex) \
   X(window_set_visible) \
   X(window_set_wake_callback) \
-  X(window_set_page_engine)
+  X(window_set_page_engine) \
+  X(window_set_back_history)
 
 #ifdef __cplusplus
 }

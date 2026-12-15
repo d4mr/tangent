@@ -741,7 +741,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     if model.back {
         bar = bar.on_back(nav(host, NavVerb::Back));
         if let Some(target) = model.active_tab.clone().filter(|_| !model.webkit) {
-            bar = bar.on_back_hold(emit(host, HostEvent::NavHistory { target, sidebar: false }));
+            bar = bar.on_back_hold(super::secant_back_history::hold(host, target, false, cx.theme().dark));
         }
     }
     if model.forward {
@@ -924,7 +924,7 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
     }
     if model.back {
         bar = bar.on_back(pane_nav(NavVerb::Back))
-            .on_back_hold(emit(host, HostEvent::NavHistory { target: model.target.clone(), sidebar: false }));
+            .on_back_hold(super::secant_back_history::hold(host, model.target.clone(), false, cx.theme().dark));
     }
     if model.forward {
         bar = bar.on_forward(pane_nav(NavVerb::Forward));
@@ -1042,7 +1042,7 @@ fn ring(cx: &mut Cx, panes: &PaneBars, pane: usize) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::super::behaviour_gate::SecantDriver;
+    use super::super::behaviour_gate::{Keystroke, SecantDriver};
     use super::super::test_frame::{tab, take_events};
     use crate::state::{TabKey, WindowState};
     use secant::a11y::accesskit::Role;
@@ -1230,10 +1230,50 @@ mod tests {
             assert_eq!(take_events().iter().filter(|e| e.contains("nav_back")).count(), 1);
             cx.mouse(0, x, y, 0, 0, 1);
             cx.dwell(400);
-            cx.mouse(1, x, y, 0, 0, 1);
             let events = take_events();
             assert!(!events.iter().any(|e| e.contains("nav_back")), "{events:?}");
             assert_eq!(events.iter().filter(|e| e.contains("nav_history") && e.contains(&key(1).uuid().to_string())).count(), 1, "{name}: {events:?}");
+            cx.host(|state| {
+                assert!(!state.back_history.receive(99, "[]"));
+                assert!(state.back_history.receive(1, r#"[{"id":100,"title":"Same"},{"id":50,"title":"Same"}]"#));
+            });
+            let [left, top, width, height] = cx.rect_of_key("back-history-menu-item-1").unwrap();
+            assert!(top > y && left >= 0.);
+            if name == "sidebar-back" {
+                assert!(left + width <= 320.);
+            }
+            let (px, py) = (left + width / 2., top + height / 2.);
+            cx.mouse(2, px, py, 0, 0, 1);
+            cx.mouse(1, px, py, 0, 0, 1);
+            let events = take_events();
+            assert_eq!(events.iter().filter(|e| e.contains("nav_")).count(), 1, "{events:?}");
+            assert!(events.iter().any(|e| e.contains(r#""entry_id":50"#)), "{events:?}");
+            assert!(cx.rect_of_key("back-history-menu").is_none());
+
+            // Release before the host replies. The late response must not reopen it.
+            cx.mouse(2, x, y, u32::MAX, 0, 0);
+            cx.mouse(0, x, y, 0, 0, 1);
+            cx.dwell(400);
+            assert!(take_events().iter().any(|e| e.contains("nav_history")));
+            cx.mouse(1, x, y, 0, 0, 1);
+            cx.host(|state| assert!(!state.back_history.receive(2, "[]")));
+            assert!(!take_events().iter().any(|e| e.contains("nav_")));
+
+            for escape in [false, true] {
+                cx.mouse(0, x, y, 0, 0, 1);
+                cx.dwell(400);
+                cx.host(|state| {
+                    let request = state.back_history.menu.as_ref().unwrap().request;
+                    assert!(state.back_history.receive(request, r#"[{"id":50,"title":"Earlier"}]"#));
+                });
+                take_events();
+                if escape {
+                    assert!(cx.key(&Keystroke::parse("escape")));
+                }
+                cx.mouse(1, x, y, 0, 0, 1);
+                assert!(cx.rect_of_key("back-history-menu").is_none());
+                assert!(!take_events().iter().any(|e| e.contains("nav_")));
+            }
         }
     }
 

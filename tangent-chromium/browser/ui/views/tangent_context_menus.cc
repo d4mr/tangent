@@ -3,7 +3,6 @@
 
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 
-#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -12,12 +11,8 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "content/public/browser/host_zoom_map.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/accelerators/accelerator.h"
-#include "ui/base/models/image_model.h"
-#include "ui/gfx/text_elider.h"
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -120,9 +115,6 @@ using browser_view_internal::kTabMenuShare;
 using browser_view_internal::kTabMenuToggleMute;
 
 namespace {
-
-constexpr int kHistoryBase = 9000;
-constexpr int kHistoryLimit = 10;
 
 enum MultiTabCommand {
   kMultiTabCopy = 10000,
@@ -653,73 +645,9 @@ void TangentContextMenus::ExecuteSavedCommand(workspace::SavedTarget target,
   }
 }
 
-std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildBackHistory(
-    const base::DictValue& event) {
-  history_actions_.clear();
-  auto* contents = view_->NavTargetContents(event);
-  if (!contents || TangentContentEngine::IsCarrier(contents)) {
-    return nullptr;
-  }
-  auto& controller = contents->GetController();
-  auto* current = controller.GetLastCommittedEntry();
-  if (!current || !controller.CanGoBack()) {
-    return nullptr;
-  }
-  auto model = std::make_unique<ui::SimpleMenuModel>(this);
-  menu_disabled_commands_.clear();
-  const int index = controller.GetLastCommittedEntryIndex();
-  for (int i = index - 1; i >= 0 && i >= index - kHistoryLimit; --i) {
-    auto* entry = controller.GetEntryAtIndex(i);
-    if (!entry) {
-      continue;
-    }
-    const int command = kHistoryBase + static_cast<int>(history_actions_.size());
-    const auto title = gfx::ElideText(entry->GetTitleForDisplay(),
-                                      gfx::FontList(), 224, gfx::ELIDE_TAIL);
-    const auto& favicon = entry->GetFavicon();
-    if (favicon.valid && !favicon.image.IsEmpty()) {
-      model->AddItemWithIcon(command, title, ui::ImageModel::FromImage(favicon.image));
-    } else {
-      model->AddItem(command, title);
-    }
-    // A menu can outlive the tab, a split, or the navigation that opened
-    // it. Never apply an old offset to a new document or another pane.
-    history_actions_.push_back(base::BindOnce(
-        [](base::WeakPtr<TangentBrowserView> view, base::DictValue event,
-           base::WeakPtr<content::WebContents> page, int origin, int i, int id) {
-          if (!view || !page || view->NavTargetContents(event) != page.get()) {
-            return;
-          }
-          auto& history = page->GetController();
-          const auto* current = history.GetLastCommittedEntry();
-          if (!current || current->GetUniqueID() != origin ||
-              i >= history.GetLastCommittedEntryIndex()) {
-            return;
-          }
-          const auto* chosen = history.GetEntryAtIndex(i);
-          if (chosen && chosen->GetUniqueID() == id) {
-            history.GoToIndex(i);
-          }
-        }, view_->weak_factory_.GetWeakPtr(), event.Clone(),
-        contents->GetWeakPtr(), current->GetUniqueID(), i, entry->GetUniqueID()));
-  }
-  return model;
-}
-
-void TangentContextMenus::ShowBackHistory(base::DictValue event) {
-  auto model = BuildBackHistory(event);
-  if (model && model->GetItemCount()) {
-    RunContextMenu(std::move(model), false, event.FindBool("sidebar").value_or(false));
-  }
-}
-
 void TangentContextMenus::RunContextMenu(
     std::unique_ptr<ui::SimpleMenuModel> model,
-    bool multi_tab,
-    std::optional<bool> history_sidebar) {
-  if (!history_sidebar) {
-    history_actions_.clear();
-  }
+    bool multi_tab) {
   space_menu_runner_.reset();
   space_menu_model_.reset();
   if (!multi_tab) {
@@ -739,15 +667,7 @@ void TangentContextMenus::RunContextMenu(
             self->view_->OnNativeContextMenuClosed(executed);
           },
           GetWeakPtr()));
-  gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  if (history_sidebar) {
-    // Hang below the held arrow. Tuck the compact layout into the sidebar.
-    const auto bounds = view_->GetBoundsInScreen();
-    cursor.set_x(std::clamp(cursor.x() - (*history_sidebar ? 144 : 92),
-                            bounds.x() + 8,
-                            std::max(bounds.x() + 8, bounds.right() - 282)));
-    cursor.Offset(0, 18);
-  }
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
   space_menu_runner_->RunMenuAt(view_->GetWidget(), /*button_controller=*/nullptr,
                                 gfx::Rect(cursor, gfx::Size()),
                                 views::MenuAnchorPosition::kTopLeft,
@@ -1650,14 +1570,6 @@ void TangentContextMenus::OpenSavedPageSplit(
 
 void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
   menu_command_executed_ = true;
-  if (!history_actions_.empty() && command_id >= kHistoryBase &&
-      command_id < kHistoryBase + kHistoryLimit) {
-    const size_t index = command_id - kHistoryBase;
-    if (index < history_actions_.size() && history_actions_[index]) {
-      std::move(history_actions_[index]).Run();
-    }
-    return;
-  }
   if (multi_tab_menu_ && command_id >= kMultiTabCopy) {
     ExecuteMultiTabCommand(command_id);
     return;

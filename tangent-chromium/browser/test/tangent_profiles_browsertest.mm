@@ -5,7 +5,7 @@
 
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "tangent/browser/profile_directory.h"
-#include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::presentation_test {
@@ -343,21 +343,34 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const auto other = AddTab(host, false);
   SelectSpace(space);
   SelectTab(tab);
-  TangentContextMenus menus(*view_);
-  base::DictValue event;
-  event.Set("target", TabTargetJson(tab));
-  auto menu = menus.BuildBackHistory(event);
-  ASSERT_TRUE(menu);
-  ASSERT_EQ(menu->GetItemCount(), 2u);
-  EXPECT_EQ(menu->GetLabelAt(1), u"First");
+  TangentHistoryController history(view_);
+  const auto rows = history.BackEntries(page, 1, true);
+  ASSERT_EQ(rows.size(), 2u);
+  const auto& earlier = rows[1].GetDict();
+  ASSERT_TRUE(earlier.FindString("title"));
+  EXPECT_EQ(*earlier.FindString("title"), "First");
+  const auto id = earlier.FindInt("id");
+  ASSERT_TRUE(id);
+  auto send = [&](int request, std::optional<int> choice) {
+    base::DictValue event;
+    event.Set("type", "nav_history");
+    event.Set("target", TabTargetJson(tab));
+    event.Set("request", request);
+    if (choice) {
+      event.Set("entry_id", *choice);
+    }
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+  send(1, std::nullopt);
   SelectTab(other);
-  menu->ActivatedAt(1);
+  send(1, id);
   EXPECT_EQ(page->GetController().GetLastCommittedEntryIndex(), 2);
-  EXPECT_FALSE(menus.BuildBackHistory(event));
+  EXPECT_FALSE(page->GetController().GetPendingEntry());
   SelectTab(tab);
-  menu = menus.BuildBackHistory(event);
-  ASSERT_TRUE(menu);
-  menu->ActivatedAt(1);
+  send(2, std::nullopt);
+  send(1, id);
+  EXPECT_FALSE(page->GetController().GetPendingEntry());
+  send(2, id);
   ASSERT_TRUE(base::test::RunUntil([&] { return page->GetLastCommittedURL() == first; }));
   EXPECT_EQ(page->GetController().GetLastCommittedEntryIndex(), 0);
   EXPECT_TRUE(service_->Resolve(TabTarget(other)));

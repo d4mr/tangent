@@ -5,11 +5,17 @@
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_HISTORY_CONTROLLER_H_
 
 #include <string>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/values.h"
 #include "tangent/browser/ui/views/tangent_history_pager.h"
+
+namespace content {
+class WebContents;
+}
 
 namespace history {
 class QueryResults;
@@ -38,6 +44,12 @@ class TangentHistoryController {
   TangentHistoryController& operator=(const TangentHistoryController&) = delete;
   ~TangentHistoryController();
 
+  // A hold on Back reads only the originating pane's navigation stack.
+  // The view resolves the targeted pane again on release.
+  base::ListValue BackEntries(content::WebContents* page, int request,
+                              bool dark_background);
+  void ChooseBackEntry(content::WebContents* page, int request, int entry_id);
+
   // `generation` names the query; the push answering it echoes it.
   void HandleHistoryQuery(const std::string& text, uint64_t generation);
   // Loads the next older page of the panel's current query. A request for a
@@ -59,6 +71,11 @@ class TangentHistoryController {
                               history::QueryResults results);
 
   raw_ptr<TangentBrowserView> view_;
+
+  base::WeakPtr<content::WebContents> back_page_;
+  int back_request_ = 0;
+  int back_origin_ = 0;
+  std::vector<int> back_ids_;
 
   // Cancels the prior in-flight HistoryService query on each new query and on
   // panel close. `history_query_text_` is the panel's current search text,

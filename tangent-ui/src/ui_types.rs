@@ -659,6 +659,23 @@ pub struct PngImage {
     bytes: Vec<u8>,
 }
 
+// Decode once on receipt. Cloning the panel model shares the bitmap.
+pub(crate) fn read_icon<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<secant::prelude::Bitmap>, D::Error> {
+    let encoded = <String as serde::Deserialize>::deserialize(d)?;
+    if !encoded.is_ascii() || encoded.len() > 32768 || encoded.len() % 2 != 0 {
+        return Ok(None);
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>();
+    Ok(bytes
+        .ok()
+        .and_then(|b| secant::prelude::Bitmap::from_png(&b).ok()))
+}
+
 impl PngImage {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self { bytes }

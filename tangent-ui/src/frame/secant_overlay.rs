@@ -52,6 +52,7 @@ pub(crate) struct OverlayPaint {
     /// The command bar, while it is open.
     pub command_bar: Option<PaletteProjection>,
     /// The site menu, while it is open.
+    pub back_history: Option<super::secant_back_history::Menu>,
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
     pub(super) translation: Option<super::translation::Model>,
     /// Landing, while the space is empty.
@@ -213,6 +214,7 @@ impl OverlayPaint {
             && self.history.is_none()
             && self.prompts.as_ref().is_none_or(|prompts| prompts.keys().is_empty())
             && !self.peek_attached
+            && self.back_history.is_none()
             && self.site_menu.is_none()
             && self.translation.is_none()
     }
@@ -341,7 +343,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, translation: state.translation_panel.as_ref().map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -635,6 +637,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         }
     }
     root = root.child(agent_element(&overlay.agent));
+    if let (Some(menu), Some(host)) = (&overlay.back_history, &host) {
+        root = root.children(super::secant_back_history::element(cx, menu, host, overlay.width, overlay.height));
+    }
     if let (Some(menu), Some(host)) = (&overlay.site_menu, &host) {
         root = root.child(super::secant_site_menu::element(cx, menu, host));
     }
@@ -1067,6 +1072,7 @@ impl OverlayRoot {
             .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
             let panels = [
                 super::secant_onboarding::STAGE,
+                super::secant_back_history::PANEL,
                 super::secant_translation::PANEL,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
@@ -1603,6 +1609,16 @@ impl OverlayRoot {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
         let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) else { return false };
+        if let Some(request) = self.sidebar.as_ref().and_then(|host| host.back_request()) {
+            // Offer the release to the row first. A release in the gap, outside
+            // the menu or before the projection arrives ends the hold too.
+            self.ui.input(input);
+            self.settle(true);
+            if kind == 1 && button == 0 && let Some(host) = &self.sidebar {
+                host.request(secant_sidebar::RootRequest::FinishBackHistory { request, entry_id: None });
+            }
+            return true;
+        }
         let onboarding = self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some();
         if let Input::Scroll { x, y, dx, dy, phase, .. } = input {
             // Modal surfaces own the wheel. An open picker blocks scrolling
@@ -1774,6 +1790,12 @@ impl OverlayRoot {
     /// One host key event; whether a surface took it. An unclaimed printable
     /// key-down is offered as typed text.
     pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
+        if is_down && matches!(name, "escape" | "tab-selection-escape")
+            && let Some(host) = &self.sidebar && let Some(request) = host.back_request()
+        {
+            host.request(secant_sidebar::RootRequest::FinishBackHistory { request, entry_id: None });
+            return true;
+        }
         if self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some() {
             // The native local monitor offers Escape to sidebar selection
             // first. Leave that probe unclaimed so the real key reaches us.
@@ -2254,6 +2276,7 @@ mod tests {
             top_bar: None,
             prompts: None,
             command_bar: None,
+            back_history: None,
             site_menu: None,
             translation: None,
             landing: None,

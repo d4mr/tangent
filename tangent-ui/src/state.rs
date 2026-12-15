@@ -1523,6 +1523,7 @@ pub struct WindowState {
     /// nav cluster dims and ignores clicks when false).
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub(crate) back_history: crate::frame::secant_back_history::BackHistory,
     /// Page theme color (<meta name=theme-color>) tinting the URL strip so it
     /// reads as the top of the page; None -> neutral viewport-top tone.
     pub url_bar_color: Option<Hsla>,
@@ -1799,6 +1800,7 @@ impl WindowState {
             security_level: SecurityLevel::Neutral,
             can_go_back: false,
             can_go_forward: false,
+            back_history: Default::default(),
             url_bar_color: None,
             palette_suggestions: Vec::new(),
             palette_query_generation: 0,

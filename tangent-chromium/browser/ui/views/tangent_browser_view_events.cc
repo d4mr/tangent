@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
+#include "base/json/json_writer.h"
 #include "base/task/bind_post_task.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
@@ -15,6 +16,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
+#include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -1192,12 +1194,22 @@ content::WebContents* TangentBrowserView::NavTargetContents(
 }
 
 void TangentBrowserView::OnEventNavHistory(const base::DictValue& event) {
-  // Native tracking runs a nested loop. Enter it after Secant dispatch.
-  if (ParseTabTarget(event) && NavTargetContents(event)) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowBackHistory,
-                                  context_menus_->GetWeakPtr(), event.Clone()));
+  const auto request = event.FindInt("request");
+  if (!history_controller_ || !request || *request <= 0 ||
+      !ParseTabTarget(event)) {
+    return;
   }
+  auto* page = NavTargetContents(event);
+  if (event.Find("entry_id")) {
+    if (auto id = event.FindInt("entry_id")) {
+      history_controller_->ChooseBackEntry(page, *request, *id);
+    }
+    return;
+  }
+  const auto rows = history_controller_->BackEntries(
+      page, *request, event.FindBool("dark").value_or(false));
+  SetBackHistoryGpuiMac(gpui_handle_, *request,
+                        base::WriteJson(rows).value_or("[]"));
 }
 
 void TangentBrowserView::OnEventNavBack(const base::DictValue& event) {

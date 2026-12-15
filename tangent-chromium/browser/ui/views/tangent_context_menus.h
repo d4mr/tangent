@@ -12,7 +12,6 @@
 #include <string>
 #include <vector>
 
-#include "base/values.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
@@ -48,9 +47,6 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   TangentContextMenus& operator=(const TangentContextMenus&) = delete;
   ~TangentContextMenus() override;
 
-  void ShowBackHistory(base::DictValue event);
-  std::unique_ptr<ui::SimpleMenuModel> BuildBackHistory(
-      const base::DictValue& event);
   void ShowDownloadMenu(TangentDownloadsController::FileMenu menu);
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(workspace::SavedTarget target);
@@ -100,8 +96,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
 
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
   void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model,
-                      bool multi_tab = false,
-                      std::optional<bool> history_sidebar = std::nullopt);
+                      bool multi_tab = false);
   // A split tab's menu: the split's own items, then a submenu per pane. Whether
   // `contents` was in a split.
   bool ShowSplitContextMenu(const workspace::TabTarget& command,
@@ -141,7 +136,6 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   base::OnceCallback<void(TangentDownloadsController::FileAction)>
       download_action_;
   bool menu_command_executed_ = false;
-  std::vector<base::OnceClosure> history_actions_;
   std::string menu_target_space_id_;
   workspace::ProfileKey menu_target_space_profile_key_;
   std::optional<workspace::SavedTarget> menu_target_saved_;

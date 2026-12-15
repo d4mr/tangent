@@ -23,7 +23,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Source {
-    #[serde(default, deserialize_with = "read_icon")]
+    #[serde(default, deserialize_with = "crate::ui_types::read_icon")]
     pub icon: Option<secant::prelude::Bitmap>,
     pub browser: String,
     pub name: String,
@@ -32,22 +32,6 @@ pub struct Source {
     pub sessions: bool,
 }
 
-// Decode once on receipt. Cloning the panel model shares the bitmap.
-fn read_icon<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<secant::prelude::Bitmap>, D::Error> {
-    let encoded = String::deserialize(d)?;
-    if !encoded.is_ascii() || encoded.len() > 32768 || encoded.len() % 2 != 0 {
-        return Ok(None);
-    }
-    let bytes = (0..encoded.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
-        .collect::<Result<Vec<_>, _>>();
-    Ok(bytes
-        .ok()
-        .and_then(|b| secant::prelude::Bitmap::from_png(&b).ok()))
-}
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Group {
     #[serde(default)]

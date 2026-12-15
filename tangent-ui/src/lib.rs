@@ -2675,6 +2675,13 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
 }
 
 ffi_window_setter! {
+    /// Previous entries for a single hold of Back, newest first.
+    fn tangent_gpui_window_set_back_history(request: i32, rows: *const c_char) => |state| {
+        state.back_history.receive(request, &c_str_to_string(rows))
+    }
+}
+
+ffi_window_setter! {
     /// Update a window's nav-cluster state (active tab's back/forward stack).
     fn tangent_gpui_window_set_nav_state(can_go_back: bool, can_go_forward: bool) => |state| {
         let changed = state.can_go_back != can_go_back || state.can_go_forward != can_go_forward;
@@ -4085,8 +4092,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0xfee8_0be8_d369_9676,
-    0x8db3_e4c1_3ef1_f062,
+    0x7313_a114_3906_ca26,
+    0x9b89_dcc1_6062_7468,
 ];
 
 #[cfg(test)]

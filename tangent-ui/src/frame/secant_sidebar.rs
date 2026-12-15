@@ -152,6 +152,8 @@ pub(crate) struct Host {
 /// What the chrome asks of the frame's root, which owns the window's machinery.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RootRequest {
+    OpenBackHistory { target: crate::state::TabTarget, anchor: (f32, f32), sidebar: bool, dark: bool },
+    FinishBackHistory { request: i32, entry_id: Option<i32> },
     Command(Command),
     /// Switch to this space, as a pick on the rail does.
     SwitchSpace(uuid::Uuid),
@@ -750,6 +752,10 @@ impl Host {
     /// The side DevTools is docked on, as the dock menu is told.
     pub(super) fn dock_side(&self) -> crate::devtools_dock::DockSide {
         self.state.borrow().devtools_dock.side
+    }
+
+    pub(super) fn back_request(&self) -> Option<i32> {
+        self.state.borrow().back_history.menu.as_ref().map(|menu| menu.request)
     }
 
     pub(super) fn request(&self, request: RootRequest) {
@@ -2786,8 +2792,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             if bar.back {
                 b = b.on_press(nav_emit(NavVerb::Back));
                 if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
-                    let history = host.clone();
-                    b = b.on_hold(move |_| history.emit(HostEvent::NavHistory { target: target.clone(), sidebar: true }));
+                    b = b.on_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
                 }
             }
             El::from(b).key("sidebar-back")

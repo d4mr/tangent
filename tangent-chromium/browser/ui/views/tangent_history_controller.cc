@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -17,10 +18,14 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
-#include "url/gurl.h"
-
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_favicon_controller.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
+#include "url/gurl.h"
 
 namespace tangent {
 
@@ -28,6 +33,76 @@ TangentHistoryController::TangentHistoryController(TangentBrowserView* view)
     : view_(view) {}
 
 TangentHistoryController::~TangentHistoryController() = default;
+
+base::ListValue TangentHistoryController::BackEntries(
+    content::WebContents* page,
+    int request,
+    bool dark_background) {
+  back_page_.reset();
+  back_ids_.clear();
+  base::ListValue rows;
+  if (!page || TangentContentEngine::IsCarrier(page)) {
+    return rows;
+  }
+  auto& nav = page->GetController();
+  auto* current = nav.GetLastCommittedEntry();
+  if (!current || !nav.CanGoBack()) {
+    return rows;
+  }
+  back_page_ = page->GetWeakPtr();
+  back_request_ = request;
+  back_origin_ = current->GetUniqueID();
+  for (int i = nav.GetLastCommittedEntryIndex() - 1;
+       i >= 0 && rows.size() < 10; --i) {
+    auto* entry = nav.GetEntryAtIndex(i);
+    if (!entry) {
+      break;
+    }
+    base::DictValue row;
+    row.Set("id", entry->GetUniqueID());
+    row.Set("title",
+            base::UTF16ToUTF8(entry->GetTitleForDisplay().substr(0, 512)));
+    const auto& favicon = entry->GetFavicon();
+    if (favicon.valid && !favicon.image.IsEmpty()) {
+      const auto png = FaviconPngForAppearance(favicon.image, dark_background);
+      row.Set("icon", base::HexEncode(png));
+    }
+    back_ids_.push_back(entry->GetUniqueID());
+    rows.Append(std::move(row));
+  }
+  return rows;
+}
+
+void TangentHistoryController::ChooseBackEntry(content::WebContents* page,
+                                              int request,
+                                              int entry_id) {
+  if (request != back_request_ || !back_page_) {
+    return;
+  }
+  const auto source = back_page_;
+  back_page_.reset();
+  if (source.get() != page) {
+    return;
+  }
+  auto& nav = page->GetController();
+  auto* current = nav.GetLastCommittedEntry();
+  if (!current || current->GetUniqueID() != back_origin_) {
+    return;
+  }
+  int index = nav.GetLastCommittedEntryIndex();
+  for (int offered : back_ids_) {
+    if (--index < 0) {
+      return;
+    }
+    if (offered == entry_id) {
+      auto* entry = nav.GetEntryAtIndex(index);
+      if (entry && entry->GetUniqueID() == entry_id) {
+        nav.GoToIndex(index);
+      }
+      return;
+    }
+  }
+}
 
 void TangentHistoryController::RebindProfile(Profile* profile) {
   const std::string profile_key =

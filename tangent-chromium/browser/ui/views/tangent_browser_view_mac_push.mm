@@ -1121,6 +1121,13 @@ void SetInstalledExtensionsGpuiMac(
       developer_mode);
 }
 
+void SetBackHistoryGpuiMac(uintptr_t handle,
+                           int request,
+                           const std::string& rows) {
+  CallWindow(handle, &TangentGpuiApi::window_set_back_history, request,
+             rows.c_str());
+}
+
 void SetBrowserSettingsJsonGpuiMac(uintptr_t handle, const std::string& json) {
   if (!g_api.window_set_browser_settings_json || handle == 0) {
     return;

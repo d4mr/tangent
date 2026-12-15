@@ -99,6 +99,7 @@ pub(crate) mod secant_rename;
 pub(crate) mod secant_settings;
 pub(crate) mod secant_sidebar;
 pub(crate) mod secant_sidebar_edge;
+pub(crate) mod secant_back_history;
 pub(crate) mod secant_site_menu;
 pub(crate) mod secant_space_draft;
 pub(crate) mod secant_surfaces;
@@ -494,6 +495,12 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command),
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space),
             secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate),
+            secant_sidebar::RootRequest::OpenBackHistory { target, anchor, sidebar, dark } => {
+                self.open_back_history(target, anchor, sidebar, dark);
+            }
+            secant_sidebar::RootRequest::FinishBackHistory { request, entry_id } => {
+                self.finish_back_history(request, entry_id);
+            }
             secant_sidebar::RootRequest::ToggleSiteMenu => {
                 self.state.borrow_mut().site_menu_from_lock = false;
                 self.toggle_site_menu_held();
@@ -859,6 +866,7 @@ impl BrowserFrame {
     /// wake while only a hold is running, nothing once all of it has settled.
     pub(crate) fn advance_unseen(&mut self) -> SurfaceReport {
         self.step_motion();
+        self.sync_back_history();
         self.sync_site_menu();
         let frame = self.advance_frame();
         let transients = self
@@ -1543,7 +1551,8 @@ impl BrowserFrame {
     /// Closes the transient UI without a word to the host about the popup.
     fn end_transient_ui(&mut self) {
         let translation = self.state.borrow_mut().translation_panel.take();
-        let was_open = self.site_menu.close() || self.extension_popup.is_some() || translation.is_some();
+        let back_history = self.state.borrow_mut().back_history.menu.take();
+        let was_open = self.site_menu.close() || self.extension_popup.is_some() || translation.is_some() || back_history.is_some();
         self.extension_pending_id = None;
         self.extension_popup = None;
         self.extension_popup_placed.close();
