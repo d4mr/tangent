@@ -38,6 +38,26 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_viz_test_recording_is_unavailable_to_production(self):
+        rows = self.compile("components/viz/host/host_frame_sink_manager.cc", """
+            namespace viz::mojom {
+            struct FrameSinkManager {
+              void CreateMetricsRecorderForTest();
+              void GetPresentedFrameCount();
+            };
+            }
+            void Sample(viz::mojom::FrameSinkManager& manager) {
+              manager.CreateMetricsRecorderForTest();
+              manager.GetPresentedFrameCount();
+            }
+        """)
+        # Chromium's existing test helper is fine. A new production call is not.
+        self.assertFalse(contracts.collect(rows, {})[-1])
+        changed = {"components/viz/host/host_frame_sink_manager.cc": {9, 10}}
+        failures = contracts.collect(rows, changed)[-1]
+        self.assertEqual(len(failures), 1)
+        self.assertIn(":9: Viz test recording", failures[0])
+
     def test_download_history_accessor_does_not_load_history(self):
         source = """
             struct DownloadCoreService { void GetDownloadHistory(); void InitializeHistory(); };

@@ -78,6 +78,11 @@ def collect(rows, changed):
                 classified.add(method)
 
         if kind in ("call", "reference") and (owned or added):
+            # The Mojo bindings exist in production, but invoking the recorder
+            # requires EnableVizTestApis and terminates an ordinary browser.
+            if name in {"viz::mojom::FrameSinkManager::CreateMetricsRecorderForTest",
+                        "viz::HostFrameSinkManager::GetFrameSinksMetricsRecorderForTest"}:
+                failures.append(f"{location}: Viz test recording is unavailable in production")
             if (caller.startswith("tangent::TangentDownloadsController::") and
                     name == "DownloadCoreService::GetDownloadHistory"):
                 failures.append(f"{location}: use InitializeHistory to load deferred downloads")
