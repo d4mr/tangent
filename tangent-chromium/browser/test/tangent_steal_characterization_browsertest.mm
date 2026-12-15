@@ -31,7 +31,6 @@
 #include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -95,7 +94,16 @@ IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
   // Never activated, never displayed: the NSView has no window.
   EXPECT_EQ([inactive_view window], nil);
 
+  BrowserView* host_view = BrowserView::GetBrowserViewForBrowser(host);
+  ASSERT_NE(host_view, nullptr);
+  host_view->InvalidateLayout();
+  ASSERT_TRUE(host_view->needs_layout());
+
   model->ActivateTabAt(1);
+
+  // Hidden hosts never present Chromium's native toolbar/infobars/split view;
+  // UpdateUIForContents must not force a synchronous layout sweep on switch.
+  EXPECT_TRUE(host_view->needs_layout());
 
   // With the seam (ShouldBindActiveContentsToBrowserView) the hidden host's
   // BrowserView never binds — the NSView stays parentless.
@@ -110,14 +118,6 @@ IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
 
   // The previously active tab remains unbound (it never was).
   EXPECT_EQ([ContentsNSView(model->GetWebContentsAt(0)) window], nil);
-
-  // Hidden hosts never present Chromium's native toolbar; UpdateToolbar and
-  // UpdateUIForContents short-circuit without laying out ToolbarView.
-  BrowserView* host_view = BrowserView::GetBrowserViewForBrowser(host);
-  ASSERT_NE(host_view, nullptr);
-  if (ToolbarView* toolbar = host_view->toolbar()) {
-    EXPECT_TRUE(toolbar->bounds().IsEmpty());
-  }
 }
 
 class TangentNoHoverThumbnailsTest : public TangentStealCharacterizationTest {
