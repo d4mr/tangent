@@ -38,6 +38,7 @@ tests=(
     TangentWorkspacePresentationTest.NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab
     TangentWorkspacePresentationTest.IncognitoViewportCreatesAndClosesASplit
     TangentPeekPageCommandTest.SplitUsesThisWindowsLastSingleTab
+    TangentPeekPageCommandTest.TranslateReopensOnThePeekAndUsesOriginalText
 )
 filter="$(IFS=:; echo "${tests[*]}")"
 results="$(mktemp)"

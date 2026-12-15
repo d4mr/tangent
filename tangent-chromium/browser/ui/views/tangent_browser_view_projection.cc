@@ -108,6 +108,7 @@ void TangentBrowserView::SyncZoomToGpui() {
   const std::optional<AttachedPeek> peek = AttachedPeekPage();
   content::WebContents* active =
       peek ? peek->contents.get() : EffectiveActiveWebContents();
+  SetTranslationGpuiMac(gpui_handle_, active, peek.has_value());
   zoom::ZoomController* controller =
       active ? zoom::ZoomController::FromWebContents(active) : nullptr;
   if (controller != zoom_controller_observation_.GetSource()) {

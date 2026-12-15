@@ -1429,6 +1429,8 @@ pub struct WindowState {
     /// Zoom percent of the page this viewport shows (host-pushed). 100 =
     /// default (no indicator).
     pub zoom_percent: i32,
+    /// Opaque document receipt and whether the translated page is a Peek.
+    pub translation: Option<(String, bool)>,
     /// Whether that page is the attached Peek's (host-pushed with the
     /// percent): its indicator is then the Peek bar's, and the window bar,
     /// whose page is behind the Peek, shows none.
@@ -1756,6 +1758,7 @@ impl WindowState {
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),
             zoom_percent: 100,
+            translation: None,
             zoom_on_peek: false,
             page_engine: PageEngine::Chromium,
             about_open: false,

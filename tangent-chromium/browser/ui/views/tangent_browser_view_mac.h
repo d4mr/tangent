@@ -22,6 +22,10 @@
 
 class GURL;
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace gfx {
 class RectF;
 }  // namespace gfx
@@ -842,6 +846,10 @@ void SetNavStateGpuiMac(uintptr_t handle,
 void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
                                       bool loading,
                                       bool is_reload);
+// Project the translation of the same page that receives page commands.
+void SetTranslationGpuiMac(uintptr_t handle,
+                           content::WebContents* page,
+                           bool on_peek);
 // Per-site zoom indicator: the zoom percent of the page this viewport shows
 // (100 = no indicator), and whether that page is the attached Peek's (its
 // indicator is the Peek bar's). GPUI shows a small pill when percent != 100.

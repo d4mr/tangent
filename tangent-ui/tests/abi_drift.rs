@@ -26,8 +26,8 @@ const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xd9f6_2840_49ad_788c;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8c47_69fd_37c1_3b43;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xaf8c_e448_2c46_70bd;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xade3_0d01_63d8_226c;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x4131_ff28_24bb_f42c;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x2c9e_3aba_bbe1_645a;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -619,7 +619,10 @@ fn header_declares_exactly_the_exported_symbols() {
 #[test]
 fn release_dylib_exports_every_exact_unmangled_symbol() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dylib = manifest.join("target/release/libtangent_ui.dylib");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest.join("target"));
+    let dylib = target.join("release/libtangent_ui.dylib");
     assert!(
         dylib.is_file(),
         "missing release dylib at {}. Build the artifact under test first: \

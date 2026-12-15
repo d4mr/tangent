@@ -84,6 +84,7 @@ struct BarFacts {
     address: String,
     marker: Option<KitMarker>,
     zoom: i32,
+    translation: Option<String>,
     copied_ago: Option<f64>,
 }
 
@@ -167,6 +168,7 @@ impl PeekModel {
                 address: bar.address,
                 marker: bar.page.marker.map(kit_marker),
                 zoom: bar.zoom,
+                translation: state.translation.as_ref().filter(|(_, peek)| *peek).map(|(id, _)| id.clone()),
                 copied_ago: frame.copied_ago.filter(|ago| *ago < super::secant_top_bar::COPIED_FOR),
             }
         });
@@ -313,7 +315,8 @@ fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -
     });
     // With no right cluster, a mirror of the nav cluster keeps the address
     // centred; the zoom chip sits at its trailing edge, inside its width.
-    let mirror = row().key("peek-mirror").width(92.0).height(28.0).align(Align::Center).justify(Justify::End).children(zoom);
+    let translation = facts.translation.as_deref().map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
+    let mirror = row().key("peek-mirror").width(92.0).height(28.0).align(Align::Center).justify(Justify::End).children(translation).children(zoom);
     row()
         .key("peek-toolbar")
         .fill_width()

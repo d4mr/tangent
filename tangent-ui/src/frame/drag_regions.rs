@@ -113,7 +113,7 @@ pub(crate) mod probe_keys {
     pub(crate) const SIDEBAR: &str = "drag-sidebar";
     /// The kit's parts: the probe-keyed element they sit in, their kit key,
     /// and the probe each is part of (several make one probe: their union).
-    pub(crate) const KIT_PARTS: [(&str, &str, &str); 11] = [
+    pub(crate) const KIT_PARTS: [(&str, &str, &str); 12] = [
         (SIDEBAR, secant_kit::chrome::SIDEBAR_BODY, SCROLL_VIEWPORT),
         (TOP_BAR, "gutter", GUTTER),
         (TOP_BAR, "toolbar", STRIP),
@@ -122,6 +122,7 @@ pub(crate) mod probe_keys {
         (TOP_BAR, "reload", NAV_CLUSTER),
         (TOP_BAR, "site-settings", RIGHT_CLUSTER),
         (TOP_BAR, "zoom", RIGHT_CLUSTER),
+        (TOP_BAR, super::super::secant_top_bar::TRANSLATION_BUTTON, RIGHT_CLUSTER),
         // The app's split button, last in the bar's end cluster.
         (TOP_BAR, super::super::secant_top_bar::SPLIT_BUTTON, RIGHT_CLUSTER),
         // A split pane's close button, after it.

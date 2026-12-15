@@ -3,6 +3,10 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/auto_reset.h"
+#include "base/no_destructor.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+
 namespace tangent::presentation_test {
 
 // peek.md "Command routing": page commands prefer the viewport's attached Peek.
@@ -241,6 +245,107 @@ protected:
 
   std::vector<PushedSurface> pushed_surfaces_;
 };
+
+// Drive the production command and renderer, substituting only the system
+// translator so the test needs neither installed models nor a download.
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       TranslateReopensOnThePeekAndUsesOriginalText) {
+  if (@available(macOS 15, *)) {
+  } else {
+    GTEST_SKIP() << "Apple Translation requires macOS 15";
+  }
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  ASSERT_TRUE(
+      content::ExecJs(peek.anchor, "document.body.textContent = 'anchor'"));
+  ASSERT_TRUE(content::ExecJs(peek.peek, R"JS(
+    document.body.innerHTML =
+        '<p> Hola </p><span>mundo</span><code>code</code><input value="private">';
+  )JS"));
+
+  // First exercise the actual Swift popover. Dismissal must leave the
+  // page alone and release the request so the same command can run again.
+  NSMutableArray<NSPopover*>* panels = [NSMutableArray array];
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+  id observer = [center addObserverForName:NSPopoverDidShowNotification
+                                    object:nil
+                                     queue:nil
+                                usingBlock:^(NSNotification* note) {
+                                  [panels addObject:note.object];
+                                }];
+  view_->OnGpuiEvent(TypedEvent("translate_page"));
+  const bool shown = base::test::RunUntil([&] { return panels.count > 0; });
+  [center removeObserver:observer];
+  ASSERT_TRUE(shown);
+  NSPopover* panel = panels.firstObject;
+  EXPECT_TRUE(panel.shown);
+  EXPECT_EQ(panel.behavior, NSPopoverBehaviorTransient);
+  NSWindow* parent = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  EXPECT_FALSE(parent.attachedSheet);
+  [panel close];
+  ASSERT_TRUE(base::test::RunUntil([&] { return !panel.shown; }));
+  EXPECT_EQ(
+      " Hola ",
+      content::EvalJs(peek.peek, "document.querySelector('p').textContent"));
+
+  auto& api = gpui_bridge_internal::g_api;
+  static base::NoDestructor<std::string> receipt;
+  receipt->clear();
+  base::AutoReset<decltype(api.window_set_translation)> capture(
+      &api.window_set_translation, +[](void*, const char* id, bool on_peek) {
+        if (on_peek) {
+          *receipt = id;
+        }
+      });
+  base::AutoReset<decltype(api.translate_page)> translate(
+      &api.translate_page, +[](void*, const char* input, void* context,
+                               void (*done)(void*, const char*)) {
+        const std::string json(input);
+        EXPECT_NE(json.find(R"("Hola")"), std::string::npos);
+        EXPECT_EQ(json.find("anchor"), std::string::npos);
+        EXPECT_EQ(json.find("Hello"), std::string::npos);
+        EXPECT_EQ(json.find("private"), std::string::npos);
+        EXPECT_EQ(json.find("code"), std::string::npos);
+        if (json.find(R"("pair")") == std::string::npos) {
+          done(
+              context,
+              R"({"pair":{"source":"es","target":"en"},"values":["Hello","world"]})");
+        } else if (json.find(R"("en")") != std::string::npos) {
+          done(
+              context,
+              R"({"pair":{"source":"es","target":"fr"},"values":["Bonjour","monde"]})");
+        } else {
+          EXPECT_NE(json.find(R"("fr")"), std::string::npos);
+          done(context, R"({"restore":true})");
+        }
+      });
+
+  view_->OnGpuiEvent(TypedEvent("translate_page"));
+  ASSERT_TRUE(base::test::RunUntil([] { return !receipt->empty(); }));
+  EXPECT_EQ(
+      " Hello ",
+      content::EvalJs(peek.peek, "document.querySelector('p').textContent"));
+  const std::string first = *receipt;
+  const auto click = [&](const std::string& id) {
+    view_->OnGpuiEvent(EventJson(
+        base::DictValue().Set("type", "translate_page").Set("receipt", id)));
+  };
+  click(first);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !receipt->empty() && *receipt != first; }));
+  EXPECT_EQ(
+      " Bonjour ",
+      content::EvalJs(peek.peek, "document.querySelector('p').textContent"));
+  ASSERT_TRUE(content::ExecJs(
+      peek.peek, "document.querySelector('span').firstChild.data = 'edited'"));
+  click(*receipt);
+  ASSERT_TRUE(base::test::RunUntil([] { return receipt->empty(); }));
+  EXPECT_EQ(" Hola editedcode",
+            content::EvalJs(peek.peek, "document.body.textContent"));
+  EXPECT_EQ("anchor",
+            content::EvalJs(peek.anchor, "document.body.textContent"));
+  ExpectSystemInvariants();
+}
 
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
                        SplitUsesThisWindowsLastSingleTab) {

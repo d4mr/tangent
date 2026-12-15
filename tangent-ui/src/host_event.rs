@@ -291,7 +291,12 @@ pub enum HostEvent {
         target: TabTarget,
     },
     PipToggle,
-    TranslatePage,
+    TranslatePage {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorRect>,
+    },
     /// Signed inset in points. Positive opens the left side, negative the right.
     SplitPreview { offset: i32 },
     ZoomReset,

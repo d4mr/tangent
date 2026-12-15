@@ -4036,7 +4036,18 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
     )
 }
 
-/// Present the system sheet independently of any borrowed frame state.
+ffi_window_setter! {
+    /// Only the currently presented document can supply a translation action.
+    fn tangent_gpui_window_set_translation(receipt: *const c_char, on_peek: bool) => |state| {
+        let receipt = unsafe { c_str_to_string(receipt) };
+        let translation = (!receipt.is_empty()).then_some((receipt, on_peek));
+        let changed = state.translation != translation;
+        state.translation = translation;
+        changed
+    }
+}
+
+/// Present the translation popover independently of any borrowed frame state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_translate_page(
     parent: *mut c_void,
@@ -4075,8 +4086,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0xaf8c_e448_2c46_70bd,
-    0xade3_0d01_63d8_226c,
+    0x4131_ff28_24bb_f42c,
+    0x2c9e_3aba_bbe1_645a,
 ];
 
 #[cfg(test)]

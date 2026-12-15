@@ -909,9 +909,13 @@ void tangent_gpui_window_set_installed_extensions(
 void tangent_gpui_window_set_browser_settings_json(void* window,
                                                    const char* json);
 
-/* Show the system translation sheet on the supplied NSWindow. The input
- * JSON string array is copied synchronously. On the main thread, done is
- * called exactly once with a borrowed JSON array or NULL for cancellation. */
+/* The active document's translation receipt, empty for original text. */
+void tangent_gpui_window_set_translation(void* window, const char* receipt,
+                                         bool on_peek);
+
+/* Present original strings, optional applied language pair and button anchor.
+ * Exactly one main-thread reply with the new pair and values, a restore
+ * request, or NULL for cancellation. JSON is borrowed only during each call. */
 void tangent_gpui_translate_page(void* parent, const char* json, void* context,
                                  void (*done)(void*, const char*));
 
@@ -1600,6 +1604,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_palette_suggestions) \
   X(window_set_extension_actions) \
   X(window_set_installed_extensions) \
+  X(window_set_translation) \
   X(translate_page) \
   X(window_set_browser_settings_json) \
   X(window_set_media) \

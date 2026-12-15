@@ -490,7 +490,7 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::SaveTab => Glyph::BookmarkAdd,
         Command::CloseTab => Glyph::Close,
         Command::FindInPage => Glyph::Search,
-        Command::TranslatePage => Glyph::Globe,
+        Command::TranslatePage => Glyph::Translate,
         Command::Reload => Glyph::Reload,
         Command::Print => Glyph::Printer,
         Command::NewWindow => Glyph::WindowNew,

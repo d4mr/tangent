@@ -108,6 +108,7 @@ pub(crate) struct TopBarModel {
     pub marker_interactive: bool,
     /// The page's zoom in percent; the chip shows when it is not 100.
     pub zoom: i32,
+    pub translation: Option<String>,
     pub pinned: Vec<Pinned>,
     pub surface: StripSurface,
     /// True when the strip caps the empty-space Landing card (as opposed to
@@ -342,6 +343,7 @@ impl TopBarModel {
             marker: bar.page.marker.map(kit_marker),
             marker_interactive: bar.marker_interactive,
             zoom: bar.zoom,
+            translation: state.translation.as_ref().filter(|(_, peek)| !peek && bar.page_shown).map(|(id, _)| id.clone()),
             pinned: bar
                 .pinned_actions
                 .into_iter()
@@ -625,6 +627,9 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
         if has_site {
             add(BTN);
         }
+        if model.translation.is_some() {
+            add(BTN);
+        }
         if model.webkit {
             add(WEBKIT_W);
         }
@@ -674,6 +679,22 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
     let show_copy = address_room >= MIN_ADDRESS_WITH_COPY - 0.5;
 
     BarBudget { max_pinned, show_copy, show_zoom, show_split }
+}
+
+pub(crate) const TRANSLATION_BUTTON: &str = "page-translation";
+
+pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, receipt: &str, compact: bool) -> El {
+    let host = host.clone();
+    let receipt = receipt.to_owned();
+    toolbar_button(cx, Glyph::Translate, "Page translated • Change language or show original")
+        .key(TRANSLATION_BUTTON)
+        .active(true)
+        .compact(compact)
+        .on_press(move |act| {
+            let anchor = act.pressed_at().map(|(x, y)| AnchorRect { x: x - 12., y: y - 12., w: 24., h: 24. });
+            host.emit(HostEvent::TranslatePage { receipt: Some(receipt.clone()), anchor });
+        })
+        .into()
 }
 
 /// The bar for `model`, its presses acting through `host`: the gutter and
@@ -765,6 +786,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         if model.page_shown {
             bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
         }
+    }
+    if let Some(receipt) = &model.translation {
+        bar = bar.trailing(with_strip_theme(cx, &|cx| translation_button(cx, host, receipt, false)));
     }
     if model.webkit {
         bar = bar.trailing(with_strip_theme(cx, &|_| webkit_chip(host)));
@@ -1174,6 +1198,33 @@ mod tests {
         ui.frame_at(100.0, 32.0, 6.0);
         assert_eq!(*observed.borrow(), Some(crimson), "tab switch must cut immediately");
         assert!(!ui.animating(), "tab switch must NOT animate");
+    }
+
+    #[test]
+    fn translation_button_follows_the_document_in_both_bar_layouts() {
+        use super::TRANSLATION_BUTTON;
+        fn translated(state: &mut WindowState) {
+            state.translation = Some(("document-a".into(), false));
+        }
+        fn sidebar(state: &mut WindowState) {
+            translated(state);
+            state.sidebar_url_bar = true;
+        }
+        for seed in [translated as fn(&mut WindowState), sidebar] {
+            let mut cx = SecantDriver::mount_product(seed);
+            let [x, y, w, h] = cx.rect_of_key(TRANSLATION_BUTTON).expect("translated page action");
+            let (x, y) = (x + w / 2., y + h / 2.);
+            take_events();
+            cx.mouse(2, x, y, u32::MAX, 0, 0);
+            cx.mouse(0, x, y, 0, 0, 1);
+            cx.mouse(1, x, y, 0, 0, 1);
+            let events = take_events();
+            assert!(events.iter().any(|e| e.contains("translate_page") && e.contains("document-a")), "{events:?}");
+        }
+        let mut cx = SecantDriver::mount_product(|state: &mut WindowState| {
+            state.translation = Some(("peek".into(), true));
+        });
+        assert!(cx.rect_of_key(TRANSLATION_BUTTON).is_none());
     }
 
     /// Top bar exposes a direct Mute/Unmute browser control whenever the active

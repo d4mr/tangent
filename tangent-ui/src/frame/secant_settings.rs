@@ -2454,7 +2454,7 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             rows(&craft, 14., [setting_row("Translate Page",
                 "On macOS 15 or later, choose Translate Page in the Command Bar. Apple identifies the language on this Mac. You can decline any language pack download. Installed packs use disk space and work offline.",
                 el())]),
-            Some("Run Translate Page again to show the original text."),
+            Some("Use the translation icon or reopen Translate Page to change languages or show the original."),
         ))
         .child(group(
             Some("Data & Permissions"),

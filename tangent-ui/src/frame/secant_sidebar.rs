@@ -2868,6 +2868,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
                     .key(probe_keys::SIDEBAR_NAV_CLUSTER)
                     .gap(1.0)
                     .align(Align::Center)
+                    .children(bar.translation.as_deref().map(|id| super::secant_top_bar::translation_button(cx, host, id, true)))
                     .child(back_btn)
                     .child(fwd_btn)
                     .child(reload_btn),
