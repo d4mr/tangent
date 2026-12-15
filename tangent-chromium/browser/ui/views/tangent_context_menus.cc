@@ -5,10 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
-#include "ui/base/models/image_model.h"
-#include "ui/gfx/text_elider.h"
 #include <set>
 
 #include "chrome/browser/ui/browser_commands.h"
@@ -16,8 +12,12 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/models/image_model.h"
+#include "ui/gfx/text_elider.h"
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"

@@ -19,7 +19,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(source && profile);
   const auto key = profile->GetBaseName().AsUTF8Unsafe();
   base::test::TestFuture<Status> created;
-  service_->CreateDetachedSpace(there, key, "Empty", "", created.GetCallback());
+  service_->CreateDetachedSpace(there, key, "Empty", "phosphor:planet",
+                                created.GetCallback());
   ASSERT_EQ(created.Get(), Status::kOk);
   auto* old_bridge = TangentSavedTabBridge::GetForProfile(source->GetProfile());
   auto* new_bridge = TangentSavedTabBridge::GetForProfile(profile);
@@ -96,8 +97,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectTab(tab);
   auto* original = service_->Resolve(TabTarget(tab)).contents.get();
   base::test::TestFuture<Status> created;
-  service_->CreateDetachedSpace(destination, profile_key_, "Empty", "",
-                                created.GetCallback());
+  service_->CreateDetachedSpace(destination, profile_key_, "Empty",
+                                "phosphor:planet", created.GetCallback());
   ASSERT_EQ(created.Get(), Status::kOk);
   service_->MoveTabSelection(view_->viewport_id(), source, destination,
                              {TabTarget(tab)}, workspace::ProfileKey(profile_key_));

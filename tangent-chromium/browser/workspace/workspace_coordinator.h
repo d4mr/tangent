@@ -314,7 +314,7 @@ public:
       const SidebarTabTarget& row);
   virtual std::optional<ProfileTabMoveReceipt> ReopenInProfile(
       const SpaceRecord& source, const SpaceRecord& destination,
-      const SelectionTabMoveResolution& tab) { return std::nullopt; }
+      const SelectionTabMoveResolution& tab);
   virtual bool UndoSavedSpaceLiveMove(const SavedSpaceLiveMoveReceipt& receipt);
   virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt &receipt);
   // External BookmarkModel deletion has already removed the row, so this

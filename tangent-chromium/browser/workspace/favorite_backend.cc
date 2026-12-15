@@ -11,10 +11,6 @@
 
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/logging.h"
-#include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/tabs/tab_enums.h"
-#include "content/public/browser/render_frame_host.h"
 #include "base/memory/raw_ptr.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
@@ -22,14 +18,17 @@
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
@@ -590,9 +589,18 @@ public:
     auto* original = tab.live ? ResolveTabInHost(from, tab.tab_id) : nullptr;
     if ((saved && !portable(saved->url)) ||
         (tab.live && (!original || TangentContentEngine::IsCarrier(original) ||
-                      !portable(original->GetLastCommittedURL()) ||
-                      original->GetPrimaryMainFrame()->CouldDisplayBeforeUnloadDialog()))) {
+                      !portable(original->GetLastCommittedURL())))) {
       return std::nullopt;
+    }
+    if (original) {
+      bool needs_confirmation = false;
+      original->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+          [&](content::RenderFrameHost* frame) {
+            needs_confirmation |= frame->CouldDisplayBeforeUnloadDialog();
+          });
+      if (needs_confirmation) {
+        return std::nullopt;
+      }
     }
     auto* target = to->tab_strip_model();
     const auto selection = CaptureSelection(target);

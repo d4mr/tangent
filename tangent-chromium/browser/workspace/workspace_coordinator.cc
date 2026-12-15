@@ -113,6 +113,11 @@ FavoriteBackend::ResolveSelectionTabMove(const SpaceId&,
   return std::nullopt;
 }
 
+std::optional<ProfileTabMoveReceipt> FavoriteBackend::ReopenInProfile(
+    const SpaceRecord&, const SpaceRecord&, const SelectionTabMoveResolution&) {
+  return std::nullopt;
+}
+
 bool FavoriteBackend::UndoSavedSpaceLiveMove(const SavedSpaceLiveMoveReceipt&) {
   return false;
 }
