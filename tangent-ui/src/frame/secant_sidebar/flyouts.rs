@@ -1,0 +1,463 @@
+//! The sidebar's hover panels share one dwell timer per window. The anchor
+//! comes from the actual row, including its scroll and disclosure offsets.
+use super::*;
+use crate::frame::{
+    drag_regions::probe_keys, secant_favicons, secant_library, secant_overlay::OverlayPaint,
+};
+use crate::state::{DownloadKind, DownloadRow, LibrarySection};
+use secant::list::{VirtualList, virtual_list};
+
+pub(crate) const PANEL: &str = "sidebar-hover-panel";
+pub(crate) const FIELD: &str = "folder-search-field";
+const TIMER: &str = "sidebar-hover-dwell";
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Trigger {
+    Downloads,
+    Folder(SavedKey),
+}
+
+#[derive(Clone, Default)]
+struct Hover {
+    target: Option<Trigger>,
+    open: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Anchors {
+    trigger: Option<[f32; 4]>,
+    tray: Option<[f32; 4]>,
+    link: Option<[f32; 4]>,
+}
+
+pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
+    if inside {
+        let same = act.read::<Hover>().target.as_ref() == Some(&target);
+        let delay = if target == Trigger::Downloads {
+            0.18
+        } else {
+            0.38
+        };
+        if !same {
+            act.update::<Hover>(|h| {
+                *h = Hover {
+                    target: Some(target.clone()),
+                    open: false,
+                }
+            });
+        }
+        act.after(TIMER, delay, move |act| {
+            if act.read::<Hover>().target.as_ref() == Some(&target) {
+                act.update::<Hover>(|h| h.open = true);
+            }
+        });
+    } else if act.read::<Hover>().target.as_ref() == Some(&target) {
+        // Give the pointer time to cross the sidebar edge into the panel.
+        if act.read::<Hover>().open {
+            act.after(TIMER, 0.19, dismiss);
+        } else {
+            dismiss(act);
+        }
+    }
+}
+
+pub(super) fn dismiss(act: &mut Act) {
+    act.update::<Hover>(|h| *h = Hover::default());
+}
+
+pub(crate) fn reset(ui: &mut Ui) {
+    if ui.read::<Hover>().target.is_some() {
+        ui.provide(Hover::default());
+    }
+}
+
+pub(crate) fn follow_layout(ui: &mut Ui) {
+    let hover = ui.read::<Hover>();
+    let flying = ui
+        .read::<OverlayPaint>()
+        .arrival
+        .is_some_and(|(_, start)| ui.now() - start < 0.68);
+    let tray = (flying || hover.target == Some(Trigger::Downloads))
+        .then(|| ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads"))
+        .flatten();
+    let trigger = match &hover.target {
+        None => None,
+        Some(Trigger::Downloads) => tray,
+        Some(Trigger::Folder(key)) => {
+            ui.rect_of_key_in(&row_key(&EntryId::Saved(key.clone())), "folder")
+        }
+    };
+    if hover.target.is_some() && trigger.is_none() {
+        reset(ui);
+    }
+    let link = flying
+        .then(|| {
+            ui.rect_of_key_in(probe_keys::URL_PILL, "copy")
+                .or_else(|| ui.rect_of_key_in(probe_keys::SIDEBAR_URL_BAR, "copy"))
+        })
+        .flatten();
+    let anchors = Anchors {
+        trigger,
+        tray,
+        link,
+    };
+    if *ui.read::<Anchors>() != anchors {
+        ui.provide(anchors);
+    }
+}
+
+fn shell(cx: &Cx, target: Trigger) -> El {
+    let dark = cx.theme().dark;
+    column()
+        .key(PANEL)
+        .radius(13.0)
+        .squircle()
+        .fill(Paint::Raw(
+            Oklch::new(
+                if dark { 0.235 } else { 0.985 },
+                0.012,
+                cx.theme().seed().h_deg,
+            ),
+            0.99,
+        ))
+        .hairline(if dark {
+            Paint::white(0.16)
+        } else {
+            Paint::black(0.13)
+        })
+        .shadow(Shadow::drop(6.0, 24.0).paint(Paint::black(if dark { 0.42 } else { 0.19 })))
+        .padding(6.0)
+        .clip()
+        .on_hover(move |act, over| hover(act, target.clone(), over))
+        .on_press_outside(dismiss)
+        .on_press_through(|_| {})
+        .enter(|s| s.opacity(0.0).translate(0.0, 4.0))
+        .animate(secant::motion::Spring::new(0.17, 0.0))
+}
+
+fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
+    let g = glaze(cx);
+    row()
+        .fill_width()
+        .height(44.0)
+        .padding_xy(8.0, 0.0)
+        .gap(9.0)
+        .radius(8.0)
+        .align(Align::Center)
+        .cursor(Cursor::Pointer)
+        .role(Role::Button)
+        .label(name.to_owned())
+        .hover(move |s| s.fill(g.row_hover))
+        .pressed(|s| s.fill(Tok::Press))
+        .child(mark)
+        .child(
+            column()
+                .grow()
+                .min_width(0.0)
+                .gap(2.0)
+                .child(
+                    text(name.to_owned())
+                        .font_size(12.5)
+                        .weight(500.0)
+                        .ink(Ink::Primary)
+                        .truncate(),
+                )
+                .child(
+                    text(subtitle.to_owned())
+                        .font_size(11.0)
+                        .ink(Ink::Faint)
+                        .truncate(),
+                ),
+        )
+}
+
+fn file_mark(dl: &DownloadRow, size: f32, dark: bool) -> El {
+    secant_library::thumb(DownloadKind::of(dl), dl.icon_png.as_ref(), size, dark)
+}
+
+fn recent(cx: &Cx, host: &Rc<Host>, paint: &OverlayPaint, y: f32, width: f32) -> El {
+    let open = host.clone();
+    let mut list = column().fill_width().grow().scroll();
+    for dl in &paint.recent {
+        let open = host.clone();
+        let id = dl.id;
+        let info = crate::frame::library::recent_detail(dl);
+        list = list.child(
+            item(
+                cx,
+                &dl.filename,
+                &info,
+                file_mark(dl, 28.0, cx.theme().dark),
+            )
+            .key(format!("recent-{id}"))
+            .on_press(move |act| {
+                dismiss(act);
+                open.emit(HostEvent::DownloadsOpen { id });
+            }),
+        );
+    }
+    let height = (paint.recent.len() as f32 * 44.0 + 44.0).min((y - 8.0).max(44.0));
+    let g = glaze(cx);
+    shell(cx, Trigger::Downloads)
+        .left(8.0)
+        .top(y - height)
+        .size(width, height)
+        .role(Role::Group)
+        .label("Recent downloads")
+        .child(list)
+        .child(
+            row()
+                .height(32.0)
+                .fill_width()
+                .radius(8.0)
+                .padding_xy(9.0, 0.0)
+                .align(Align::Center)
+                .justify(Justify::Between)
+                .role(Role::Button)
+                .label("View Library")
+                .cursor(Cursor::Pointer)
+                .hover(move |s| s.fill(g.row_hover))
+                .on_press(move |act| {
+                    dismiss(act);
+                    open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
+                })
+                .child(
+                    text("View Library")
+                        .font_size(12.0)
+                        .weight(500.0)
+                        .ink(Ink::Quiet),
+                )
+                .child(
+                    icon(&glyph(Glyph::ChevronRight))
+                        .size(12.0, 12.0)
+                        .ink(Ink::Quiet)
+                        .decorative(),
+                ),
+        )
+}
+
+fn activate(act: &mut Act, host: &Host, folder: &SavedKey, target: &SavedTarget) {
+    let still_here = host
+        .state
+        .borrow()
+        .folder_links(folder)
+        .is_some_and(|mut links| links.any(|link| link.target == *target));
+    dismiss(act);
+    act.blur();
+    if still_here {
+        host.emit(HostEvent::SavedTabActivated {
+            target: target.clone(),
+        });
+    }
+}
+
+fn folder(
+    cx: &mut Cx,
+    host: &Rc<Host>,
+    key: &SavedKey,
+    x: f32,
+    y: f32,
+    bounds: (f32, f32),
+) -> Option<El> {
+    let query = cx.state("query", String::new);
+    let words = query.get(cx).trim().to_lowercase();
+    let selection = cx.state("selection", || 0_usize);
+    let revision = cx.state("search-revision", || 0_u64);
+    let state = host.state.borrow();
+    let links: Vec<_> = state
+        .folder_links(key)?
+        .filter(|link| {
+            words.is_empty()
+                || link.title.to_lowercase().contains(&words)
+                || link.url.to_lowercase().contains(&words)
+        })
+        .collect();
+    let count = links.len();
+    let index = selection.get(cx).min(count.saturating_sub(1));
+    let armed = links.get(index).map(|link| link.target());
+    let list = if count == 0 {
+        column().grow().child(
+            text(if words.is_empty() {
+                "Empty folder"
+            } else {
+                "No matching tabs"
+            })
+            .font_size(12.0)
+            .ink(Ink::Quiet)
+            .padding(10.0),
+        )
+    } else {
+        // Keep URL parsing, bitmap decoding and handlers to the visible rows.
+        virtual_list(
+            cx,
+            format!("folder-results-{}", revision.get(cx)),
+            VirtualList::uniform(count, 44.0),
+            |cx, i| {
+                let link = links[i];
+                let target = link.target();
+                let (host, key) = (host.clone(), key.clone());
+                let title = if link.title.is_empty() {
+                    &link.url
+                } else {
+                    &link.title
+                };
+                let site = url::Url::parse(&link.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| link.url.clone());
+                let favicon = state
+                    .saved_favicon(link)
+                    .as_ref()
+                    .and_then(secant_favicons::bitmap)
+                    .map(|b| image(&b).size(16.0, 16.0).decorative())
+                    .unwrap_or_else(|| {
+                        icon(&glyph(Glyph::Globe))
+                            .size(16.0, 16.0)
+                            .ink(Ink::Quiet)
+                            .decorative()
+                    });
+                let mut result = item(cx, title, &site, favicon).key(format!("folder-result-{i}"));
+                if i == index {
+                    result = result.fill(glaze(cx).row_selected);
+                }
+                column().child(result.on_press(move |act| activate(act, &host, &key, &target)))
+            },
+        )
+        .fill_width()
+        .grow()
+    };
+    let (open, folder) = (host.clone(), key.clone());
+    let step = move |delta: isize| {
+        move |act: &mut Act| {
+            let next = index
+                .saturating_add_signed(delta)
+                .min(count.saturating_sub(1));
+            selection.set(act, next);
+            if count > 0 {
+                act.scroll_to(&format!("folder-result-{next}"));
+            }
+        }
+    };
+    let field = field(query)
+        .key(FIELD)
+        .grow()
+        .font_size(12.5)
+        .focus_ring(false)
+        .placeholder("Search folder")
+        .label("Search folder")
+        .on_edit(move |act, _| {
+            selection.set(act, 0);
+            revision.set(act, revision.get(act).wrapping_add(1));
+        })
+        .on_submit(move |act| {
+            if let Some(target) = &armed {
+                activate(act, &open, &folder, target);
+            }
+        })
+        .shortcut("up", step(-1))
+        .shortcut("down", step(1))
+        .shortcut("escape", |act| {
+            act.blur();
+            dismiss(act);
+        });
+    let height = (50.0 + 44.0 * count.clamp(1, 6) as f32).min((bounds.1 - 16.0).max(50.0));
+    let width = (bounds.0 - 16.0).clamp(1.0, 288.0);
+    Some(
+        shell(cx, Trigger::Folder(key.clone()))
+            .left(x.min((bounds.0 - width - 8.0).max(0.0)))
+            .top((y - 5.0).clamp(8.0, (bounds.1 - height - 8.0).max(8.0)))
+            .size(width, height)
+            .role(Role::Group)
+            .label("Folder search")
+            .child(
+                row()
+                    .height(34.0)
+                    .fill_width()
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .padding_xy(9.0, 0.0)
+                    .child(
+                        icon(&glyph(Glyph::Search))
+                            .size(14.0, 14.0)
+                            .ink(Ink::Quiet)
+                            .decorative(),
+                    )
+                    .child(field),
+            )
+            .child(
+                el().fill_width()
+                    .height(1.0)
+                    .fill(glaze(cx).rule)
+                    .decorative(),
+            )
+            .child(list),
+    )
+}
+
+pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Option<El> {
+    let sidebar = paint.sidebar.as_ref()?;
+    if cx.drag_source().is_some() {
+        return None;
+    }
+    let hover = cx.read::<Hover>();
+    let anchors = cx.read::<Anchors>();
+    if hover.open
+        && let (Some(target), Some([_, y, _, _])) = (&hover.target, anchors.trigger)
+    {
+        match target {
+            Trigger::Downloads if !paint.recent.is_empty() => {
+                return Some(recent(
+                    cx,
+                    host,
+                    paint,
+                    y,
+                    (sidebar.presence.width - 16.0).min(340.0),
+                ));
+            }
+            Trigger::Folder(key) => {
+                return cx.component(&format!("search-{}", key.uuid()), |cx| {
+                    folder(
+                        cx,
+                        host,
+                        key,
+                        sidebar.presence.width - 1.0,
+                        y,
+                        (paint.width, paint.height),
+                    )
+                });
+            }
+            _ => {}
+        }
+    }
+    let (id, start) = paint.arrival?;
+    let dl = paint.recent.iter().find(|dl| dl.id == id)?;
+    let t = ((cx.now() - start) / 0.68).clamp(0.0, 1.0) as f32;
+    if t >= 1.0 {
+        return None;
+    }
+    cx.request_frame();
+    let [x, y, w, h] = anchors.tray?;
+    let end = (x + w * 0.5, y + h * 0.5);
+    let [x, y, w, h] = anchors.link.unwrap_or([end.0, end.1 - 32.0, 0.0, 0.0]);
+    let from = (x + w * 0.5, y + h * 0.5);
+    let reduced = cx.reduced_motion();
+    let travel = ((t - 0.12) / 0.76).clamp(0.0, 1.0);
+    let u = if reduced {
+        1.0
+    } else {
+        travel * travel * (3.0 - 2.0 * travel)
+    };
+    let size = if reduced { 23.0 } else { 32.0 - 12.0 * u };
+    let left = from.0 + (end.0 - from.0) * (1.0 - (1.0 - u).powi(2)) - size * 0.5;
+    let top = from.1 + (end.1 - from.1) * u - size * 0.5;
+    let alpha = (t / 0.1).min((1.0 - t) / 0.16).min(1.0);
+    Some(
+        file_mark(dl, size, cx.theme().dark)
+            .key("download-arrival")
+            .left(left)
+            .top(top)
+            .opacity(alpha)
+            .pass_through()
+            .decorative(),
+    )
+}

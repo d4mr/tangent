@@ -27,7 +27,7 @@ use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::host_now;
 use super::secant_host::{HostLayer, Schedule, Tick, host_frame, paint, report};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
-use super::secant_sidebar::{self, SidebarHost};
+use super::secant_sidebar::{self, SidebarHost, flyouts};
 use super::palette::PaletteProjection;
 use super::secant_command_bar;
 use super::secant_top_bar::{self, RootFacts, TopBarModel};
@@ -42,6 +42,9 @@ use crate::theme::Theme;
 pub(crate) struct OverlayPaint {
     /// The sidebar.
     pub sidebar: Option<SidebarModel>,
+    pub recent: Vec<crate::state::DownloadRow>,
+    pub arrival: Option<(u32, f64)>,
+    pub saved_revision: u64,
     /// The window's top bar.
     pub top_bar: Option<TopBarModel>,
     /// The prompt cards over the page.
@@ -191,6 +194,13 @@ pub(crate) fn theme_spec(theme: &Theme) -> ThemeSpec {
 }
 
 impl OverlayPaint {
+    fn allows_sidebar_hover(&self) -> bool {
+        self.sidebar.is_some() && self.can_clear_tab_selection()
+            && self.onboarding.is_none() && self.overview.is_none() && self.rebind.is_none()
+            && self.extension_popup.is_none() && self.about.is_none() && !self.sidebar_resizing
+            && !self.sidebar_extras.sheet.as_ref().is_some_and(|sheet| sheet.swiping)
+    }
+
     fn can_clear_tab_selection(&self) -> bool {
         self.command_bar.is_none()
             && self.draft.is_none()
@@ -328,7 +338,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -610,6 +620,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         }
         if let Some(model) = &overlay.page_drop {
             root = root.child(super::secant_page_drop::element(cx, model, host, preview));
+        }
+        if overlay.allows_sidebar_hover() {
+            root = root.children(flyouts::layer(cx, host, overlay));
         }
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
@@ -1039,6 +1052,7 @@ impl OverlayRoot {
                 .flatten()
                 .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
             let menus = [
+                Some(flyouts::PANEL),
                 self.draft_menu_open.then_some(super::secant_space_draft::MENU),
             ]
             .into_iter()
@@ -1183,6 +1197,13 @@ impl OverlayRoot {
     /// A frame ran: what it laid out is the geometry from now on.
     fn laid_out(&mut self) {
         self.follow_layout();
+        flyouts::follow_layout(&mut self.ui);
+        let searching = self.ui.focused_key() == Some(flyouts::FIELD);
+        if searching != (self.focus_seen.as_deref() == Some(flyouts::FIELD))
+            && let Some(host) = &self.sidebar
+        {
+            host.request(secant_sidebar::RootRequest::FolderSearchFocused(searching));
+        }
         // Focus moved, by this layout or the input before it: a field taking
         // the keyboard shows on the next frame, and VoiceOver hears it there.
         if self.ui.focused_key() != self.focus_seen.as_deref() {
@@ -1412,6 +1433,9 @@ impl OverlayRoot {
         // another space's, whatever in it held the keyboard (New Tab too) lets
         // it go.
         let live_space = paint_spec.sidebar.as_ref().map(|model| secant_sidebar::live_space(model, paint_spec.sidebar_extras.sheet.as_ref()));
+        if live_space != self.live_space || !paint_spec.allows_sidebar_hover() {
+            flyouts::reset(&mut self.ui);
+        }
         if live_space != self.live_space {
             if let Some(focused) = self.ui.focused_key().map(str::to_string)
                 && self.ui.rect_of_key_in("space-column", &focused).is_some()
@@ -1622,7 +1646,14 @@ impl OverlayRoot {
         if let Some(host) = &self.sidebar {
             host.track_divider_drag(kind, px, py, button, clicks, modifiers(bits).cmd);
             host.track_theme_drag(kind, x as f32, y as f32, button);
-            host.track_sidebar_edge(self.edge, kind, x as f32, y as f32, button, self.size);
+            // Keep a peeking sidebar up while crossing the resize strip to
+            // its folder search. Outside the panel, normal retraction resumes.
+            let crossing = kind == 2 && self.ui.rect_of_key(flyouts::PANEL).is_some_and(|[x, y, w, h]| {
+                px >= x - 12.0 && px < x + w && py >= y && py < y + h
+            });
+            if !crossing {
+                host.track_sidebar_edge(self.edge, kind, px, py, button, self.size);
+            }
         }
         self.settle(handled)
     }
@@ -1678,6 +1709,7 @@ impl OverlayRoot {
     fn panel_is_at(&self, x: f32, y: f32) -> bool {
         let within = |rect: Option<[f32; 4]>| rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h);
         let above = [
+            flyouts::PANEL,
             PALETTE_PANEL,
             super::secant_history::PANEL,
             super::secant_extension_popup::PANEL,
@@ -1748,6 +1780,13 @@ impl OverlayRoot {
         // focus is on the page or in chrome), then fall through to sidebar
         // multi-selection clear.
         let sidebar_escape = name == "tab-selection-escape";
+        if is_down && (sidebar_escape || name == "escape")
+            && modifiers(bits) == Modifiers::NONE && self.ui.rect_of_key(flyouts::PANEL).is_some()
+        {
+            flyouts::reset(&mut self.ui);
+            if self.ui.focused_key() == Some(flyouts::FIELD) { self.ui.blur(); }
+            return self.settle(true);
+        }
         if is_down
             && (sidebar_escape || name == "escape")
             && modifiers(bits) == Modifiers::NONE
@@ -2174,6 +2213,9 @@ mod tests {
         let theme = Theme::default_dark();
         OverlayPaint {
             sidebar: None,
+            arrival: None,
+            recent: Vec::new(),
+            saved_revision: 0,
             top_bar: None,
             prompts: None,
             command_bar: None,

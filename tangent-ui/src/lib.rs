@@ -2052,6 +2052,7 @@ ffi_window_list_setter! {
                 return false;
             }
             state.saved_tabs = next;
+            state.saved_revision = state.saved_revision.wrapping_add(1);
             // Prune collapse state for folders that no longer exist so the
             // per-window set can't grow without bound across syncs.
             let folder_ids: std::collections::HashSet<crate::state::SavedKey> = state
@@ -2163,8 +2164,8 @@ ffi_window_setter! {
             return false;
         };
         if completed_id != 0 && state.library.is_none() && list.iter().any(|r| r.id == completed_id) {
-            state.download_arrival = Some((completed_id, std::time::Instant::now()));
-        } else if completed_id == 0 {
+            state.download_arrival = Some((completed_id, frame::host_now()));
+        } else if state.download_arrival.is_some_and(|(id, _)| !list.iter().any(|r| r.id == id)) {
             state.download_arrival = None;
         }
         state.recent_downloads = list;

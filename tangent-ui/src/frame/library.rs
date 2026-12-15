@@ -63,6 +63,7 @@ impl SidebarState {
             // RIGHT NOW (the sidebar width, 8 when collapsed, or a mid-flight
             // value on a reopen during the close slide), so it never snaps.
             let from_width = f32::from(s.effective_sidebar_width());
+            s.download_arrival = None;
             s.library = Some(crate::state::LibraryState::opening(
                 section,
                 from_width,
@@ -357,7 +358,7 @@ impl SidebarState {
                     .filter(|(_, n)| *n > 0)
                     .collect();
                 counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-                if counts.len() > 1 {
+                if counts.len() > 1 || panel.kind.is_some() {
                     filter = Some(std::iter::once(None).chain(counts.iter().map(|(k, _)| Some(*k))).collect());
                 }
                 live = state
@@ -370,7 +371,7 @@ impl SidebarState {
                         fraction: dl.fraction(),
                         status: download_status(dl).unwrap_or_default(),
                         paused: dl.state == DownloadState::Paused,
-                        icon: dl.icon_png.clone().filter(|_| DownloadKind::of(dl) == DownloadKind::Image),
+                        icon: dl.icon_png.clone(),
                         commands: dl.commands().collect(),
                     })
                     .collect();
@@ -384,20 +385,29 @@ impl SidebarState {
                     }
                     let kind = DownloadKind::of(row);
                     let host = row.host.trim_start_matches("www.");
-                    let place = if host.is_empty() { when.short_label(&now) } else { host.to_string() };
+                    let mut details = vec![kind_label(kind, &row.kind)];
+                    if !host.is_empty() {
+                        details.push(host.to_string());
+                    }
+                    if row.received_bytes > 0 {
+                        details.push(format_bytes(row.received_bytes));
+                    }
+                    details.push(when.short_label(&now));
                     items.push(LibraryItem::Row {
                         id: row.id,
                         filename: row.filename.clone(),
-                        subtitle: download_status(row).unwrap_or_else(|| format!("{} · {place}", kind_label(kind, &row.kind))),
+                        subtitle: download_status(row).unwrap_or_else(|| details.join(" · ")),
                         kind,
                         armed: panel.selection == ix + 1,
-                        icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
+                        icon: row.icon_png.clone(),
                         commands: row.commands().collect(),
                         removable: row.removable(),
                     });
                 }
                 if items.is_empty() && live.is_empty() && show_more.is_none() {
-                    empty = Some(if panel.input.is_empty() {
+                    empty = Some(if let Some(kind) = panel.kind {
+                        LibraryEmpty::NoMatch(format!("No matching {}", kind.plural().to_lowercase()))
+                    } else if panel.input.is_empty() {
                         LibraryEmpty::Nothing {
                             kinds: [DownloadKind::Image, DownloadKind::Archive, DownloadKind::Pdf],
                             title: "No downloads yet",
@@ -564,6 +574,29 @@ fn format_bytes(bytes: i64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
+}
+
+pub(super) fn recent_detail(row: &DownloadRow) -> String {
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let age = seconds.saturating_sub(row.time_unix_sec);
+    let when = match age {
+        ..=59 => "Just now".to_owned(),
+        60..=3599 => format!("{} min ago", age / 60),
+        3600..=86399 => format!("{} hr ago", age / 3600),
+        _ => {
+            let (date, now) = (LocalTime::of(row.time_unix_sec), LocalTime::of(seconds));
+            match DayGroup::of(&date, &now) {
+                day @ (DayGroup::Yesterday | DayGroup::Weekday(_)) => day.label(&now),
+                _ => date.short_label(&now),
+            }
+        }
+    };
+    if row.received_bytes > 0 {
+        format!("{when} · {}", format_bytes(row.received_bytes))
+    } else {
+        when
+    }
 }
 
 /// The Library's "Show more" label, or `None` when every match is listed.

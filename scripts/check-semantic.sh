@@ -11,6 +11,13 @@ if [ -z "${TANGENT_LLVM:-}" ]; then
         fi
     done
 fi
+if [ "${1:-}" = --fixtures-if-available ]; then
+    if [[ "$("${TANGENT_LLVM:-}/bin/llvm-config" --version 2>/dev/null || true)" != 23.* ]]; then
+        echo "Skipping compiler fixtures (LLVM 23 unavailable)." >&2
+        exit 0
+    fi
+    set -- --fixtures
+fi
 if [ ! -x "${TANGENT_LLVM:-}/bin/llvm-config" ]; then
     echo "Install LLVM 23 or set TANGENT_LLVM to its installation prefix." >&2
     exit 1

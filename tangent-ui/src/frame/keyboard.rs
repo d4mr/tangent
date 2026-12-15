@@ -26,6 +26,23 @@ mod keyboard_claim_tests {
     use super::*;
 
     #[test]
+    fn folder_search_claims_only_typing_and_releases_it_on_dismissal() {
+        let (mut frame, _) = test_frame::mount(|_| {});
+        frame.advance_unseen();
+        test_frame::take_events();
+        for focused in [true, false] {
+            frame.run_root_request(secant_sidebar::RootRequest::FolderSearchFocused(focused));
+            frame.advance_unseen();
+            let events = test_frame::take_events();
+            assert!(events.iter().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                event["type"] == "keyboard_claim_changed" && event["claimed"] == focused
+                    && event["keyboard_only"].as_bool().unwrap_or(false) == focused
+            }), "{events:?}");
+        }
+    }
+
+    #[test]
     fn docked_library_keeps_the_resize_edge_while_search_owns_typing() {
         use crate::state::LibrarySection;
         let (mut frame, _) = test_frame::mount(|_| {});

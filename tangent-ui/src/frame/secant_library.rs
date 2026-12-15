@@ -203,8 +203,6 @@ fn rail(model: &LibraryModel, host: &Rc<Host>) -> El {
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
             .label(label)
-            .press_scale(0.97)
-            .pressed(|s| s.fill(Tok::Press))
             .selected(selected)
             .child(icon(&glyph(which)).size(18.0, 18.0).ink(ink).decorative())
             .child(text(label).font_size(model.caption).weight(if selected { 600.0 } else { 500.0 }).ink(ink));
@@ -807,9 +805,9 @@ fn after_empty_state(cx: &Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Gla
     }
 }
 
-fn after_thumb(kind: DownloadKind, png: Option<&crate::state::Png>, size: f32, dark: bool) -> El {
+pub(super) fn thumb(kind: DownloadKind, png: Option<&crate::state::Png>, size: f32, dark: bool) -> El {
     match png.and_then(super::secant_favicons::bitmap) {
-        Some(bitmap) => image(&bitmap).size(size, size).fit(Fit::Cover).radius((size * 0.24).max(6.0)).squircle().decorative(),
+        Some(bitmap) => image(&bitmap).size(size, size).fit(Fit::Contain).decorative(),
         None => kind_badge(kind, size, dark),
     }
 }
@@ -891,7 +889,6 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
 
     for (section, label) in sections {
         let selected = section == l.section;
-        let hv = g.row_hover;
         let plate = selected.then(|| {
             el()
                 .key("library-seg-active")
@@ -904,15 +901,13 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
                 .animate(Spring::new(0.22, 0.04))
                 .decorative()
         });
-        let mut tab = stack()
+        let tab = stack()
             .grow()
             .fill_height()
             .radius(12.0)
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
             .label(label)
-            .press_scale(0.97)
-            .pressed(|s| s.fill(Tok::Press))
             .selected(selected)
             .children(plate)
             .child(
@@ -929,9 +924,6 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
                             .decorative(),
                     ),
             );
-        if !selected {
-            tab = tab.hover(move |s| s.fill(hv.clone()));
-        }
         seg = seg.child(on_down(tab, ask(host, LibraryPress::Section(section))));
     }
 
@@ -1035,7 +1027,6 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
             let active = *pick == l.kind;
             let label = pick.map_or("All", DownloadKind::plural);
             let chip_w = (label.chars().count() as f32 * 6.8 + 20.0).clamp(38.0, 120.0);
-            let hv = g.row_hover;
             let plate = active.then(|| {
                 el()
                     .key("library-filter-active")
@@ -1048,14 +1039,12 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                     .animate(Spring::new(0.20, 0.04))
                     .decorative()
             });
-            let mut chip = stack()
+            let chip = stack()
                 .size(chip_w, 25.0)
                 .radius(12.5)
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(label)
-                .press_scale(0.97)
-                .pressed(|s| s.fill(Tok::Press))
                 .selected(active)
                 .press_keeps_focus()
                 .on_press_down({
@@ -1077,9 +1066,6 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                                 .decorative(),
                         ),
                 );
-            if !active {
-                chip = chip.hover(move |s| s.fill(hv.clone()));
-            }
             strip = strip.child(chip);
         }
         strip
@@ -1195,7 +1181,12 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
             DownloadCommand::Retry => ("arrow-clockwise", Glyph::Reload),
             DownloadCommand::Cancel => ("x", Glyph::Close),
         };
-        let btn = after_glass_circle(g, dark, 24.0, after_ico(name, fb, 12.0, Ink::Quiet), format!("{} {}", lib::download_verb(command), dl.filename))
+        let symbol = if command == DownloadCommand::Cancel {
+            icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative()
+        } else {
+            ico(name, fb, 12.0, Ink::Quiet)
+        };
+        let btn = after_glass_circle(g, dark, 24.0, symbol, format!("{} {}", lib::download_verb(command), dl.filename))
             .focusable()
             .press_keeps_focus()
             .on_press_down(ask(host, LibraryPress::Command(dl.id, command)));
@@ -1283,7 +1274,17 @@ fn download_row(
     }
     if removable {
         let remove = host.clone();
-        let control = after_glass_circle(g, dark, 22.0, after_ico("x", Glyph::Close, 11.0, Ink::Quiet), format!("Remove {filename}"))
+        let control = row()
+            .size(22.0, 22.0)
+            .radius(11.0)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(format!("Remove {filename}"))
+            .hover(move |s| s.fill(g.tile_hover))
+            .pressed(|s| s.fill(Tok::Press))
+            .child(icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative())
             .opacity(0.0)
             .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()

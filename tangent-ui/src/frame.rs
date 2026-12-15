@@ -201,6 +201,7 @@ impl BrowserFrame {
             sidebar_width_ease: None,
             theme_travel: None,
             keyboard_claim: KeyboardClaim::default(),
+            folder_search_focused: false,
             swipe_ui,
             swipe_clock: AnimClock::new(),
             swipe_scroll_last: None,
@@ -378,6 +379,7 @@ pub struct BrowserFrame {
     theme_travel: Option<(std::time::Instant, Theme)>,
     /// The keyboard claim last sent to the host.
     keyboard_claim: KeyboardClaim,
+    folder_search_focused: bool,
     /// The continuous space-swipe gesture (frame/swipe.rs): this root owns
     /// the state machine and the sidebar shows the neighbor column from a
     /// clone of this cell. `None` = idle.
@@ -534,6 +536,7 @@ impl BrowserFrame {
                 self.settle_feedback(alert, answer, answers);
             }
             secant_sidebar::RootRequest::SiteMenu(press) => self.site_menu_from_chrome(press),
+            secant_sidebar::RootRequest::FolderSearchFocused(focused) => self.folder_search_focused = focused,
             secant_sidebar::RootRequest::CardFieldFocused(focused) => {
                 self.card_field_focused_in_chrome(focused);
             }
@@ -2264,12 +2267,12 @@ impl BrowserFrame {
     /// Send the keyboard claim when it changed.
     fn update_keyboard_claim(&mut self) {
         let keys = KeySurfaces::read(self);
-        let claimed = self.onboarding.is_some() || keys.claims_keyboard();
+        let claimed = self.onboarding.is_some() || keys.claims_keyboard() || self.folder_search_focused;
         let keyboard_only = self.onboarding.is_none()
-            && keys.downloads_only()
-            && self.state.borrow().library.as_ref().is_some_and(|lib| {
-                lib.section != crate::state::LibrarySection::Spaces
-            });
+            && ((self.folder_search_focused && !keys.claims_keyboard())
+                || (keys.downloads_only() && self.state.borrow().library.as_ref().is_some_and(|lib| {
+                    lib.section != crate::state::LibrarySection::Spaces
+                })));
         if let Some(event) = self.keyboard_claim.update(claimed, keyboard_only) {
             self.emit(event);
         }

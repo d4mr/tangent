@@ -9,6 +9,8 @@
 //! run by the root's owner after the input (the FFI's input entry points, or
 //! the gate's driver).
 
+pub(crate) mod flyouts;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -191,6 +193,7 @@ pub(crate) enum RootRequest {
     },
     /// Whether a card's field holds keyboard focus now.
     CardFieldFocused(bool),
+    FolderSearchFocused(bool),
     /// A press on the site menu.
     SiteMenu(super::menus::SitePress),
     /// Whether Landing's field holds keyboard focus now.
@@ -2214,7 +2217,8 @@ impl<'a> SavedTree<'a> {
             .renaming(renaming.is_some())
             .press_on(PressOn::Down)
             .claims(false)
-            .on_toggle(move |_| {
+            .on_toggle(move |act| {
+                flyouts::dismiss(act);
                 if let EntryId::Saved(key) = &toggle_id {
                     toggle.request(RootRequest::ToggleSavedFolder(key.clone()));
                 }
@@ -2226,6 +2230,10 @@ impl<'a> SavedTree<'a> {
                     menu.emit(HostEvent::SavedFolderContextRequested { target });
                 }
             });
+        if self.steady && renaming.is_none() && let EntryId::Saved(key) = &row.entry.id {
+            let target = flyouts::Trigger::Folder(key.clone());
+            folder = folder.on_header_hover(move |act, over| flyouts::hover(act, target.clone(), over));
+        }
         // Kit slots count children. The host indexes the entire visible
         // depth-first list, including the rows inside each open child.
         let mut starts = Vec::new();
@@ -2685,6 +2693,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)))
             // The Library button: through the root (opening it first displaces
             // the history panel).
+            .on_downloads_hover(|act, over| flyouts::hover(act, flyouts::Trigger::Downloads, over))
             .on_downloads(move |_| library.request(RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)))
             .build(cx)
     };
@@ -3139,6 +3148,116 @@ mod drag_drop_tests {
         super::super::test_frame::take_events();
         let host = Host::new(state.clone(), HostBridge::for_window(state));
         (host, space)
+    }
+
+    use super::super::{secant_overlay::{OverlayPaint, OverlayRoot}, test_frame};
+
+    fn hover_root(host: &Host) -> (OverlayRoot, OverlayPaint) {
+        let mut root = OverlayRoot::new(1.0);
+        root.attach_sidebar(host.state.clone(), HostBridge::for_window(host.state.clone()));
+        let paint = OverlayPaint {
+            sidebar: Some(SidebarModel::capture(&host.state.borrow())),
+            width: 1028.0,
+            height: 800.0,
+            ..Default::default()
+        };
+        root.layout(paint.clone(), 1028.0, 800.0, 0.0);
+        (root, paint)
+    }
+
+    fn hover_at(root: &mut OverlayRoot, paint: &OverlayPaint, rect: [f32; 4], now: f64) {
+        let [x, y, w, h] = rect;
+        root.ui().input(Input::PointerMove { x: x + w * 0.5, y: y + h * 0.5 });
+        root.layout(paint.clone(), 1028.0, 800.0, now);
+        root.layout(paint.clone(), 1028.0, 800.0, now + 0.45);
+        root.layout(paint.clone(), 1028.0, 800.0, now + 0.65);
+    }
+
+    #[test]
+    fn hover_folder_searches_only_descendants_and_activates_the_match() {
+        let rows = [0, 1, 1, 2, 0].into_iter().enumerate().map(|(i, depth)| {
+            let (mut row, tab) = saved_item(test_frame::SPACE, i as u128 + 1, false, false, i == 0 || i == 2);
+            row.depth = depth;
+            (row, tab)
+        }).collect();
+        let (host, _) = setup_host(rows);
+        let key = host.state.borrow().saved_tabs[0].key();
+        let (mut root, paint) = hover_root(&host);
+        let header = root.ui().rect_of_key_in(&row_key(&EntryId::Saved(key)), "folder").unwrap();
+        hover_at(&mut root, &paint, header, 0.1);
+        let ui = root.ui();
+        assert!(ui.rect_of_key(flyouts::PANEL).is_some());
+        assert_ne!(ui.focused_key(), Some(flyouts::FIELD));
+        assert!(ui.rect_of_key("folder-result-1").is_some());
+        assert!(ui.rect_of_key("folder-result-2").is_none());
+        let field = ui.rect_of_key(flyouts::FIELD).unwrap();
+        hover_at(&mut root, &paint, field, 0.8);
+        let [x, y, w, h] = field;
+        for down in [true, false] {
+            root.ui().input(Input::PointerButton {
+                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
+            });
+        }
+        root.layout(paint.clone(), 1028.0, 800.0, 1.48);
+        root.ui().input(Input::Commit { text: "EXAMPLE.COM/4".to_string() });
+        root.layout(paint.clone(), 1028.0, 800.0, 1.5);
+        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(true))));
+        assert!(root.ui().rect_of_key("folder-result-0").is_some());
+        assert!(root.ui().rect_of_key("folder-result-1").is_none());
+        root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
+        root.layout(paint, 1028.0, 800.0, 1.6);
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
+        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(false))));
+        assert!(test_frame::take_events().iter().any(|e| e.contains("saved_tab_activated") && e.contains("000000000004")));
+    }
+
+    #[test]
+    fn hover_tray_shows_completed_files_and_animation_expires() {
+        let (host, _) = setup_host(vec![]);
+        {
+            let mut state = host.state.borrow_mut();
+            state.width = 1028.0;
+            state.empty_state = false;
+            state.url_text = "https://example.com/report.pdf".into();
+        }
+        let (mut root, mut paint) = hover_root(&host);
+        paint.top_bar = Some(super::super::secant_top_bar::TopBarModel::capture(&host.state.borrow(), &Default::default()));
+        paint.recent.push(crate::state::DownloadRow {
+            filename: "report.pdf".into(), kind: "pdf".into(), host: "example.com".into(),
+            time_unix_sec: 0, id: 14, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
+            state: crate::state::DownloadState::Complete, actions: Default::default(),
+        });
+        paint.arrival = Some((14, 0.1));
+        root.layout(paint.clone(), 1028.0, 800.0, 0.1);
+        root.layout(paint.clone(), 1028.0, 800.0, 0.16);
+        let [link_x, link_y, w, h] = root.ui().rect_of_key_in(probe_keys::URL_PILL, "copy").unwrap();
+        let [x, y, a, b] = root.ui().rect_of_key("download-arrival").unwrap();
+        assert!((x + a / 2.0 - link_x - w / 2.0).abs() < 1.5);
+        assert!((y + b / 2.0 - link_y - h / 2.0).abs() < 1.5);
+        root.layout(paint.clone(), 1028.0, 800.0, 0.4);
+        let [mid_x, mid_y, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
+        assert!(mid_x < x && mid_y > y);
+        root.layout(paint.clone(), 1028.0, 800.0, 0.9);
+        assert!(root.ui().rect_of_key("download-arrival").is_none());
+        let tray = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        hover_at(&mut root, &paint, tray, 1.0);
+        assert!(root.ui().find_label("View Library").is_some());
+        let file = root.ui().rect_of_key("recent-14").unwrap();
+        hover_at(&mut root, &paint, file, 1.7);
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
+        let [x, y, w, h] = file;
+        for down in [true, false] {
+            root.ui().input(Input::PointerButton {
+                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
+            });
+        }
+        root.layout(paint.clone(), 1028.0, 800.0, 2.4);
+        assert!(test_frame::take_events().iter().any(|e| e.contains("downloads_open") && e.contains("14")));
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
+        hover_at(&mut root, &paint, tray, 2.5);
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
+        hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 3.2);
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
     }
 
     fn large_sidebar(nested: bool, today: usize) -> (Ui, Vec<String>, Vec<String>) {

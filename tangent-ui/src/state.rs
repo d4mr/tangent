@@ -1410,6 +1410,8 @@ pub struct WindowState {
     /// Saved tabs for this window's profile (all its spaces; the sidebar
     /// filters to `active_space_id`).
     pub saved_tabs: Vec<SavedTab>,
+    /// Invalidates folder searches even when all changed children are collapsed.
+    pub saved_revision: u64,
     /// Extension toolbar actions for this window's active tab (host-pushed).
     pub extension_actions: Vec<ExtensionAction>,
     pub installed_extensions: Vec<InstalledExtension>,
@@ -1470,7 +1472,7 @@ pub struct WindowState {
     pub active_downloads: Vec<DownloadRow>,
     /// Most recent completed files for the Library button, even with the panel closed.
     pub recent_downloads: Vec<DownloadRow>,
-    pub download_arrival: Option<(u32, std::time::Instant)>,
+    pub download_arrival: Option<(u32, f64)>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
     /// The space this window is showing.
@@ -1745,6 +1747,7 @@ impl WindowState {
             seal: Seal::Open,
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
+            saved_revision: 0,
             extension_actions: Vec::new(),
             installed_extensions: Vec::new(),
             extensions_developer_mode: false,
@@ -2153,11 +2156,24 @@ impl WindowState {
             .iter()
             .position(|row| row.is_folder && row.target == *target)?;
         let folder = &self.saved_tabs[index];
-        let items = self.saved_tabs[index + 1..]
-            .iter()
-            .take_while(|row| row.space_id() == folder.space_id() && row.depth > folder.depth)
-            .count();
+        let items = self.saved_subtree(folder, index).count();
         Some((folder.title.clone(), items))
+    }
+
+    fn saved_subtree<'a>(&'a self, folder: &'a SavedTab, index: usize) -> impl Iterator<Item = &'a SavedTab> {
+        self.saved_tabs[index + 1..].iter().take_while(move |row| {
+            row.space_id() == folder.space_id() && row.target.profile == folder.target.profile
+                && !row.is_favorite && row.depth > folder.depth
+        })
+    }
+
+    /// Includes nested links regardless of disclosure state, only in the displayed space.
+    pub(crate) fn folder_links(&self, key: &SavedKey) -> Option<impl Iterator<Item = &SavedTab>> {
+        let space = self.active_space_id?;
+        let (index, folder) = self.saved_tabs.iter().enumerate().find(|(_, row)| {
+            row.is_folder && row.space_id() == space && row.target.matches_key(key)
+        })?;
+        Some(self.saved_subtree(folder, index).filter(|row| !row.is_folder))
     }
 
     /// Resolve a Saved-section insertion slot (0..=visible rows len, from
