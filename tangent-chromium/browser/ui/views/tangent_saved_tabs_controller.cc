@@ -81,12 +81,10 @@ void TangentSavedTabsController::Activate(workspace::SavedTarget target) {
   const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
-  std::optional<TangentSavedTabBridge::Row> row =
-      resolved.bridge->RowForSavedId(space_id, guid);
   // A saved split is shown whole: its tile (the folder) shows the split as
   // it stands, or with pane 0 active when unloaded; a row
   // shows it with that pane active.
-  if (row && row->is_folder) {
+  if (resolved.node->is_folder()) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
             resolved.bridge->GetSavedSplit(space_id, guid)) {
       content::WebContents* shown =
@@ -103,6 +101,8 @@ void TangentSavedTabsController::Activate(workspace::SavedTarget target) {
     }
     return;
   }
+  std::optional<TangentSavedTabBridge::Row> row =
+      resolved.bridge->RowForSavedId(space_id, guid);
   if (row && row->tab_id.is_valid()) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
             resolved.bridge->SavedSplitForTabId(space_id, row->tab_id)) {
@@ -269,13 +269,13 @@ void TangentSavedTabsController::Remove(workspace::SavedTarget target) {
       base::Uuid::ParseLowercase(target.saved_id.value());
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
-  const std::optional<TangentSavedTabBridge::Row> row =
-      resolved.bridge->RowForSavedId(space_id, saved_guid);
   // A saved split's tile removes the split: its folder and all rows.
-  if (row && row->is_folder) {
+  if (resolved.node->is_folder()) {
     RemoveSplit(std::move(target));
     return;
   }
+  const std::optional<TangentSavedTabBridge::Row> row =
+      resolved.bridge->RowForSavedId(space_id, saved_guid);
   if (!row || !row->tab_id.is_valid()) {
     return;
   }
@@ -295,11 +295,9 @@ void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
   const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
-  std::optional<TangentSavedTabBridge::Row> row =
-      resolved.bridge->RowForSavedId(space_id, guid);
   // A saved split's tile unloads all panes; HandleTabClosed closes a saved
   // split's panes together, so the first loaded pane is enough.
-  if (row && row->is_folder) {
+  if (resolved.node->is_folder()) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
             resolved.bridge->GetSavedSplit(space_id, guid)) {
       for (const TangentSavedTabBridge::Row& pane : split->panes) {
@@ -314,6 +312,8 @@ void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
     }
     return;
   }
+  std::optional<TangentSavedTabBridge::Row> row =
+      resolved.bridge->RowForSavedId(space_id, guid);
   if (!row || !row->tab_id.is_valid()) {
     return;
   }

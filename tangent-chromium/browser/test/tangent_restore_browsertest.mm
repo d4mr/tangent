@@ -1172,8 +1172,10 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     auto last = folder;
     last.saved_id =
         workspace::SavedId(split->panes.back().saved_id.AsLowercaseString());
+    ASSERT_EQ(controller.LoadedSavedSplitPanes(targets.back()), targets);
     controller.Unload(folder);
-    ASSERT_TRUE(base::test::RunUntil([&] { return model->count() == start; }));
+    base::RunLoop().RunUntilIdle();
+    ASSERT_EQ(model->count(), start);
     SelectTab(kept);
     controller.SetSplitLayout(folder, workspace::SplitLayout::kStacked);
     native->FailNextAttachmentReadBackForTesting();
@@ -1184,8 +1186,8 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     EXPECT_TRUE(saved_->GetSavedSplit(space, split->folder_id));
 
     controller.Activate(last);
-    ASSERT_TRUE(
-        base::test::RunUntil([&] { return model->count() == start + count; }));
+    base::RunLoop().RunUntilIdle();
+    ASSERT_EQ(model->count(), start + count);
     ASSERT_EQ(native->pane_count(), ids.size());
     const auto restored = model->GetSplitForTab(start);
     ASSERT_TRUE(restored);
@@ -1198,26 +1200,67 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     }
     EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
               native->pane_contents(count - 1));
+    SelectTab(kept);
     controller.Activate(folder);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
+              native->pane_contents(0));
+    controller.Activate(last);
+    base::RunLoop().RunUntilIdle();
     EXPECT_EQ(model->count(), start + count);
     EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
               native->pane_contents(count - 1));
+    if (count == 3) {
+      controller.Unload(last);
+      base::RunLoop().RunUntilIdle();
+      ASSERT_EQ(model->count(), start);
+    }
     controller.UnsaveSplit(folder);
+    base::RunLoop().RunUntilIdle();
     EXPECT_FALSE(saved_->GetSavedSplit(space, split->folder_id));
-    EXPECT_TRUE(model->ContainsSplit(*restored));
+    ASSERT_EQ(model->count(), start + count);
+    const auto unsaved = model->GetSplitForTab(start);
+    ASSERT_TRUE(unsaved);
+    if (count != 3) {
+      EXPECT_EQ(unsaved, restored);
+    }
     ASSERT_TRUE(controller.SaveSplit(targets.front(), std::nullopt));
     const auto again = controller.SavedSplitFolderOf(targets.back());
     ASSERT_TRUE(again);
     SelectTab(kept);
+    if (count == 4) {
+      native->FailNextAttachmentReadBackForTesting();
+      controller.SeparateSplit(*again, targets.back());
+      base::RunLoop().RunUntilIdle();
+      EXPECT_TRUE(model->ContainsSplit(*unsaved));
+      EXPECT_TRUE(controller.SavedSplitOf(*again));
+    }
     controller.SeparateSplit(*again, targets.back());
     base::RunLoop().RunUntilIdle();
-    EXPECT_FALSE(model->ContainsSplit(*restored));
+    EXPECT_FALSE(model->ContainsSplit(*unsaved));
     for (const auto& id : ids) {
       EXPECT_TRUE(saved_->RowForTabId(space, id));
       EXPECT_FALSE(saved_->SavedSplitForTabId(space, id));
     }
     ExpectCleanInvariants();
   }
+
+  // Removing an unloaded folder must leave the neighboring saved rows intact.
+  const auto before = saved_->RowsForSpace(space).size();
+  std::vector<TangentSavedTabBridge::SavedSplitPane> unloaded;
+  for (int i = 0; i < 4; ++i) {
+    unloaded.push_back({embedded_test_server()->GetURL("/unloaded"), u"Pane",
+                        base::Uuid::GenerateRandomV4()});
+  }
+  const auto folder_id = saved_->CreateSavedSplit(
+      space, kFirstSpaceName, unloaded, SavedSplitLayout::kSideBySide, 0.5,
+      std::nullopt);
+  ASSERT_TRUE(folder_id);
+  controller.Remove({profile, workspace::SpaceId(kFirstSpaceId),
+                     workspace::SavedId(folder_id->AsLowercaseString())});
+  EXPECT_FALSE(saved_->GetSavedSplit(space, *folder_id));
+  EXPECT_EQ(saved_->RowsForSpace(space).size(), before);
+  ExpectCleanInvariants();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
