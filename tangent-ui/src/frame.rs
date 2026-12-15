@@ -1307,7 +1307,10 @@ impl BrowserFrame {
             // Each asks the host's one gateway; the panes, their order and the
             // ratio come back as facts.
             WindowCommand::SwapSplitSides => {
-                let target = self.state.borrow().split_shown().map(|tab| tab.key.clone());
+                let target = {
+                    let state = self.state.borrow();
+                    state.split_shown().filter(|_| state.page_panes.count() == 2).map(|tab| tab.key.clone())
+                };
                 if let Some(target) = target {
                     self.emit(HostEvent::SplitSwap { target });
                 }

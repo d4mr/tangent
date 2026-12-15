@@ -1147,9 +1147,10 @@ fn a_split_preview_follows_the_pointer_then_retracts_without_a_drop() {
     let mid = y as f32 + h as f32 / 2.;
     take_events();
     carry_to(&mut cx, "Tab 3", (x as f32 + 16., mid));
-    assert_eq!(cx.read(|s| s.split_preview), w as i32 / 2 + 4);
+    let [left, right] = crate::devtools_dock::split_panes_on(page, 0.5, false);
+    assert_eq!(cx.read(|s| s.split_preview), right.0 - x);
     cx.mouse(2, x as f32 + w as f32 * 0.8, mid, 0, 0, 1);
-    assert_eq!(cx.read(|s| s.split_preview), -(w as i32 - w as i32 / 2 + 4));
+    assert_eq!(cx.read(|s| s.split_preview), left.2 - w);
     assert_eq!(cx.read(|s| s.page_rect()), page);
     cx.mouse(2, start.0, start.1, 0, 0, 1);
     assert_eq!(cx.read(|s| s.split_preview), 0);
@@ -1269,7 +1270,8 @@ fn center_selects_while_an_edge_previews_a_proportional_card_and_taps_once() {
         cx.mouse(2, x as f32 + offset, mid, 0, 0, 1);
     }
     let [_, _, narrow, tall] = cx.rect_of_key("page-drag-card").expect("half page");
-    assert!((wide / high - 2. * narrow / tall).abs() < 0.025, "{wide}×{high} to {narrow}×{tall}");
+    let pane_width = cx.read(|s| crate::devtools_dock::split_panes_on(s.page_rect(), 0.5, false)[0].2);
+    assert!((wide / high * pane_width as f32 / w as f32 - narrow / tall).abs() < 0.01, "{wide}×{high} to {narrow}×{tall}");
     let [_, _, width, height] = cx.rect_of_key("page-drag-title").expect("wrapped title");
     assert!(width <= narrow - 22. && (30.0..=46.).contains(&height), "{width}×{height} in {narrow}×{tall}");
     let changes = take_events();
@@ -1282,6 +1284,28 @@ fn center_selects_while_an_edge_previews_a_proportional_card_and_taps_once() {
     assert_eq!(saved_events(&events, "tab_selected").len(), 1, "{events:?}");
     assert!(page_drops(&events).is_empty());
     assert!(!events.iter().any(|e| e.contains("haptic")));
+}
+
+#[test]
+fn focus_cycles_through_all_four_and_pair_only_commands_stay_quiet() {
+    let mut cx = SecantDriver::mount_product(|s| {
+        shown_split(s);
+        s.tabs[0].split_group = 5;
+        s.tabs[1].split_group = 5;
+        s.page_panes.pane_count = 4;
+    });
+    for index in 0..4 {
+        cx.motion_frame(0.1, |s, _| s.active_tab_id = Some(key(index)));
+        take_events();
+        cx.command(Command::SwapSplitSides);
+        cx.command(Command::ResetSplitRatio);
+        cx.command(Command::FocusOtherPane);
+        let events = take_events();
+        assert!(!events.iter().any(|event| event.contains("split_swap") || event.contains("split_ratio_committed")));
+        let selections = saved_events(&events, "tab_selected");
+        assert_eq!(selections.len(), 1);
+        assert!(selections[0].contains(&key((index + 1) % 4).uuid().to_string()));
+    }
 }
 
 #[test]

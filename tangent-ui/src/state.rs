@@ -2475,10 +2475,11 @@ impl WindowState {
         self.tabs.iter().find(|tab| &tab.key == active && tab.split_group != 0)
     }
 
-    /// The shown split's other pane: the one that is not the shown tab.
+    /// Focus advances through the ordered split, wrapping back to the first.
     pub fn split_other_pane(&self) -> Option<&Tab> {
-        let shown = self.split_shown()?;
-        self.tabs.iter().find(|tab| tab.split_group == shown.split_group && tab.key != shown.key)
+        let panes = self.split_panes()?;
+        let active = panes.iter().position(|tab| Some(&tab.key) == self.active_tab_id.as_ref())?;
+        Some(panes[(active + 1) % panes.len()])
     }
 
     /// The shown split's panes in their displayed order (leading first),
@@ -3042,7 +3043,7 @@ impl WindowState {
             let (Some(_), Some(target)) = (state.page_panes.split_ratio, state.split_shown().map(|tab| tab.key.clone())) else {
                 return false;
             };
-            if !ratio.is_finite() {
+            if state.page_panes.count() != 2 || !ratio.is_finite() {
                 return false;
             }
             let facts = state.page_panes;
@@ -3069,7 +3070,7 @@ impl WindowState {
     /// (`DividerDrag::fits`); false without one.
     fn divider_drag_fits(&self) -> bool {
         self.divider_drag.is_some_and(|drag| {
-            drag.pane < 2 && drag.fits(&self.page_layout()[drag.pane], self.devtools_dock.side)
+            drag.pane < self.page_panes.count() && drag.fits(&self.page_layout()[drag.pane], self.devtools_dock.side)
         })
     }
 
@@ -3077,6 +3078,9 @@ impl WindowState {
     /// drag, from what is shown rather than the stored extent (a pane that
     /// clamped it would otherwise jump on the first step). Whether it began.
     pub fn begin_divider_drag(&mut self, pane: usize, x: f32, y: f32) -> bool {
+        if pane >= self.page_panes.count() {
+            return false;
+        }
         let layout = self.page_layout()[pane];
         if self.divider_drag.is_some() || layout.divider().is_none() {
             return false;

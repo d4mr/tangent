@@ -311,12 +311,14 @@ impl PaletteState {
         // A split command is offered only where it would act.
         let (can_split, in_split) = (state.can_add_split(), state.split_shown().is_some());
         // Reset only when the panes are not already equal (the host's ratio).
-        let uneven = in_split && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
+        let pair = in_split && state.page_panes.count() == 2;
+        let uneven = pair && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
         crate::commands::palette_commands(state.seal.refuses_durable())
             .into_iter()
             .filter(|command| match command {
                 Command::AddSplitView => can_split,
-                Command::SeparateSplit | Command::SwapSplitSides | Command::FocusOtherPane => in_split,
+                Command::SeparateSplit | Command::FocusOtherPane => in_split,
+                Command::SwapSplitSides => pair,
                 Command::ResetSplitRatio => uneven,
                 _ => true,
             })

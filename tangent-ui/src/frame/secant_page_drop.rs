@@ -8,6 +8,7 @@ use secant::prelude::*;
 use super::secant_host::paint;
 use super::secant_sidebar::Host;
 use super::sidebar_model::EntryId;
+use crate::devtools_dock::{PANE_GAP, split_panes_on};
 use crate::host_event::{HostEvent, SplitSide};
 use crate::state::{TabKey, WindowState};
 use crate::ui_types::Hsla;
@@ -114,16 +115,16 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
         let (x, y, w, h) = if state.has_top_bar() { card(island) } else {
             (island.0 as f32, island.1 as f32, island.2 as f32, island.3 as f32)
         };
-        let half = (w / 2.).floor();
+        let [left, right] = split_panes_on(island, 0.5, false);
         let edge = w / 4.;
         zones.push(PageDropZone {
-            rect: (x, y, half, h),
+            rect: (x, y, left.2 as f32, h),
             hit: (x, y, edge, h),
             action: PageDropAction::Create(SplitSide::Left, anchor.clone()),
             label: "Split to the left",
         });
         zones.push(PageDropZone {
-            rect: (x + half, y, w - half, h),
+            rect: (right.0 as f32, y, right.2 as f32, h),
             hit: (x + w - edge, y, edge, h),
             action: PageDropAction::Create(SplitSide::Right, anchor),
             label: "Split to the right",
@@ -181,7 +182,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
         _ => None,
     };
     let target = aim.map_or(0., |zone| {
-        let width = zone.rect.2 + 4.;
+        let width = zone.rect.2 + PANE_GAP as f32;
         if matches!(zone.action, PageDropAction::Create(SplitSide::Left, _)) {
             width
         } else {
@@ -245,7 +246,7 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
         } as f32;
         let inset = if opening { 4.0 } else { 8.0 };
         let trim = if opening {
-            (w - visible + 4.).max(0.)
+            (w - visible + PANE_GAP as f32).max(0.)
         } else {
             0.
         };
