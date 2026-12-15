@@ -577,10 +577,10 @@ public:
   // original presentation and the incoming tab's original strip position.
   virtual PresentationReplaceResult InsertSplitPane(
       const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
-      int, const TabId&, const std::vector<TabId>&) { return {}; }
+      int, const TabId&, const std::vector<TabId>&);
   virtual bool UndoInsertSplitPane(
       const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
-      const PresentationReplaceResult&) { return false; }
+      const PresentationReplaceResult&);
 
   // Puts `replacement` in place of pane `pane` of the displayed split. The
   // replaced tab stays open in the host (UpdateTabInSplit kSwap: it takes

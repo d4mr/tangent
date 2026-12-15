@@ -602,6 +602,7 @@ public:
     raw_ptr<TabStripModel> model;
     split_tabs::SplitTabId id;
     std::vector<TransplantPane> panes;
+    split_tabs::SplitTabVisualData visual;
   };
   std::optional<ModelSplit>
   ResolveModelSplit(Browser *browser, const DisplayedSplit &shown,
@@ -627,7 +628,7 @@ public:
         })) {
       return std::nullopt;
     }
-    return ModelSplit{model, *id, std::move(panes)};
+    return ModelSplit{model, *id, std::move(panes), *data->visual_data()};
   }
 
   TransplantController *
@@ -864,9 +865,16 @@ public:
   bool ResizeSplit(ModelSplit& split, content::WebContents* incoming,
                    int destination, const std::vector<TransplantPane>& next) {
     auto* model = split.model.get();
-    auto visual = *model->GetSplitData(split.id)->visual_data();
-    model->RemoveSplit(split.id);
+    // If a failed insertion already removed the collection, rollback
+    // still has its original visual data and can re-form the old panes.
+    if (model->ContainsSplit(split.id)) {
+      model->RemoveSplit(split.id);
+    }
     const int from = model->GetIndexOfWebContents(incoming);
+    if (!model->ContainsIndex(from) || !model->ContainsIndex(destination) ||
+        model->GetSplitForTab(from)) {
+      return false;
+    }
     if (from != destination) {
       model->MoveWebContentsAt(from, destination, false);
     }
@@ -879,7 +887,7 @@ public:
       }
       indices.push_back(index);
     }
-    model->RestoreSplit(split.id, indices, visual);
+    model->RestoreSplit(split.id, indices, split.visual);
     auto* data = model->GetSplitData(split.id);
     return data && model->GetIndexOfWebContents(incoming) == destination &&
            std::ranges::equal(data->ListTabs(), next, [](auto* tab, const auto& pane) {
@@ -921,7 +929,7 @@ public:
     }
     const int destination = start - (from < start ? 1 : 0) + at;
     if (!ResizeSplit(*split, incoming, destination, panes)) {
-      result.previous_restored = model->ContainsSplit(split->id) &&
+      result.previous_restored =
           ResizeSplit(*split, incoming, from, split->panes) &&
           RestoreSelection(model, result.split_original_selection) &&
           transplant->ReplaceAttachedSplit(split->panes, original.active_pane, ratio);

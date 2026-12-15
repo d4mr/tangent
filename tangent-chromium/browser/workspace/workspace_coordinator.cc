@@ -164,6 +164,18 @@ bool PresentationBackend::UndoCreatedSplit(
                            true);
 }
 
+PresentationReplaceResult PresentationBackend::InsertSplitPane(
+    const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
+    int, const TabId&, const std::vector<TabId>&) {
+  return {};
+}
+
+bool PresentationBackend::UndoInsertSplitPane(
+    const ViewportId&, HostHandle, const ProfileKey&, const DisplayedSplit&,
+    const PresentationReplaceResult&) {
+  return false;
+}
+
 void PresentationBackend::FailNextReplaceForTesting() {}
 
 void PresentationBackend::FailNextReplaceAndDetachForTesting() {}

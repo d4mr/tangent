@@ -369,9 +369,9 @@ public:
           /*from_session_restore=*/false, /*is_active_browser=*/false);
     }
     // Splits follow the tabs: each source split is re-formed from the same
-    // two tab ids in the target model.
+    // ordered tab ids in the target model.
     for (const std::vector<TabId> &split : HostSplits(source)) {
-      if (split.size() != 2) {
+      if (split.size() < 2 || split.size() > workspace::kMaxSplitPanes) {
         continue;
       }
       content::WebContents *first = ResolveTabInHost(target, split.front());
@@ -384,6 +384,26 @@ public:
               ResolveTabInHost(source, split.front())));
       split_tabs::SplitTabData *source_data =
           source_split ? source_model->GetSplitData(*source_split) : nullptr;
+      if (split.size() > 2) {
+        std::vector<int> indices;
+        for (const auto& id : split) {
+          auto* contents = ResolveTabInHost(target, id);
+          if (!contents) {
+            break;
+          }
+          const int index = target_model->GetIndexOfWebContents(contents);
+          if (!target_model->ContainsIndex(index) ||
+              (!indices.empty() && index != indices.back() + 1)) {
+            break;
+          }
+          indices.push_back(index);
+        }
+        if (source_data && indices.size() == split.size()) {
+          target_model->RestoreSplit(split_tabs::SplitTabId::GenerateNew(),
+                                     indices, *source_data->visual_data());
+        }
+        continue;
+      }
       SplitParticipants(*first, *second).Commit(
           *target_model,
           source_data ? *source_data->visual_data()

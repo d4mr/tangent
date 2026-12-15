@@ -1199,6 +1199,138 @@ fn over_a_split_the_drop_replaces_the_pane_under_the_pointer() {
 }
 
 #[test]
+fn today_rows_move_through_intermediate_positions_on_split_and_separate() {
+    let mut cx = SecantDriver::mount_product(seed);
+    let row = format!("tab-{}", key(1).uuid());
+    for group in [7, 0] {
+        let before = cx.rect_of_key(&row).unwrap();
+        cx.motion_frame(1.0, |state, _| {
+            for tab in &mut state.tabs[..2] {
+                tab.split_group = group;
+            }
+        });
+        cx.motion_frame(0.045, |_, _| {});
+        let mid = cx.rect_of_key(&row).unwrap();
+        cx.motion_frame(0.85, |_, _| {});
+        let end = cx.rect_of_key(&row).unwrap();
+        for axis in [0, 1] {
+            let progress = (mid[axis] - before[axis]) / (end[axis] - before[axis]);
+            assert!(progress > 0.0 && progress < 1.0, "{group}: {before:?} → {mid:?} → {end:?}");
+        }
+    }
+}
+
+#[test]
+fn page_card_reverses_from_its_current_aspect_ratio() {
+    let mut cx = SecantDriver::mount_product(seed);
+    let (x, y, w, h) = cx.read(|s| s.page_rect());
+    let center = (x + w / 2) as f32;
+    let mid = (y + h / 2) as f32;
+    carry_to(&mut cx, "Tab 4", (center, mid));
+    let ratio = |cx: &mut SecantDriver| {
+        let [_, _, width, height] = cx.rect_of_key("page-drag-card").unwrap();
+        width / height
+    };
+    let full = ratio(&mut cx);
+    let aim = |cx: &mut SecantDriver, x| {
+        cx.motion_frame(0.01, |_, ui| {
+            ui.input(secant::Input::PointerMove { x, y: mid });
+        });
+        cx.motion_frame(0.0, |_, _| {});
+    };
+    aim(&mut cx, x as f32 + 10.);
+    cx.motion_frame(0.035, |_, _| {});
+    let between = ratio(&mut cx);
+    assert!(between > full * 0.51 && between < full * 0.95, "{full} → {between}");
+    aim(&mut cx, center);
+    let reversed = ratio(&mut cx);
+    assert!((reversed - between).abs() < full * 0.12);
+    cx.motion_frame(0.045, |_, _| {});
+    assert!(ratio(&mut cx) > reversed && ratio(&mut cx) < full);
+    cx.motion_frame(0.1, |_, _| {});
+    assert!((ratio(&mut cx) - full).abs() < 0.01);
+}
+
+#[test]
+fn center_selects_while_an_edge_previews_a_proportional_card_and_taps_once() {
+    const TITLE: &str = "North Valley Weather Office | Official Website with a very long title";
+    let mut cx = SecantDriver::mount_product(|state| {
+        seed(state);
+        state.tabs[4].title = TITLE.into();
+    });
+    let (x, y, w, h) = cx.read(|state| state.page_rect());
+    let mid = (y + h / 2) as f32;
+    let center = (x + w / 2) as f32;
+    carry_to(&mut cx, TITLE, (center, mid));
+    let [_, _, wide, high] = cx.rect_of_key("page-drag-card").expect("whole page");
+    assert_eq!(cx.read(|s| s.split_preview), 0);
+    take_events();
+    for offset in [16., 18., 16.] {
+        cx.mouse(2, x as f32 + offset, mid, 0, 0, 1);
+    }
+    let [_, _, narrow, tall] = cx.rect_of_key("page-drag-card").expect("half page");
+    assert!((wide / high - 2. * narrow / tall).abs() < 0.025, "{wide}×{high} to {narrow}×{tall}");
+    let [_, _, width, height] = cx.rect_of_key("page-drag-title").expect("wrapped title");
+    assert!(width <= narrow - 22. && (30.0..=46.).contains(&height), "{width}×{height} in {narrow}×{tall}");
+    let changes = take_events();
+    assert_eq!(changes.iter().filter(|e| e.contains(r#""pattern":"alignment""#)).count(), 1, "{changes:?}");
+    cx.mouse(2, center, mid, 0, 0, 1);
+    assert_eq!(cx.read(|s| s.split_preview), 0);
+    take_events();
+    cx.mouse(1, center, mid, 0, 0, 1);
+    let events = take_events();
+    assert_eq!(saved_events(&events, "tab_selected").len(), 1, "{events:?}");
+    assert!(page_drops(&events).is_empty());
+    assert!(!events.iter().any(|e| e.contains("haptic")));
+}
+
+#[test]
+fn gaps_insert_on_the_split_axis_and_four_panes_only_replace() {
+    for count in 2..=4 {
+        for stacked in [false, true] {
+            let mut cx = SecantDriver::mount_product(shown_split);
+            if count >= 3 {
+                cx.host(|s| {
+                    s.tabs[1].split_group = 5;
+                    s.page_panes.pane_count = 3;
+                });
+            }
+            if count == 4 {
+                cx.host(|s| {
+                    s.tabs[0].split_group = 5;
+                    s.page_panes.pane_count = 4;
+                    s.active_tab_id = Some(key(3));
+                });
+            }
+            if stacked {
+                cx.host(|s| s.page_panes.stacked = true);
+            }
+            let rects = cx.read(|s| s.page_panes.rects(s.page_rect()));
+            let (x, y, w, h) = rects[count - 1];
+            let at = if stacked { ((x + w / 2) as f32, (y + h - 8) as f32) } else { ((x + w - 8) as f32, (y + h / 2) as f32) };
+            carry_to(&mut cx, "Tab 4", at);
+            let [_, _, width, height] = cx.rect_of_key("page-drag-card").expect("page preview");
+            let (dw, dh) = cx.read(|s| {
+                let facts = crate::devtools_dock::PaneFacts { pane_count: (count + 1).min(4), ..s.page_panes };
+                let (_, _, w, h) = facts.rects(s.page_rect())[facts.count() - 1];
+                (w as f32, h as f32 + crate::state::TOP_BAR_HEIGHT)
+            });
+            assert!((width * dh - height * dw).abs() <= dw + dh, "{width}×{height} vs {dw}×{dh}");
+            assert_eq!(cx.read(|s| s.page_panes.rects(s.page_rect())), rects);
+            take_events();
+            cx.mouse(1, at.0, at.1, 0, 0, 1);
+            let events = take_events();
+            let drops = page_drops(&events);
+            assert_eq!(drops.len(), 1, "{events:?}");
+            let event: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
+            assert_eq!(event["target"]["tab_id"], key(3).uuid().to_string());
+            assert_eq!(event["replacement"]["tab_id"], key(4).uuid().to_string());
+            assert_eq!(event["side"].as_str(), (count < 4).then_some("right"));
+        }
+    }
+}
+
+#[test]
 fn the_page_takes_no_tab_it_could_not_place() {
     // The shown tab itself, and a pane of a split, offer no target.
     let mut cx = SecantDriver::mount_product(with_split);

@@ -554,6 +554,19 @@ impl SecantDriver {
         self.settle();
     }
 
+    /// Advance one frame on the presentation clock, without settling a spring
+    /// or a timed transition before a test can observe it.
+    pub(super) fn motion_frame(&mut self, dt: f64, update: impl FnOnce(&mut WindowState, &mut secant::Ui)) {
+        let mut root = self.root.borrow_mut();
+        root.ui().set_reduced_motion(false);
+        update(&mut self.state.borrow_mut(), root.ui());
+        let theme = self.frame.theme_shared.borrow().clone();
+        let paint = (self.paint)(&self.state.borrow(), &theme, &self.frame.root_facts());
+        let now = root.ui().now() + dt;
+        let _guard = DispatchGuard::enter();
+        root.layout(paint, self.size.0, self.size.1, now);
+    }
+
     pub(super) fn host(&mut self, push: fn(&mut WindowState)) {
         push(&mut self.state.borrow_mut());
         self.settle();

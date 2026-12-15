@@ -101,6 +101,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSingle(space, d, host);
   SelectTab(c);
   check({a, c, b, e}, 1);
+  drop(a, d, nullptr);
+  check({d, c, b, e}, 0);
+  SelectTab(c);
+  check({d, c, b, e}, 1);
   base::DictValue separate;
   separate.Set("type", "split_close");
   separate.Set("target", TabTargetJson(c));

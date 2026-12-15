@@ -472,16 +472,7 @@ index c8c2b05..ec01623 100644
  
    // Ideally these are consecutive indices from the restore flow and the pivot
    // index does not matter. However, given there are numerous steps in restore
-@@ -6949,7 +6950,7 @@
-       }
-     }
-     for (const auto& [split_id, count] : split_closing_counts) {
--      if (count == 2) {
-+      if (count == 2 && GetSplitData(split_id)->ListTabs().size() == 2) {
-         delegate_->CreateHistoricalSplit(split_id);
-       }
-     }
-@@ -5526,6 +5526,9 @@
+@@ -5526,6 +5527,9 @@
      split_indices.emplace_back(GetIndexOfTab(tab));
    }
  
@@ -491,6 +482,15 @@ index c8c2b05..ec01623 100644
    // Insert the active index into the sorted `indices`.
    auto position =
        lower_bound(split_indices.begin(), split_indices.end(), active_index());
+@@ -6949,7 +6953,7 @@
+       }
+     }
+     for (const auto& [split_id, count] : split_closing_counts) {
+-      if (count == 2) {
++      if (count == 2 && GetSplitData(split_id)->ListTabs().size() == 2) {
+         delegate_->CreateHistoricalSplit(split_id);
+       }
+     }
 diff --git a/chrome/browser/ui/tabs/split_tab_metrics.cc b/chrome/browser/ui/tabs/split_tab_metrics.cc
 index d2d3a1d..0d62579 100644
 --- a/chrome/browser/ui/tabs/split_tab_metrics.cc
