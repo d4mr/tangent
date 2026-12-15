@@ -56,6 +56,7 @@ class DevLaunchTest(unittest.TestCase):
         self.assertIn(f"--user-data-dir={self.root}/.dev-profile", argv[5:])
         self.assertIn(f"--tangent-dylib={self.dylib}", argv[5:])
         self.assertIn("--no-first-run", argv[5:])
+        self.assertFalse(any(arg.startswith("--profile-directory=") for arg in argv))
         self.assertNotIn("--tangent-test-input", argv)
         self.assertTrue(all(arg.startswith("--") for arg in argv[5:]))
 

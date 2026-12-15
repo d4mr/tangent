@@ -1818,7 +1818,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
     stack_col = stack_col.child(group(
         None,
         column().fill_width().gap(10.0).children(profile_cards),
-        Some("Each profile keeps separate cookies, logins, bookmarks, history and extensions. Non-default profiles with no assigned spaces can be deleted here."),
+        Some("Each profile keeps separate cookies, logins, bookmarks, history and extensions. You can delete a profile with no assigned spaces if you have another profile."),
     ));
 
     if !model.spaces.is_empty() && model.profiles.len() > 1 {
@@ -2829,32 +2829,36 @@ mod tests {
         }
     }
 
+    const PERSONAL_KEY: &str = "33333333-3333-4333-8333-333333333333";
+    const WORK_KEY: &str = "44444444-4444-4444-8444-444444444444";
+    const SANDBOX_KEY: &str = "55555555-5555-4555-8555-555555555555";
+
     fn model() -> SettingsModel {
         SettingsModel {
             island: island(WINDOW, SIDEBAR),
             has_top_bar: false,
             spaces: vec![
-                space(1, "Work", "phosphor:briefcase", "Profile 1", "Studio", true, 12, 0),
-                space(2, "Personal", "🌿", "Default", "Personal", false, 7, 2),
-                space(3, "Reading", "phosphor:book-open", "Default", "Personal", false, 1, 3),
+                space(1, "Work", "phosphor:briefcase", WORK_KEY, "Studio", true, 12, 0),
+                space(2, "Personal", "🌿", PERSONAL_KEY, "Personal", false, 7, 2),
+                space(3, "Reading", "phosphor:book-open", PERSONAL_KEY, "Personal", false, 1, 3),
             ],
             profiles: vec![
                 SettingsProfile {
-                    key: "Default".into(),
+                    key: PERSONAL_KEY.into(),
                     name: "Personal".into(),
                     is_default: true,
                     active: false,
                     space_ids: vec![Uuid::from_u128(2), Uuid::from_u128(3)],
                 },
                 SettingsProfile {
-                    key: "Profile 1".into(),
+                    key: WORK_KEY.into(),
                     name: "Studio".into(),
                     is_default: false,
                     active: true,
                     space_ids: vec![Uuid::from_u128(1)],
                 },
                 SettingsProfile {
-                    key: "Profile 2".into(),
+                    key: SANDBOX_KEY.into(),
                     name: "Sandbox".into(),
                     is_default: false,
                     active: false,
@@ -3195,7 +3199,12 @@ mod tests {
 
     #[test]
     fn profiles_create_rename_delete_and_rebind() {
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        let mut settings = model();
+        // The last-used profile can have no spaces and may be deleted.
+        for profile in &mut settings.profiles {
+            profile.is_default = profile.name == "Sandbox";
+        }
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), settings);
         open(&mut ui, SettingsSection::Profiles);
 
         // Create a profile via inline creator
@@ -3216,7 +3225,7 @@ mod tests {
         assert!(matches!(
             &host.take_requests()[..],
             [RootRequest::ProfileAction(ProfileActionRequest::Rename { profile_key, name })]
-                if profile_key == "Profile 1" && name == "Client Work"
+                if profile_key == WORK_KEY && name == "Client Work"
         ));
 
         // Escape cancels inline profile creation without sending a request
@@ -3227,11 +3236,11 @@ mod tests {
         assert!(ui.rect_of_key("settings-profile-creator").is_none());
         assert!(host.take_requests().is_empty());
 
-        // Delete an unused non-default profile
+        // Delete the unused last-used profile
         press(&mut ui, "Delete Sandbox");
         assert!(matches!(
             &host.take_requests()[..],
-            [RootRequest::ProfileAction(ProfileActionRequest::Delete { profile_key })] if profile_key == "Profile 2"
+            [RootRequest::ProfileAction(ProfileActionRequest::Delete { profile_key })] if profile_key == SANDBOX_KEY
         ));
 
         // Rebind a space to another profile
@@ -3239,7 +3248,7 @@ mod tests {
         assert!(matches!(
             &host.take_requests()[..],
             [RootRequest::ProfileAction(ProfileActionRequest::SetSpaceProfile { space_id, profile_key })]
-                if *space_id == Uuid::from_u128(1) && profile_key == "Default"
+                if *space_id == Uuid::from_u128(1) && profile_key == PERSONAL_KEY
         ));
     }
 

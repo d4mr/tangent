@@ -108,11 +108,6 @@ LAUNCH_ARGS=(
     # endpoint (docs/agent-endpoint.md).
     --hide-crash-restore-bubble
     --use-mock-keychain
-    # Never show Chromium's profile picker at startup (it appears once a
-    # second profile exists and its window has no Tangent chrome — spec
-    # rule 6, docs/cross-profile-spaces.md). Tangent windows always open
-    # the Default home profile; SPACES manage which profile content uses.
-    --profile-directory=Default
     --disable-features=MediaRouter
     --load-extension="$PROJECT_ROOT/test-extension"
     --enable-logging=stderr
