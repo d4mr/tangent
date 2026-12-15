@@ -23,6 +23,9 @@ python3 scripts/point_chromium_tree_test.py
 python3 scripts/check_test_filter_test.py
 python3 -I tangent-chromium/packaging/stage_sparkle_test.py
 python3 scripts/check-release-manifest.py --self-test
+if [[ "$(uname -s)" == Darwin ]]; then
+    "$SCRIPT_DIR/package-release.sh" --self-test
+fi
 "$SCRIPT_DIR/test-all.sh" --self-test
 if [ "${1:-}" = --tools ]; then
     exit 0

@@ -243,6 +243,27 @@ print(f"Verified {checked} signed-DMG version projection(s)")
 PY
 }
 
+verify_stable_profile_identity() {
+    # Check the actual mounted app after Chromium's signing customizations.
+    # A missing directory would select stock Chromium's profile on macOS.
+    python3 - "$1/Contents/Info.plist" "$2" "$3" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+info = plistlib.loads(Path(sys.argv[1]).read_bytes())
+for key, expected in (("CrProductDirName", "Tangent"),
+                      ("CFBundleIdentifier", "place.tangent.browser")):
+    if info.get(key) != expected:
+        raise SystemExit(f"ERROR: stable {key} is {info.get(key)!r}, expected {expected!r}")
+branding = dict(line.split("=", 1) for line in Path(sys.argv[2]).read_text().splitlines()
+                if "=" in line and not line.startswith("#"))
+team = branding.get("MAC_TEAM_ID")
+if not team or f"TeamIdentifier={team}" not in sys.argv[3].splitlines():
+    raise SystemExit("ERROR: stable app signature does not match BRANDING.MAC_TEAM_ID")
+PY
+}
+
 verify_bundle_architecture() {
     local app="$1"
     local arch="$2"
@@ -874,6 +895,7 @@ PY
     local fake_python="$test_root/python"
     mkdir -p "$fake_python/signing"
     touch "$fake_python/signing/__init__.py"
+    echo 'from types import SimpleNamespace as Distribution' >"$fake_python/signing/model.py"
     printf '%s\n' \
         "class ChromiumCodeSignConfig:" \
         "    def __init__(self, *args, **kwargs):" \
@@ -919,7 +941,11 @@ PY
         TANGENT_RELEASE_VERSION=1.2.3 \
         TANGENT_RELEASE_BUNDLE_VERSION=1002003 \
         PYTHONPATH="$fake_python" python3 -c \
-            'from signing.tangent_config import TangentCodeSignConfig; print(TangentCodeSignConfig().version)'
+            'from signing.tangent_config import TangentCodeSignConfig
+config = TangentCodeSignConfig()
+dist, = config.distributions
+assert dist.product_dirname == "Tangent"
+print(config.version)'
     )"
     [ "$signed_name_version" = "1.2.3" ] \
         || fail "self-test: signing config did not project supplied Tangent version"
@@ -945,6 +971,37 @@ assert data["CFBundleShortVersionString"] == "1.2.3"
 assert data["CFBundleVersion"] == "1002003"
 assert data["KSVersion"] == "1.2.3"
 PY
+
+    local branding="$test_root/BRANDING" signature="TeamIdentifier=ABCDE12345"
+    echo "MAC_TEAM_ID=ABCDE12345" >"$branding"
+    python3 - "$test_root" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+stable = {"CFBundleIdentifier": "place.tangent.browser", "CrProductDirName": "Tangent"}
+for name, info in (
+    ("stable", stable),
+    ("implicit", {"CFBundleIdentifier": stable["CFBundleIdentifier"]}),
+    ("renamed", dict(stable, CrProductDirName="Tangent 2")),
+    ("foreign", dict(stable, CFBundleIdentifier="org.chromium.Chromium")),
+):
+    contents = Path(sys.argv[1]) / name / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+PY
+    verify_stable_profile_identity "$test_root/stable" "$branding" "$signature"
+    local invalid_profile
+    for invalid_profile in implicit renamed foreign; do
+        if verify_stable_profile_identity "$test_root/$invalid_profile" "$branding" "$signature" 2>/dev/null; then
+            fail "self-test: accepted $invalid_profile profile identity"
+            return 1
+        fi
+    done
+    if verify_stable_profile_identity "$test_root/stable" "$branding" "TeamIdentifier=WRONG" 2>/dev/null; then
+        fail "self-test: accepted an unexpected signing team"
+        return 1
+    fi
 
     local fake_dmg="$test_root/Tangent-1.2.3-arm64.dmg"
     printf 'test dmg bytes' >"$fake_dmg"
@@ -1003,6 +1060,7 @@ PY
     echo "  - missing shipped history and an unchanged candidate version fail closed"
     echo "  - signer refuses a missing version and projects the supplied value"
     echo "  - both bundle version fields are stamped from supplied authority values"
+    echo "  - stable profile directory, bundle identifier and signing team are checked"
     echo "  - candidate manifests pass only with an increasing shipped-version comparator"
     echo "  - every local candidate is marked NOT PUBLISHED with external steps"
     cleanup_self_test
@@ -1251,6 +1309,9 @@ done < <(find "$OUTER_APP" -type d -name '*.app' -print0)
 for app in "${SIGNED_APPS[@]}"; do
     codesign --verify --deep --strict --verbose=2 "$app"
 done
+SIGNATURE="$(codesign -dv --verbose=4 "$OUTER_APP" 2>&1)"
+verify_stable_profile_identity "$OUTER_APP" \
+    "$SOURCE_ROOT/tangent-chromium/branding/theme/tangent/BRANDING" "$SIGNATURE"
 xcrun stapler validate "$OUTER_APP"
 spctl --assess --type execute --verbose "$OUTER_APP"
 

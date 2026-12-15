@@ -5,8 +5,8 @@
 
 The generated ChromiumCodeSignConfig remains authoritative for the product
 name, bundle identifier, updater shape, entitlements, and every nested signing
-part. This subclass changes one fact only: artifact naming uses Tangent's
-release version supplied by scripts/package-release.sh.
+part. Stable uses Tangent's own default profile directory and the release
+version supplied by scripts/package-release.sh.
 
 The bundle itself is stamped before this class is loaded. Both values are
 passed through the environment from scripts/tangent-version.py; this module
@@ -16,6 +16,7 @@ does not parse, derive, or carry a second copy of either version.
 import os
 
 from signing.chromium_config import ChromiumCodeSignConfig
+from signing.model import Distribution
 
 
 class TangentCodeSignConfig(ChromiumCodeSignConfig):
@@ -37,3 +38,9 @@ class TangentCodeSignConfig(ChromiumCodeSignConfig):
     @property
     def version(self):
         return self._tangent_release_version
+
+    @property
+    def distributions(self):
+        # Chromium writes CrProductDirName on the outer app. Keep this stable
+        # across renames and updates so the normal macOS profile stays default.
+        return [Distribution(product_dirname="Tangent")]
