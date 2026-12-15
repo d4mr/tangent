@@ -83,7 +83,6 @@
 #include "chrome/browser/ui/extensions/reload_page_dialog_controller.h"
 #include "chrome/browser/ui/tab_dialogs.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
@@ -510,7 +509,7 @@ DownloadWarningFacts AwaitDangerousDownload(content::WebContents* contents,
 }
 
 std::vector<download::DownloadItem*> Downloads(Profile* profile) {
-  std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> items;
+  content::DownloadManager::DownloadVector items;
   profile->GetDownloadManager()->GetAllDownloads(&items);
   return {items.begin(), items.end()};
 }
@@ -565,9 +564,10 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   infobars::ContentInfoBarManager* manager =
       infobars::ContentInfoBarManager::FromWebContents(contents());
   SurfaceWaiter waiter(contents());
-  CreateSimpleAlertInfoBar(manager, infobars::InfoBarDelegate::TEST_INFOBAR,
-                           nullptr, u"Tangent test infobar",
-                           /*auto_expire=*/false, /*should_animate=*/false);
+  CreateSimpleAlertInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(), manager,
+      infobars::InfoBarDelegate::TEST_INFOBAR, nullptr, u"Tangent test infobar",
+      /*auto_expire=*/false, /*should_animate=*/false);
   const std::vector<Surface> live = waiter.Wait();
   ASSERT_EQ(live.size(), 1u);
   const auto* facts = std::get_if<InfoBarFacts>(&live[0].facts);
@@ -936,13 +936,15 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       BrowserView::GetBrowserViewForBrowser(browser()));
   ASSERT_TRUE(view);
   ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, browser()->GetProfile()));
-  NSView* content = view->GetWidget()->GetNativeWindow().GetNativeNSWindow().contentView;
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSView* content = window.contentView;
   const int index = SandwichOrder(content).overlay;
   ASSERT_GE(index, 0);
   NSView* overlay = content.subviews[index];
   auto claims = [&](gfx::Point point) {
     NSPoint local = NSMakePoint(point.x(), NSHeight(overlay.bounds) - point.y());
-    return [overlay hitTest:[overlay convertPoint:local toView:overlay.superview]] != nil;
+    NSPoint parent = [overlay convertPoint:local toView:overlay.superview];
+    return [overlay hitTest:parent] != nil;
   };
   ASSERT_TRUE(WindowRunCommandGpuiMac(view->gpui_handle(), IDC_SHOW_DOWNLOADS));
   ASSERT_TRUE(base::test::RunUntil([&] {
@@ -1856,7 +1858,7 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     // Judged when built, so expected only until then.
     surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_dialog(
         std::string(model_host->GetContentsView()->GetClassName()));
-    return page_tab->GetTabFeatures()->tab_dialog_manager()->CreateAndShowDialog(
+    return tabs::TabDialogManager::From(page_tab)->CreateAndShowDialog(
         model_host.release(), std::make_unique<tabs::TabDialogManager::Params>());
   };
   {
