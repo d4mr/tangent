@@ -909,6 +909,21 @@ TEST(WorkspaceStateTest, TransferRefusesAClaimantInAnotherSpace) {
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
             Viewport(1));
 
+  // Taking the favorite would also take three tabs outside their space.
+  DisplayedSplit mixed{TabId("split-1"),
+                       {SpaceTab("tab-1"), SpaceTab("tab-2"),
+                        SpaceTab("tab-3"), Favorite("fav-1")},
+                       0};
+  ASSERT_EQ(state.SetDisplayedPresentation(Viewport(1), mixed), Status::kOk);
+  const auto before = state.Snapshot();
+  mixed.active_pane = 3;
+  EXPECT_EQ(state.ClaimTransferSource(Viewport(2), Profile(1), TabId("fav-1")),
+            nullptr);
+  EXPECT_EQ(state.TransferDisplayedPresentation(Viewport(2), Viewport(1),
+                                                Favorite("fav-1"), mixed),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot(), before);
+
   // A favorite lives in the profile's favorites host, which both spaces
   // present from, so the same transfer of a favorite is allowed.
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")),

@@ -1029,7 +1029,7 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
     if (!committed || committed->profile_key != profile_key) {
       continue;
     }
-    // ALL panes: a split claims both tabs.
+    // Every member of the split has an exclusive display claim.
     // The committed space supplies the profile namespace at ingress; an equal
     // UUID displayed by another profile is not this claim.
     for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
@@ -1405,7 +1405,7 @@ Status WorkspaceState::TransferDisplayedPresentation(
     }
   }
 
-  // Selecting either pane of a displayed split transfers the WHOLE split.
+  // Selecting any pane transfers the entire ordered split.
   if (const DisplayedSplit* losing_split =
           loser.displayed
               ? std::get_if<DisplayedSplit>(&*loser.displayed)
@@ -1495,16 +1495,15 @@ const ViewportRecord* WorkspaceState::ClaimTransferSource(
       claimant->id == viewport_id) {
     return nullptr;
   }
-  // A favorite lives in the profile's favorites host, which every space of
-  // the profile presents from; any other tab lives in its space's host.
-  const bool favorite = std::ranges::any_of(
-      claimant->all_displayed_tabs(), [&tab_id](const DisplayedTab* displayed) {
-        return displayed->tab_id == tab_id && displayed->is_favorite;
-      });
-  return favorite ||
-                 claimant->committed_space_id == viewport->committed_space_id
-             ? claimant
-             : nullptr;
+  if (claimant->committed_space_id == viewport->committed_space_id) {
+    return claimant;
+  }
+  // The entire presentation moves. A favorite cannot carry a sibling
+  // owned by another space into this one.
+  const bool all_favorites = std::ranges::all_of(
+      claimant->all_displayed_tabs(),
+      [](const DisplayedTab* member) { return member->is_favorite; });
+  return all_favorites ? claimant : nullptr;
 }
 
 bool WorkspaceState::CheckInvariants(std::string* error) const {
