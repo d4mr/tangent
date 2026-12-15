@@ -174,6 +174,11 @@ mod tests {
                 let well = |ui: &Ui| {
                     let q = ui.scene().quads().find(|q| q.rect == rect).expect("name well");
                     assert!(q.squircle && q.radii == [FIELD_RADIUS; 4]);
+                    let dark = spec.appearance == Appearance::Dark;
+                    assert_eq!(ui.scene().shadows_of(q).iter().any(|s| s.inset), dark);
+                    if !dark {
+                        assert!(q.border_gradient.is_none());
+                    }
                     q.color
                 };
                 let rest = well(&ui);

@@ -518,7 +518,7 @@ fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<S
         .child(mark(leads, 13.0, Ink::Faint))
 }
 
-/// A switch: a track recessed into the card while off and filled with the
+/// A switch: a neutral track while off and filled with the
 /// theme's accent while on, and a knob that springs across it.
 pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&mut Act) + 'static) -> El {
     let knob = el()
@@ -534,9 +534,13 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
         .decorative();
     let track = stack().size(36.0, 21.0).radius(10.5);
     let track = if on {
-        track.fill(Tok::Accent).hairline(Paint::white(0.14)).border_place(BorderPlace::Inside).shadow(Shadow::inner(1.0, 2.0).paint(Paint::black(0.14)))
-    } else {
+        let track = track.fill(Tok::Accent).hairline(Paint::white(0.14)).border_place(BorderPlace::Inside);
+        if craft.dark { track.shadow(Shadow::inner(1.0, 2.0).paint(Paint::black(0.14))) } else { track }
+    } else if craft.dark {
         recessed(track, craft)
+    } else {
+        // Give the white knob contrast without a shadow inside the track.
+        track.fill(Paint::black(0.14))
     };
     track
         .key(format!("settings-switch-{}", label.to_lowercase().replace(' ', "-")))

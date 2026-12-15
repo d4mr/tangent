@@ -18,6 +18,7 @@ use secant::paint::Gradient;
 use secant::prelude::*;
 use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 
+use super::anim::{FADE_MS, eased_out_cubic};
 use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
 use super::secant_host::{frame_fill, paint};
 use super::secant_sidebar::{Host, RootRequest};
@@ -555,7 +556,7 @@ fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, 
         // Room for the controls laid over it.
         .child(el().size(controls_room + between + remove_room, REMOVE));
     line = if armed { line.fill(paint(model.active)) } else { line.hover(move |s| s.fill(hover.clone())) };
-    let line = on_down(line, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id));
+    let line = on_down(line, ask(host, LibraryPress::Open(id)));
     // The controls sit over the row, not in it: a named row is read as one
     // control, which would hide them.
     let mut over = stack().fill_width().height(48.0).group(&group).child(line);
@@ -580,7 +581,8 @@ fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, 
             .child(icon(&glyph(Glyph::Close)).size(12.0, 12.0).ink(Ink::Faint).decorative());
         over = over.child(control.right(ALIGN_X).top(14.0));
     }
-    over
+    // Secondary clicks belong to the whole row, including its overlaid controls.
+    over.on_context_menu(download_context(host, id))
 }
 
 /// An empty section: what was searched, or a fan of plates and what the
@@ -838,29 +840,33 @@ fn after_glass_circle(g: Glaze, dark: bool, size: f32, symbol: El, label: String
         .child(symbol)
 }
 
-fn after_inset_rim(dark: bool) -> Gradient {
-    if dark {
-        Gradient::vertical()
-            .stop(0.0, Paint::black(0.42))
-            .stop(0.55, Paint::black(0.14))
-            .stop(1.0, Paint::white(0.16))
+/// Only selection owns a plate. The label stays out of flex measurement so
+/// changing its weight cannot resize a segment or move the pointer target.
+fn library_choice(cx: &mut Cx, label: &'static str, size: f32, plate: Option<El>) -> El {
+    let selected = plate.is_some();
+    let hover = cx.state(&format!("library-hover-{label}"), || (0.0, 0.0, 0.0));
+    let (start, from, target) = hover.get(cx);
+    let amount = if from == target || cx.reduced_motion() || cx.instant() {
+        target
     } else {
-        Gradient::vertical()
-            .stop(0.0, Paint::black(0.18))
-            .stop(0.55, Paint::black(0.06))
-            .stop(1.0, Paint::white(0.88))
-    }
-}
-
-fn after_inset_shadows(dark: bool) -> [Shadow; 2] {
-    [
-        Shadow::inner(1.5, 3.0).paint(Paint::black(if dark { 0.44 } else { 0.14 })),
-        Shadow::inner(0.5, 1.0).paint(Paint::black(if dark { 0.28 } else { 0.08 })),
-    ]
-}
-
-fn after_inset_fill(dark: bool) -> Paint {
-    if dark { Paint::black(0.28) } else { Paint::black(0.055) }
+        let t = (cx.now() - start) as f32 * 1000.0 / FADE_MS;
+        cx.animate_while(t < 1.0);
+        from + (target - from) * eased_out_cubic(t)
+    };
+    let weight = if selected { 600.0 + 50.0 * amount } else { 500.0 + 85.0 * amount };
+    stack()
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .selected(selected)
+        .on_hover(move |act, inside| hover.set(act, (act.now(), amount, if inside { 1.0 } else { 0.0 })))
+        .children(plate)
+        .child(
+            row()
+                .inset(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(text(label).font_size(size).weight(weight.round()).ink(if selected { Ink::Primary } else { Ink::Quiet }).decorative()),
+        )
 }
 
 pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
@@ -888,9 +894,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
         .padding(3.0)
         .gap(2.0)
         .radius(15.0)
-        .fill(after_inset_fill(dark))
-        .hairline(after_inset_rim(dark))
-        .shadows(after_inset_shadows(dark))
+        .fill(g.track)
         .role(Role::TabList)
         .label(lib::LIBRARY_SECTIONS_LABEL);
 
@@ -908,29 +912,11 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
                 .animate(Spring::new(0.22, 0.04))
                 .decorative()
         });
-        let tab = stack()
+        let tab = library_choice(cx, label, 12.0, plate)
             .grow()
             .fill_height()
             .radius(12.0)
-            .cursor(Cursor::Pointer)
-            .role(Role::Tab)
-            .label(label)
-            .selected(selected)
-            .children(plate)
-            .child(
-                row()
-                    .fill_width()
-                    .fill_height()
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .child(
-                        text(label)
-                            .font_size(12.0)
-                            .weight(if selected { 600.0 } else { 500.0 })
-                            .ink(if selected { Ink::Primary } else { Ink::Quiet })
-                            .decorative(),
-                    ),
-            );
+            .role(Role::Tab);
         seg = seg.child(on_down(tab, ask(host, LibraryPress::Section(section))));
     }
 
@@ -960,7 +946,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
         .child(body)
 }
 
-fn after_search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, _g: Glaze, dark: bool) -> El {
+fn search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze) -> El {
     let l = &model.lib;
     let query = cx.state(&format!("library-query-{}", l.search_fresh), String::new);
     let (edit, submit) = (host.clone(), host.clone());
@@ -994,9 +980,8 @@ fn after_search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, _g: Glaze, d
         .gap(8.0)
         .radius(10.5)
         .squircle()
-        .fill(after_inset_fill(dark))
-        .hairline(after_inset_rim(dark))
-        .shadows(after_inset_shadows(dark))
+        .fill(g.well)
+        .hairline(g.rule)
         .clip()
         .align(Align::Center)
         .child(icon(&glyph(Glyph::Search)).size(13.5, 13.5).ink(Ink::Faint).decorative())
@@ -1025,7 +1010,7 @@ fn after_search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, _g: Glaze, d
 
 fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
     let l = &model.lib;
-    let search_el = after_search(cx, model, host, g, dark);
+    let search_el = search(cx, model, host, g);
 
     // Inline calm text filter strip with explicit chip widths & sliding active pill.
     let chips_el = l.filter.as_ref().map(|kinds| {
@@ -1046,33 +1031,16 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                     .animate(Spring::new(0.20, 0.04))
                     .decorative()
             });
-            let chip = stack()
+            let chip = library_choice(cx, label, 11.5, plate)
                 .size(chip_w, 25.0)
                 .radius(12.5)
-                .cursor(Cursor::Pointer)
                 .role(Role::Button)
-                .label(label)
-                .selected(active)
                 .press_keeps_focus()
                 .on_press_down({
                     let host = host.clone();
                     let pick = *pick;
                     move |_| host.request(RootRequest::Library(LibraryPress::Filter(pick)))
-                })
-                .children(plate)
-                .child(
-                    row()
-                        .inset(0.0)
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .child(
-                            text(label)
-                                .font_size(11.5)
-                                .weight(if active { 600.0 } else { 500.0 })
-                                .ink(if active { Ink::Primary } else { Ink::Quiet })
-                                .decorative(),
-                        ),
-                );
+                });
             strip = strip.child(chip);
         }
         strip
@@ -1273,7 +1241,7 @@ fn download_row(
     } else {
         line.hover(move |s| s.fill(hv.clone()))
     };
-    let line = on_down(line, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id));
+    let line = on_down(line, ask(host, LibraryPress::Open(id)));
 
     let mut over = stack().fill_width().height(50.0).group(&group).child(line);
     if !commands.is_empty() {
@@ -1298,12 +1266,13 @@ fn download_row(
             .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))));
         over = over.child(control.right(10.0).top(14.0));
     }
-    over
+    // Secondary clicks belong to the whole row, including its overlaid controls.
+    over.on_context_menu(download_context(host, id))
 }
 
 fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
     let l = &model.lib;
-    let search_el = after_search(cx, model, host, g, dark);
+    let search_el = search(cx, model, host, g);
     let content_w = (l.panel_width - 28.0).max(160.0);
     let tile_w = ((content_w - MEDIA_GAP) / 2.0).floor();
 
@@ -1405,3 +1374,112 @@ fn media_tile(
     on_down(card, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{HostBridge, test_frame};
+    use crate::state::{DownloadRow, DownloadState};
+    use secant::{Button, Input, Modifiers, scene::Prim};
+    use secant_kit::chrome::PALETTES;
+
+    fn downloads() -> (Ui, Rc<Host>) {
+        let (mut frame, state) = test_frame::mount(|state| {
+            state.sidebar_width = 382.0.into();
+            for id in [7, 14] {
+                state.downloads_list.push(DownloadRow {
+                    id, filename: format!("report-{id}.pdf"), kind: "pdf".into(), host: "example.com".into(),
+                    time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
+                    state: DownloadState::Complete, actions: Default::default(),
+                });
+            }
+        });
+        frame.open_library(LibrarySection::Downloads);
+        let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), 382., 382., 300.);
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let panel = host.clone();
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let lightness = if cx.theme().dark { 0.13 } else { 0.94 };
+            element(cx, &model, &panel).fill(Paint::Raw(Oklch::new(lightness, 0.035, 290.), 1.0))
+        });
+        ui.set_pixel_scale(2.);
+        ui.frame_at(382., 300., 0.);
+        test_frame::take_events();
+        (ui, host)
+    }
+
+    #[test]
+    fn library_row_context_gestures_target_only_the_clicked_download() {
+        let (mut ui, host) = downloads();
+        for label in ["report-14.pdf", "Remove report-14.pdf"] {
+            let (x, y) = ui.find_label(label).unwrap();
+            ui.input(Input::PointerMove { x, y });
+            ui.frame(382., 300., 0.016);
+            for (button, modifiers) in [(Button::Secondary, Modifiers::NONE), (Button::Primary, Modifiers::CTRL)] {
+                for down in [true, false] {
+                    ui.input(Input::PointerButton { x, y, button, down, clicks: 1, modifiers });
+                }
+                ui.frame(382., 300., 0.016);
+                assert_eq!(test_frame::take_events(), [r#"{"type":"downloads_context_requested","id":14}"#], "{label}");
+                assert!(host.take_requests().is_empty());
+            }
+            ui.input(Input::PointerDown { x, y });
+            ui.input(Input::PointerUp { x, y });
+            ui.frame(382., 300., 0.016);
+            let expected = if label.starts_with("Remove") { LibraryPress::Remove(14) } else { LibraryPress::Open(14) };
+            assert!(matches!(&host.take_requests()[..], [RootRequest::Library(press)] if *press == expected));
+        }
+    }
+
+    #[test]
+    fn library_hover_changes_only_the_label_and_settles() {
+        let (mut ui, _) = downloads();
+        let label = |ui: &Ui| ui.scene().prims.iter().find_map(|p| match p {
+            Prim::Text(t) if t.shaped.shown == "Media" => Some(t.shaped.runs[0].coords.clone()),
+            _ => None,
+        }).unwrap();
+        let (x, y) = ui.find_label("Media").unwrap();
+        let rest = label(&ui);
+        let plate = ui.rect_of_key("library-seg-active").unwrap();
+        let before = ui.scene().clone();
+        ui.input(Input::PointerMove { x, y });
+        ui.frame_at(382., 300., 0.01);
+        ui.frame_at(382., 300., 0.05);
+        let mid = label(&ui);
+        ui.frame_at(382., 300., 0.2);
+        let over = label(&ui);
+        assert_ne!(mid, rest);
+        assert_ne!(mid, over);
+        assert_ne!(rest, over);
+        assert_eq!(ui.find_label("Media"), Some((x, y)));
+        assert_eq!(ui.rect_of_key("library-seg-active"), Some(plate));
+        let without_label = |mut scene: secant::scene::Scene| {
+            scene.prims.retain(|p| !matches!(p, Prim::Text(t) if t.shaped.shown == "Media"));
+            scene
+        };
+        assert!(without_label(before) == without_label(ui.scene().clone()));
+        assert!(!ui.animating());
+        ui.set_reduced_motion(true);
+        ui.input(Input::PointerLeave);
+        ui.frame_at(382., 300., 0.21);
+        assert_eq!(label(&ui), rest);
+    }
+
+    #[test]
+    #[ignore = "writes PNGs to TANGENT_SECANT_PNG_DIR"]
+    fn library_pngs() {
+        use crate::frame::secant_about::tests::snapshot;
+        let mut gpu = secant::gpu::Headless::new().unwrap();
+        for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+            let (mut ui, _) = downloads();
+            ui.set_theme(PALETTES[0].spec(appearance));
+            ui.frame_at(382., 300., 0.3);
+            snapshot(&mut gpu, &ui, (382., 300.), &format!("library-plain-{name}"));
+            let (x, y) = ui.find_label("Media").unwrap();
+            ui.input(Input::PointerMove { x, y });
+            ui.frame_at(382., 300., 0.31);
+            ui.frame_at(382., 300., 0.51);
+            snapshot(&mut gpu, &ui, (382., 300.), &format!("library-over-{name}"));
+        }
+    }
+}

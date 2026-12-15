@@ -145,11 +145,9 @@ pub(super) struct Craft {
     /// A grouped card resting in the sheet, and its edge.
     pub card: Paint,
     pub card_rim: Paint,
-    /// A recess cut into the sheet, the same under the pointer, and the
-    /// shade its upper lip casts into it.
+    /// The resting and hovered fill for a control on the sheet.
     pub well: Paint,
     pub well_hover: Paint,
-    pub well_shade: Paint,
     /// A plate raised off the sheet: at rest, under the pointer, pressed.
     pub plate: Paint,
     pub plate_hover: Paint,
@@ -168,7 +166,6 @@ impl Craft {
             card_rim: pick(Paint::white(0.075), Paint::black(0.065)),
             well: pick(Paint::black(0.24), Paint::black(0.045)),
             well_hover: pick(Paint::black(0.32), Paint::black(0.075)),
-            well_shade: pick(Paint::black(0.38), Paint::black(0.10)),
             plate: pick(Paint::white(0.115), Paint::white(0.96)),
             plate_hover: pick(Paint::white(0.15), Paint::white(1.0)),
             plate_press: pick(Paint::white(0.09), Paint::black(0.04)),
@@ -191,23 +188,16 @@ pub(super) fn raised_rim(dark: bool) -> Gradient {
     }
 }
 
-/// The edge of a recess under the same light: its upper lip in shade, its
-/// lower lip catching the light.
-pub(super) fn recess_rim(dark: bool) -> Gradient {
-    if dark {
-        Gradient::vertical().stop(0.0, Paint::black(0.48)).stop(0.55, Paint::white(0.03)).stop(1.0, Paint::white(0.13))
-    } else {
-        Gradient::vertical().stop(0.0, Paint::black(0.17)).stop(0.6, Paint::black(0.05)).stop(1.0, Paint::white(0.95))
-    }
-}
-
-/// Cut `el` into the sheet: the well's fill, its shaded lip and lit floor
-/// edge.
+/// Keep depth on dark sheets. On light sheets a uniform edge separates
+/// the control from its card without a dark lip or a white bottom bevel.
 pub(super) fn recessed(el: El, craft: &Craft) -> El {
-    el.fill(craft.well)
-        .hairline(recess_rim(craft.dark))
-        .border_place(BorderPlace::Inside)
-        .shadow(Shadow::inner(1.0, 2.5).paint(craft.well_shade))
+    let well = el.fill(craft.well).border_place(BorderPlace::Inside);
+    if craft.dark {
+        let rim = Gradient::vertical().stop(0.0, Paint::black(0.48)).stop(0.55, Paint::white(0.03)).stop(1.0, Paint::white(0.13));
+        well.hairline(rim).shadow(Shadow::inner(1.0, 2.5).paint(Paint::black(0.38)))
+    } else {
+        well.hairline(craft.rule())
+    }
 }
 
 /// Raise `el` off the sheet: the plate's fill, its lit rim and the small

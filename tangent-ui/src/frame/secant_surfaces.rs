@@ -36,7 +36,7 @@ use secant::theme::Theme;
 use secant_kit::chrome::{Glyph, LOADER_PERIOD, glyph};
 use secant_kit::{Kit, Material, Themed};
 
-use super::secant_about::{Craft, Mark, live_dot, mark, raised, recess_rim, recessed, rule};
+use super::secant_about::{Craft, Mark, live_dot, mark, raised, recessed, rule};
 use super::secant_sidebar::{Host, RootRequest};
 use super::surfaces::{FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
 use crate::extension_refusals::{AlertId, AlertPhase};
@@ -955,25 +955,15 @@ fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
     card
 }
 
-/// Set a core field into the card as a recess that lights in the accent
-/// while it has focus.
+/// Use the sheet's standard well and keep the accent outside the focused field.
 pub(super) fn sunk(field: El, theme: &Theme) -> El {
     let craft = Craft::of(theme);
-    // The ring is the accent where it is light enough to read on dark
-    // glass, and the filled answer's deeper body of it on light glass. Its
-    // glow stays outside the field: under a translucent recess it would
-    // stain the recess itself.
     let ring = if theme.dark { theme.accent } else { primary_body(theme) };
-    let glow = move |alpha: f32| Shadow::drop(0.0, 5.0).spread(1.0).paint(Paint::Raw(ring, alpha));
-    let shade = Shadow::inner(1.0, 2.5).paint(craft.well_shade);
-    field
-        .fill(craft.well)
-        .hairline(recess_rim(craft.dark))
-        .border_place(BorderPlace::Inside)
-        .shadows([glow(0.0), shade])
+    let glow = Shadow::drop(0.0, 5.0).spread(1.0).paint(Paint::Raw(ring, 0.30));
+    recessed(field, &craft)
         .focus_ring(false)
         .hover(move |s| s.fill(craft.well_hover))
-        .focused(move |s| s.border(1.5, Paint::Raw(ring, 1.0)).shadows([glow(0.30), shade]))
+        .focused(move |s| s.border(1.5, Paint::Raw(ring, 1.0)).shadow(glow))
         .animate_look(motion::SNAPPY)
 }
 
