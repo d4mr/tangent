@@ -57,10 +57,10 @@ def svg(path, box, width, height, ink):
             f'viewBox="{box}" color="{ink}" fill="{ink}">{path}</svg>\n')
 
 
-def sticker_svg(letters):
+def sticker_paper():
     # A single perimeter, drawn in the same 100-unit em as the lettering.
     # The two shallow scallops below the n's stay outside the letter strokes.
-    paper = (
+    return (
         "M 2.5 -63 C 3 -68 5 -71 11 -73 L 20 -76 "
         "C 29 -79 33.5 -75 33.5 -68 C 33.5 -62 35 -60 40 -60 "
         "C 44 -60 45 -58 48 -58 C 52 -58 55 -61 67 -61 "
@@ -87,7 +87,21 @@ def sticker_svg(letters):
         "C 2 -30 1 -31 -2 -32 C -6 -33 -7.5 -36 -7.5 -41 V -50 "
         "C -7.5 -55 -6 -58 -2 -59 C 1 -60 2 -60 2.5 -63 Z"
     )
-    return svg(f'<path fill="#fbfaf6" d="{paper}"/>{letters}', "-12 -90 404 130", 404, 130, "#4750be").encode()
+
+
+def sticker_shadow(paper):
+    # The site's 2px offset and 3px / 11px deviations at the 61px welcome
+    # size, in 100-unit ems. Pad the shadow by 64 units on all sides.
+    layers = []
+    # Neutral black preserves the night sky's hue even in its darkest areas.
+    for name, sigma, opacity in [("ambient", 18, 0.30), ("contact", 5, 0.22)]:
+        layers.append(
+            f'<filter id="{name}" x="-50%" y="-100%" width="200%" height="300%">'
+            f'<feGaussianBlur stdDeviation="{sigma}"/></filter>'
+            f'<path d="{paper}" transform="translate(0 3.3)" '
+            f'fill-opacity="{opacity}" filter="url(#{name})"/>'
+        )
+    return svg_to_bytes(svg_string=svg("".join(layers), "-76 -154 532 258", 532, 258, "#000"))
 
 
 def generate(site, check):
@@ -98,7 +112,10 @@ def generate(site, check):
     data = sans.read_bytes()
     word = outlines(data, False)
     yield ASSETS / "wordmark.svg", svg(word, "-4 -80 374 110", 374, 110, "currentColor").encode()
-    sticker = sticker_svg(outlines(data, True))
+    paper = sticker_paper()
+    art = f'<path fill="#fbfaf6" d="{paper}"/>{outlines(data, True)}'
+    sticker = svg(art, "-12 -90 404 130", 404, 130, "#4750be").encode()
+    yield ASSETS / "sticker-shadow.png", sticker_shadow(paper)
     yield ASSETS / "sticker.svg", sticker
     if site and check:
         yield site.parent / "tangent-sticker.svg", sticker

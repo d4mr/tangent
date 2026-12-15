@@ -36,6 +36,8 @@ pub(super) fn copy(label: &str) -> El {
 
 thread_local! {
     static WORD: Icon = Icon::from_svg(include_str!("../../assets/brand/wordmark.svg")).expect("Tangent wordmark");
+    // Only the soft shadow is pre-rendered. Its alpha follows the SVG paper.
+    static STICKER_SHADOW: Bitmap = Bitmap::from_png(include_bytes!("../../assets/brand/sticker-shadow.png")).expect("Tangent sticker shadow");
     // Secant tints an icon as a unit. Keep the paper and lettering in the
     // same view box so they scale together at every display density.
     static STICKER: (Icon, Icon) = {
@@ -71,6 +73,12 @@ pub(super) fn welcome(size: f32) -> El {
             STICKER
                 .with(|(paper, letters)| {
                     stack()
+                        .child(STICKER_SHADOW.with(|shadow| {
+                            image(shadow)
+                                .inset(-0.64 * size)
+                                .pass_through()
+                                .decorative()
+                        }))
                         .child(
                             icon(paper)
                                 .inset(0.)
@@ -111,5 +119,25 @@ fn sticker_paper_is_one_closed_contour() {
     STICKER.with(|(paper, letters)| {
         assert!(solid_outline(&paper.shapes()[0]));
         assert!(!letters.shapes().is_empty());
+    });
+}
+
+#[test]
+fn sticker_shadow_darkens_without_clipping() {
+    STICKER_SHADOW.with(|shadow| {
+        let width = shadow.width() as usize;
+        let height = shadow.height() as usize;
+        let mut visible = false;
+        for (i, pixel) in shadow.pixels().chunks_exact(4).enumerate() {
+            if pixel[3] == 0 {
+                continue;
+            }
+            // A tinted pixel can lighten the darkest areas of the sky.
+            assert_eq!(&pixel[..3], &[0, 0, 0]);
+            assert!((1..width - 1).contains(&(i % width)));
+            assert!((1..height - 1).contains(&(i / width)));
+            visible = true;
+        }
+        assert!(visible);
     });
 }
