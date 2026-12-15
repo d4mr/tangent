@@ -13,7 +13,7 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 import uharfbuzz as hb
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 from resvg_py import svg_to_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,11 +60,20 @@ def svg(path, box, width, height, ink):
 
 def sticker_png(path):
     # Filter a single alpha mask, so adjacent outlines merge into one decal.
-    art = svg(path, "-12 -90 404 130", 808, 260, "#4750be")
+    # Match the site's stickerBacking.js. Cover the counters and stop the
+    # n bridges one unit above the baseline for a shallow curve on each.
+    backing = '<path fill="#fbfaf6" d="M20 -34H81V-11H20Z M112 -36H142V-1H112Z M172 -42H201V-10H172Z M234 -42H262V-26H234Z M292 -36H322V-1H292Z"/>'
+    art = svg(backing + path, "-12 -90 404 130", 808, 260, "#4750be")
     face = Image.open(BytesIO(svg_to_bytes(svg_string=art))).convert("RGBA")
     mask = face.getchannel("A").filter(ImageFilter.MaxFilter(21)).filter(ImageFilter.GaussianBlur(6.8))
     paper = Image.new("RGBA", face.size, "#fbfaf6")
     paper.putalpha(mask.point(lambda a: 60 * a - 18 * 255))
+    # A decal has one continuous backing. Filling the outside leaves any
+    # enclosed pinholes visible, even when they are only partly transparent.
+    solid = paper.getchannel("A").point(lambda a: 255 if a == 255 else 0)
+    ImageDraw.floodfill(solid, (0, 0), 255)
+    if solid.getextrema()[0] != 255:
+        raise ValueError("The sticker has a hole in its backing")
     paper.alpha_composite(face)
     output = BytesIO()
     paper.save(output, "PNG")
