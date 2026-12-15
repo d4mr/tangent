@@ -538,11 +538,18 @@ void TangentDownloadsController::OnDownloadCreated(
 void TangentDownloadsController::OnDownloadUpdated(
     content::DownloadManager* manager,
     download::DownloadItem* item) {
-  if (item->GetState() != download::DownloadItem::IN_PROGRESS &&
-      live_ids_.erase(item->GetId()) &&
-      item->GetState() == download::DownloadItem::COMPLETE) {
-    completed_id_ = item->GetId();
-    ScheduleRecentPush();
+  if (item->GetState() == download::DownloadItem::IN_PROGRESS) {
+    live_ids_.insert(item->GetId());
+  } else {
+    const bool was_live = live_ids_.erase(item->GetId()) != 0;
+    if (item->GetState() == download::DownloadItem::COMPLETE) {
+      // A window can bind mid-transfer. Always refresh, but only animate a
+      // transition this window observed, never a history replay.
+      if (was_live) {
+        completed_id_ = item->GetId();
+      }
+      ScheduleRecentPush();
+    }
   }
   ScheduleDownloadsPush(item->GetState() == download::DownloadItem::IN_PROGRESS
                             ? kLibraryPushDebounce

@@ -96,7 +96,8 @@ std::string QueryEvent(std::string query) {
 class TangentDownloadsTest : public TangentBrowserTestBase {
  public:
   TangentDownloadsTest() {
-    features_.InitAndEnableFeature(download::features::kDeferredDownloadHistoryLoading);
+    features_.InitAndEnableFeature(
+        download::features::kDeferredDownloadHistoryLoading);
   }
 
  protected:
@@ -194,13 +195,14 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, HistoryLoadsBeforeFirstTransfer) {
   auto* core = DownloadCoreServiceFactory::GetForBrowserContext(
       view_->DisplayedProfile());
   ASSERT_NE(core->GetDownloadHistory(), nullptr);
-  ASSERT_TRUE(base::test::RunUntil([&] { return manager()->IsManagerInitialized(); }));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return manager()->IsManagerInitialized(); }));
   EXPECT_TRUE(Downloads().empty());
 }
 
 // Exercise the viewer button itself. A successful file-picker write alone
 // would never create the DownloadItem that a Library row must name.
-IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, OriginalPdfReachesOpenLibrary) {
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, PRE_OriginalPdfReachesOpenLibrary) {
   DownloadTestFileActivityObserver chooser(view_->DisplayedProfile());
   chooser.EnableFileChooser(true);
   view_->OnGpuiEvent(
@@ -225,7 +227,11 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, OriginalPdfReachesOpenLibrary) {
     (async () => {
       await customElements.whenDefined('pdf-viewer');
       const viewer = document.getElementById('viewer');
-      await viewer.loaded;
+      // viewer.loaded only tracks subsequent loads. The first plugin can
+      // still be unattached after the extension page commits.
+      while (!viewer.getLoadSucceededForTesting()) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
       const toolbar = viewer.shadowRoot.getElementById('toolbar');
       const downloads = toolbar.shadowRoot.getElementById('downloads');
       downloads.shadowRoot.getElementById('save').click();
@@ -239,6 +245,18 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, OriginalPdfReachesOpenLibrary) {
   EXPECT_EQ(rows.front().id, Downloads().front()->GetId());
   EXPECT_EQ(rows.front().filename, "test.pdf");
   EXPECT_EQ(Downloads().front()->GetURL(), url);
+  EXPECT_GT(rows.front().received_bytes, 0);
+}
+
+// Restart with the same profile, without starting another transfer.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, OriginalPdfReachesOpenLibrary) {
+  std::vector<GpuiDownloadRowInfo> rows;
+  SetDownloadsListPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& list, size_t) { rows = list; }));
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return rows.size() == 1; }));
+  EXPECT_EQ(rows.front().filename, "test.pdf");
+  EXPECT_EQ(rows.front().state, GpuiDownloadState::kComplete);
   EXPECT_GT(rows.front().received_bytes, 0);
 }
 
