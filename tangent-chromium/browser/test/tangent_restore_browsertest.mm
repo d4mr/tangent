@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/files/file_util.h"
@@ -48,15 +49,19 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_options.h"
+#include "net/cookies/cookie_partition_key_collection.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
@@ -453,27 +458,46 @@ class TangentProfileUpgradeTest : public TangentRestoreBrowserTest {
   const GURL original_{"https://original.upgrade.test/"};
   const GURL added_{"https://added.upgrade.test/"};
 
-  void RunInExtension(const std::string& id, const std::string& script) {
-    using Executor = extensions::BackgroundScriptExecutor;
-    auto result = Executor::ExecuteScript(
-        browser()->GetProfile(), id,
-        "(async () => {" + script +
-            "})().then(chrome.test.sendScriptResult,"
-            " e => chrome.test.sendScriptResult(e.message));",
-        Executor::ResultCapture::kSendScriptResult);
-    ASSERT_EQ(result, base::Value(true)) << result;
+  void CheckSession(const GURL& url, const std::string& expected) {
+    // The default content::GetCookies helper omits HttpOnly cookies.
+    base::test::TestFuture<const net::CookieAccessResultList&,
+                           const net::CookieAccessResultList&> result;
+    browser()->GetProfile()->GetDefaultStoragePartition()
+        ->GetCookieManagerForBrowserProcess()
+        ->GetCookieList(url, net::CookieOptions::MakeAllInclusive(),
+                        net::CookiePartitionKeyCollection::ContainsAll(),
+                        result.GetCallback());
+    const auto& cookies = std::get<0>(result.Get());
+    ASSERT_EQ(1u, cookies.size());
+    const auto& cookie = cookies.front().cookie;
+    EXPECT_EQ("session", cookie.Name());
+    EXPECT_EQ(expected, cookie.Value());
+    EXPECT_TRUE(cookie.IsHttpOnly());
+    EXPECT_TRUE(cookie.IsSecure());
+    EXPECT_TRUE(cookie.IsPersistent());
   }
 
-  void CheckOriginalData() {
+  void RunInExtension(const std::string& script) {
     Profile* profile = browser()->GetProfile();
-    EXPECT_EQ("session=original", content::GetCookies(profile, original_));
     const auto ids = ReadOracle(kOracle);
     ASSERT_EQ(1u, ids.size());
     const auto* extension = extensions::ExtensionRegistry::Get(profile)
                                 ->enabled_extensions().GetByID(ids[0]);
     ASSERT_TRUE(extension) << "Installed extension missing or disabled";
-    ASSERT_TRUE(base::PathExists(extension->path().AppendASCII("worker.js")));
-    RunInExtension(ids[0], R"JS(
+    // Opening an extension page exercises its installed resources without
+    // relying on an MV3 worker still running after the browser restarts.
+    auto page = content::WebContents::Create(
+        content::WebContents::CreateParams(profile));
+    const auto url = extension->GetResourceURL("check.html");
+    ASSERT_TRUE(content::NavigateToURL(page.get(), url));
+    ASSERT_EQ(url, page->GetLastCommittedURL());
+    ASSERT_EQ(true, content::EvalJs(page.get(),
+                                    "(async () => {" + script + "})()"));
+  }
+
+  void CheckOriginalData() {
+    CheckSession(original_, "original");
+    RunInExtension(R"JS(
       const data = await chrome.storage.local.get("original");
       return data.original === "before upgrade";
     )JS");
@@ -487,16 +511,16 @@ IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, PRE_PRE_ProfileData) {
   extensions::TestExtensionDir dir;
   dir.WriteManifest(R"({
     "manifest_version": 3, "name": "Upgrade fixture", "version": "1",
-    "permissions": ["storage"], "background": {"service_worker": "worker.js"}
+    "permissions": ["storage"]
   })");
-  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "// No automatic initialization.");
+  dir.WriteFile(FILE_PATH_LITERAL("check.html"), "<!doctype html><title>Check</title>");
   extensions::ChromeTestExtensionLoader loader(profile);
   loader.set_pack_extension(true);
   auto extension = loader.LoadExtension(dir.UnpackedPath());
   ASSERT_TRUE(extension);
   ASSERT_TRUE(profile->GetPath().IsParent(extension->path()));
   WriteOracle(kOracle, {extension->id()});
-  ASSERT_NO_FATAL_FAILURE(RunInExtension(extension->id(), R"JS(
+  ASSERT_NO_FATAL_FAILURE(RunInExtension(R"JS(
     await chrome.storage.local.set({original: "before upgrade"});
     return true;
   )JS"));
@@ -508,9 +532,7 @@ IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, PRE_ProfileData) {
   Profile* profile = browser()->GetProfile();
   ASSERT_TRUE(content::SetCookie(
       profile, added_, "session=added; Secure; HttpOnly; Max-Age=86400"));
-  const auto ids = ReadOracle(kOracle);
-  ASSERT_EQ(1u, ids.size());
-  ASSERT_NO_FATAL_FAILURE(RunInExtension(ids[0], R"JS(
+  ASSERT_NO_FATAL_FAILURE(RunInExtension(R"JS(
     await chrome.storage.local.set({added: "after upgrade"});
     return true;
   )JS"));
@@ -523,10 +545,8 @@ IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, PRE_ProfileData) {
 
 IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, ProfileData) {
   ASSERT_NO_FATAL_FAILURE(CheckOriginalData());
-  EXPECT_EQ("session=added", content::GetCookies(browser()->GetProfile(), added_));
-  const auto ids = ReadOracle(kOracle);
-  ASSERT_EQ(1u, ids.size());
-  RunInExtension(ids[0], R"JS(
+  CheckSession(added_, "added");
+  RunInExtension(R"JS(
     const data = await chrome.storage.local.get("added");
     return data.added === "after upgrade";
   )JS");
