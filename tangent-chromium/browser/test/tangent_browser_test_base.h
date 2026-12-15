@@ -6,7 +6,6 @@
 
 #include <vector>
 
-#include "base/test/scoped_feature_list.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "tangent/browser/extensions/extension_refusal.h"
 
@@ -14,28 +13,17 @@ namespace tangent {
 
 // The base every Tangent browser test derives from.
 //
-// It exists for ONE reason, and that reason is load bearing enough to have
-// silently darkened the entire browser-test tier: Chromium's
-// `InProcessBrowserTest::PreRunTestOnMainThread` calls
-// `WaitUntilInitialWebUIPaintAndFlushMetricsForTesting`, which blocks on the
-// WebUI toolbar's first non-empty paint. Tangent replaces Chromium's toolbar
-// with the GPUI chrome, so that view is constructed but never painted, and the
-// wait runs until the 30s per-test timeout — every test in the binary failing
-// with an unhelpful RunLoop-timeout stack that names none of our code.
+// Sets a non-activating application policy, enables offscreen display routing
+// when requested, turns on --tangent-strict-surfaces, and captures extension
+// refusals before they can open a native alert sheet.
 //
-// Browser field trials can enable the WebUI toolbar. Chromium 160 gates
-// it on features::kInitialWebUI. Disable it for the test fixture only.
-//
-// Diagnosed 2026-07-29 after 25 of 28 browser tests began timing out. Verified
-// by bisection against a clean tree: the failure predated the changes under
-// test, which is exactly why a dark tier is dangerous — it had stopped
-// reporting on anything at all, and nothing said so.
-//
-// NOTE (production, deliberately NOT changed here): the same wait proves the
-// WebUI toolbar view is instantiated in Tangent at runtime, so a shipping
-// build may be paying for a toolbar renderer nobody can see. That is a real
-// question but a separate one, with its own verification; a test base is not
-// the place to decide it.
+// Historical note: Chromium's `InProcessBrowserTest::PreRunTestOnMainThread`
+// calls `WaitUntilInitialWebUIPaintAndFlushMetricsForTesting`, which blocks
+// until the WebUI toolbar paints whenever `features::IsWebUIToolbarEnabled()`
+// is true. Chromium's WebUI toolbar is now unconditionally disabled in
+// `chrome/browser/ui/ui_features.cc` (Tangent draws top chrome in Secant), so
+// every browser test also serves as a live guard against field trials
+// re-enabling the WebUI toolbar or its `--top-chrome-webui` renderer.
 class TangentBrowserTestBase : public InProcessBrowserTest {
  public:
   TangentBrowserTestBase();
@@ -60,9 +48,6 @@ class TangentBrowserTestBase : public InProcessBrowserTest {
 
  private:
   std::vector<ExtensionRefusalFact> extension_refusals_;
-  // Constructed before any browser exists so the disable is in force for the
-  // whole fixture, including Chromium's own setup.
-  base::test::ScopedFeatureList feature_list_;
 };
 
 }  // namespace tangent

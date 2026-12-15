@@ -31,10 +31,14 @@
 #include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -138,6 +142,38 @@ IN_PROC_BROWSER_TEST_F(TangentNoHoverThumbnailsTest,
   for (int i = 0; i < model->count(); ++i) {
     EXPECT_EQ(ThumbnailTabHelper::From(model->GetTabAtIndex(i)), nullptr);
   }
+}
+
+class TangentNoTopChromeWebUITest : public TangentStealCharacterizationTest {
+ public:
+  TangentNoTopChromeWebUITest() {
+    feature_list_.InitWithFeatures(
+        {::features::kInitialWebUI, features::kWebUIToolbar,
+         features::kWebUIReloadButton, features::kTopChromeWebUISharedRenderer,
+         features::kTopChromeWebUIPrerendering},
+        {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    TangentNoTopChromeWebUITest,
+    SkipsWebUIToolbarAndTopChromeRendererEvenWhenFeaturesEnabled) {
+  EXPECT_FALSE(features::IsWebUIToolbarEnabled());
+  EXPECT_FALSE(features::IsWebUIReloadButtonEnabled());
+  EXPECT_FALSE(webui::ShouldUseTopChromeWebUIProfile());
+  EXPECT_EQ(webui::GetTopChromeWebUIProfile(), nullptr);
+
+  int top_chrome_renderers = 0;
+  for (auto it = content::RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
+       it.Advance()) {
+    if (it.GetCurrentValue()->IsForTopChromeWebUI()) {
+      ++top_chrome_renderers;
+    }
+  }
+  EXPECT_EQ(top_chrome_renderers, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,

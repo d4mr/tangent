@@ -7,7 +7,6 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "content/public/common/content_features.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/offscreen_display.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -41,9 +40,7 @@ void TangentBrowserTestBase::SetUp() {
   InProcessBrowserTest::SetUp();
 }
 
-TangentBrowserTestBase::TangentBrowserTestBase() {
-  feature_list_.InitAndDisableFeature(::features::kInitialWebUI);
-}
+TangentBrowserTestBase::TangentBrowserTestBase() = default;
 
 TangentBrowserTestBase::~TangentBrowserTestBase() {
   SetExtensionRefusedPushCallbackForTesting({});
