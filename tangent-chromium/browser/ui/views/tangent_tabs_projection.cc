@@ -121,7 +121,8 @@ void TangentTabsProjection::SyncTabs() {
         tab.url == "tangent://settings" || tab.url == "tangent://settings/" ||
         tab.url == "tangent://extensions" ||
         tab.url == "tangent://extensions/" ||
-        tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/";
+        tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/" ||
+        tab.url == "tangent://dev" || tab.url == "tangent://dev/";
     if (custom_title.empty()) {
       if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
         tab.title = "Settings";
@@ -131,6 +132,8 @@ void TangentTabsProjection::SyncTabs() {
       } else if (tab.url == "tangent://surfaces" ||
                  tab.url == "tangent://surfaces/") {
         tab.title = "Surface Gallery";
+      } else if (tab.url == "tangent://dev" || tab.url == "tangent://dev/") {
+        tab.title = "UI Lab";
       }
     }
     // Split grouping is projected directly from Chromium's TabInterface.
@@ -179,6 +182,12 @@ void TangentTabsProjection::SyncTabs() {
       active_tab_uuid = tab.id;
       active_tab_profile_key = profile_key;
       have_active = true;
+    } else if (!view_->viewport_id_.empty()) {
+      const std::string claimant =
+          TangentWorkspaceService::GetInstance()->DisplayingViewportId(
+              owning_profile_key, tab_uuid.AsLowercaseString());
+      tab.in_other_window =
+          !claimant.empty() && claimant != view_->viewport_id_;
     }
     tabs.push_back(std::move(tab));
   };
@@ -461,6 +470,7 @@ void TangentTabsProjection::SyncSavedTabs() {
     saved_sources = GlobalSavedProjectionSources().Resolve();
   }
   std::vector<GpuiSavedTabInfo> saved;
+  const std::string active_space = view_->ActiveSpaceIdString();
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     auto source = saved_sources.find(space.profile_key.value());
@@ -527,12 +537,13 @@ void TangentTabsProjection::SyncSavedTabs() {
       }
       info.url = row.url.spec();
       // Same hi-res preference as the Today tabs: the controller's cached
-      // per-host icon (no live WebContents for a saved row, so only the
-      // FaviconService stage runs on a cache miss).
+      // per-host icon. Only the active space's Favorites may fall back
+      // to the site's own icon after a local cache miss.
       if (view_->favicon_controller_) {
         info.favicon_png = view_->favicon_controller_->HiResFaviconPngFor(
             space_profile, row.url, /*contents=*/nullptr,
-            space.theme_appearance == 0);
+            space.theme_appearance == 0,
+            row.is_favorite && space.id.value() == active_space);
       }
       // Favorite rule: membership in the Favorites folder — nothing else.
       // THE favorites order: one ordinal per favorite, assigned by the

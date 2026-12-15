@@ -1,5 +1,6 @@
 #!/bin/bash
-# Launch the built browser for development.
+# Ask macOS Launch Services to start the dev bundle. Returns after dispatch.
+# The browser stays independent of the invoking shell or editor.
 #
 # Usage:
 #   ./scripts/run-tangent.sh            # restore/open the dev profile normally
@@ -107,7 +108,6 @@ LAUNCH_ARGS=(
     # endpoint (docs/agent-endpoint.md).
     --hide-crash-restore-bubble
     --use-mock-keychain
-    --no-first-run
     # Never show Chromium's profile picker at startup (it appears once a
     # second profile exists and its window has no Tangent chrome — spec
     # rule 6, docs/cross-profile-spaces.md). Tangent windows always open
@@ -117,6 +117,10 @@ LAUNCH_ARGS=(
     --load-extension="$PROJECT_ROOT/test-extension"
     --enable-logging=stderr
 )
+# Preserve the dev launch default. A fresh profile can opt into first run.
+if [ "${TANGENT_FIRST_RUN:-0}" != 1 ]; then
+    LAUNCH_ARGS+=(--no-first-run)
+fi
 if [ -n "$TANGENT_TEST_INPUT" ]; then
     LAUNCH_ARGS+=(--tangent-test-input)
 fi
@@ -134,4 +138,8 @@ fi
 if [ "$#" -eq 1 ]; then
     LAUNCH_ARGS+=("$1")
 fi
-exec "$APP" "${LAUNCH_ARGS[@]}" 2>/tmp/chromium.log
+# The guard above excludes a second shared-tree instance. Target the exact
+# bundle (a snapshot may share its bundle ID with another build). Keep the
+# URL after --args so it reaches Chromium alongside the dev profile flags.
+exec /usr/bin/open -n --stderr /tmp/chromium.log "$OUT_DIR/Tangent.app" \
+    --args "${LAUNCH_ARGS[@]}"

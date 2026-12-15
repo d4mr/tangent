@@ -28,6 +28,5 @@ step 0: click Button "Hide sidebar"
   model - sidebar width 200
   model + sidebar width 200 collapsed
   names + Button "Show sidebar"
-  focus Navigation "Sidebar"
 step 1: pointer exits to the page
   took exit false

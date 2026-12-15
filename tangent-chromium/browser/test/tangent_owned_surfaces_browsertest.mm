@@ -86,6 +86,10 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+#include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_install_prompt_show_params.h"
+#include "chrome/browser/extensions/install_tracker_factory.h"
+#include "chrome/browser/ui/extensions/extension_post_install_dialog.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
@@ -111,6 +115,9 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
+#include "extensions/browser/active_install_data.h"
+#include "extensions/browser/install_tracker.h"
+#include "extensions/common/extension_builder.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/view_type_utils.h"
 #include "extensions/common/extension.h"
@@ -146,6 +153,9 @@
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_layout.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -735,6 +745,75 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_FALSE(helper->find_ui_active());
 }
 
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionInstallTracksApprovalAndFailure) {
+  auto extension = extensions::ExtensionBuilder("Vault").Build();
+  auto* tracker = extensions::InstallTrackerFactory::GetForBrowserContext(
+      browser()->GetProfile());
+  tracker->AddActiveInstall(extensions::ActiveInstallData(extension->id()));
+  auto prompt = std::make_unique<extensions::InstallPromptData>(
+      extensions::InstallPromptData::INSTALL_PROMPT);
+  prompt->set_extension(extension.get());
+  base::test::TestFuture<ExtensionInstallPrompt::DoneCallbackPayload> done;
+  ExtensionInstallPrompt::GetDefaultShowDialogCallback().Run(
+      std::make_unique<ExtensionInstallPromptShowParams>(contents()),
+      done.GetCallback(), std::move(prompt));
+  auto live = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(live.size(), 1u);
+  const auto prompt_id = live.front().id;
+  ASSERT_TRUE(TangentTabSurfaces::Dispatch(contents(), prompt_id,
+                                           SurfaceAction::kAllow));
+  EXPECT_TRUE(done.Get().result == ExtensionInstallPrompt::Result::ACCEPTED ||
+              done.Get().result == ExtensionInstallPrompt::Result::
+                                       ACCEPTED_WITH_WITHHELD_PERMISSIONS);
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), prompt_id,
+                                            SurfaceAction::kAllow));
+  live = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(live.size(), 1u);
+  const auto status_id = live.front().id;
+  using Facts = surfaces::ExtensionInstallFacts;
+  EXPECT_EQ(std::get<Facts>(live.front().facts).phase, Facts::Phase::kInstalling);
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), status_id,
+                                            SurfaceAction::kAllow));
+  tracker->OnInstallFailure(extension->id());
+  live = TangentTabSurfaces::SurfacesOf(contents());
+  ASSERT_EQ(live.size(), 1u);
+  EXPECT_EQ(std::get<Facts>(live.front().facts).phase, Facts::Phase::kFailed);
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), status_id,
+                                           SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionInstalledUsesTangentCard) {
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Vault", "version": "1", "manifest_version": 3,
+    "action": {},
+    "commands": {"_execute_action": {"suggested_key": {"default": "Ctrl+Shift+9"}}}
+  })");
+  Profile* profile = browser()->GetProfile();
+  auto extension = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+      dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  SurfaceWaiter waiter(contents());
+  extensions::TriggerPostInstallDialog(
+      profile, extension, SkBitmap(),
+      base::BindLambdaForTesting([&] { return contents(); }));
+  auto live = waiter.Wait();
+  ASSERT_EQ(live.size(), 1u);
+  using Facts = surfaces::ExtensionInstallFacts;
+  const auto& facts = std::get<Facts>(live.front().facts);
+  EXPECT_EQ(facts.phase, Facts::Phase::kInstalled);
+  EXPECT_EQ(facts.title, "Vault was added to Tangent");
+  EXPECT_EQ(facts.accept_label, "Manage shortcuts");
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), live.front().id,
+                                            SurfaceAction::kAllow));
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live.front().id,
+                                           SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
 // The extension popup's page: the open action popup's WebContents, if any.
 content::WebContents* ExtensionPopupPage(Profile* profile,
                                          const extensions::ExtensionId& id) {
@@ -773,8 +852,8 @@ gfx::Rect FrameAboveTheChrome(content::WebContents* page, NSWindow* window) {
 }
 
 // Where each sandwich rank sits in `content`'s subviews, back to front
-// (docs/peek.md 13.12, 13.14; TangentSubviewOrder in apply-wiring.py): -1 for
-// a rank with no view. The backdrop is a background effect view.
+// (docs/peek.md; TangentSubviewOrder in prompts.patch): -1 for a rank with no
+// view. The backdrop is a background effect view.
 struct SandwichIndexes {
   int backdrop = -1;
   int underlay = -1;
@@ -809,20 +888,10 @@ SandwichIndexes SandwichOrder(NSView* content) {
   return indexes;
 }
 
-// An extension action's popup is Tangent's floating panel: GPUI draws the glass
-// and places it, and the page shows in a layer above the GPUI chrome at that
-// place, in the window: never a Views bubble (which the strict audit refuses).
-// The page's window.close() closes it (the host's close path, which Escape also
-// takes), and so does GPUI's dismissal (a click outside it).
-IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
-                       ExtensionPopupIsATangentPanelInTheWindow) {
-  surfaces::SurfaceAudit::EnsureStarted();
-  TangentBrowserView* view = views::AsViewClass<TangentBrowserView>(
-      BrowserView::GetBrowserViewForBrowser(browser()));
-  ASSERT_NE(view, nullptr);
+// Extension actions need a committed, displayed tab in the owning profile.
+void ShowExtensionTestPage(TangentBrowserView* view, Profile* profile) {
   view->InitializeWorkspaceViewportForTesting();
   ASSERT_TRUE(view->has_gpui_bridge());
-  Profile* profile = browser()->GetProfile();
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const std::string profile_key = ProfileRuntimeKey(profile);
   service->EnsureCatalogInitialized(profile_key);
@@ -845,6 +914,104 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   service->SelectTab(view->viewport_id(), *tab, tab_selected.GetCallback());
   ASSERT_EQ(tab_selected.Get(), workspace::TabSelectionOutcome::kSelected);
   ASSERT_TRUE(content::WaitForLoadStop(service->Resolve(*tab).contents));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionSidePanelDividerFollowsNativeDrag) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  Profile* profile = browser()->GetProfile();
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile));
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({
+    "name": "Test drawer",
+    "version": "1",
+    "manifest_version": 3,
+    "permissions": ["sidePanel"],
+    "action": {},
+    "side_panel": {"default_path": "drawer.html"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("drawer.html"), "<p>Panel</p>");
+  auto extension = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+      dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  const std::string click = base::StrCat(
+      {R"({"type":"extension_action_clicked","id":")", extension->id(),
+       R"("})"});
+  view->OnGpuiEvent(click);
+  auto* panels = view->extensions_controller();
+  ASSERT_TRUE(panels->has_side_panel());
+  auto* layout = view->GetTangentLayout();
+  ASSERT_TRUE(layout);
+  const auto grip = [&]() {
+    const gfx::Rect& island = view->GetGpuiContentBounds();
+    return gfx::Point(island.right() - panels->side_panel_width() - 4,
+                      island.CenterPoint().y());
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return layout->DividerAt(grip()).has_value();
+  }));
+  const gfx::Point start = grip();
+  const auto divider = layout->DividerAt(start);
+  ASSERT_TRUE(divider);
+  EXPECT_TRUE(divider->column);
+  EXPECT_EQ(8, divider->rect.width());
+
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSView* content = window.contentView;
+  const int index = SandwichOrder(content).overlay;
+  ASSERT_GE(index, 0);
+  NSView* overlay = content.subviews[index];
+  auto mouse = [&](NSEventType type, int x) {
+    const NSPoint point = [overlay convertPoint:
+        NSMakePoint(x, NSHeight(overlay.bounds) - start.y()) toView:nil];
+    return [NSEvent mouseEventWithType:type
+                              location:point
+                         modifierFlags:0
+                             timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:window.windowNumber
+                               context:nil
+                           eventNumber:1
+                            clickCount:1
+                              pressure:1];
+  };
+  // The opening slide can round to its final width a frame before
+  // Secant makes the handle interactive. Wait for its actual hit target.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const NSPoint local = NSMakePoint(start.x(), NSHeight(overlay.bounds) - start.y());
+    return [overlay hitTest:[overlay convertPoint:local toView:overlay.superview]] == overlay;
+  }));
+  const int width = panels->side_panel_width();
+  [overlay mouseDown:mouse(NSEventTypeLeftMouseDown, start.x())];
+  EXPECT_EQ(DevToolsDividerDragGpuiMac(view->gpui_handle()), true);
+  [overlay mouseDragged:mouse(NSEventTypeLeftMouseDragged, start.x() + 42)];
+  EXPECT_EQ(DevToolsDividerDragGpuiMac(view->gpui_handle()), true);
+  [overlay mouseUp:mouse(NSEventTypeLeftMouseUp, start.x() + 42)];
+  EXPECT_FALSE(DevToolsDividerDragGpuiMac(view->gpui_handle()).has_value());
+  EXPECT_EQ(width - 42, panels->side_panel_width());
+  EXPECT_FALSE(layout->DividerAt(start));
+  EXPECT_TRUE(layout->DividerAt(grip()));
+  const gfx::Point end = grip();
+  view->OnGpuiEvent(click);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !panels->has_side_panel() && !layout->DividerAt(end);
+  }));
+}
+
+// An extension action's popup is Tangent's floating panel: GPUI draws the glass
+// and places it, and the page shows in a layer above the GPUI chrome at that
+// place, in the window: never a Views bubble (which the strict audit refuses).
+// The page's window.close() closes it (the host's close path, which Escape also
+// takes), and so does GPUI's dismissal (a click outside it).
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionPopupIsATangentPanelInTheWindow) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  TangentBrowserView* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_NE(view, nullptr);
+  Profile* profile = browser()->GetProfile();
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile));
 
   extensions::TestExtensionDir dir;
   dir.WriteManifest(R"({
@@ -853,6 +1020,10 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     "manifest_version": 3,
     "action": {"default_popup": "popup.html"}
   })");
+  dir.WriteFile(FILE_PATH_LITERAL("verify.html"),
+                "<!doctype html><style>html,body{margin:0;overflow:hidden}"
+                "input{width:240px;height:120px;box-sizing:border-box;display:block}"
+                "</style><input id=code>");
   dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
                 "<!doctype html><style>html,body{margin:0;overflow:hidden}"
                 "body{width:240px;height:120px}</style><p>vault</p>");
@@ -892,6 +1063,72 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_LT(order.underlay, order.compositor);
   EXPECT_LT(order.compositor, order.overlay);
   EXPECT_LT(order.overlay, order.above_overlay);
+
+  // A second screen can be the same size. Navigate without a pointer exit,
+  // then release a keyboard claim just as a transient chrome menu does.
+  content::TestNavigationObserver navigated(page);
+  content::ExecuteScriptAsync(page, "location.href = 'verify.html'");
+  navigated.Wait();
+  ASSERT_TRUE(navigated.last_navigation_succeeded());
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  view->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":false})");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window.firstResponder == page->GetContentNativeView().GetNativeNSView();
+  }));
+  // The load event can precede the first frame. A user sees the input
+  // after paint holding ends. Send the first press then, without a move.
+  base::test::TestFuture<bool> painted;
+  page->GetPrimaryMainFrame()->InsertVisualStateCallback(painted.GetCallback());
+  ASSERT_TRUE(painted.Get());
+  ASSERT_TRUE(content::ExecJs(page, R"(
+    window.seen = [];
+    for (const type of ['mousedown', 'mouseup', 'click', 'keydown']) {
+      document.addEventListener(type, e => seen.push([type, e.target.id, e.clientX, e.clientY]));
+    }
+  )"));
+  NSView* renderer = page->GetContentNativeView().GetNativeNSView();
+  NSPoint point = [renderer convertPoint:NSMakePoint(100, 60) toView:nil];
+  NSView* hit = [window.contentView hitTest:
+      [window.contentView.superview convertPoint:point fromView:nil]];
+  ASSERT_TRUE([hit isDescendantOf:renderer]);
+  auto* widget = page->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  for (NSEventType type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+    [NSApp sendEvent:[NSEvent
+        mouseEventWithType:type
+                  location:point
+             modifierFlags:0
+                 timestamp:NSProcessInfo.processInfo.systemUptime
+              windowNumber:window.windowNumber
+                   context:nil
+               eventNumber:1
+                clickCount:1
+                  pressure:1]];
+  }
+  content::RunUntilInputProcessed(widget);
+  EXPECT_EQ("mousedown,mouseup,click", content::EvalJs(page,
+      "seen.map(event => event[0]).join(',')"));
+  EXPECT_EQ(true, content::EvalJs(page, "document.activeElement.id === 'code'"))
+      << content::EvalJs(page, "JSON.stringify([document.hasFocus(), innerWidth, innerHeight, seen])")
+      << " key window " << window.isKeyWindow;
+  [window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:point
+                                modifierFlags:0
+                                    timestamp:NSProcessInfo.processInfo.systemUptime
+                                 windowNumber:window.windowNumber
+                                      context:nil
+                                   characters:@"7"
+                  charactersIgnoringModifiers:@"7"
+                                    isARepeat:NO
+                                      keyCode:26]];
+  content::RunUntilInputProcessed(widget);
+  EXPECT_EQ("7", content::EvalJs(page, "document.querySelector('input').value"))
+      << content::EvalJs(page, "JSON.stringify(seen)");
+  // A same-document route change gets no new WebContents or placement.
+  [window makeFirstResponder:nil];
+  ASSERT_TRUE(content::ExecJs(page, "location.hash = 'next'"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return window.firstResponder == page->GetContentNativeView().GetNativeNSView();
+  }));
 
   // The page closes itself.
   {
@@ -1179,6 +1416,36 @@ class UnownedTestSurfaceView : public views::View {
 BEGIN_METADATA(UnownedTestSurfaceView)
 END_METADATA
 
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       BrowserWindowsRespectDisplayMode) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(browser());
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(window.visible);
+  EXPECT_EQ(NSApp.activationPolicy, NSApplicationActivationPolicyProhibited);
+  const char* display = getenv("SECANT_OFFSCREEN_DISPLAY");
+  if (!display) {
+    return;  // Desktop placement belongs to Chromium and the window manager.
+  }
+  NSScreen* screen = window.screen;
+  ASSERT_TRUE(screen);
+  EXPECT_EQ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue],
+            static_cast<unsigned>([@(display) intValue]));
+  EXPECT_TRUE(NSContainsRect(screen.frame, window.frame));
+
+  // A native panel bypasses Chromium's browser placement switches.
+  NSPanel* panel = [[NSPanel alloc]
+      initWithContentRect:NSMakeRect(0, 0, 160, 120)
+                styleMask:NSWindowStyleMaskNonactivatingPanel
+                  backing:NSBackingStoreBuffered
+                    defer:NO];
+  panel.releasedWhenClosed = NO;
+  panel.alphaValue = 0;
+  [panel orderFront:nil];
+  EXPECT_TRUE(panel.visible);
+  EXPECT_TRUE(NSContainsRect(screen.frame, panel.frame));
+  [panel close];
+}
+
 // The audit is a gate only if browser tests run strict; the base turns it on
 // for every Tangent browser test, and this fails if that ever stops.
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
@@ -1251,6 +1518,43 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   widget->ShowInactive();
   EXPECT_EQ(surfaces::SurfaceAudit::UnownedCountsForTesting().at(name),
             before + 1);
+  widget->CloseNow();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       AuditDetectsDialogReparentedAfterCreation) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  Browser* host = HiddenSpaceHost();
+  ASSERT_TRUE(host);
+  auto* hidden = BrowserView::GetBrowserViewForBrowser(host)->GetWidget();
+  const std::string name = "UnownedTestSurfaceView";
+  const std::string hidden_name = "hidden-host:" + name;
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting stranded(hidden_name);
+  const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
+  const int built = counts.contains(name) ? counts.at(name) : 0;
+  const int before = counts.contains(hidden_name) ? counts.at(hidden_name) : 0;
+  auto delegate = std::make_unique<views::DialogDelegate>();
+  delegate->SetContentsView(std::make_unique<UnownedTestSurfaceView>());
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  params.delegate = delegate.get();
+  params.parent = BrowserView::GetBrowserViewForBrowser(browser())
+                      ->GetWidget()->GetNativeView();
+  params.bounds = gfx::Rect(0, 0, 40, 40);
+  auto widget = std::make_unique<views::Widget>();
+  widget->Init(std::move(params));
+  ASSERT_TRUE(counts.contains(name));
+  ASSERT_EQ(counts.at(name), built + 1);
+  ASSERT_NE(widget->parent(), hidden);
+  views::Widget::ReparentNativeView(widget->GetNativeView(),
+                                    hidden->GetNativeView());
+  ASSERT_EQ(widget->parent(), hidden);
+  widget->ShowInactive();
+  widget->ShowInactive();
+  ASSERT_TRUE(counts.contains(hidden_name));
+  EXPECT_EQ(counts.at(hidden_name), before + 1);
   widget->CloseNow();
 }
 
@@ -1509,9 +1813,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   // names it (every LocationBarBubbleDelegateView constructed with its
   // WebContents: translate, page info, cookie controls, save card...) stays
   // on the host and is reported hidden-host. Resolving the host's active
-  // tab instead would hang it from the page pane, over the wrong tab. The
-  // QR code bubble above names no tab (it passes none to its base), so it
-  // takes the logged fallback; this bubble is a minimal one that does.
+  // tab instead would hang it from the page pane, over the wrong tab. Check both
+  // the real QR controller and a minimal tab-naming bubble.
   {
     chrome::AddTabAt(host, embedded_test_server()->GetURL("/empty.html"), -1,
                      /*foreground=*/false);
@@ -1522,6 +1825,16 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(), page)
         << "the presented page stays the host's active tab";
     ASSERT_TRUE(content::WaitForLoadStop(background));
+    auto* background_qr =
+        qrcode_generator::QRCodeGeneratorBubbleController::Get(background);
+    background_qr->ShowBubble(embedded_test_server()->GetURL("/empty.html"));
+    ASSERT_NE(background_qr->qrcode_generator_bubble_view(), nullptr);
+    EXPECT_EQ(static_cast<qrcode_generator::QRCodeGeneratorBubble*>(
+                  background_qr->qrcode_generator_bubble_view())
+                  ->GetWidget()->parent(),
+              host_widget);
+    EXPECT_EQ(count_of(hidden_name), hidden_before + 2);
+    background_qr->HideBubble();
     const std::string stranded_name = "hidden-host:TabNamingTestBubble";
     surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_stranded(
         stranded_name);

@@ -60,6 +60,7 @@ pub(crate) struct UnderlayFacts {
     chrome_hidden: bool,
     /// `WindowState::effective_sidebar_width()` — the island's left edge.
     sidebar_width: f32,
+    split_preview: i32,
     /// The LIVE `peek_recede`; the plates follow it exactly as the page's
     /// native transform does.
     recede: f32,
@@ -73,6 +74,11 @@ pub(crate) struct UnderlayFacts {
     /// frame gradient and grain with zero opaque slab across the gap.
     page_panes: PaneFacts,
     devtools_dock: DevToolsDock,
+    /// Open extension side panel width (points) docked on the right of the
+    /// island across an 8pt open space-frame gap, `None` when closed.
+    /// Animated extension side panel `(shown_width, gap)` carved from the
+    /// island's right edge.
+    extension_side_panel_w: Option<(f32, f32)>,
     /// Each shown pane's URL bar / page background color (opaque fallback
     /// when a pane is widening faster than Chromium's Viz compositor can
     /// submit a wider frame, preventing dark/black resize tearing).
@@ -93,7 +99,7 @@ pub(crate) struct UnderlayFacts {
     island_radius: f32,
 }
 
-fn default_page_fill(theme: &Theme) -> Hsla {
+pub(crate) fn default_page_fill(theme: &Theme) -> Hsla {
     if theme.appearance.is_dark() {
         let hue = crate::oklch::Oklch::from_hsla(theme.frame_base).h_deg;
         crate::oklch::Oklch { l: 0.13, c: 0.004, h_deg: hue }.to_hsla()
@@ -147,11 +153,15 @@ impl UnderlayFacts {
             height: state.height as f32,
             chrome_hidden: state.fullscreen_hides_chrome(),
             sidebar_width: state.effective_sidebar_width().into(),
+            split_preview: state.split_preview,
             recede: state.peek_recede,
             page_expected: !state.empty_state && !state.space_draft_layout_active(),
             has_top_bar: state.has_top_bar(),
             page_panes: state.shown_pane_facts(),
             devtools_dock: state.devtools_dock,
+            extension_side_panel_w: state
+                .extension_side_panel_metrics()
+                .map(|(shown_w, gap, _)| (shown_w as f32, gap as f32)),
             pane_colors: capture_pane_colors(state),
             pane_glass: capture_pane_glass(state),
             default_page_color: default_page_fill(theme),
@@ -200,14 +210,33 @@ impl UnderlayFacts {
         let (rl, rt, rr, rb) = island_edges(self.width, self.height, self.sidebar_width, self.recede);
         let (fw, fh) = ((fr - fl).max(0.0), (fb - ft).max(0.0));
         let (rw, rh) = ((rr - rl).max(0.0), (rb - rt).max(0.0));
+        let map_recede = |(x, y, w, h): (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+            if self.recede == 0.0 || fw <= 0.0 || fh <= 0.0 {
+                return (x, y, w.max(0.0), h.max(0.0));
+            }
+            let sx = rw / fw;
+            let sy = rh / fh;
+            (rl + (x - fl) * sx, rt + (y - ft) * sy, (w * sx).max(0.0), (h * sy).max(0.0))
+        };
+        let panel_metrics = self
+            .extension_side_panel_w
+            .filter(|&(w, gap)| (w + gap) > 0.0 && fw > (w + gap));
+        let page_fw = panel_metrics.map_or(fw, |(w, gap)| (fw - w - gap).max(0.0));
+        let panel_w = panel_metrics.and_then(|(w, _)| (w > 0.0).then_some(w));
         if self.page_panes.split_ratio.is_none() && !self.page_panes.devtools[0] {
-            return vec![((rl, rt, rw, rh), Some(0))];
+            let offset = self.split_preview as f32;
+            let page = (fl + offset.max(0.), ft, page_fw - offset.abs(), fh);
+            let mut cards = vec![(map_recede(page), Some(0))];
+            if let Some(pw) = panel_w {
+                cards.push((map_recede((fr - pw, ft, pw, fh)), None));
+            }
+            return cards;
         }
         let bar_h = if self.has_top_bar { TOP_BAR_HEIGHT } else { 0.0 };
         let flush_page = (
             fl.round() as i32,
             (ft + bar_h).round() as i32,
-            fw.round().max(0.0) as i32,
+            page_fw.round().max(0.0) as i32,
             (fh - bar_h).round().max(0.0) as i32,
         );
         let panes = page_layout(flush_page, self.page_panes, self.devtools_dock);
@@ -219,14 +248,6 @@ impl UnderlayFacts {
                 let shown = shown_ratio_on(ratio, flush_page, true);
                 stacked_bar_top(flush_page, shown) as f32
             });
-        let map_recede = |(x, y, w, h): (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
-            if self.recede == 0.0 || fw <= 0.0 || fh <= 0.0 {
-                return (x, y, w.max(0.0), h.max(0.0));
-            }
-            let sx = rw / fw;
-            let sy = rh / fh;
-            (rl + (x - fl) * sx, rt + (y - ft) * sy, (w * sx).max(0.0), (h * sy).max(0.0))
-        };
         let mut cards = Vec::with_capacity(4);
         let count = if self.page_panes.split_ratio.is_some() { 2 } else { 1 };
         for (index, pane) in panes.iter().take(count).enumerate() {
@@ -261,6 +282,9 @@ impl UnderlayFacts {
         }
         if cards.is_empty() {
             cards.push(((rl, rt, rw, rh), Some(0)));
+        }
+        if let Some(pw) = panel_w {
+            cards.push((map_recede((fr - pw, ft, pw, fh)), None));
         }
         cards
     }
@@ -556,6 +580,7 @@ mod tests {
             security_level: crate::state::SecurityLevel::Neutral,
             url_bar_color: Some(white_bar),
             split_stacked: false,
+            in_other_window: false,
         };
         let mut right_tab = left_tab.clone();
         right_tab.key = right_key;

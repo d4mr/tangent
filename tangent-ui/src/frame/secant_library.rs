@@ -154,6 +154,8 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
                 move |s| s.fill(hover.clone())
             })
             .role(Role::Button)
+            .pressed(|s| s.fill(Tok::Press))
+            .press_scale(0.94)
             .label(lib::LIBRARY_BACK_LABEL)
             .child(icon(&glyph(Glyph::Back)).size(16.0, 16.0).ink(Ink::Quiet).decorative()),
         ask(host, LibraryPress::Close),
@@ -201,6 +203,8 @@ fn rail(model: &LibraryModel, host: &Rc<Host>) -> El {
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
             .label(label)
+            .press_scale(0.97)
+            .pressed(|s| s.fill(Tok::Press))
             .selected(selected)
             .child(icon(&glyph(which)).size(18.0, 18.0).ink(ink).decorative())
             .child(text(label).font_size(model.caption).weight(if selected { 600.0 } else { 500.0 }).ink(ink));
@@ -304,6 +308,8 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(lib::LIBRARY_FILTER_LABEL)
+            .press_scale(0.97)
+            .pressed(|s| s.fill(Tok::Press))
             .expanded(open)
             .child(icon(&glyph(Glyph::Sliders)).size(13.0, 13.0).ink(if l.kind.is_some() { Ink::Accent } else { Ink::Faint }).decorative())
             .child(text(l.kind.map_or("Filter", DownloadKind::plural)).font_size(model.row_text).weight(500.0).ink(if l.kind.is_some() { Ink::Primary } else { Ink::Quiet }));
@@ -465,6 +471,8 @@ fn download_controls(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &
             .hover(move |s| s.fill(hover.clone()))
             .role(Role::Button)
             .label(format!("{} {filename}", lib::download_verb(command)))
+            .press_scale(0.94)
+            .pressed(|s| s.fill(Tok::Press))
             // A Tab stop that Enter presses; a pointer press is its own and
             // leaves the keyboard where it is.
             .focusable()
@@ -502,6 +510,7 @@ fn show_more(model: &LibraryModel, host: &Rc<Host>, label: &str) -> El {
             .hover(move |s| s.fill(hover.clone()))
             .role(Role::Button)
             .label(label.to_string())
+            .pressed(|s| s.fill(Tok::Press))
             .focusable()
             .child(text(label.to_string()).font_size(model.url_text).ink(Ink::Quiet).truncate()),
         ask(host, LibraryPress::ShowMore),
@@ -529,6 +538,7 @@ fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, 
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(filename.to_string())
+        .pressed(|s| s.fill(Tok::Press))
         .child(thumb(model, kind, png, 32.0))
         .child(
             column()
@@ -666,6 +676,8 @@ fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, ki
         .hover(move |s| s.fill(active.clone()))
         .role(Role::Button)
         .label(filename.to_string())
+        .press_scale(0.97)
+        .pressed(|s| s.opacity(0.82))
         .child(content);
     if armed {
         tile = tile.child(el().fill_width().fill_height().radius(model.radius_lg).border(2.0, paint(model.accent)).decorative());
@@ -815,6 +827,8 @@ fn after_glass_circle(g: Glaze, dark: bool, size: f32, icon_name: &str, fallback
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(label)
+        .press_scale(0.94)
+        .pressed(move |s| s.fill(g.tile_press))
         .hover(move |s| s.fill(hv.clone()))
         .child(after_ico(icon_name, fallback, size * 0.50, Ink::Quiet))
 }
@@ -893,6 +907,8 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
             .label(label)
+            .press_scale(0.97)
+            .pressed(|s| s.fill(Tok::Press))
             .selected(selected)
             .children(plate)
             .child(
@@ -1034,6 +1050,8 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(label)
+                .press_scale(0.97)
+                .pressed(|s| s.fill(Tok::Press))
                 .selected(active)
                 .press_keeps_focus()
                 .on_press_down({
@@ -1237,6 +1255,7 @@ fn download_row(
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(filename.to_string())
+        .pressed(|s| s.fill(Tok::Press))
         .child(thumb(kind, png, 32.0, dark))
         .child(
             column()
@@ -1347,6 +1366,8 @@ fn media_tile(
         .hover(move |s| s.fill(hv.clone()))
         .role(Role::Button)
         .label(filename.to_string())
+        .press_scale(0.97)
+        .pressed(move |s| s.fill(g.tile_press))
         .child(
             stack()
                 .fill_width()

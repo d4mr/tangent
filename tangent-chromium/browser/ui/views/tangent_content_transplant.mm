@@ -16,6 +16,7 @@
 #include "base/logging.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -26,6 +27,7 @@
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_timing_details.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -42,8 +44,10 @@
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/views/controls/native/native_view_host.h"
+#include "ui/views/widget/widget.h"
 
 namespace tangent {
 
@@ -120,6 +124,18 @@ bool AttachNativeContents(views::NativeViewHost *host,
   return true;
 }
 
+// Chromium observes the physical strip. A viewport can lose its page
+// without that strip changing at all. Retire its fullscreen request before
+// another page can inherit the window, including during an AppKit transition.
+void ReleasePageFullscreen(BrowserWindowInterface *window,
+                           content::WebContents *page) {
+  auto *manager = window ? ExclusiveAccessManager::From(window) : nullptr;
+  if (manager && page &&
+      manager->fullscreen_controller()->exclusive_access_tab() == page) {
+    manager->fullscreen_controller()->OnTabClosing(page);
+  }
+}
+
 // `visible_browser` is the window that showed the contents. The owner gets its
 // active contents back only when it is another window: an owner that IS the
 // showing window (a sealed Incognito viewport is its own space host) would
@@ -131,6 +147,7 @@ void DetachNativeContents(views::NativeViewHost *host,
   if (!contents) {
     return;
   }
+  ReleasePageFullscreen(visible_browser, contents);
   Browser *owner = TransplantController::OwningBrowserOf(contents);
   if (host && host->native_view()) {
     host->Detach();
@@ -571,6 +588,18 @@ public:
     controller_->OnPaneNavigationChanged(web_contents());
   }
 
+  void DidFirstVisuallyNonEmptyPaint() override {
+    controller_->OnPanePainted(web_contents());
+  }
+
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override {
+    controller_->OnPanePainted(web_contents());
+  }
+
+  void DidStopLoading() override {
+    controller_->OnPanePainted(web_contents());
+  }
+
 private:
   raw_ptr<TransplantController> controller_;
 };
@@ -592,6 +621,109 @@ void TransplantController::OnPaneNavigationChanged(
     return;
   }
   host_view_->UpdateSpaceEmptyState();
+}
+
+bool TransplantController::ShouldHideCompositorForTransition() const {
+  return awaiting_compositor_commit_ || HasUnpaintedPane();
+}
+
+bool TransplantController::HasUnpaintedPane() const {
+  for (const Pane &pane : panes_) {
+    if (pane.contents && pane.awaiting_first_paint) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void TransplantController::OnPanePainted(content::WebContents *contents) {
+  if (!contents) {
+    return;
+  }
+  bool changed = false;
+  for (Pane &pane : panes_) {
+    if (pane.contents == contents && pane.awaiting_first_paint) {
+      pane.awaiting_first_paint = false;
+      changed = true;
+    }
+  }
+  if (!changed || HasUnpaintedPane()) {
+    return;
+  }
+  paint_failsafe_timer_.Stop();
+  if (awaiting_compositor_commit_) {
+    RequestCompositorReveal();
+  } else if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
+  }
+}
+
+void TransplantController::BeginTransitionReveal() {
+  awaiting_compositor_commit_ = true;
+  ++reveal_generation_;
+  paint_failsafe_timer_.Stop();
+  compositor_failsafe_timer_.Stop();
+  if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
+    host_view_->InvalidateLayout();
+    if (views::Widget *widget = host_view_->GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
+    }
+  }
+  if (HasUnpaintedPane()) {
+    // Safety net: if a cold page never reports first paint or load completion
+    // (e.g. a stalled stream or download), reveal the compositor anyway.
+    paint_failsafe_timer_.Start(
+        FROM_HERE, base::Milliseconds(1500), this,
+        &TransplantController::OnPaintFailsafeTimeout);
+    return;
+  }
+  RequestCompositorReveal();
+}
+
+void TransplantController::OnPaintFailsafeTimeout() {
+  for (Pane &pane : panes_) {
+    pane.awaiting_first_paint = false;
+  }
+  if (awaiting_compositor_commit_) {
+    RequestCompositorReveal();
+  } else if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
+  }
+}
+
+void TransplantController::RequestCompositorReveal() {
+  const uint64_t expected_generation = reveal_generation_;
+  views::Widget *widget = host_view_ ? host_view_->GetWidget() : nullptr;
+  ui::Compositor *compositor = widget ? widget->GetCompositor() : nullptr;
+  if (!compositor || !widget->IsVisible()) {
+    FinishCompositorReveal(expected_generation);
+    return;
+  }
+  compositor_failsafe_timer_.Start(
+      FROM_HERE, base::Milliseconds(100),
+      base::BindOnce(&TransplantController::FinishCompositorReveal,
+                     weak_factory_.GetWeakPtr(), expected_generation));
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::WeakPtr<TransplantController> self, uint64_t generation,
+         const viz::FrameTimingDetails &) {
+        if (self) {
+          self->FinishCompositorReveal(generation);
+        }
+      },
+      weak_factory_.GetWeakPtr(), expected_generation));
+}
+
+void TransplantController::FinishCompositorReveal(
+    uint64_t expected_generation) {
+  if (reveal_generation_ != expected_generation) {
+    return;
+  }
+  compositor_failsafe_timer_.Stop();
+  awaiting_compositor_commit_ = false;
+  if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
+  }
 }
 
 TransplantController::TransplantController(TangentBrowserView *host_view)
@@ -748,6 +880,16 @@ bool TransplantController::AttachPane(int pane_index,
     return false;
   }
 
+  // Capture paint readiness BEFORE AttachNativeContents triggers
+  // ReloadIfDiscarded: a discarded/cold Chromium tab has no live renderer or
+  // compositor frame yet, so keeping the compositor hidden until its first
+  // paint stops the outgoing tab's stale pixels from lingering during Viz's
+  // surface-sync deadline.
+  const bool needs_first_paint =
+      !TangentContentEngine::IsCarrier(contents) &&
+      (!contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+       !contents->CompletedFirstVisuallyNonEmptyPaint());
+
   // One checked primitive owns home unbinding, NSView migration, explicit
   // visibility, discarded-tab loading, and modal-dialog rewiring for both
   // ordinary panes and Peek overlays.
@@ -759,6 +901,7 @@ bool TransplantController::AttachPane(int pane_index,
           << " contents=" << contents << " uuid=" << TabUuidForLog(contents)
           << " vis=" << static_cast<int>(contents->GetVisibility());
   pane.contents = contents;
+  pane.awaiting_first_paint = needs_first_paint;
   // Held across time into a Browser we do not own: observe the contents (the
   // pane invalidates before anything can deref a freed WebContents). The owning
   // Browser is never cached — derived fresh via OwningBrowserOf at every use.
@@ -860,6 +1003,7 @@ void TransplantController::DetachPane(int pane_index) {
           << (owner &&
               owner->tab_strip_model()->GetActiveWebContents() == contents);
   pane.contents = nullptr;
+  pane.awaiting_first_paint = false;
   pane.observer->Observe(nullptr);
   pane.stock->Present(nullptr);
 
@@ -943,6 +1087,9 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   // path replaces through here) so a failed attach can restore it whole
   // (strong guarantee — the coordinator commits only after this succeeds).
   const SavedPresentation previous = CapturePresentation();
+  const bool had_previous =
+      previous.panes[0].contents != nullptr ||
+      previous.panes[1].contents != nullptr;
   const bool detached = Detach();
   const bool has_native_view = detached && new_contents->GetNativeView();
   if (!has_native_view || !AttachPane(0, new_contents, new_home)) {
@@ -962,7 +1109,11 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
     restored_out = RestorePresentation(previous);
     return false;
   }
-  host_view_->InvalidateLayout();
+  if (had_previous || HasUnpaintedPane()) {
+    BeginTransitionReveal();
+  } else {
+    host_view_->InvalidateLayout();
+  }
   return true;
 }
 
@@ -987,6 +1138,9 @@ bool TransplantController::ReplaceAttachedSplit(
     // and ratio — the active-flip path deliberately needs no native
     // re-attach — and re-assert the NSViews/visibility like every other
     // same-contents funnel.
+    if (active_pane_ != active_pane) {
+      ReleasePageFullscreen(host_view_->browser(), transplanted_contents());
+    }
     active_pane_ = active_pane;
     split_ratio_ = split_ratio;
     if (!Shows(ReassertAttached(), first, second)) {
@@ -1004,6 +1158,9 @@ bool TransplantController::ReplaceAttachedSplit(
   }
 
   const SavedPresentation previous = CapturePresentation();
+  const bool had_previous =
+      previous.panes[0].contents != nullptr ||
+      previous.panes[1].contents != nullptr;
   const bool detached = Detach();
   EnsureSecondaryHost();
 
@@ -1019,13 +1176,21 @@ bool TransplantController::ReplaceAttachedSplit(
   }
   active_pane_ = active_pane;
   split_ratio_ = split_ratio;
-  host_view_->InvalidateLayout();
+  if (had_previous || HasUnpaintedPane()) {
+    BeginTransitionReveal();
+  } else {
+    host_view_->InvalidateLayout();
+  }
   return true;
 }
 
 bool TransplantController::Detach() {
   const std::array<content::WebContents *, 2> detached{
       panes_[0].contents.get(), panes_[1].contents.get()};
+  paint_failsafe_timer_.Stop();
+  compositor_failsafe_timer_.Stop();
+  awaiting_compositor_commit_ = false;
+  ++reveal_generation_;
   DetachPane(1);
   DetachPane(0);
   active_pane_ = 0;
@@ -1048,6 +1213,9 @@ bool TransplantController::Detach() {
                  << " is still parented in the island";
       return false;
     }
+  }
+  if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
   }
   return true;
 }
@@ -1174,6 +1342,7 @@ void TransplantController::OnPaneContentsDestroyed(
           << " (discard swap or external teardown; OnTransplantLost refresh "
              "follows)";
   pane.contents = nullptr;
+  pane.awaiting_first_paint = false;
   pane.observer->Observe(nullptr);
   if (pane.stock) {
     pane.stock->Present(nullptr);
@@ -1197,7 +1366,18 @@ void TransplantController::OnPaneContentsDestroyed(
   // The host window lost (part of) its display; let it re-orchestrate
   // (re-resolve the committed presentation or fall into the space's empty
   // state). Deferred inside — we are mid WebContents teardown.
+  if (!HasUnpaintedPane()) {
+    paint_failsafe_timer_.Stop();
+    if (!has_transplant()) {
+      compositor_failsafe_timer_.Stop();
+      awaiting_compositor_commit_ = false;
+      ++reveal_generation_;
+    } else if (awaiting_compositor_commit_) {
+      RequestCompositorReveal();
+    }
+  }
   if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
     host_view_->InvalidateLayout();
     host_view_->OnTransplantLost();
   }

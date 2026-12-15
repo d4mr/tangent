@@ -8,12 +8,12 @@
 //!   into K Tangent Profiles (existing or newly created). The right-pane
 //!   summary board (`TargetProfileSummary`) is derived fresh from the plan on
 //!   every read, never cached.
-//! - `OnboardingController` owns explicit generation-guarded state machines for
-//!   the 5 beats (`Arrival`, `Import`, `Tone`, `Home`, `Completed`), async
-//!   discovery, and async C++ `TangentImportCoordinator` execution.
+//! - First run uses the separate transfer draft and native import host.
+//!   Discovery starts after Get started. Only explicit review can commit.
 
 pub mod audio;
 pub mod discover;
+pub mod transfer;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -675,11 +675,18 @@ impl MigrationPlan {
     }
 }
 
-/// The five beats of Tangent's onboarding flow (`docs/onboarding-spec.md`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SearchChoice {
+    pub engine: String,
+    pub suggest: bool,
+}
+
+/// Tangent’s first-run sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnboardingBeat {
     Arrival,
     Import,
+    Search,
     Tone,
     Home,
     Completed,
@@ -726,83 +733,82 @@ pub enum ImportRunState {
     Failed { generation: u64, message: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SearchEngineChoice {
-    Google,
-    Kagi,
-    DuckDuckGo,
-    Perplexity,
+#[derive(Clone, Debug)]
+pub struct OnboardingController {
+    pub started_at: f64,
+    pub paused_at: Option<f64>,
+    pub beat: OnboardingBeat,
+    pub sound_muted: bool,
+    /// Keep the current space untouched until a real choice is confirmed.
+    pub preset: Option<usize>,
+    pub search_engine: Option<String>,
+    pub suggest: bool,
+    pub first_run: bool,
+    pub transfer: transfer::Transfer,
 }
 
-impl SearchEngineChoice {
-    pub const ALL: [Self; 4] = [Self::Google, Self::Kagi, Self::DuckDuckGo, Self::Perplexity];
+impl OnboardingController {
+    pub fn new(first_run: bool, started_at: f64) -> Self {
+        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, sound_muted: false, preset: None, search_engine: None, suggest: false, first_run, transfer: Default::default() }
+    }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Google => "Google",
-            Self::Kagi => "Kagi",
-            Self::DuckDuckGo => "DuckDuckGo",
-            Self::Perplexity => "Perplexity",
+    pub fn advance(&mut self) {
+        self.beat = match self.beat {
+            OnboardingBeat::Arrival => OnboardingBeat::Import,
+            OnboardingBeat::Import => OnboardingBeat::Search,
+            OnboardingBeat::Search => OnboardingBeat::Tone,
+            OnboardingBeat::Tone => OnboardingBeat::Home,
+            OnboardingBeat::Home | OnboardingBeat::Completed => OnboardingBeat::Completed,
+        };
+    }
+
+    pub fn go_back(&mut self) {
+        match self.beat {
+            OnboardingBeat::Home => self.beat = OnboardingBeat::Tone,
+            OnboardingBeat::Tone => self.beat = OnboardingBeat::Search,
+            OnboardingBeat::Search => self.beat = OnboardingBeat::Import,
+            OnboardingBeat::Import => self.transfer.back(),
+            _ => {}
+        }
+    }
+
+    pub fn audio_cue(&self) -> AudioStemCue {
+        match self.beat {
+            OnboardingBeat::Arrival => AudioStemCue::Hero,
+            OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
+            OnboardingBeat::Completed if self.sound_muted => AudioStemCue::Silent,
+            OnboardingBeat::Completed => AudioStemCue::Handoff,
         }
     }
 }
 
-/// Single Rust-side authority for the onboarding interaction state machine.
+/// Read-only discovery and migration planning, independent of first run.
 #[derive(Clone, Debug)]
-pub struct OnboardingController {
-    pub beat: OnboardingBeat,
+pub struct MigrationController {
     pub discovery: DiscoveryState,
     pub plan: MigrationPlan,
     /// One open row at a time in the left pane.
     pub expanded_source_id: Option<String>,
     pub import_run: ImportRunState,
-    pub sound_muted: bool,
-    pub selected_preset_index: usize,
-    pub grain: f32,
-    pub search_engine: SearchEngineChoice,
-    pub make_default_browser: bool,
-    pub keep_in_dock: bool,
-    /// Strictly OFF by default (`docs/onboarding-spec.md`).
-    pub crash_reports: bool,
     next_generation: u64,
 }
 
-impl Default for OnboardingController {
+impl Default for MigrationController {
     fn default() -> Self {
         Self {
-            beat: OnboardingBeat::Arrival,
             discovery: DiscoveryState::Idle,
             plan: MigrationPlan::from_discovery(&DiscoverySnapshot::default()),
             expanded_source_id: None,
             import_run: ImportRunState::Idle,
-            sound_muted: false,
-            selected_preset_index: 0,
-            grain: 0.25,
-            search_engine: SearchEngineChoice::Google,
-            make_default_browser: true,
-            keep_in_dock: true,
-            crash_reports: false,
             next_generation: 0,
         }
     }
 }
 
-impl OnboardingController {
+impl MigrationController {
     fn bump_generation(&mut self) -> u64 {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.next_generation
-    }
-
-    pub fn audio_cue(&self) -> AudioStemCue {
-        if self.sound_muted {
-            return AudioStemCue::Silent;
-        }
-        match self.beat {
-            OnboardingBeat::Arrival => AudioStemCue::Hero,
-            OnboardingBeat::Import | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
-            OnboardingBeat::Completed => AudioStemCue::Handoff,
-        }
     }
 
     pub fn begin_discovery(&mut self) -> u64 {
@@ -849,31 +855,6 @@ impl OnboardingController {
         } else {
             self.expanded_source_id = Some(source_id.to_string());
         }
-    }
-
-    pub fn advance(&mut self) -> OnboardingBeat {
-        self.beat = match self.beat {
-            OnboardingBeat::Arrival => OnboardingBeat::Import,
-            OnboardingBeat::Import => OnboardingBeat::Tone,
-            OnboardingBeat::Tone => OnboardingBeat::Home,
-            OnboardingBeat::Home | OnboardingBeat::Completed => OnboardingBeat::Completed,
-        };
-        self.beat
-    }
-
-    pub fn go_back(&mut self) -> OnboardingBeat {
-        self.beat = match self.beat {
-            OnboardingBeat::Arrival => OnboardingBeat::Arrival,
-            OnboardingBeat::Import => OnboardingBeat::Arrival,
-            OnboardingBeat::Tone => OnboardingBeat::Import,
-            OnboardingBeat::Home => OnboardingBeat::Tone,
-            OnboardingBeat::Completed => OnboardingBeat::Completed,
-        };
-        self.beat
-    }
-
-    pub fn skip(&mut self) {
-        self.beat = OnboardingBeat::Completed;
     }
 
     pub fn start_import(&mut self) -> Option<(u64, MigrationPlanPayload)> {
@@ -931,9 +912,6 @@ impl OnboardingController {
                     generation,
                     receipt,
                 };
-                if self.beat == OnboardingBeat::Import {
-                    self.beat = OnboardingBeat::Tone;
-                }
             }
             Err(message) => {
                 self.import_run = ImportRunState::Failed {
@@ -1055,10 +1033,7 @@ mod tests {
 
     #[test]
     fn generation_guards_reject_stale_discovery_and_import_receipts() {
-        let mut ctrl = OnboardingController::default();
-        assert!(!ctrl.crash_reports, "crash reports must default OFF");
-        assert_eq!(ctrl.audio_cue(), AudioStemCue::Hero);
-
+        let mut ctrl = MigrationController::default();
         let gen1 = ctrl.begin_discovery();
         let gen2 = ctrl.begin_discovery();
         let snapshot = DiscoverySnapshot {
@@ -1069,24 +1044,20 @@ mod tests {
         assert!(!ctrl.finish_discovery(gen1, snapshot.clone()));
         assert!(ctrl.finish_discovery(gen2, snapshot));
 
-        ctrl.advance();
-        assert_eq!(ctrl.beat, OnboardingBeat::Import);
-        assert_eq!(ctrl.audio_cue(), AudioStemCue::Loop);
-
         let (imp_gen, payload) = ctrl.start_import().expect("valid import starts");
         assert_eq!(payload.targets.len(), 1);
         // Stale completion ignored.
         assert!(!ctrl.finish_import(imp_gen + 99, Ok(ImportRunReceipt::default())));
-        assert_eq!(ctrl.beat, OnboardingBeat::Import);
+        assert!(matches!(ctrl.import_run, ImportRunState::Running { .. }));
 
-        // Matching completion advances cleanly to Tone.
+        // Only the matching generation can complete this run.
         assert!(ctrl.finish_import(imp_gen, Ok(ImportRunReceipt {
             profiles_created: 1,
             spaces_created: 1,
             bookmarks_imported: 5,
             ..Default::default()
         })));
-        assert_eq!(ctrl.beat, OnboardingBeat::Tone);
+        assert!(matches!(ctrl.import_run, ImportRunState::Finished { .. }));
     }
 
     #[test]

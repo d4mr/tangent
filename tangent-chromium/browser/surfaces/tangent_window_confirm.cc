@@ -9,8 +9,11 @@
 
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "content/public/browser/web_contents.h"
+#include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -91,6 +94,27 @@ void WindowConfirmation::Answered(uint32_t id,
   if (it != Asking().end()) {
     it->second->Finish(confirmed, checked, text);
   }
+}
+
+// static
+TangentBrowserView* WindowConfirmation::WindowForPage(
+    content::WebContents* page) {
+  if (!page || page->IsBeingDestroyed()) {
+    return nullptr;
+  }
+  const auto context = DisplayContextRegistry::GetInstance()->ForContents(page);
+  if (context.contents == page && context.viewport_browser) {
+    auto* view = TangentBrowserView::ForBrowser(context.viewport_browser);
+    return Shows(view) ? view : nullptr;
+  }
+  // A Peek or standalone popup has no ordinary display claim. Its native
+  // window is a candidate only if it independently names this exact page.
+  auto parent = page->GetTopLevelNativeWindow();
+  auto* view = parent ? views::AsViewClass<TangentBrowserView>(
+                            BrowserView::GetBrowserViewForNativeWindow(parent))
+                      : nullptr;
+  return Shows(view) && view->EffectivePageWebContents() == page ? view
+                                                                 : nullptr;
 }
 
 // static

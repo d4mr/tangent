@@ -25,7 +25,7 @@ PermissionKind PermissionKindOf(permissions::RequestType type);
 // every decision (batching, embargo, quiet-UI selection, one-time grants);
 // this adapter only publishes the batch as a surface fact and maps the user's
 // answer back onto the delegate. Reached through the single seam
-// ChromePermissionsClient::CreatePrompt (apply-wiring), which every desktop
+// ChromePermissionsClient::CreatePrompt (the Chromium patch), which every desktop
 // prompt variant (bubble, chip, quiet chip, exclusive access) funnels through.
 //
 // Owned by PermissionRequestManager; owns its ScopedSurface, so the surface

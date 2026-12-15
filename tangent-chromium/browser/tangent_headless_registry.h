@@ -14,7 +14,7 @@ namespace tangent {
 // Browser roles are explicit creation-time identity, never inferred from
 // visibility, bounds, tab count, or which Browser happened to be found first.
 // The numeric values are part of the narrow BrowserWindowCreateParams wiring
-// and stay in sync with the constants installed by apply-wiring.py.
+// and stay in sync with the constants installed by desktop.patch.
 enum class InternalBrowserRole : int32_t {
   kNone = 0,
   kSpace = 1,

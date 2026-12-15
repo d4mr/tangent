@@ -26,7 +26,7 @@ using StockLoginHandler = base::OnceCallback<std::unique_ptr<LoginHandler>(
     content::WebContents*,
     content::LoginDelegate::LoginAuthRequiredCallback)>;
 
-// LoginHandler::Create, Tangent's way (apply-wiring routes the stock factory
+// LoginHandler::Create, Tangent's way (the Chromium patch routes the stock factory
 // here). Every HTTP auth challenge, server or proxy, is published as an owned
 // surface on its tab. LoginHandler keeps every decision: the password
 // manager's lookup and save, cancelling sibling prompts for the same realm,

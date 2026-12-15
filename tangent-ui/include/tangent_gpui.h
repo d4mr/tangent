@@ -95,6 +95,9 @@ typedef struct {
                                  * pane above the other (SplitTabLayout::
                                  * kStacked); false outside a split. Appended
                                  * LAST (append-only ABI). */
+    bool in_other_window;       /* true when another Tangent window currently
+                                 * displays this live tab. Appended LAST
+                                 * (append-only ABI). */
 } TangentTabInfo;
 
 #define TANGENT_TAB_CAPTURE_CAMERA 1
@@ -457,6 +460,10 @@ typedef struct {
 #define TANGENT_SURFACE_ITEM_SIGNAL_SHIFT 8u
 #define TANGENT_SURFACE_ITEM_SIGNAL_MASK 0xFu
 
+/* Extension install state, zero while asking for permission. */
+#define TANGENT_SURFACE_FLAG_EXTENSION_INSTALLING (1u << 0)
+#define TANGENT_SURFACE_FLAG_EXTENSION_INSTALLED (1u << 1)
+#define TANGENT_SURFACE_FLAG_EXTENSION_FAILED (1u << 2)
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_PERMISSION. */
 #define TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE (1u << 0) /* every request
                                                               * supports a
@@ -885,6 +892,18 @@ void tangent_gpui_window_set_installed_extensions(
     size_t count,
     bool developer_mode);
 
+/* Push ONE window's Chromium-backed browser settings snapshot as UTF-8 JSON
+ * (TemplateURLService default search engines, search suggestions, startup,
+ * downloads, default zoom, performance, privacy & autofill prefs). */
+void tangent_gpui_window_set_browser_settings_json(void* window,
+                                                   const char* json);
+
+/* Show the system translation sheet on the supplied NSWindow. The input
+ * JSON string array is copied synchronously. On the main thread, done is
+ * called exactly once with a borrowed JSON array or NULL for cancellation. */
+void tangent_gpui_translate_page(void* parent, const char* json, void* context,
+                                 void (*done)(void*, const char*));
+
 /* Replace ONE window's live surfaces: every surface of every tab the window
  * displays, in registration order per pane (count 0 clears them). */
 void tangent_gpui_window_set_surfaces(void* window,
@@ -1015,6 +1034,12 @@ void tangent_gpui_window_set_displayed_loading(void* window,
  * the window; clearing restores the normal frame. */
 void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
 
+/* Toggle macOS native window fullscreen (`NSWindowStyleMaskFullScreen`):
+ * traffic lights live in AppKit's auto-hiding menu bar rather than the
+ * sidebar, so the sidebar header reclaims their leading room. */
+void tangent_gpui_window_set_window_fullscreen(void* window,
+                                               bool window_fullscreen);
+
 /* Page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or 0 = none,
  * strip falls back to the neutral viewport-top tone). */
 void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
@@ -1075,7 +1100,9 @@ void tangent_gpui_window_set_media(void* window,
                                    bool can_previous,
                                    bool can_next,
                                    const uint8_t* artwork_png,
-                                   size_t artwork_png_len);
+                                   size_t artwork_png_len,
+                                   bool can_mute,
+                                   bool player_muted);
 
 /* Update playback duration, position, and rate for the active media chip.
  * duration_ms == 0 means live/indeterminate (seek bar hidden). */
@@ -1159,6 +1186,15 @@ void tangent_gpui_window_set_remote_active(void* window,
                                            const uint8_t* favicon_png,
                                            size_t favicon_png_len);
 
+/* Attach a captured page-contents PNG to the active RemoteActive overlay
+ * when it still matches (profile_key, tab_uuid). Bytes are copied during
+ * the call. */
+void tangent_gpui_window_set_remote_active_snapshot(void* window,
+                                                    const char* profile_key,
+                                                    const char* tab_uuid,
+                                                    const uint8_t* snapshot_png,
+                                                    size_t snapshot_png_len);
+
 /* Hide the ghost viewport (a tab is active in this window again). */
 void tangent_gpui_window_clear_ghost(void* window);
 
@@ -1181,6 +1217,7 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_IDC_RESTORE_TAB 34028
 #define TANGENT_COMMAND_IDC_CYCLE_TO_NEXT_TAB 34062
 #define TANGENT_COMMAND_IDC_CYCLE_TO_PREV_TAB 34063
+#define TANGENT_COMMAND_IDC_COPY_URL 34071
 #define TANGENT_COMMAND_IDC_BOOKMARK_THIS_TAB 35000
 #define TANGENT_COMMAND_IDC_PRINT 35003
 #define TANGENT_COMMAND_IDC_FIND 37000
@@ -1205,7 +1242,8 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_TANGENT_SEPARATE_SPLIT 56012     /* Ctrl+Shift+- */
 #define TANGENT_COMMAND_TANGENT_SWAP_SPLIT_SIDES 56013   /* Ctrl+Shift+S */
 #define TANGENT_COMMAND_TANGENT_FOCUS_OTHER_PANE 56014   /* Ctrl+Shift+O */
-#define TANGENT_COMMAND_TANGENT_LAST 56014
+#define TANGENT_COMMAND_TANGENT_TOGGLE_URL_BAR 56015
+#define TANGENT_COMMAND_TANGENT_LAST 56015
 /* TangentCommandBindingInfo.modifiers bits. */
 #define TANGENT_COMMAND_MODIFIER_COMMAND 1
 #define TANGENT_COMMAND_MODIFIER_SHIFT 2
@@ -1217,6 +1255,7 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_MENU_NONE 0
 #define TANGENT_COMMAND_MENU_VIEW 1
 #define TANGENT_COMMAND_MENU_WINDOW 2
+#define TANGENT_COMMAND_MENU_EDIT 3
 
 /* One binding of the command table (Rust: CommandBindingInfo).
  * Layout (64-bit): size 16, align 8. Fields are append-only. */
@@ -1242,6 +1281,11 @@ bool tangent_gpui_command_binding_at(uint32_t index,
  * unknown window. The work itself is deferred to the chrome's next turn. */
 bool tangent_gpui_window_run_command(void* window, int32_t command);
 
+/* Admit the first-run overlay to a live window's frame queue. */
+bool tangent_gpui_window_start_onboarding(void* window);
+/* Metadata and receipts only. Source paths and imported data stay native. */
+void tangent_gpui_window_onboarding_update(void* window, const char* json);
+
 /* ===== Host-driven UI (palette, editors, pickers) ===== */
 
 /* Command palette. mode: 0=navigate, 1=new tab. */
@@ -1255,6 +1299,16 @@ void tangent_gpui_window_close_palette(void* window);
 void tangent_gpui_window_set_extension_popup(void* window,
                                              float width,
                                              float height);
+
+/* Show (non-empty extension_id) or hide (NULL/empty) the native extension
+ * side panel card on the right of the island, separated from the page by an
+ * 8pt space-frame gap. */
+void tangent_gpui_window_set_extension_side_panel(void* window,
+                                                  const char* extension_id,
+                                                  const char* title,
+                                                  const uint8_t* icon_png,
+                                                  size_t icon_png_len,
+                                                  float width);
 
 /* Start the inline space-rename editor for space_id (a UUID string; from
  * the space context menu's Rename command). The chrome seeds the buffer with the
@@ -1478,6 +1532,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_local_hour) \
   X(window_set_url_bar_color) \
   X(window_set_fullscreen) \
+  X(window_set_window_fullscreen) \
   X(window_resized) \
   X(window_set_scale) \
   X(window_set_active) \
@@ -1500,9 +1555,13 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_close_palette) \
   X(command_binding_count) \
   X(command_binding_at) \
+  X(window_onboarding_update) \
+  X(window_start_onboarding) \
   X(window_run_command) \
   X(window_set_extension_popup) \
+  X(window_set_extension_side_panel) \
   X(window_set_remote_active) \
+  X(window_set_remote_active_snapshot) \
   X(window_clear_ghost) \
   X(window_set_empty) \
   X(window_set_content_frame) \
@@ -1518,6 +1577,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_palette_suggestions) \
   X(window_set_extension_actions) \
   X(window_set_installed_extensions) \
+  X(translate_page) \
+  X(window_set_browser_settings_json) \
   X(window_set_media) \
   X(window_set_media_position) \
   X(window_set_history) \

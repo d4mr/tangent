@@ -79,6 +79,8 @@ class ExtensionPopupPanel : public extensions::ExtensionView,
   // `radius`: it shows there, focused the first time. A place that does not
   // fit the page's size is ignored.
   void Place(const gfx::Rect& bounds, int radius);
+  // Give the current renderer keyboard focus while the popup owns the page.
+  bool FocusIfShown();
   // GPUI dismissed it.
   void Dismiss();
   // Closes it; GPUI hears that it is gone.
@@ -118,6 +120,7 @@ class ExtensionPopupPanel : public extensions::ExtensionView,
   // frame, which becomes the primary one here, not at RenderFrameCreated.
   void RenderFrameHostChanged(content::RenderFrameHost* old_host,
                               content::RenderFrameHost* new_host) override;
+  void DidFinishNavigation(content::NavigationHandle* navigation) override;
 
   raw_ptr<Owner> owner_;
   raw_ptr<views::Widget> window_;

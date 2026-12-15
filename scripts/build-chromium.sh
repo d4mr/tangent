@@ -144,7 +144,7 @@ tangent_configure_metal_toolchain
 echo "Using Xcode at: $DEVELOPER_DIR ($(xcodebuild -version | head -1))"
 
 # Point the shared tree at this checkout before anything reads it: the links,
-# the stock wiring (including apply-chromium-compat.py's backports), and the
+# the stock patch series, and the
 # input mtimes Siso judges staleness by. A no-op when it already serves us.
 python3 "$SCRIPT_DIR/point-chromium-tree.py" --checkout "$PROJECT_ROOT"
 python3 "$SCRIPT_DIR/point-chromium-tree.py" --status

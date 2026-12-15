@@ -22,7 +22,7 @@ using StockDeviceChooser = base::OnceCallback<base::OnceClosure(
     content::RenderFrameHost*,
     std::unique_ptr<permissions::ChooserController>)>;
 
-// chrome::ShowDeviceChooserDialog, Tangent's way (apply-wiring routes the
+// chrome::ShowDeviceChooserDialog, Tangent's way (the Chromium patch routes the
 // stock function here). Every WebUSB, Web Bluetooth, WebHID and Web Serial
 // chooser is published as an owned surface on the requesting tab. The stock
 // bubble resolves its window through the hidden host and bails when the tab

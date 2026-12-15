@@ -56,6 +56,7 @@ pub const MINUS: &str = "minus";
 
 /// 🔍 — palette input row.
 pub const SEARCH: &str = "search";
+pub const TRANSLATE: &str = "languages";
 
 /// ⇤ — toggle sidebar auto-hide (panel-left).
 pub const PANEL_LEFT: &str = "panel-left";

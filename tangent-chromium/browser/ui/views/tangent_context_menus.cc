@@ -9,6 +9,9 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -44,6 +47,10 @@ using browser_view_internal::kSavedFolderMenuShare;
 using browser_view_internal::kSavedFolderMenuTurnIntoSpace;
 using browser_view_internal::kSavedMenuAddToFavorites;
 using browser_view_internal::kSavedMenuCopyLink;
+using browser_view_internal::kSavedMenuCustomize;
+using browser_view_internal::kSavedMenuShareAirDrop;
+using browser_view_internal::kSavedMenuShareMail;
+using browser_view_internal::kSavedMenuShareMessages;
 using browser_view_internal::kSavedMenuDuplicate;
 using browser_view_internal::kSavedMenuEditPinned;
 using browser_view_internal::kSavedMenuEditUrl;
@@ -124,6 +131,41 @@ enum MultiTabCommand {
 
 bool IsShareable(const GURL& url) {
   return url.is_valid() && (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile());
+}
+
+struct ShareItem {
+  int command;
+  LinkShareService service;
+  const char16_t* label;
+};
+constexpr ShareItem kShareItems[] = {
+    {kSavedMenuShareMail, LinkShareService::kMail, u"Mail"},
+    {kSavedMenuShareMessages, LinkShareService::kMessages, u"Messages"},
+    {kSavedMenuShareAirDrop, LinkShareService::kAirDrop, u"AirDrop"},
+};
+
+// Re-resolve after native menus and sheets. A removed or rebound row never
+// authorizes an operation on the tab that used to back it.
+GURL SavedPageUrl(const workspace::SavedTarget& target,
+                  const std::optional<workspace::TabTarget>& live) {
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto resolved = service->Resolve(target);
+  if (!resolved || !resolved.node->is_url()) {
+    return {};
+  }
+  if (live) {
+    const auto row = resolved.bridge->RowForSavedId(
+        base::Uuid::ParseLowercase(target.space_id.value()),
+        base::Uuid::ParseLowercase(target.saved_id.value()));
+    if (!row || live->profile_key != target.profile_key ||
+        row->tab_id != base::Uuid::ParseLowercase(live->tab_id.value())) {
+      return {};
+    }
+    if (const auto tab = service->Resolve(*live)) {
+      return tab.contents->GetVisibleURL();
+    }
+  }
+  return resolved.node->url();
 }
 
 }  // namespace
@@ -509,8 +551,14 @@ void TangentContextMenus::ExecuteTabCommand(workspace::TabTarget target,
 
 void TangentContextMenus::ExecuteSavedCommand(workspace::SavedTarget target,
                                               int command_id) {
-  menu_target_saved_ = std::move(target);
-  ExecuteCommand(command_id, /*event_flags=*/0);
+  if (BuildSavedTabMenu(target) && IsCommandIdEnabled(command_id)) {
+    ExecuteCommand(command_id, /*event_flags=*/0);
+  } else if (const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+             resolved && resolved.node->is_folder()) {
+    menu_target_saved_ = std::move(target);
+    menu_saved_is_favorite_ = false;
+    ExecuteCommand(command_id, /*event_flags=*/0);
+  }
 }
 
 void TangentContextMenus::RunContextMenu(
@@ -521,9 +569,20 @@ void TangentContextMenus::RunContextMenu(
   if (!multi_tab) {
     multi_tab_menu_.reset();
   }
+  menu_command_executed_ = false;
+  view_->PrepareForNativeContextMenu();
   space_menu_model_ = std::move(model);
   space_menu_runner_ = std::make_unique<views::MenuRunner>(
-      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU,
+      base::BindRepeating(
+          [](base::WeakPtr<TangentContextMenus> self) {
+            if (!self) {
+              return;
+            }
+            const bool executed = self->menu_command_executed_;
+            self->view_->OnNativeContextMenuClosed(executed);
+          },
+          GetWeakPtr()));
   const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
   space_menu_runner_->RunMenuAt(view_->GetWidget(), /*button_controller=*/nullptr,
                                 gfx::Rect(cursor, gfx::Size()),
@@ -729,11 +788,18 @@ void TangentContextMenus::ShowSavedFolderContextMenu(
 
 void TangentContextMenus::ShowSavedTabContextMenu(
     workspace::SavedTarget target) {
+  if (auto menu = BuildSavedTabMenu(target)) {
+    RunContextMenu(std::move(menu));
+  }
+}
+
+std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildSavedTabMenu(
+    const workspace::SavedTarget& target) {
   TangentWorkspaceService* const service =
       TangentWorkspaceService::GetInstance();
   const auto resolved = service->Resolve(target);
   if (!resolved || !resolved.node->is_url()) {
-    return;
+    return nullptr;
   }
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
@@ -744,7 +810,7 @@ void TangentContextMenus::ShowSavedTabContextMenu(
           ? resolved.bridge->RowForSavedId(space_id, saved_id)
           : std::nullopt;
   if (!row) {
-    return;
+    return nullptr;
   }
 
   menu_target_saved_ = target;
@@ -774,31 +840,55 @@ void TangentContextMenus::ShowSavedTabContextMenu(
       live_contents && (TangentContentEngine::IsAudible(live_contents) ||
                         live_contents->IsAudioMuted());
   const bool is_muted = live_contents && live_contents->IsAudioMuted();
-  const bool can_split =
-      menu_target_saved_live_.has_value() &&
-      service->CanCreateSplit(view_->viewport_id(), *menu_target_saved_live_);
+  const bool can_split = row->is_favorite
+      ? active_url.SchemeIsHTTPOrHTTPS()
+      : menu_target_saved_live_ &&
+            service->CanCreateSplit(view_->viewport_id(), *menu_target_saved_live_);
 
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kSavedMenuCopyLink, u"Copy Link");
   if (!active_url.is_valid()) {
     menu_disabled_commands_.insert(kSavedMenuCopyLink);
   }
-  model->AddItem(kSavedMenuShare, u"Share…");
-  if (!IsShareable(active_url)) {
-    menu_disabled_commands_.insert(kSavedMenuShare);
+  model->SetAcceleratorAt(0, ui::Accelerator(
+      ui::VKEY_C, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN));
+  if (row->is_favorite && IsShareable(active_url)) {
+    aux_share_menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
+    for (const auto& item : kShareItems) {
+      if (CanShareLink(item.service, active_url)) {
+        aux_share_menu_model_->AddItem(item.command, item.label);
+      }
+    }
+    if (aux_share_menu_model_->GetItemCount()) {
+      aux_share_menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+    }
+    aux_share_menu_model_->AddItem(kSavedMenuShare, u"More…");
+    model->AddSubMenu(kSavedMenuShare, u"Share", aux_share_menu_model_.get());
+  } else {
+    model->AddItem(kSavedMenuShare, u"Share…");
+    if (!IsShareable(active_url)) {
+      menu_disabled_commands_.insert(kSavedMenuShare);
+    }
   }
   model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSavedFolderMenuSetIcon, u"Change Icon…");
   model->AddItem(kSavedMenuRename, u"Rename…");
   model->AddItem(kSavedMenuToggleMute, is_muted ? u"Unmute" : u"Mute");
   if (!audible_or_muted) {
     menu_disabled_commands_.insert(kSavedMenuToggleMute);
   }
 
+  model->AddItem(kSavedMenuCustomize, u"Customize Page…");
+  if (!active_url.SchemeIsHTTPOrHTTPS()) {
+    menu_disabled_commands_.insert(kSavedMenuCustomize);
+  }
   auto edit_pinned = std::make_unique<ui::SimpleMenuModel>(this);
-  edit_pinned->AddItem(kSavedMenuEditUrl, u"Edit URL…");
-  edit_pinned->AddItem(kSavedMenuResetUrl, u"Reset to Pinned URL");
   edit_pinned->AddItem(kSavedMenuUpdateUrlToCurrent,
-                       u"Update to Current Page URL");
+                       u"Replace Pinned URL with Current");
+  edit_pinned->AddItem(kSavedMenuEditUrl, u"Edit…");
+  if (url_differs || !row->is_favorite) {
+    edit_pinned->AddItem(kSavedMenuResetUrl, u"Reset to Pinned URL");
+  }
   if (!url_differs) {
     menu_disabled_commands_.insert(kSavedMenuResetUrl);
     menu_disabled_commands_.insert(kSavedMenuUpdateUrlToCurrent);
@@ -812,7 +902,8 @@ void TangentContextMenus::ShowSavedTabContextMenu(
                     aux_edit_pinned_menu_model_.get());
 
   model->AddSeparator(ui::NORMAL_SEPARATOR);
-  model->AddItem(kSavedMenuOpenInSplit, u"Open in Split View");
+  model->AddItem(kSavedMenuOpenInSplit,
+                 row->is_favorite ? u"Add Split View" : u"Open in Split View");
   if (!can_split) {
     menu_disabled_commands_.insert(kSavedMenuOpenInSplit);
   }
@@ -842,14 +933,19 @@ void TangentContextMenus::ShowSavedTabContextMenu(
 
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   if (live_contents) {
-    model->AddItem(kSavedMenuUnload, u"Unload Tab");
+    model->AddItem(kSavedMenuUnload,
+                   row->is_favorite ? u"Close Tab" : u"Unload Tab");
+    if (row->is_favorite) {
+      model->SetAcceleratorAt(model->GetItemCount() - 1,
+                              ui::Accelerator(ui::VKEY_W, ui::EF_COMMAND_DOWN));
+    }
   }
   if (row->is_favorite) {
     model->AddItem(kSavedMenuRemoveFavorite, u"Remove Favorite");
   } else {
     model->AddItem(kSavedMenuRemove, u"Remove Pin");
   }
-  RunContextMenu(std::move(model));
+  return model;
 }
 
 void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
@@ -1219,7 +1315,143 @@ bool TangentContextMenus::IsCommandIdEnabled(int command_id) const {
   return true;
 }
 
+void TangentContextMenus::EditSavedPage(int command_id) {
+  if (!menu_target_saved_) {
+    return;
+  }
+  const auto target = *menu_target_saved_;
+  const auto live = menu_target_saved_live_;
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved || !resolved.node->is_url() ||
+      view_->ActiveSpaceIdString() != target.space_id.value()) {
+    return;
+  }
+  if (command_id == kSavedMenuCustomize) {
+    const GURL url = SavedPageUrl(target, live);
+    if (!url.SchemeIsHTTPOrHTTPS()) {
+      return;
+    }
+    auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(resolved.profile);
+    const std::string host(url.host());
+    const std::string scheme(url.scheme());
+    const int percent = zoom->HasZoomLevel(scheme, host)
+        ? std::lround(100 * blink::ZoomLevelToZoomFactor(
+              zoom->GetZoomLevelForHostAndScheme(scheme, host)))
+        : 0;
+    ShowCustomizePageDialog(
+        view_->GetWidget(), host, percent,
+        base::BindOnce(
+            [](base::WeakPtr<TangentContextMenus> menu, workspace::SavedTarget target,
+               std::optional<workspace::TabTarget> live, std::string host, int percent) {
+              if (!menu || menu->view_->ActiveSpaceIdString() != target.space_id.value() ||
+                  SavedPageUrl(target, live).host() != host) {
+                return;
+              }
+              const auto row = TangentWorkspaceService::GetInstance()->Resolve(target);
+              if (row) {
+                auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(row.profile);
+                zoom->SetZoomLevelForHost(host, percent
+                    ? blink::ZoomFactorToZoomLevel(percent / 100.0)
+                    : zoom->GetDefaultZoomLevel());
+              }
+            },
+            weak_factory_.GetWeakPtr(), target, live, host));
+    return;
+  }
+  const auto field = command_id == kSavedMenuRename ? SavedPageField::kName
+      : command_id == kSavedMenuOpenInSplit ? SavedPageField::kSplitPartner
+                                            : SavedPageField::kUrl;
+  std::string initial;
+  if (field == SavedPageField::kName) {
+    initial = base::UTF16ToUTF8(resolved.node->GetTitle());
+  } else if (field == SavedPageField::kUrl) {
+    initial = TangentDisplayUrl(resolved.node->url());
+  }
+  ShowSavedPageDialog(
+      view_->GetWidget(), field, initial,
+      base::BindOnce(
+          [](base::WeakPtr<TangentContextMenus> menu, workspace::SavedTarget target,
+             std::optional<workspace::TabTarget> live, SavedPageField field,
+             std::string input) {
+            if (!menu || menu->view_->ActiveSpaceIdString() != target.space_id.value() ||
+                !SavedPageUrl(target, live).is_valid()) {
+              return;
+            }
+            if (field == SavedPageField::kName) {
+              menu->view_->saved_tabs_->Rename(target, input, false);
+              return;
+            }
+            if (field == SavedPageField::kSplitPartner) {
+              const auto partner = menu->view_->ResolveTypedInput(input);
+              if (partner.SchemeIsHTTPOrHTTPS()) {
+                menu->OpenFavoriteSplit(target, live, partner);
+              }
+              return;
+            }
+            GURL url = TangentNavigationUrl(input);
+            if (!url.is_valid()) {
+              url = url_formatter::FixupURL(input, std::string());
+              if (!IsShareable(url)) {
+                return;
+              }
+            }
+            auto* service = TangentWorkspaceService::GetInstance();
+            const auto row = service->Resolve(target);
+            if (!row || !row.bridge->SetNodeUrl(
+                    base::Uuid::ParseLowercase(target.space_id.value()),
+                    base::Uuid::ParseLowercase(target.saved_id.value()), url)) {
+              return;
+            }
+            if (live && SavedPageUrl(target, live).is_valid()) {
+              if (const auto tab = service->Resolve(*live)) {
+                tab.contents->GetController().LoadURL(
+                    url, content::Referrer(), ui::PAGE_TRANSITION_TYPED, {});
+              }
+            }
+            menu->view_->SyncSavedTabsToAllWindows();
+          },
+          weak_factory_.GetWeakPtr(), target, live, field));
+}
+
+void TangentContextMenus::OpenFavoriteSplit(
+    workspace::SavedTarget target, std::optional<workspace::TabTarget> live,
+    const GURL& partner) {
+  // Favorites live in a different host. Materialize two fresh Today identities
+  // through the existing checked two-pane transaction. Cancellation creates
+  // nothing and a failed attachment unwinds both provisional tabs.
+  TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
+      target.space_id.value(),
+      base::BindOnce(
+          [](base::WeakPtr<TangentContextMenus> menu, workspace::SavedTarget target,
+             std::optional<workspace::TabTarget> live, GURL partner,
+             workspace::Status status) {
+            if (!menu || status != workspace::Status::kOk ||
+                menu->view_->ActiveSpaceIdString() != target.space_id.value()) {
+              return;
+            }
+            auto* service = TangentWorkspaceService::GetInstance();
+            const auto resolved = service->Resolve(target);
+            const auto row = resolved ? resolved.bridge->RowForSavedId(
+                base::Uuid::ParseLowercase(target.space_id.value()),
+                base::Uuid::ParseLowercase(target.saved_id.value())) : std::nullopt;
+            const auto url = SavedPageUrl(target, live);
+            if (!row || !row->is_favorite || !url.SchemeIsHTTPOrHTTPS()) {
+              return;
+            }
+            workspace::SavedSplitPresentation split;
+            split.panes[0] = {workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+                              url.spec()};
+            split.panes[1] = {workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+                              partner.spec()};
+            split.active_pane = 1;
+            service->PresentSavedSplit(menu->view_->viewport_id(), target.profile_key,
+                                       std::move(split), {});
+          },
+          weak_factory_.GetWeakPtr(), target, live, partner));
+}
+
 void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
+  menu_command_executed_ = true;
   if (multi_tab_menu_ && command_id >= kMultiTabCopy) {
     ExecuteMultiTabCommand(command_id);
     return;
@@ -1314,6 +1546,9 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
             view_->gpui_handle_, menu_target_saved_->saved_id.value(),
             menu_target_saved_->profile_key.value(),
             menu_target_saved_->space_id.value());
+      } else if (resolved.node->is_url() && menu_saved_is_favorite_) {
+        // Favorite tiles have no inline text field.
+        EditSavedPage(command_id);
       } else if (resolved.node->is_url()) {
         BeginSavedTabRenameGpuiMac(
             view_->gpui_handle_, menu_target_saved_->saved_id.value(),
@@ -1529,59 +1764,42 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
               theme_grain, theme_appearance, theme_translucency));
       return;
     }
-    case kSavedMenuCopyLink: {
-      if (!menu_target_saved_) {
-        return;
-      }
-      GURL url;
-      if (menu_target_saved_live_) {
-        if (const auto live = TangentWorkspaceService::GetInstance()->Resolve(
-                *menu_target_saved_live_)) {
-          url = live.contents->GetVisibleURL();
-        }
-      }
-      if (!url.is_valid()) {
-        if (const auto resolved =
-                TangentWorkspaceService::GetInstance()->Resolve(
-                    *menu_target_saved_)) {
-          url = resolved.node->url();
-        }
-      }
-      if (url.is_valid()) {
-        ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
-            .WriteText(base::UTF8ToUTF16(TangentDisplayUrl(url)));
-      }
-      return;
-    }
+    case kSavedMenuCopyLink:
+    case kSavedMenuShareMail:
+    case kSavedMenuShareMessages:
+    case kSavedMenuShareAirDrop:
     case kSavedMenuShare: {
       if (!menu_target_saved_) {
         return;
       }
-      GURL url;
-      if (menu_target_saved_live_) {
-        if (const auto live = TangentWorkspaceService::GetInstance()->Resolve(
-                *menu_target_saved_live_)) {
-          url = live.contents->GetVisibleURL();
+      const auto target = *menu_target_saved_;
+      const auto live = menu_target_saved_live_;
+      const GURL url = SavedPageUrl(target, live);
+      if (command_id == kSavedMenuCopyLink) {
+        if (url.is_valid()) {
+          ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+              .WriteText(base::UTF8ToUTF16(TangentDisplayUrl(url)));
         }
-      }
-      if (!url.is_valid()) {
-        if (const auto resolved =
-                TangentWorkspaceService::GetInstance()->Resolve(
-                    *menu_target_saved_)) {
-          url = resolved.node->url();
-        }
+        return;
       }
       if (IsShareable(url)) {
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
             FROM_HERE, base::BindOnce(
-                           [](base::WeakPtr<TangentContextMenus> menu,
-                              GURL share_url) {
-                             if (menu) {
-                               ShowTabLinksSharePicker(menu->view_->GetWidget(),
-                                                       {share_url});
-                             }
-                           },
-                           weak_factory_.GetWeakPtr(), url));
+                [](base::WeakPtr<TangentContextMenus> menu, int command,
+                   workspace::SavedTarget target,
+                   std::optional<workspace::TabTarget> live, GURL url) {
+                  if (!menu || SavedPageUrl(target, live) != url) {
+                    return;
+                  }
+                  for (const auto& item : kShareItems) {
+                    if (item.command == command) {
+                      ShareLink(item.service, url);
+                      return;
+                    }
+                  }
+                  ShowTabLinksSharePicker(menu->view_->GetWidget(), {url});
+                },
+                weak_factory_.GetWeakPtr(), command_id, target, live, url));
       }
       return;
     }
@@ -1597,72 +1815,10 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       }
       return;
     }
-    case kSavedMenuEditUrl: {
-      if (!menu_target_saved_) {
-        return;
-      }
-      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
-          *menu_target_saved_);
-      if (!resolved || !resolved.node->is_url()) {
-        return;
-      }
-      const workspace::SavedTarget target = *menu_target_saved_;
-      const std::optional<workspace::TabTarget> live_target =
-          menu_target_saved_live_;
-      const std::string current_url = TangentDisplayUrl(resolved.node->url());
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE,
-          base::BindOnce(
-              [](base::WeakPtr<TangentContextMenus> menu,
-                 workspace::SavedTarget saved_target,
-                 std::optional<workspace::TabTarget> live_tab,
-                 std::string initial_url) {
-                if (!menu) {
-                  return;
-                }
-                ShowEditSavedUrlDialog(
-                    menu->view_->GetWidget(), initial_url,
-                    base::BindOnce(
-                        [](base::WeakPtr<TangentContextMenus> menu,
-                           workspace::SavedTarget saved_target,
-                           std::optional<workspace::TabTarget> live_tab,
-                           std::string entered) {
-                          if (!menu) {
-                            return;
-                          }
-                          const GURL parsed = TangentNavigationUrl(entered);
-                          if (!parsed.is_valid()) {
-                            return;
-                          }
-                          auto* service =
-                              TangentWorkspaceService::GetInstance();
-                          const auto res = service->Resolve(saved_target);
-                          const base::Uuid space_uuid =
-                              base::Uuid::ParseLowercase(
-                                  saved_target.space_id.value());
-                          const base::Uuid saved_uuid =
-                              base::Uuid::ParseLowercase(
-                                  saved_target.saved_id.value());
-                          if (res && space_uuid.is_valid() &&
-                              saved_uuid.is_valid()) {
-                            res.bridge->SetNodeUrl(space_uuid, saved_uuid,
-                                                   parsed);
-                          }
-                          if (live_tab) {
-                            if (const auto live = service->Resolve(*live_tab)) {
-                              live.contents->GetController().LoadURL(
-                                  parsed, content::Referrer(),
-                                  ui::PAGE_TRANSITION_TYPED, std::string());
-                            }
-                          }
-                          menu->view_->SyncSavedTabsToAllWindows();
-                          menu->view_->SyncTabsToAllWindows();
-                        },
-                        menu, saved_target, live_tab));
-              },
-              weak_factory_.GetWeakPtr(), target, live_target, current_url));
+    case kSavedMenuCustomize:
+    case kSavedMenuEditUrl:
+      EditSavedPage(command_id);
       return;
-    }
     case kSavedMenuResetUrl: {
       if (!menu_target_saved_ || !menu_target_saved_live_) {
         return;
@@ -1689,9 +1845,9 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       const base::Uuid saved_uuid =
           base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
       if (resolved && live && space_uuid.is_valid() && saved_uuid.is_valid()) {
-        const GURL current = live.contents->GetVisibleURL();
-        if (current.is_valid()) {
-          resolved.bridge->SetNodeUrl(space_uuid, saved_uuid, current);
+        const GURL current = SavedPageUrl(*menu_target_saved_, menu_target_saved_live_);
+        if (current.is_valid() && current == live.contents->GetLastCommittedURL() &&
+            resolved.bridge->SetNodeUrl(space_uuid, saved_uuid, current)) {
           view_->SyncSavedTabsToAllWindows();
         }
       }
@@ -1704,29 +1860,22 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       return;
     }
     case kSavedMenuOpenInSplit: {
-      if (menu_target_saved_live_) {
+      if (menu_saved_is_favorite_) {
+        EditSavedPage(command_id);
+      } else if (menu_target_saved_live_) {
         view_->HandleSplitCreate(*menu_target_saved_live_);
       }
       return;
     }
     case kSavedMenuDuplicate: {
-      if (!menu_target_saved_) {
+      if (!menu_target_saved_ ||
+          menu_target_saved_->space_id.value() != view_->ActiveSpaceIdString()) {
         return;
       }
-      auto* service = TangentWorkspaceService::GetInstance();
-      GURL url;
-      if (menu_target_saved_live_) {
-        if (const auto live = service->Resolve(*menu_target_saved_live_)) {
-          url = live.contents->GetVisibleURL();
-        }
-      }
-      if (!url.is_valid()) {
-        if (const auto resolved = service->Resolve(*menu_target_saved_)) {
-          url = resolved.node->url();
-        }
-      }
+      const auto url = SavedPageUrl(*menu_target_saved_, menu_target_saved_live_);
       if (url.is_valid()) {
-        view_->OpenGpuiUrl("new_tab", url);
+        TangentWorkspaceService::GetInstance()->OpenFavoriteFallthroughTab(
+            workspace::ViewportId(view_->viewport_id()), url, true);
       }
       return;
     }

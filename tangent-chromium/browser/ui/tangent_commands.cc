@@ -151,6 +151,40 @@ bool MaybeHandleBrowserCommand(BrowserWindowInterface *browser,
   return MaybeHandleBrowserCommand(BrowserForInterface(browser), command_id);
 }
 
+bool MaybeHandleAppMenuCommand(int command_id) {
+  Browser *active_viewport = nullptr;
+  Browser *fallback_viewport = nullptr;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&](BrowserWindowInterface *bwi) {
+        if (!bwi || bwi->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+            bwi->IsDeleteScheduled()) {
+          return true;
+        }
+        Browser *physical = BrowserForInterface(bwi);
+        TangentBrowserView *view = TangentViewOf(physical);
+        if (!view || view->is_headless_home_browser() ||
+            !view->RunsTangentCommands()) {
+          return true;
+        }
+        if (!fallback_viewport) {
+          fallback_viewport = physical;
+        }
+        if (bwi->GetWindow() && bwi->GetWindow()->IsActive()) {
+          active_viewport = physical;
+          return false;
+        }
+        return true;
+      });
+  Browser *target = active_viewport ? active_viewport : fallback_viewport;
+  if (!target) {
+    return false;
+  }
+  if (target->GetWindow()) {
+    target->GetWindow()->Activate();
+  }
+  return MaybeHandleBrowserCommand(target, command_id);
+}
+
 bool RunsTangentCommands(Browser *browser) {
   TangentBrowserView *tangent_view = CommandViewFor(browser);
   return tangent_view && tangent_view->RunsTangentCommands();
@@ -303,17 +337,15 @@ ScopedQuitBeforeUnloadScan::~ScopedQuitBeforeUnloadScan() {
   --g_quit_before_unload_scans;
 }
 
-BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
-    Browser *browser, content::WebContents *contents,
-    base::OnceClosure resume) {
-  return TangentWorkspaceService::GetInstance()
-      ->PresentHiddenTabForBeforeUnload(browser, contents, std::move(resume));
-}
-
 bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
-  if (!browser || !IsInternalBrowser(browser) ||
-      g_quit_before_unload_scans > 0) {
+  if (!browser || !IsInternalBrowser(browser)) {
     return false;
+  }
+  if (g_quit_before_unload_scans > 0) {
+    const auto role = GetInternalBrowserRole(browser->GetSessionID().id());
+    return (role != InternalBrowserRole::kSpace &&
+            role != InternalBrowserRole::kFavoritesHost) ||
+           !TangentWorkspaceService::GetInstance()->HasQuitPresentationWindow();
   }
   // Decision point: this internal Browser's tabs close without beforeunload/
   // unload. Its window can never show a confirmation dialog, and a queued

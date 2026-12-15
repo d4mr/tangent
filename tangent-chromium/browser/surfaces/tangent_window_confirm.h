@@ -15,6 +15,10 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
+namespace content {
+class WebContents;
+}
+
 namespace tangent {
 class TangentBrowserView;
 }  // namespace tangent
@@ -67,7 +71,10 @@ class WindowConfirmation : public views::WidgetObserver {
                        bool checked,
                        const std::string& text);
 
-  // The visible window `parent` is, else the one the user was last in.
+  // Page questions may only be answered by their verified presenter.
+  static TangentBrowserView* WindowForPage(content::WebContents* page);
+
+  // Window-only questions may use the last window if the parent is gone.
   static TangentBrowserView* WindowToAskIn(gfx::NativeWindow parent);
 
  private:

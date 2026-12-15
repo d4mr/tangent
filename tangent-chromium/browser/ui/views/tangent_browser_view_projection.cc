@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_settings_controller.h"
 
 namespace tangent {
 
@@ -172,6 +173,9 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   }
   if (palette_controller_) {
     palette_controller_->RebindProfile(profile);
+  }
+  if (settings_controller_) {
+    settings_controller_->RebindProfile(profile);
   }
 
   // The registry is owned by this physical viewport and takes its fallback

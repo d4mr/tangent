@@ -419,6 +419,8 @@ pub struct Tab {
     /// `SplitTabLayout::kStacked`); false outside a split. The sidebar's
     /// indicator turns into a short horizontal bar for it.
     pub split_stacked: bool,
+    /// True when another Tangent window currently displays this live tab.
+    pub in_other_window: bool,
 }
 
 /// A split's layout axis: the host model's fact, projected; never decided here.
@@ -682,6 +684,89 @@ pub struct InstalledExtension {
     pub is_unpacked: bool,
     pub can_disable: bool,
     pub can_uninstall: bool,
+}
+
+/// One search engine option for the displayed space's profile, backed by
+/// Chromium's `TemplateURLService`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct SearchEngineOption {
+    pub id: String,
+    pub name: String,
+    pub keyword: String,
+    pub url_hint: String,
+    pub is_default: bool,
+    pub is_custom: bool,
+}
+
+/// Active-profile Chromium settings snapshot pushed via
+/// `tangent_gpui_window_set_browser_settings_json` for `tangent://settings`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct BrowserSettingsSnapshot {
+    pub search_engines: Vec<SearchEngineOption>,
+    pub default_search_engine_id: String,
+    pub search_suggest_enabled: bool,
+    pub search_suggest_available: bool,
+    pub is_default_browser: bool,
+    pub startup_mode: String,
+    pub download_dir: String,
+    pub prompt_for_download: bool,
+    pub default_zoom_percent: i32,
+    pub memory_saver_enabled: bool,
+    pub hardware_acceleration: bool,
+    #[serde(default)]
+    pub webkit_origins: Vec<String>,
+    pub https_only_mode: bool,
+    pub do_not_track: bool,
+    pub block_third_party_cookies: bool,
+    pub offer_save_passwords: bool,
+    pub autofill_addresses: bool,
+    pub autofill_payments: bool,
+}
+
+impl Default for BrowserSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            // Only the host knows this profile's engines. Never flash Google
+            // as the default while a different profile is loading.
+            #[cfg(not(test))]
+            search_engines: Vec::new(),
+            #[cfg(test)]
+            search_engines: [
+                ("google", "Google", "google.com"),
+                ("duckduckgo", "DuckDuckGo", "duckduckgo.com"),
+                ("kagi", "Kagi", "kagi.com"),
+                ("perplexity", "Perplexity", "perplexity.ai"),
+                ("brave", "Brave Search", "search.brave.com"),
+                ("bing", "Bing", "bing.com"),
+                ("ecosia", "Ecosia", "ecosia.org"),
+                ("startpage", "Startpage", "startpage.com"),
+                ("qwant", "Qwant", "qwant.com"),
+                ("yahoo", "Yahoo", "yahoo.com"),
+            ].into_iter().map(|(slug, name, domain)| SearchEngineOption {
+                id: format!("curated:{slug}"), name: name.into(), keyword: domain.into(),
+                url_hint: domain.into(), is_default: slug == "google", is_custom: false,
+            }).collect(),
+            default_search_engine_id: if cfg!(test) { "curated:google".into() } else { String::new() },
+            search_suggest_enabled: false,
+            search_suggest_available: cfg!(test),
+            is_default_browser: false,
+            startup_mode: "restore".into(),
+            download_dir: "~/Downloads".into(),
+            prompt_for_download: false,
+            default_zoom_percent: 100,
+            memory_saver_enabled: false,
+            hardware_acceleration: true,
+            webkit_origins: Vec::new(),
+            https_only_mode: false,
+            do_not_track: false,
+            block_third_party_cookies: false,
+            offer_save_passwords: true,
+            autofill_addresses: true,
+            autofill_payments: true,
+        }
+    }
 }
 
 /// Chromium's third-party-cookie control for one site
@@ -1104,6 +1189,8 @@ pub struct PaletteSuggestion {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaStatus {
     pub key: TabKey,
+    /// None when the session has no unambiguous player to mute.
+    pub player_muted: Option<bool>,
     pub title: String,
     pub playing: bool,
     pub can_previous: bool,
@@ -1126,12 +1213,22 @@ pub struct RemoteActiveOverlay {
     pub target: TabTarget,
     pub title: String,
     pub favicon_png: Option<Png>,
+    pub snapshot_png: Option<Png>,
+}
+
+/// Active `chrome.sidePanel` card docked on the right side of the island,
+/// separated from the page card(s) by an 8pt native space-frame gap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionSidePanelState {
+    pub extension_id: String,
+    pub title: String,
+    pub icon_png: Option<Png>,
+    pub width: f32,
 }
 
 /// The global browser model shared by all windows: the space list (all
 /// profiles) and cross-window UI flags. Tabs, saved tabs, and the active space
 /// are PER-WINDOW (see [`WindowState`]): windows can host different profiles.
-#[derive(Default)]
 pub struct BrowserState {
     pub spaces: Vec<Space>,
     /// Sorted regular profiles, excluding omitted/locked entries.
@@ -1142,12 +1239,25 @@ pub struct BrowserState {
     /// generation by every window's top bar.
     pub profile_deletion_refused: Option<ProfileDeletionRefused>,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
-    /// (session-scoped; it still re-appears as a drop target during a drag).
+    /// (persisted via `ui_prefs`; still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,
     /// Extension calls Tangent refused and what the user has been told
     ///: the one writer of which refusal alerts exist. Which window
     /// holds each is [`WindowState::extension_alerts`].
     pub extension_refusals: crate::extension_refusals::ExtensionRefusals,
+}
+
+impl Default for BrowserState {
+    fn default() -> Self {
+        Self {
+            spaces: Vec::new(),
+            profiles: Vec::new(),
+            default_profile_key: String::new(),
+            profile_deletion_refused: None,
+            favorites_hint_dismissed: ui_prefs::read_bool(PREF_FAVORITES_HINT_DISMISSED),
+            extension_refusals: Default::default(),
+        }
+    }
 }
 
 thread_local! {
@@ -1265,6 +1375,8 @@ pub struct WindowState {
     pub extension_actions: Vec<ExtensionAction>,
     pub installed_extensions: Vec<InstalledExtension>,
     pub extensions_developer_mode: bool,
+    /// Host-pushed Chromium settings snapshot for the displayed space's profile.
+    pub browser_settings: BrowserSettingsSnapshot,
     /// Live owned surfaces on the tabs this window displays (host-pushed as a
     /// complete list).
     pub surfaces: Vec<crate::surfaces::Surface>,
@@ -1438,6 +1550,24 @@ pub struct WindowState {
     /// Set when this viewport's committed presentation is RemoteActive. The
     /// frame renders a bring-it-here card over the empty content island.
     pub ghost: Option<RemoteActiveOverlay>,
+    /// Set when a `chrome.sidePanel` extension card is docked on the right of
+    /// the island (same split-card framing as Split Tabs).
+    pub extension_side_panel: Option<ExtensionSidePanelState>,
+    /// Retained panel metadata while the extension side panel slides closed.
+    pub extension_side_panel_closing: Option<ExtensionSidePanelState>,
+    /// Animated reveal progress of the extension side panel (`0.0` = closed,
+    /// `1.0` = fully open). Drives `page_rect()`, underlay, header, and the
+    /// native WebView clip container in lockstep.
+    pub extension_side_panel_progress: f32,
+    /// In-flight slide animation `(from_progress, to_progress, started_at)`.
+    pub extension_side_panel_anim: Option<(f32, f32, std::time::Instant)>,
+    /// True while a user-initiated close animation is running; when progress
+    /// hits `0.0`, the frame emits `HostEvent::ExtensionSidePanelClosed` so
+    /// Chromium tears down the side-panel WebView cleanly.
+    pub extension_side_panel_pending_close: bool,
+    /// Active drag of the 8pt gap divider between the page and extension side
+    /// panel: `(anchor_x, start_width)`.
+    pub extension_side_panel_drag: Option<(f32, f32)>,
     /// Attached Peek detail for this viewport. Parked and Opening Peeks are
     /// absent while their row badges remain.
     pub peek: Option<PeekSnapshot>,
@@ -1455,6 +1585,10 @@ pub struct WindowState {
     /// (overlay and underlay) and the reported content rect fills the whole
     /// window.
     pub fullscreen: bool,
+    /// macOS native window fullscreen (`NSWindowStyleMaskFullScreen`): browser
+    /// chrome stays visible, while the window's traffic lights move into
+    /// AppKit's auto-hiding menu bar so the sidebar header reclaims their room.
+    pub window_fullscreen: bool,
     /// Mini-player directly above the fixed spaces rail.
     pub media: Option<MediaStatus>,
     pub width: f64,
@@ -1483,6 +1617,8 @@ pub struct WindowState {
     /// copy of the committed ratio: the host's facts arriving, or changing
     /// under it, drop it.
     pub split_drag: Option<crate::devtools_dock::SplitDrag>,
+    /// Presentation only. Never changes page_rect(), hit testing or split membership.
+    pub split_preview: i32,
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
@@ -1568,6 +1704,7 @@ impl WindowState {
             extension_actions: Vec::new(),
             installed_extensions: Vec::new(),
             extensions_developer_mode: false,
+            browser_settings: BrowserSettingsSnapshot::default(),
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),
             zoom_percent: 100,
@@ -1621,10 +1758,17 @@ impl WindowState {
             sidebar_resizing: false,
             space_draft_layout_lease: false,
             ghost: None,
+            extension_side_panel: None,
+            extension_side_panel_closing: None,
+            extension_side_panel_progress: 0.0,
+            extension_side_panel_anim: None,
+            extension_side_panel_pending_close: false,
+            extension_side_panel_drag: None,
             peek: None,
             peek_recede: 0.0,
             empty_state: false,
             fullscreen: false,
+            window_fullscreen: false,
             media: None,
             width,
             height,
@@ -1639,6 +1783,7 @@ impl WindowState {
             page_panes: Default::default(),
             divider_drag: None,
             split_drag: None,
+            split_preview: 0,
             viewport_geometry_queued: false,
             system_dark: true,
             space_theme_preview: None,
@@ -1892,8 +2037,16 @@ impl WindowState {
         )
     }
 
+    /// The tab this window presents: either its live displayed tab or, while
+    /// another window holds the live WebContents, the RemoteActive tab shown
+    /// behind the "Open in another window" overlay so it stays highlighted in
+    /// the sidebar.
+    pub fn presented_tab_key(&self) -> Option<&TabKey> {
+        self.active_tab_id.as_ref().or_else(|| self.ghost.as_ref().map(|g| &g.target))
+    }
+
     pub fn saved_is_active(&self, row: &SavedTab) -> bool {
-        saved_row_is_active(row, self.active_tab_id.as_ref())
+        saved_row_is_active(row, self.presented_tab_key())
     }
 
     /// The favicon a durable row should render: its LIVE instance's icon when
@@ -2402,13 +2555,14 @@ impl WindowState {
     }
 
     /// THE page placement in window space (logical px): the whole window in
-    /// chrome-hiding fullscreen, else ALWAYS the flush island
-    /// — a Peek never moves it; the host shrinks the page by a native
-    /// layer transform from the per-tick presentation report, so the
-    /// placement stays one rect per viewport geometry. The host placement
-    /// report and every chrome element anchored to the page (owned surfaces)
-    /// read this one function.
-    pub fn page_rect(&self) -> (i32, i32, i32, i32) {
+    /// chrome-hiding fullscreen, else ALWAYS the flush island. A Peek never
+    /// moves it; the host shrinks the page by a native layer transform from the
+    /// per-tick presentation report, so the placement stays one rect per
+    /// viewport geometry.
+    ///
+    /// This is the full island content rect, before reserving space for an open
+    /// extension side panel (also the compositor's outer island clip).
+    pub fn full_island_rect(&self) -> (i32, i32, i32, i32) {
         if self.fullscreen_hides_chrome() {
             (0, 0, self.width as i32, self.height as i32)
         } else {
@@ -2419,6 +2573,123 @@ impl WindowState {
                 self.effective_sidebar_width().into(),
                 bar_h,
             )
+        }
+    }
+
+    /// Open, update, or smoothly close the extension side panel. Returns
+    /// `true` if visible state or animation changed.
+    pub fn set_extension_side_panel(&mut self, next: Option<ExtensionSidePanelState>) -> bool {
+        let reduce_motion = crate::frame::anim::reduce_motion();
+        match next {
+            Some(panel) => {
+                let same_open = self.extension_side_panel.as_ref() == Some(&panel)
+                    && self.extension_side_panel_closing.is_none();
+                if same_open {
+                    return false;
+                }
+                let was_open = self.extension_side_panel.is_some();
+                self.extension_side_panel_drag = None;
+                self.extension_side_panel = Some(panel);
+                self.extension_side_panel_closing = None;
+                self.extension_side_panel_pending_close = false;
+                if reduce_motion {
+                    self.extension_side_panel_progress = 1.0;
+                    self.extension_side_panel_anim = None;
+                } else if !was_open || self.extension_side_panel_progress < 1.0 {
+                    let from = self.extension_side_panel_progress.clamp(0.0, 1.0);
+                    self.extension_side_panel_anim = Some((from, 1.0, std::time::Instant::now()));
+                }
+                true
+            }
+            None => {
+                self.extension_side_panel_drag = None;
+                let Some(prev) = self.extension_side_panel.take() else {
+                    // Already closed or already sliding closed.
+                    return false;
+                };
+                if reduce_motion || self.extension_side_panel_progress <= 0.001 {
+                    self.extension_side_panel_closing = None;
+                    self.extension_side_panel_progress = 0.0;
+                    self.extension_side_panel_anim = None;
+                    self.extension_side_panel_pending_close = false;
+                } else {
+                    let from = self.extension_side_panel_progress.clamp(0.0, 1.0);
+                    self.extension_side_panel_closing = Some(prev);
+                    self.extension_side_panel_anim = Some((from, 0.0, std::time::Instant::now()));
+                    self.extension_side_panel_pending_close = true;
+                }
+                true
+            }
+        }
+    }
+
+    /// Active (open or mid-close) extension side panel metadata.
+    pub fn active_extension_side_panel(&self) -> Option<&ExtensionSidePanelState> {
+        self.extension_side_panel.as_ref().or(self.extension_side_panel_closing.as_ref())
+    }
+
+    /// The native panel accepts whole points from 280 through 900. Keep
+    /// 320 points for the page when the window is wide enough.
+    fn panel_width_for(&self, width: f32) -> i32 {
+        let span = self.full_island_rect().2;
+        let max_width = (span - crate::devtools_dock::PANE_GAP - 320).clamp(280, 900);
+        (width.round() as i32).clamp(280, max_width)
+    }
+
+    /// Commit a changed visible width only. The host needs its new content
+    /// width before it places the page and native panel together.
+    pub(crate) fn resize_extension_side_panel(state: &Rc<RefCell<Self>>, width: f32) {
+        let width = {
+            let mut state = state.borrow_mut();
+            let Some((_, _, shown)) = state.extension_side_panel_metrics() else { return };
+            let width = state.panel_width_for(width);
+            if width == shown || state.extension_side_panel_anim.is_some() {
+                return;
+            }
+            let Some(panel) = &mut state.extension_side_panel else { return };
+            panel.width = width as f32;
+            panel.width
+        };
+        crate::frame::HostBridge::for_window(state.clone())
+            .emit(crate::host_event::HostEvent::ExtensionSidePanelResized { width });
+        Self::report_viewport_geometry(state);
+    }
+
+    /// Animated extension side panel metrics: `(shown_width, gap, target_width)`.
+    /// `shown_width + gap` eases smoothly from `0` to `target_width + PANE_GAP`
+    /// with zero frame-1 jump, keeping the webpage, underlay, header, and
+    /// native WebView clip container aligned to the exact pixel.
+    pub fn extension_side_panel_metrics(&self) -> Option<(i32, i32, i32)> {
+        if self.fullscreen_hides_chrome() {
+            return None;
+        }
+        let panel = self.active_extension_side_panel()?;
+        let gap_full = crate::devtools_dock::PANE_GAP;
+        let target_w = self.panel_width_for(panel.width);
+        let progress = self.extension_side_panel_progress.clamp(0.0, 1.0);
+        let total = ((target_w + gap_full) as f32 * progress).round() as i32;
+        if total <= 0 {
+            return None;
+        }
+        let gap = total.min(gap_full);
+        let shown_w = (total - gap).max(0);
+        Some((shown_w, gap, target_w))
+    }
+
+    /// Clamped visible width in points of the open extension side panel, or
+    /// `None` when closed or hidden by fullscreen.
+    pub fn extension_side_panel_width(&self) -> Option<i32> {
+        self.extension_side_panel_metrics()
+            .and_then(|(shown_w, _, _)| (shown_w > 0).then_some(shown_w))
+    }
+
+    pub fn page_rect(&self) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.full_island_rect();
+        if let Some((shown_w, gap, _)) = self.extension_side_panel_metrics() {
+            let page_w = (w - shown_w - gap).max(0);
+            (x, y, page_w, h)
+        } else {
+            (x, y, w, h)
         }
     }
 
@@ -2543,6 +2814,12 @@ impl WindowState {
     /// `tangent://extensions` tab, returns `(rect, has_top_bar)`.
     pub fn tangent_extensions_pane(&self) -> Option<([f32; 4], bool)> {
         self.secant_native_pane(is_tangent_extensions_url)
+    }
+
+    /// If a visible pane is displaying Tangent's own Secant-rendered
+    /// `tangent://dev` UI Lab / Developer Inspector tab, returns `(rect, has_top_bar)`.
+    pub fn tangent_dev_pane(&self) -> Option<([f32; 4], bool)> {
+        self.secant_native_pane(is_tangent_dev_url)
     }
 
     /// Active pane bar's `(right, strip_top)` in window points: in a split,
@@ -2763,7 +3040,7 @@ impl WindowState {
             let Some(callback) = state.page_layout_callback else {
                 return;
             };
-            let (island_x, island_y, island_w, island_h) = state.page_rect();
+            let (island_x, island_y, island_w, island_h) = state.full_island_rect();
             let corner_radius = if state.fullscreen_hides_chrome() {
                 0
             } else {
@@ -3022,6 +3299,7 @@ mod sealed_window_tests {
             security_level: Default::default(),
             url_bar_color: None,
             split_stacked: false,
+            in_other_window: false,
         });
         // A durable saved row -- the surface a sealed window must never show.
         state.saved_tabs.push(SavedTab {
@@ -3601,6 +3879,7 @@ pub(crate) fn content_hole_rect_with_bar(
 
 const PREF_SIDEBAR_AUTOHIDE: &str = "TangentSidebarAutoHide";
 const PREF_SIDEBAR_URL_BAR: &str = "TangentSidebarUrlBar";
+const PREF_FAVORITES_HINT_DISMISSED: &str = "TangentFavoritesHintDismissed";
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod ui_prefs {
@@ -3646,6 +3925,15 @@ pub(crate) fn persist_sidebar_autohide(enabled: bool) {
 
 pub(crate) fn persist_sidebar_url_bar(enabled: bool) {
     ui_prefs::write_bool(PREF_SIDEBAR_URL_BAR, enabled);
+}
+
+pub(crate) fn favorites_hint_dismissed() -> bool {
+    BROWSER.with(|b| b.borrow().favorites_hint_dismissed)
+}
+
+pub(crate) fn set_favorites_hint_dismissed(dismissed: bool) {
+    BROWSER.with(|b| b.borrow_mut().favorites_hint_dismissed = dismissed);
+    ui_prefs::write_bool(PREF_FAVORITES_HINT_DISMISSED, dismissed);
 }
 
 /// The top bar strip's height, in logical px.
@@ -3703,9 +3991,21 @@ pub(crate) fn is_tangent_extensions_url(url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("about:blank#tangent-extensions")
 }
 
+/// True when `url` is Tangent's own Secant-rendered UI Lab / Dev Inspector tab
+/// (`tangent://dev`).
+pub(crate) fn is_tangent_dev_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.eq_ignore_ascii_case("tangent://dev")
+        || trimmed.eq_ignore_ascii_case("tangent://dev/")
+        || trimmed.eq_ignore_ascii_case("about:blank#tangent-dev")
+}
+
 /// True when `url` is any Secant-rendered native Tangent tab page.
 pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
-    is_tangent_settings_url(url) || is_tangent_surfaces_url(url) || is_tangent_extensions_url(url)
+    is_tangent_settings_url(url)
+        || is_tangent_surfaces_url(url)
+        || is_tangent_extensions_url(url)
+        || is_tangent_dev_url(url)
 }
 
 pub(crate) const EDGE_PADDING: f32 = 8.0;
@@ -3954,6 +4254,7 @@ mod today_section_tests {
             security_level: Default::default(),
             url_bar_color: None,
             split_stacked: false,
+            in_other_window: false,
         }
     }
 
@@ -4639,6 +4940,7 @@ mod incognito_seal_tests {
             security_level: Default::default(),
             url_bar_color: None,
             split_stacked: false,
+            in_other_window: false,
         }
     }
 

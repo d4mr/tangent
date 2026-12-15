@@ -41,8 +41,16 @@ PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
       PeekSiteKey(evidence.source_last_committed_url);
   const std::optional<std::string> destination_site =
       PeekSiteKey(evidence.destination_url);
-  if (!row_site || !source_site || !destination_site ||
-      *row_site != *source_site) {
+  if (!row_site || !source_site || !destination_site) {
+    return PeekTriggerDecision::kPreserveNormalNavigation;
+  }
+  // A foreground hyperlink asking for a separate context already expresses
+  // the boundary. Keep even same-host links and redirect wrappers in Peek.
+  // Only in-place navigation depends on the favorite's original site.
+  if (evidence.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB) {
+    return PeekTriggerDecision::kOpenPeek;
+  }
+  if (*row_site != *source_site) {
     return PeekTriggerDecision::kPreserveNormalNavigation;
   }
   return *destination_site == *row_site

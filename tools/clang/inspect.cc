@@ -1,0 +1,256 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+#include <clang/AST/ExprObjC.h>
+#include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Tooling/Tooling.h>
+#include <llvm/Support/JSON.h>
+#include <llvm/Support/SaveAndRestore.h>
+
+using namespace clang;
+
+namespace {
+// Only inspect the implementation and Tangent inline code. Walking every
+// implementation in Chromium headers would duplicate most of the graph.
+class Inspector : public RecursiveASTVisitor<Inspector> {
+  using Base = RecursiveASTVisitor<Inspector>;
+  SourceManager& sm;
+  std::string caller;
+  bool fullscreen = false;
+
+  bool relevant(SourceLocation loc) const {
+    if (loc.isInvalid())
+      return false;
+    loc = sm.getExpansionLoc(loc);
+    if (sm.isWrittenInMainFile(loc))
+      return true;
+    auto path = sm.getFilename(loc);
+    return path.contains("/tangent/browser/") ||
+           path.ends_with("/tab_list_interface.h") ||
+           path.contains("/chrome/browser/extensions/") ||
+           path.contains("/chrome/browser/ui/extensions/") ||
+           path.contains("/extensions/browser/");
+  }
+
+  void emit(SourceLocation loc,
+            llvm::StringRef kind,
+            llvm::StringRef name,
+            llvm::StringRef detail = {}) {
+    if (!relevant(loc))
+      return;
+    loc = sm.getExpansionLoc(loc);
+    llvm::outs() << llvm::json::Value(llvm::json::Array{
+                        sm.getFilename(loc), sm.getSpellingLineNumber(loc),
+                        caller, kind, name, detail})
+                 << '\n';
+  }
+
+  static const Expr* receiverBase(const ObjCPropertyRefExpr* property) {
+    auto* base = property->getBase()->IgnoreParenImpCasts();
+    if (auto* value = dyn_cast<OpaqueValueExpr>(base))
+      return value->getSourceExpr()->IgnoreParenImpCasts();
+    return base;
+  }
+
+  // A condition implies fullscreen if either side of a conjunction requires
+  // the mask. Only the LHS can guard execution of the RHS itself.
+  static bool requiresFullscreen(const Expr* expr) {
+    auto* op = dyn_cast<BinaryOperator>(expr->IgnoreParenImpCasts());
+    if (!op)
+      return false;
+    if (op->getOpcode() == BO_LAnd)
+      return requiresFullscreen(op->getLHS()) ||
+             requiresFullscreen(op->getRHS());
+    if (op->getOpcode() != BO_And)
+      return false;
+    auto* flag = dyn_cast<DeclRefExpr>(op->getRHS()->IgnoreParenImpCasts());
+    auto* properties =
+        dyn_cast<PseudoObjectExpr>(op->getLHS()->IgnoreParenImpCasts());
+    if (!flag || !properties ||
+        flag->getDecl()->getNameAsString() != "NSWindowStyleMaskFullScreen")
+      return false;
+    auto* property =
+        dyn_cast<ObjCPropertyRefExpr>(properties->getSyntacticForm());
+    if (!property ||
+        property->getGetterSelector().getAsString() != "styleMask" ||
+        !property->isObjectReceiver())
+      return false;
+    auto* window = dyn_cast<PseudoObjectExpr>(receiverBase(property));
+    if (!window)
+      return false;
+    auto* receiver = dyn_cast<ObjCPropertyRefExpr>(window->getSyntacticForm());
+    if (!receiver || receiver->getGetterSelector().getAsString() != "window" ||
+        !receiver->isObjectReceiver())
+      return false;
+    auto* self = dyn_cast<DeclRefExpr>(receiverBase(receiver));
+    return self && self->getDecl()->getNameAsString() == "self";
+  }
+
+ public:
+  explicit Inspector(SourceManager& manager) : sm(manager) {}
+
+  bool TraverseDecl(Decl* decl) {
+    if (!decl)
+      return true;
+    if (decl->getLocation().isValid() && !relevant(decl->getLocation()) &&
+        !isa<NamespaceDecl, LinkageSpecDecl>(decl))
+      return true;
+    llvm::SaveAndRestore saved(caller);
+    if (auto* f = dyn_cast<FunctionDecl>(decl)) {
+      if (!f->isImplicit())
+        caller = f->getQualifiedNameAsString();
+      if (auto* m = dyn_cast<CXXMethodDecl>(f); m && m->isVirtual()) {
+        for (auto* base : m->overridden_methods())
+          emit(m->getLocation(), "override", base->getQualifiedNameAsString());
+        if (m->getParent()->getNameAsString() == "TabListInterface" &&
+            !isa<CXXDestructorDecl>(m))
+          emit(m->getLocation(), "interface", m->getNameAsString());
+      }
+    } else if (auto* m = dyn_cast<ObjCMethodDecl>(decl)) {
+      caller = m->getSelector().getAsString();
+      emit(m->getLocation(), "objc", caller);
+    }
+    return Base::TraverseDecl(decl);
+  }
+
+  bool TraverseBinaryOperator(BinaryOperator* op) {
+    if (op->getOpcode() != BO_LAnd)
+      return Base::TraverseBinaryOperator(op);
+    if (!TraverseStmt(op->getLHS()))
+      return false;
+    llvm::SaveAndRestore saved(fullscreen);
+    fullscreen |= requiresFullscreen(op->getLHS());
+    return TraverseStmt(op->getRHS());
+  }
+
+  bool VisitObjCMessageExpr(ObjCMessageExpr* msg) {
+    if (msg->getSelector().getAsString() == "currentSystemCursor")
+      emit(msg->getExprLoc(), "cursor",
+           fullscreen ? "fullscreen" : "unguarded");
+    return true;
+  }
+
+  bool VisitCallExpr(CallExpr* expr) {
+    auto* func = expr->getDirectCallee();
+    if (!func) {
+      if (auto* ref =
+              dyn_cast<DeclRefExpr>(expr->getCallee()->IgnoreParenImpCasts()))
+        emit(expr->getExprLoc(), "indirect", ref->getDecl()->getNameAsString());
+      return true;
+    }
+    // The default visitor traverses the syntactic initializer list, which
+    // still has overloaded template names. Read the resolved pair constructors.
+    if (func->getNameAsString() == "MakeFixedFlatMap" && expr->getNumArgs()) {
+      if (auto* entries = nested<InitListExpr>(expr->getArg(0))) {
+        for (auto* entry : entries->inits()) {
+          if (auto* row = nested<CXXConstructExpr>(entry))
+            inspectHandler(row);
+        }
+      }
+    }
+    std::string detail;
+    if (func->getNameAsString() == "AddToNewSplit" && expr->getNumArgs()) {
+      const Expr* init = expr->getArg(0);
+      while (init) {
+        if (auto* list = dyn_cast<InitListExpr>(init)) {
+          detail = std::to_string(list->getNumInits());
+          break;
+        }
+        if (!isa<CXXConstructExpr, CXXBindTemporaryExpr,
+                 MaterializeTemporaryExpr, CXXStdInitializerListExpr,
+                 ImplicitCastExpr, ExprWithCleanups>(init) ||
+            std::distance(init->child_begin(), init->child_end()) != 1)
+          break;
+        init = dyn_cast_or_null<Expr>(*init->child_begin());
+      }
+    }
+    if (func->getNameAsString() == "make_unique")
+      detail = expr->getType().getAsString();
+    emit(expr->getExprLoc(), "call", func->getQualifiedNameAsString(), detail);
+    return true;
+  }
+
+  // A function table row is a pair constructed from an API name and a
+  // handler. Keep both operands together, so swapping two handlers fails.
+  template <typename T>
+  static const T* nested(const Stmt* stmt) {
+    if (!stmt)
+      return nullptr;
+    if (auto* result = dyn_cast<T>(stmt))
+      return result;
+    for (auto* child : stmt->children())
+      if (auto* result = nested<T>(child))
+        return result;
+    return nullptr;
+  }
+
+  void inspectHandler(const CXXConstructExpr* expr) {
+    auto* ctor = expr->getConstructor();
+    if (expr->getNumArgs() == 2 &&
+        ctor->getParent()->getNameAsString() == "pair") {
+      auto* key = nested<StringLiteral>(expr->getArg(0));
+      auto* target = nested<DeclRefExpr>(expr->getArg(1));
+      if (key && key->isOrdinary() && target &&
+          (key->getString().starts_with("tabs.") ||
+           key->getString().starts_with("windows.")))
+        emit(expr->getExprLoc(), "handler", key->getString(),
+             target->getDecl()->getQualifiedNameAsString());
+    }
+  }
+
+  bool VisitCXXConstructExpr(CXXConstructExpr* expr) {
+    auto* ctor = expr->getConstructor();
+    if (ctor->getParent()->getNameAsString() ==
+            "LocationBarBubbleDelegateView" &&
+        expr->getNumArgs() > 1 &&
+        isa<CXXNullPtrLiteralExpr>(expr->getArg(1)->IgnoreParenImpCasts()))
+      emit(expr->getExprLoc(), "null-page", ctor->getQualifiedNameAsString());
+    return true;
+  }
+
+  bool VisitCXXStaticCastExpr(CXXStaticCastExpr* expr) {
+    if (auto* c = expr->getType()->getPointeeCXXRecordDecl())
+      if (c->getNameAsString() == "TabListBridge")
+        emit(expr->getExprLoc(), "cast", c->getQualifiedNameAsString());
+    return true;
+  }
+
+  bool VisitDeclRefExpr(DeclRefExpr* expr) {
+    if (auto* func = dyn_cast<FunctionDecl>(expr->getDecl()))
+      if (func->getQualifiedNameAsString().starts_with("tangent::") ||
+          func->getQualifiedNameAsString().starts_with("TabStripModel::"))
+        emit(expr->getExprLoc(), "reference", func->getQualifiedNameAsString());
+    if (auto* constant = dyn_cast<EnumConstantDecl>(expr->getDecl()))
+      emit(expr->getExprLoc(), "enum", constant->getQualifiedNameAsString());
+    return true;
+  }
+
+  bool VisitMemberExpr(MemberExpr* expr) {
+    if (isa<FieldDecl>(expr->getMemberDecl()))
+      emit(expr->getExprLoc(), "field",
+           expr->getMemberDecl()->getQualifiedNameAsString());
+    return true;
+  }
+};
+
+class Consumer : public ASTConsumer {
+  void HandleTranslationUnit(ASTContext& ctx) override {
+    Inspector(ctx.getSourceManager())
+        .TraverseDecl(ctx.getTranslationUnitDecl());
+  }
+};
+
+class Action : public ASTFrontendAction {
+  std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&,
+                                                 llvm::StringRef) override {
+    return std::make_unique<Consumer>();
+  }
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+  auto files = llvm::makeIntrusiveRefCnt<FileManager>(FileSystemOptions());
+  tooling::ToolInvocation tool({argv + 1, argv + argc},
+                               std::make_unique<Action>(), files.get());
+  return tool.run() ? 0 : 1;
+}

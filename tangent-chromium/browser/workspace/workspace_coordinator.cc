@@ -45,8 +45,8 @@ bool PromotionReceiptMatches(const PeekPromotionReceipt &receipt,
          receipt.native_verified;
 }
 
-bool DrivesHostActivation(const WorkspaceState &state,
-                          const ViewportRecord &viewport) {
+bool DrivesSpaceHostActivation(const WorkspaceState &state,
+                               const ViewportRecord &viewport) {
   if (viewport.focused) {
     return true;
   }
@@ -131,6 +131,18 @@ void PresentationBackend::BeginModelMutationSuppression() {}
 
 void PresentationBackend::EndModelMutationSuppression() {}
 
+PresentationReplaceResult PresentationBackend::CreateSplitAtTarget(
+    const ViewportId& viewport_id,
+    HostHandle host,
+    const ProfileKey& profile_key,
+    const TabId& displayed_tab,
+    const TabId& other_tab,
+    std::optional<SplitSide> other_side,
+    const std::vector<TabId>& excluded_tabs) {
+  return CreateSplit(viewport_id, host, profile_key, displayed_tab, other_tab,
+                     other_side, excluded_tabs);
+}
+
 PresentationReplaceResult PresentationBackend::CreateSplitWithTabs(
     const ViewportId& viewport_id,
     HostHandle host,
@@ -174,9 +186,9 @@ void PeekBackend::Retire(const PeekCreationReceipt &) {}
 bool PeekBackend::Retire(const PeekRecord &) { return false; }
 
 bool PeekBackend::Navigate(const PeekNavigationRequest &) { return false; }
-bool PeekBackend::OpenTabInSpaceHost(const HostHandle &, const ProfileKey &,
-                                     const GURL &, bool) {
-  return false;
+std::optional<TabId> PeekBackend::OpenTabInSpaceHost(
+    const HostHandle &, const ProfileKey &, const GURL &, bool) {
+  return std::nullopt;
 }
 GURL PeekBackend::PeekRecoveryURL(const PeekRecord &) { return GURL(); }
 
@@ -481,12 +493,13 @@ WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
 
 void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id, TabTarget target,
                                        TabSelectionCallback callback,
-                                       std::optional<SplitSide> side) {
+                                       std::optional<SplitSide> side,
+                                       bool place_at_target) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(target), side, std::move(callback),
-                         std::nullopt),
+                         std::nullopt, place_at_target),
           std::nullopt, scope);
 }
 
@@ -497,7 +510,8 @@ void WorkspaceCoordinator::CreateSplitWithTabs(ViewportId viewport_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(second), std::nullopt,
-                         TabSelectionCallback(), std::move(first)),
+                         TabSelectionCallback(), std::move(first),
+                         /*place_at_target=*/false),
           std::nullopt, scope);
 }
 
@@ -2585,7 +2599,8 @@ void WorkspaceCoordinator::ReduceCreateSplit(
     TabTarget target,
     std::optional<SplitSide> side,
     TabSelectionCallback callback,
-    std::optional<TabTarget> explicit_anchor) {
+    std::optional<TabTarget> explicit_anchor,
+    bool place_at_target) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
       std::move(callback).Run(outcome);
@@ -2609,10 +2624,13 @@ void WorkspaceCoordinator::ReduceCreateSplit(
   const std::vector<TabId> excluded =
       TabsDisplayedByOtherViewports(viewport_id, profile_key);
   presentation_backend_->BeginModelMutationSuppression();
+  const auto create_fn =
+      explicit_anchor   ? &PresentationBackend::CreateSplitWithTabs
+      : place_at_target ? &PresentationBackend::CreateSplitAtTarget
+                        : &PresentationBackend::CreateSplit;
   const bool created = RunPresentationTransaction(
       viewport_id,
-      base::BindOnce(explicit_anchor ? &PresentationBackend::CreateSplitWithTabs
-                                     : &PresentationBackend::CreateSplit,
+      base::BindOnce(create_fn,
                      base::Unretained(&*presentation_backend_), viewport_id,
                      host, profile_key, anchor, other_tab_id, side, excluded),
       {},
@@ -3179,7 +3197,7 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   const DisplayedTab *displayed = viewport->active_displayed_tab();
   const bool keep_displayed =
       displayed &&
-      (!DrivesHostActivation(state_, *viewport) || displayed->is_favorite);
+      (displayed->is_favorite || !DrivesSpaceHostActivation(state_, *viewport));
   const std::optional<TabId> preferred_tab =
       keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
   // A focused fallback (the displayed tab closed and Chromium activated a
@@ -4376,27 +4394,51 @@ std::optional<ViewportId> WorkspaceCoordinator::PeekLinkLandingViewport(
 void WorkspaceCoordinator::OpenFavoriteFallthroughTab(ViewportId viewport_id,
                                                       GURL destination,
                                                       bool foreground) {
-  const ViewportId scope = viewport_id;
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  if (!space || !viewport) {
+    return;
+  }
+  const DisplayedTab *source = viewport->active_displayed_tab();
+  std::optional<TabId> anchor;
+  if (foreground && source && source->is_favorite && !viewport->pending) {
+    anchor = source->tab_id;
+  }
   Enqueue(base::BindOnce(
               &WorkspaceCoordinator::ReduceOpenFavoriteFallthroughTab,
-              weak_factory_.GetWeakPtr(), std::move(viewport_id),
-              std::move(destination), foreground),
-          std::nullopt, scope);
+              weak_factory_.GetWeakPtr(), viewport_id, space->id,
+              space->profile_key, anchor, std::move(destination), foreground),
+          std::nullopt, viewport_id);
 }
 
 void WorkspaceCoordinator::ReduceOpenFavoriteFallthroughTab(
-    ViewportId viewport_id, GURL destination, bool foreground) {
-  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
-  if (!state_.FindViewport(viewport_id) || !space || !destination.is_valid()) {
+    ViewportId viewport_id, SpaceId space_id, ProfileKey profile_key,
+    std::optional<TabId> anchor, GURL destination, bool foreground) {
+  const SpaceRecord *space = state_.FindSpace(space_id);
+  if (!space || space->profile_key != profile_key || !destination.is_valid()) {
     VLOG(1) << "tangent-diag: favourite fallthrough dropped, no committed "
                "space for viewport";
     return;
   }
   const std::optional<HostHandle> host = ResolveOrPrepareSpaceHost(*space);
-  if (!host || !peek_backend_->OpenTabInSpaceHost(*host, space->profile_key,
-                                                  destination, foreground)) {
-    VLOG(1) << "tangent-diag: favourite fallthrough failed to open tab in "
-               "space host";
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  const DisplayedTab *shown = viewport ? viewport->active_displayed_tab() : nullptr;
+  const bool present = anchor && shown && shown->is_favorite &&
+                       shown->tab_id == *anchor && !viewport->pending &&
+                       viewport->committed_space_id == space_id;
+  // The host's active tab cannot replace a displayed favorite on refresh.
+  // Select the exact inserted tab through the ordinary checked transaction.
+  // If presentation fails, keep the consumed URL reachable in Today.
+  const auto opened = host ? peek_backend_->OpenTabInSpaceHost(
+                                 *host, profile_key, destination,
+                                 foreground && (!anchor || present))
+                           : std::nullopt;
+  if (!opened) {
+    VLOG(1) << "tangent-diag: favourite fallthrough failed to open tab";
+    return;
+  }
+  if (present) {
+    ReduceSelectTab(viewport_id, TabTarget{profile_key, *opened}, {});
   }
 }
 
@@ -4966,10 +5008,15 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
   // pane).
   const DisplayedTab *displayed =
       viewport ? viewport->active_displayed_tab() : nullptr;
-  if (!viewport || !displayed || !DrivesHostActivation(state_, *viewport)) {
+  if (!viewport || !displayed) {
     return;
   }
   if (displayed->is_favorite) {
+    // The profile shares one favorites host across spaces. A space's
+    // most recent viewport has no authority over that shared selection.
+    if (!viewport->focused) {
+      return;
+    }
     // Favorites-host active-follows-focus: the instance activates in its OWNING
     // host — the profile's favorites host (which has no HostHandle; the backend
     // resolves it from the viewport's committed profile) — so stock tab/page
@@ -4977,6 +5024,9 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
     // in a SPACE host remains forbidden: that would leak an active tab across
     // spaces.
     host_backend_->ActivateFavorite(viewport_id, displayed->tab_id);
+    return;
+  }
+  if (!DrivesSpaceHostActivation(state_, *viewport)) {
     return;
   }
   const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);

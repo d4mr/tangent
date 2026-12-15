@@ -315,6 +315,7 @@ class Fuzzer:
                 if unsaved:
                     actions.append(ev({"type": "tab_save_requested",
                                        "target": rng.choice(unsaved),
+                                       "folder_id": "",  # space root
                                        "before_saved_id": None}))
             elif roll < 0.70 and spaces:
                 # Cross-profile switch pressure: prefer selecting a space

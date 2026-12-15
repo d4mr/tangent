@@ -1,0 +1,1782 @@
+diff --git a/chrome/browser/content_settings/chrome_content_settings_utils.cc b/chrome/browser/content_settings/chrome_content_settings_utils.cc
+index 5216efb..9db34f6 100644
+--- a/chrome/browser/content_settings/chrome_content_settings_utils.cc
++++ b/chrome/browser/content_settings/chrome_content_settings_utils.cc
+@@ -19,4 +19,5 @@
+ #include "chrome/browser/ui/views/picture_in_picture/document_pip_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "tangent/browser/surfaces/tangent_content_chips.h"
+ #endif
+ 
+@@ -30,4 +31,6 @@ void RecordPopupsAction(PopupsAction action) {
+ void UpdateLocationBarUiForWebContents(content::WebContents* web_contents) {
+ #if !BUILDFLAG(IS_ANDROID)
++  // Tangent: owned surfaces of the tab.
++  tangent::surfaces::UpdateContentChips(web_contents);
+   if (!web_contents) {
+     return;
+diff --git a/chrome/browser/first_run/first_run.cc b/chrome/browser/first_run/first_run.cc
+index 4e2948a..8a6df25 100644
+--- a/chrome/browser/first_run/first_run.cc
++++ b/chrome/browser/first_run/first_run.cc
+@@ -468,5 +468,8 @@ void AutoImport(
+     Profile* profile,
+     const std::string& import_bookmarks_path) {
++  // Tangent owns browser migration: its welcome asks before it imports.
++  // Never silently auto-import from another browser during Chromium startup.
+   g_auto_import_state |= AUTO_IMPORT_CALLED;
++  return;
+ 
+   // Use |profile|'s PrefService to determine what to import. It will reflect in
+diff --git a/chrome/browser/first_run/first_run_internal_posix.cc b/chrome/browser/first_run/first_run_internal_posix.cc
+index c0458bb..ca66cbc 100644
+--- a/chrome/browser/first_run/first_run_internal_posix.cc
++++ b/chrome/browser/first_run/first_run_internal_posix.cc
+@@ -46,6 +46,7 @@ ForcedShowDialogState g_forced_show_dialog_state =
+ // the dialog should be shown.
+ bool ShouldShowFirstRunDialog() {
+-  if (g_forced_show_dialog_state != ForcedShowDialogState::kNotForced)
+-    return g_forced_show_dialog_state == ForcedShowDialogState::kForceShown;
++  // Tangent owns its own first-run onboarding surface.
++  // Never present Chromium's stock first-run consent or default-browser dialog.
++  return false;
+ 
+   if (switches::IsPreFirstRunDesktopRefreshEnabled()) {
+diff --git a/chrome/browser/profiles/delete_profile_helper.cc b/chrome/browser/profiles/delete_profile_helper.cc
+index eb7feb9..8c30d30 100644
+--- a/chrome/browser/profiles/delete_profile_helper.cc
++++ b/chrome/browser/profiles/delete_profile_helper.cc
+@@ -4,4 +4,5 @@
+ 
+ #include "chrome/browser/profiles/delete_profile_helper.h"
++#include "tangent/browser/ui/tangent_commands.h"
+ 
+ #include <memory>
+@@ -111,4 +112,10 @@ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
+     ProfileLoadedCallback callback,
+     ProfileMetrics::ProfileDelete deletion_source) {
++  // Tangent: spaces bound to this profile move first, open tabs
++  // included; the gateway re-enters here once they all moved.
++  if (tangent::DivertProfileDeletion(profile_dir, callback,
++                                     deletion_source)) {
++    return;
++  }
+   if (!ScheduleProfileDirectoryForDeletion(profile_dir))
+     return;
+diff --git a/chrome/browser/profiles/profile.cc b/chrome/browser/profiles/profile.cc
+index f5c9ae6..d95f9d4 100644
+--- a/chrome/browser/profiles/profile.cc
++++ b/chrome/browser/profiles/profile.cc
+@@ -330,5 +330,5 @@ void Profile::RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(
+       prefs::kSearchSuggestEnabled,
+-      true,
++      false,  // Tangent: live suggestions require opt-in.
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ #if BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 81e83a8..f56a0de 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -434,5 +434,6 @@ void ProfileImpl::RegisterProfilePrefs(
+   registry->RegisterBooleanPref(prefs::kOopPrintDriversAllowedByPolicy, true);
+ #endif
+-  registry->RegisterBooleanPref(prefs::kPrintPreviewDisabled, false);
++  // Tangent: the macOS system print dialog.
++  registry->RegisterBooleanPref(prefs::kPrintPreviewDisabled, true);
+   registry->RegisterStringPref(
+       prefs::kPrintPreviewDefaultDestinationSelectionRules, std::string());
+diff --git a/chrome/browser/profiles/profile_window.cc b/chrome/browser/profiles/profile_window.cc
+index c72ef9d..3dc466b 100644
+--- a/chrome/browser/profiles/profile_window.cc
++++ b/chrome/browser/profiles/profile_window.cc
+@@ -235,6 +235,8 @@ void SwitchToProfile(const base::FilePath& path,
+ void SwitchToGuestProfile(
+     base::OnceCallback<void(BrowserWindowInterface*)> callback) {
+-  SwitchToProfile(ProfileManager::GetGuestProfilePath(),
+-                  /*always_create=*/false, std::move(callback));
++  // Tangent: Guest is not a product entry.
++  if (callback) {
++    std::move(callback).Run(nullptr);
++  }
+ }
+ #endif
+diff --git a/chrome/browser/profiles/profiles_state.cc b/chrome/browser/profiles/profiles_state.cc
+index d1fcd93..dbe9b31 100644
+--- a/chrome/browser/profiles/profiles_state.cc
++++ b/chrome/browser/profiles/profiles_state.cc
+@@ -191,23 +191,7 @@ bool IsRegularOrGuestSession(const BrowserWindowInterface* browser) {
+ }
+ 
+-bool IsGuestModeRequested(const base::CommandLine& command_line,
+-                          PrefService* local_state,
+-                          bool show_warning) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
+-    BUILDFLAG(IS_MAC)
+-  DCHECK(local_state);
+-
+-  // Check if guest mode enforcement commandline switch or policy are provided.
+-  if (command_line.HasSwitch(switches::kGuest) ||
+-      local_state->GetBoolean(prefs::kBrowserGuestModeEnforced)) {
+-    // Check if guest mode is allowed by policy.
+-    if (local_state->GetBoolean(prefs::kBrowserGuestModeEnabled))
+-      return true;
+-    if (show_warning) {
+-      LOG(WARNING) << "Guest mode disabled by policy, launching a normal "
+-                   << "browser session.";
+-    }
+-  }
+-#endif
++bool IsGuestModeRequested(const base::CommandLine&,
++                          PrefService*,
++                          bool) {
+   return false;
+ }
+@@ -227,35 +211,9 @@ bool IsGuestModeGloballyDisabledInternal() {
+ 
+ bool IsGuestModeEnabled() {
+-  if (IsGuestModeGloballyDisabledInternal()) {
+-    return false;
+-  }
+-
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-  // If there are any supervised profiles, disable guest mode.
+-  if (std::ranges::any_of(g_browser_process->profile_manager()
+-                              ->GetProfileAttributesStorage()
+-                              .GetAllProfilesAttributes(),
+-                          [](const ProfileAttributesEntry* entry) {
+-                            return entry->IsSupervised() && !entry->IsOmitted();
+-                          })) {
+-    return false;
+-  }
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-
+-  return true;
++  return false;
+ }
+ 
+-bool IsGuestModeEnabled(const Profile& profile) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-  ProfileAttributesEntry* profile_attributes =
+-      g_browser_process->profile_manager()
+-          ->GetProfileAttributesStorage()
+-          .GetProfileAttributesWithPath(profile.GetPath());
+-  if (profile_attributes && profile_attributes->IsSupervised()) {
+-    return false;
+-  }
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-
+-  return !IsGuestModeGloballyDisabledInternal();
++bool IsGuestModeEnabled(const Profile&) {
++  return false;
+ }
+ 
+diff --git a/chrome/browser/resources/history/BUILD.gn b/chrome/browser/resources/history/BUILD.gn
+index a5c849a..ea4dee6 100644
+--- a/chrome/browser/resources/history/BUILD.gn
++++ b/chrome/browser/resources/history/BUILD.gn
+@@ -61,6 +61,4 @@ build_webui("build") {
+       "history_cross_device_signin_promo.ts",
+       "history_cross_device_signin_promo_browser_proxy.ts",
+-      "history_sync_promo.html.ts",
+-      "history_sync_promo.ts",
+     ]
+   }
+@@ -83,5 +81,4 @@ build_webui("build") {
+     css_files += [
+       "history_cross_device_signin_promo.css",
+-      "history_sync_promo.css",
+     ]
+   }
+diff --git a/chrome/browser/resources/history/app.html.ts b/chrome/browser/resources/history/app.html.ts
+index 1655c0a..445884c 100644
+--- a/chrome/browser/resources/history/app.html.ts
++++ b/chrome/browser/resources/history/app.html.ts
+@@ -78,18 +78,4 @@ export function getHtml(this: HistoryAppElement) {
+       <div id="tabsScrollContainer" class="cr-scrollable">
+         <div class="cr-scrollable-top-shadow" ?hidden="${this.showTabs_}"></div>
+-<if expr="not is_chromeos">
+-        ${this.shouldShowHistoryPageHistorySyncPromo_() ? html`
+-          <div class="history-cards">
+-            <history-sync-promo></history-sync-promo>
+-          </div>
+-        ` : ''}
+-        <div class="history-cards"
+-            ?hidden="${!this.shouldShowHistoryCrossDeviceSigninPromo_}">
+-          <history-cross-device-signin-promo id="historyCrossDeviceSigninPromo"
+-              @should-show-history-cross-device-signin-promo="${
+-                  this.onShouldShowHistoryCrossDeviceSigninPromo_}">
+-          </history-cross-device-signin-promo>
+-        </div>
+-</if>
+         ${this.enableHistoryEmbeddings_ ? html`
+           <div id="historyEmbeddingsContainer" class="history-cards">
+diff --git a/chrome/browser/resources/history/app.ts b/chrome/browser/resources/history/app.ts
+index b284060..c19aec8 100644
+--- a/chrome/browser/resources/history/app.ts
++++ b/chrome/browser/resources/history/app.ts
+@@ -11,8 +11,4 @@ import 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
+ import 'chrome://resources/cr_elements/cr_tabs/cr_tabs.js';
+ import './history_embeddings_promo.js';
+-// <if expr="not is_chromeos">
+-import './history_cross_device_signin_promo.js';
+-import './history_sync_promo.js';
+-// </if>
+ import './history_list.js';
+ import './history_toolbar.js';
+@@ -136,9 +132,4 @@ export class HistoryAppElement extends HistoryAppElementBase {
+         reflect: true,
+       },
+-      // <if expr="not is_chromeos">
+-      unoPhase2FollowUpEnabled_: {type: Boolean},
+-      shouldShowHistorySyncPromo_: {type: Boolean},
+-      shouldShowHistoryCrossDeviceSigninPromo_: {type: Boolean},
+-      // </if>
+       contentPage_: {type: String},
+       tabsContentPage_: {type: String},
+@@ -191,10 +182,4 @@ export class HistoryAppElement extends HistoryAppElementBase {
+   protected accessor enableHistoryEmbeddings_: boolean =
+       loadTimeData.getBoolean('enableHistoryEmbeddings');
+-  // <if expr="not is_chromeos">
+-  protected accessor unoPhase2FollowUpEnabled_: boolean =
+-      loadTimeData.getBoolean('unoPhase2FollowUp');
+-  protected accessor shouldShowHistorySyncPromo_: boolean = false;
+-  protected accessor shouldShowHistoryCrossDeviceSigninPromo_: boolean = false;
+-  // </if>
+   protected accessor hasDrawer_: boolean = false;
+   protected accessor historyClustersEnabled_: boolean =
+@@ -319,12 +304,4 @@ export class HistoryAppElement extends HistoryAppElementBase {
+             (hasOtherForms: boolean) =>
+                 this.onHasOtherFormsChanged_(hasOtherForms));
+-    // <if expr="not is_chromeos">
+-    BrowserProxyImpl.getInstance()
+-        .handler.shouldShowHistoryPageHistorySyncPromo()
+-        .then(
+-            ({shouldShow}) =>
+-                this.handleShouldShowHistoryPageHistorySyncPromoChanged_(
+-                    shouldShow));
+-    // </if>
+   }
+ 
+@@ -824,28 +801,5 @@ export class HistoryAppElement extends HistoryAppElementBase {
+   }
+ 
+-  // <if expr="not is_chromeos">
+-  // History sync promo is shown based on the following conditions:
+-  // 1. UNO phase 2 follow up feature flag is enabled.
+-  // 2. Should be shown based on user prefs (the promo was closed < 5 times)
+-  // 3. History sync is not disabled.
+-  // 4. User is not already signed in and syncing history.
+-  protected shouldShowHistoryPageHistorySyncPromo_(): boolean {
+-    return this.unoPhase2FollowUpEnabled_ && this.shouldShowHistorySyncPromo_ &&
+-        this.identityState_.historySync !== SyncState.DISABLED &&
+-        !(this.identityState_.signIn === HistorySignInState.SIGNED_IN &&
+-          this.identityState_.historySync === SyncState.TURNED_ON);
+-  }
+-
+-  private handleShouldShowHistoryPageHistorySyncPromoChanged_(
+-      shouldShowHistorySyncPromo: boolean) {
+-    this.shouldShowHistorySyncPromo_ = shouldShowHistorySyncPromo;
+-  }
+-
+-  protected onShouldShowHistoryCrossDeviceSigninPromo_(
+-      e: CustomEvent<{shouldShow: boolean}>) {
+-    this.shouldShowHistoryCrossDeviceSigninPromo_ = e.detail.shouldShow;
+-  }
+-  // </if>
+-
++  // Tangent has no history sign-in or sync promo eligibility methods.
+   protected shouldShowHistoryEmbeddings_(): boolean {
+     if (!loadTimeData.getBoolean('enableHistoryEmbeddings')) {
+diff --git a/chrome/browser/resources/history/browser_proxy.ts b/chrome/browser/resources/history/browser_proxy.ts
+index eab09f6..d21b345 100644
+--- a/chrome/browser/resources/history/browser_proxy.ts
++++ b/chrome/browser/resources/history/browser_proxy.ts
+@@ -3,5 +3,5 @@
+ // found in the LICENSE file.
+ 
+-import type {AccessPoint, PageHandlerRemote} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
++import type {PageHandlerRemote} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+ import {PageCallbackRouter, PageHandler} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+ import {sendWithPromise} from 'chrome://resources/js/cr.js';
+@@ -25,9 +25,7 @@ export interface BrowserProxy {
+   recordTime(histogram: string, time: number): void;
+   recordLongTime(histogram: string, time: number): void;
+-  recordSigninPendingOffered(accessPoint: AccessPoint): void;
+   navigateToUrl(url: string, target: string, e: MouseEvent): void;
+   otherDevicesInitialized(): void;
+   getInitialIdentityState(): Promise<HistoryIdentityState>;
+-  startTurnOnSyncFlow(): void;
+ }
+ 
+@@ -65,8 +63,4 @@ export class BrowserProxyImpl implements BrowserProxy {
+   }
+ 
+-  recordSigninPendingOffered(accessPoint: AccessPoint) {
+-    chrome.send('recordSigninPendingOffered', [accessPoint]);
+-  }
+-
+   navigateToUrl(url: string, target: string, e: MouseEvent) {
+     chrome.send(
+@@ -83,8 +77,4 @@ export class BrowserProxyImpl implements BrowserProxy {
+   }
+ 
+-  startTurnOnSyncFlow() {
+-    chrome.send('startTurnOnSyncFlow');
+-  }
+-
+   static getInstance(): BrowserProxy {
+     return instance || (instance = new BrowserProxyImpl());
+diff --git a/chrome/browser/resources/history/synced_device_manager.html.ts b/chrome/browser/resources/history/synced_device_manager.html.ts
+index c90fcea..9329d82 100644
+--- a/chrome/browser/resources/history/synced_device_manager.html.ts
++++ b/chrome/browser/resources/history/synced_device_manager.html.ts
+@@ -5,8 +5,4 @@
+ import {html} from '//resources/lit/v3_0/lit.rollup.js';
+ 
+-// <if expr="not is_chromeos">
+-import {HistorySignInState} from './constants.js';
+-// </if>
+-
+ import type {HistorySyncedDeviceManagerElement} from './synced_device_manager.js';
+ 
+@@ -32,112 +28,4 @@ export function getHtml(this: HistorySyncedDeviceManagerElement) {
+ </div>
+ 
+-<div id="signInGuide"
+-    ?hidden="${
+-        !this.showSignInGuide_() || this.replaceSyncPromosWithSignInPromos_}">
+-  <div id="sync-promo-illustration"></div>
+-  <div id="turn-on-sync-promo">$i18n{turnOnSyncPromo}</div>
+-  <div id="turn-on-sync-promo-desc">$i18n{turnOnSyncPromoDesc}</div>
+-  <cr-button id="turn-on-sync-button" class="action-button"
+-      @click="${this.onTurnOnSyncClick_}">
+-    $i18n{turnOnSyncButton}
+-  </cr-button>
+-</div>
+-
+-<if expr="not is_chromeos">
+-${this.shouldShowHistorySyncOptIn_() ? html`
+-  <div id="history-sync-optin" class="history-sync-optin">
+-    ${this.isSignInState_(HistorySignInState.SIGNED_OUT) ||
+-            this.isSignInState_(HistorySignInState.WEB_ONLY_SIGNED_IN) ?
+-        html`
+-      <div class="image-container">
+-        <img class="sync-history-illustration" alt="">
+-      </div>
+-      <h1 class="sync-history-promo">$i18n{turnOnSyncHistoryPromo}</h1>
+-      ${this.isSignInState_(HistorySignInState.SIGNED_OUT) ? html`
+-        <div id="signed-out-sync-history-promo-desc"
+-            class="sync-history-promo-desc">
+-          $i18n{syncHistoryPromoBodySignedOut}
+-        </div>
+-      ` : ''}
+-      ${this.isSignInState_(HistorySignInState.WEB_ONLY_SIGNED_IN) ? html`
+-        <div id="web-only-signed-in-sync-history-promo-desc"
+-            class="sync-history-promo-desc">
+-          $i18n{syncHistoryPromoBodyWebOnlySignedIn}
+-        </div>
+-      ` : ''}
+-    ` : ''}
+-
+-    ${this.isSignInState_(HistorySignInState.WEB_ONLY_SIGNED_IN) &&
+-            this.accountInfo_ ?
+-        html`
+-      <div class="profile-row">
+-        <img id="profile-icon" class="profile-icon"
+-            src="${this.accountInfo_.accountImageSrc}">
+-        <div class="account-info-container">
+-          <div id="account-name" class="account-name">
+-            ${this.accountInfo_.name}</div>
+-          <div id="account-email" class="account-email">
+-            ${this.accountInfo_.email}</div>
+-        </div>
+-      </div>
+-    ` : ''}
+-
+-    ${this.isSignInState_(HistorySignInState.SIGN_IN_PENDING) &&
+-            this.accountInfo_ ?
+-        html`
+-      <div class="image-container">
+-        <img class="sync-history-promo-avatar-illustration" alt="">
+-        <img id="sign-in-pending-avatar" class="avatar"
+-            src="${this.accountInfo_.accountImageSrc}" alt="">
+-      </div>
+-      <h1 class="sync-history-promo">$i18n{turnOnSyncHistoryPromo}</h1>
+-
+-      ${!this.isTabsSyncTurnedOn_() ? html`
+-        <div id="sign-in-pending-sync-history-promo-desc"
+-            class="sync-history-promo-desc">
+-          $i18n{syncHistoryPromoBodyPendingSignIn}
+-        </div>
+-      ` : ''}
+-
+-      ${this.isTabsSyncTurnedOn_() ? html`
+-        <div id="sign-in-pending-sync-history-promo-desc-sync-history-on"
+-            class="sync-history-promo-desc">
+-          $i18n{syncHistoryPromoBodyPendingSignInSyncHistoryOn}
+-        </div>
+-      ` : ''}
+-    ` : ''}
+-
+-    ${this.isSignInState_(HistorySignInState.SIGNED_IN) &&
+-            !this.isTabsSyncTurnedOn_() && this.accountInfo_ ?
+-        html`
+-      <div class="image-container">
+-        <img class="sync-history-promo-avatar-illustration" alt="">
+-        <img id="signed-in-avatar" class="avatar"
+-            src="${this.accountInfo_.accountImageSrc}" alt="">
+-      </div>
+-      <h1 class="sync-history-promo">$i18n{turnOnSyncHistoryPromo}</h1>
+-      <div id="signed-in-sync-history-promo-desc"
+-          class="sync-history-promo-desc">
+-        $i18n{turnOnSignedInSyncHistoryPromoBodySignInSyncOff}
+-      </div>
+-    ` : ''}
+-
+-    <!-- Button -->
+-    ${this.isSignInState_(HistorySignInState.SIGN_IN_PENDING) &&
+-            this.isTabsSyncTurnedOn_() ?
+-        html`
+-      <cr-button id="verify-its-you-button" class="action-button"
+-          @click="${this.onTurnOnHistorySyncClick_}">$i18n{verifyItsYou}
+-      </cr-button>
+-    ` : html`
+-      <cr-button id="sync-history-button" class="action-button"
+-          @click="${this.onTurnOnHistorySyncClick_}">
+-        $i18n{turnOnSyncHistoryButton}
+-      </cr-button>
+-    `}
+-  </div>
+-` : ''}
+-</if>
+-
+ <cr-lazy-render-lit id="menu"
+     .template="${() => html`
+diff --git a/chrome/browser/resources/history/synced_device_manager.ts b/chrome/browser/resources/history/synced_device_manager.ts
+index 4bcdc8b..214d2ce 100644
+--- a/chrome/browser/resources/history/synced_device_manager.ts
++++ b/chrome/browser/resources/history/synced_device_manager.ts
+@@ -10,5 +10,4 @@ import '/strings.m.js';
+ 
+ import {browserProxyFactory} from 'chrome://resources/cr_components/history/foreign_sessions.mojom-webui.js';
+-import {AccessPoint} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+ // <if expr="not is_chromeos">
+ import type {AccountInfo} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+@@ -52,5 +51,4 @@ export interface HistorySyncedDeviceManagerElement {
+     menu: CrLazyRenderLitElement<CrActionMenuElement>,
+     noSyncedTabs: HTMLElement,
+-    signInGuide: HTMLElement,
+   };
+ }
+@@ -111,5 +109,4 @@ export class HistorySyncedDeviceManagerElement extends
+   protected accessor replaceSyncPromosWithSignInPromos_: boolean =
+       loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos');
+-  private signinPausedImpressionRecorded_: boolean = false;
+   // <if expr="not is_chromeos">
+   protected accessor accountInfo_: AccountInfo|null = null;
+@@ -247,14 +244,5 @@ export class HistorySyncedDeviceManagerElement extends
+   }
+ 
+-  protected onTurnOnSyncClick_() {
+-    BrowserProxyImpl.getInstance().startTurnOnSyncFlow();
+-  }
+-
+   // <if expr="not is_chromeos">
+-  protected onTurnOnHistorySyncClick_() {
+-    BrowserProxyImpl.getInstance().handler.turnOnHistorySync(
+-        AccessPoint.kRecentTabs);
+-  }
+-
+   private handleAccountInfoChanged_(accountInfo: AccountInfo) {
+     this.accountInfo_ = accountInfo;
+@@ -429,6 +417,4 @@ export class HistorySyncedDeviceManagerElement extends
+    */
+   private onIdentityStateChanged_(previous: HistoryIdentityState|null) {
+-    this.maybeRecordSigninPendingOffered_();
+-
+     if (previous === null) {
+       return;
+@@ -460,25 +446,4 @@ export class HistorySyncedDeviceManagerElement extends
+   }
+ 
+-  private maybeRecordSigninPendingOffered_() {
+-    if (!this.replaceSyncPromosWithSignInPromos_) {
+-      return;
+-    }
+-
+-    // Reset the flag if the state changes away from SIGNED_IN_PAUSED.
+-    if (!this.isSignInState_(HistorySignInState.SIGN_IN_PENDING)) {
+-      this.signinPausedImpressionRecorded_ = false;
+-      return;
+-    }
+-
+-    // Don't record twice.
+-    if (this.signinPausedImpressionRecorded_) {
+-      return;
+-    }
+-
+-    BrowserProxyImpl.getInstance().recordSigninPendingOffered(
+-        AccessPoint.kRecentTabs);
+-    this.signinPausedImpressionRecorded_ = true;
+-  }
+-
+   private searchTermChanged_() {
+     this.clearDisplayedSyncedDevices_();
+diff --git a/chrome/browser/resources/settings/ai_page/ai_suggestions_page.html.ts b/chrome/browser/resources/settings/ai_page/ai_suggestions_page.html.ts
+index 07fbeea..f68a764 100644
+--- a/chrome/browser/resources/settings/ai_page/ai_suggestions_page.html.ts
++++ b/chrome/browser/resources/settings/ai_page/ai_suggestions_page.html.ts
+@@ -84,13 +84,5 @@ export function getHtml(this: SettingsAiSuggestionsPageElement) {
+         <li>
+           <cr-icon icon="settings20:shield" aria-hidden="true"></cr-icon>
+-          <div class="secondary">
+-            <span>$i18n{aiSuggestionsConsider2} </span>
+-            <a href="chrome://settings/syncSetup"
+-                aria-label="$i18n{aiSuggestionsConsider2Link}"
+-                aria-description="$i18n{opensInNewTab}" id="syncSettingsLink"
+-                @click="${this.onSyncSettingsLinkClick_}" target="_blank">
+-              $i18n{aiSuggestionsConsider2Link}
+-            </a>
+-          </div>
++          <div class="secondary">$i18n{aiSuggestionsConsider2}</div>
+         </li>
+       </ul>
+diff --git a/chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts b/chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts
+index 5bdea3c..ae24f4f 100644
+--- a/chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts
++++ b/chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts
+@@ -78,12 +78,5 @@ export class SettingsAiSuggestionsPageElement extends
+   }
+ 
+-  protected onSyncSettingsLinkClick_(event: Event) {
+-    event.stopPropagation();
+-
+-    this.recordInteractionMetrics_(
+-        AiPageSuggestionsInteractions.SYNC_SETTINGS_LINK_CLICKED,
+-        AiPageActions.AI_SUGGESTIONS_SYNC_SETTINGS_CLICKED);
+-  }
+-
++  // Tangent has no sync-settings link or Google account surface.
+   protected onShowSuggestionsToggleSettingsBooleanControlChange_(e: Event) {
+     const toggle = e.target as SettingsToggleButtonElement;
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.html b/chrome/browser/resources/settings/autofill_page/autofill_page.html
+index e502f1c..b3f3d83 100644
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.html
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.html
+@@ -66,7 +66,4 @@
+ <h1 id="title">$i18n{autofillPageTitle}</h1>
+ <div id="subtitle" class="secondary">$i18n{yourSavedInfoPageDescription}</div>
+-<settings-account-card prefs="{{prefs}}">
+-</settings-account-card>
+-
+ <h2 id="autofillPageTitle" class="section-header">
+   $i18n{autofillPageTitle}
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.ts
+index 01d5383..d4c6cec 100644
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.ts
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.ts
+@@ -10,5 +10,4 @@
+ import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+-import './account_card.js';
+ import './category_reference_card.js';
+ import './collapsible_autofill_settings_card.js';
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+index feff9bd..5e9b000 100644
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -45,5 +45,5 @@ export interface PrivacyPageVisibility {
+ function createPageVisibility(): PageVisibility|undefined {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return undefined;
++    return {people: false};
+   }
+ 
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html.ts
+index e4b9696..e955b07 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html.ts
+@@ -43,8 +43,4 @@ export function getHtml(this: SettingsPrivacyGuidePageElement) {
+         class="managed-fragment" slot="view">
+     </privacy-guide-msbb-fragment>
+-    <privacy-guide-history-sync-fragment
+-        id="${PrivacyGuideStep.HISTORY_SYNC}" class="managed-fragment"
+-        slot="view">
+-    </privacy-guide-history-sync-fragment>
+     <privacy-guide-cookies-fragment id="${PrivacyGuideStep.COOKIES}"
+         class="managed-fragment" slot="view">
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
+index d966e1c..1672eab 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
+@@ -12,5 +12,4 @@ import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+ import './privacy_guide_completion_fragment.js';
+ import './privacy_guide_cookies_fragment.js';
+-import './privacy_guide_history_sync_fragment.js';
+ import './privacy_guide_msbb_fragment.js';
+ import './privacy_guide_safe_browsing_fragment.js';
+@@ -18,6 +17,4 @@ import './privacy_guide_welcome_fragment.js';
+ import './step_indicator.js';
+ 
+-import type {SyncBrowserProxy, SyncStatus} from '/shared/settings/people_page/sync_browser_proxy.js';
+-import {SignedInState, SyncBrowserProxyImpl} from '/shared/settings/people_page/sync_browser_proxy.js';
+ import {PrefService} from '/shared/settings/prefs2/pref_service.js';
+ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
+@@ -57,6 +54,4 @@ function eligibilityToRecord(step: PrivacyGuideStep):
+     case PrivacyGuideStep.MSBB:
+       return PrivacyGuideStepsEligibleAndReached.MSBB_ELIGIBLE;
+-    case PrivacyGuideStep.HISTORY_SYNC:
+-      return PrivacyGuideStepsEligibleAndReached.HISTORY_SYNC_ELIGIBLE;
+     case PrivacyGuideStep.COOKIES:
+       return PrivacyGuideStepsEligibleAndReached.COOKIES_ELIGIBLE;
+@@ -97,5 +92,4 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+       privacyGuideStep_: {type: String},
+       stepIndicatorModel_: {type: Object},
+-      syncStatus_: {type: Object},
+       translateMultiplier_: {type: Number},
+     };
+@@ -104,5 +98,4 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+   protected accessor privacyGuideStep_: PrivacyGuideStep;
+   protected accessor stepIndicatorModel_: StepIndicatorModel;
+-  private accessor syncStatus_: SyncStatus;
+   protected accessor translateMultiplier_: number = 1;
+ 
+@@ -110,6 +103,4 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+   private metricsBrowserProxy_: MetricsBrowserProxy =
+       MetricsBrowserProxyImpl.getInstance();
+-  private syncBrowserProxy_: SyncBrowserProxy =
+-      SyncBrowserProxyImpl.getInstance();
+   private privacyGuideStepToComponentsMap_:
+       Map<PrivacyGuideStep, PrivacyGuideStepComponents>;
+@@ -134,10 +125,4 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+       this.addPrefObserver(pref, () => this.onPrefsChanged_());
+     }
+-
+-    this.addWebUiListener(
+-        'sync-status-changed',
+-        (syncStatus: SyncStatus) => this.onSyncStatusChanged_(syncStatus));
+-    this.syncBrowserProxy_.getSyncStatus().then(
+-        (syncStatus: SyncStatus) => this.onSyncStatusChanged_(syncStatus));
+   }
+ 
+@@ -192,5 +177,6 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+         PrivacyGuideStep.MSBB,
+         {
+-          nextStep: PrivacyGuideStep.HISTORY_SYNC,
++          // Tangent skips the removed history-sync step.
++          nextStep: PrivacyGuideStep.SAFE_BROWSING,
+           previousStep: PrivacyGuideStep.WELCOME,
+           recordForwardNavigationMetrics: () => {
+@@ -207,32 +193,10 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+         },
+       ],
+-      [
+-        PrivacyGuideStep.HISTORY_SYNC,
+-        {
+-          nextStep: PrivacyGuideStep.SAFE_BROWSING,
+-          previousStep: PrivacyGuideStep.MSBB,
+-          recordForwardNavigationMetrics: () => {
+-            this.metricsBrowserProxy_.recordPrivacyGuideNextNavigationHistogram(
+-                PrivacyGuideInteractions.HISTORY_SYNC_NEXT_BUTTON);
+-            this.metricsBrowserProxy_.recordAction(
+-                'Settings.PrivacyGuide.NextClickHistorySync');
+-          },
+-          recordBackwardNavigationMetrics: () => {
+-            this.metricsBrowserProxy_.recordAction(
+-                'Settings.PrivacyGuide.BackClickHistorySync');
+-          },
+-          // Allow the history sync card to be shown while `syncStatus_` is
+-          // unavailable. Otherwise we would skip it in
+-          // `navigateForwardIfCurrentCardNoLongerAvailable` before
+-          // `onSyncStatusChanged_` is called asynchronously.
+-          isAvailable: () =>
+-              !this.syncStatus_ || this.shouldShowHistorySyncCard_(),
+-        },
+-      ],
++      // Tangent intentionally omits Chromium's history-sync selection step.
+       [
+         PrivacyGuideStep.SAFE_BROWSING,
+         {
+           nextStep: PrivacyGuideStep.COOKIES,
+-          previousStep: PrivacyGuideStep.HISTORY_SYNC,
++          previousStep: PrivacyGuideStep.MSBB,
+           recordForwardNavigationMetrics: () => {
+             this.metricsBrowserProxy_.recordPrivacyGuideNextNavigationHistogram(
+@@ -288,11 +252,5 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+   }
+ 
+-  /** Handler for when the sync state is pushed from the browser. */
+-  private onSyncStatusChanged_(syncStatus: SyncStatus) {
+-    this.syncStatus_ = syncStatus;
+-    this.stepIndicatorModel_ = this.computeStepIndicatorModel();
+-    this.navigateForwardIfCurrentCardNoLongerAvailable();
+-  }
+-
++  // Tangent has no sync-status observer in the privacy guide.
+   /** Update the privacy guide state based on changed prefs. */
+   private onPrefsChanged_() {
+@@ -335,5 +293,6 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+     }
+ 
+-    if (Object.values(PrivacyGuideStep).includes(step)) {
++    if (step !== PrivacyGuideStep.HISTORY_SYNC &&
++        Object.values(PrivacyGuideStep).includes(step)) {
+       this.navigateToCard_(step, false, true);
+     } else {
+@@ -480,14 +439,5 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+   }
+ 
+-  private shouldShowHistorySyncCard_(): boolean {
+-    assert(this.syncStatus_);
+-    if (this.syncStatus_.hasError) {
+-      return false;
+-    }
+-    return this.syncStatus_.signedInState === SignedInState.SYNCING ||
+-        (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos') &&
+-         this.syncStatus_.signedInState === SignedInState.SIGNED_IN);
+-  }
+-
++  // Tangent removed history-sync-card eligibility before remaining card checks.
+   private shouldShowCookiesCard_(): boolean {
+     // Don't show the 3PC card if the user has chosen to block 1PCs.
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+index d733ae8..00e89cd 100644
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -343,5 +343,5 @@ export let routes: SettingsRoutes = Router.getInstance().getRoutes();
+ export function getTopLevelRoute(): Route {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return routes.PEOPLE;
++    return routes.SEARCH;
+   }
+ 
+diff --git a/chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts b/chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts
+index f1e9872..e8a01ee 100644
+--- a/chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts
++++ b/chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts
+@@ -69,6 +69,5 @@ export interface ManageProfilesBrowserProxy {
+   openManageProfileSettingsSubPage(profilePath: string): void;
+ 
+-  /** Launches Guest profile. */
+-  launchGuestProfile(): void;
++  // Tangent: Guest proxy API deleted.
+ 
+   /**
+@@ -181,7 +180,5 @@ export class ManageProfilesBrowserProxyImpl {
+   }
+ 
+-  launchGuestProfile() {
+-    chrome.send('launchGuestProfile');
+-  }
++  // Tangent: Guest proxy implementation deleted.
+ 
+   askOnStartupChanged(shouldShow: boolean) {
+diff --git a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.css b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.css
+index 81effe1..3ac348f 100644
+--- a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.css
++++ b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.css
+@@ -138,14 +138,5 @@ cr-icon[icon='profiles:add-custom'] {
+ }
+ 
+-#browseAsGuestButton {
+-  margin-inline-start: var(--footer-spacing);
+-  padding: 8px 16px;
+-}
+-
+-#browseAsGuestButton > cr-icon {
+-  margin-inline-end: 0;
+-  --iron-icon-height: 20px;
+-  --iron-icon-width: 20px;
+-}
++/* Tangent: Guest picker styling deleted. */
+ 
+ cr-checkbox {
+diff --git a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.html.ts b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.html.ts
+index 050843c..800d51e 100644
+--- a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.html.ts
++++ b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.html.ts
+@@ -49,14 +49,5 @@ ${isGlicVersion() ? html`
+ </div>
+ <div class="footer">
+-  <cr-button id="browseAsGuestButton"
+-      @click="${this.onLaunchGuestProfileClick_}"
+-      ?hidden="${!this.guestModeEnabled_}"
+-      ?disabled="${this.pickerButtonsDisabled_}">
+-    <cr-icon
+-        icon="${this.webuiRoundedIconsEnabled_
+-            ? 'profiles:account-box'
+-            : 'profiles:account-box-old'}" slot="prefix-icon"></cr-icon>
+-    $i18n{browseAsGuestButton}
+-  </cr-button>
++  <!-- Tangent: Guest picker entry deleted. -->
+ 
+   ${this.isRefreshedUI_ ? html`
+diff --git a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts
+index b3de5db..38855da 100644
+--- a/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts
++++ b/chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts
+@@ -42,5 +42,5 @@ export interface ProfilePickerMainViewElement {
+     askOnStartup: CrCheckboxElement|CrToggleElement,
+     pickerLogo: HTMLElement,
+-    browseAsGuestButton: HTMLElement,
++    // Tangent: Guest picker element deleted.
+     profilesContainer: HTMLElement,
+     profilesWrapper: HTMLElement,
+@@ -75,5 +75,5 @@ export class ProfilePickerMainViewElement extends
+       hideAskOnStartup_: {type: Boolean},
+       askOnStartup_: {type: Boolean},
+-      guestModeEnabled_: {type: Boolean},
++      // Tangent: Guest picker state deleted.
+       profileCreationAllowed_: {type: Boolean},
+       pickerButtonsDisabled_: {type: Boolean},
+@@ -91,8 +91,5 @@ export class ProfilePickerMainViewElement extends
+   protected accessor askOnStartup_: boolean =
+       loadTimeData.getBoolean('askOnStartup');
+-  // Initial value when the page is rendered.
+-  // Potentially updated on profile addition/removal/sign-in.
+-  protected accessor guestModeEnabled_: boolean =
+-      loadTimeData.getBoolean('isGuestModeEnabled');
++  // Tangent: Guest availability state deleted.
+   protected accessor profileCreationAllowed_: boolean =
+       isProfileCreationAllowed();
+@@ -124,9 +121,5 @@ export class ProfilePickerMainViewElement extends
+       this.enableAllPickerButtons_();
+     });
+-    if (!this.isGlic_) {
+-      this.addWebUiListener(
+-          'guest-mode-availability-updated',
+-          this.maybeUpdateGuestMode_.bind(this));
+-    }
++    // Tangent: Guest availability listener deleted.
+     this.manageProfilesBrowserProxy_.initializeMainView();
+   }
+@@ -265,22 +258,5 @@ export class ProfilePickerMainViewElement extends
+   }
+ 
+-  protected onLaunchGuestProfileClick_() {
+-    if (!this.guestModeEnabled_) {
+-      return;
+-    }
+-    this.manageProfilesBrowserProxy_.launchGuestProfile();
+-  }
+-
+-  private maybeUpdateGuestMode_(enableGuestMode: boolean) {
+-    if (enableGuestMode === this.guestModeEnabled_) {
+-      return;
+-    }
+-    this.guestModeEnabled_ = enableGuestMode;
+-    if (enableGuestMode) {
+-      this.$.browseAsGuestButton.style.display = '';
+-    } else {
+-      this.$.browseAsGuestButton.style.display = 'none';
+-    }
+-  }
++  // Tangent: Guest click and availability handlers deleted.
+ 
+   private handleProfileRemoved_(profilePath: string) {
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index 7d4c893..0ec8d10 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -86,24 +86,5 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+     Profile* profile) {
+   DCHECK(AccountConsistencyModeManager::ShouldBuildServiceForProfile(profile));
+-
+-#if BUILDFLAG(IS_CHROMEOS)
+-  if (!ash::IsAccountManagerAvailable(profile)) {
+-    return AccountConsistencyMethod::kDisabled;
+-  }
+-#endif
+-
+-#if BUILDFLAG(ENABLE_MIRROR)
+-  return AccountConsistencyMethod::kMirror;
+-#elif BUILDFLAG(ENABLE_DICE_SUPPORT)
+-  if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
+-    VLOG(1) << "Desktop Identity Consistency disabled as sign-in to Chrome "
+-               "is not allowed";
+-    return AccountConsistencyMethod::kDisabled;
+-  }
+-
+-  return AccountConsistencyMethod::kDice;
+-#else
+-  NOTREACHED();
+-#endif
++  return AccountConsistencyMethod::kDisabled;
+ }
+ 
+diff --git a/chrome/browser/signin/signin_promo_util.cc b/chrome/browser/signin/signin_promo_util.cc
+index ed65043..24e73cb 100644
+--- a/chrome/browser/signin/signin_promo_util.cc
++++ b/chrome/browser/signin/signin_promo_util.cc
+@@ -660,51 +660,5 @@ bool CanShowPromoForSyncableDataType(SignInPromoType type, Profile& profile) {
+ // `profile` is the profile of the tab the promo would be shown on.
+ bool ShouldShowSignInPromoCommon(Profile& profile, SignInPromoType type) {
+-  if (profile.IsOffTheRecord()) {
+-    return false;
+-  }
+-
+-  // Don't bother if we don't have any kind of network connection.
+-  if (net::NetworkChangeNotifier::IsOffline()) {
+-    return false;
+-  }
+-
+-  // Consider original profile even if an off-the-record profile was
+-  // passed to this method as sign-in state is only defined for the
+-  // primary profile.
+-  Profile& original_profile = CHECK_DEREF(profile.GetOriginalProfile());
+-
+-  // Don't show for supervised child profiles.
+-  if (original_profile.IsChild()) {
+-    return false;
+-  }
+-
+-  // Don't show if sign in can't be offered (ex: signin disallowed).
+-  if (!CanOfferSignInForPromos(original_profile)) {
+-    return false;
+-  }
+-
+-  if (PromoTypeHasSyncableData(type) &&
+-      !CanShowPromoForSyncableDataType(type, profile)) {
+-    return false;
+-  }
+-
+-  SignedInState signed_in_state = signin_util::GetSignedInState(
+-      IdentityManagerFactory::GetForProfile(&profile));
+-
+-  switch (signed_in_state) {
+-    case signin_util::SignedInState::kSignedIn:
+-    case signin_util::SignedInState::kSyncing:
+-    case signin_util::SignedInState::kSyncPaused:
+-      // Don't show the promo if the user is already signed in or syncing.
+-      return false;
+-    case signin_util::SignedInState::kSignInPending:
+-      // Always show the promo in sign in pending state.
+-      return true;
+-    case signin_util::SignedInState::kSignedOut:
+-    case signin_util::SignedInState::kWebOnlySignedIn:
+-      break;
+-  }
+-
+-  return ShouldShowPromoBasedOnImpressionOrDismissalCount(profile, type);
++  return false;
+ }
+ 
+@@ -1031,18 +985,5 @@ void ComputeProfileMenuAvatarButtonPromoInfo(
+     base::OnceCallback<void(ProfileMenuAvatarButtonPromoInfo)> result_callback,
+     bool allow_batch_upload_promos) {
+-  BatchUploadService* batch_upload =
+-      BatchUploadServiceFactory::GetForProfile(&profile);
+-  if (!batch_upload) {
+-    std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo{});
+-    return;
+-  }
+-
+-  // Note: `GetLocalDataDescriptionsForAvailableTypes()` will return no data
+-  // if the SyncService is not initialized.
+-  batch_upload->GetLocalDataDescriptionsForAvailableTypes(
+-      base::BindOnce(
+-          &ComputeProfileMenuAvatarButtonPromoInfoWithBatchUploadResult,
+-          &profile, allow_batch_upload_promos)
+-          .Then(std::move(result_callback)));
++  std::move(result_callback).Run(ProfileMenuAvatarButtonPromoInfo());
+ }
+ 
+diff --git a/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc b/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
+index 1859358..0ccab18 100644
+--- a/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
++++ b/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
+@@ -10,4 +10,5 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -27,4 +28,10 @@ ProfileBrowserCollection::~ProfileBrowserCollection() = default;
+ BrowserWindowInterface* ProfileBrowserCollection::FindTabbedBrowser(
+     bool match_original_profiles) {
++  // Tangent: the window that shows this profile (docs/tab-model.md "Opens
++  // that name no window").
++  if (BrowserWindowInterface* shown = tangent::WindowShowingProfile(
++          &*profile_, match_original_profiles)) {
++    return shown;
++  }
+   Profile* original =
+       match_original_profiles ? profile_->GetOriginalProfile() : nullptr;
+@@ -33,5 +40,6 @@ BrowserWindowInterface* ProfileBrowserCollection::FindTabbedBrowser(
+   auto find = [&match, original](BrowserWindowInterface* browser) {
+     if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+-        browser->IsDeleteScheduled()) {
++        browser->IsDeleteScheduled() ||
++        tangent::IsNeverATabTarget(browser)) {
+       return true;
+     }
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+index bce0ed4..c429a76 100644
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -162,20 +162,7 @@ void ClearLockedProfilesFirstBrowserKeepAlive() {
+ // static
+ void ProfilePicker::Show(Params&& params) {
+-  // Re-open with new params if necessary.
+-  if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+-    return;
+-  }
+-
+-  if (g_profile_picker_view) {
+-    g_profile_picker_view->UpdateParams(std::move(params));
+-  } else {
+-    if (g_browser_process->IsShuttingDown()) {
+-      // The profile picker takes a KeepAlive, which is not possible during
+-      // shutdown.
+-      return;
+-    }
+-    g_profile_picker_view = new ProfilePickerView(std::move(params));
+-  }
+-  g_profile_picker_view->Display();
++  // Tangent admits profiles only through a new Space. Keep Chromium's
++  // picker implementation linked for upstream integration, but make its sole
++  // public show gateway inert.
+ }
+ 
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc b/chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc
+index f2f40c8..7b358a2 100644
+--- a/chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc
+@@ -829,9 +829,5 @@ class ProfilePickerCreationFlowBrowserTest
+   }
+ 
+-  // Simulates a click on "Browse as Guest".
+-  void OpenGuestFromPicker() {
+-    base::ListValue args;
+-    profile_picker_handler()->HandleLaunchGuestProfile(args);
+-  }
++  // Tangent: Guest picker test helper deleted with the product entry.
+ 
+   // Creates a new profile without opening a browser.
+@@ -2844,29 +2840,5 @@ IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+ }
+ 
+-// Regression test for https://crbug.com/40177639
+-IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+-                       OpenProfile_Guest) {
+-  auto scoped_iph_delay =
+-      AvatarToolbarButton::SetScopedIPHMinDelayAfterCreationForTesting(
+-          base::Seconds(0));
+-  ASSERT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
+-  // Create a second profile.
+-  base::FilePath other_path = CreateNewProfileWithoutBrowser();
+-  // Open the picker.
+-  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+-      ProfilePicker::EntryPoint::kProfileMenuManageProfiles));
+-  WaitForLoadStop(GURL("chrome://profile-picker"));
+-  // Open a Guest profile.
+-  BrowserAddedWaiter browser_waiter(2u, BrowserAddedWaiter::ReturnMode::kNew);
+-  OpenGuestFromPicker();
+-  // Browser for the guest profile is displayed.
+-  BrowserWindowInterface* const new_browser = browser_waiter.Wait();
+-  WaitForBrowserUrl(GURL("chrome://newtab"),
+-                    new_browser->GetTabStripModel()->GetActiveWebContents());
+-  EXPECT_TRUE(new_browser->GetProfile()->IsGuestSession());
+-  WaitForPickerClosed();
+-  // IPH is not shown.
+-  EXPECT_FALSE(ProfileSwitchPromoHasBeenShown(new_browser));
+-}
++// Tangent: Guest picker browser test deleted with the product entry.
+ 
+ // Closes the default browser window before creating a new profile in the
+diff --git a/chrome/browser/ui/webui/history/browsing_history_handler.cc b/chrome/browser/ui/webui/history/browsing_history_handler.cc
+index b834f47..a610e12 100644
+--- a/chrome/browser/ui/webui/history/browsing_history_handler.cc
++++ b/chrome/browser/ui/webui/history/browsing_history_handler.cc
+@@ -683,25 +683,5 @@ void BrowsingHistoryHandler::OpenClearBrowsingDataDialog() {
+ void BrowsingHistoryHandler::TurnOnHistorySync(
+     history::mojom::AccessPoint access_point) {
+-#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+-  BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+-  if (browser) {
+-    signin_metrics::AccessPoint signin_access_point;
+-    switch (access_point) {
+-      case history::mojom::AccessPoint::kRecentTabs:
+-        signin_access_point = signin_metrics::AccessPoint::kRecentTabs;
+-        break;
+-      case history::mojom::AccessPoint::kHistoryPage:
+-        signin_access_point = signin_metrics::AccessPoint::kHistoryPage;
+-        break;
+-    }
+-    signin_ui_util::SignInAndEnableHistorySync(browser, profile_,
+-                                               signin_access_point);
+-  }
+-#else
+-  // This is not expected to be called on Android or ChromeOS as history sync
+-  // promos are disabled on those platforms.
+-  NOTREACHED();
+-#endif
++  // Tangent has no Google sign-in or history-sync opt-in surface.
+ }
+ 
+@@ -725,33 +705,5 @@ void BrowsingHistoryHandler::IncrementHistoryPageHistorySyncPromoShownCount() {}
+ void BrowsingHistoryHandler::ShouldShowHistoryPageHistorySyncPromo(
+     ShouldShowHistoryPageHistorySyncPromoCallback callback) {
+-  const int promo_shown_count = GetHistoryPageHistorySyncPromoShownCount();
+-
+-  // If the promo has been shown more than the threshold, the promo should not
+-  // be shown.
+-  if (promo_shown_count >= kHistorySyncPromoShownThreshold) {
+-    std::move(callback).Run(false);
+-    return;
+-  }
+-
+-  const bool shown_after_dismissal =
+-      IsHistoryPageHistorySyncPromoShownAfterDismissal();
+-  // If the promo was dismissed and shown once after dismissal, the promo should
+-  // not be shown anymore.
+-  if (shown_after_dismissal) {
+-    std::move(callback).Run(false);
+-    return;
+-  }
+-  const base::Time last_dismissed_timestamp =
+-      GetHistoryPageHistorySyncPromoLastDismissedTimestamp();
+-  const bool was_dismissed = !last_dismissed_timestamp.is_null();
+-  // If the promo was dismissed and the cooldown has not passed, the promo
+-  // should not be shown.
+-  if (was_dismissed &&
+-      clock_->Now() < last_dismissed_timestamp + kHistorySyncPromoCooldown) {
+-    std::move(callback).Run(false);
+-    return;
+-  }
+-
+-  std::move(callback).Run(true);
++  std::move(callback).Run(false);
+ }
+ 
+diff --git a/chrome/browser/ui/webui/history/history_login_handler.cc b/chrome/browser/ui/webui/history/history_login_handler.cc
+index dbcb78b..ccbb513 100644
+--- a/chrome/browser/ui/webui/history/history_login_handler.cc
++++ b/chrome/browser/ui/webui/history/history_login_handler.cc
+@@ -14,7 +14,4 @@
+ #include "chrome/browser/sync/sync_service_factory.h"
+ #include "chrome/browser/ui/webui/history/history_identity_state_watcher.h"
+-#include "components/signin/public/base/signin_metrics.h"
+-#include "components/signin/public/base/signin_switches.h"
+-#include "components/signin/public/identity_manager/account_info.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
+ #include "content/public/browser/web_contents.h"
+@@ -22,8 +19,4 @@
+ #include "ui/webui/resources/cr_components/history/history.mojom.h"
+ 
+-#if !BUILDFLAG(IS_ANDROID)
+-#include "chrome/browser/signin/signin_ui_util.h"
+-#endif
+-
+ HistoryLoginHandler::HistoryLoginHandler(
+     base::RepeatingClosure identity_state_changed_callback)
+@@ -39,15 +32,4 @@ void HistoryLoginHandler::RegisterMessages() {
+                           base::Unretained(this)));
+ 
+-  web_ui()->RegisterMessageCallback(
+-      "startTurnOnSyncFlow",
+-      base::BindRepeating(&HistoryLoginHandler::HandleTurnOnSyncFlow,
+-                          base::Unretained(this)));
+-
+-  web_ui()->RegisterMessageCallback(
+-      "recordSigninPendingOffered",
+-      base::BindRepeating(
+-          &HistoryLoginHandler::HandleRecordSigninPendingOffered,
+-          base::Unretained(this)));
+-
+   web_ui()->RegisterMessageCallback(
+       "getInitialIdentityState",
+@@ -89,47 +71,4 @@ void HistoryLoginHandler::IdentityStateChanged() {
+ }
+ 
+-void HistoryLoginHandler::HandleTurnOnSyncFlow(
+-    const base::ListValue& /*args*/) {
+-#if !BUILDFLAG(IS_ANDROID)
+-  Profile* profile = Profile::FromWebUI(web_ui());
+-  signin::IdentityManager* identity_manager =
+-      IdentityManagerFactory::GetForProfile(profile);
+-  CoreAccountInfo account_info =
+-      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+-#if !BUILDFLAG(IS_CHROMEOS)
+-  if (account_info.IsEmpty()) {
+-    account_info = signin_ui_util::GetSingleAccountForPromos(
+-                       identity_manager,
+-                       AccountPreviewDataServiceFactory::GetForProfile(profile))
+-                       .GetCoreAccountInfo();
+-  }
+-#endif  // !BUILDFLAG(IS_CHROMEOS)
+-  signin_ui_util::EnableSyncFromSingleAccountPromo(
+-      profile, account_info, signin_metrics::AccessPoint::kRecentTabs);
+-#endif  // !BUILDFLAG(IS_ANDROID)
+-}
+-
+-void HistoryLoginHandler::HandleRecordSigninPendingOffered(
+-    const base::ListValue& args) {
+-  CHECK_EQ(1U, args.size());
+-  if (args.empty() || !args[0].is_int()) {
+-    return;
+-  }
+-
+-  switch (static_cast<history::mojom::AccessPoint>(args[0].GetInt())) {
+-    case history::mojom::AccessPoint::kRecentTabs:
+-      signin_metrics::LogSigninPendingOffered(
+-          signin_metrics::AccessPoint::kRecentTabs);
+-      break;
+-    case history::mojom::AccessPoint::kHistoryPage:
+-      signin_metrics::LogSigninPendingOffered(
+-          signin_metrics::AccessPoint::kHistoryPage);
+-      break;
+-    default:
+-      // Ensure no unexpected values are passed on from the UI.
+-      NOTREACHED();
+-  }
+-}
+-
+ void HistoryLoginHandler::HandleGetInitialIdentityState(
+     const base::ListValue& args) {
+diff --git a/chrome/browser/ui/webui/history/history_login_handler.h b/chrome/browser/ui/webui/history/history_login_handler.h
+index 6729558..c98d563 100644
+--- a/chrome/browser/ui/webui/history/history_login_handler.h
++++ b/chrome/browser/ui/webui/history/history_login_handler.h
+@@ -33,11 +33,4 @@ class HistoryLoginHandler : public content::WebUIMessageHandler {
+   void HandleOtherDevicesInitialized(const base::ListValue& args);
+ 
+-  // Handler for the "startTurnOnSyncFlow" message. No args.
+-  void HandleTurnOnSyncFlow(const base::ListValue& args);
+-
+-  // Handler for the "recordSigninPendingOffered" message. Takes an
+-  // `history::mojom::AccessPoint` integer argument.
+-  void HandleRecordSigninPendingOffered(const base::ListValue& args);
+-
+   // Handler for the "getInitialIdentityState" message. Resolves with a
+   // DictionaryValue containing the initial identity state.
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index c1bb5d4..e5e1274 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -221,4 +221,12 @@ namespace settings {
+ using optimization_guide::UserVisibleFeatureKey;
+ 
++bool SettingsUIConfig::ShouldHandleURL(const GURL& url) {
++  const std::string_view path = url.path();
++  return path != "/people" && path != "/manageProfile" &&
++         path != "/account" && path != "/googleServices" &&
++         path != "/signOut" && path != "/syncSetup" &&
++         path != "/syncSetup/advanced";
++}
++
+ // static
+ void SettingsUI::RegisterProfilePrefs(
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.h b/chrome/browser/ui/webui/settings/settings_ui.h
+index 3bbfa94..aa2b2fe 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.h
++++ b/chrome/browser/ui/webui/settings/settings_ui.h
+@@ -52,4 +52,6 @@ class SettingsUIConfig : public content::DefaultWebUIConfig<SettingsUI> {
+       : DefaultWebUIConfig(content::kChromeUIScheme,
+                            chrome::kChromeUISettingsHost) {}
++
++  bool ShouldHandleURL(const GURL& url) override;
+ };
+ 
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_handler.cc b/chrome/browser/ui/webui/signin/profile_picker_handler.cc
+index 7911eea..4da604f 100644
+--- a/chrome/browser/ui/webui/signin/profile_picker_handler.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_handler.cc
+@@ -296,8 +296,5 @@ void ProfilePickerHandler::RegisterMessages() {
+       base::BindRepeating(&ProfilePickerHandler::HandleLaunchSelectedProfile,
+                           base::Unretained(this), /*open_settings=*/true));
+-  web_ui()->RegisterMessageCallback(
+-      "launchGuestProfile",
+-      base::BindRepeating(&ProfilePickerHandler::HandleLaunchGuestProfile,
+-                          base::Unretained(this)));
++  // Tangent: Guest launch message is not registered.
+   web_ui()->RegisterMessageCallback(
+       "askOnStartupChanged",
+@@ -531,15 +528,5 @@ void ProfilePickerHandler::DisplayForceSigninErrorDialog(
+ }
+ 
+-void ProfilePickerHandler::HandleLaunchGuestProfile(
+-    const base::ListValue& args) {
+-  // TODO(crbug.com/40123459): Add check |IsGuestModeEnabled| once policy
+-  // checking has been added to the UI.
+-  ProfilePicker::PickProfile(
+-      ProfileManager::GetGuestProfilePath(),
+-      ProfilePicker::ProfilePickingArgs{.open_settings = false,
+-                                        .should_record_startup_metrics = false},
+-      base::BindOnce(&ProfilePickerHandler::OnResetPickerButtons,
+-                     weak_factory_.GetWeakPtr()));
+-}
++// Tangent: Guest launch implementation deleted.
+ 
+ void ProfilePickerHandler::HandleAskOnStartupChanged(
+@@ -933,5 +920,5 @@ void ProfilePickerHandler::AddProfileToListAndPushUpdates(
+   DCHECK(it_and_whether_inserted.second);
+ 
+-  MaybeUpdateGuestMode();
++  // Tangent: Guest availability update deleted.
+   PushProfilesList();
+ }
+@@ -956,5 +943,5 @@ void ProfilePickerHandler::RemoveProfileFromListAndPushUpdates(
+     }
+   }
+-  MaybeUpdateGuestMode();
++  // Tangent: Guest availability update deleted after removal.
+   FireWebUIListener("profile-removed", base::FilePathToValue(profile_path));
+ }
+@@ -1020,5 +1007,5 @@ void ProfilePickerHandler::OnProfileIsManagedChanged(
+ void ProfilePickerHandler::OnProfileSupervisedUserIdChanged(
+     const base::FilePath& profile_path) {
+-  MaybeUpdateGuestMode();
++  // Tangent: Guest availability update deleted after supervision.
+   PushProfilesList();
+ }
+@@ -1073,9 +1060,5 @@ void ProfilePickerHandler::OnVisibilityChanged(content::Visibility visibility) {
+ }
+ 
+-void ProfilePickerHandler::MaybeUpdateGuestMode() {
+-  CHECK(IsJavascriptAllowed());
+-  FireWebUIListener("guest-mode-availability-updated",
+-                    base::Value(profiles::IsGuestModeEnabled()));
+-}
++// Tangent: Guest availability implementation deleted.
+ 
+ void RecordProfilePickerAction(ProfilePickerAction action) {
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_handler.h b/chrome/browser/ui/webui/signin/profile_picker_handler.h
+index d82b066..bfef21f 100644
+--- a/chrome/browser/ui/webui/signin/profile_picker_handler.h
++++ b/chrome/browser/ui/webui/signin/profile_picker_handler.h
+@@ -102,5 +102,5 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
+   void HandleLaunchSelectedProfile(bool open_settings,
+                                    const base::ListValue& args);
+-  void HandleLaunchGuestProfile(const base::ListValue& args);
++  // Tangent: Guest launch handler is not a product entry.
+   void HandleAskOnStartupChanged(const base::ListValue& args);
+   void HandleRemoveProfile(const base::ListValue& args);
+@@ -176,7 +176,5 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
+   void OnProfileLoadedForSwitchToReauth(Profile* profile);
+ 
+-  // Updates if guest mode is available following a profile addition, removal,
+-  // or changed supervision status.
+-  void MaybeUpdateGuestMode();
++  // Tangent: Guest availability callback deleted.
+ 
+   // Returns the list of profiles in the same order as when the picker
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_handler_unittest.cc b/chrome/browser/ui/webui/signin/profile_picker_handler_unittest.cc
+index 8f2aac8..6a52502 100644
+--- a/chrome/browser/ui/webui/signin/profile_picker_handler_unittest.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_handler_unittest.cc
+@@ -103,17 +103,15 @@ class ProfilePickerHandlerTest : public testing::Test {
+   }
+ 
+-  void VerifyIfGuestModeUpdateWasCalled(bool expected_guest_mode) {
+-    auto it = std::ranges::find_if(web_ui()->call_data(), [](auto& data_ptr) {
+-      return data_ptr->function_name() == "cr.webUIListenerCallback" &&
+-             data_ptr->arg1()->GetString() == "guest-mode-availability-updated";
+-    });
+-
+-    std::optional<bool> guest_mode_update_value;
+-    if (it != web_ui()->call_data().end()) {
+-      CHECK(it->get()->arg2()->is_bool());
+-      guest_mode_update_value = it->get()->arg2()->GetBool();
+-    }
+-
+-    EXPECT_EQ(guest_mode_update_value, expected_guest_mode);
++  void VerifyIfGuestModeUpdateWasCalled(bool) {
++    // Tangent: the historical helper name remains local to this stock
++    // test, but the deleted product entry must publish no Guest event.
++    EXPECT_EQ(std::ranges::find_if(
++                  web_ui()->call_data(), [](auto& data_ptr) {
++                    return data_ptr->function_name() ==
++                               "cr.webUIListenerCallback" &&
++                           data_ptr->arg1()->GetString() ==
++                               "guest-mode-availability-updated";
++                  }),
++              web_ui()->call_data().end());
+   }
+ 
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.cc b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+index caeb397..f325844 100644
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+@@ -126,5 +126,5 @@ void AddStrings(content::WebUIDataSource* html_source,
+       {"openAllProfilesButtonText",
+        IDS_PROFILE_PICKER_OPEN_ALL_PROFILES_BUTTON},
+-      {"browseAsGuestButton", IDS_PROFILE_PICKER_BROWSE_AS_GUEST_BUTTON},
++      // Tangent: Guest picker string deleted.
+       {"controlledSettingPolicy", IDS_MANAGED},
+       {"needsSigninPrompt",
+@@ -217,5 +217,5 @@ void AddFlags(content::WebUIDataSource* html_source,
+     html_source->AddBoolean("signInProfileCreationFlowSupported", false);
+     html_source->AddBoolean("isBrowserSigninAllowed", false);
+-    html_source->AddBoolean("isGuestModeEnabled", false);
++    // Tangent: Guest picker data deleted.
+     html_source->AddBoolean("isProfileCreationAllowed", false);
+     html_source->AddBoolean("isOpenAllProfilesButtonExperimentEnabled", false);
+@@ -243,5 +243,5 @@ void AddFlags(content::WebUIDataSource* html_source,
+   html_source->AddBoolean("isForceSigninEnabled",
+                           signin_util::IsForceSigninEnabled());
+-  html_source->AddBoolean("isGuestModeEnabled", profiles::IsGuestModeEnabled());
++  // Tangent: Guest picker availability data deleted.
+   html_source->AddBoolean("isProfileCreationAllowed",
+                           profiles::IsProfileCreationAllowed());
+diff --git a/chrome/installer/mac/signing/parts.py b/chrome/installer/mac/signing/parts.py
+index caf9b6f..ff3f6df 100644
+--- a/chrome/installer/mac/signing/parts.py
++++ b/chrome/installer/mac/signing/parts.py
+@@ -178,4 +178,8 @@ def get_parts(config):
+         'libvk_swiftshader.dylib',
+         'libvulkan.dylib',
++        # Tangent's GPUI chrome lives in the versioned framework so
++        # its code signature and update lifetime match Chromium's
++        # other private dylibs.
++        'libtangent_ui.dylib',
+     ]
+     if not config.use_static_angle:
+diff --git a/chrome/test/data/webui/history/history_app_test.ts b/chrome/test/data/webui/history/history_app_test.ts
+index e2c8c07..21bdc74 100644
+--- a/chrome/test/data/webui/history/history_app_test.ts
++++ b/chrome/test/data/webui/history/history_app_test.ts
+@@ -14,11 +14,4 @@ import {eventToPromise, isChildVisible, microtasksFinished} from 'chrome://webui
+ import {TestUserEducationMixedTrustHandler} from 'chrome://webui-test/test_user_education_mixed_trust_handler.js';
+ import {COLORS_CSS_SELECTOR} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
+-// <if expr="not is_chromeos">
+-import {AccessPoint} from 'chrome://resources/cr_components/history/history.mojom-webui.js';
+-import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
+-import {HistorySignInState, SyncState} from 'chrome://history/history.js';
+-
+-// </if>
+-
+ import {TestHistoryBrowserProxy} from './test_browser_proxy.js';
+ 
+@@ -352,217 +345,4 @@ suite('HistoryAppTest', function() {
+ });
+ 
+-// <if expr="not is_chromeos">
+-// history sync promo is not shown for ChromeOS.
+-suite('HistoryAppUnoPhase2FollowUpTest', () => {
+-  let element: HistoryAppElement;
+-  let browserProxy: TestHistoryBrowserProxy;
+-
+-  setup(() => {
+-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+-    loadTimeData.overrideValues({
+-      unoPhase2FollowUp: true,
+-    });
+-    browserProxy = new TestHistoryBrowserProxy();
+-    BrowserProxyImpl.setInstance(browserProxy);
+-    browserProxy.handler.setResultFor(
+-        'shouldShowHistoryPageHistorySyncPromo', Promise.resolve({
+-          shouldShow: true,
+-        }));
+-
+-    // Some of the tests below assume the query state is fully reset to empty
+-    // between tests.
+-    window.history.replaceState({}, '', '/');
+-    CrRouter.resetForTesting();
+-
+-    element = document.createElement('history-app');
+-    document.body.appendChild(element);
+-    return microtasksFinished();
+-  });
+-
+-  test('ShowsHistorySyncPromoElementWhenDataIsTrue', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGNED_IN,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_OFF,
+-    });
+-    await microtasksFinished();
+-
+-    assertTrue(
+-        isChildVisible(element, 'history-sync-promo'), 'Promo should be shown');
+-  });
+-
+-  test('HidesHistorySyncPromoElementWhenDataIsFalse', async () => {
+-    browserProxy.handler.setResultFor(
+-        'shouldShowHistoryPageHistorySyncPromo',
+-        Promise.resolve({shouldShow: false}));
+-    // Re-create the element to pick up the new loadTimeData.
+-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+-    element = document.createElement('history-app');
+-    document.body.appendChild(element);
+-    await microtasksFinished();
+-
+-    assertFalse(
+-        isChildVisible(element, 'history-sync-promo'),
+-        'Promo should not be shown');
+-  });
+-
+-  test('HidesHistorySyncPromoElementWhenHistorySyncIsDisabled', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGNED_IN,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.DISABLED,
+-    });
+-    await microtasksFinished();
+-
+-    assertFalse(
+-        isChildVisible(element, 'history-sync-promo'),
+-        'Promo should not be shown');
+-  });
+-
+-  test('HistorySyncPromoElementSignedIn', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGNED_IN,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_OFF,
+-    });
+-    await microtasksFinished();
+-    const historySyncPromo =
+-        element.shadowRoot.querySelector('history-sync-promo');
+-    assertTrue(!!historySyncPromo, 'Promo should be shown');
+-
+-    // The promo elements for current state are shown correctly.
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-illustration'));
+-    assertTrue(isChildVisible(historySyncPromo, '#signed-in-description'));
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-button'));
+-
+-    // The other states promo elements should not be visible.
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-out-description'));
+-    assertFalse(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-not-syncing-history-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#verify-its-you-button'));
+-
+-    const button = historySyncPromo.shadowRoot.querySelector<HTMLElement>(
+-        '#sync-history-button');
+-    assertTrue(!!button);
+-    button.click();
+-    const accessPoint =
+-        await browserProxy.handler.whenCalled('turnOnHistorySync');
+-    assertEquals(AccessPoint.kHistoryPage, accessPoint);
+-  });
+-
+-  test('HistorySyncPromoElementPendingSignInWithHistorySyncOn', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGN_IN_PENDING,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_ON,
+-    });
+-    await microtasksFinished();
+-    const historySyncPromo =
+-        element.shadowRoot.querySelector('history-sync-promo');
+-    assertTrue(!!historySyncPromo, 'Promo should be shown');
+-
+-    // The promo elements for current state are shown correctly.
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-illustration'));
+-    assertTrue(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-syncing-history-description'));
+-    assertTrue(isChildVisible(historySyncPromo, '#verify-its-you-button'));
+-    assertEquals(1, browserProxy.getCallCount('recordSigninPendingOffered'));
+-    assertEquals(
+-        AccessPoint.kHistoryPage,
+-        await browserProxy.whenCalled('recordSigninPendingOffered'));
+-
+-    // The other states promo elements should not be visible.
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-out-description'));
+-    assertFalse(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-not-syncing-history-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-in-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#sync-history-button'));
+-  });
+-
+-  test('HistorySyncPromoElementPendingSignInWithHistorySyncOff', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGN_IN_PENDING,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_OFF,
+-    });
+-    await microtasksFinished();
+-    const historySyncPromo =
+-        element.shadowRoot.querySelector('history-sync-promo');
+-    assertTrue(!!historySyncPromo, 'Promo should be shown');
+-
+-    // The promo elements for current state are shown correctly.
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-illustration'));
+-    assertTrue(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-not-syncing-history-description'));
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-button'));
+-
+-    // The other states promo elements should not be visible.
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-out-description'));
+-    assertFalse(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-syncing-history-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-in-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#verify-its-you-button'));
+-  });
+-
+-  test('HistorySyncPromoElementWebOnlySignIn', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.WEB_ONLY_SIGNED_IN,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_OFF,
+-    });
+-    await microtasksFinished();
+-    const historySyncPromo =
+-        element.shadowRoot.querySelector('history-sync-promo');
+-    assertTrue(!!historySyncPromo, 'Promo should be shown');
+-
+-    // The promo elements for current state are shown correctly.
+-    assertTrue(
+-        isChildVisible(historySyncPromo, '#web-only-signed-in-description'));
+-    assertEquals(
+-        loadTimeData.getString('historySyncPromoBodyWebOnlySignedIn'),
+-        historySyncPromo.shadowRoot
+-            .querySelector<HTMLElement>(
+-                '#web-only-signed-in-description')!.textContent.trim());
+-    assertTrue(isChildVisible(historySyncPromo, '#profile-info-row'));
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-button'));
+-
+-    // The other states promo elements should not be visible.
+-    assertFalse(isChildVisible(historySyncPromo, '#sync-history-illustration'));
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-in-description'));
+-    assertFalse(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-not-syncing-history-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#verify-its-you-button'));
+-  });
+-
+-  test('HistorySyncPromoElementSignedOut', async () => {
+-    webUIListenerCallback('history-identity-state-changed', {
+-      signIn: HistorySignInState.SIGNED_OUT,
+-      tabsSync: SyncState.TURNED_OFF,
+-      historySync: SyncState.TURNED_OFF,
+-    });
+-    await microtasksFinished();
+-    const historySyncPromo =
+-        element.shadowRoot.querySelector('history-sync-promo');
+-    assertTrue(!!historySyncPromo, 'Promo should be shown');
+-
+-    // The promo elements for current state are shown correctly.
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-illustration'));
+-    assertTrue(isChildVisible(historySyncPromo, '#signed-out-description'));
+-    assertEquals(
+-        loadTimeData.getString('historySyncPromoBodySignedOut'),
+-        historySyncPromo.shadowRoot
+-            .querySelector<HTMLElement>(
+-                '#signed-out-description')!.textContent.trim());
+-    assertTrue(isChildVisible(historySyncPromo, '#sync-history-button'));
+-
+-    // The other states promo elements should not be visible.
+-    assertFalse(isChildVisible(historySyncPromo, '#signed-in-description'));
+-    assertFalse(isChildVisible(
+-        historySyncPromo, '#sign-in-pending-not-syncing-history-description'));
+-    assertFalse(isChildVisible(historySyncPromo, '#verify-its-you-button'));
+-  });
+-});
+-// </if>
+-
+ suite('HistoryFilterChipsVisibility', function() {
+   let element: HistoryAppElement;
+diff --git a/chrome/test/data/webui/history/history_synced_tabs_test.ts b/chrome/test/data/webui/history/history_synced_tabs_test.ts
+index b02596a..80b898a 100644
+--- a/chrome/test/data/webui/history/history_synced_tabs_test.ts
++++ b/chrome/test/data/webui/history/history_synced_tabs_test.ts
+@@ -297,7 +297,6 @@ suite('<history-synced-device-manager>', function() {
+     });
+     await microtasksFinished();
+-    assertEquals(
+-        loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos'),
+-        element.$.signInGuide.hidden);
++    // Tangent deletes the signed-out sync promo on ChromeOS as well.
++    assertEquals(null, element.shadowRoot.querySelector('#signInGuide'));
+     webUIListenerCallback('history-identity-state-changed', {
+       signIn: HistorySignInState.SIGNED_IN,
+@@ -306,5 +305,6 @@ suite('<history-synced-device-manager>', function() {
+     });
+     await microtasksFinished();
+-    assertTrue(element.$.signInGuide.hidden);
++    // The promo remains absent after an identity-state change.
++    assertEquals(null, element.shadowRoot.querySelector('#signInGuide'));
+   });
+   // </if>
+@@ -373,5 +373,6 @@ suite('<history-synced-device-manager>', function() {
+     });
+     await microtasksFinished();
+-    assertTrue(element.$.signInGuide.hidden);
++    // Tangent deletes the signed-out sync promo for Guest as well.
++    assertEquals(null, element.shadowRoot.querySelector('#signInGuide'));
+   });
+ 
+@@ -387,5 +388,6 @@ suite('<history-synced-device-manager>', function() {
+     });
+     await microtasksFinished();
+-    assertTrue(element.$.signInGuide.hidden);
++    // Tangent deletes the signed-out sync promo for every policy state.
++    assertEquals(null, element.shadowRoot.querySelector('#signInGuide'));
+   });
+ 
+diff --git a/chrome/test/data/webui/signin/profile_picker_main_view_test.ts b/chrome/test/data/webui/signin/profile_picker_main_view_test.ts
+index 6d0c29b..5b5c8cd 100644
+--- a/chrome/test/data/webui/signin/profile_picker_main_view_test.ts
++++ b/chrome/test/data/webui/signin/profile_picker_main_view_test.ts
+@@ -86,5 +86,5 @@ suite('ProfilePickerMainViewTest', function() {
+     // Any load time data manipulated by the tests needs to be reset here.
+     loadTimeData.overrideValues({
+-      isGuestModeEnabled: true,
++      // Tangent: Guest load-time fixture deleted.
+       isProfileCreationAllowed: true,
+       isAskOnStartupAllowed: true,
+@@ -168,12 +168,7 @@ suite('ProfilePickerMainViewTest', function() {
+     await verifyProfileCard(
+         profiles, mainViewElement.shadowRoot.querySelectorAll('profile-card'));
+-    // Browse as guest.
+-    assertTrue(isVisible(mainViewElement.$.browseAsGuestButton));
++    // Tangent: Guest picker exercise deleted.
+     // Add profile
+     assertTrue(isVisible(mainViewElement.$.addProfile));
+-    mainViewElement.$.browseAsGuestButton.click();
+-    await browserProxy.whenCalled('launchGuestProfile');
+-    webUIListenerCallback('reset-picker-buttons');
+-    await microtasksFinished();
+     // Ask when chrome opens.
+     mainViewElement.$.askOnStartup.click();
+@@ -243,14 +238,5 @@ suite('ProfilePickerMainViewTest', function() {
+   });
+ 
+-  test('GuestModeDisabled', async function() {
+-    loadTimeData.overrideValues({
+-      isGuestModeEnabled: false,
+-    });
+-    resetTest();
+-    assertFalse(isVisible(mainViewElement.$.browseAsGuestButton));
+-    await browserProxy.whenCalled('initializeMainView');
+-    await simulateProfilesListChanged(generateProfilesList(2));
+-    assertFalse(isVisible(mainViewElement.$.browseAsGuestButton));
+-  });
++  // Tangent: Guest-disabled picker test deleted with the entry.
+ 
+   test('ProfileCreationNotAllowed', async function() {
+diff --git a/chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts b/chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts
+index a096a05..a5419db 100644
+--- a/chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts
++++ b/chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts
+@@ -15,5 +15,5 @@ export class TestManageProfilesBrowserProxy extends TestBrowserProxy implements
+     super([
+       'initializeMainView',
+-      'launchGuestProfile',
++      // Tangent: Guest proxy fixture deleted.
+       'openManageProfileSettingsSubPage',
+       'launchSelectedProfile',
+@@ -77,7 +77,5 @@ export class TestManageProfilesBrowserProxy extends TestBrowserProxy implements
+   }
+ 
+-  launchGuestProfile() {
+-    this.methodCalled('launchGuestProfile');
+-  }
++  // Tangent: Guest proxy test implementation deleted.
+ 
+   openManageProfileSettingsSubPage(profilePath: string) {
+diff --git a/components/autofill/core/common/autofill_debug_features.cc b/components/autofill/core/common/autofill_debug_features.cc
+index d1e35c2..b7457e1 100644
+--- a/components/autofill/core/common/autofill_debug_features.cc
++++ b/components/autofill/core/common/autofill_debug_features.cc
+@@ -136,5 +136,7 @@ BASE_FEATURE_PARAM(std::string,
+ // "upload" resources.
+ // i.e., https://other.autofill.server:port/tbproxy/af/
+-BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_ENABLED_BY_DEFAULT);
++// Tangent: forms are not described to Google's Autofill server
++// (docs/network.md).
++BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // When set to a non-zero value, the value is attached as an experiment ID to

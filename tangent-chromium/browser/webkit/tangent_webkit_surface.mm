@@ -11,18 +11,31 @@
 #include <cmath>
 #include <utility>
 
+#include "base/barrier_closure.h"
 #include "base/check_is_test.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/storage_partition.h"
 #include "net/base/apple/url_conversions.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_constants.h"
+#include "net/cookies/cookie_options.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "skia/ext/skia_utils_mac.h"
 #include "tangent/browser/webkit/tangent_webkit_data_stores.h"
 #include "tangent/browser/webkit/tangent_webkit_loader.h"
+#include "url/origin.h"
 
 // The WebKit API this file calls, declared locally. Its headers are not
 // imported: a module import can autolink the framework, and no Tangent target
@@ -80,6 +93,17 @@ NSString* const kMediaStateScript =
 
 @protocol TangentWKContentWorldClass <NSObject>
 + (id)worldWithName:(NSString*)name;
++ (id)pageWorld;
+@end
+
+@protocol TangentWKHTTPCookieStore <NSObject>
+- (void)getAllCookies:(void (^)(NSArray<NSHTTPCookie*>*))completionHandler;
+- (void)setCookie:(NSHTTPCookie*)cookie
+    completionHandler:(void (^)(void))completionHandler;
+@end
+
+@protocol TangentWKWebsiteDataStore <NSObject>
+- (id<TangentWKHTTPCookieStore>)httpCookieStore;
 @end
 
 @protocol TangentWKUserScript <NSObject>
@@ -124,6 +148,8 @@ NSString* const kMediaStateScript =
     (void (^)(void))completionHandler;
 - (void)closeAllMediaPresentationsWithCompletionHandler:
     (void (^)(void))completionHandler;
+- (void)evaluateJavaScript:(NSString*)javaScriptString
+         completionHandler:(void (^)(id, NSError*))completionHandler;
 // Private; every call is guarded with -respondsToSelector:.
 - (void)_setPageMuted:(NSUInteger)state;
 - (NSUInteger)_mediaMutedState;
@@ -707,7 +733,312 @@ struct TangentWebKitSurface::ObjCStorage {
   TangentWebKitSurfaceView* __strong view;
   TangentWebKitSurfaceBridge* __strong bridge;
   NSView* __strong web_view;
+  NSObject* __strong data_store;
 };
+
+TangentWebKitSurface::StorageHandoff::StorageHandoff() = default;
+TangentWebKitSurface::StorageHandoff::StorageHandoff(const StorageHandoff&) =
+    default;
+TangentWebKitSurface::StorageHandoff::StorageHandoff(StorageHandoff&&) =
+    default;
+TangentWebKitSurface::StorageHandoff&
+TangentWebKitSurface::StorageHandoff::operator=(const StorageHandoff&) =
+    default;
+TangentWebKitSurface::StorageHandoff&
+TangentWebKitSurface::StorageHandoff::operator=(StorageHandoff&&) = default;
+TangentWebKitSurface::StorageHandoff::~StorageHandoff() = default;
+
+namespace {
+
+constexpr base::TimeDelta kCookieSeedTimeout = base::Milliseconds(400);
+constexpr base::TimeDelta kExportHandoffTimeout = base::Milliseconds(350);
+constexpr size_t kMaxStorageHandoffBytes = 512 * 1024;
+
+std::string RegistrableSiteKey(const GURL& url) {
+  if (!url.is_valid() || !url.has_host()) {
+    return std::string();
+  }
+  std::string registrable =
+      net::registry_controlled_domains::GetDomainAndRegistry(
+          url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  if (!registrable.empty()) {
+    return base::ToLowerASCII(registrable);
+  }
+  return base::ToLowerASCII(url.host());
+}
+
+bool CookieDomainMatchesSite(std::string_view cookie_domain,
+                             std::string_view site_key) {
+  if (cookie_domain.empty() || site_key.empty()) {
+    return false;
+  }
+  std::string normalized = base::ToLowerASCII(cookie_domain);
+  while (!normalized.empty() && normalized.front() == '.') {
+    normalized.erase(normalized.begin());
+  }
+  if (normalized == site_key) {
+    return true;
+  }
+  if (normalized.size() <= site_key.size()) {
+    return false;
+  }
+  const size_t prefix_len = normalized.size() - site_key.size();
+  return normalized[prefix_len - 1] == '.' &&
+         normalized.compare(prefix_len, site_key.size(), site_key) == 0;
+}
+
+NSHTTPCookie* CanonicalCookieToNSHTTPCookie(
+    const net::CanonicalCookie& cookie) {
+  if (cookie.Name().empty() || cookie.Domain().empty()) {
+    return nil;
+  }
+  NSMutableDictionary<NSHTTPCookiePropertyKey, id>* props =
+      [NSMutableDictionary dictionary];
+  props[NSHTTPCookieName] = base::SysUTF8ToNSString(cookie.Name());
+  props[NSHTTPCookieValue] = base::SysUTF8ToNSString(cookie.Value());
+  props[NSHTTPCookiePath] = base::SysUTF8ToNSString(
+      cookie.Path().empty() ? std::string("/") : cookie.Path());
+  if (cookie.IsDomainCookie()) {
+    props[NSHTTPCookieDomain] = base::SysUTF8ToNSString(cookie.Domain());
+  } else {
+    // Host-only cookies use OriginURL (not Domain) so Foundation preserves
+    // host-only semantics (required for __Host- cookies).
+    const std::string origin_str = base::StrCat(
+        {cookie.SecureAttribute() ? "https://" : "http://", cookie.Domain()});
+    NSURL* origin_url =
+        [NSURL URLWithString:base::SysUTF8ToNSString(origin_str)];
+    if (!origin_url) {
+      return nil;
+    }
+    props[NSHTTPCookieOriginURL] = origin_url;
+  }
+  if (cookie.IsPersistent() && !cookie.ExpiryDate().is_null()) {
+    props[NSHTTPCookieExpires] = [NSDate
+        dateWithTimeIntervalSince1970:cookie.ExpiryDate()
+                                          .InSecondsFSinceUnixEpoch()];
+  } else {
+    props[NSHTTPCookieDiscard] = @"TRUE";
+  }
+  if (cookie.SecureAttribute()) {
+    props[NSHTTPCookieSecure] = @"TRUE";
+  }
+  if (cookie.IsHttpOnly()) {
+    // Foundation's documented property key for HttpOnly cookies.
+    props[@"HttpOnly"] = @"TRUE";
+  }
+  switch (cookie.SameSite()) {
+    case net::CookieSameSite::LAX_MODE:
+      props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteLax;
+      break;
+    case net::CookieSameSite::STRICT_MODE:
+      props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteStrict;
+      break;
+    case net::CookieSameSite::NO_RESTRICTION:
+    case net::CookieSameSite::UNSPECIFIED:
+      break;
+  }
+  return [NSHTTPCookie cookieWithProperties:props];
+}
+
+std::unique_ptr<net::CanonicalCookie> NSHTTPCookieToCanonicalCookie(
+    NSHTTPCookie* cookie,
+    GURL* out_source_url) {
+  if (!cookie) {
+    return nullptr;
+  }
+  const std::string name = base::SysNSStringToUTF8(cookie.name ?: @"");
+  const std::string value = base::SysNSStringToUTF8(cookie.value ?: @"");
+  const std::string raw_domain = base::SysNSStringToUTF8(cookie.domain ?: @"");
+  const std::string path = base::SysNSStringToUTF8(
+      (cookie.path && cookie.path.length > 0) ? cookie.path : @"/");
+  if (name.empty() || raw_domain.empty()) {
+    return nullptr;
+  }
+  const bool is_domain_cookie = raw_domain.front() == '.';
+  const std::string host =
+      is_domain_cookie ? raw_domain.substr(1) : raw_domain;
+  if (host.empty()) {
+    return nullptr;
+  }
+  const bool secure = cookie.isSecure;
+  const bool http_only = cookie.isHTTPOnly;
+  const GURL source_url(
+      base::StrCat({secure ? "https://" : "http://", host, path}));
+  if (!source_url.is_valid()) {
+    return nullptr;
+  }
+  const base::Time now = base::Time::Now();
+  base::Time expiry;
+  if (!cookie.isSessionOnly && cookie.expiresDate) {
+    expiry = base::Time::FromSecondsSinceUnixEpoch(
+        cookie.expiresDate.timeIntervalSince1970);
+  }
+  net::CookieSameSite same_site = net::CookieSameSite::UNSPECIFIED;
+  NSHTTPCookieStringPolicy policy = cookie.sameSitePolicy;
+  if (policy) {
+    if ([policy isEqualToString:NSHTTPCookieSameSiteStrict]) {
+      same_site = net::CookieSameSite::STRICT_MODE;
+    } else if ([policy isEqualToString:NSHTTPCookieSameSiteLax]) {
+      same_site = net::CookieSameSite::LAX_MODE;
+    }
+  }
+  // Pass empty domain for host-only cookies so Chromium binds the cookie to
+  // source_url.host() and accepts __Host- prefixed cookies.
+  const std::string canonical_domain =
+      is_domain_cookie ? raw_domain : std::string();
+  std::unique_ptr<net::CanonicalCookie> canonical =
+      net::CanonicalCookie::CreateSanitizedCookie(
+          source_url, name, value, canonical_domain, path, now, expiry, now,
+          secure, http_only, same_site, net::COOKIE_PRIORITY_DEFAULT,
+          /*partition_key=*/std::nullopt, /*status=*/nullptr);
+  if (canonical && out_source_url) {
+    *out_source_url = source_url;
+  }
+  return canonical;
+}
+
+id<TangentWKHTTPCookieStore> CookieStoreOf(NSObject* data_store) {
+  if (!data_store ||
+      ![data_store respondsToSelector:@selector(httpCookieStore)]) {
+    return nil;
+  }
+  id store = [(id<TangentWKWebsiteDataStore>)data_store httpCookieStore];
+  if (!store || ![store respondsToSelector:@selector(getAllCookies:)] ||
+      ![store respondsToSelector:@selector(setCookie:completionHandler:)]) {
+    return nil;
+  }
+  return (id<TangentWKHTTPCookieStore>)store;
+}
+
+}  // namespace
+
+// static
+std::string TangentWebKitSurface::BuildStorageExtractScript() {
+  return base::StringPrintf(
+      "(() => {"
+      "  const MAX = %zu;"
+      "  let bytes = 0;"
+      "  const dump = (store) => {"
+      "    const out = [];"
+      "    try {"
+      "      for (let i = 0; i < store.length; i++) {"
+      "        const k = store.key(i);"
+      "        const v = store.getItem(k);"
+      "        if (typeof k !== 'string' || typeof v !== 'string') continue;"
+      "        if (bytes + k.length + v.length > MAX) break;"
+      "        bytes += k.length + v.length;"
+      "        out.push([k, v]);"
+      "      }"
+      "    } catch (e) {}"
+      "    return out;"
+      "  };"
+      "  try {"
+      "    return JSON.stringify({"
+      "      origin: window.location.origin,"
+      "      local: dump(window.localStorage),"
+      "      session: dump(window.sessionStorage)"
+      "    });"
+      "  } catch (e) { return ''; }"
+      "})();",
+      kMaxStorageHandoffBytes);
+}
+
+// static
+std::optional<TangentWebKitSurface::StorageHandoff>
+TangentWebKitSurface::ParseStorageHandoffJson(std::string_view json) {
+  if (json.empty() || json.size() > kMaxStorageHandoffBytes * 2) {
+    return std::nullopt;
+  }
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+  if (!parsed || !parsed->is_dict()) {
+    return std::nullopt;
+  }
+  const base::DictValue& dict = parsed->GetDict();
+  const std::string* origin = dict.FindString("origin");
+  if (!origin || origin->empty() || *origin == "null") {
+    return std::nullopt;
+  }
+  StorageHandoff handoff;
+  handoff.origin = *origin;
+  size_t total_bytes = 0;
+  auto read_pairs = [&](const char* key,
+                        std::vector<std::pair<std::string, std::string>>* out) {
+    const base::ListValue* list = dict.FindList(key);
+    if (!list) {
+      return;
+    }
+    for (const base::Value& entry : *list) {
+      if (!entry.is_list() || entry.GetList().size() != 2) {
+        continue;
+      }
+      const std::string* k = entry.GetList()[0].GetIfString();
+      const std::string* v = entry.GetList()[1].GetIfString();
+      if (!k || !v) {
+        continue;
+      }
+      if (total_bytes + k->size() + v->size() > kMaxStorageHandoffBytes) {
+        break;
+      }
+      total_bytes += k->size() + v->size();
+      out->emplace_back(*k, *v);
+    }
+  };
+  read_pairs("local", &handoff.local_storage);
+  read_pairs("session", &handoff.session_storage);
+  if (handoff.empty()) {
+    return std::nullopt;
+  }
+  return handoff;
+}
+
+// static
+std::string TangentWebKitSurface::BuildStorageInjectScript(
+    const StorageHandoff& handoff) {
+  base::DictValue root;
+  root.Set("origin", handoff.origin);
+  auto write_pairs =
+      [](const std::vector<std::pair<std::string, std::string>>& pairs) {
+        base::ListValue list;
+        for (const auto& [k, v] : pairs) {
+          base::ListValue pair;
+          pair.Append(k);
+          pair.Append(v);
+          list.Append(std::move(pair));
+        }
+        return list;
+      };
+  root.Set("local", write_pairs(handoff.local_storage));
+  root.Set("session", write_pairs(handoff.session_storage));
+  std::optional<std::string> payload = base::WriteJson(root);
+  if (!payload) {
+    return std::string();
+  }
+  // Double-encode as a JSON string literal and pass to JSON.parse so line
+  // separators (U+2028/U+2029) or script-closing sequences can never break JS.
+  std::optional<std::string> encoded_string =
+      base::WriteJson(base::Value(*payload));
+  if (!encoded_string) {
+    return std::string();
+  }
+  return base::StrCat(
+      {"(() => {"
+       "  try {"
+       "    const data = JSON.parse(",
+       *encoded_string,
+       ");"
+       "    if (window.location.origin !== data.origin) return;"
+       "    if (window.__tangentHandoffApplied === data.origin) return;"
+       "    window.__tangentHandoffApplied = data.origin;"
+       "    for (const [k, v] of data.local) {"
+       "      try { window.localStorage.setItem(k, v); } catch (e) {}"
+       "    }"
+       "    for (const [k, v] of data.session) {"
+       "      try { window.sessionStorage.setItem(k, v); } catch (e) {}"
+       "    }"
+       "  } catch (e) {}"
+       "})();"});
+}
 
 // static
 void TangentWebKitSurface::SetAlertsSuppressedForTesting(bool suppressed) {
@@ -759,11 +1090,14 @@ gfx::NativeView TangentWebKitSurface::native_view() const {
   return gfx::NativeView(objc_->view);
 }
 
-void TangentWebKitSurface::Start(const GURL& url) {
+void TangentWebKitSurface::Start(
+    const GURL& url,
+    std::optional<StorageHandoff> handoff_storage) {
   if (!EnsureWebKitLoaded()) {
     OnLoadFailed("WebKit isn't available on this Mac.");
     return;
   }
+  pending_handoff_storage_ = std::move(handoff_storage);
   AcquireWebKitDataStore(
       profile_,
       base::BindOnce(
@@ -807,6 +1141,7 @@ void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
     OnLoadFailed("This profile's WebKit storage isn't available.");
     return;
   }
+  objc_->data_store = store;
   id<TangentWKConfiguration> configuration =
       [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
   [configuration setWebsiteDataStore:store];
@@ -834,6 +1169,26 @@ void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
                       contentWorld:world
                               name:kMediaStateMessage];
 
+  // Best-effort same-origin localStorage/sessionStorage seed from Chromium.
+  if (pending_handoff_storage_ && !pending_handoff_storage_->empty() &&
+      pending_handoff_storage_->origin == url::Origin::Create(url).Serialize()) {
+    const std::string inject_js =
+        BuildStorageInjectScript(*pending_handoff_storage_);
+    Class<TangentWKContentWorldClass> world_class =
+        NSClassFromString(@"WKContentWorld");
+    if (!inject_js.empty() &&
+        [world_class respondsToSelector:@selector(pageWorld)]) {
+      id<TangentWKUserScript> storage_script =
+          [[NSClassFromString(@"WKUserScript") alloc]
+                initWithSource:base::SysUTF8ToNSString(inject_js)
+                 injectionTime:kWKUserScriptInjectionTimeAtDocumentStart
+              forMainFrameOnly:YES
+                inContentWorld:[world_class pageWorld]];
+      [content addUserScript:storage_script];
+    }
+  }
+  pending_handoff_storage_.reset();
+
   NSView* web_view = (NSView*)[[NSClassFromString(@"WKWebView") alloc]
       initWithFrame:objc_->view.bounds
       configuration:configuration];
@@ -847,7 +1202,249 @@ void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
   [web setUIDelegate:objc_->bridge];
   [objc_->bridge observeWebView:objc_->web_view];
   [objc_->view adoptWebView:objc_->web_view];
-  Load(url);
+  SyncCookiesFromChromiumAndLoad(url);
+}
+
+void TangentWebKitSurface::SyncCookiesFromChromiumAndLoad(const GURL& url) {
+  const std::string site_key = RegistrableSiteKey(url);
+  id<TangentWKHTTPCookieStore> wk_cookies = CookieStoreOf(objc_->data_store);
+  content::StoragePartition* partition =
+      profile_ ? profile_->GetDefaultStoragePartition() : nullptr;
+  network::mojom::CookieManager* cookie_manager =
+      partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
+  if (site_key.empty() || !wk_cookies || !cookie_manager) {
+    Load(url);
+    return;
+  }
+
+  struct SeedGate {
+    bool loaded = false;
+    base::WeakPtr<TangentWebKitSurface> surface;
+    GURL url;
+    void Finish() {
+      if (loaded) {
+        return;
+      }
+      loaded = true;
+      if (surface) {
+        surface->Load(url);
+      }
+    }
+  };
+  auto gate = std::make_shared<SeedGate>();
+  gate->surface = weak_factory_.GetWeakPtr();
+  gate->url = url;
+
+  scoped_refptr<base::SequencedTaskRunner> task_runner =
+      base::SequencedTaskRunner::GetCurrentDefault();
+  task_runner->PostDelayedTask(
+      FROM_HERE, base::BindOnce([](std::shared_ptr<SeedGate> g) { g->Finish(); },
+                                gate),
+      kCookieSeedTimeout);
+
+  cookie_manager->GetAllCookies(base::BindOnce(
+      [](std::shared_ptr<SeedGate> gate,
+         scoped_refptr<base::SequencedTaskRunner> task_runner,
+         std::string site_key,
+         const net::CookieList& cookies) {
+        if (gate->loaded || !gate->surface) {
+          return;
+        }
+        id<TangentWKHTTPCookieStore> wk_cookies =
+            CookieStoreOf(gate->surface->objc_->data_store);
+        if (!wk_cookies) {
+          gate->Finish();
+          return;
+        }
+        NSMutableArray<NSHTTPCookie*>* to_set = [NSMutableArray array];
+        for (const net::CanonicalCookie& cookie : cookies) {
+          if (!CookieDomainMatchesSite(cookie.Domain(), site_key)) {
+            continue;
+          }
+          if (NSHTTPCookie* ns_cookie = CanonicalCookieToNSHTTPCookie(cookie)) {
+            [to_set addObject:ns_cookie];
+          }
+        }
+        if (to_set.count == 0) {
+          gate->Finish();
+          return;
+        }
+        auto remaining = std::make_shared<size_t>(to_set.count);
+        for (NSHTTPCookie* ns_cookie in to_set) {
+          [wk_cookies setCookie:ns_cookie
+              completionHandler:^{
+                task_runner->PostTask(
+                    FROM_HERE,
+                    base::BindOnce(
+                        [](std::shared_ptr<SeedGate> g,
+                           std::shared_ptr<size_t> rem) {
+                          if (*rem > 0) {
+                            --(*rem);
+                          }
+                          if (*rem == 0) {
+                            g->Finish();
+                          }
+                        },
+                        gate, remaining));
+              }];
+        }
+      },
+      gate, task_runner, site_key));
+}
+
+void TangentWebKitSurface::ExportSessionToChromium(
+    const GURL& target_url,
+    ExportSessionCallback callback) {
+  if (!callback) {
+    return;
+  }
+  const GURL active_url = facts_.url.is_valid() ? facts_.url : target_url;
+  const std::string primary_key = RegistrableSiteKey(active_url);
+  const std::string target_key = RegistrableSiteKey(target_url);
+  id<TangentWKHTTPCookieStore> wk_cookies = CookieStoreOf(objc_->data_store);
+  content::StoragePartition* partition =
+      profile_ ? profile_->GetDefaultStoragePartition() : nullptr;
+  network::mojom::CookieManager* cookie_manager =
+      partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
+
+  struct ExportState {
+    bool finished = false;
+    bool cookies_done = false;
+    bool storage_done = false;
+    std::optional<StorageHandoff> storage;
+    ExportSessionCallback callback;
+
+    void MaybeFinish() {
+      if (finished || !cookies_done || !storage_done) {
+        return;
+      }
+      FinishNow();
+    }
+    void FinishNow() {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      if (callback) {
+        std::move(callback).Run(std::move(storage));
+      }
+    }
+  };
+
+  auto state = std::make_shared<ExportState>();
+  state->callback = std::move(callback);
+  scoped_refptr<base::SequencedTaskRunner> task_runner =
+      base::SequencedTaskRunner::GetCurrentDefault();
+
+  const bool do_cookies =
+      wk_cookies && cookie_manager &&
+      (!primary_key.empty() || !target_key.empty());
+  const bool do_storage =
+      objc_->web_view &&
+      [objc_->web_view
+          respondsToSelector:@selector(evaluateJavaScript:completionHandler:)];
+
+  if (!do_cookies && !do_storage) {
+    state->FinishNow();
+    return;
+  }
+  state->cookies_done = !do_cookies;
+  state->storage_done = !do_storage;
+
+  task_runner->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce([](std::shared_ptr<ExportState> s) { s->FinishNow(); },
+                     state),
+      kExportHandoffTimeout);
+
+  if (do_cookies) {
+    base::WeakPtr<TangentWebKitSurface> weak_self = weak_factory_.GetWeakPtr();
+    [wk_cookies getAllCookies:^(NSArray<NSHTTPCookie*>* cookies) {
+      // Snapshot the matching NSHTTPCookies into CanonicalCookies right here
+      // while ARC owns the array, then write through CookieManager on sequence.
+      struct ConvertedCookie {
+        std::unique_ptr<net::CanonicalCookie> cookie;
+        GURL source_url;
+      };
+      std::vector<ConvertedCookie> to_write;
+      for (NSHTTPCookie* ns_cookie in cookies) {
+        const std::string domain =
+            base::SysNSStringToUTF8(ns_cookie.domain ?: @"");
+        if (!CookieDomainMatchesSite(domain, primary_key) &&
+            !CookieDomainMatchesSite(domain, target_key)) {
+          continue;
+        }
+        GURL source_url;
+        if (auto canonical =
+                NSHTTPCookieToCanonicalCookie(ns_cookie, &source_url)) {
+          to_write.push_back({std::move(canonical), std::move(source_url)});
+        }
+      }
+      task_runner->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](base::WeakPtr<TangentWebKitSurface> surface,
+                 std::shared_ptr<ExportState> s,
+                 std::vector<ConvertedCookie> items) {
+                if (s->finished || !surface || !surface->profile_ ||
+                    items.empty()) {
+                  s->cookies_done = true;
+                  s->MaybeFinish();
+                  return;
+                }
+                content::StoragePartition* part =
+                    surface->profile_->GetDefaultStoragePartition();
+                network::mojom::CookieManager* mgr =
+                    part ? part->GetCookieManagerForBrowserProcess() : nullptr;
+                if (!mgr) {
+                  s->cookies_done = true;
+                  s->MaybeFinish();
+                  return;
+                }
+                base::RepeatingClosure barrier = base::BarrierClosure(
+                    items.size(),
+                    base::BindOnce(
+                        [](std::shared_ptr<ExportState> st) {
+                          st->cookies_done = true;
+                          st->MaybeFinish();
+                        },
+                        s));
+                net::CookieOptions options =
+                    net::CookieOptions::MakeAllInclusive();
+                for (auto& item : items) {
+                  mgr->SetCanonicalCookie(
+                      *item.cookie, item.source_url, options,
+                      base::BindOnce(
+                          [](base::RepeatingClosure done,
+                             net::CookieAccessResult) { done.Run(); },
+                          barrier));
+                }
+              },
+              weak_self, state, std::move(to_write)));
+    }];
+  }
+
+  if (do_storage) {
+    NSString* js = base::SysUTF8ToNSString(BuildStorageExtractScript());
+    [AsWebView(objc_->web_view) evaluateJavaScript:js
+                                 completionHandler:^(id result, NSError* err) {
+      std::optional<StorageHandoff> extracted;
+      if (!err && [result isKindOfClass:[NSString class]]) {
+        extracted =
+            ParseStorageHandoffJson(base::SysNSStringToUTF8((NSString*)result));
+      }
+      task_runner->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](std::shared_ptr<ExportState> s,
+                 std::optional<StorageHandoff> handoff) {
+                s->storage = std::move(handoff);
+                s->storage_done = true;
+                s->MaybeFinish();
+              },
+              state, std::move(extracted)));
+    }];
+  }
 }
 
 void TangentWebKitSurface::Load(const GURL& url) {

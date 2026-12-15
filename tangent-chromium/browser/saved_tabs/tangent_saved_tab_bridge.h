@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
@@ -100,7 +101,7 @@ class TangentSavedTabBridge final
     bool is_folder = false;
     // Nesting depth within the walked space folder (0 = direct child).
     int depth = 0;
-    // `tangent.icon` for folder rows. Same grammar as spaces: emoji or a
+    // `tangent.icon` for saved rows. Same grammar as spaces: emoji or a
     // namespaced vector id such as `phosphor:folder`.
     std::string icon;
     // Folder rows only: the folder is a well-formed SAVED SPLIT
@@ -320,9 +321,9 @@ class TangentSavedTabBridge final
                                           const base::Uuid& folder_id) const;
 
   // Writes BookmarkNode meta_info `tangent.icon` (empty removes it).
-  bool SetFolderIcon(const base::Uuid& space_id,
-                     const base::Uuid& folder_id,
-                     const std::string& icon);
+  bool SetNodeIcon(const base::Uuid& space_id,
+                   const base::Uuid& saved_id,
+                   const std::string& icon);
 
   // Updates the pinned URL of a saved tab or favorite node.
   bool SetNodeUrl(const base::Uuid& space_id,
@@ -472,8 +473,7 @@ class TangentSavedTabBridge final
   };
 
   struct ImportReceipt {
-    // The folder the import made in the space; invalid when there was nothing
-    // to import.
+    // The new space import folder or the profile’s Favorites folder.
     base::Uuid folder_id;
     size_t visible_rows = 0;
     size_t overflow_rows = 0;
@@ -492,6 +492,12 @@ class TangentSavedTabBridge final
       const std::u16string& folder_title,
       const std::vector<ImportedItem>& visible,
       const std::vector<ImportedItem>& overflow);
+  // Append unloaded tiles to this profile in source order, skipping URLs
+  // already represented in Favorites. Uses the same grouped import and
+  // rollback as space imports. No space or live tab is required.
+  std::optional<ImportReceipt> ImportFavoriteTiles(
+      const std::vector<ImportedItem>& items);
+
   // Makes the next import fail after writing `items` of its items.
   void FailNextImportAfterForTesting(size_t items);
 
@@ -564,6 +570,10 @@ class TangentSavedTabBridge final
 
   // The effect of ImportBookmarks. Every node it creates whose removal would
   // undo it is appended to `created`, outermost first.
+  std::optional<ImportReceipt> RunImport(
+      base::FunctionRef<std::optional<ImportReceipt>(std::vector<base::Uuid>*)>
+          write);
+  bool MayWriteImportItem();
   std::optional<ImportReceipt> WriteImport(
       const base::Uuid& space_id,
       const std::string& space_name,

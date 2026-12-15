@@ -208,16 +208,59 @@ fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
 }
 
 #[test]
+fn favorites_drop_targets_follow_the_sidebar_url_bar() {
+    for label in ["Saved 400", "Saved 407"] {
+        let mut cx = SecantDriver::mount_product(|state| {
+            seed(state);
+            state.sidebar_url_bar = true;
+            state.sidebar_width = crate::ui_types::px(322.0);
+            state.saved_tabs = (0..8).map(|i| {
+                let mut tile = super::folder_motion_tests::saved(400 + i, false, 0);
+                tile.is_favorite = true;
+                tile.favorite_index = i as u32;
+                tile
+            }).collect();
+        });
+        let [_, x, y, _] = row(&mut cx, "Tab 1");
+        let [_, tx, ty, _] = row(&mut cx, label);
+        carry(&mut cx, (x, y), (tx, ty));
+        let [_, top, _, height] = cx.rect_of_key("favorites-well").unwrap_or_else(|| panic!("no well over {label} at {ty}"));
+        assert!((top..=top + height).contains(&ty), "well at {top} misses {label} at {ty}");
+        take_events();
+        cx.mouse(1, tx, ty, 0, 0, 1);
+        let events = take_events();
+        assert!(events.iter().any(|e| e.contains("tab_favorite_set") && e.contains(r#""favorite":true"#)), "{events:?}");
+    }
+}
+
+#[test]
 fn dragging_a_tab_to_the_top_of_an_empty_favorites_space_opens_the_well() {
+    // 1. Default state: the dismissible empty-favorites card is already present
+    //    at the top of the sidebar and accepts a dragged tab directly.
+    crate::state::set_favorites_hint_dismissed(false);
     let mut cx = SecantDriver::mount_product(seed);
     let [_, x, y, _] = row(&mut cx, "Tab 1");
-    // Push the tab to its ceiling under the traffic lights (pointer near y = 59).
+    carry(&mut cx, (x, y), (x, 59.0));
+    assert!(cx.rect_of_key("favorites-empty-card").is_some(), "empty favourites card takes the drop");
+    take_events();
+    cx.mouse(1, x, 59.0, 0, 0, 1);
+    let events = take_events();
+    assert!(events.iter().any(|json| json.contains(r#""type":"tab_favorite_set""#) && json.contains(r#""favorite":true"#)), "promoted to favourite via empty card: {events:#?}");
+
+    // 2. Once the hint card is dismissed, pushing a dragged tab to the ceiling
+    //    under the traffic lights opens the dynamic favourites drop well.
+    let mut cx = SecantDriver::mount_product(|state| {
+        seed(state);
+        crate::state::set_favorites_hint_dismissed(true);
+    });
+    let [_, x, y, _] = row(&mut cx, "Tab 1");
     carry(&mut cx, (x, y), (x, 59.0));
     assert!(cx.rect_of_key("favorites-well").is_some(), "favourites well opens when dragged to the ceiling");
     take_events();
     cx.mouse(1, x, 59.0, 0, 0, 1);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains(r#""type":"tab_favorite_set""#) && json.contains(r#""favorite":true"#)), "promoted to favourite: {events:#?}");
+    crate::state::set_favorites_hint_dismissed(false);
+    assert!(events.iter().any(|json| json.contains(r#""type":"tab_favorite_set""#) && json.contains(r#""favorite":true"#)), "promoted to favourite via well: {events:#?}");
 }
 
 #[test]

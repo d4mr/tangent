@@ -42,12 +42,14 @@ step 4: key p
 step 5: click Button "Profile"
   took down false, up false
   glass shown
+  claims 1
   names - Button "Profile" collapsed
   names + Button "Profile" expanded
   focus Navigation "Sidebar"
 step 6: click MenuItem "Work"
   took down true, up false
   glass hidden
+  claims 0
   names - Button "Profile" expanded
   names + Button "Profile" collapsed
 step 7: click Button "Create Space"

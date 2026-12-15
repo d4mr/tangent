@@ -13,6 +13,7 @@
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
@@ -301,6 +302,12 @@ public:
   // dialog routing and visibility.
   bool CompleteCarrierAttach(content::WebContents *carrier);
 
+  // Whether the island's Chromium compositor layer should stay hidden while
+  // transitioning to a new tab (waiting for a cold/discarded tab's first paint
+  // or for the compositor to present the new attachment's frame so the old
+  // tab's pixels never linger on screen).
+  bool ShouldHideCompositorForTransition() const;
+
   // The next attachment read-back reports what AppKit would if the island
   // did not show the attached panes (their NSViews parented elsewhere).
   void FailNextAttachmentReadBackForTesting();
@@ -314,6 +321,9 @@ private:
     std::unique_ptr<PaneObserver> observer;
     // Created with `host`; its views are owned by the view tree too.
     std::unique_ptr<PaneStockSurfaces> stock;
+    // True when a cold/discarded Chromium tab was just attached and has not
+    // yet produced its first visually non-empty paint or completed loading.
+    bool awaiting_first_paint = false;
   };
 
   // Saved previous presentation for the both-or-nothing restore.
@@ -360,12 +370,26 @@ private:
   // A pane navigated (e.g., entering or leaving Secant-rendered
   // `tangent://settings`): sync native pane visibility.
   void OnPaneNavigationChanged(content::WebContents *contents);
+  // A cold/discarded pane completed its first visually non-empty paint (or
+  // finished loading): advance the compositor reveal once all attached panes
+  // are ready.
+  void OnPanePainted(content::WebContents *contents);
+
+  bool HasUnpaintedPane() const;
+  void BeginTransitionReveal();
+  void RequestCompositorReveal();
+  void OnPaintFailsafeTimeout();
+  void FinishCompositorReveal(uint64_t expected_generation);
 
   raw_ptr<TangentBrowserView> host_view_;
   std::array<Pane, 2> panes_;
   std::unique_ptr<PeekOverlayPresenter> peek_;
   int active_pane_ = 0;
   double split_ratio_ = 0.5;
+  bool awaiting_compositor_commit_ = false;
+  uint64_t reveal_generation_ = 0;
+  base::OneShotTimer paint_failsafe_timer_;
+  base::OneShotTimer compositor_failsafe_timer_;
   mutable bool fail_next_read_back_for_testing_ = false;
   base::CallbackListSubscription webkit_focus_subscription_;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};

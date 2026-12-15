@@ -1,44 +1,14 @@
-//! Native macOS studio stem audio player for Tangent's first-run onboarding.
-//!
-//! Plays the locked `v6` real-instrument stems embedded directly in the binary
-//! (`assets/audio/onboarding-*.m4a`) via macOS `AVAudioPlayer`:
-//! - Beat 0 (Arrival): `onboarding-hero.m4a` (22.8s, 104 BPM)
-//! - Beats 1-3 (Import / Tone / Home): `onboarding-loop.m4a` (18.46s, 8-bar seamless loop)
-//! - Beat 4 (Handoff): `onboarding-handoff.m4a` (3.8s Fmaj9 resolution chord)
-//! - Micro-SFX (`Detect`, `Theme`, `Unlock`): polyphonic one-shot overlays
-//!
-//! Zero temporary files, zero network calls, zero extra Cargo dependencies.
-//! All failures degrade silently (audio is enhancement, never a blocker).
+//! Embedded first-run score. Muting leaves the playhead running so the
+//! reveal stays in time. Audio failure never blocks interaction.
 
 use super::AudioStemCue;
 
-/// Embedded `v6` onboarding audio stems.
 pub const STEM_HERO: &[u8] = include_bytes!("../../assets/audio/onboarding-hero.m4a");
 pub const STEM_LOOP: &[u8] = include_bytes!("../../assets/audio/onboarding-loop.m4a");
 pub const STEM_HANDOFF: &[u8] = include_bytes!("../../assets/audio/onboarding-handoff.m4a");
-pub const SFX_DETECT: &[u8] = include_bytes!("../../assets/audio/onboarding-sfx-detect.m4a");
-pub const SFX_THEME: &[u8] = include_bytes!("../../assets/audio/onboarding-sfx-theme.m4a");
-pub const SFX_UNLOCK: &[u8] = include_bytes!("../../assets/audio/onboarding-sfx-unlock.m4a");
+const SFX_THEME: &[u8] = include_bytes!("../../assets/audio/onboarding-sfx-theme.m4a");
 
-/// One-shot micro-SFX cues triggered by onboarding interactions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OnboardingSfx {
-    Detect,
-    Theme,
-    Unlock,
-}
-
-impl OnboardingSfx {
-    pub const fn bytes(self) -> &'static [u8] {
-        match self {
-            Self::Detect => SFX_DETECT,
-            Self::Theme => SFX_THEME,
-            Self::Unlock => SFX_UNLOCK,
-        }
-    }
-}
-
-/// Process-local onboarding audio engine.
+/// Window-owned onboarding audio engine.
 #[derive(Default)]
 pub struct OnboardingAudioEngine {
     active_cue: Option<AudioStemCue>,
@@ -57,7 +27,9 @@ impl OnboardingAudioEngine {
 
     /// Transition playback to match the controller's derived `AudioStemCue`.
     /// Idempotent: repeating the same cue is a no-op.
-    pub fn sync_cue(&mut self, cue: AudioStemCue) {
+    pub fn sync_cue(&mut self, cue: AudioStemCue, muted: bool) {
+        #[cfg(target_os = "macos")]
+        self.platform.set_muted(muted);
         if self.active_cue == Some(cue) {
             return;
         }
@@ -66,13 +38,18 @@ impl OnboardingAudioEngine {
         self.platform.transition(cue);
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        #[cfg(target_os = "macos")]
+        self.platform.set_paused(paused);
+    }
+
     /// Play a one-shot micro-SFX if sound is not muted.
-    pub fn play_sfx(&mut self, sfx: OnboardingSfx, muted: bool) {
+    pub fn play_theme(&mut self, muted: bool) {
         if muted {
             return;
         }
         #[cfg(target_os = "macos")]
-        self.platform.play_sfx(sfx);
+        self.platform.play_theme();
     }
 
     /// Stop all active players and release native AVAudioPlayer handles.
@@ -91,9 +68,7 @@ mod macos {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
 
-    use super::{
-        AudioStemCue, OnboardingSfx, STEM_HANDOFF, STEM_HERO, STEM_LOOP,
-    };
+    use super::{AudioStemCue, SFX_THEME, STEM_HANDOFF, STEM_HERO, STEM_LOOP};
 
     const MUSIC_VOLUME: f32 = 0.82;
     const SFX_VOLUME: f32 = 0.72;
@@ -101,6 +76,9 @@ mod macos {
 
     #[derive(Default)]
     pub(super) struct PlatformAudio {
+        muted: bool,
+        paused: bool,
+        resume_music: bool,
         current_music: Option<Retained<AnyObject>>,
         fading_music: Option<Retained<AnyObject>>,
         sfx_player: Option<Retained<AnyObject>>,
@@ -113,12 +91,61 @@ mod macos {
     }
 
     impl PlatformAudio {
+        // Preserve playhead and user mute state across focus changes.
+        // A completed one-shot must never start over when focus returns.
+        pub(super) fn set_paused(&mut self, paused: bool) {
+            if self.paused == paused {
+                return;
+            }
+            self.paused = paused;
+            if paused {
+                for p in [self.sfx_player.take(), self.fading_music.take()]
+                    .into_iter()
+                    .flatten()
+                {
+                    stop_player(&p);
+                }
+                self.resume_music = false;
+                if let Some(player) = &self.current_music {
+                    unsafe {
+                        self.resume_music = msg_send![&**player, isPlaying];
+                        let _: () = msg_send![&**player, pause];
+                    }
+                }
+            } else if self.resume_music {
+                self.resume_music = false;
+                if let Some(player) = &self.current_music {
+                    play_player(player);
+                }
+            }
+        }
+
+        pub(super) fn set_muted(&mut self, muted: bool) {
+            if self.muted == muted {
+                return;
+            }
+            self.muted = muted;
+            if let Some(p) = &self.current_music {
+                set_volume_fade(p, if muted { 0.0 } else { MUSIC_VOLUME }, 0.10);
+            }
+            if muted {
+                if let Some(p) = self.sfx_player.take() {
+                    stop_player(&p);
+                }
+                if let Some(p) = self.fading_music.take() {
+                    stop_player(&p);
+                }
+            }
+        }
+
         pub(super) fn transition(&mut self, cue: AudioStemCue) {
+            let volume = if self.muted { 0.0 } else { MUSIC_VOLUME };
             // Drop any previously-faded player before starting a new transition.
             if let Some(old) = self.fading_music.take() {
                 stop_player(&old);
             }
 
+            self.resume_music = false;
             match cue {
                 AudioStemCue::Silent => {
                     if let Some(curr) = self.current_music.take() {
@@ -129,8 +156,12 @@ mod macos {
                     if let Some(curr) = self.current_music.take() {
                         fade_and_release(curr, &mut self.fading_music, 0.35);
                     }
-                    if let Some(player) = make_player(STEM_HERO, 0, MUSIC_VOLUME) {
-                        play_player(&player);
+                    if let Some(player) = make_player(STEM_HERO, 0, volume) {
+                        if self.paused {
+                            self.resume_music = true;
+                        } else {
+                            play_player(&player);
+                        }
                         self.current_music = Some(player);
                     }
                 }
@@ -139,8 +170,12 @@ mod macos {
                         fade_and_release(curr, &mut self.fading_music, CROSSFADE_SECS);
                     }
                     if let Some(player) = make_player(STEM_LOOP, -1, 0.0) {
-                        play_player(&player);
-                        set_volume_fade(&player, MUSIC_VOLUME, CROSSFADE_SECS);
+                        if self.paused {
+                            self.resume_music = true;
+                        } else {
+                            play_player(&player);
+                        }
+                        set_volume_fade(&player, volume, CROSSFADE_SECS);
                         self.current_music = Some(player);
                     }
                 }
@@ -148,19 +183,26 @@ mod macos {
                     if let Some(curr) = self.current_music.take() {
                         fade_and_release(curr, &mut self.fading_music, 0.45);
                     }
-                    if let Some(player) = make_player(STEM_HANDOFF, 0, MUSIC_VOLUME) {
-                        play_player(&player);
+                    if let Some(player) = make_player(STEM_HANDOFF, 0, volume) {
+                        if self.paused {
+                            self.resume_music = true;
+                        } else {
+                            play_player(&player);
+                        }
                         self.current_music = Some(player);
                     }
                 }
             }
         }
 
-        pub(super) fn play_sfx(&mut self, sfx: OnboardingSfx) {
+        pub(super) fn play_theme(&mut self) {
+            if self.paused {
+                return;
+            }
             if let Some(old) = self.sfx_player.take() {
                 stop_player(&old);
             }
-            if let Some(player) = make_player(sfx.bytes(), 0, SFX_VOLUME) {
+            if let Some(player) = make_player(SFX_THEME, 0, SFX_VOLUME) {
                 play_player(&player);
                 self.sfx_player = Some(player);
             }
@@ -179,7 +221,11 @@ mod macos {
         }
     }
 
-    fn make_player(bytes: &'static [u8], loops: isize, initial_volume: f32) -> Option<Retained<AnyObject>> {
+    fn make_player(
+        bytes: &'static [u8],
+        loops: isize,
+        initial_volume: f32,
+    ) -> Option<Retained<AnyObject>> {
         let ns_data_cls = AnyClass::get(c"NSData")?;
         let av_player_cls = AnyClass::get(c"AVAudioPlayer")?;
 
@@ -215,14 +261,56 @@ mod macos {
         unsafe {
             let _: () = msg_send![&*player, setNumberOfLoops: loops];
             let _: () = msg_send![&*player, setVolume: initial_volume];
-            let _: bool = msg_send![&*player, prepareToPlay];
+            let ready: bool = msg_send![&*player, prepareToPlay];
+            if !ready {
+                return None;
+            }
         }
         Some(player)
     }
 
+    #[test]
+    #[ignore = "requires a macOS audio output"]
+    fn native_stems_prepare_and_play_muted() {
+        for bytes in [STEM_HERO, STEM_LOOP, STEM_HANDOFF, SFX_THEME] {
+            let p = make_player(bytes, 0, 0.0).expect("AVAudioPlayer prepared");
+            play_player(&p);
+            let playing: bool = unsafe { msg_send![&*p, isPlaying] };
+            assert!(playing);
+            stop_player(&p);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a macOS audio output"]
+    fn losing_focus_pauses_music_and_retiring_players() {
+        let mut audio = PlatformAudio::default();
+        audio.set_muted(true);
+        audio.transition(AudioStemCue::Hero);
+        audio.transition(AudioStemCue::Loop);
+        audio.set_paused(true);
+        audio.set_paused(true);
+        assert!(audio.fading_music.is_none());
+        let playing = |audio: &PlatformAudio| -> bool {
+            let player = audio.current_music.as_ref().unwrap();
+            unsafe { msg_send![&**player, isPlaying] }
+        };
+        assert!(!playing(&audio));
+        audio.set_paused(false);
+        assert!(playing(&audio));
+        assert!(audio.muted);
+        audio.set_paused(true);
+        audio.transition(AudioStemCue::Silent);
+        audio.set_paused(false);
+        assert!(audio.current_music.is_none());
+    }
+
     fn play_player(player: &AnyObject) {
         unsafe {
-            let _: bool = msg_send![player, play];
+            let playing: bool = msg_send![player, play];
+            if !playing {
+                log::debug!("Could not start onboarding audio");
+            }
         }
     }
 
@@ -237,6 +325,11 @@ mod macos {
         slot: &mut Option<Retained<AnyObject>>,
         duration_secs: f64,
     ) {
+        // The only indefinite player is the setup loop. Retiring it must
+        // also stop decoding after the current traversal.
+        unsafe {
+            let _: () = msg_send![&*player, setNumberOfLoops: 0isize];
+        }
         set_volume_fade(&player, 0.0, duration_secs);
         *slot = Some(player);
     }
@@ -253,18 +346,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_v6_stems_are_non_empty_m4a_containers() {
+    fn embedded_stems_are_non_empty_m4a_containers() {
         for (name, bytes) in [
             ("hero", STEM_HERO),
             ("loop", STEM_LOOP),
             ("handoff", STEM_HANDOFF),
-            ("sfx-detect", SFX_DETECT),
             ("sfx-theme", SFX_THEME),
-            ("sfx-unlock", SFX_UNLOCK),
         ] {
-            assert!(bytes.len() > 4096, "{name} stem unexpectedly small: {}", bytes.len());
+            assert!(
+                bytes.len() > 4096,
+                "{name} stem unexpectedly small: {}",
+                bytes.len()
+            );
             // ISO BMFF / M4A container carries 'ftyp' at byte offset 4.
-            assert_eq!(&bytes[4..8], b"ftyp", "{name} stem is not a valid M4A container");
+            assert_eq!(
+                &bytes[4..8],
+                b"ftyp",
+                "{name} stem is not a valid M4A container"
+            );
         }
     }
 }

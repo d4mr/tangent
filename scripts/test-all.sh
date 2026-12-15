@@ -40,21 +40,18 @@ run_rust_tests() {
 # Chromium's protocol (docs/agent-endpoint.md). A Chromium repin that adds a
 # command must fail here until the vendored copy, and so the classification
 # test, sees it.
+run_semantic_checks() {
+    "$TANGENT_SCRIPT_DIR/check-semantic.sh" "$TANGENT_SNAPSHOT"
+}
+
 run_cdp_protocol_check() {
     python3 "$TANGENT_PROJECT_ROOT/scripts/vendor-cdp-protocol.py" --check
 }
 
-# Browser tests that assert a frame rate (agent_foundation_browsertest.cc,
-# ExpectForeground). They run serially; see run_full_pyramid.
-FRAME_RATE_BROWSER_TESTS='TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground:TangentAgentFoundationTest.HoldSurvivesOtherSessions'
-# Browser tests that wait on a full page or DevTools-frontend load and so sit
-# nearest the launcher's 45 s per-test timeout under six parallel browsers:
-# 25-35 s each in the six-job batch against
-# 8-10 s alone. In a run made slower by other builds on the machine all four
-# timed out in a stock wait (WaitForLoadStop, WaitForDevToolsWindowLoad) and
-# PRE_PermanentHostsAndTabsRoundTripExact's timeout failed its main test.
-# They run serially, with no timeout raised.
-LOAD_SENSITIVE_BROWSER_TESTS='TangentDevToolsDockTest.ClaimTransferRehomesAfterOldEndpointUnbinds:TangentDevToolsDockTest.ViewportCloseTearsDownDockWithoutFallbackWindow:TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact:TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact:TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs:TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace'
+# The same test selection drives both execution and binary registration checks.
+test_filter() {
+    python3 "$TANGENT_SCRIPT_DIR/check-test-filter.py" --filter "$1"
+}
 
 # The agent endpoint's hostile-input parsers. The fuzz crate compiles only
 # those modules, never GPUI; nightly is required by cargo-fuzz.
@@ -140,19 +137,24 @@ run_full_pyramid() {
     run_signin_surfaces_gate || return $?
     run_webkit_link_gate || return $?
 
+    run_semantic_checks || return $?
+
+    local unit_filter parallel_filter serial_filter
+    unit_filter="$(test_filter unit_tests)" || return $?
+    parallel_filter="$(test_filter tangent_browser_tests)" || return $?
+    serial_filter="$(test_filter serial)" || return $?
     run_test_binary unit_tests \
-        --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*:Peek*:TabListMutation*:ExtensionProxyMetadataCache*:ExtensionRefusal*:FrameClockPolicyTest*' \
+        --gtest_filter="$unit_filter" \
         || return $?
 
     # Six parallel jobs take about half the time of one. Each launcher job has
     # its own temp --user-data-dir.
     # TANGENT_BROWSER_TEST_ARGS (word-split, optional) adds launcher/browser
-    # switches, e.g. "--window-position=X,Y --window-size=W,H" to open the
-    # test windows on an off-screen display instead of in front of the user.
+    # switches. TANGENT_TEST_DISPLAY is handled by test-snapshot.sh.
     local -a browser_test_args=()
     read -r -a browser_test_args <<< "${TANGENT_BROWSER_TEST_ARGS:-}"
     run_test_binary tangent_browser_tests \
-        --gtest_filter="Tangent*:-$FRAME_RATE_BROWSER_TESTS:$LOAD_SENSITIVE_BROWSER_TESTS" \
+        --gtest_filter="$parallel_filter" \
         --test-launcher-jobs=6 \
         ${browser_test_args[@]+"${browser_test_args[@]}"} \
         || return $?
@@ -161,7 +163,7 @@ run_full_pyramid() {
     # run one at a time after the parallel batch, and so do the load-sensitive
     # tests listed above.
     run_test_binary tangent_browser_tests \
-        --gtest_filter="$FRAME_RATE_BROWSER_TESTS:$LOAD_SENSITIVE_BROWSER_TESTS" \
+        --gtest_filter="$serial_filter" \
         --test-launcher-jobs=1 \
         ${browser_test_args[@]+"${browser_test_args[@]}"} \
         || return $?
@@ -197,6 +199,9 @@ run_self_test() {
     run_rust_tests() {
         record_event "rust-tests"
     }
+    run_semantic_checks() {
+        record_event "semantic-checks"
+    }
     run_cdp_protocol_check() {
         record_event "cdp-protocol-check"
     }
@@ -217,6 +222,9 @@ run_self_test() {
     run_signin_surfaces_gate() {
         record_event "signin-surfaces-gate"
     }
+    run_webkit_link_gate() {
+        record_event "webkit-link-gate"
+    }
 
     run_full_pyramid
     local -a expected=(
@@ -230,6 +238,8 @@ run_self_test() {
         "agent-fuzz-smoke"
         "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
         "signin-surfaces-gate"
+        "webkit-link-gate"
+        "semantic-checks"
         "run:unit_tests"
         "run:tangent_browser_tests"
         "run:tangent_browser_tests:serial"
@@ -250,7 +260,9 @@ run_self_test() {
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \
         "signin-surfaces-gate" \
+        "webkit-link-gate" \
         "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
+        "semantic-checks" \
         "run:tangent_browser_tests:serial" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
@@ -260,7 +272,7 @@ run_self_test() {
             return 1
         fi
     done
-    echo "PASS: full pyramid includes both Worker suites, the CDP protocol check, the signin-surfaces gate, and all fuzz smokes, and propagates their failures"
+    echo "PASS: full pyramid includes both Worker suites, the CDP protocol check, the sign-in and WebKit gates, and all fuzz smokes, and propagates their failures"
 }
 
 if [ "${1:-}" = "--self-test" ]; then

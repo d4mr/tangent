@@ -202,7 +202,6 @@ struct SwipeDecisionInputs {
     inert: bool,
     momentum: bool,
     phase: TouchPhase,
-    swipe_live: bool,
     dragging: bool,
     armed_age_ms: Option<u128>,
     scroll_silence_ms: Option<u128>,
@@ -217,7 +216,6 @@ struct SwipeDecisionInputs {
 enum SwipeAction {
     Ignore,
     Arm,
-    Resume,
     Disarm,
     BeginArmed,
     BeginWheel,
@@ -225,7 +223,17 @@ enum SwipeAction {
     Release { disarm: bool },
 }
 
-fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
+/// Native touches keep their axis until lift, even across a pause longer
+/// than the wheel timeout. A horizontal drag is owned by SwipePhase instead.
+#[derive(Default)]
+pub(super) enum SwipeAxis {
+    #[default]
+    Unphased,
+    Pending(f32),
+    Vertical,
+}
+
+fn swipe_decision(axis: &mut SwipeAxis, inputs: SwipeDecisionInputs) -> SwipeAction {
     // Inert release precedes the momentum guard in the production contract:
     // opening an overlay during a drag must never leave the sheet stuck.
     if inputs.inert {
@@ -239,17 +247,22 @@ fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
         return SwipeAction::Ignore;
     }
 
+    let horizontal = inputs.dx.abs() > 1.6 * inputs.dy.abs();
     match inputs.phase {
         TouchPhase::Started => {
-            if inputs.swipe_live {
-                SwipeAction::Resume
+            // Even when a previous sheet is settling, wait for horizontal
+            // intent before catching it. A vertical scroll must stay vertical.
+            *axis = if !horizontal && inputs.dy != 0.0 {
+                SwipeAxis::Vertical
             } else {
-                SwipeAction::Arm
-            }
+                SwipeAxis::Pending(inputs.dx)
+            };
+            SwipeAction::Arm
         }
         // The host transport has no separate cancel (kind 6 is "ended or
         // cancelled"), so a cancelled touch releases exactly like an ended one.
         TouchPhase::Ended | TouchPhase::Cancelled => {
+            *axis = SwipeAxis::Unphased;
             if inputs.dragging {
                 SwipeAction::Release { disarm: true }
             } else {
@@ -257,16 +270,34 @@ fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
             }
         }
         TouchPhase::Moved => {
-            let horizontal = inputs.dx.abs() > inputs.dy.abs() && inputs.dx != 0.0;
+            if inputs.dragging {
+                return SwipeAction::Move;
+            }
+            // Bias diagonal motion toward reading. Ignore tiny horizontal
+            // jitter at finger-down, accumulating deliberate slow swipes.
+            const MIN_TRAVEL: f32 = 5.0;
+            match axis {
+                SwipeAxis::Vertical => return SwipeAction::Ignore,
+                SwipeAxis::Pending(travel) => {
+                    if !horizontal && inputs.dy != 0.0 {
+                        *axis = SwipeAxis::Vertical;
+                        return SwipeAction::Ignore;
+                    }
+                    *travel += inputs.dx;
+                    if travel.abs() < MIN_TRAVEL {
+                        return SwipeAction::Ignore;
+                    }
+                }
+                SwipeAxis::Unphased if inputs.dx.abs() < MIN_TRAVEL => return SwipeAction::Ignore,
+                SwipeAxis::Unphased => {}
+            }
             let armed = inputs
                 .armed_age_ms
                 .is_some_and(|age| age < SWIPE_ARM_TTL_MS);
             let wheel_quiet = inputs
                 .scroll_silence_ms
                 .is_none_or(|silence| silence > WHEEL_QUIET_START_MS);
-            if inputs.dragging {
-                SwipeAction::Move
-            } else if armed && horizontal {
+            if armed && horizontal {
                 SwipeAction::BeginArmed
             } else if wheel_quiet && horizontal {
                 SwipeAction::BeginWheel
@@ -332,11 +363,10 @@ impl BrowserFrame {
             .map(|t| now.duration_since(t).as_millis());
         self.swipe_scroll_last = Some(now);
 
-        let action = swipe_decision(SwipeDecisionInputs {
+        let inputs = SwipeDecisionInputs {
             inert: library_open || fullscreen || draft_presented,
             momentum,
             phase,
-            swipe_live: self.swipe_ui.borrow().is_some(),
             dragging: self.swipe_dragging(),
             armed_age_ms: self
                 .swipe_armed
@@ -344,24 +374,16 @@ impl BrowserFrame {
             scroll_silence_ms,
             dx,
             dy,
-        });
-
-        match action {
+        };
+        match swipe_decision(&mut self.swipe_axis, inputs) {
             SwipeAction::Ignore => {}
             SwipeAction::Arm => {
-                // Fingers down. Do NOT create the gesture yet: MayBegin — folded into the Began kind — fires
-                // whenever fingers merely REST on the pad, including
-                // repeatedly during momentum, and a swipe_ui born with no
-                // movement thrashes the drag-zone gate (START/CLEAR storm in
-                // the debug log). Only a sheet already on screen resumes
-                // immediately (catching a settling sheet keeps its feel);
-                // otherwise ARM, and the first strong-horizontal Moved
-                // begins the gesture.
+                // Fingers down. Do NOT create the gesture yet: MayBegin (folded
+                // into the Began kind) fires whenever fingers merely REST on
+                // the pad, including repeatedly during momentum, and a gesture
+                // born with no movement would switch the window-drag zones off
+                // and on. Wait for horizontal intent.
                 self.swipe_armed = Some(now);
-            }
-            SwipeAction::Resume => {
-                if self.begin_space_swipe(false, crate::frame::anim::reduce_motion()) {
-                }
             }
             SwipeAction::Disarm => {
                 self.swipe_armed = None;
@@ -384,7 +406,11 @@ impl BrowserFrame {
                 // move: begin for real (native-phase path).
                 self.swipe_armed = None;
                 if self.begin_space_swipe(false, crate::frame::anim::reduce_motion()) {
-                    self.apply_swipe_move(dx, now);
+                    let distance = match self.swipe_axis {
+                        SwipeAxis::Pending(travel) => travel,
+                        _ => dx,
+                    };
+                    self.apply_swipe_move(distance, now);
                     self.swipe_clock
                         .ensure_running();
                 }
@@ -772,6 +798,7 @@ mod tests {
         now_ms: u128,
         last_scroll_ms: Option<u128>,
         armed_at_ms: Option<u128>,
+        axis: SwipeAxis,
         live: bool,
         dragging: bool,
         wheel_driven: bool,
@@ -791,17 +818,17 @@ mod tests {
             dy: f32,
         ) -> SwipeAction {
             self.now_ms += gap_ms;
-            let action = swipe_decision(SwipeDecisionInputs {
+            let inputs = SwipeDecisionInputs {
                 inert,
                 momentum,
                 phase,
-                swipe_live: self.live,
                 dragging: self.dragging,
                 armed_age_ms: self.armed_at_ms.map(|armed| self.now_ms - armed),
                 scroll_silence_ms: self.last_scroll_ms.map(|last| self.now_ms - last),
                 dx,
                 dy,
-            });
+            };
+            let action = swipe_decision(&mut self.axis, inputs);
             // Production updates this for every event, including inert and
             // momentum events, before applying the classified effect.
             self.last_scroll_ms = Some(self.now_ms);
@@ -813,12 +840,6 @@ mod tests {
             match action {
                 SwipeAction::Ignore => {}
                 SwipeAction::Arm => self.armed_at_ms = Some(self.now_ms),
-                SwipeAction::Resume => {
-                    self.live = true;
-                    self.dragging = true;
-                    self.wheel_driven = false;
-                    self.last_drag_ms = self.now_ms;
-                }
                 SwipeAction::Disarm => self.armed_at_ms = None,
                 SwipeAction::BeginArmed => {
                     self.armed_at_ms = None;
@@ -869,6 +890,28 @@ mod tests {
     }
 
     // --- phase discipline properties ---------------------------------------
+
+    #[test]
+    fn vertical_scroll_cannot_turn_into_a_swipe_until_lift() {
+        for dy in [-20.0, 20.0] {
+            let mut model = DisciplineModel { live: true, ..Default::default() };
+            model.scroll(0, TouchPhase::Started, false, false, 0.0, 0.0);
+            model.scroll(1, TouchPhase::Moved, false, false, 1.0, 0.0);
+            model.scroll(1, TouchPhase::Moved, false, false, 0.0, dy);
+            for gap in [8, WHEEL_QUIET_START_MS + 1, SWIPE_ARM_TTL_MS + 1] {
+                for dx in [-200.0, 200.0] {
+                    assert_eq!(model.scroll(gap, TouchPhase::Moved, false, false, dx, 0.0), SwipeAction::Ignore);
+                }
+            }
+            assert!(!model.dragging);
+            model.scroll(1, TouchPhase::Ended, false, false, 0.0, 0.0);
+            model.scroll(1, TouchPhase::Started, false, false, 0.0, 0.0);
+            for _ in 0..4 {
+                assert_eq!(model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0), SwipeAction::Ignore);
+            }
+            assert_eq!(model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0), SwipeAction::BeginArmed);
+        }
+    }
 
     #[test]
     fn generated_begins_require_horizontal_nonzero_moved() {

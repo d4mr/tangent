@@ -37,7 +37,7 @@ class SnapshotTest(unittest.TestCase):
         unit.write_text("#!/bin/sh\necho \"unit_tests ran from $0 with $*\"\n")
         unit.chmod(0o755)
         browser = self.build / "tangent_browser_tests"
-        browser.write_text("#!/bin/sh\necho \"browser_tests args: $*\"\n")
+        browser.write_text("#!/bin/sh\necho \"browser_tests display=$SECANT_OFFSCREEN_DISPLAY args: $*\"\n")
         browser.chmod(0o755)
         self.mine = self.make_checkout("mine")
         self.theirs = self.make_checkout("theirs")
@@ -163,10 +163,37 @@ class SnapshotTest(unittest.TestCase):
                              env=self.env, capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn(f"ran from {mine}/unit_tests with --x", ran.stdout)
-        browser = subprocess.run([str(script), mine.name, "tangent_browser_tests"],
-                                 env=self.env, capture_output=True, text=True)
+
+        def run_browser(**overrides):
+            env = {**self.env, "SECANT_OFFSCREEN_DISPLAY": "stale"}
+            env.pop("TANGENT_TEST_DISPLAY", None)
+            env.update(overrides)
+            return subprocess.run([str(script), mine.name, "tangent_browser_tests"],
+                                  env=env, capture_output=True, text=True)
+
+        # A fresh clone has no local preference and needs no display helper.
+        desktop = run_browser()
+        self.assertEqual(desktop.returncode, 0, desktop.stderr)
+        self.assertIn("browser_tests display= args:", desktop.stdout)
         self.assertIn(f"--tangent-dylib={mine}/tangent-snapshot/libtangent_ui.dylib",
-                      browser.stdout)
+                      desktop.stdout)
+
+        display = self.mine / "scripts/lib/offscreen_display.py"
+        display.write_text("import sys; sys.exit(69)\n")
+        refused = run_browser(TANGENT_TEST_DISPLAY="offscreen")
+        self.assertEqual(refused.returncode, 69)
+        self.assertNotIn("browser_tests display=", refused.stdout)
+        invalid = run_browser(TANGENT_TEST_DISPLAY="offscren")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertNotIn("browser_tests display=", invalid.stdout)
+
+        display.write_text("print(123)\n")
+        self.assertIn("browser_tests display=123", run_browser(
+            TANGENT_TEST_DISPLAY="offscreen").stdout)
+        git(self.mine, "config", "--local", "tangent.testDisplay", "offscreen")
+        self.assertIn("browser_tests display=123", run_browser().stdout)
+        self.assertIn("browser_tests display= args:", run_browser(
+            TANGENT_TEST_DISPLAY="desktop").stdout)
 
     def test_gc_keeps_newest_per_checkout_and_spares_protected(self) -> None:
         made = []

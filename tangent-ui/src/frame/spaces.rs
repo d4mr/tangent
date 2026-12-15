@@ -103,7 +103,7 @@ impl BrowserFrame {
                 .borrow()
                 .saved_tabs
                 .iter()
-                .find(|row| row.is_folder && folder_id.matches_key(&row.key()))
+                .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
             crate::state::IconPickerTarget::Draft => self
@@ -303,6 +303,18 @@ fn icon_intent_rank(query: &str, name: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// Search for "Arc" to find together the symbols an imported space can have.
+/// Each is an ordinary Tangent icon, for any space.
+pub(super) const ARC_PICKS: &[&str] = &[
+    "star", "bookmark-simple", "heart", "flag", "lightning", "triangle", "asterisk", "bell",
+    "lightbulb", "shapes", "squares-four", "dots-nine", "stack", "database", "cards", "copy",
+    "folder", "tray", "calendar", "envelope", "check-square", "file", "book-open", "chat-circle-dots",
+    "users", "terminal-window", "wrench", "square", "egg", "circle", "moon", "sun",
+    "planet", "leaf", "cloud", "paw-print", "basket", "gift", "bed", "fork-knife",
+    "barbell", "airplane", "music-notes", "palette", "video-camera", "bandaids", "code", "baseball",
+    "cloud-fog", "map-trifold", "campfire", "pizza", "skull", "receipt", "thumbs-up", "train",
+];
+
 fn filtered_phosphor_icons(query: &str) -> Vec<&'static crate::generated::space_icons::SpaceIcon> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -334,6 +346,14 @@ fn filtered_phosphor_icons(query: &str) -> Vec<&'static crate::generated::space_
         };
         score(a).cmp(&score(b))
     });
+    if query == "arc" {
+        // Preserve ordinary substring results (archive, architecture, etc.).
+        matches.retain(|icon| !ARC_PICKS.contains(&icon.name));
+        let catalog = crate::generated::space_icons::ALL;
+        matches.splice(..0, ARC_PICKS.iter().filter_map(|name| {
+            catalog.binary_search_by_key(name, |icon| icon.name).ok().map(|i| &catalog[i])
+        }));
+    }
     matches.truncate(MAX_PICKER_RESULTS);
     matches
 }
@@ -400,7 +420,7 @@ impl BrowserFrame {
                     .borrow()
                     .saved_tabs
                     .iter()
-                    .find(|row| row.is_folder && folder_id.matches_key(&row.key()))
+                    .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
                     .map(|row| row.icon.clone())
                     .unwrap_or_default();
                 (selected, 0, 1)
@@ -438,6 +458,19 @@ impl BrowserFrame {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+
+    #[test]
+    fn arc_symbols_are_distinct_searchable_and_drawable() {
+        let icons = filtered_phosphor_icons(" Arc ");
+        assert_eq!(ARC_PICKS.len(), 56);
+        let mut seen = std::collections::HashSet::new();
+        for (index, name) in ARC_PICKS.iter().enumerate() {
+            assert_eq!(icons[index].name, *name);
+            assert!(seen.insert(name));
+            assert!(secant_kit::chrome::phosphor(name).is_some(), "{name}");
+        }
+        assert!(icons.iter().any(|icon| icon.name == "archive"));
+    }
 
     #[test]
     fn common_workspace_intents_rank_useful_icons_first() {

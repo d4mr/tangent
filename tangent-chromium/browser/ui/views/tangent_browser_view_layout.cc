@@ -20,6 +20,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
@@ -113,8 +114,8 @@ GpuiDevToolsDivider SplitDivider(const GpuiPageLayout& layout) {
     // as devtools_dock.rs split_divider reads it.
     constexpr int kPaneGap = 8;
     divider.column = false;
-    divider.rect = gfx::Rect(layout.island.x(), leading.bottom(),
-                             layout.island.width(),
+    divider.rect = gfx::Rect(leading.x(), leading.bottom(),
+                             leading.width(),
                              std::min(kPaneGap, trailing.y() - leading.bottom()));
     return divider;
   }
@@ -200,7 +201,52 @@ void TangentBrowserViewLayout::PlacePanes() {
         corner_bits & GpuiPaneLayout::kCornerBottomRight ? radius : 0.0f,
         corner_bits & GpuiPaneLayout::kCornerBottomLeft ? radius : 0.0f);
   };
+  // Compute extension side panel slide state first so we can keep BOTH cards
+  // (left webpage + right side panel) locked to 120fps Core Animation without
+  // hammering Blink with per-frame IPC resizes during the 240ms slide.
+  TangentExtensionsController* extensions =
+      browser_view_->extensions_controller();
+  const bool has_side_panel = extensions && extensions->has_side_panel();
+  constexpr int kPaneGap = 8;
+  int target_panel_w = 0;
+  int pages_right = placed.island.right();
+  int remaining = 0;
+  int shown_panel_w = 0;
+  bool side_panel_sliding = false;
+  if (has_side_panel && !placed.island.IsEmpty()) {
+    const int max_panel = std::max(280, placed.island.width() - kPaneGap - 320);
+    target_panel_w =
+        std::clamp(extensions->side_panel_width(), 280, max_panel);
+    int rightmost = placed.island.x();
+    for (const GpuiPaneLayout& pane : placed.panes) {
+      rightmost = std::max(rightmost, pane.page.right());
+      rightmost = std::max(rightmost, pane.devtools.right());
+    }
+    if (rightmost > placed.island.x()) {
+      pages_right = rightmost;
+      remaining = std::max(0, placed.island.right() - pages_right);
+    } else {
+      remaining = target_panel_w + kPaneGap;
+      pages_right =
+          std::max(placed.island.x(), placed.island.right() - remaining);
+    }
+    const int gap = std::min(kPaneGap, remaining);
+    shown_panel_w = std::max(0, remaining - gap);
+    side_panel_sliding = remaining > 0 && shown_panel_w < target_panel_w;
+  }
+
+  // On the first frame of a side-panel close slide, pre-widen a single-pane
+  // webpage once so Blink starts reflowing back to full width immediately while
+  // `SetIslandClipGpuiMac` reveals it smoothly at 120fps.
+  const bool pre_widen_single_pane =
+      side_panel_sliding && extensions->ConsumeSidePanelClosePreWiden() &&
+      placed.panes[1].page.IsEmpty() && placed.panes[0].devtools.IsEmpty();
+  const bool skip_pane_bounds = side_panel_sliding && !pre_widen_single_pane;
+
   for (int pane = 0; pane < 2; ++pane) {
+    if (skip_pane_bounds) {
+      break;
+    }
     views::View* host = transplant ? transplant->pane_host_view(pane) : nullptr;
     if (!host) {
       continue;
@@ -210,7 +256,9 @@ void TangentBrowserViewLayout::PlacePanes() {
     // push it down, as a stock infobar does. With none, the page keeps its
     // whole rect.
     PaneStockSurfaces* stock = transplant->stock_surfaces(pane);
-    const gfx::Rect pane_page = stock ? stock->Place(layout.page) : layout.page;
+    const gfx::Rect raw_page =
+        (pre_widen_single_pane && pane == 0) ? placed.island : layout.page;
+    const gfx::Rect pane_page = stock ? stock->Place(raw_page) : raw_page;
     // The page fills its rect, unless DevTools' device toolbar (the toolbox
     // beneath it, which then owns the card's corners) has placed it inside.
     const gfx::Rect page =
@@ -255,16 +303,51 @@ void TangentBrowserViewLayout::PlacePanes() {
       dividers.push_back(divider);
     }
   }
+  // The extension shares the split's cursor rect and drag hold. Include
+  // the header portion of its gap in both URL bar placements. A sliding
+  // panel has no active handle.
+  constexpr int kBarHeight = 36;
+  if (has_side_panel && !extensions->is_side_panel_closing() &&
+      shown_panel_w > 0 && shown_panel_w == target_panel_w) {
+    const int top = placed.island.y() - (frameless_top ? 0 : kBarHeight);
+    dividers.push_back({gfx::Rect(pages_right, top, kPaneGap,
+                                  placed.island.bottom() - top),
+                        /*column=*/true});
+  }
   if (!browser_view_->is_sidebar_resizing() &&
       dividers != published_dividers_ && browser_view_->gpui_handle()) {
     published_dividers_ = dividers;
     SetDevToolsDividersGpuiMac(browser_view_->gpui_handle(), dividers);
   }
-  browser_view_->SyncIslandGapBackground(!dividers.empty());
+  // Place the extension side panel's native AppKit clip layer and hardware-clip
+  // `DisplayCALayerTree` to the webpage's live right edge (`pages_right`) in
+  // the exact same Core Animation transaction so BOTH trays move 1:1 with
+  // their Secant headers at 120fps.
+  if (has_side_panel && !placed.island.IsEmpty()) {
+    const int header_offset = frameless_top ? kBarHeight : 0;
+    const int panel_y = placed.island.y() + header_offset;
+    const gfx::Rect clip_bounds =
+        shown_panel_w > 0
+            ? gfx::Rect(placed.island.right() - shown_panel_w, panel_y,
+                        shown_panel_w,
+                        std::max(0, placed.island.bottom() - panel_y))
+            : gfx::Rect();
+    extensions->LayoutSidePanel(clip_bounds, target_panel_w, radius);
+  }
+  browser_view_->SyncIslandGapBackground(!dividers.empty() || remaining > 0);
   if (browser_view_->gpui_handle()) {
-    SetIslandClipGpuiMac(browser_view_->gpui_handle(), placed.island,
-                         placed.corner_radius,
-                         browser_view_->sidebar_resize_anchor_x());
+    gfx::Rect page_clip = placed.island;
+    if (has_side_panel && remaining > 0 && !placed.island.IsEmpty()) {
+      page_clip.set_width(std::max(0, pages_right - placed.island.x()));
+    }
+    page_clip_ = page_clip;
+    page_radius_ = placed.corner_radius;
+    single_page_ = placed.panes[1].page.IsEmpty() &&
+                   placed.panes[0].devtools.IsEmpty();
+    if (!single_page_) {
+      preview_offset_ = 0;
+    }
+    ApplyPageClip();
   }
   // The panes' NSView frames and Core Animation island clip just moved (a
   // sidebar resize, divider drag step, split ratio, or shown pane): commit
@@ -274,6 +357,31 @@ void TangentBrowserViewLayout::PlacePanes() {
   // loop's implicit commit, the pages land a transaction apart from the chrome
   // around them.
   browser_view_->NoteCoreAnimationMutated();
+}
+
+void TangentBrowserViewLayout::SetSplitPreview(int offset) {
+  if (!browser_view_->gpui_handle() || !single_page_ ||
+      offset == preview_offset_) {
+    return;
+  }
+  preview_offset_ = offset;
+  ApplyPageClip();
+  browser_view_->NoteCoreAnimationMutated();
+}
+
+void TangentBrowserViewLayout::ApplyPageClip() {
+  gfx::Rect clip = page_clip_;
+  auto anchor = browser_view_->sidebar_resize_anchor_x();
+  if (preview_offset_ && !anchor && !clip.IsEmpty()) {
+    // Leave the compositor surface and Blink viewport at their original size.
+    // Pin the content's leading edge to the moving clip, cropping the trailing edge.
+    const int limit = std::min(clip.width() - 1, clip.width() / 2 + 5);
+    const int offset = std::clamp(preview_offset_, -limit, limit);
+    anchor = clip.x();
+    clip.set_x(clip.x() + std::max(0, offset));
+    clip.set_width(clip.width() - std::abs(offset));
+  }
+  SetIslandClipGpuiMac(browser_view_->gpui_handle(), clip, page_radius_, anchor);
 }
 
 std::optional<GpuiDevToolsDivider> TangentBrowserViewLayout::DividerAt(

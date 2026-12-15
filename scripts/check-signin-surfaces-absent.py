@@ -2,7 +2,7 @@
 """Assert the SHIPPED history WebUI bundle carries no history-sync promo.
 
 Tangent removes Google sign-in and Sync surfaces with a build-time source patch
-(`tangent-chromium/patches/remove-profile-signin-sync-surfaces.py` drops
+(`tangent-chromium/patches/signin.patch` drops
 `import './history_sync_promo.js'` from `resources/history/app.ts`, the
 eligibility method, the element from `app.html.ts`, and the module's
 `ts_files`/`css_files` entries from `resources/history/BUILD.gn`). Nothing then
@@ -61,7 +61,7 @@ PATCH_FILE = (
     pathlib.Path(__file__).resolve().parent.parent
     / "tangent-chromium"
     / "patches"
-    / "remove-profile-signin-sync-surfaces.py"
+    / "signin.patch"
 )
 
 
@@ -89,7 +89,7 @@ def check(out_dir: pathlib.Path) -> list[str]:
                 problems.append(
                     f"{relative}: ships {token!r}. Tangent removes Google "
                     f"sign-in and Sync surfaces; see "
-                    f"tangent-chromium/patches/remove-profile-signin-sync-surfaces.py."
+                    f"tangent-chromium/patches/signin.patch."
                 )
     return problems
 
@@ -99,7 +99,7 @@ def check_freshness(
 ) -> list[str]:
     """Return problems if any bundle predates the source patch.
 
-    The patch is applied to the Chromium tree by apply-wiring.py, OUTSIDE the
+    The patch is applied to the Chromium tree by the tree switch, OUTSIDE the
     ninja graph, so `ninja chrome` after editing the patch does not re-apply
     it. A bundle older than the patch file was therefore built from sources
     the current patch never produced, and a green verdict about it would be a
@@ -122,7 +122,7 @@ def check_freshness(
             problems.append(
                 f"{relative}: STALE. Bundle is older than "
                 f"{patch_file.name}; rebuild `chrome` (re-applying the patch "
-                f"via apply-wiring.py if it changed) before trusting this "
+                f"via the tree switch if it changed) before trusting this "
                 f"check."
             )
     return problems

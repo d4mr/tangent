@@ -45,62 +45,24 @@ class TangentMediaController::SessionObserver
   void WebContentsDestroyed() override {
     available_ = false;
     playing_ = false;
-    muted_while_active_ = false;
     receiver_.reset();
     Observe(nullptr);
-    controller_->Recompute();
-  }
-  void PrimaryPageChanged(content::Page&) override {
-    if (muted_while_active_) {
-      muted_while_active_ = false;
-      available_ = false;
-      playing_ = false;
-      controller_->Recompute();
-    }
-  }
-  void DidUpdateAudioMutingState(bool muted) override {
-    if (muted) {
-      if (available_ || playing_) {
-        muted_while_active_ = true;
-        if (recency_ == 0) {
-          recency_ = ++controller_->next_recency_;
-        }
-      }
-    } else {
-      muted_while_active_ = false;
-    }
     controller_->Recompute();
   }
 
   void MediaSessionInfoChanged(
       media_session::mojom::MediaSessionInfoPtr info) override {
     const bool was_playing = playing_;
-    const bool session_active =
+    available_ =
         info && info->is_controllable &&
         info->state !=
             media_session::mojom::MediaSessionInfo::SessionState::kInactive;
-    if (session_active) {
-      available_ = true;
-      playing_ = info->playback_state ==
-                 media_session::mojom::MediaPlaybackState::kPlaying;
-      muted_while_active_ = false;
-      if (playing_ && (!was_playing || recency_ == 0)) {
-        recency_ = ++controller_->next_recency_;
-      }
-    } else if (web_contents() && web_contents()->IsAudioMuted() &&
-               (available_ || playing_ || muted_while_active_)) {
-      // Chromium removes the player from MediaSession while a tab is muted so
-      // it does not claim OS audio focus. Keep the sidebar mini-player alive
-      // while the tab stays muted so the user can always see and unmute it.
-      muted_while_active_ = true;
-      available_ = true;
-      if (recency_ == 0) {
-        recency_ = ++controller_->next_recency_;
-      }
-    } else {
-      available_ = false;
-      playing_ = false;
-      muted_while_active_ = false;
+    playing_ =
+        available_ && info->playback_state ==
+                          media_session::mojom::MediaPlaybackState::kPlaying;
+    player_muted_ = info && info->muted;
+    if (playing_ && (!was_playing || recency_ == 0)) {
+      recency_ = ++controller_->next_recency_;
     }
     controller_->Recompute();
   }
@@ -112,6 +74,8 @@ class TangentMediaController::SessionObserver
   void MediaSessionActionsChanged(
       const std::vector<media_session::mojom::MediaSessionAction>& actions)
       override {
+    can_mute_ = std::ranges::contains(
+        actions, media_session::mojom::MediaSessionAction::kSetMute);
     can_previous_ =
         std::ranges::find(
             actions,
@@ -150,8 +114,9 @@ class TangentMediaController::SessionObserver
   }
 
   bool available() const { return available_ && recency_ > 0; }
-  void ClearMutedHold() {
-    muted_while_active_ = false;
+  bool can_mute() const { return can_mute_; }
+  bool player_muted() const { return player_muted_; }
+  void ClearPlayback() {
     available_ = false;
     playing_ = false;
     controller_->Recompute();
@@ -208,7 +173,8 @@ class TangentMediaController::SessionObserver
   std::vector<uint8_t> artwork_png_;
   bool available_ = false;
   bool playing_ = false;
-  bool muted_while_active_ = false;
+  bool can_mute_ = false;
+  bool player_muted_ = false;
   bool can_previous_ = false;
   bool can_next_ = false;
   std::optional<media_session::MediaPosition> position_;
@@ -237,7 +203,7 @@ void TangentMediaController::Recompute() {
   }
   if (!latest) {
     WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", "", false, false,
-                          false, {});
+                          false, {}, false, false);
     return;
   }
   const base::Uuid uuid = ParseTabUuid(latest->tab_id());
@@ -248,7 +214,8 @@ void TangentMediaController::Recompute() {
   WindowSetMediaGpuiMac(owner_->gpui_handle_, &bytes, latest->profile_key(),
                         latest->display_title(), latest->playing(),
                         latest->can_previous(), latest->can_next(),
-                        latest->artwork_or_favicon());
+                        latest->artwork_or_favicon(), latest->can_mute(),
+                        latest->player_muted());
   uint64_t duration_ms = 0;
   uint64_t position_ms = 0;
   double playback_rate = 0.0;
@@ -308,7 +275,7 @@ void TangentMediaController::Control(const std::string& profile_key,
     }
     content::MediaSession* session = observer->session();
     if (control == "stop") {
-      observer->ClearMutedHold();
+      observer->ClearPlayback();
       if (session) {
         session->Stop(content::MediaSession::SuspendType::kUI);
       }
@@ -317,7 +284,12 @@ void TangentMediaController::Control(const std::string& profile_key,
     if (!session) {
       return;
     }
-    if (control == "play") {
+    if (control == "mute" || control == "unmute") {
+      // Re-resolve the player in Chromium. Never fall back to tab mute.
+      if (observer->available() && observer->can_mute()) {
+        session->SetMute(control == "mute");
+      }
+    } else if (control == "play") {
       session->Resume(content::MediaSession::SuspendType::kUI);
     } else if (control == "pause") {
       session->Suspend(content::MediaSession::SuspendType::kUI);

@@ -39,21 +39,8 @@ step 0: command Downloads
   focus TextInput "Search"
 step 1: click Button "Images"
   took down true, up false
-  glass shown
-  names - Button "All"
-  names - Button "Images" selected
-  names - Button "PDFs"
-  names - Button "Archives"
-  names + Button "Filter downloads" expanded
-  names + Menu "Filter downloads"
-  names + MenuItem "All downloads" selected
-  names + MenuItem "Images"
-  names + MenuItem "PDFs"
-  names + MenuItem "Archives"
-step 2: click MenuItem "Images"
-  took down true, up false
-  glass hidden
-  names - Button "Filter downloads" expanded
+  names - Button "All" selected
+  names - Button "Images"
   names - Button "receipt.pdf"
   names - Button "Remove receipt.pdf"
   names - Button "release.zip"

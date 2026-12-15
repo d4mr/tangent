@@ -107,8 +107,16 @@ void TangentFrameClock::OnVSync(ui::VSyncParamsMac params) {
   if (interval <= base::TimeDelta()) {
     interval = kFallbackInterval;
   }
+  // DisplayLink posts to the browser sequence. A slow present can leave
+  // many callbacks queued. Their delivery times are fresh, their frames
+  // are not. Drain those callbacks without drawing over navigation/input.
+  const auto now = base::TimeTicks::Now();
+  if (params.callback_times_valid && !params.callback_timebase.is_null() &&
+      now - params.callback_timebase > interval * 2) {
+    return;
+  }
   policy_.set_min_frame_interval(interval);
-  Apply(policy_.OnVSync(base::TimeTicks::Now(), interval));
+  Apply(policy_.OnVSync(now, interval));
 }
 
 void TangentFrameClock::OnFallbackTimer() {

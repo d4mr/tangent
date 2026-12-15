@@ -154,6 +154,8 @@ struct PermissionPromptFacts {
 // The strings are Chromium's own: it alone computes the permission messages
 // and the per-prompt-type title and button labels.
 struct ExtensionInstallFacts {
+  enum class Phase { kPrompt, kInstalling, kInstalled, kFailed };
+  Phase phase = Phase::kPrompt;
   std::string extension_name;
   std::string title;
   struct Permission {

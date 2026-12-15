@@ -747,7 +747,8 @@ bool TangentSavedTabBridge::SetNodeUrl(const base::Uuid& space_id,
     return false;
   }
   model_->SetURL(node, url, bookmarks::metrics::BookmarkEditSource::kUser);
-  return true;
+  const auto* updated = ResolveNodeForCommand(space_id, saved_id);
+  return updated && updated->url() == url;
 }
 
 std::optional<base::Uuid> TangentSavedTabBridge::CreateNestedFolder(
@@ -1086,7 +1087,7 @@ bool TangentSavedTabBridge::RenameNode(const base::Uuid& space_id,
   if (name.empty()) {
     return false;
   }
-  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, saved_id);
+  const bookmarks::BookmarkNode* node = ResolveNodeForCommand(space_id, saved_id);
   if (!node || !model_ || node->is_folder() != expect_folder ||
       (!expect_folder && !node->is_url())) {
     return false;
@@ -1113,11 +1114,11 @@ TangentSavedTabBridge::GetFolderInfo(const base::Uuid& space_id,
   return info;
 }
 
-bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
-                                          const base::Uuid& folder_id,
-                                          const std::string& icon) {
-  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
-  if (!node || !node->is_folder() || !model_) {
+bool TangentSavedTabBridge::SetNodeIcon(const base::Uuid& space_id,
+                                        const base::Uuid& saved_id,
+                                        const std::string& icon) {
+  const auto* node = ResolveNodeForCommand(space_id, saved_id);
+  if (!node) {
     return false;
   }
   if (icon.empty()) {
@@ -1125,7 +1126,10 @@ bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
   } else {
     model_->SetNodeMetaInfo(node, kIconKey, icon);
   }
-  return true;
+  const auto* updated = ResolveNodeForCommand(space_id, saved_id);
+  std::string stored;
+  return updated && (updated->GetMetaInfo(kIconKey, &stored)
+                         ? stored == icon : icon.empty());
 }
 
 // static
@@ -1648,14 +1652,92 @@ TangentSavedTabBridge::ImportBookmarks(
     return std::nullopt;
   }
 
+  return RunImport([&](std::vector<base::Uuid>* created) {
+    return WriteImport(space_id, space_name, folder_title, visible, overflow,
+                       created);
+  });
+}
+
+std::optional<TangentSavedTabBridge::ImportReceipt>
+TangentSavedTabBridge::ImportFavoriteTiles(
+    const std::vector<ImportedItem>& items) {
+  if (!ready() || !model_ || projection_invalid_ || items.empty() ||
+      items.size() > traversal_node_limit_ || !IsFlatImport(items) ||
+      LookupRoot().state == LookupState::kConflict ||
+      LookupFavoritesFolder().state == LookupState::kConflict) {
+    return std::nullopt;
+  }
+  const auto before = FavoriteRows();
+  std::set<GURL> seen;
+  for (const auto& row : before) {
+    seen.insert(row.url);
+  }
+  return RunImport(
+      [&](std::vector<base::Uuid>* created) -> std::optional<ImportReceipt> {
+        const bool new_root = LookupRoot().state == LookupState::kAbsent;
+        const bool new_folder =
+            LookupFavoritesFolder().state == LookupState::kAbsent;
+        const auto* folder = EnsureFavoritesFolder();
+        if (new_root && LookupRoot().node) {
+          created->push_back(LookupRoot().node->uuid());
+        }
+        if (!folder) {
+          return std::nullopt;
+        }
+        const auto folder_id = folder->uuid();
+        if (new_folder) {
+          created->push_back(folder_id);
+        }
+        const size_t first = created->size();
+        for (const auto& item : items) {
+          if (!seen.insert(item.url).second) {
+            continue;
+          }
+          if (!MayWriteImportItem()) {
+            return std::nullopt;
+          }
+          bookmarks::BookmarkNode::MetaInfoMap meta;
+          meta[kTabUuidKey] =
+              base::Uuid::GenerateRandomV4().AsLowercaseString();
+          const auto* tile = model_->AddURL(folder, folder->children().size(),
+                                            item.title, item.url, &meta);
+          if (!tile) {
+            return std::nullopt;
+          }
+          created->push_back(tile->uuid());
+        }
+        // Verify through the same projection used to draw the tile grid.
+        const auto rows = FavoriteRows();
+        const size_t added = created->size() - first;
+        if (rows.size() != before.size() + added) {
+          return std::nullopt;
+        }
+        for (size_t i = 0; i < added; ++i) {
+          const auto& tile = rows[before.size() + i];
+          if (!tile.is_favorite || !tile.tab_id.is_valid() ||
+              tile.saved_id != (*created)[first + i]) {
+            return std::nullopt;
+          }
+        }
+        return ImportReceipt{folder_id, added, 0};
+      });
+}
+
+std::optional<TangentSavedTabBridge::ImportReceipt>
+TangentSavedTabBridge::RunImport(
+    base::FunctionRef<std::optional<ImportReceipt>(std::vector<base::Uuid>*)>
+        write) {
+  // A new profile has no tagged root and a valid empty projection. Removing
+  // a root created by this transaction must restore that exact state.
+  const bool started_empty =
+      !projection_invalid_ && LookupRoot().state == LookupState::kAbsent;
   std::vector<base::Uuid> created;
   std::optional<ImportReceipt> receipt;
   BeginProjectionSuppression();
   {
     base::AutoReset<bool> internal(&bookmark_mutation_in_progress_, true);
     bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
-    receipt = WriteImport(space_id, space_name, folder_title, visible, overflow,
-                          &created);
+    receipt = write(&created);
     if (!receipt) {
       for (auto it = created.rbegin(); it != created.rend(); ++it) {
         if (const bookmarks::BookmarkNode* node = NodeByUuid(*it)) {
@@ -1668,6 +1750,10 @@ TangentSavedTabBridge::ImportBookmarks(
           })) {
         LOG(ERROR) << "tangent-diag: bookmark import rollback was vetoed; "
                       "part of the import remains";
+      } else if (started_empty && ready() && model_ &&
+                 pending_external_transactions_ == 0 &&
+                 LookupRoot().state == LookupState::kAbsent) {
+        projection_invalid_ = false;
       }
     }
   }
@@ -1703,21 +1789,9 @@ TangentSavedTabBridge::WriteImport(const base::Uuid& space_id,
   }
   created->push_back(import_folder->uuid());
 
-  const auto may_write = [this] {
-    if (!fail_import_after_items_) {
-      return true;
-    }
-    if (*fail_import_after_items_ == 0) {
-      fail_import_after_items_.reset();
-      return false;
-    }
-    --*fail_import_after_items_;
-    return true;
-  };
-
   std::vector<const bookmarks::BookmarkNode*> parents = {import_folder};
   for (const ImportedItem& item : visible) {
-    if (!may_write()) {
+    if (!MayWriteImportItem()) {
       return std::nullopt;
     }
     parents.resize(static_cast<size_t>(item.depth) + 1);
@@ -1764,7 +1838,7 @@ TangentSavedTabBridge::WriteImport(const base::Uuid& space_id,
     }
     created->push_back(overflow_folder->uuid());
     for (const ImportedItem& item : overflow) {
-      if (!may_write() ||
+      if (!MayWriteImportItem() ||
           !model_->AddURL(overflow_folder, overflow_folder->children().size(),
                           item.title, item.url, /*meta_info=*/nullptr)) {
         return std::nullopt;
@@ -1782,6 +1856,18 @@ TangentSavedTabBridge::WriteImport(const base::Uuid& space_id,
     return std::nullopt;
   }
   return ImportReceipt{import_folder->uuid(), visible.size(), overflow.size()};
+}
+
+bool TangentSavedTabBridge::MayWriteImportItem() {
+  if (!fail_import_after_items_) {
+    return true;
+  }
+  if (*fail_import_after_items_ == 0) {
+    fail_import_after_items_.reset();
+    return false;
+  }
+  --*fail_import_after_items_;
+  return true;
 }
 
 void TangentSavedTabBridge::FailNextImportAfterForTesting(size_t items) {
@@ -2579,8 +2665,8 @@ TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
     row.tab_id = TabUuidOf(node).value_or(base::Uuid());
     row.url = node->url();
   }
+  node->GetMetaInfo(kIconKey, &row.icon);
   if (row.is_folder) {
-    node->GetMetaInfo(kIconKey, &row.icon);
     if (const auto shape = SavedSplitShapeOf(node)) {
       row.split_layout = shape->first;
       row.split_ratio = shape->second;

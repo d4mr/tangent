@@ -14,8 +14,7 @@ three ways, and this program is the only writer of all three:
    tangent-chromium/packaging/libtangent_ui.dylib, which follows `tangent` to
    the checkout's tangent-ui/target/release.
 
-2. Stock-file wiring. The checkout's own wiring gateways (apply-wiring.py and
-   its chained passes, apply-chromium-compat.py) are replayed over pristine
+2. Stock-file wiring. The checkout's own patch series is replayed over pristine
    HEAD copies, exactly as scripts/check-wiring-complete.py does, and only
    files whose content changes are written. Stock files the previous
    checkout (or any earlier switch) wired and this one does not are restored
@@ -121,12 +120,23 @@ class SwitchError(Exception):
     pass
 
 
-def load_checker():
+def load_checker(scripts=SCRIPTS):
     spec = importlib.util.spec_from_file_location(
-        "check_wiring_complete", SCRIPTS / "check-wiring-complete.py")
+        "check_wiring_complete", scripts / "check-wiring-complete.py")
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
     return checker
+
+
+def checker_for(checkout: Path):
+    # A legacy checkout describes its own edits. Never infer its stock paths
+    # from another revision's manifest or mix the two replay formats.
+    if (checkout / "tangent-chromium/patches/manifest.json").exists():
+        return load_checker()
+    scripts = checkout / "scripts"
+    if not (scripts / "check-wiring-complete.py").is_file():
+        raise SwitchError(f"missing Chromium patch manifest in {checkout}")
+    return load_checker(scripts)
 
 
 def require_build_lock() -> None:
@@ -190,7 +200,7 @@ def stock_diff(checker, chromium_src: Path, paths: list[str]) -> bytes:
         by_repo.setdefault(repo, []).append(inner)
     return b"".join(
         subprocess.run(
-            ["git", "-C", str(chromium_src / repo), "diff", "HEAD",
+            ["git", "-C", str(chromium_src / repo), "diff", "--binary", "--no-ext-diff", "HEAD",
              *([f"--src-prefix=a/{repo}/", f"--dst-prefix=b/{repo}/"] if repo else []),
              "--", *inner],
             capture_output=True, check=True).stdout
@@ -212,7 +222,7 @@ def modified_stock_files(checker, chromium_src: Path,
     modified = set()
     for repo, inner in by_repo.items():
         out = subprocess.run(
-            ["git", "-C", str(chromium_src / repo), "diff", "HEAD",
+            ["git", "-C", str(chromium_src / repo), "diff", "--binary", "--no-ext-diff", "HEAD",
              "--name-only", "-z", "--", *inner],
             capture_output=True, check=True).stdout.decode()
         prefix = f"{repo}/" if repo else ""
@@ -325,7 +335,7 @@ def describe(checkout: Path) -> str:
 
 def point(checkout: Path, chromium_src: Path) -> None:
     require_build_lock()
-    checker = load_checker()
+    checker = checker_for(checkout)
     chromium_dir = chromium_src.parent
     old = pointed_checkout(chromium_src)
     if old is not None and not old.is_dir():
@@ -340,18 +350,19 @@ def point(checkout: Path, chromium_src: Path) -> None:
         if not (checkout / source).is_dir():
             raise SwitchError(f"{checkout} has no {source}/; not a Tangent checkout")
 
+    previous = checker_for(old) if old and old != checkout else checker
     record = load_record(chromium_dir)
     build = last_build(chromium_dir)
     if not record and old is not None:
         # No record: the first switch, or it was deleted. The tree as it
         # stands is the baseline -- the assumption Siso itself makes about
         # whatever it finds. Without this, every file would be "changed".
-        record = snapshot(checker, old, chromium_src)
+        record = snapshot(previous, old, chromium_src)
 
     wired_new = checker.wired_files(checkout)
-    wired_old = checker.wired_files(old) if old is not None else set()
+    wired_old = previous.wired_files(old) if old is not None else set()
     # Every stock file any switch may have written: both checkouts' wiring,
-    # and whatever earlier switches recorded (a tuple deleted since).
+    # and whatever earlier switches recorded (a patch removed since).
     written_before = {key.removeprefix("stock/") for key in record
                       if key.startswith("stock/")}
     modified = modified_stock_files(
@@ -364,7 +375,7 @@ def point(checkout: Path, chromium_src: Path) -> None:
         if path not in originals:
             raise SwitchError(f"{path} is modified but absent from HEAD")
         targets[path] = originals[path]
-    known_old = (stock_targets(checker, old, chromium_src, wired_old)
+    known_old = (stock_targets(previous, old, chromium_src, wired_old)
                  if old is not None and old != checkout else {})
 
     # A served file whose live state is none of its recorded pairs changed
@@ -420,19 +431,11 @@ def point(checkout: Path, chromium_src: Path) -> None:
                 "       Run ./scripts/make-icons.py --verify to see what is missing.")
 
     # ---- 3. Stock files. ------------------------------------------------
-    tools_root = chromium_dir.parent
     rewrites: dict[str, bytes] = {}
     for path, contents in sorted(targets.items()):
         live_path = chromium_src / path
         live = live_path.read_bytes() if live_path.is_file() else None
         if live == contents:
-            continue
-        if live is not None and (
-                checker.normalized_contents(tools_root, chromium_src, path, live)
-                == checker.normalized_contents(tools_root, chromium_src, path,
-                                               contents)):
-            # Formatter-only drift, which check-wiring-complete.py accepts;
-            # rewriting it would only rebuild its dependents.
             continue
         rewrites[path] = contents
     unknown = [path for path in rewrites
@@ -473,13 +476,48 @@ def point(checkout: Path, chromium_src: Path) -> None:
         print(f"    {path}")
 
 
+def prepare_repin(chromium_src: Path, version: str) -> None:
+    """Back up all owned stock changes before restoring any repository."""
+    require_build_lock()
+    checkout = pointed_checkout(chromium_src) or SCRIPTS.parent
+    checker = load_checker()
+    wired = checker_for(checkout).wired_files(checkout)
+    nested = {checker.owning_repo(chromium_src, p)[0] for p in wired} - {""}
+    modified, untracked = checker.checkout_stock_changes(chromium_src, nested)
+    unknown = (set(untracked) - TREE_LINKS.keys()) | (set(modified) - wired)
+    if unknown:
+        raise SwitchError(f"unowned stock changes before repin: {sorted(unknown)}")
+    for repo in sorted(nested | {""}):
+        if subprocess.run(["git", "diff", "--cached", "--quiet"],
+                          cwd=chromium_src / repo).returncode:
+            raise SwitchError(f"cannot repin with staged changes in {chromium_src / repo}")
+    if not modified:
+        return
+    diff = stock_diff(checker, chromium_src, modified)
+    if not diff:
+        raise SwitchError("cannot back up changed stock files")
+    with tempfile.NamedTemporaryFile(dir=chromium_src.parent, prefix=f"prepin-{version}-",
+                                     suffix=".diff", delete=False) as backup:
+        backup.write(diff)
+        backup.flush()
+        os.fsync(backup.fileno())
+    print(f"Saved stock edits to {backup.name}", flush=True)
+    by_repo: dict[str, list[str]] = {}
+    for path in modified:
+        repo, inner = checker.owning_repo(chromium_src, path)
+        by_repo.setdefault(repo, []).append(inner)
+    for repo, paths in by_repo.items():
+        subprocess.run(["git", "restore", "--worktree", "--", *paths],
+                       cwd=chromium_src / repo, check=True)
+
+
 def record_presented(chromium_src: Path) -> None:
     """Resets the record to what the Siso run about to start will see."""
     require_build_lock()
     checkout = pointed_checkout(chromium_src)
     if checkout is None:
         raise SwitchError("the tree's `tangent` link resolves to no checkout")
-    record = snapshot(load_checker(), checkout, chromium_src)
+    record = snapshot(checker_for(checkout), checkout, chromium_src)
     save_record(chromium_src.parent, record, {
         "recorded": datetime.datetime.now().isoformat(timespec="seconds"),
         "checkout": str(checkout),
@@ -503,6 +541,7 @@ def main() -> int:
     group.add_argument("--checkout", type=Path, default=SCRIPTS.parent)
     group.add_argument("--record", action="store_true")
     group.add_argument("--status", action="store_true")
+    group.add_argument("--prepare-repin", metavar="OLD_VERSION")
     args = parser.parse_args()
 
     checkout = args.checkout.resolve()
@@ -514,6 +553,8 @@ def main() -> int:
     try:
         if args.status:
             status(chromium_src)
+        elif args.prepare_repin:
+            prepare_repin(chromium_src, args.prepare_repin)
         elif args.record:
             record_presented(chromium_src)
         else:

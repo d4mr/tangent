@@ -416,6 +416,10 @@ GURL TangentNavigationUrl(const std::string& input);
 std::optional<int> DevToolsCommandForKeyEvent(
     const input::NativeWebKeyboardEvent& event);
 
+// True when a web keyboard event is an unmodified Escape key-down that the
+// page did not consume.
+bool IsUnmodifiedEscapeKeyEvent(const input::NativeWebKeyboardEvent& event);
+
 // Self-owned helper matching Chromium's stock extension context-menu
 // uninstall lifetime, but with Tangent's explicit profile and viewport parent.
 class TangentExtensionUninstallHelper
@@ -476,6 +480,10 @@ enum SpaceMenuCommand {
   kSavedFolderMenuCopyAllLinks,
   kSavedFolderMenuDuplicate,
   kSavedFolderMenuMove,
+  kSavedMenuCustomize,
+  kSavedMenuShareMail,
+  kSavedMenuShareMessages,
+  kSavedMenuShareAirDrop,
   kTabMenuRename = 600,
   kTabMenuCopyLink,
   kTabMenuClose,

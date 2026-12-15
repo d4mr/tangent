@@ -55,10 +55,19 @@ struct ValidatedMigrationPlan {
   std::vector<ValidatedTargetProfilePlan> targets;
 };
 
+struct ArcSpaceStyle {
+  std::string icon = "phosphor:bookmarks";
+  std::vector<std::string> colors;
+  double grain = 0;
+  int appearance = 0;
+};
+
 struct ArcImportedSpace {
+  ArcSpaceStyle style;
   std::string source_space_id;
   std::string title;
   std::vector<user_data_importer::ImportedBookmarkEntry> saved_entries;
+  std::vector<user_data_importer::ImportedBookmarkEntry> open_entries;
 };
 
 struct ArcSidebarImportExtract {

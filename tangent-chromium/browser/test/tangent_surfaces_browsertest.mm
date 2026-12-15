@@ -1,0 +1,715 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/test/workspace_presentation_test.h"
+
+#include "chrome/browser/ui/views/overlay/back_to_tab_button.h"
+#include "chrome/browser/ui/views/overlay/close_image_button.h"
+#include "chrome/browser/ui/views/overlay/minimize_button.h"
+#include "chrome/browser/ui/views/overlay/overlay_window_live_caption_button.h"
+#include "chrome/browser/ui/views/overlay/playback_image_button.h"
+#include "chrome/browser/ui/views/overlay/simple_overlay_window_image_button.h"
+#include "chrome/browser/ui/views/overlay/toggle_mute_button.h"
+#include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+#include "services/media_session/public/cpp/media_position.h"
+#include "ui/gfx/image/image_skia_rep.h"
+
+namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FullscreenNoticePreservesOriginAndShortcut) {
+  SubtleNotificationView notice;
+  notice.UpdateContent(u"www.youtube.com – To exit full screen, press |esc|");
+  EXPECT_EQ(notice.GetViewAccessibility().GetCachedName(),
+            u"www.youtube.com – To exit full screen, press esc");
+  const gfx::Size size = notice.GetPreferredSize({});
+  EXPECT_GT(size.height(), 24);
+  EXPECT_LT(size.height(), 50);
+  EXPECT_LT(size.width(), 440);
+  notice.UpdateContent(u"");
+  EXPECT_TRUE(notice.GetInstructionTextForTest().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PipDragPreservesPointerOffsetOnRelease) {
+  const PipDragAnchor drag{{150, 110}, {100, 80}};
+  const CGRect moved = CGRectMake(-400, 1100, 250, 140);
+  const auto cursor = drag.CursorAfterMove(moved, drag.start, 900);
+  ASSERT_TRUE(cursor);
+  EXPECT_EQ(cursor->x, -350);
+  EXPECT_EQ(cursor->y, -230);
+  EXPECT_FALSE(drag.CursorAfterMove(moved, {151, 110}, 900));
+  EXPECT_FALSE(drag.CursorAfterMove(CGRectMake(100, 80, 250, 140),
+                                    drag.start, 900));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const std::string tab =
+      AddTab(host, true, embedded_test_server()->GetURL("/empty.html"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    window.video = document.body.appendChild(document.createElement('video'));
+    video.src = '/media/bigbuck.webm';
+    window.audio = document.body.appendChild(new Audio('/extensions/long_audio.ogg'));
+    video.loop = audio.loop = true;
+    Promise.all([video.play(), audio.play()]).then(() => true);
+  )JS"));
+  auto* session = content::MediaSession::Get(page);
+  auto can_mute = [&] {
+    return std::ranges::contains(
+        session->GetMediaSessionActionsSync(),
+        media_session::mojom::MediaSessionAction::kSetMute);
+  };
+  auto control = [&](const char* action) {
+    content::MediaSession::FlushObserversForTesting(page);
+    base::DictValue event;
+    event.Set("type", "media_control");
+    event.Set("target", TabTargetJson(tab));
+    event.Set("control", action);
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const auto info = session->GetMediaSessionInfoSync();
+    return info->audio_video_states && info->audio_video_states->size() == 2 &&
+           can_mute();
+  }));
+  control("mute");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return session->GetMediaSessionInfoSync()->muted; }));
+  EXPECT_EQ(true, content::EvalJs(
+                      page, "video.muted && !audio.muted && !audio.paused"));
+  EXPECT_FALSE(page->IsAudioMuted());
+
+  // An unrelated element cannot change the mini-player's mute indicator.
+  ASSERT_TRUE(
+      content::ExecJs(page, "audio.muted = true; audio.muted = false;"));
+  EXPECT_TRUE(session->GetMediaSessionInfoSync()->muted);
+  control("unmute");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session->GetMediaSessionInfoSync()->muted; }));
+  EXPECT_EQ(true, content::EvalJs(page, "!video.muted && !audio.muted"));
+  EXPECT_FALSE(page->IsAudioMuted());
+
+  // Page controls feed back into the same indicator.
+  ASSERT_TRUE(content::ExecJs(page, "video.muted = true;"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return session->GetMediaSessionInfoSync()->muted; }));
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    window.other = document.body.appendChild(document.createElement('video'));
+    other.src = '/media/bigbuck.webm';
+    other.play();
+  )JS"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !can_mute(); }));
+  control("unmute");
+  EXPECT_EQ(true, content::EvalJs(
+                      page, "video.muted && !other.muted && !audio.muted"));
+  EXPECT_FALSE(page->IsAudioMuted());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PipControlsStayCenteredWhenSeekReturns) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const std::string tab =
+      AddTab(host, true, embedded_test_server()->GetURL("/empty.html"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  {
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting pip_window(
+        "PictureInPictureWindow");
+    ASSERT_TRUE(content::ExecJs(page, R"JS(
+      (async () => {
+        const video = document.body.appendChild(document.createElement('video'));
+        video.src = '/media/bigbuck.webm';
+        await video.play();
+        await video.requestPictureInPicture();
+      })()
+    )JS"));
+  }
+  auto* controller = content::PictureInPictureWindowController::
+      GetOrCreateVideoPictureInPictureController(page);
+  auto* window = static_cast<VideoOverlayWindowViews*>(
+      controller->GetWindowForTesting());
+  ASSERT_TRUE(window);
+  window->SetSize(gfx::Size(465, 262));
+  window->OnUpdateControlsBounds();
+  auto* back = window->replay_10_seconds_button_for_testing();
+  auto* forward = window->forward_10_seconds_button_for_testing();
+  auto* play = window->play_pause_controls_view_for_testing();
+  auto* minimize = window->minimize_button_for_testing();
+  auto* to_tab = window->back_to_tab_button_for_testing();
+  auto* close = window->close_button_for_testing();
+  auto* captions = window->live_caption_button_for_testing();
+  auto* mute = window->toggle_mute_button_for_testing();
+  ASSERT_TRUE(mute);
+  const auto center = gfx::Rect(window->GetBounds().size()).CenterPoint();
+  EXPECT_EQ(center, play->bounds().CenterPoint());
+  EXPECT_EQ(close->bounds().CenterPoint().x(),
+            captions->bounds().CenterPoint().x());
+  EXPECT_EQ(to_tab->bounds().CenterPoint().x(),
+            mute->bounds().CenterPoint().x());
+  EXPECT_EQ(minimize->bounds().CenterPoint().y(),
+            window->origin_for_testing()->bounds().CenterPoint().y());
+
+  // Live playback collapses both seek buttons to zero size. The very first
+  // layout after returning to recorded media must place them symmetrically.
+  window->SetMediaPosition({1, base::TimeDelta::Max(), base::Seconds(0), false});
+  EXPECT_TRUE(back->size().IsEmpty());
+  window->SetMediaPosition({1, base::Seconds(60), base::Seconds(0), false});
+  ASSERT_FALSE(back->size().IsEmpty());
+  EXPECT_EQ(center.y(), back->bounds().CenterPoint().y());
+  EXPECT_EQ(center.y(), forward->bounds().CenterPoint().y());
+  EXPECT_EQ(center.x() - back->bounds().CenterPoint().x(),
+            forward->bounds().CenterPoint().x() - center.x());
+
+  // Centering a button alone cannot catch a baseline-aligned minimize glyph.
+  auto check_ink = [](views::ImageButton* button) {
+    SCOPED_TRACE(button->GetClassName());
+    const auto image = button->GetImage(views::Button::STATE_NORMAL);
+    ASSERT_FALSE(image.isNull());
+    for (int scale : {1, 2}) {
+      const auto& pixels = image.GetRepresentation(scale).GetBitmap();
+      gfx::Rect ink;
+      for (int y = 0; y < pixels.height(); ++y) {
+        for (int x = 0; x < pixels.width(); ++x) {
+          if (SkColorGetA(pixels.getColor(x, y)) > 32) {
+            ink.Union(gfx::Rect(x, y, 1, 1));
+          }
+        }
+      }
+      ASSERT_FALSE(ink.IsEmpty());
+      EXPECT_NEAR(ink.x(), pixels.width() - ink.right(), scale);
+      EXPECT_NEAR(ink.y(), pixels.height() - ink.bottom(), scale);
+    }
+  };
+  check_ink(minimize);
+  check_ink(to_tab);
+  check_ink(close);
+  check_ink(back);
+  check_ink(forward);
+  check_ink(captions);
+  check_ink(mute);
+  window->SetMediaMuted(true);
+  check_ink(mute);
+  window->SetPlaybackState(content::VideoOverlayWindow::kPlaying);
+  check_ink(play);
+
+  window->SetSize(gfx::Size(284, 160));
+  window->OnUpdateControlsBounds();
+  EXPECT_LE(play->bounds().bottom(), window->progress_view_for_testing()->y());
+  EXPECT_EQ(play->bounds().CenterPoint().y(), back->bounds().CenterPoint().y());
+  ASSERT_TRUE(content::ExecJs(page, "document.exitPictureInPicture()"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PipMuteTracksOnlyThePresentedPlayer) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const std::string tab = AddTab(
+      host, true, embedded_test_server()->GetURL("/empty.html"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto *page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    async function video() {
+      const v = document.body.appendChild(document.createElement('video'));
+      v.preload = 'auto';
+      await new Promise((resolve, reject) => {
+        v.onloadeddata = resolve;
+        v.onerror = () => reject(v.error.message);
+        v.src = '/media/bigbuck.webm';
+      });
+      return v;
+    }
+    (async () => {
+      window.first = await video();
+      window.second = await video();
+    })()
+  )JS"));
+  {
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting pip_window(
+        "PictureInPictureWindow");
+    ASSERT_TRUE(content::ExecJs(page, "first.requestPictureInPicture()"));
+  }
+  auto *pip = content::PictureInPictureWindowController::
+      GetOrCreateVideoPictureInPictureController(page);
+  ASSERT_TRUE(pip);
+  EXPECT_FALSE(pip->GetMuteStatus());
+  pip->RequestMute(true);
+  ASSERT_TRUE(base::test::RunUntil([&] { return pip->GetMuteStatus(); }));
+  EXPECT_EQ(true, content::EvalJs(page, "first.muted && !second.muted"));
+  EXPECT_FALSE(page->IsAudioMuted());
+  ASSERT_TRUE(content::ExecJs(page, "second.muted = true; second.muted = false;"));
+  EXPECT_EQ(true, content::EvalJs(page, "first.muted && !second.muted"));
+  EXPECT_TRUE(pip->GetMuteStatus());
+  pip->RequestMute(!pip->GetMuteStatus());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !pip->GetMuteStatus(); }));
+  EXPECT_EQ(true, content::EvalJs(page, "!first.muted && !second.muted"));
+  EXPECT_FALSE(page->IsAudioMuted());
+  ASSERT_TRUE(content::ExecJs(page, "document.exitPictureInPicture()"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FullscreenUsesViewportAndKeepsFramesFlowing) {
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const std::string tab = AddTab(host, true, GURL(
+      "data:text/html,<!doctype html><body style='height:9000px'>"
+      "<div id='player' style='background:green'>Player</div>"));
+  const std::string other = AddTab(host, false);
+  SelectSpace(space);
+  SelectTab(tab);
+  auto *page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  auto *presenter = ExclusiveAccessManager::From(view_->browser())
+                        ->fullscreen_controller();
+  auto *owner = ExclusiveAccessManager::From(host)->fullscreen_controller();
+  auto *frame = page->GetPrimaryMainFrame();
+  ASSERT_TRUE(page->GetDelegate()->CanEnterFullscreenModeForTab(frame));
+  ASSERT_TRUE(presenter->CanEnterFullscreenModeForTab(frame));
+  ASSERT_FALSE(owner->CanEnterFullscreenModeForTab(frame));
+  auto *hidden = BrowserView::GetBrowserViewForBrowser(host)->GetWidget();
+  ASSERT_FALSE(hidden->IsVisible());
+
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting exit_hint(
+      "SubtleNotificationView");
+  for (int cycle = 1; cycle <= 2; ++cycle) {
+    SCOPED_TRACE(cycle);
+    ASSERT_TRUE(content::ExecJs(page, "player.requestFullscreen()"));
+    base::test::TestFuture<void> entered;
+    presenter->RunOrDeferUntilTransitionIsComplete(entered.GetCallback());
+    ASSERT_TRUE(entered.Wait());
+    EXPECT_EQ(presenter->exclusive_access_tab(), page);
+    EXPECT_TRUE(view_->IsFullscreen());
+    EXPECT_TRUE(page->IsFullscreen());
+    EXPECT_FALSE(owner->IsWindowFullscreenForTabOrPending());
+    EXPECT_FALSE(hidden->IsVisible());
+
+    ASSERT_TRUE(content::ExecJs(page, "document.exitFullscreen()"));
+    base::test::TestFuture<void> exited;
+    presenter->RunOrDeferUntilTransitionIsComplete(exited.GetCallback());
+    ASSERT_TRUE(exited.Wait());
+    EXPECT_FALSE(view_->IsFullscreen());
+    EXPECT_FALSE(page->IsFullscreen());
+    EXPECT_FALSE(hidden->IsVisible());
+    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), page);
+    EXPECT_EQ(page->GetVisibility(), content::Visibility::VISIBLE);
+    content::RenderFrameSubmissionObserver frames(page);
+    const int css_offset = 100 * cycle;
+    ASSERT_TRUE(content::ExecJs(page, content::JsReplace(
+        "window.scrollTo(0, $1)", css_offset)));
+    EXPECT_EQ(css_offset, content::EvalJs(page, "window.scrollY"));
+    // Chromium's frame metadata is in physical pixels, including on Retina.
+    const float scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
+    frames.WaitForScrollOffset(gfx::PointF(0, css_offset * scale));
+  }
+  SelectTab(other);
+  EXPECT_FALSE(page->GetDelegate()->CanEnterFullscreenModeForTab(frame));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PasskeyQrDialogUsesPresentingPaneWithOwnerDelegate) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_TRUE(host);
+  const std::string active = AddTab(host, /*foreground=*/true);
+  const std::string other = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(active);
+  auto *transplant = view_->transplant_controller();
+  auto check_flow = [&](int index) {
+    SCOPED_TRACE(index);
+    auto *page = transplant->pane_contents(index);
+    ASSERT_TRUE(page);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    auto *pane = transplant->StockDialogHostFor(page);
+    ASSERT_TRUE(pane);
+
+    // Browser::SetAsDelegate can assign the physical owner's delegate on
+    // insertion. The modal manager reparents again after Widget::Init.
+    auto *manager =
+        web_modal::WebContentsModalDialogManager::FromWebContents(page);
+    ASSERT_TRUE(manager);
+    manager->SetDelegate(BrowserWindowModalDialogDelegate::From(host));
+    EXPECT_EQ(manager->delegate()->GetWebContentsModalDialogHost(page), pane);
+
+    using Model = AuthenticatorRequestDialogModel;
+    using Transport = Model::Mechanism::Transport;
+    auto model = base::MakeRefCounted<Model>(page->GetPrimaryMainFrame());
+    model->relying_party_id = "example.test";
+    model->cable_qr_string = "fido://qrcode";
+    model->mechanisms.emplace_back(Transport(AuthenticatorTransport::kHybrid),
+                                   u"Phone", kMobileIcon, base::DoNothing());
+    model->mechanisms.emplace_back(
+        Transport(AuthenticatorTransport::kUsbHumanInterfaceDevice),
+        u"Security key", kSecurityKeyIcon, base::DoNothing());
+    const std::string name = "AuthenticatorRequestDialogView";
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
+    model->SetStep(Model::Step::kPasskeyAutofill);
+    EXPECT_FALSE(page->ShouldIgnoreInputEventsForTesting());
+    for (auto step : {Model::Step::kMechanismSelection,
+                      Model::Step::kCableV2QRCode}) {
+      SCOPED_TRACE(static_cast<int>(step));
+      model->SetStep(step);
+      // Chromium's queue can go idle before AppKit attaches or orders
+      // the sheet. Wait for its native presentation, including the pane.
+      gfx::Rect dialog_bounds;
+      gfx::Rect page_bounds;
+      const bool visible = base::test::RunUntil([&] {
+        NSWindow *window =
+            view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+        page_bounds = transplant->pane_host_view(index)->GetBoundsInScreen();
+        for (NSWindow *child in window.childWindows) {
+          auto *widget =
+              views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(child));
+          if (!widget || widget->GetName() != name) {
+            continue;
+          }
+          dialog_bounds = widget->GetWindowBoundsInScreen();
+          if (child.isVisible && !dialog_bounds.IsEmpty() &&
+              page_bounds.Contains(dialog_bounds.CenterPoint()) &&
+              std::abs(dialog_bounds.CenterPoint().x() -
+                       page_bounds.CenterPoint().x()) <= 2) {
+            return true;
+          }
+        }
+        return false;
+      });
+      EXPECT_TRUE(visible) << "Expected a visible blocking dialog centered over "
+                           << page_bounds.ToString() << ", got "
+                           << dialog_bounds.ToString();
+      EXPECT_TRUE(manager->IsDialogActive());
+      EXPECT_TRUE(page->ShouldIgnoreInputEventsForTesting());
+    }
+    model->SetStep(Model::Step::kClosed);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_FALSE(manager->IsDialogActive());
+    EXPECT_FALSE(page->ShouldIgnoreInputEventsForTesting());
+  };
+  check_flow(0);
+
+  // A pending request in the other pane must follow that exact tab.
+  view_->HandleSplitCreateForTesting(TabTarget(other));
+  base::RunLoop().RunUntilIdle();
+  const auto *split = ExpectSplit(space_id, active, other, active, host);
+  ASSERT_TRUE(split);
+  check_flow(1 - split->active_pane);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionActionReadsPerTabStateThroughLogicalIdentityGateway) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab_id = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab_id);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents *contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id));
+  ASSERT_NE(contents, nullptr);
+  const int logical_id = TangentExtensionApi::LogicalTabId(contents);
+  const int session_id = sessions::SessionTabHelper::IdForTab(contents).id();
+  ASSERT_GT(logical_id, 0);
+  ASSERT_NE(logical_id, session_id);
+
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ExtensionBuilder()
+          .SetManifest(base::DictValue()
+                           .Set("name", "Logical action identity")
+                           .Set("version", "1.0")
+                           .Set("manifest_version", 3)
+                           .Set("action", base::DictValue()))
+          .Build();
+  extensions::ExtensionRegistry::Get(browser()->GetProfile())
+      ->AddEnabled(extension);
+  extensions::ExtensionAction *action =
+      extensions::ExtensionActionManager::Get(browser()->GetProfile())
+          ->GetExtensionAction(*extension);
+  ASSERT_NE(action, nullptr);
+  const GURL popup = extension->GetResourceURL("logical-popup.html");
+  action->SetPopupUrl(logical_id, popup);
+  action->SetIsVisible(logical_id, true);
+  ASSERT_TRUE(action->HasPopup(logical_id));
+  ASSERT_FALSE(action->HasPopup(session_id));
+
+  extensions::ExtensionActionRunner *runner =
+      extensions::ExtensionActionRunner::GetForWebContents(contents);
+  ASSERT_NE(runner, nullptr);
+  EXPECT_EQ(runner->RunAction(extension.get(),
+                              /*grant_tab_permissions=*/false),
+            extensions::ExtensionAction::ShowAction::kShowPopup);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       HostlessSpaceDisplayedFavoriteRemainsExtensionVisible) {
+  const std::string seeded_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *seeded_host = AddBoundSpace(seeded_space);
+  ASSERT_NE(seeded_host, nullptr);
+  const std::string favorite_tab = AddTab(seeded_host, /*foreground=*/true);
+  SelectSpace(seeded_space);
+  SelectTab(favorite_tab);
+
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const base::Uuid seeded_uuid = base::Uuid::ParseLowercase(seeded_space);
+  const base::Uuid favorite_uuid = base::Uuid::ParseLowercase(favorite_tab);
+  const std::optional<base::Uuid> saved_id = bridge->AddRow(
+      seeded_uuid, "Seeded", GURL("https://hostless-favorite.example/"),
+      u"Hostless favorite", std::nullopt, favorite_uuid);
+  ASSERT_TRUE(saved_id);
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(
+      SavedTarget(seeded_space, saved_id->AsLowercaseString()), favorite_tab,
+      /*favorite=*/true, favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/73, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_EQ(Record()->committed_space_id, SpaceId(hostless_space));
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+
+  SelectTab(favorite_tab);
+  ASSERT_TRUE(Record()->active_displayed_tab());
+  ASSERT_TRUE(Record()->active_displayed_tab()->is_favorite);
+  content::WebContents *favorite_contents =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(favorite_contents, nullptr);
+  const int logical_tab_id =
+      TangentExtensionApi::LogicalTabId(favorite_contents);
+  const int logical_window_id =
+      TangentExtensionApi::LogicalWindowId(favorite_contents);
+  EXPECT_GT(logical_tab_id, 0);
+  EXPECT_GT(logical_window_id, 0);
+  EXPECT_EQ(TangentExtensionApi::CurrentLogicalWindowId(
+                browser()->GetProfile(), /*include_incognito=*/false),
+            logical_window_id);
+  Browser *favorites_host =
+      TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+          browser()->GetProfile());
+  ASSERT_NE(favorites_host, nullptr);
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForViewport(
+          BrowserForInterface(browser()));
+  EXPECT_TRUE(DisplayContextRegistry::GetInstance()->IsCommitted(context));
+  EXPECT_EQ(context.contents, favorite_contents);
+  EXPECT_EQ(context.contents_host, favorites_host);
+  EXPECT_EQ(
+      BrowserForUnhandledCommand(BrowserForInterface(browser()), IDC_RELOAD),
+      favorites_host);
+  EXPECT_TRUE(chrome::SupportsCommand(browser(), IDC_RELOAD));
+  EXPECT_TRUE(chrome::IsCommandEnabled(browser(), IDC_RELOAD));
+  EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_RELOAD));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    CurrentExtensionWindowRemainsMostRecentlyFocusedAfterDeactivation) {
+  const std::string first_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *first_host = AddBoundSpace(first_space);
+  Browser *second_host = AddBoundSpace(second_space);
+  ASSERT_NE(first_host, nullptr);
+  ASSERT_NE(second_host, nullptr);
+  const std::string first_tab = AddTab(first_host, /*foreground=*/true);
+  const std::string second_tab = AddTab(second_host, /*foreground=*/true);
+  SelectSpace(first_space);
+  SelectTab(first_tab);
+
+  TangentBrowserView *second_view = AddViewport();
+  base::test::TestFuture<SelectionOutcome> second_selected;
+  service_->SelectSpace(second_view->viewport_id(), second_space,
+                        second_selected.GetCallback());
+  ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> second_tab_selected;
+  service_->SelectTab(second_view->viewport_id(), TabTarget(second_tab),
+                      second_tab_selected.GetCallback());
+  ASSERT_EQ(second_tab_selected.Get(), TabSelectionOutcome::kSelected);
+
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(second_view->viewport_id(),
+                               focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  base::test::TestFuture<Status> deactivated;
+  service_->ClearFocusedViewport(second_view->viewport_id(),
+                                 deactivated.GetCallback());
+  ASSERT_EQ(deactivated.Get(), Status::kOk);
+
+  extensions::WindowController *current =
+      TangentExtensionApi::ResolveCurrentWindow(browser()->GetProfile(),
+                                                /*include_incognito=*/false);
+  ASSERT_NE(current, nullptr);
+  EXPECT_EQ(TangentExtensionApi::LogicalWindowId(current),
+            TangentExtensionApi::LogicalWindowId(
+                second_host->tab_strip_model()->GetActiveWebContents()));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionMultiMoveRejectsClaimedMemberBeforeFirstMutation) {
+  const std::string source_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string target_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *source_host = AddBoundSpace(source_space);
+  Browser *target_host = AddBoundSpace(target_space);
+  ASSERT_NE(source_host, nullptr);
+  ASSERT_NE(target_host, nullptr);
+  const std::string displayed_tab = AddTab(source_host, /*foreground=*/true);
+  const std::string unclaimed_tab = AddTab(source_host, /*foreground=*/false);
+  const std::string target_tab = AddTab(target_host, /*foreground=*/true);
+  SelectSpace(source_space);
+  SelectTab(displayed_tab);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents *displayed_contents =
+      TangentTabId::FindInModel(source_host->tab_strip_model(),
+                                base::Uuid::ParseLowercase(displayed_tab));
+  content::WebContents *unclaimed_contents =
+      TangentTabId::FindInModel(source_host->tab_strip_model(),
+                                base::Uuid::ParseLowercase(unclaimed_tab));
+  content::WebContents *target_contents = TangentTabId::FindInModel(
+      target_host->tab_strip_model(), base::Uuid::ParseLowercase(target_tab));
+  ASSERT_NE(displayed_contents, nullptr);
+  ASSERT_NE(unclaimed_contents, nullptr);
+  ASSERT_NE(target_contents, nullptr);
+
+  const std::vector<int> extension_tab_ids = {
+      TangentExtensionApi::LogicalTabId(unclaimed_contents),
+      TangentExtensionApi::LogicalTabId(displayed_contents)};
+  const int target_window_id =
+      TangentExtensionApi::LogicalWindowId(target_contents);
+  ASSERT_GT(extension_tab_ids[0], 0);
+  ASSERT_GT(extension_tab_ids[1], 0);
+  ASSERT_GT(target_window_id, 0);
+
+  std::string error;
+  const std::optional<bool> preflight =
+      TangentExtensionApi::PreflightLogicalTabMoves(
+          extension_tab_ids, browser()->GetProfile(),
+          /*include_incognito=*/false, target_window_id, &error);
+  ASSERT_TRUE(preflight.has_value());
+  EXPECT_FALSE(*preflight);
+  EXPECT_FALSE(error.empty());
+
+  // Array rejection is an all-old-state outcome. Stock tabs.move performs
+  // entries sequentially, so this gate must reject before the unclaimed first
+  // entry can commit ahead of the displayed second entry.
+  EXPECT_NE(
+      TangentTabId::FindInModel(source_host->tab_strip_model(),
+                                base::Uuid::ParseLowercase(unclaimed_tab)),
+      nullptr);
+  EXPECT_EQ(
+      TangentTabId::FindInModel(target_host->tab_strip_model(),
+                                base::Uuid::ParseLowercase(unclaimed_tab)),
+      nullptr);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionCrossSpaceMoveCommitsSavedUnclaimedTabAtomically) {
+  const std::string source_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string target_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *source_host = AddBoundSpace(source_space);
+  Browser *target_host = AddBoundSpace(target_space);
+  ASSERT_NE(source_host, nullptr);
+  ASSERT_NE(target_host, nullptr);
+  const std::string active_tab = AddTab(source_host, /*foreground=*/true);
+  const std::string moved_tab = AddTab(source_host, /*foreground=*/false);
+  const std::string target_tab = AddTab(target_host, /*foreground=*/true);
+  TangentSavedTabBridge *bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const base::Uuid source_space_uuid = base::Uuid::ParseLowercase(source_space);
+  const base::Uuid target_space_uuid = base::Uuid::ParseLowercase(target_space);
+  const base::Uuid moved_tab_uuid = base::Uuid::ParseLowercase(moved_tab);
+  const std::optional<base::Uuid> saved_id = bridge->AddRow(
+      source_space_uuid, "Test space", GURL("https://extension-move.test/"),
+      u"Extension move", std::nullopt, moved_tab_uuid);
+  ASSERT_TRUE(saved_id);
+  SelectSpace(source_space);
+  SelectTab(active_tab);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents *moved_contents = TangentTabId::FindInModel(
+      source_host->tab_strip_model(), base::Uuid::ParseLowercase(moved_tab));
+  content::WebContents *target_contents = TangentTabId::FindInModel(
+      target_host->tab_strip_model(), base::Uuid::ParseLowercase(target_tab));
+  ASSERT_NE(moved_contents, nullptr);
+  ASSERT_NE(target_contents, nullptr);
+  const int extension_tab_id =
+      TangentExtensionApi::LogicalTabId(moved_contents);
+  const int target_window_id =
+      TangentExtensionApi::LogicalWindowId(target_contents);
+  ASSERT_GT(extension_tab_id, 0);
+  ASSERT_GT(target_window_id, 0);
+
+  const std::optional<bool> moved =
+      TangentExtensionApi::MoveWithinLogicalWindow(
+          extension_tab_id, browser()->GetProfile(),
+          /*include_incognito=*/false, target_window_id,
+          /*requested_index=*/-1);
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_TRUE(*moved);
+  EXPECT_EQ(TangentTabId::FindInModel(source_host->tab_strip_model(),
+                                      base::Uuid::ParseLowercase(moved_tab)),
+            nullptr);
+  EXPECT_NE(
+      TangentTabId::FindInModel(target_host->tab_strip_model(), moved_tab_uuid),
+      nullptr);
+  // A successful extension move commits both authorities: restart placement
+  // (BookmarkModel parentage) must agree with current live host membership.
+  EXPECT_FALSE(bridge->RowForSavedId(source_space_uuid, *saved_id).has_value());
+  const std::optional<TangentSavedTabBridge::Row> committed =
+      bridge->RowForSavedId(target_space_uuid, *saved_id);
+  ASSERT_TRUE(committed);
+  EXPECT_EQ(committed->tab_id, moved_tab_uuid);
+  ExpectSystemInvariants();
+}
+
+}  // namespace tangent::presentation_test

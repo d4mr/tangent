@@ -218,6 +218,62 @@ void PresentRestoredTab(Profile* profile,
           viewport, std::move(target)));
 }
 
+// Original TabStripModel index recorded for `id` in `entries`, if present.
+// `RestoreEntryById(..., NEW_FOREGROUND_TAB)` always forces the restored tab
+// onto the end of the strip (discarding `tab.tabstrip_index` whenever
+// disposition != UNKNOWN), so we read the original index before restoring and
+// move the restored tab/split/group back into place inside its space host.
+std::optional<int> OriginalTabstripIndex(
+    const sessions::TabRestoreService::Entries& entries,
+    SessionID id) {
+  for (const auto& entry : entries) {
+    if (entry->id == id || entry->original_id == id) {
+      if (entry->type == Type::TAB) {
+        const int idx = static_cast<const Tab&>(*entry).tabstrip_index;
+        return idx >= 0 ? std::optional<int>(idx) : std::nullopt;
+      }
+      if (const Tabs* tabs = TabsOf(*entry); tabs && !tabs->empty()) {
+        const int idx = tabs->front()->tabstrip_index;
+        return idx >= 0 ? std::optional<int>(idx) : std::nullopt;
+      }
+      return std::nullopt;
+    }
+    if (const Tabs* tabs = TabsOf(*entry)) {
+      for (const auto& tab : *tabs) {
+        if (tab->id == id || tab->original_id == id) {
+          return tab->tabstrip_index >= 0
+                     ? std::optional<int>(tab->tabstrip_index)
+                     : std::nullopt;
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Routes freshly restored tab(s) back to their recorded `target_index` through
+// `TangentWorkspaceService` (the single TabStripModel write gateway).
+void RestorePositionInHost(const std::string& space_id,
+                           Browser* host,
+                           const std::vector<sessions::LiveTab*>& restored,
+                           int target_index) {
+  if (!host || target_index < 0 || restored.empty()) {
+    return;
+  }
+  std::vector<content::WebContents*> contents;
+  contents.reserve(restored.size());
+  for (sessions::LiveTab* live : restored) {
+    if (live) {
+      contents.push_back(
+          &static_cast<sessions::ContentLiveTab*>(live)->GetWebContents());
+    }
+  }
+  if (!contents.empty()) {
+    TangentWorkspaceService::GetInstance()->RestoreTabPositionsInHost(
+        space_id, host, contents, target_index);
+  }
+}
+
 void RestoreIntoSpaceHost(ClosedEntrySelection selection,
                           std::string viewport_id,
                           workspace::Status status) {
@@ -242,12 +298,20 @@ void RestoreIntoSpaceHost(ClosedEntrySelection selection,
   }
   content::WebContents* leading = nullptr;
   for (const SessionID id : selection.restore_ids) {
+    const std::optional<int> target_index =
+        OriginalTabstripIndex(service->entries(), id);
     const std::optional<std::vector<sessions::LiveTab*>> restored =
         service->RestoreEntryById(context, id,
                                   WindowOpenDisposition::NEW_FOREGROUND_TAB);
-    if (!leading && restored && !restored->empty() && restored->front()) {
-      leading = &static_cast<sessions::ContentLiveTab*>(restored->front())
-                     ->GetWebContents();
+    if (restored && !restored->empty()) {
+      if (target_index.has_value()) {
+        RestorePositionInHost(selection.space_id, host, *restored,
+                              *target_index);
+      }
+      if (!leading && restored->front()) {
+        leading = &static_cast<sessions::ContentLiveTab*>(restored->front())
+                       ->GetWebContents();
+      }
     }
   }
   if (!leading) {

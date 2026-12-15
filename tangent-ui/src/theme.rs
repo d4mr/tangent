@@ -1352,6 +1352,19 @@ impl Theme {
         hsla(h, s, l, self.frame_base.a)
     }
 
+    /// Sheer luminous veil for the empty-space Landing card (and its matching
+    /// top strip cap) over the already-painted window frame underlay.
+    ///
+    /// The underlay paints the full-window translucent frame gradient behind
+    /// Landing; a second `frame_base.a` fill on top would compound to `1 - (1 -
+    /// a)^2` and hide the blurred desktop. A low-alpha white veil keeps a
+    /// subtle card separation from the sidebar while preserving the full
+    /// background translucency, gradient, and grain.
+    pub fn landing_plate(&self) -> Hsla {
+        let dark = relative_luminance(self.frame_base) < 0.5;
+        hsla(0.0, 0.0, 1.0, if dark { 0.05 } else { 0.10 })
+    }
+
     /// Elevation for floating panels (command palette, menus): a soft key
     /// shadow for height and a tight contact shadow that seats the edge.
     pub fn panel_shadow(&self) -> Vec<BoxShadow> {

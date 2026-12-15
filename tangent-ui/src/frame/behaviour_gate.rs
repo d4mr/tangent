@@ -1403,6 +1403,7 @@ fn tab(n: u128, title: &str) -> Tab {
         security_level: Default::default(),
         url_bar_color: None,
         split_stacked: false,
+        in_other_window: false,
         split_group: 0,
         space_id: SPACE,
     }
@@ -1737,6 +1738,47 @@ pub(super) fn parts_seed(state: &mut WindowState) {
     }];
 }
 
+#[test]
+fn sidebar_pins_reveal_anywhere_in_the_sidebar_and_hide_on_exit() {
+    let mut driver = SecantDriver::mount_product(|state| {
+        parts_seed(state);
+        state.sidebar_url_bar = true;
+    });
+    // The button stays in the accessibility tree even when it is transparent.
+    let opacity = |driver: &SecantDriver| {
+        let tree = driver.root.borrow_mut().ui().tree_json();
+        let pin = tree["nodes"].as_array().unwrap().iter().find(|node| node["label"] == "Translate").unwrap();
+        pin["opacity"].as_f64().unwrap_or(1.0)
+    };
+    assert_eq!(opacity(&driver), 0.0);
+    for target in [At::Named(Role::Tab, "Alpha"), At::Named(Role::Button, "Hide sidebar"), At::Named(Role::Button, "Downloads")] {
+        let (x, y) = aim(&mut driver, &target).expect("sidebar control");
+        assert_eq!(opacity(&driver), 1.0, "{target:?}");
+        driver.mouse(4, x, y, u32::MAX, 0, 0);
+        assert_eq!(opacity(&driver), 0.0);
+    }
+    driver.host(|state| state.sidebar_url_bar = false);
+    assert_eq!(opacity(&driver), 1.0, "top bar pins stay visible without hover");
+}
+
+#[test]
+fn a_sidebar_pin_runs_the_displayed_tabs_extension_action() {
+    let mut driver = SecantDriver::mount_product(|state| {
+        parts_seed(state);
+        state.sidebar_url_bar = true;
+    });
+    let (x, y) = aim(&mut driver, &At::Named(Role::Button, "Translate")).expect("the pin in the sidebar URL bar");
+    assert!(x < 200.0 && y < super::secant_sidebar::SIDEBAR_URL_BAR_BOTTOM);
+    take_events();
+    driver.mouse(0, x, y, 0, 0, 1);
+    driver.mouse(1, x, y, 0, 0, 1);
+    let actions = events_of("extension_action_clicked");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["id"], "translate-extension");
+    driver.host(|state| state.extension_actions[0].pinned = false);
+    assert!(driver.a11y().centre(Role::Button, "Translate").is_none());
+}
+
 // ---- the owned prompt cards ------------------------------------------------------
 
 /// The page's seed with one prompt card on the leading pane.
@@ -1811,6 +1853,7 @@ pub(super) fn prompt_scripts() -> Vec<Script> {
         ]),
         s("prompt_extension_install", |state| {
             prompt_seed(state, crate::surfaces::SurfaceFacts::ExtensionInstall(crate::surfaces::ExtensionInstall {
+                phase: crate::surfaces::InstallPhase::Prompt,
                 name: "Tab Saver".into(),
                 title: "Add \"Tab Saver\"?".into(),
                 permissions: vec![crate::surfaces::ExtensionPermission {
@@ -2362,6 +2405,7 @@ pub(super) fn sidebar_part_scripts() -> Vec<Script> {
         sidebar_seed(state);
         state.media = Some(crate::state::MediaStatus {
             key: key(3),
+            player_muted: Some(false),
             title: "Song".into(),
             playing,
             can_previous,
@@ -2809,7 +2853,7 @@ pub(super) fn peek_scripts() -> Vec<Script> {
         s("peek_key_close", vec![ChromeKeyboard(true), Key("cmd-w")]),
         s("peek_key_promote", vec![ChromeKeyboard(true), Key("cmd-o")]),
         s("peek_keys_below_the_palette", vec![Command(crate::commands::Command::NewTab), Key("escape"), Key("escape")]),
-        s("peek_copy_link", vec![Click(At::In(SCOPE, Button, "Copy link")), Clipboard, Facts, Click(CLOSE)]),
+        s("peek_copy_link", vec![Command(crate::commands::Command::CopyCurrentUrl), Clipboard, Click(At::In(SCOPE, Button, "Copy link")), Clipboard, Facts, Click(CLOSE)]),
         s("peek_zoom", vec![
             Host("the Peek is zoomed", |state| (state.zoom_on_peek, state.zoom_percent) = (true, 150)),
             Click(At::In(SCOPE, Button, "Zoom 150%, reset")),
@@ -3110,6 +3154,19 @@ fn the_secant_peek_matches_its_logs() {
     let names: Vec<&str> = scripts.iter().map(|script| script.name).collect();
     let failures = secant_differences(scripts, &names);
     assert!(failures.is_empty(), "{failures}");
+}
+
+#[test]
+fn sidebar_vertical_scroll_rejects_sideways_drift_until_a_new_swipe() {
+    let mut driver = SecantDriver::mount_product(long_list_seed);
+    for (kind, dx, dy) in [(5, 0., 0.), (3, 1., -45.), (3, -170., 0.), (6, 0., 0.), (7, -200., 0.)] {
+        driver.scroll(kind, 100., 700., dx, dy);
+        assert!(driver.frame.swipe_ui.borrow().is_none());
+    }
+    driver.scroll(5, 100., 700., 0., 0.);
+    driver.scroll(3, 100., 700., -140., 1.);
+    assert!(driver.frame.swipe_ui.borrow().is_some());
+    driver.scroll(6, 100., 700., 0., 0.);
 }
 
 /// The sheet swipes as its logs say.
@@ -3478,6 +3535,177 @@ fn secant_overlay_pngs() {
     }
 }
 
+
+/// The host's answer to Landing's "ga": searches, a visited page and an
+/// address, as its autocomplete pushes them.
+fn landing_png_suggestions(state: &mut WindowState) {
+    use crate::state::{PaletteSuggestion, PaletteSuggestionKind::*};
+    let row = |title: &str, url: &str, kind| PaletteSuggestion { title: title.into(), url: url.into(), kind };
+    state.palette_suggestions = vec![
+        row("ga", "https://www.google.com/search?q=ga", Search),
+        row("games", "https://www.google.com/search?q=games", Search),
+        row("garden planner", "https://www.google.com/search?q=garden+planner", Search),
+        row("Gamma function", "https://en.wikipedia.org/wiki/Gamma_function", History),
+        row("game night ideas", "https://www.google.com/search?q=game+night+ideas", Search),
+        row("Gatsby", "https://www.gatsbyjs.com/", Url),
+    ];
+}
+
+/// Landing, headless, per theme preset, to PNG (2x): at rest, with its
+/// field holding the keyboard, with "ga" typed and the host's completions
+/// under it, and with ↓ pressed twice. `TANGENT_SECANT_PNG_DIR` names the
+/// directory; `TANGENT_SECANT_PNG_THEMES` a comma list of presets (default:
+/// all); `TANGENT_SECANT_PNG_TRANSLUCENCY` the space's translucency (0..1).
+#[test]
+#[ignore = "writes PNGs; run on demand"]
+fn secant_landing_pngs() {
+    let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").expect("TANGENT_SECANT_PNG_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wanted = std::env::var("TANGENT_SECANT_PNG_THEMES").ok();
+    let translucency: f32 = std::env::var("TANGENT_SECANT_PNG_TRANSLUCENCY").ok().and_then(|value| value.parse().ok()).unwrap_or(0.0);
+    let mut headless = secant::gpu::Headless::new().expect("a GPU");
+    for (index, preset) in crate::theme::PRESETS.iter().enumerate() {
+        if wanted.as_deref().is_some_and(|list| !list.split(',').any(|name| name.trim().eq_ignore_ascii_case(preset.name))) {
+            continue;
+        }
+        PNG_PRESET.set(index);
+        let mut driver = SecantDriver::mount_product(png_seed);
+        BROWSER.with(|browser| {
+            if let Some(work) = browser.borrow_mut().spaces.iter_mut().find(|space| space.id == SPACE) {
+                work.theme.translucency = translucency;
+            }
+        });
+        driver.host(|state| {
+            state.empty_state = true;
+            state.local_hour = 9;
+        });
+        let theme = active_theme(&driver.state.borrow());
+        let (r, g, b) = crate::theme::hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
+        let under = [r as f64, g as f64, b as f64, 1.0];
+        let slug = preset.name.to_lowercase().replace(' ', "-");
+        let mut shoot = |driver: &mut SecantDriver, shot: &str| {
+            driver.settle();
+            let (width, height) = driver.size;
+            let image = {
+                let mut root = driver.root.borrow_mut();
+                for _ in 0..60 {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                    root.ui().frame_at(width, height, super::host_now());
+                }
+                headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
+            };
+            let path = dir.join(format!("landing_{shot}_{slug}.png"));
+            image.write_png(&path).unwrap();
+            println!("{}", path.display());
+        };
+        shoot(&mut driver, "rest");
+        driver.command(crate::commands::Command::NewTab);
+        shoot(&mut driver, "focused");
+        for key in ["g", "a"] {
+            driver.key(&Keystroke::parse(key));
+        }
+        driver.host(landing_png_suggestions);
+        shoot(&mut driver, "typed");
+        for _ in 0..2 {
+            driver.key(&Keystroke::parse("down"));
+        }
+        shoot(&mut driver, "armed");
+    }
+}
+
+/// The host events of `kind` since the last read, as JSON.
+fn events_of(kind: &str) -> Vec<serde_json::Value> {
+    take_events().iter().filter_map(|json| serde_json::from_str::<serde_json::Value>(json).ok()).filter(|event| event["type"] == kind).collect()
+}
+
+/// Landing's field on the mounted chrome: each typed key asks the host to
+/// autocomplete, its answer shows as rows hanging from a field that has not
+/// moved (nor has the line under it), ↓ arms and Enter opens the armed row
+/// at its exact URL, and the rows go when the keyboard does.
+#[test]
+fn landing_field_completes_in_place() {
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.host(|state| state.empty_state = true);
+    let rest = driver.rect_of_key(secant_landing::GLASS).expect("Landing's field");
+    let line = driver.rect_of_key("landing-actions").expect("the line under it");
+    driver.command(Command::NewTab);
+    take_events();
+    for key in ["g", "a"] {
+        assert!(driver.key(&Keystroke::parse(key)));
+    }
+    let queries: Vec<String> = events_of("palette_query").iter().map(|event| event["input"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(queries, ["g", "ga"]);
+    driver.host(landing_png_suggestions);
+    let open = driver.rect_of_key(secant_landing::GLASS).expect("the field with its rows");
+    assert_eq!(open[..3], rest[..3], "the field stays where it was");
+    assert!(open[3] > rest[3] + 200.0, "its rows hang under it: {open:?}");
+    assert_eq!(driver.rect_of_key("landing-actions"), Some(line), "the line under it stays where it was");
+    for row in ["Gamma", "ga", "games", "Gamma function", "Gatsby"] {
+        assert!(driver.a11y().centre(Role::ListItem, row).is_some(), "no row {row:?}");
+    }
+    // Gamma (the open tab) is armed first; two ↓ arm "games" (the keys
+    // stay the host's too, as the command bar's do).
+    for _ in 0..2 {
+        driver.key(&Keystroke::parse("down"));
+    }
+    take_events();
+    assert!(driver.key(&Keystroke::parse("enter")));
+    let events = take_events();
+    let of = |kind: &str| events.iter().filter_map(|json| serde_json::from_str::<serde_json::Value>(json).ok()).find(|event| event["type"] == kind);
+    let chosen = of("palette_suggestion_chosen").expect("the armed row opens");
+    assert_eq!((chosen["url"].as_str(), chosen["target"].as_str()), (Some("https://www.google.com/search?q=games"), Some("new_tab")));
+    assert!(of("palette_closed").is_some(), "the host's autocomplete stops");
+    assert_eq!(of("keyboard_claim_changed").map(|event| event["claimed"].clone()), Some(false.into()));
+    assert!(driver.a11y().centre(Role::ListItem, "games").is_none());
+    assert_eq!(driver.rect_of_key(secant_landing::GLASS), Some(rest));
+}
+
+/// A pressed row opens that row, whichever is armed; Escape lets the
+/// keyboard go and takes the rows with it.
+#[test]
+fn landing_rows_take_a_press_and_leave_on_escape() {
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.host(|state| state.empty_state = true);
+    let rest = driver.rect_of_key(secant_landing::GLASS).expect("Landing's field");
+    let type_ga = |driver: &mut SecantDriver| {
+        driver.command(Command::NewTab);
+        for key in ["g", "a"] {
+            driver.key(&Keystroke::parse(key));
+        }
+        driver.host(landing_png_suggestions);
+    };
+    type_ga(&mut driver);
+    let row = aim(&mut driver, &At::Named(Role::ListItem, "garden planner")).expect("the row");
+    take_events();
+    driver.mouse(0, row.0, row.1, 0, 0, 1);
+    driver.mouse(1, row.0, row.1, 0, 0, 1);
+    let chosen = events_of("palette_suggestion_chosen");
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(chosen[0]["url"], "https://www.google.com/search?q=garden+planner");
+    assert_eq!(driver.rect_of_key(secant_landing::GLASS), Some(rest));
+
+    type_ga(&mut driver);
+    assert!(driver.a11y().centre(Role::ListItem, "games").is_some());
+    take_events();
+    driver.key(&Keystroke::parse("escape"));
+    let events = take_events();
+    assert!(events.iter().any(|json| json.contains("palette_closed")), "{events:?}");
+    assert!(events.iter().any(|json| json.contains("\"claimed\":false")), "{events:?}");
+    assert!(driver.a11y().centre(Role::ListItem, "games").is_none());
+    assert_eq!(driver.rect_of_key(secant_landing::GLASS), Some(rest));
+}
+
+/// The line under Landing's field runs its commands: a press on History
+/// opens the History panel.
+#[test]
+fn landing_line_runs_its_commands() {
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.host(|state| state.empty_state = true);
+    let history = aim(&mut driver, &At::Named(Role::Button, "Show History")).expect("History on the line");
+    driver.mouse(0, history.0, history.1, 0, 0, 1);
+    driver.mouse(1, history.0, history.1, 0, 0, 1);
+    assert!(driver.frame.history_panel.is_open());
+}
 
 // ---- facts checked directly, without a log --------------------------------------------
 

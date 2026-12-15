@@ -5,6 +5,7 @@
 
 #if !defined(OFFICIAL_BUILD)
 
+#include "base/functional/bind.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 
@@ -29,7 +30,9 @@ void TangentTestInput::PollTestInput() {
   // "move x y", plus aimed semantic probes documented below.
   // Only the ACTIVE (key) window consumes the file, so scripts target the
   // frontmost window. The file is truncated after reading.
-  if (!view_->GetWidget() || !view_->GetWidget()->IsActive()) {
+  // First run temporarily moves the renderer to a separate key panel.
+  if (!view_->GetWidget() ||
+      (!view_->GetWidget()->IsActive() && !WelcomePanelIsKey())) {
     return;
   }
   std::string commands;
@@ -165,6 +168,33 @@ void TangentTestInput::RunCommands(std::string_view commands) {
     int x = 0;
     int y = 0;
     if (!base::StringToInt(parts[1], &x) || !base::StringToInt(parts[2], &y)) {
+      continue;
+    }
+    // "scroll-run x y": drive the same wheel path continuously for four
+    // seconds. The 50 ms command poll alone cannot exercise a 120 Hz list.
+    // Use elapsed time so a stall never queues a burst of old wheel ticks.
+    if (parts[0] == "scroll-run") {
+      scroll_timer_.Start(
+          FROM_HERE, base::Milliseconds(4),
+          base::BindRepeating(
+              [](TangentTestInput* input, gfx::Point point,
+                 base::TimeTicks start, int& last) {
+                const auto now = base::TimeTicks::Now();
+                const auto elapsed = now - start;
+                if (elapsed >= base::Seconds(4) || !input->view_->GetWidget() ||
+                    !input->view_->GetWidget()->IsActive()) {
+                  input->scroll_timer_.Stop();
+                  return;
+                }
+                const int ms = elapsed.InMilliseconds();
+                const int offset = ms < 2000 ? -ms : ms - 4000;
+                ui::MouseWheelEvent wheel(gfx::Vector2d(0, offset - last),
+                                          point, point, now, 0, 0);
+                last = offset;
+                input->view_->OnMouseEvent(&wheel);
+              },
+              base::Unretained(this), gfx::Point(x, y), base::TimeTicks::Now(),
+              base::OwnedRef(0)));
       continue;
     }
     // "scroll x y dx dy": a synthetic trackpad wheel tick (drives the

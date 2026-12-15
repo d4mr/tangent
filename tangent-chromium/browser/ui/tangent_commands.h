@@ -28,6 +28,10 @@ namespace tangent {
 // command execution. Returns true when Tangent handled the command.
 bool MaybeHandleBrowserCommand(Browser* browser, int command_id);
 bool MaybeHandleBrowserCommand(BrowserWindowInterface* browser, int command_id);
+// Routes macOS App menu commands (Settings…, About Tangent) straight to the
+// active visible Tangent viewport window so cross-profile spaces never land on
+// a headless hidden owner Browser.
+bool MaybeHandleAppMenuCommand(int command_id);
 
 // True for an id in Tangent's own command block (Rust's command table,
 // tangent_gpui.h TANGENT_COMMAND_TANGENT_*): Cmd+S, Cmd+Shift+J, Ctrl+1..9.
@@ -93,12 +97,8 @@ bool ShouldKeepEmptyWindowOpen(Browser* browser);
 // except while a ScopedQuitBeforeUnloadScan is alive.
 bool ShouldSkipUnloadEventsOnClose(const Browser* browser);
 
-// Quit runs beforeunload for every tab that has one, tabs in hidden spaces
-// included. UnloadController::
-// RunBeforeUnloadForShutdown builds its beforeunload set inside this scope,
-// so a hidden host's tabs enter it; each is then put through
-// PresentHiddenTabForBeforeUnload before its handler runs. Outside quit the
-// hidden-host gate above still holds.
+// Admit durable hidden hosts during the shutdown scan. Handlers run in
+// place. Only actual confirmations reach the presentation gateway.
 class ScopedQuitBeforeUnloadScan {
  public:
   ScopedQuitBeforeUnloadScan();
@@ -107,24 +107,6 @@ class ScopedQuitBeforeUnloadScan {
       delete;
   ~ScopedQuitBeforeUnloadScan();
 };
-
-enum class BeforeUnloadPresentation {
-  // The tab is in a visible window (or is no hidden host's): run its handler.
-  kDispatch,
-  // A window is being moved to show the tab; `resume` runs once it settled,
-  // and UnloadController asks again.
-  kDeferred,
-  // No window can show the tab (a Peek host, no window open, or the move
-  // did not land): close it without its handler, as before.
-  kSkip,
-};
-
-// The one gateway for a hidden tab's beforeunload at quit. Asked by
-// UnloadController::ProcessPendingTabs before each DispatchBeforeUnload.
-BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
-    Browser* browser,
-    content::WebContents* contents,
-    base::OnceClosure resume);
 
 // The profile-deletion gateway, asked first by
 // DeleteProfileHelper::MaybeScheduleProfileForDeletion, the one function

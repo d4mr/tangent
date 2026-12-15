@@ -21,6 +21,23 @@ fn settle(frame: &mut BrowserFrame) -> SurfaceReport {
 }
 
 #[test]
+fn switching_url_bar_placement_reveals_a_collapsed_sidebar_and_moves_the_page() {
+    let (mut frame, state) = mount(|state| {
+        state.sidebar_collapsed = true;
+        state.sidebar_url_bar = false;
+        state.sidebar_autohide = false;
+    });
+    let top = state.borrow().page_rect().1;
+    frame.run_command(crate::commands::Command::ToggleUrlBarPlacement);
+    assert!(!state.borrow().sidebar_collapsed);
+    assert!(!state.borrow().has_top_bar());
+    assert!(state.borrow().page_rect().1 < top);
+    frame.run_command(crate::commands::Command::ToggleUrlBarPlacement);
+    assert!(state.borrow().has_top_bar());
+    assert_eq!(state.borrow().page_rect().1, top);
+}
+
+#[test]
 fn a_settled_window_asks_the_host_for_nothing() {
     let (mut frame, _) = mount(|_| {});
     settle(&mut frame);

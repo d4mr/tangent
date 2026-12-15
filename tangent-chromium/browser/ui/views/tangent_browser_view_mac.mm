@@ -40,7 +40,9 @@
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_test_input.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_welcome_panel_mac.h"
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
 #import "ui/base/accelerators/platform_accelerator_cocoa.h"
@@ -53,6 +55,354 @@
 
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
+
+// Standalone standardWindowButtons have no titlebar to track their shared
+// hover. Keep AppKit's buttons as the hit targets and accessibility elements.
+// This transparent overlay owns only the group rollover, including the gaps.
+@interface TangentWelcomeLightHover : NSView
+- (instancetype)initWithLights:(NSArray<NSButton*>*)lights;
+@end
+
+@implementation TangentWelcomeLightHover {
+  NSArray<NSButton*>* _buttons;
+  BOOL _inside;
+}
+
+- (instancetype)initWithLights:(NSArray<NSButton*>*)lights {
+  if ((self = [super initWithFrame:NSZeroRect])) {
+    _buttons = lights;
+    self.accessibilityElement = NO;
+    [self addTrackingArea:[[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:NSTrackingActiveAlways | NSTrackingInVisibleRect |
+                     NSTrackingMouseEnteredAndExited
+               owner:self
+            userInfo:nil]];
+  }
+  return self;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  _inside = YES;
+  self.needsDisplay = YES;
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  _inside = NO;
+  self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+  if (!_inside)
+    return;
+  // Inactive windows have gray lights. Restore color for the duration of
+  // the rollover and draw the close, minimize and zoom marks at 1x and 2x.
+  NSArray<NSColor*>* colors = @[
+    [NSColor colorWithSRGBRed:1. green:0.37 blue:0.34 alpha:1.],
+    [NSColor colorWithSRGBRed:1. green:0.74 blue:0.18 alpha:1.],
+    [NSColor colorWithSRGBRed:0.15 green:0.79 blue:0.25 alpha:1.],
+  ];
+  for (NSUInteger i = 0; i < _buttons.count; ++i) {
+    NSButton* button = _buttons[i];
+    NSRect rect = [self convertRect:button.bounds fromView:button];
+    CGFloat x = NSMidX(rect);
+    CGFloat y = NSMidY(rect);
+    if (!self.window.isKeyWindow || !NSApp.isActive) {
+      [colors[i] setFill];
+      [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - 7, y - 7, 14, 14)]
+          fill];
+    }
+    NSBezierPath* mark = [NSBezierPath bezierPath];
+    mark.lineWidth = 1.35;
+    mark.lineCapStyle = NSLineCapStyleRound;
+    if (i == 0) {
+      [mark moveToPoint:NSMakePoint(x - 2.5, y - 2.5)];
+      [mark lineToPoint:NSMakePoint(x + 2.5, y + 2.5)];
+      [mark moveToPoint:NSMakePoint(x - 2.5, y + 2.5)];
+      [mark lineToPoint:NSMakePoint(x + 2.5, y - 2.5)];
+    } else {
+      [mark moveToPoint:NSMakePoint(x - 3.25, y)];
+      [mark lineToPoint:NSMakePoint(x + 3.25, y)];
+      if (i == 2) {
+        [mark moveToPoint:NSMakePoint(x, y - 3.25)];
+        [mark lineToPoint:NSMakePoint(x, y + 3.25)];
+      }
+    }
+    [[NSColor colorWithWhite:0. alpha:0.67] setStroke];
+    [mark stroke];
+  }
+}
+@end
+
+// This is a display-sized presentation surface, independent of the browser's
+// tile. Only the transparent Metal host moves. Chromium's content, underlay,
+// layout and saved window frame all stay with the original browser.
+@interface TangentWelcomePanel : NSPanel
+- (instancetype)initWithHost:(TangentGpuiHostView*)host;
+- (void)present;
+- (BOOL)restoreForDockReopen;
+- (void)detachRestoringBrowser:(BOOL)restore;
+@end
+
+@implementation TangentWelcomePanel {
+  __weak NSWindow* _browser;
+  __weak NSView* _container;
+  __weak TangentGpuiHostView* _host;
+  NSArray<NSButton*>* _lights;
+  TangentWelcomeLightHover* _lightHover;
+  BOOL _expanded;
+}
+
+- (instancetype)initWithHost:(TangentGpuiHostView*)host {
+  NSScreen* screen = host.window.screen ?: NSScreen.mainScreen;
+  if (!screen || !host.superview) {
+    return nil;
+  }
+  self = [super initWithContentRect:screen.frame
+                          styleMask:NSWindowStyleMaskBorderless |
+                                    NSWindowStyleMaskMiniaturizable
+                            backing:NSBackingStoreBuffered
+                              defer:NO];
+  if (self) {
+    _browser = host.window;
+    _container = host.superview;
+    _host = host;
+    self.releasedWhenClosed = NO;
+    self.opaque = NO;
+    self.hasShadow = NO;
+    self.movable = NO;
+    self.hidesOnDeactivate = NO;
+    self.acceptsMouseMovedEvents = YES;
+    self.excludedFromWindowsMenu = YES;
+    self.title = @"Welcome to Tangent";
+    self.collectionBehavior = NSWindowCollectionBehaviorTransient |
+                              NSWindowCollectionBehaviorFullScreenAuxiliary;
+    self.backgroundColor = [NSColor colorWithSRGBRed:0.018
+                                               green:0.026
+                                                blue:0.065
+                                               alpha:0.58];
+    self.contentView.wantsLayer = YES;
+    const NSWindowStyleMask mask =
+        NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+        NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    _lights = @[
+      [NSWindow standardWindowButton:NSWindowCloseButton forStyleMask:mask],
+      [NSWindow standardWindowButton:NSWindowMiniaturizeButton
+                        forStyleMask:mask],
+      [NSWindow standardWindowButton:NSWindowZoomButton forStyleMask:mask]
+    ];
+    _lightHover = [[TangentWelcomeLightHover alloc] initWithLights:_lights];
+    _lights[0].action = @selector(closeWelcome:);
+    _lights[1].action = @selector(miniaturize:);
+    _lights[2].action = @selector(zoomWelcome:);
+    for (NSButton* button in _lights) {
+      button.target = self;
+      button.enabled = YES;
+    }
+  }
+  return self;
+}
+
+- (BOOL)canBecomeKeyWindow {
+  return YES;
+}
+- (BOOL)canBecomeMainWindow {
+  return YES;
+}
+- (NSString*)accessibilitySubrole {
+  return NSAccessibilityFloatingWindowSubrole;
+}
+
+- (void)layoutWelcome {
+  TangentGpuiHostView* host = _host;
+  NSScreen* screen = self.screen ?: NSScreen.mainScreen;
+  if (!host || !screen) {
+    return;
+  }
+  [self setFrame:screen.frame display:NO];
+  NSRect bounds = self.contentView.bounds;
+  CGFloat width = floor(std::min(NSWidth(bounds) * (_expanded ? .93 : .78),
+                                 _expanded ? 1480. : 1040.));
+  CGFloat height = floor(std::min(NSHeight(bounds) * (_expanded ? .90 : .8),
+                                  _expanded ? 920. : 660.));
+  width = std::min(width, floor(height * 1.8));
+  host.frame = NSMakeRect(floor(NSMidX(bounds) - width / 2),
+                          floor(NSMidY(bounds) - height / 2), width, height);
+  CGFloat left = NSMinX(host.frame) + 20;
+  for (NSButton* button in _lights) {
+    [button setFrameOrigin:NSMakePoint(left,
+                                       NSMaxY(host.frame) - 31 -
+                                           floor(NSHeight(button.frame) / 2))];
+    left += 23;
+  }
+  _lightHover.frame = NSInsetRect(
+      NSUnionRect(_lights.firstObject.frame, _lights.lastObject.frame), -4, -5);
+  // Refresh the overlay drawable from its new view. The browser's page
+  // geometry is still the tile's and must never be published as screen size.
+  if (void* handle = host.tangentHandle) {
+    tangent::gpui_bridge_internal::g_api.window_set_scale(
+        handle, self.backingScaleFactor);
+  }
+}
+
+- (void)screenChanged:(NSNotification*)note {
+  [self layoutWelcome];
+}
+
+- (void)welcomeActivityChanged:(NSNotification*)notification {
+  void* handle = _host.tangentHandle;
+  if (!handle)
+    return;
+  const bool active = NSApp.isActive && self.isKeyWindow &&
+                      self.isVisible && !self.isMiniaturized;
+  tangent::gpui_bridge_internal::g_api.window_onboarding_update(
+      handle, active ? R"({"kind":"activity","active":true})"
+                     : R"({"kind":"activity","active":false})");
+}
+
+- (void)present {
+  TangentGpuiHostView* host = _host;
+  host.autoresizingMask = NSViewNotSizable;
+  [self.contentView addSubview:host];
+  for (NSButton* button in _lights) {
+    [self.contentView addSubview:button];
+  }
+  [self.contentView addSubview:_lightHover];
+  [self layoutWelcome];
+  [NSNotificationCenter.defaultCenter
+      addObserver:self
+         selector:@selector(screenChanged:)
+             name:NSApplicationDidChangeScreenParametersNotification
+           object:nil];
+  for (NSNotificationName name in @[
+         NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+         NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification
+       ]) {
+    [NSNotificationCenter.defaultCenter addObserver:self
+        selector:@selector(welcomeActivityChanged:) name:name object:self];
+  }
+  for (NSNotificationName name in @[
+         NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification
+       ]) {
+    [NSNotificationCenter.defaultCenter addObserver:self
+        selector:@selector(welcomeActivityChanged:) name:name object:NSApp];
+  }
+  // Do not leave an empty browser tile behind the translucent panel.
+  [_browser orderOut:nil];
+  [self makeKeyAndOrderFront:nil];
+  [self welcomeActivityChanged:nil];
+  VLOG(1) << "Tangent welcome display=" << NSStringFromRect(self.frame).UTF8String
+          << " card=" << NSStringFromRect(host.frame).UTF8String
+          << " key=" << self.isKeyWindow << " browser_visible=" << _browser.isVisible;
+}
+
+- (BOOL)restoreForDockReopen {
+  // A detached panel can outlive its host during teardown.
+  if (_host.welcomePanel != self || !_browser)
+    return NO;
+  if (self.isMiniaturized)
+    [self deminiaturize:nil];
+  [self makeKeyAndOrderFront:nil];
+  [self.attachedSheet makeKeyAndOrderFront:nil];
+  return YES;
+}
+
+- (void)zoomWelcome:(id)sender {
+  _expanded = !_expanded;
+  [self layoutWelcome];
+}
+
+- (void)closeWelcome:(id)sender {
+  // A close is an interruption. Only Skip or completion sets first-run prefs.
+  [_browser performClose:sender];
+}
+
+- (void)sendEvent:(NSEvent*)event {
+  if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
+    const bool down = event.type == NSEventTypeKeyDown;
+    const bool command = event.modifierFlags & NSEventModifierFlagCommand;
+    const char* key = nullptr;
+    switch (event.keyCode) {
+      case kVK_Return:
+      case kVK_ANSI_KeypadEnter:
+        key = "enter";
+        break;
+      case kVK_Escape:
+        key = "escape";
+        break;
+      case kVK_Tab:
+        key = "tab";
+        break;
+      case kVK_Space:
+        key = "space";
+        break;
+      case kVK_ANSI_T:
+        if (command)
+          key = "t";
+        break;
+      case kVK_ANSI_W:
+        if (command) {
+          if (down)
+            [self closeWelcome:nil];
+          return;
+        }
+        break;
+    }
+    void* handle = _host.tangentHandle;
+    if (key && handle) {
+      const uint32_t flags =
+          (command ? 8 : 0) |
+          ((event.modifierFlags & NSEventModifierFlagShift) ? 4 : 0);
+      if (!event.isARepeat) {
+        tangent::gpui_bridge_internal::g_api.window_handle_key(
+            handle, down, key, nullptr, flags, false);
+      }
+      return;
+    }
+  }
+  [super sendEvent:event];
+}
+
+- (void)detachRestoringBrowser:(BOOL)restore {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  TangentGpuiHostView* host = _host;
+  NSView* container = _container;
+  NSWindow* browser = _browser;
+  _host = nil;
+  [host removeFromSuperview];
+  if (restore && container && browser) {
+    host.frame = container.bounds;
+    host.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [container addSubview:host positioned:NSWindowAbove relativeTo:nil];
+    [browser makeKeyAndOrderFront:nil];
+    if (void* handle = host.tangentHandle) {
+      tangent::gpui_bridge_internal::g_api.window_set_scale(
+          handle, browser.backingScaleFactor);
+    }
+  }
+  [self orderOut:nil];
+}
+@end
+
+namespace tangent {
+
+bool RestoreWelcomePanelForDockReopen() {
+  // NSApp.windows includes minimized panels. The Chromium browser list
+  // excludes them and the underlying viewport is deliberately ordered out.
+  for (NSWindow* window in NSApp.windows) {
+    if ([window isKindOfClass:TangentWelcomePanel.class] &&
+        [static_cast<TangentWelcomePanel*>(window) restoreForDockReopen]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace tangent
 
 // Runtime receipt for the sandwich's NSView order: the content view's subviews
 // BACK->FRONT by class name, with the three slots the design depends on marked.
@@ -123,22 +473,96 @@ void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls) {
                preferredEdge:NSMinYEdge];
 }
 
-void ShowEditSavedUrlDialog(views::Widget* widget,
-                            const std::string& current_url,
-                            base::OnceCallback<void(std::string)> on_save) {
+namespace {
+NSSharingService* SharingServiceForLink(LinkShareService service) {
+  switch (service) {
+    case LinkShareService::kMail:
+      return [NSSharingService sharingServiceNamed:NSSharingServiceNameComposeEmail];
+    case LinkShareService::kMessages:
+      return [NSSharingService sharingServiceNamed:NSSharingServiceNameComposeMessage];
+    case LinkShareService::kAirDrop:
+      return [NSSharingService sharingServiceNamed:NSSharingServiceNameSendViaAirDrop];
+  }
+}
+}  // namespace
+
+bool CanShareLink(LinkShareService service, const GURL& url) {
+  NSURL* link = net::NSURLWithGURL(url);
+  return link && [SharingServiceForLink(service) canPerformWithItems:@[link]];
+}
+
+void ShareLink(LinkShareService service, const GURL& url) {
+  NSURL* link = net::NSURLWithGURL(url);
+  NSSharingService* target = SharingServiceForLink(service);
+  if (link && [target canPerformWithItems:@[link]]) {
+    [target performWithItems:@[link]];
+  }
+}
+
+void ShowCustomizePageDialog(views::Widget* widget,
+                             const std::string& host,
+                             int zoom_percent,
+                             base::OnceCallback<void(int)> on_save) {
+  NSWindow* window = widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
+  if (!window.isVisible) {
+    return;
+  }
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = @"Customize Page";
+  alert.informativeText = [NSString stringWithFormat:@"Page zoom for %@",
+                                                    base::SysUTF8ToNSString(host)];
+  [alert addButtonWithTitle:@"Save"];
+  [alert addButtonWithTitle:@"Cancel"];
+  NSPopUpButton* zoom = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 210, 26)
+                                                  pullsDown:NO];
+  [zoom addItemWithTitle:@"Use browser default"];
+  for (int value : {50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500}) {
+    [zoom addItemWithTitle:[NSString stringWithFormat:@"%d%%", value]];
+    zoom.lastItem.tag = value;
+  }
+  if (zoom_percent && ![zoom selectItemWithTag:zoom_percent]) {
+    [zoom addItemWithTitle:[NSString stringWithFormat:@"%d%%", zoom_percent]];
+    zoom.lastItem.tag = zoom_percent;
+    [zoom selectItemWithTag:zoom_percent];
+  }
+  alert.accessoryView = zoom;
+  __block base::OnceCallback<void(int)> callback = std::move(on_save);
+  [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+    if (response == NSAlertFirstButtonReturn && callback) {
+      std::move(callback).Run(static_cast<int>(zoom.selectedItem.tag));
+    }
+  }];
+}
+
+void ShowSavedPageDialog(views::Widget* widget,
+                         SavedPageField kind,
+                         const std::string& initial,
+                         base::OnceCallback<void(std::string)> on_save) {
   NSWindow* window =
       widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
   if (!window || !window.isVisible) {
     return;
   }
   NSAlert* alert = [[NSAlert alloc] init];
-  alert.messageText = @"Edit Pinned URL";
-  alert.informativeText = @"Enter the URL this pinned item should open:";
-  [alert addButtonWithTitle:@"Save"];
+  switch (kind) {
+    case SavedPageField::kUrl:
+      alert.messageText = @"Edit Pinned Page";
+      alert.informativeText = @"Enter the address to open with this pin.";
+      break;
+    case SavedPageField::kName:
+      alert.messageText = @"Rename Favorite";
+      alert.informativeText = @"Enter a name for this favorite.";
+      break;
+    case SavedPageField::kSplitPartner:
+      alert.messageText = @"Add Split View";
+      alert.informativeText = @"Enter an address to open beside a copy of this favorite.";
+      break;
+  }
+  [alert addButtonWithTitle:kind == SavedPageField::kSplitPartner ? @"Open" : @"Save"];
   [alert addButtonWithTitle:@"Cancel"];
   NSTextField* field =
       [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 24)];
-  field.stringValue = base::SysUTF8ToNSString(current_url);
+  field.stringValue = base::SysUTF8ToNSString(initial);
   field.bezeled = YES;
   field.bezelStyle = NSTextFieldRoundedBezel;
   field.usesSingleLineMode = YES;
@@ -517,7 +941,7 @@ bool LoadGpuiBridgeDylib() {
   // The version is part of the fail-closed handshake, not diagnostics: a
   // stale image can preserve the core symbols while changing behavioral
   // contracts that the layout fingerprint does not encode.
-  constexpr std::string_view kExpectedVersion = "0.14.0";
+  constexpr std::string_view kExpectedVersion = "0.15.0";
   const char* dylib_version = g_api.version();
   if (!dylib_version || dylib_version != kExpectedVersion) {
     LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
@@ -533,8 +957,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x336455cf85820d26ull, 0xadefabf486622597ull,
-        0x4eca7c5a52391c17ull, 0xe19685f647feb5f1ull,
+        0x9671d71bdafb2102ull, 0x03f4a5e3afec9a71ull,
+        0x3ef7052dca00a8a2ull, 0x70ad24e7bf0fa21dull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -569,6 +993,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentTabInfo, security_level);
     TANGENT_ABI_FIELD(TangentTabInfo, url_bar_color);
     TANGENT_ABI_FIELD(TangentTabInfo, split_stacked);
+    TANGENT_ABI_FIELD(TangentTabInfo, in_other_window);
     TANGENT_ABI_STRUCT(TangentSpaceInfo);
     TANGENT_ABI_FIELD(TangentSpaceInfo, id);
     TANGENT_ABI_FIELD(TangentSpaceInfo, name);
@@ -983,6 +1408,10 @@ void PushBackingScale(void* handle, NSWindow* window) {
 
 void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   PositionTrafficLights(ns_window);
+  if (handle && g_api.window_set_window_fullscreen) {
+    const bool fs = (ns_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    g_api.window_set_window_fullscreen(handle, fs);
+  }
   if (!g_traffic_light_observers) {
     g_traffic_light_observers = [NSMutableDictionary dictionary];
   }
@@ -991,6 +1420,9 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
          NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
          NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification,
          NSWindowDidResignMainNotification, NSWindowDidEndSheetNotification,
+         NSWindowWillEnterFullScreenNotification,
+         NSWindowDidEnterFullScreenNotification,
+         NSWindowWillExitFullScreenNotification,
          NSWindowDidExitFullScreenNotification,
          NSWindowDidChangeBackingPropertiesNotification
        ]) {
@@ -1009,6 +1441,26 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
                     // The opaque GPUI handle is not an Objective-C owner, so
                     // capturing it cannot retain the window.
                     PushBackingScale(handle, window);
+                  } else if ([notification.name
+                                 isEqualToString:
+                                     NSWindowWillEnterFullScreenNotification] ||
+                             [notification.name
+                                 isEqualToString:
+                                     NSWindowDidEnterFullScreenNotification]) {
+                    if (handle && g_api.window_set_window_fullscreen) {
+                      g_api.window_set_window_fullscreen(handle, true);
+                    }
+                    PositionTrafficLights(window);
+                  } else if ([notification.name
+                                 isEqualToString:
+                                     NSWindowWillExitFullScreenNotification] ||
+                             [notification.name
+                                 isEqualToString:
+                                     NSWindowDidExitFullScreenNotification]) {
+                    if (handle && g_api.window_set_window_fullscreen) {
+                      g_api.window_set_window_fullscreen(handle, false);
+                    }
+                    PositionTrafficLights(window);
                   } else {
                     PositionTrafficLights(window);
                   }
@@ -1099,7 +1551,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   // [backdrop] < underlay < views compositor (every page) < GPUI overlay.
   // Inserted directly above the backdrop — the same slot Chromium's
   // SubviewSorter assigns it on every later re-sort, because the view answers
-  // -tangentBelowCompositor (apply-wiring.py patch to
+  // -tangentBelowCompositor (prompts.patch patch to
   // native_widget_ns_window_bridge.mm); a plain NSView here would instead be
   // popped above the pages on the first native-view attach. Per-view setup
   // mirrors the overlay host below (autoresizing + layer-backed): its frame
@@ -1169,8 +1621,8 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
 
   // Attach the paint-only underlay surface (shared state, no input, destroyed
   // with the window). Secant's HostLayer::attach creates each CAMetalLayer with
-  // presentsWithTransaction already configured (TANGENT_PRESENT_WITH_TRANSACTION=0
-  // opts out), so neither probe-layer cleanup nor post-hoc reconfiguration is
+  // direct presentation by default (TANGENT_PRESENT_WITH_TRANSACTION=1
+  // opts into transaction-bound presentation), so neither probe-layer cleanup nor post-hoc reconfiguration is
   // needed here.
   g_api.window_attach_underlay(handle, (__bridge void*)underlay_view);
 
@@ -1232,6 +1684,10 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
   for (id token in g_traffic_light_observers[key]) {
     [NSNotificationCenter.defaultCenter removeObserver:token];
   }
+  TangentGpuiHostView* welcome_host = HostViewFor(handle);
+  [static_cast<TangentWelcomePanel*>(welcome_host.welcomePanel)
+      detachRestoringBrowser:NO];
+  welcome_host.welcomePanel = nil;
   [g_traffic_light_observers removeObjectForKey:key];
   for (id token in g_window_visibility_observers[key]) {
     [NSNotificationCenter.defaultCenter removeObserver:token];
@@ -1273,6 +1729,30 @@ TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle) {
   return g_api.window_on_frame_ex(reinterpret_cast<void*>(handle));
 }
 
+#if !defined(OFFICIAL_BUILD)
+bool TangentTestInput::WelcomePanelIsKey() const {
+  return HostViewFor(view_->gpui_handle_).welcomePanel.isKeyWindow;
+}
+#endif
+
+void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible) {
+  TangentGpuiHostView* host = HostViewFor(handle);
+  if (visible && host.window && !host.welcomePanel) {
+    TangentWelcomePanel* panel = [[TangentWelcomePanel alloc] initWithHost:host];
+    host.welcomePanel = panel;
+    [panel present];
+  } else if (!visible && host.welcomePanel) {
+    TangentWelcomePanel* panel = static_cast<TangentWelcomePanel*>(host.welcomePanel);
+    host.welcomePanel = nil;
+    [panel detachRestoringBrowser:YES];
+  }
+}
+
+bool StartOnboardingGpuiMac(uintptr_t handle) {
+  return handle &&
+         g_api.window_start_onboarding(reinterpret_cast<void*>(handle));
+}
+
 void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible) {
   if (handle) {
     g_api.window_set_visible(reinterpret_cast<void*>(handle), visible);
@@ -1299,6 +1779,8 @@ void ObserveWindowVisibilityGpuiMac(
   if (!g_window_visibility_observers) {
     g_window_visibility_observers = [NSMutableDictionary dictionary];
   }
+  // Follow the rendering view while the tiled Chromium window is ordered out.
+  __weak TangentGpuiHostView* weak_host = host_view;
   NSMutableArray* tokens = [NSMutableArray array];
   for (NSNotificationName name in @[
          NSWindowDidChangeOcclusionStateNotification,
@@ -1307,11 +1789,11 @@ void ObserveWindowVisibilityGpuiMac(
        ]) {
     id token = [NSNotificationCenter.defaultCenter
         addObserverForName:name
-                    object:ns_window
+                    object:nil
                      queue:nil
                 usingBlock:^(NSNotification* notification) {
                   NSWindow* window = notification.object;
-                  if (!window) {
+                  if (!window || window != weak_host.window) {
                     return;
                   }
                   on_visibility_changed.Run(

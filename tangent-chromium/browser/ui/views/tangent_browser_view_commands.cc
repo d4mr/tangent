@@ -2,8 +2,18 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/tabs/tab_targets.h"
 
+#include "base/strings/stringprintf.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "components/search_engines/search_engine_type.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/split_tab_data.h"
+#include "net/http/http_request_headers.h"
+#include "services/network/public/cpp/resource_request_body.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -24,6 +34,46 @@ using browser_view_internal::TangentNavigationUrl;
 using browser_view_internal::UuidBytesFromString;
 using browser_view_internal::ValidatedDefaultProfileKey;
 using browser_view_internal::VisibleProfiles;
+
+namespace {
+
+class NavigationTarget {
+ public:
+  static NavigationTarget Resolve(Browser* viewport,
+                                  const std::string& viewport_id,
+                                  const workspace::SpaceRecord& space,
+                                  const std::string& target);
+  Browser* owner() const { return owner_; }
+  content::WebContents* current() const { return current_; }
+
+ private:
+  NavigationTarget(Browser* owner, content::WebContents* current)
+      : owner_(owner), current_(current) {}
+  raw_ptr<Browser> owner_;
+  raw_ptr<content::WebContents> current_;
+};
+
+NavigationTarget NavigationTarget::Resolve(Browser* viewport,
+                                         const std::string& viewport_id,
+                                         const workspace::SpaceRecord& space,
+                                         const std::string& target) {
+  const DisplayContext display =
+      CommittedDisplayContext(viewport, viewport_id, space.id.value());
+  // A space can be nonempty while every tab is shown in another window.
+  // Only this viewport's verified page can be a current-tab destination.
+  content::WebContents* current =
+      target == "new_tab" ? nullptr : display.contents.get();
+  Browser* owner = current ? display.contents_host.get()
+                           : display.owner_browser.get();
+  if (!owner || owner->IsDeleteScheduled() ||
+      owner->capabilities()->IsAttemptingToCloseBrowser() ||
+      !ProfileOwnsRuntimeKey(owner->GetProfile(), space.profile_key.value())) {
+    return {nullptr, nullptr};
+  }
+  return {owner, current};
+}
+
+}  // namespace
 
 void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
   // GPUI derives the window-drag dead zones from real chrome layout every
@@ -319,6 +369,134 @@ void TangentBrowserView::HandleNavigate(const std::string& target,
   OpenGpuiUrl(target, url);
 }
 
+void TangentBrowserView::HandleSearchClipboardImage(const std::string& target) {
+  ClipboardImageData image;
+  if (!ReadClipboardImageMac(&image) || image.bytes.empty()) {
+    return;
+  }
+
+  Profile* profile = DisplayedProfile();
+  if (!profile) {
+    return;
+  }
+  TemplateURLService* service =
+      TemplateURLServiceFactory::GetForProfile(profile);
+  if (!service) {
+    return;
+  }
+
+  const TemplateURL* provider = service->GetDefaultSearchProvider();
+  if (!provider ||
+      !provider->image_url_ref().IsValid(service->search_terms_data())) {
+    // Configured default search engine has no image search endpoint: fall back
+    // to Google (prepopulate_id == 1) or any configured engine that supports
+    // search-by-image.
+    provider = nullptr;
+    for (const TemplateURL* candidate : service->GetTemplateURLs()) {
+      if (!candidate ||
+          !candidate->image_url_ref().IsValid(service->search_terms_data())) {
+        continue;
+      }
+      if (candidate->prepopulate_id() == 1) {
+        provider = candidate;
+        break;
+      }
+      if (!provider) {
+        provider = candidate;
+      }
+    }
+  }
+  if (!provider) {
+    return;
+  }
+
+  TemplateURLRef::SearchTermsArgs search_args((std::u16string()));
+  search_args.image_thumbnail_content.assign(image.bytes.begin(),
+                                             image.bytes.end());
+  search_args.image_thumbnail_content_type = image.content_type;
+  search_args.image_original_size = image.original_size;
+  if (provider->GetEngineType(service->search_terms_data()) ==
+      SEARCH_ENGINE_GOOGLE) {
+    search_args.processed_image_dimensions =
+        base::NumberToString(image.downscaled_size.width()) + "," +
+        base::NumberToString(image.downscaled_size.height());
+  }
+
+  TemplateURLRef::PostContent post_content;
+  const GURL search_url(provider->image_url_ref().ReplaceSearchTerms(
+      search_args, service->search_terms_data(), &post_content));
+  if (!search_url.is_valid()) {
+    return;
+  }
+
+  const std::string space_id = ActiveSpaceIdString();
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
+  if (!space) {
+    return;
+  }
+
+  const auto destination = NavigationTarget::Resolve(
+      BrowserForInterface(browser()), viewport_id_, *space, target);
+  Browser* owner = destination.owner();
+  auto* current = destination.current();
+  if (!owner) {
+    LOG(ERROR) << "Cannot launch image search: committed space has no host "
+               << space_id;
+    return;
+  }
+
+  const std::string& content_type = post_content.first;
+  const std::string& post_data = post_content.second;
+
+  if (current) {
+    content::NavigationController::LoadURLParams load_params(search_url);
+    load_params.transition_type = ui::PAGE_TRANSITION_LINK;
+    if (!post_data.empty()) {
+      load_params.load_type =
+          content::NavigationController::LOAD_TYPE_HTTP_POST;
+      load_params.post_data =
+          network::ResourceRequestBody::CreateFromCopyOfBytes(
+              base::as_byte_span(post_data));
+      load_params.extra_headers = base::StringPrintf(
+          "%s: %s\r\n", net::HttpRequestHeaders::kContentType,
+          content_type.c_str());
+    }
+    current->GetController().LoadURLWithParams(load_params);
+    return;
+  }
+
+  NavigateParams params(owner, search_url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.tabstrip_index = -1;
+  params.tabstrip_add_types = AddTabTypes::ADD_ACTIVE;
+  if (!post_data.empty()) {
+    params.post_data = network::ResourceRequestBody::CreateFromCopyOfBytes(
+        base::as_byte_span(post_data));
+    params.extra_headers = base::StringPrintf(
+        "%s: %s\r\n", net::HttpRequestHeaders::kContentType,
+        content_type.c_str());
+  }
+  Navigate(&params);
+  content::WebContents* contents = params.navigated_or_inserted_contents;
+  if (!contents ||
+      Profile::FromBrowserContext(contents->GetBrowserContext()) !=
+          owner->GetProfile()) {
+    LOG(ERROR) << "Image search tab has no profile-consistent WebContents for "
+                  "space "
+               << space_id;
+    return;
+  }
+  TangentTabId::GetOrCreate(contents);
+  if (TangentTabId::Get(contents)) {
+    HandleTabSelected(TabTargetForContents(contents));
+  } else {
+    ReconcileCommittedPresentationFromHost();
+  }
+  SyncTabsToAllWindows();
+  SyncSavedTabsToAllWindows();
+}
+
 GURL TangentBrowserView::ResolveTypedInput(const std::string& input) {
   // Classify like the omnibox: URLs navigate, everything else searches with
   // the default engine.
@@ -353,35 +531,14 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
     return;
   }
 
-  const bool has_transplant =
-      transplant_controller_ && transplant_controller_->has_transplant();
-  const DisplayContext display = CommittedDisplayContext(
-      BrowserForInterface(browser()), viewport_id_, space_id);
-  Browser* owner = display.owner_browser;
-  if (has_transplant &&
-      transplant_controller_->transplanted_contents() !=
-          TangentWorkspaceService::GetInstance()->DisplayedContents(
-              viewport_id_)) {
-    // The attachment disagrees with the recorded displayed tab (stale/
-    // pending) — never route a URL into it. Phase 2 note: this replaces the
-    // cached-home comparison, which also wrongly nulled `owner` for a
-    // displayed FAVORITE (home == favorites host != owner), sending
-    // URL opens to a new tab instead of navigating the favorite.
-    owner = nullptr;
-  }
-  if (owner && (owner->IsDeleteScheduled() ||
-                owner->capabilities()->IsAttemptingToCloseBrowser() ||
-                !ProfileOwnsRuntimeKey(owner->GetProfile(),
-                                       space->profile_key.value()))) {
-    owner = nullptr;
-  }
+  const auto destination = NavigationTarget::Resolve(
+      BrowserForInterface(browser()), viewport_id_, *space, target);
+  Browser* owner = destination.owner();
+  auto* current = destination.current();
 
-  if (target != "new_tab" && owner &&
-      owner->tab_strip_model()->GetActiveWebContents()) {
-    if (has_transplant) {
+  if (current) {
+    if (owner && transplant_controller_) {
       transplant_controller_->LoadInCurrent(url);
-    } else {
-      owner->OpenGURL(url, WindowOpenDisposition::CURRENT_TAB);
     }
     return;
   }
@@ -411,11 +568,11 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     return;
   }
 
-  // Snapshot the durable binding before AddTabAt. It owns identity while the
-  // tab is unloaded; rematerialization must restore that UUID, not allocate a
-  // new identity and rewrite a live-tab registry. Favorite rows never
-  // materialize here: the row resolve below reroutes them into the
-  // per-profile FAVORITES host.
+  // Snapshot the durable binding before tab creation. It owns identity while
+  // the tab is unloaded; rematerialization must restore that UUID, not allocate
+  // a new identity and rewrite a live-tab registry. Favorite rows never
+  // materialize here: the row resolve below reroutes them into the per-profile
+  // FAVORITES host.
   base::Uuid tab_uuid;
   if (saved_guid.is_valid()) {
     TangentSavedTabBridge* bridge =
@@ -493,8 +650,8 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
         /*from_session_restore=*/false,
         /*is_active_browser=*/std::nullopt);
   } else {
-    chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
-    contents = owner->tab_strip_model()->GetActiveWebContents();
+    contents = chrome::AddAndReturnTabAt(owner, url, /*index=*/-1,
+                                         /*foreground=*/true);
   }
   if (!contents || Profile::FromBrowserContext(contents->GetBrowserContext()) !=
                        owner->GetProfile()) {
@@ -543,16 +700,23 @@ TangentBrowserView::GetWebContentsModalDialogHost() {
 web_modal::WebContentsModalDialogHost*
 TangentBrowserView::GetWebContentsModalDialogHostFor(
     content::WebContents* web_contents) {
-  if (IsInternalBrowser(browser())) {
-    return BrowserView::GetWebContentsModalDialogHostFor(web_contents);
+  const bool internal = IsInternalBrowser(browser());
+  TangentBrowserView* presenter = this;
+  if (internal) {
+    // Browser::SetAsDelegate can install the owner's delegate on insertion.
+    // Web-modal dialogs reparent to this host *after* Widget::Init and use
+    // it again on sheet changes, while the page is ignoring input.
+    auto target = PresentationTarget::ForPage(web_contents);
+    presenter = target.window() ? ForBrowser(target.window()) : nullptr;
   }
-  if (web_modal::WebContentsModalDialogHost* const pane_host =
-          transplant_controller()
-              ? transplant_controller()->StockDialogHostFor(web_contents)
-              : nullptr) {
-    return pane_host;
+  auto* transplant = presenter ? presenter->transplant_controller() : nullptr;
+  if (transplant) {
+    if (auto* pane_host = transplant->StockDialogHostFor(web_contents)) {
+      return pane_host;
+    }
   }
-  return GetWebContentsModalDialogHost();
+  return internal ? BrowserView::GetWebContentsModalDialogHostFor(web_contents)
+                  : GetWebContentsModalDialogHost();
 }
 
 std::unique_ptr<FindBar> TangentBrowserView::CreateFindBar() {
@@ -714,7 +878,19 @@ void TangentBrowserView::HandleTabReordered(
   }
   // The anchor is resolved here, against the model the move mutates. An anchor
   // that has closed or left this host refuses instead.
-  int to_index = model->count() - 1;
+  const std::optional<split_tabs::SplitTabId> moving_split =
+      model->GetSplitForTab(from_index);
+  int move_start = from_index;
+  int move_len = 1;
+  if (moving_split.has_value()) {
+    if (const split_tabs::SplitTabData* split_data =
+            model->GetSplitData(*moving_split)) {
+      const gfx::Range range = split_data->GetIndexRange();
+      move_start = static_cast<int>(range.start());
+      move_len = std::max(1, static_cast<int>(range.length()));
+    }
+  }
+  int to_index = std::max(0, model->count() - move_len);
   if (before) {
     const auto anchor = service->Resolve(
         workspace::TabTarget{command.profile_key, std::move(*before)});
@@ -725,11 +901,16 @@ void TangentBrowserView::HandleTabReordered(
     if (anchor_index == TabStripModel::kNoTab) {
       return;
     }
-    // ReorderTab takes the FINAL index: in front of an anchor that sits after
-    // the tab is one lower once the tab leaves its slot.
-    to_index = anchor_index > from_index ? anchor_index - 1 : anchor_index;
+    if (anchor_index >= move_start && anchor_index < move_start + move_len) {
+      return;
+    }
+    // ReorderTab takes the FINAL start index: in front of an anchor that sits
+    // after the moving tab/split is `move_len` lower once the moving item
+    // leaves its slot.
+    to_index =
+        anchor_index > move_start ? anchor_index - move_len : anchor_index;
   }
-  if (to_index != from_index && !service->ReorderTab(command, to_index)) {
+  if (to_index != move_start && !service->ReorderTab(command, to_index)) {
     // The old order stands, and the projection below shows it.
     VLOG(1) << "Tangent: tab reorder refused";
   }
@@ -738,9 +919,10 @@ void TangentBrowserView::HandleTabReordered(
 
 void TangentBrowserView::HandleSplitCreate(
     workspace::TabTarget target,
-    std::optional<workspace::SplitSide> side) {
+    std::optional<workspace::SplitSide> side,
+    bool place_at_target) {
   TangentWorkspaceService::GetInstance()->CreateSplit(
-      viewport_id_, std::move(target), {}, side);
+      viewport_id_, std::move(target), {}, side, place_at_target);
 }
 
 void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
@@ -861,7 +1043,7 @@ void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
     // group. Works identically for Today splits and Saved splits, keeps the
     // group intact, preserves Back/Forward history in the other pane, and
     // leaves focus on the source pane.
-    BrowserWindowInterface* home = tab->GetBrowserWindowInterface();
+    auto* home = PhysicalTabOwner::ForTab(*tab).window();
     TabStripModel* model = home ? home->GetTabStripModel() : nullptr;
     split_tabs::SplitTabData* data =
         model ? model->GetSplitData(*tab->GetSplit()) : nullptr;

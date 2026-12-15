@@ -1,0 +1,844 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/test/workspace_presentation_test.h"
+
+namespace tangent::presentation_test {
+
+// The window bar's page fact is the displayed page's visible URL together with
+// the security_state::SecurityLevel Chromium reports for that same entry,
+// pushed in one call. GPUI owns the marker; these tests pin the fact it is
+// projected from.
+class TangentPageSecurityBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct PagePush {
+    std::string url;
+    uint8_t level = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(embedded_test_server()->Start());
+    embedded_https_test_server().SetSSLConfig(
+        net::EmbeddedTestServer::CERT_TEST_NAMES);
+    ASSERT_TRUE(embedded_https_test_server().Start());
+    expired_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_EXPIRED);
+    expired_server_.AddDefaultHandlers(GetChromeTestDataDir());
+    ASSERT_TRUE(expired_server_.Start());
+    SetPagePushCallbackForTesting(base::BindRepeating(
+        [](TangentPageSecurityBrowserTest *test, uintptr_t,
+           const std::string &url, uint8_t level) {
+          test->pushes_.push_back({url, level});
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetPagePushCallbackForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // Shows one fresh tab in a fresh space and returns its contents.
+  content::WebContents *DisplayFreshTab() {
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *space_host = AddBoundSpace(space_id);
+    EXPECT_NE(space_host, nullptr);
+    if (!space_host) {
+      return nullptr;
+    }
+    SelectSpace(space_id);
+    SelectTab(AddTab(space_host, /*foreground=*/true));
+    base::RunLoop().RunUntilIdle();
+    return service_->DisplayedContents(view_->viewport_id());
+  }
+
+  // Waits for the bar to be told `url` at `level`. A push that names the URL
+  // at another level (a navigation's pending entry has none yet) is not the
+  // answer; one that never arrives fails with the last push seen.
+  void ExpectPagePush(const GURL &url, security_state::SecurityLevel level) {
+    const std::string spec = url.spec();
+    const bool arrived = base::test::RunUntil([&] {
+      return !pushes_.empty() && pushes_.back().url == spec &&
+             pushes_.back().level == static_cast<uint8_t>(level);
+    });
+    EXPECT_TRUE(arrived)
+        << "expected " << spec << " at level " << level << ", last push: "
+        << (pushes_.empty() ? std::string("none")
+                            : pushes_.back().url + " at level " +
+                                  base::NumberToString(pushes_.back().level));
+  }
+
+  net::EmbeddedTestServer expired_server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  std::vector<PagePush> pushes_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       HttpAndHttpsReachTheBarAsDifferentFacts) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+
+  const GURL http = embedded_test_server()->GetURL("example.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, http));
+  ExpectPagePush(http, security_state::WARNING);
+
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ACertificateErrorReachesTheBarAsDangerous) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL expired = expired_server_.GetURL("a.test", "/title1.html");
+  // The interstitial commits as an error page, so the navigation "fails".
+  std::ignore = content::NavigateToURL(displayed, expired);
+  ExpectPagePush(expired, security_state::DANGEROUS);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       FilesAndAboutBlankReachTheBarAsNeutral) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL file = chrome_test_utils::GetTestUrl(
+      base::FilePath(), base::FilePath(FILE_PATH_LITERAL("title1.html")));
+  ASSERT_TRUE(file.SchemeIsFile());
+  ASSERT_TRUE(content::NavigateToURL(displayed, file));
+  ExpectPagePush(file, security_state::NONE);
+
+  ASSERT_TRUE(content::NavigateToURL(displayed, GURL(url::kAboutBlankURL)));
+  ExpectPagePush(GURL(url::kAboutBlankURL), security_state::NONE);
+}
+
+// The level can change with no navigation at all; content reports that only
+// to observers of the one WebContents. Without the window page's observer
+// the bar keeps the lock it showed before the change.
+IN_PROC_BROWSER_TEST_F(TangentPageSecurityBrowserTest,
+                       ALevelChangeWithoutNavigationReachesTheBar) {
+  content::WebContents *displayed = DisplayFreshTab();
+  ASSERT_NE(displayed, nullptr);
+  const GURL https =
+      embedded_https_test_server().GetURL("a.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(displayed, https));
+  ExpectPagePush(https, security_state::SECURE);
+
+  chrome_security_state::ScopedMaliciousContentStatusForTesting malware(
+      security_state::MALICIOUS_CONTENT_STATUS_MALWARE);
+  displayed->DidChangeVisibleSecurityState();
+  ExpectPagePush(https, security_state::DANGEROUS);
+}
+
+// One command table (Rust, tangent-ui/src/commands.rs) is what the menu bar
+// shows, what keys resolve to and what runs. These tests read the real main
+// menu and Chromium's own key lookup, and execute through Chromium's command
+// funnel, so they hold the installed result, not the table.
+class TangentCommandTableBrowserTest : public TangentWorkspacePresentationTest {
+protected:
+  struct Run {
+    int command = 0;
+    bool claimed = false;
+  };
+  // A Browser a command entered Chromium's command funnel with.
+  struct Entry {
+    raw_ptr<Browser> browser;
+    int command = 0;
+  };
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    SetRunCommandCallbackForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, uintptr_t, int command,
+           bool claimed) { test->runs_.push_back({command, claimed}); },
+        base::Unretained(this)));
+    SetBrowserCommandEntryObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, Browser *browser,
+           int command) { test->entries_.push_back({browser, command}); },
+        base::Unretained(this)));
+    TangentBrowserView::SetGpuiEventObserverForTesting(base::BindRepeating(
+        [](TangentCommandTableBrowserTest *test, std::string_view type) {
+          test->events_.emplace_back(type);
+        },
+        base::Unretained(this)));
+  }
+
+  void TearDownOnMainThread() override {
+    SetRunCommandCallbackForTesting({});
+    SetBrowserCommandEntryObserverForTesting({});
+    TangentBrowserView::SetGpuiEventObserverForTesting({});
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // The Browser `command` first entered the funnel with since `entries_` was
+  // last cleared.
+  Browser *FirstEntry(int command) const {
+    for (const Entry &entry : entries_) {
+      if (entry.command == command) {
+        return entry.browser;
+      }
+    }
+    return nullptr;
+  }
+
+  bool SawEvent(std::string_view type) const {
+    return std::ranges::find(events_, type) != events_.end();
+  }
+
+  static NSMenuItem *ItemWithTag(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        if (NSMenuItem *found = ItemWithTag(item.submenu, tag)) {
+          return found;
+        }
+      } else if (item.tag == tag) {
+        return item;
+      }
+    }
+    return nil;
+  }
+
+  // Every main-menu item carrying this key equivalent.
+  static void ItemsWithKey(NSMenu *menu, NSString *key,
+                           NSEventModifierFlags mask,
+                           std::vector<NSMenuItem *> *out) {
+    for (NSMenuItem *item in menu.itemArray) {
+      if (item.hasSubmenu) {
+        ItemsWithKey(item.submenu, key, mask, out);
+      } else if ([item.keyEquivalent isEqualToString:key] &&
+                 item.keyEquivalentModifierMask == mask) {
+        out->push_back(item);
+      }
+    }
+  }
+
+  static int CommandForKey(unsigned short key_code, unichar character,
+                           NSEventModifierFlags modifiers) {
+    return CommandForKeyEvent(cocoa_test_event_utils::KeyEventWithKeyCode(
+                                  key_code, character, NSEventTypeKeyDown,
+                                  modifiers))
+        .chrome_command;
+  }
+
+  // Runs `command` through Chromium's funnel and returns what the command
+  // table answered for it.
+  std::optional<Run> Execute(int command) {
+    runs_.clear();
+    chrome::ExecuteCommand(browser(), command);
+    for (const Run &run : runs_) {
+      if (run.command == command) {
+        return run;
+      }
+    }
+    return std::nullopt;
+  }
+
+  static size_t TabsShowing(std::string_view url_prefix) {
+    size_t count = 0;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface *window) {
+          TabStripModel *strip = window->GetTabStripModel();
+          for (int i = 0; strip && i < strip->count(); ++i) {
+            if (strip->GetWebContentsAt(i)->GetVisibleURL().spec().starts_with(
+                    url_prefix)) {
+              ++count;
+            }
+          }
+          return true;
+        });
+    return count;
+  }
+
+  std::vector<Run> runs_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> events_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CmdSIsTheSidebarInTheMenuBarAndSavePageGivesItUp) {
+  NSMenu *main_menu = NSApp.mainMenu;
+  ASSERT_NE(main_menu, nil);
+  std::vector<NSMenuItem *> cmd_s;
+  ItemsWithKey(main_menu, @"s", NSEventModifierFlagCommand, &cmd_s);
+  ASSERT_EQ(cmd_s.size(), 1u) << "Cmd+S must belong to exactly one item";
+  EXPECT_EQ(cmd_s[0].tag, TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_NSEQ(cmd_s[0].title, @"Toggle Sidebar");
+  EXPECT_FALSE(cmd_s[0].hidden);
+
+  // Save Page As is Chromium's real save again, with no Cmd+S on it.
+  NSMenuItem *save_page = ItemWithTag(main_menu, IDC_SAVE_PAGE);
+  ASSERT_NE(save_page, nil);
+  EXPECT_NSEQ(save_page.keyEquivalent, @"");
+
+  // Downloads has an item of Tangent's own; History keeps Chromium's.
+  NSMenuItem *downloads =
+      ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  ASSERT_NE(downloads, nil);
+  EXPECT_NSEQ(downloads.title, @"Downloads");
+  NSMenuItem *history = ItemWithTag(main_menu, IDC_SHOW_HISTORY);
+  ASSERT_NE(history, nil);
+  EXPECT_NSEQ(history.title, @"Show History");
+  EXPECT_NSEQ(history.keyEquivalent, @"y");
+
+  // Ctrl+1..9 are keyboard-only items.
+  for (int n = 0; n <= 8; ++n) {
+    NSMenuItem *space =
+        ItemWithTag(main_menu, TANGENT_COMMAND_TANGENT_SELECT_SPACE_0 + n);
+    ASSERT_NE(space, nil) << "Ctrl+" << n + 1;
+    EXPECT_TRUE(space.hidden);
+    EXPECT_EQ(space.keyEquivalentModifierMask, NSEventModifierFlagControl);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       KeysResolveToTheTablesCommands) {
+  EXPECT_EQ(CommandForKey(kVK_ANSI_D, 'D',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            TANGENT_COMMAND_TANGENT_TOGGLE_URL_BAR);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_C, 'C',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            IDC_COPY_URL);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_S, 's', NSEventModifierFlagCommand),
+            TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_Y, 'y', NSEventModifierFlagCommand),
+            IDC_SHOW_HISTORY);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_J, 'J',
+                          NSEventModifierFlagCommand | NSEventModifierFlagShift),
+            TANGENT_COMMAND_TANGENT_DOWNLOADS);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_SPACE_0);
+  EXPECT_EQ(CommandForKey(kVK_ANSI_9, '9', NSEventModifierFlagControl),
+            TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  EXPECT_EQ(CommandForKey(kVK_Tab, '\t', NSEventModifierFlagControl),
+            IDC_CYCLE_TO_NEXT_TAB);
+  // Chromium's tab keys are untouched: Cmd+1 is still the first tab.
+  EXPECT_EQ(CommandForKey(kVK_ANSI_1, '1', NSEventModifierFlagCommand),
+            IDC_SELECT_TAB_0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
+  const size_t history_before = TabsShowing("chrome://history");
+  const size_t downloads_before = TabsShowing("chrome://downloads");
+  // Each surface announces itself as it opens: the history panel asks for
+  // its first page of results, the Library for its downloads.
+  for (const auto &[command, opened] :
+       {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},
+        std::pair{TANGENT_COMMAND_TANGENT_DOWNLOADS, events::kDownloadsOpened},
+        std::pair{IDC_SHOW_DOWNLOADS, events::kDownloadsOpened}}) {
+    events_.clear();
+    std::optional<Run> run = Execute(command);
+    ASSERT_TRUE(run) << command << " never reached the command table";
+    EXPECT_TRUE(run->claimed) << command;
+    EXPECT_TRUE(base::test::RunUntil([&] { return SawEvent(opened); }))
+        << command << " did not open its surface (" << opened << ")";
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(TabsShowing("chrome://history"), history_before);
+  EXPECT_EQ(TabsShowing("chrome://downloads"), downloads_before);
+
+  // Save Page As is not the table's; Chromium keeps it.
+  std::optional<Run> save = Execute(IDC_SAVE_PAGE);
+  ASSERT_TRUE(save);
+  EXPECT_FALSE(save->claimed);
+}
+
+// Review of aef975a: palette and general-menu commands entered Chromium at the
+// displayed page's host while keys entered at the window's Browser, so the
+// two could disagree (before a presentation commits the palette's owner is
+// null, and its New Window did nothing while Cmd+N worked).
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       PaletteChromiumCommandsEnterTheFunnelWhereKeysDo) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  AddTab(host, /*foreground=*/true);
+  base::RunLoop().RunUntilIdle();
+
+  entries_.clear();
+  chrome::ExecuteCommand(browser(), IDC_ZOOM_NORMAL);
+  Browser *key_entry = FirstEntry(IDC_ZOOM_NORMAL);
+  ASSERT_EQ(key_entry, BrowserForInterface(browser()));
+
+  entries_.clear();
+  base::DictValue palette;
+  palette.Set("type", "browser_command");
+  palette.Set("command", IDC_ZOOM_NORMAL);
+  view_->OnGpuiEvent(EventJson(std::move(palette)));
+  EXPECT_EQ(FirstEntry(IDC_ZOOM_NORMAL), key_entry)
+      << "the palette entered at the space host, not where a key enters";
+}
+
+// Review of aef975a: Tangent's ids were supported and enabled in every
+// Browser, so in a popup or an undocked DevTools window Cmd+S, Cmd+Shift+J
+// and Ctrl+1 showed enabled and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       TangentCommandsAreDisabledWhereNoTangentChromeRunsThem) {
+  Browser *popup =
+      BrowserForInterface(CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  for (int command :
+       {TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR,
+        TANGENT_COMMAND_TANGENT_DOWNLOADS,
+        TANGENT_COMMAND_TANGENT_SELECT_SPACE_0}) {
+    EXPECT_TRUE(chrome::SupportsCommand(browser(), command)) << command;
+    EXPECT_TRUE(chrome::IsCommandEnabled(browser(), command)) << command;
+    EXPECT_FALSE(chrome::SupportsCommand(popup, command)) << command;
+    EXPECT_FALSE(chrome::IsCommandEnabled(popup, command)) << command;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlNineSwitchesToTheLastSpaceInRailOrder) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string last = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(last), nullptr);
+  SelectSpace(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(TANGENT_COMMAND_TANGENT_SELECT_LAST_SPACE);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->CommittedSpaceId(view_->viewport_id()) == last;
+  })) << "committed: " << service_->CommittedSpaceId(view_->viewport_id());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       CtrlTabSelectsTheNextTabTheSidebarShows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectTab(first);
+  base::RunLoop().RunUntilIdle();
+
+  std::optional<Run> run = Execute(IDC_CYCLE_TO_NEXT_TAB);
+  ASSERT_TRUE(run);
+  EXPECT_TRUE(run->claimed);
+  content::WebContents *expected = nullptr;
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    content::WebContents *contents = host->tab_strip_model()->GetWebContentsAt(i);
+    if (TangentTabId::GetOrCreate(contents).AsLowercaseString() == second) {
+      expected = contents;
+    }
+  }
+  ASSERT_NE(expected, nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == expected;
+  }));
+}
+
+
+// Opens that name no window (docs/tab-model.md). Stock code opens pages for a
+// profile without naming a window: an extension's options page, a page its
+// background opens, the Web Store's report page. Stock lands such an open in
+// the viewport shell (which holds no tab) or in a hidden space host (never
+// shown). Every one goes through RouteWindowlessOpen.
+
+// A profile a window shows: the open lands in that window's space host, in
+// the background, and the window then displays it. The shell holds nothing
+// and no window appears. An open naming the shell itself goes the same way.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WindowlessOpenLandsInTheShownSpaceAndIsDisplayed) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const size_t windows = GetAllBrowserWindowInterfaces().size();
+  // The harness's launch tab; an open must never add to it.
+  const int shell_tabs = browser()->tab_strip_model()->count();
+
+  for (BrowserWindowInterface *named :
+       {static_cast<BrowserWindowInterface *>(nullptr), browser()}) {
+    const int host_tabs = host->tab_strip_model()->count();
+    NavigateParams params(browser()->GetProfile(),
+                          GURL("about:blank#windowless"),
+                          ui::PAGE_TRANSITION_LINK);
+    params.browser = named;
+    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.window_action = NavigateParams::WindowAction::kShowWindow;
+    Navigate(&params);
+
+    content::WebContents *opened = params.navigated_or_inserted_contents;
+    ASSERT_NE(opened, nullptr) << (named ? "named shell" : "no window");
+    EXPECT_EQ(params.browser.get(), host);
+    EXPECT_EQ(host->tab_strip_model()->count(), host_tabs + 1);
+    EXPECT_NE(host->tab_strip_model()->GetIndexOfWebContents(opened),
+              TabStripModel::kNoTab);
+    EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+    EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return service_->DisplayedContents(view_->viewport_id()) == opened;
+    }));
+  }
+  ExpectSystemInvariants();
+}
+
+// Two windows show the profile: the open lands in the space of the one
+// active most recently, and follows focus when it moves.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WindowlessOpenLandsInTheMostRecentlyActiveWindow) {
+  const std::string first_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *first_host = AddBoundSpace(first_space);
+  Browser *second_host = AddBoundSpace(second_space);
+  ASSERT_NE(first_host, nullptr);
+  ASSERT_NE(second_host, nullptr);
+  SelectSpace(first_space);
+  TangentBrowserView *second_view = AddViewport();
+  base::test::TestFuture<SelectionOutcome> second_selected;
+  service_->SelectSpace(second_view->viewport_id(), second_space,
+                        second_selected.GetCallback());
+  ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
+  // The harness's launch tabs; an open must never add to them.
+  BrowserWindowInterface *second_shell = second_view->browser();
+  const int shell_tabs = browser()->tab_strip_model()->count();
+  const int second_shell_tabs = second_shell->GetTabStripModel()->count();
+
+  const auto focus = [&](const std::string &viewport_id) {
+    base::test::TestFuture<Status> focused;
+    service_->SetFocusedViewport(viewport_id, focused.GetCallback());
+    EXPECT_EQ(focused.Get(), Status::kOk);
+    base::test::TestFuture<Status> cleared;
+    service_->ClearFocusedViewport(viewport_id, cleared.GetCallback());
+    EXPECT_EQ(cleared.Get(), Status::kOk);
+  };
+  const auto open = [&](const GURL &url) -> content::WebContents * {
+    NavigateParams params(browser()->GetProfile(), url,
+                          ui::PAGE_TRANSITION_LINK);
+    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    Navigate(&params);
+    return params.navigated_or_inserted_contents;
+  };
+
+  focus(view_->viewport_id());
+  focus(second_view->viewport_id());
+  content::WebContents *to_second = open(GURL("about:blank#second"));
+  ASSERT_NE(to_second, nullptr);
+  EXPECT_NE(second_host->tab_strip_model()->GetIndexOfWebContents(to_second),
+            TabStripModel::kNoTab);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(second_view->viewport_id()) ==
+           to_second;
+  }));
+
+  focus(view_->viewport_id());
+  content::WebContents *to_first = open(GURL("about:blank#first"));
+  ASSERT_NE(to_first, nullptr);
+  EXPECT_NE(first_host->tab_strip_model()->GetIndexOfWebContents(to_first),
+            TabStripModel::kNoTab);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == to_first;
+  }));
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  EXPECT_EQ(second_shell->GetTabStripModel()->count(), second_shell_tabs);
+  ExpectSystemInvariants();
+}
+
+// A link opened from another app (Tangent as the default browser) is a
+// windowless open: it lands in the space the window shows, never in the
+// shell, and no window is created.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       LinkFromAnotherAppLandsInTheShownSpace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  SelectSpace(space_id);
+  const size_t windows = GetAllBrowserWindowInterfaces().size();
+  const int shell_tabs = browser()->tab_strip_model()->count();
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+
+  [AppController.sharedController application:NSApp
+                                     openURLs:@[ net::NSURLWithGURL(url) ]];
+  content::WebContents *opened = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+      content::WebContents *contents =
+          host->tab_strip_model()->GetWebContentsAt(i);
+      if (contents->GetVisibleURL() == url) {
+        opened = contents;
+      }
+    }
+    return opened != nullptr;
+  }));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == opened;
+  }));
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+  ExpectSystemInvariants();
+}
+
+// The shown space has no host yet: it is prepared, then the open lands
+// there and is displayed, still without touching the shell.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WindowlessOpenPreparesTheShownSpacesHost) {
+  const std::string hostless_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::CreateSpaceOutcome> created;
+  service_->CreateSpaceForViewport(
+      view_->viewport_id(), /*generation=*/77, hostless_space, profile_key_,
+      "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
+      /*theme_grain=*/0.0, /*theme_appearance=*/0,
+      /*theme_translucency=*/0.0, created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
+  ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
+  // Preparing the host adds a hidden Browser, never a window.
+  const auto windows_shown = [] {
+    return std::ranges::count_if(
+        GetAllBrowserWindowInterfaces(),
+        [](BrowserWindowInterface *b) { return !IsInternalBrowser(b); });
+  };
+  const auto windows = windows_shown();
+  const int shell_tabs = browser()->tab_strip_model()->count();
+
+  const GURL url("about:blank#windowless-hostless");
+  NavigateParams params(browser()->GetProfile(), url,
+                        ui::PAGE_TRANSITION_LINK);
+  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  Navigate(&params);
+
+  Browser *host = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    host = service_->SpaceHostBrowser(hostless_space);
+    return host && host->tab_strip_model()->count() == 1;
+  }));
+  content::WebContents *opened = host->tab_strip_model()->GetWebContentsAt(0);
+  EXPECT_EQ(opened->GetVisibleURL(), url);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == opened;
+  }));
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  EXPECT_EQ(windows_shown(), windows);
+  ExpectSystemInvariants();
+}
+
+// Production registers every window as a viewport during its bring-up,
+// which browser tests skip; this registers each window a test opens, as it
+// is created, so the gateway sees the window it opened.
+class ViewportRegistrar : public BrowserCollectionObserver {
+public:
+  ViewportRegistrar() {
+    observation_.Observe(GlobalBrowserCollection::GetInstance());
+  }
+
+  void OnBrowserCreated(BrowserWindowInterface *browser) override {
+    if (IsInternalBrowser(browser)) {
+      return;
+    }
+    auto *view = views::AsViewClass<TangentBrowserView>(
+        BrowserView::GetBrowserViewForBrowser(BrowserForInterface(browser)));
+    if (view && view->viewport_id().empty()) {
+      view->InitializeWorkspaceViewportForTesting();
+    }
+  }
+
+private:
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      observation_{this};
+};
+
+// The viewport other than `except` that shows `space_id`, or "".
+std::string OtherViewportShowing(const std::string &space_id,
+                                 const std::string &except) {
+  for (const DisplayContext &context :
+       DisplayContextRegistry::GetInstance()->All()) {
+    if (context.viewport_id != except && context.space_id == space_id) {
+      return context.viewport_id;
+    }
+  }
+  return std::string();
+}
+
+// The tab of `host` showing `url`, or null.
+content::WebContents *TabShowing(Browser *host, const GURL &url) {
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    content::WebContents *contents =
+        host->tab_strip_model()->GetWebContentsAt(i);
+    if (contents->GetVisibleURL() == url) {
+      return contents;
+    }
+  }
+  return nullptr;
+}
+
+// A profile no window shows: a new window opens on the profile's last-used
+// space, not its first, and displays the open. The space's host outlives the
+// windows that showed it, so the tab is in it when Navigate() returns, as CDP
+// Target.createTarget needs. The window the user is in keeps its space, and no
+// shell or other space's host gains a tab.
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    WindowlessOpenForAnUnshownProfileOpensAWindowOnItsLastUsedSpace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  Profile *unshown = CreateProfile(u"Windowless Unshown");
+  ASSERT_NE(unshown, nullptr);
+  const std::string first_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string last_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *first_host = AddBoundSpaceForProfile(first_space, unshown);
+  Browser *last_host = AddBoundSpaceForProfile(last_space, unshown);
+  ASSERT_NE(first_host, nullptr);
+  ASSERT_NE(last_host, nullptr);
+  // The window shows the profile's second space, then moves on.
+  SelectSpace(last_space);
+  SelectSpace(space_id);
+  const int first_tabs = first_host->tab_strip_model()->count();
+  const int host_tabs = host->tab_strip_model()->count();
+  const int shell_tabs = browser()->tab_strip_model()->count();
+  ViewportRegistrar registrar;
+
+  const GURL url("about:blank#unshown");
+  NavigateParams params(unshown, url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  Navigate(&params);
+  content::WebContents *opened = params.navigated_or_inserted_contents;
+  ASSERT_NE(opened, nullptr);
+  EXPECT_EQ(TabShowing(last_host, url), opened);
+
+  std::string opened_viewport;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    opened_viewport = OtherViewportShowing(last_space, view_->viewport_id());
+    return !opened_viewport.empty();
+  }));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(opened_viewport) == opened;
+  }));
+  Browser *opened_shell =
+      DisplayContextRegistry::GetInstance()->ViewportBrowserById(
+          opened_viewport);
+  ASSERT_NE(opened_shell, nullptr);
+  EXPECT_EQ(opened_shell->tab_strip_model()->count(), 0);
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), space_id);
+  EXPECT_EQ(first_host->tab_strip_model()->count(), first_tabs);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_tabs);
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  ExpectSystemInvariants();
+}
+
+// A link from another app opens for AppController's last profile, which
+// follows the profile a window shows. Once no window shows it (its windows
+// closed), links open one window on its last-used space; a second link
+// joins it.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       LinksFromAnotherAppForAnUnshownProfileOpenOneWindow) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  Profile *other = CreateProfile(u"Link Other");
+  ASSERT_NE(other, nullptr);
+  const std::string other_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpaceForProfile(other_space, other), nullptr);
+  // The window shows this profile's space, then the other profile's, and
+  // the last profile stays this one.
+  SelectSpace(space_id);
+  SelectSpace(other_space);
+  [AppController.sharedController
+      setLastProfileForTesting:browser()->GetProfile()];
+  const int shell_tabs = browser()->tab_strip_model()->count();
+  const auto windows_shown = [] {
+    return std::ranges::count_if(
+        GetAllBrowserWindowInterfaces(),
+        [](BrowserWindowInterface *b) { return !IsInternalBrowser(b); });
+  };
+  const auto windows = windows_shown();
+  ViewportRegistrar registrar;
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL first = embedded_test_server()->GetURL("/title1.html");
+  const GURL second = embedded_test_server()->GetURL("/title2.html");
+
+  [AppController.sharedController
+            application:NSApp
+               openURLs:@[ net::NSURLWithGURL(first), net::NSURLWithGURL(second) ]];
+  content::WebContents *opened = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    opened = TabShowing(host, first);
+    return opened && TabShowing(host, second);
+  }));
+  const std::string opened_viewport =
+      OtherViewportShowing(space_id, view_->viewport_id());
+  ASSERT_FALSE(opened_viewport.empty());
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(opened_viewport) == opened;
+  }));
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), other_space);
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  EXPECT_EQ(windows_shown(), windows + 1);
+  ExpectSystemInvariants();
+}
+
+// An Incognito profile no window shows gets a new Incognito window, which is
+// its own space's host and holds the open.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WindowlessOpenForAnUnshownIncognitoProfileOpensAWindow) {
+  Profile *incognito =
+      browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  const GURL url("about:blank#incognito");
+  NavigateParams params(incognito, url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  Navigate(&params);
+
+  Browser *window = BrowserForInterface(params.browser);
+  ASSERT_NE(window, nullptr);
+  EXPECT_EQ(window->GetProfile(), incognito);
+  ASSERT_NE(params.navigated_or_inserted_contents, nullptr);
+  EXPECT_NE(window->tab_strip_model()->GetIndexOfWebContents(
+                params.navigated_or_inserted_contents),
+            TabStripModel::kNoTab);
+}
+
+// The stock window finders answer "this profile's window" with the window
+// that SHOWS the profile: never a hidden space host, and never a shell for a
+// profile it does not show. Tab work sent to that shell goes through the
+// windowless-open gateway (above). A profile no window shows has none.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StockWindowFindersReturnTheWindowShowingTheProfile) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  SelectSpace(space_id);
+  Profile *unshown = CreateProfile(u"Finder Unshown");
+  ASSERT_NE(unshown, nullptr);
+  ASSERT_NE(AddBoundSpaceForProfile(
+                base::Uuid::GenerateRandomV4().AsLowercaseString(), unshown),
+            nullptr);
+
+  const auto finders = [](Profile *profile) {
+    return std::pair(
+        ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser(
+            /*match_original_profiles=*/false),
+        extensions::browser_window_util::GetLastActiveNormalBrowserWithProfile(
+            *profile, /*include_incognito_or_parent=*/false));
+  };
+  const auto [tabbed, last_active] = finders(browser()->GetProfile());
+  EXPECT_EQ(tabbed, browser());
+  EXPECT_EQ(last_active, browser());
+  const auto [unshown_tabbed, unshown_last_active] = finders(unshown);
+  EXPECT_EQ(unshown_tabbed, nullptr);
+  EXPECT_EQ(unshown_last_active, nullptr);
+}
+
+}  // namespace tangent::presentation_test

@@ -37,6 +37,7 @@ const COMMAND_IDC_SELECT_LAST_TAB: i32 = 34026;
 const COMMAND_IDC_RESTORE_TAB: i32 = 34028;
 const COMMAND_IDC_CYCLE_TO_NEXT_TAB: i32 = 34062;
 const COMMAND_IDC_CYCLE_TO_PREV_TAB: i32 = 34063;
+const COMMAND_IDC_COPY_URL: i32 = 34071;
 const COMMAND_IDC_BOOKMARK_THIS_TAB: i32 = 35000;
 const COMMAND_IDC_PRINT: i32 = 35003;
 const COMMAND_IDC_FIND: i32 = 37000;
@@ -66,7 +67,8 @@ const COMMAND_TANGENT_ADD_SPLIT_VIEW: i32 = 56011;
 const COMMAND_TANGENT_SEPARATE_SPLIT: i32 = 56012;
 const COMMAND_TANGENT_SWAP_SPLIT_SIDES: i32 = 56013;
 const COMMAND_TANGENT_FOCUS_OTHER_PANE: i32 = 56014;
-const COMMAND_TANGENT_LAST: i32 = 56014;
+const COMMAND_TANGENT_TOGGLE_URL_BAR: i32 = 56015;
+const COMMAND_TANGENT_LAST: i32 = 56015;
 const _: () = assert!(
     COMMAND_TANGENT_FIRST == COMMAND_TANGENT_TOGGLE_SIDEBAR
         && COMMAND_TANGENT_SELECT_SPACE_0 + 8 == COMMAND_TANGENT_SELECT_LAST_SPACE
@@ -74,8 +76,9 @@ const _: () = assert!(
         && COMMAND_TANGENT_SEPARATE_SPLIT == COMMAND_TANGENT_ADD_SPLIT_VIEW + 1
         && COMMAND_TANGENT_SWAP_SPLIT_SIDES == COMMAND_TANGENT_SEPARATE_SPLIT + 1
         && COMMAND_TANGENT_FOCUS_OTHER_PANE == COMMAND_TANGENT_SWAP_SPLIT_SIDES + 1
-        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_FOCUS_OTHER_PANE,
-    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys"
+        && COMMAND_TANGENT_TOGGLE_URL_BAR == COMMAND_TANGENT_FOCUS_OTHER_PANE + 1
+        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_TOGGLE_URL_BAR,
+    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys, URL bar"
 );
 
 // Key modifier bits of a [`Key`] (`TangentCommandBindingInfo::modifiers`).
@@ -88,6 +91,7 @@ const COMMAND_MODIFIER_OPTION: u8 = 8;
 const COMMAND_MENU_NONE: u8 = 0;
 const COMMAND_MENU_VIEW: u8 = 1;
 const COMMAND_MENU_WINDOW: u8 = 2;
+const COMMAND_MENU_EDIT: u8 = 3;
 
 /// `ui::KeyboardCode` (Windows virtual-key) values the table binds.
 const VKEY_TAB: u16 = 0x09;
@@ -108,6 +112,7 @@ pub enum Command {
     PreviousTab,
     SelectSpace(Ordinal),
     ToggleSidebar,
+    ToggleUrlBarPlacement,
     NewSpace,
     CopyCurrentUrl,
     History,
@@ -128,12 +133,14 @@ pub enum Command {
     Settings,
     About,
     SurfaceGallery,
+    DevLab,
     Extensions,
     // Chromium commands the palette asks the host to run.
     ReopenClosedTab,
     SaveTab,
     CloseTab,
     FindInPage,
+    TranslatePage,
     Reload,
     Print,
     NewWindow,
@@ -209,6 +216,7 @@ pub enum WindowCommand {
     },
     SelectSpace(Ordinal),
     ToggleSidebar,
+    ToggleUrlBarPlacement,
     NewSpace,
     CopyCurrentUrl,
     History,
@@ -222,6 +230,7 @@ pub enum WindowCommand {
     Settings,
     About,
     SurfaceGallery,
+    DevLab,
 }
 
 /// A key equivalent: a `ui::KeyboardCode` and `COMMAND_MODIFIER_*` bits.
@@ -391,12 +400,24 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["toggle sidebar"],
                 crate::icons::PANEL_LEFT,
             ),
-        CommandRow::new(C::CopyCurrentUrl).palette(
-            c"Copy Current URL",
-            "copy url link address",
-            &["copy current url", "copy url"],
-            crate::icons::LINK,
-        ),
+        CommandRow::new(C::ToggleUrlBarPlacement)
+            .claims(&[COMMAND_TANGENT_TOGGLE_URL_BAR])
+            .key(CMD | SHIFT, b'D' as u16, COMMAND_MENU_VIEW)
+            .palette(
+                c"Switch URL Bar Placement",
+                "switch move url address bar placement top sidebar",
+                &["switch url bar placement", "move address bar"],
+                crate::icons::PANEL_LEFT,
+            ),
+        CommandRow::new(C::CopyCurrentUrl)
+            .claims(&[COMMAND_IDC_COPY_URL])
+            .key(CMD | SHIFT, b'C' as u16, COMMAND_MENU_EDIT)
+            .palette(
+                c"Copy Current URL",
+                "copy url link address",
+                &["copy current url", "copy url"],
+                crate::icons::LINK,
+            ),
         CommandRow::new(C::History)
             .claims(&[COMMAND_IDC_SHOW_HISTORY])
             .key(CMD, b'Y' as u16, COMMAND_MENU_NONE)
@@ -466,6 +487,12 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["find in page"],
             crate::icons::SEARCH,
         ),
+        CommandRow::new(C::TranslatePage).palette(
+            c"Translate Page",
+            "translate page language offline original",
+            &["translate", "translate page", "show original"],
+            crate::icons::TRANSLATE,
+        ),
         CommandRow::new(C::Reload).palette(
             c"Reload Page",
             "reload refresh",
@@ -530,6 +557,12 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             "surface gallery preview prompts cards dialogs",
             &["surface gallery", "surfaces"],
             crate::icons::SQUARE_LIBRARY,
+        ),
+        CommandRow::new(C::DevLab).palette(
+            c"UI Lab",
+            "dev lab developer playground ui inspector debug flags hints reset",
+            &["ui lab", "dev", "dev lab", "developer playground", "debug"],
+            crate::icons::SETTINGS,
         ),
         CommandRow::new(C::Extensions).palette(
             c"Extensions",
@@ -668,6 +701,7 @@ impl Command {
             C::PreviousTab => Route::Window(W::CycleTab { forward: false }),
             C::SelectSpace(ordinal) => Route::Window(W::SelectSpace(ordinal)),
             C::ToggleSidebar => Route::Window(W::ToggleSidebar),
+            C::ToggleUrlBarPlacement => Route::Window(W::ToggleUrlBarPlacement),
             C::NewSpace => Route::Window(W::NewSpace),
             C::CopyCurrentUrl => Route::Window(W::CopyCurrentUrl),
             C::History => Route::Window(W::History),
@@ -682,6 +716,7 @@ impl Command {
             C::Settings => Route::Window(W::Settings),
             C::About => Route::Window(W::About),
             C::SurfaceGallery => Route::Window(W::SurfaceGallery),
+            C::DevLab => Route::Window(W::DevLab),
             C::Extensions => Route::Host(HostEvent::Navigate {
                 target: "new_tab",
                 input: "chrome://extensions".into(),
@@ -690,6 +725,7 @@ impl Command {
             C::SaveTab => Route::Browser(COMMAND_IDC_BOOKMARK_THIS_TAB),
             C::CloseTab => Route::Browser(COMMAND_IDC_CLOSE_TAB),
             C::FindInPage => Route::Browser(COMMAND_IDC_FIND),
+            C::TranslatePage => Route::Host(HostEvent::TranslatePage),
             C::Reload => Route::Browser(COMMAND_IDC_RELOAD),
             C::Print => Route::Browser(COMMAND_IDC_PRINT),
             C::NewWindow => Route::Browser(COMMAND_IDC_NEW_WINDOW),
@@ -1017,6 +1053,7 @@ mod tests {
             (Command::History, W::History),
             (Command::Downloads, W::Downloads),
             (Command::ToggleSidebar, W::ToggleSidebar),
+            (Command::ToggleUrlBarPlacement, W::ToggleUrlBarPlacement),
         ] {
             match command.route() {
                 Route::Window(window) => assert_eq!(window, expected, "{command:?}"),

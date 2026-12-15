@@ -1,0 +1,858 @@
+diff --git a/chrome/app/chromium_strings.grd b/chrome/app/chromium_strings.grd
+index 3de8ca6..5ff5baa 100644
+--- a/chrome/app/chromium_strings.grd
++++ b/chrome/app/chromium_strings.grd
+@@ -294,14 +294,15 @@ If you update this file, be sure also to update google_chrome_strings.grd. -->
+         </then>
+         <else>
++          <!-- Tangent product branding -->
+           <message name="IDS_PRODUCT_NAME" desc="The Chrome application name" translateable="false">
+-            Chromium
++            Tangent
+           </message>
+           <message name="IDS_SHORT_PRODUCT_NAME" desc="The Chrome application short name." translateable="false">
+-            Chromium
++            Tangent
+           </message>
+         </else>
+       </if>
+       <message name="IDS_APP_MENU_YOUR_CHROME_HEADER" desc="Header title for the Your Chromium section in the main App Menu">
+-        Your Chromium
++        Your Tangent
+       </message>
+       <if expr="is_win">
+@@ -1183,12 +1184,13 @@ Chromium is unable to recover your settings.
+ 
+       <if expr="is_macosx">
++        <!-- Tangent macOS app & helper branding -->
+         <message name="IDS_APP_MENU_PRODUCT_NAME" desc="The application's short name, used for the Mac's application menu, activity monitor, etc. This should be less than 16 characters. Example: Chrome, not Google Chrome." translateable="false">
+-          Chromium
++          Tangent
+         </message>
+         <message name="IDS_HELPER_NAME" desc="The helper application's name.  Should contain the Chrome application name (IDS_PRODUCT_NAME). Example: Google Chrome Helper.">
+-          Chromium Helper
++          Tangent Helper
+         </message>
+         <message name="IDS_SHORT_HELPER_NAME" desc="The helper application's short name, used for the Mac's application menu, activity monitor, etc. Example: Chrome Helper, not Google Chrome Helper.">
+-          Chromium Helper
++          Tangent Helper
+         </message>
+       </if>
+@@ -1197,11 +1199,11 @@ Chromium is unable to recover your settings.
+       <if expr="not is_android">
+         <message name="IDS_CUSTOMIZE_CHROME" desc="The text label of the Customize Chrome menu item">
+-          C&amp;ustomize your Chromium
++          C&amp;ustomize your Tangent
+         </message>
+         <message name="IDS_OTHER_CHROME_PROFILES_TITLE" desc="The title of the Other Chrome profiles section">
+-          Other Chromium profiles
++          Other Tangent profiles
+         </message>
+         <message name="IDS_MANAGE_CHROME_PROFILES" desc="The text label of the manage chrome profile item">
+-          &amp;Manage Chromium profiles
++          &amp;Manage Tangent profiles
+         </message>
+       </if>
+@@ -1976,24 +1978,25 @@ Chromium is unable to recover your settings.
+         Choose what to share with Chromium
+       </message>
++      <!-- Tangent macOS capture permission branding -->
+       <message name="IDS_DESKTOP_MEDIA_PICKER_SOURCE_TYPE_TAB" desc="Text for the button on the window picker dialog, clicking which takes one to tab sharing">
+-        Chromium Tab
++        Tangent Tab
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_SCREEN_PERMISSION_TEXT_MAC" desc="Instructive text for how to enable screen recording on Mac when trying to share a screen." >
+-        To share your screen, allow screen recording for Chromium in System Settings
++        To share your screen, allow screen recording for Tangent in System Settings
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_SCREEN_PERMISSION_TEXT_PERIOD_MAC" desc="Instructive text for how to enable screen recording on Mac when trying to share a screen, ending with period to allow a supplementary text to follow." >
+-        To share your screen, allow screen recording for Chromium in System Settings.
++        To share your screen, allow screen recording for Tangent in System Settings.
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_WINDOW_PERMISSION_TEXT_MAC" desc="Instructive text for how to enable screen recording on Mac when trying to share a window." >
+-        To share your window, allow screen recording for Chromium in System Settings
++        To share your window, allow screen recording for Tangent in System Settings
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_WINDOW_PERMISSION_TEXT_PERIOD_MAC" desc="Instructive text for how to enable screen recording on Mac when trying to share a window, ending with period to allow a supplementary text to follow." >
+-        To share your window, allow screen recording for Chromium in System Settings.
++        To share your window, allow screen recording for Tangent in System Settings.
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_PERMISSION_RESTART_TEXT_MAC" desc="Supplementary text about the need to restart Chrome, displayed below the message about enabling screen-recording permissions on Mac when those permissions are missing." >
+-        You'll then need to restart Chromium.
++        You'll then need to restart Tangent.
+       </message>
+       <message name="IDS_DESKTOP_MEDIA_PICKER_SYSTEM_AUDIO_PERMISSION_TEXT_MAC" desc="Instructive text for how to enable system audio capture on Mac." >
+-        To share system audio, open System Settings and allow 'System Audio Recording Only' for Chromium. You'll then need to restart Chromium.
++        To share system audio, open System Settings and allow 'System Audio Recording Only' for Tangent. You'll then need to restart Tangent.
+       </message>
+ 
+diff --git a/chrome/browser/app_controller_mac.h b/chrome/browser/app_controller_mac.h
+index 62f6848..5621137 100644
+--- a/chrome/browser/app_controller_mac.h
++++ b/chrome/browser/app_controller_mac.h
+@@ -23,5 +23,4 @@
+ #include "components/prefs/pref_change_registrar.h"
+ 
+-class BookmarkMenuBridge;
+ @class ConfirmQuitPanelController;
+ class GURL;
+@@ -131,5 +130,5 @@ typedef NS_ENUM(NSInteger, ConfirmQuitResult) {
+ 
+ 
+-- (BookmarkMenuBridge*)bookmarkMenuBridge;
++// Tangent has no process-global bookmarks-menu bridge.
+ - (HistoryMenuBridge*)historyMenuBridge;
+ - (TabMenuBridge*)tabMenuBridge;
+diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
+index ead883e..0b51e59 100644
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -85,12 +85,18 @@
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
++#include "chrome/browser/profiles/profile_io_data.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "components/custom_handlers/protocol_handler_registry.h"
++#include "tangent/browser/session/tangent_tab_restore_scope.h"
++#include "tangent/browser/ui/views/tangent_welcome_panel_mac.h"
++#include "url/origin.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/cocoa/apps/quit_with_apps_controller_mac.h"
+-#import "chrome/browser/ui/cocoa/bookmarks/bookmark_menu_bridge.h"
+ #import "chrome/browser/ui/cocoa/confirm_quit.h"
+ #import "chrome/browser/ui/cocoa/confirm_quit_panel_controller.h"
+ #include "chrome/browser/ui/cocoa/handoff_observer.h"
+ #import "chrome/browser/ui/cocoa/history_menu_bridge.h"
+-#import "chrome/browser/ui/cocoa/profiles/profile_menu_controller.h"
+ #import "chrome/browser/ui/cocoa/share_menu_controller.h"
+ #import "chrome/browser/ui/cocoa/tab_menu_bridge.h"
+@@ -140,4 +146,5 @@
+ #include "net/base/apple/url_conversions.h"
+ #include "net/base/filename_util.h"
++#include "tangent/browser/ui/tangent_commands.h"
+ #include "ui/base/base_window.h"
+ #import "ui/base/cocoa/nsmenu_additions.h"
+@@ -213,35 +220,4 @@ void BeginHandlingWebAuthenticationSessionRequestWithProfile(
+ }
+ 
+-// Launches a browser window associated with |profile|. Checks if we are in the
+-// first run of Chrome to decide if we need to launch a browser or not.
+-// The profile can be `nullptr` and in that case the last-used profile will be
+-// used.
+-void LaunchBrowserStartup(Profile* profile) {
+-  if (ProfilePicker::GetStartupMode() == StartupProfileMode::kProfilePicker) {
+-    ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+-        ProfilePicker::EntryPoint::kNewSessionOnExistingProcess));
+-    return;
+-  }
+-  CHECK(profile);
+-
+-  base::AutoReset<bool> auto_reset_in_run(&g_is_opening_new_window, true);
+-  StartupBrowserCreator browser_creator;
+-
+-  // For user-initiated launches (e.g. Dock icon click), we use a fresh command
+-  // line if SmartRestart is enabled. This prevents the new window from being
+-  // suppressed by any --no-startup-window flag that might have been used during
+-  // the initial background restart.
+-  base::CommandLine command_line =
+-      base::FeatureList::IsEnabled(features::kSmartRestart)
+-          ? base::CommandLine(
+-                base::CommandLine::ForCurrentProcess()->GetProgram())
+-          : *base::CommandLine::ForCurrentProcess();
+-
+-  browser_creator.LaunchBrowser(command_line, profile, base::FilePath(),
+-                                chrome::startup::IsProcessStartup::kNo,
+-                                chrome::startup::IsFirstRun::kYes,
+-                                /*restore_tabbed_browser=*/true);
+-}
+-
+ // Creates an empty browser window with the given profile and returns a pointer
+ // to the new |BrowserWindowInterface|.
+@@ -274,24 +250,4 @@ void LaunchBrowserStartup(Profile* profile) {
+ }
+ 
+-// Attempts restoring a previous session if there is one. Otherwise, opens
+-// either the profile picker or a new browser, depending on user preferences.
+-void AttemptSessionRestore(Profile* profile) {
+-  if (!profile) {
+-    return;
+-  }
+-  DCHECK(!profile->IsGuestSession());
+-  DCHECK(!IsProfileSignedOut(profile->GetPath()));
+-  SessionService* sessionService =
+-      SessionServiceFactory::GetForProfileForSessionRestore(profile);
+-  if (sessionService &&
+-      sessionService->RestoreIfNecessary(StartupTabs(),
+-                                         /*restore_apps=*/false)) {
+-    // Session was restored.
+-    return;
+-  }
+-  // No session to restore, proceed with normal startup.
+-  LaunchBrowserStartup(profile);
+-}
+-
+ // Record the location of the application bundle (containing the main framework)
+ // from which Chromium was loaded. This is used by app mode shims to find
+@@ -540,5 +496,4 @@ void OpenStartupTabsInBrowser(StartupTabs tabs) {
+ @interface AppController () <HandoffObserverDelegate>
+ - (void)initMenuState;
+-- (void)initProfileMenu;
+ - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item;
+ - (void)cancelConfirmQuitPanel;
+@@ -691,12 +646,5 @@ @implementation AppController {
+       _profileAttributesStorageObserver;
+ 
+-  // Management of the bookmark menu which spans across all windows
+-  // (and Browser*s). |profileBookmarkMenuBridgeMap_| is a cache that owns one
+-  // pointer to a BookmarkMenuBridge for each profile. |bookmarkMenuBridge_| is
+-  // a weak pointer that is updated to match the corresponding cache entry
+-  // during a profile switch.
+-  raw_ptr<BookmarkMenuBridge, DanglingUntriaged> _bookmarkMenuBridge;
+-  std::map<base::FilePath, std::unique_ptr<BookmarkMenuBridge>>
+-      _profileBookmarkMenuBridgeMap;
++  // Tangent has no process-global bookmarks-menu bridge.
+ 
+   std::unique_ptr<HistoryMenuBridge> _historyMenuBridge;
+@@ -705,5 +653,4 @@ @implementation AppController {
+   // The profile menu, which appears right before the Help menu. It is only
+   // available when multiple profiles is enabled.
+-  ProfileMenuController* __strong _profileMenuController;
+ 
+   // Controller for the macOS system share menu.
+@@ -918,6 +865,4 @@ - (void)mainMenuCreated {
+   [self initMenuState];
+ 
+-  // Initialize the Profile menu.
+-  [self initProfileMenu];
+ }
+ 
+@@ -1083,5 +1028,4 @@ - (void)applicationWillTerminate:(NSNotification*)aNotification {
+   _profileAttributesStorageObserver.reset();
+   [self unregisterEventHandlers];
+-  _profileBookmarkMenuBridgeMap.clear();
+ }
+ 
+@@ -1159,5 +1103,6 @@ - (void)windowDidBecomeMain:(NSNotification*)notify {
+   }
+ 
+-  Profile* profile = browser->GetProfile();
++  // Tangent: the app menus act for the displayed space's profile.
++  Profile* profile = tangent::AppMenuProfileForWindow(browser);
+ 
+   _lastActiveBrowser = browser->GetWeakPtr();
+@@ -1544,14 +1489,5 @@ - (void)profileWasRemoved:(const base::FilePath&)profilePath
+   }
+ 
+-  auto it = _profileBookmarkMenuBridgeMap.find(profilePath);
+-  if (it != _profileBookmarkMenuBridgeMap.end() &&
+-      (!base::FeatureList::IsEnabled(features::kDestroyProfileOnBrowserClose) ||
+-       (it->second->GetProfile() && !isOffTheRecord))) {
+-    // Clean up the dangling Profile* in |_profileBookmarkMenuBridgeMap|.
+-    //
+-    // No need to clean up when |isOffTheRecord|, because BookmarkMenuBridge
+-    // always points to a non-OTR profile.
+-    _profileBookmarkMenuBridgeMap.erase(it);
+-  }
++  // Tangent has no bookmarks-menu cache to clean up.
+ }
+ 
+@@ -1858,4 +1794,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+     return NO;
+ 
++  if (tangent::RestoreWelcomePanelForDockReopen()) {
++    return NO;
++  }
++
+   // Bring all browser windows to the front. Specifically, this brings them in
+   // front of any app windows. FocusWindowSet will also unminimize the most
+@@ -1872,9 +1812,7 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+ 
+     if (ProfilePicker::IsOpen()) {
+-      ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+-          // The entry point should be irrelevant here because the picker is
+-          // already open.
+-          ProfilePicker::EntryPoint::kNewSessionOnExistingProcess));
+-      return NO;
++      // Tangent owns profile selection through spaces. A stale native picker
++      // is never a valid foreground surface.
++      ProfilePicker::Hide();
+     }
+   }
+@@ -1883,53 +1821,23 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+   DCHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath());
+ 
+-  // If launched as a hidden login item (due to installation of a persistent app
+-  // or by the user, for example in System Settings->General->Login Items),
+-  // allow the session to be restored first time the user clicks on a Dock icon.
+-  // Normally, it'd just open a new empty page.
+-  static BOOL doneOnce = NO;
+-  BOOL attemptRestore =
+-      apps::AppShimTerminationManager::Get()->ShouldRestoreSession() ||
+-      (!doneOnce && base::mac::WasLaunchedAsHiddenLoginItem());
+-  doneOnce = YES;
+-
+-  // If the profile is locked or was off-the-record, open the profile picker.
+-  if (lastProfilePath == ProfileManager::GetGuestProfilePath() ||
+-      IsProfileSignedOut(lastProfilePath)) {
+-    ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+-        ProfilePicker::EntryPoint::kProfileLocked));
+-    return NO;
+-  }
+-
+-  if (attemptRestore) {
+-    // Load the profile and attempt session restore.
+-    app_controller_mac::RunInLastProfileSafely(
+-        base::BindOnce(&AttemptSessionRestore),
+-        app_controller_mac::kShowProfilePickerOnFailure);
+-    return NO;
+-  }
+-
+-  // Open the profile picker (for multi-profile users) or a new window.
+-  if (ProfilePicker::GetStartupMode() == StartupProfileMode::kProfilePicker) {
+-    ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+-        ProfilePicker::EntryPoint::kNewSessionOnExistingProcess));
+-  } else {
+-    // Asynchronously load profile first if needed.
+-    // TODO(crbug.com/40261514): Replace CreateBrowser by LaunchBrowserStartup
+-    app_controller_mac::RunInLastProfileSafely(
+-        base::BindOnce([](Profile* profile) {
+-          if (!profile) {
+-            return;
+-          }
++  // Spaces, not Chromium profiles, are Tangent's user-facing identity. A
++  // Dock reopen creates the primary profile's Tangent window directly.
++  app_controller_mac::RunInProfileSafely(
++      lastProfilePath,
++      base::BindOnce([](Profile* profile) {
++        if (profile) {
+           CreateBrowser(profile);
+-        }),
+-        app_controller_mac::kShowProfilePickerOnFailure);
+-  }
+-
+-  // We've handled the reopen event, so return NO to tell AppKit not
+-  // to do anything.
++        }
++      }),
++      app_controller_mac::kIgnoreOnFailure);
+   return NO;
+ }
+ 
+ - (void)initMenuState {
++  // Tangent: a space switch in the main window rebinds the app menus.
++  tangent::SetAppMenuProfileFollower(base::BindRepeating(
++      [](Profile* profile) {
++        [AppController.sharedController setLastProfile:profile];
++      }));
+   _menuState = std::make_unique<CommandUpdaterImpl>(nullptr);
+   _menuState->UpdateCommandEnabled(IDC_NEW_TAB, true);
+@@ -1942,7 +1850,7 @@ - (void)initMenuState {
+   _menuState->UpdateCommandEnabled(IDC_FOCUS_LOCATION, true);
+   _menuState->UpdateCommandEnabled(IDC_FOCUS_SEARCH, true);
+-  _menuState->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_MANAGER, true);
++  _menuState->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_MANAGER, false);
+   _menuState->UpdateCommandEnabled(IDC_SHOW_HISTORY, true);
+-  _menuState->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, true);
++  _menuState->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, false);
+   _menuState->UpdateCommandEnabled(IDC_MANAGE_EXTENSIONS, true);
+   _menuState->UpdateCommandEnabled(IDC_HELP_PAGE_VIA_MENU, true);
+@@ -1957,21 +1865,5 @@ - (void)initMenuState {
+ }
+ 
+-// Conditionally adds the Profile menu to the main menu bar.
+-- (void)initProfileMenu {
+-  NSMenu* mainMenu = [NSApp mainMenu];
+-  NSMenuItem* profileMenu = [mainMenu itemWithTag:IDC_PROFILE_MAIN_MENU];
+-
+-  if (!profiles::IsMultipleProfilesEnabled()) {
+-    [mainMenu removeItem:profileMenu];
+-    return;
+-  }
+-
+-  // The controller will unhide the menu if necessary.
+-  [profileMenu setHidden:YES];
+-
+-  _profileMenuController =
+-      [[ProfileMenuController alloc] initWithMainMenuItem:profileMenu];
+-}
+-
++// Tangent: Chromium's profile main-menu controller is not initialized.
+ - (void)initShareMenu {
+   _shareMenuController = [[ShareMenuController alloc] init];
+@@ -2101,6 +1993,11 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+   }
+   // Re-use an existing browser, or create a new one.
++  if (tangent::MaybeHandleAppMenuCommand(IDC_OPTIONS)) {
++    return;
++  }
+   if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-    chrome::ShowSettings(browser);
++    if (!tangent::MaybeHandleBrowserCommand(browser, IDC_OPTIONS)) {
++      chrome::ShowSettings(browser);
++    }
+   } else {
+     chrome::OpenOptionsWindow(profile);
+@@ -2123,6 +2020,11 @@ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
+   }
+   // Re-use an existing browser, or create a new one.
++  if (tangent::MaybeHandleAppMenuCommand(IDC_ABOUT)) {
++    return;
++  }
+   if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-    chrome::ShowAboutChrome(browser);
++    if (!tangent::MaybeHandleBrowserCommand(browser, IDC_ABOUT)) {
++      chrome::ShowAboutChrome(browser);
++    }
+   } else {
+     chrome::OpenAboutWindow(profile);
+@@ -2145,11 +2047,4 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
+   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
+ 
+-  BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
+-                                                          atOffset:0
+-                                                          fromDock:YES];
+-  if (profilesAdded) {
+-    [dockMenu addItem:[NSMenuItem separatorItem]];
+-  }
+-
+   NSString* titleStr = l10n_util::GetNSStringWithFixup(IDS_NEW_WINDOW_MAC);
+   NSMenuItem* item =
+@@ -2199,7 +2094,5 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
+ 
+ 
+-- (BookmarkMenuBridge*)bookmarkMenuBridge {
+-  return _bookmarkMenuBridge;
+-}
++// Tangent has no bookmarks-menu bridge accessor.
+ 
+ - (HistoryMenuBridge*)historyMenuBridge {
+@@ -2272,26 +2165,4 @@ - (void)setLastProfile:(Profile*)profile {
+   }
+ 
+-  NSMenuItem* bookmarkItem = [NSApp.mainMenu itemWithTag:IDC_BOOKMARKS_MENU];
+-  BOOL hidden = bookmarkItem.hidden;
+-  if (profile != nullptr) {
+-    // Rebuild the menus with the new profile. The bookmarks submenu is cached
+-    // to avoid slowdowns when switching between profiles with large numbers of
+-    // bookmarks. Before caching, store whether it is hidden, make the menu item
+-    // visible, and restore its original hidden state after resetting the
+-    // submenu. This works around an apparent AppKit bug where setting a
+-    // *different* NSMenu submenu on a *hidden* menu item forces the item to
+-    // become visible. See https://crbug.com/40421657 for more details.
+-    bookmarkItem.hidden = NO;
+-    _bookmarkMenuBridge = nullptr;
+-  } else if (_bookmarkMenuBridge && !_isShuttingDown) {
+-    DCHECK_EQ(_bookmarkMenuBridge->GetProfile(),
+-              _lastProfile->GetOriginalProfile());
+-    // |_bookmarkMenuBridge| always points to the original profile. So, no need
+-    // to call OnProfileWillBeDestroyed() when the OTR profile is destroyed.
+-    if (!_lastProfile->IsOffTheRecord()) {
+-      _bookmarkMenuBridge->OnProfileWillBeDestroyed();
+-    }
+-  }
+-
+   _lastProfile = profile;
+ 
+@@ -2299,26 +2170,4 @@ - (void)setLastProfile:(Profile*)profile {
+     return;
+ 
+-  auto& entry = _profileBookmarkMenuBridgeMap[profile->GetPath()];
+-  if (!entry || !entry->GetProfile()) {
+-    // This creates a deep copy, but only the first 3 items in the root menu
+-    // are really wanted. This can probably be optimized, but lazy-loading of
+-    // the menu should reduce the impact in most flows.
+-    NSMenu* submenu = [bookmarkItem.submenu copy];
+-    submenu.delegate = nil;  // The delegate is also copied. Remove it.
+-
+-    // The original profile outlives the OTR profile. Always create the bridge
+-    // on the original profile, to prevent bugs WRT profile lifetime.
+-    entry = std::make_unique<BookmarkMenuBridge>(profile->GetOriginalProfile(),
+-                                                 submenu);
+-
+-    // Clear bookmarks from the old profile.
+-    entry->ClearBookmarkMenu();
+-  }
+-  _bookmarkMenuBridge = entry.get();
+-
+-  // No need to |BuildMenu| here.  It is done lazily upon menu access.
+-  bookmarkItem.submenu = _bookmarkMenuBridge->BookmarkMenu();
+-  bookmarkItem.hidden = hidden;
+-
+   _historyMenuBridge = std::make_unique<HistoryMenuBridge>(_lastProfile);
+   _historyMenuBridge->BuildMenu();
+@@ -2384,4 +2233,7 @@ - (NSWindow*)windowForPerformClose {
+ 
+ - (BOOL)windowHasBrowserTabs:(NSWindow*)window {
++  if (tangent::ShouldUseCloseTabAccelerator(gfx::NativeWindow(window))) {
++    return YES;
++  }
+   if (!window) {
+     return NO;
+@@ -2651,40 +2503,26 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+         profile->GetOriginalProfile());
+   }
+-  // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser
+-  // window, not in PWA/app windows which cannot accept new tabs.
+-  BrowserWindowInterface* browser =
+-      ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();
+-  int startupIndex = TabStripModel::kNoTab;
+-  content::WebContents* startupContent = nullptr;
+-  if (browser && browser->GetTabStripModel()->count() == 1) {
+-    // If there's only 1 tab and the tab is NTP, close this NTP tab and open all
+-    // startup urls in new tabs, because the omnibox will stay focused if we
+-    // load url in NTP tab.
+-    startupIndex = browser->GetTabStripModel()->active_index();
+-    startupContent = browser->GetTabStripModel()->GetActiveWebContents();
+-  } else if (!browser) {
+-    // if no browser window exists then create one with no tabs to be filled in.
+-    browser = CreateBrowserWindow(BrowserWindowCreateParams(profile, true));
+-    browser->GetWindow()->Show();
+-  }
+-
+-  // Various methods to open URLs that we get in a native fashion. We use
+-  // StartupBrowserCreator here because on the other platforms, URLs to open
+-  // come through the ProcessSingleton, and it calls StartupBrowserCreator. It's
+-  // best to bottleneck the openings through that for uniform handling.
+-  base::CommandLine dummy(base::CommandLine::NO_PROGRAM);
+-  chrome::startup::IsFirstRun first_run =
+-      first_run::IsChromeFirstRun() ? chrome::startup::IsFirstRun::kYes
+-                                    : chrome::startup::IsFirstRun::kNo;
+-  StartupBrowserCreatorImpl launch(base::FilePath(), dummy, first_run);
+-  launch.OpenTabsInBrowser(browser, chrome::startup::IsProcessStartup::kNo,
+-                           tabs, StartupBrowserCreatorImpl::TabOverWrite::kNo);
+-
+-  // This NTP check should be replaced once https://crbug.com/41261582 is fixed.
+-  if (startupIndex != TabStripModel::kNoTab &&
+-      (startupContent->GetVisibleURL() == chrome::kChromeUINewTabURL ||
+-       startupContent->GetVisibleURL() == chrome::kChromeUINewTabPageURL)) {
+-    browser->GetTabStripModel()->CloseWebContentsAt(startupIndex,
+-                                                    TabCloseTypes::CLOSE_NONE);
++  // Tangent: each URL is a windowless open of `profile` (docs/tab-model.md
++  // "Opens that name no window"): the space a window shows for it, the
++  // first URL in front, else one window the gateway opens for them.
++  // As StartupBrowserCreatorImpl::OpenTabsInBrowser, a URL Chrome would
++  // hand to an external handler is skipped (the handler could be us), and
++  // an untrusted launch gets an opaque initiator.
++  custom_handlers::ProtocolHandlerRegistry* registry =
++      ProtocolHandlerRegistryFactory::GetForBrowserContext(profile);
++  bool first_tab = true;
++  for (const StartupTab& tab : tabs) {
++    if (!ProfileIOData::IsHandledURL(tab.url) &&
++        !(registry && registry->IsHandledProtocol(tab.url.GetScheme()))) {
++      continue;
++    }
++    NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++    if (tab.is_untrusted_launch) {
++      params.initiator_origin = url::Origin();
++    }
++    params.disposition = first_tab ? WindowOpenDisposition::NEW_FOREGROUND_TAB
++                                   : WindowOpenDisposition::NEW_BACKGROUND_TAB;
++    Navigate(&params);
++    first_tab = false;
+   }
+ }
+@@ -2819,17 +2657,7 @@ void AllowApplicationToTerminate() {
+ void TabRestorer::DoRestoreTab(Profile* profile, SessionID session_id) {
+   DCHECK(profile);
+-  auto* service = TabRestoreServiceFactory::GetForProfile(profile);
+-  if (!service)
+-    return;
+-  BrowserWindowInterface* browser =
+-      ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();
+-  sessions::LiveTabContext* context =
+-      browser ? BrowserLiveTabContext::From(browser) : nullptr;
+-  if (session_id.is_valid()) {
+-    service->RestoreEntryById(context, session_id,
+-                              WindowOpenDisposition::UNKNOWN);
+-  } else {
+-    service->RestoreMostRecentEntry(context);
+-  }
++  // Tangent: the closed entry restores into its own space's host and is
++  // shown in a viewport.
++  tangent::RestoreClosedEntry(profile, session_id);
+ }
+ 
+diff --git a/chrome/browser/app_controller_mac_browsertest.mm b/chrome/browser/app_controller_mac_browsertest.mm
+index a55fa07..ebe0805 100644
+--- a/chrome/browser/app_controller_mac_browsertest.mm
++++ b/chrome/browser/app_controller_mac_browsertest.mm
+@@ -1446,73 +1446,5 @@ void SetUpCommandLine(base::CommandLine* command_line) override {
+ }
+ 
+-IN_PROC_BROWSER_TEST_F(AppControllerMainMenuBrowserTest,
+-    BookmarksMenuIsRestoredAfterProfileSwitch) {
+-  ProfileManager* profile_manager = g_browser_process->profile_manager();
+-  AppController* app_controller = AppController.sharedController;
+-
+-  [app_controller mainMenuCreated];
+-
+-  // Constants for bookmarks that we will create later.
+-  const std::u16string title1(u"Dinosaur Comics");
+-  const GURL url1("http://qwantz.com//");
+-
+-  const std::u16string title2(u"XKCD");
+-  const GURL url2("https://www.xkcd.com/");
+-
+-  // Use the existing profile as profile 1.
+-  Profile* profile1 = browser()->GetProfile();
+-  WaitForBookmarkMergedSurfaceServiceToLoad(
+-      BookmarkMergedSurfaceServiceFactory::GetForProfile(profile1));
+-
+-  // Create profile 2.
+-  base::ScopedAllowBlockingForTesting allow_blocking;
+-  base::FilePath path2 = profile_manager->GenerateNextProfileDirectoryPath();
+-  std::unique_ptr<Profile> profile2 =
+-      Profile::CreateProfile(path2, nullptr, Profile::CreateMode::kSynchronous);
+-  Profile* profile2_ptr = profile2.get();
+-  profile_manager->RegisterTestingProfile(std::move(profile2), false);
+-  WaitForBookmarkMergedSurfaceServiceToLoad(
+-      BookmarkMergedSurfaceServiceFactory::GetForProfile(profile2_ptr));
+-
+-  // Switch to profile 1, create bookmark 1 and force the menu to build.
+-  [app_controller setLastProfile:profile1];
+-  [app_controller bookmarkMenuBridge]->GetBookmarkModelForTesting()
+-      -> AddURL([app_controller bookmarkMenuBridge]
+-                    ->GetBookmarkModelForTesting() -> bookmark_bar_node(),
+-                0, title1, url1);
+-  NSMenu* profile1_submenu =
+-      [app_controller bookmarkMenuBridge]->BookmarkMenu();
+-  [[profile1_submenu delegate] menuNeedsUpdate:profile1_submenu];
+-
+-  // Switch to profile 2, create bookmark 2 and force the menu to build.
+-  [app_controller setLastProfile:profile2_ptr];
+-  [app_controller bookmarkMenuBridge]->GetBookmarkModelForTesting()
+-      -> AddURL([app_controller bookmarkMenuBridge]
+-                    ->GetBookmarkModelForTesting() -> bookmark_bar_node(),
+-                0, title2, url2);
+-  NSMenu* profile2_submenu =
+-      [app_controller bookmarkMenuBridge]->BookmarkMenu();
+-  [[profile2_submenu delegate] menuNeedsUpdate:profile2_submenu];
+-  EXPECT_NE(profile1_submenu, profile2_submenu);
+-
+-  // Test that only bookmark 2 is shown.
+-  EXPECT_FALSE([[app_controller bookmarkMenuBridge]->BookmarkMenu()
+-      itemWithTitle:base::SysUTF16ToNSString(title1)]);
+-  EXPECT_TRUE([[app_controller bookmarkMenuBridge]->BookmarkMenu()
+-      itemWithTitle:base::SysUTF16ToNSString(title2)]);
+-
+-  // Switch *back* to profile 1 and *don't* force the menu to build.
+-  [app_controller setLastProfile:profile1];
+-
+-  // Test that only bookmark 1 is shown in the restored menu.
+-  EXPECT_TRUE([[app_controller bookmarkMenuBridge]->BookmarkMenu()
+-      itemWithTitle:base::SysUTF16ToNSString(title1)]);
+-  EXPECT_FALSE([[app_controller bookmarkMenuBridge]->BookmarkMenu()
+-      itemWithTitle:base::SysUTF16ToNSString(title2)]);
+-
+-  // Ensure a cached menu was used.
+-  EXPECT_EQ(profile1_submenu,
+-            [app_controller bookmarkMenuBridge]->BookmarkMenu());
+-}
++// Tangent has no process-global bookmark-menu bridge to test.
+ 
+ // Tests opening a new window from a browser command while incognito is forced.
+diff --git a/chrome/browser/ui/cocoa/main_menu_builder.mm b/chrome/browser/ui/cocoa/main_menu_builder.mm
+index 0476742..99b4980 100644
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -70,7 +70,5 @@
+                   .command_id(IDC_CLEAR_BROWSING_DATA)
+                   .remove_if(is_pwa),
+-              Item(IDS_IMPORT_SETTINGS_MENU_MAC)
+-                  .command_id(IDC_IMPORT_SETTINGS)
+-                  .remove_if(is_pwa),
++              // Tangent omits Chromium's stock Import Bookmarks and Settings item.
+               Item().is_separator(),
+               Item(IDS_SERVICES_MAC)
+@@ -129,7 +127,5 @@
+                   .command_id(IDC_NEW_INCOGNITO_WINDOW)
+                   .remove_if(is_pwa),
+-              Item(IDS_NEW_ISOLATED_WINDOW_MAC)
+-                  .command_id(IDC_NEW_ISOLATED_WINDOW)
+-                  .remove_if(is_pwa),
++              // Tangent omits Chromium's experimental New Isolated Window item.
+               Item(IDS_REOPEN_CLOSED_TABS_MAC)
+                   .command_id(IDC_RESTORE_TAB)
+@@ -294,29 +290,6 @@
+           .tag(IDC_VIEW_MENU)
+           .submenu({
+-              Item(IDS_BOOKMARK_BAR_ALWAYS_SHOW_MAC)
+-                  .command_id(IDC_SHOW_BOOKMARK_BAR)
+-                  .remove_if(is_pwa),
+-              Item(IDS_TOGGLE_FULLSCREEN_TOOLBAR_MAC)
+-                  .command_id(IDC_TOGGLE_FULLSCREEN_TOOLBAR),
+-              Item(IDS_CONTEXT_MENU_SHOW_FULL_URLS)
+-                  .command_id(IDC_SHOW_FULL_URLS),
+-              Item(IDS_CONTEXT_MENU_SHOW_GOOGLE_LENS_SHORTCUT)
+-                  .command_id(IDC_SHOW_GOOGLE_LENS_SHORTCUT),
+-               Item(IDS_AI_MODE_ENTRYPOINT_CONTEXT_MENU_SHOW)
+-                   .string_format_1(
+-                       l10n_util::GetStringUTF16(IDS_AI_MODE_ENTRYPOINT_LABEL))
+-                   .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON),
+-              Item(IDS_CONTEXT_MENU_SHOW_SEARCH_TOOLS)
+-                  .command_id(IDC_SHOW_SEARCH_TOOLS),
+-               Item(IDS_SWITCH_TO_VERTICAL_TAB_MAC)
+-                   .command_id(IDC_TOGGLE_VERTICAL_TABS),
+-              Item(IDS_VERTICAL_TABS_VIEW_MENU_TOGGLE_COLLAPSE)
+-                  .command_id(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE)
+-                  .key_equivalent(@"L", NSEventModifierFlagCommand),
+-              Item(IDS_CUSTOMIZE_TOUCH_BAR)
+-                  .tag(IDC_CUSTOMIZE_TOUCH_BAR)
+-                  .action(@selector(toggleTouchBarCustomizationPalette:))
+-                  .remove_if(is_pwa),
+-              Item().is_separator(),
++              // Tangent omits Chromium's bookmark bar toggle.
++              // Tangent omits Chromium's toolbar, Lens, AI Mode, and stock vertical-tabs toggles.
+               Item(IDS_STOP_MENU_MAC)
+                   .command_id(IDC_STOP),
+@@ -341,7 +314,5 @@
+               Item(IDS_TEXT_SMALLER_MAC)
+                   .command_id(IDC_ZOOM_MINUS),
+-              Item().is_separator(),
+-              Item(IDS_MEDIA_ROUTER_MENU_ITEM_TITLE)
+-                  .command_id(IDC_ROUTE_MEDIA),
++              // Tangent omits Chromium's Cast / Media Router menu item.
+               Item().is_separator(),
+               Item(IDS_DEVELOPER_MENU_MAC)
+@@ -410,52 +381,6 @@
+ }
+ 
+-NSMenuItem* BuildBookmarksMenu(NSApplication* nsapp,
+-                               id app_delegate,
+-                               const std::u16string& product_name,
+-                               bool is_pwa,
+-                               bool is_rtl) {
+-  if (is_pwa) {
+-    return nil;
+-  }
+-
+-  const int bookmarks_manager_string_id =
+-      features::IsMenuSimplificationEnabled() ? IDS_BOOKMARK_MANAGER_V2_MAC
+-                                              : IDS_BOOKMARK_MANAGER_MAC;
+-  // clang-format off
+-  NSMenuItem* item =
+-      Item(IDS_BOOKMARKS_MENU)
+-          .tag(AppMenuModel::kBookmarksMenuPlaceholder)
+-          .submenu({
+-              Item(bookmarks_manager_string_id)
+-                  .command_id(IDC_SHOW_BOOKMARK_MANAGER),
+-              Item().is_separator()
+-                  .tag(IDC_BOOKMARK_THIS_TAB),
+-              Item(IDS_BOOKMARK_THIS_TAB_MAC)
+-                  .command_id(IDC_BOOKMARK_THIS_TAB),
+-              Item(IDS_BOOKMARK_ALL_TABS_MAC)
+-                  .command_id(IDC_BOOKMARK_ALL_TABS),
+-              Item().is_separator()
+-                  .tag(IDC_BOOKMARK_THIS_TAB),
+-          })
+-          .Build();
+-  // clang-format on
+-  return item;
+-}
+-
+-NSMenuItem* BuildProfilesMenu(NSApplication* nsapp,
+-                              id app_delegate,
+-                              const std::u16string& product_name,
+-                              bool is_pwa,
+-                              bool is_rtl) {
+-  // clang-format off
+-  NSMenuItem* item =
+-      Item(IDS_PROFILES_MENU_NAME)
+-          .tag(IDC_PROFILE_MAIN_MENU)
+-          .submenu({})
+-          .Build();
+-  // clang-format on
+-  return item;
+-}
+-
++// Tangent removed the unused bookmarks menu builder.
++// Chromium's profile main menu is not a Tangent surface.
+ NSMenuItem* BuildWindowMenu(NSApplication* nsapp,
+                             id app_delegate,
+@@ -483,7 +408,4 @@
+               Item().is_separator()
+                   .remove_if(is_pwa),
+-              Item(IDS_SHOW_DOWNLOADS_MAC)
+-                  .command_id(IDC_SHOW_DOWNLOADS)
+-                  .remove_if(is_pwa),
+               Item(IDS_SHOW_EXTENSIONS_MAC)
+                   .command_id(IDC_MANAGE_EXTENSIONS)
+@@ -547,10 +469,5 @@
+                   .is_alternate()
+                   .key_equivalent(@"", NSEventModifierFlagOption),
+-              Item(IDS_GROUP_TAB_MAC)
+-                  .command_id(IDC_WINDOW_GROUP_TAB),
+-              Item(IDS_GROUP_TARGET_TAB_MAC)
+-                  .command_id(IDC_GROUP_TARGET_TAB)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
++              // Tangent omits Chromium's stock Tab Group items.
+               Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
+                   .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
+@@ -565,6 +482,5 @@
+               Item(IDS_TAB_CXMENU_ADD_TAB_TO_NEW_SPLIT)
+                   .command_id(IDC_NEW_SPLIT_TAB),
+-              Item(IDS_SEARCH_TABS)
+-                  .command_id(IDC_TAB_SEARCH),
++              // Tangent omits Chromium's stock Tab Search menu item.
+               Item().is_separator(),
+           })
+@@ -626,6 +542,6 @@
+            &BuildViewMenu,
+            &BuildHistoryMenu,
+-           &BuildBookmarksMenu,
+-           &BuildProfilesMenu,
++           // Tangent omits Chromium's bookmarks main menu.
++           // Tangent omits Chromium's profile main menu.
+            &BuildTabMenu,
+            &BuildWindowMenu,
+diff --git a/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm b/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm
+index 0e577da..aac1604 100644
+--- a/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm
++++ b/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm
+@@ -20,4 +20,8 @@
+     const gfx::ImageSkia& image,
+     const std::u16string& tool_tip) {
++  // Tangent refuses Chromium's Omnibox Everywhere and Glic AI menu bar icons.
++  if (type == OMNIBOX_EVERYWHERE_ICON || type == GLIC_ICON) {
++    return nullptr;
++  }
+   auto icon = std::make_unique<StatusIconMac>();
+   icon->SetImage(image);
+diff --git a/components/os_crypt/common/keychain_password_mac.mm b/components/os_crypt/common/keychain_password_mac.mm
+index 212b930..7ad34ae 100644
+--- a/components/os_crypt/common/keychain_password_mac.mm
++++ b/components/os_crypt/common/keychain_password_mac.mm
+@@ -36,6 +36,6 @@
+ const char kDefaultAccountName[] = "Chrome";
+ #else
+-const char kDefaultServiceName[] = "Chromium Safe Storage";
+-const char kDefaultAccountName[] = "Chromium";
++const char kDefaultServiceName[] = "Tangent Safe Storage";
++const char kDefaultAccountName[] = "Tangent";
+ #endif
+ 
+diff --git a/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts b/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts
+index 735615a..c46dc8a 100644
+--- a/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts
++++ b/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts
+@@ -15,6 +15,4 @@ export function getHtml(this: CrDrawerElement) {
+       <slot name="header-icon">
+         <picture>
+-          <source media="(prefers-color-scheme: dark)"
+-              srcset="//resources/images/chrome_logo_dark.svg">
+           <img id="product-logo"
+               srcset="chrome://theme/current-channel-logo@1x 1x,
+diff --git a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.html.ts b/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.html.ts
+index b2004a0..32eb4ad 100644
+--- a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.html.ts
++++ b/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.html.ts
+@@ -20,6 +20,4 @@ export function getHtml(this: CrToolbarElement) {
+     <slot name="product-logo">
+       <picture>
+-        <source media="(prefers-color-scheme: dark)"
+-            srcset="//resources/images/chrome_logo_dark.svg">
+         <img id="product-logo"
+             srcset="chrome://theme/current-channel-logo@1x 1x,

@@ -57,7 +57,11 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
     }
     let space = state.active_space_id?;
     let shown = state.active_tab_id.as_ref()?;
-    let takes: Vec<TabKey> = state.today_tabs(space).filter(|tab| tab.split_group == 0 && &tab.key != shown).map(|tab| tab.key.clone()).collect();
+    let takes: Vec<TabKey> = state
+        .today_tabs(space)
+        .filter(|tab| tab.split_group == 0 && &tab.key != shown)
+        .map(|tab| tab.key.clone())
+        .collect();
     if takes.is_empty() {
         return None;
     }
@@ -74,27 +78,106 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
                 // A pane's card is its bar and its page.
                 rect: (x as f32, y as f32 - bar, w as f32, h as f32 + bar),
                 action: PageDropAction::Replace(tab.key.clone()),
-                label: if pane == 0 { "Replace the first pane" } else { "Replace the second pane" },
+                label: if pane == 0 {
+                    "Replace the first pane"
+                } else {
+                    "Replace the second pane"
+                },
             })
             .collect()
     } else {
         state.split_anchor()?;
         let (x, y, w, h) = island;
+        let bar = if state.has_top_bar() {
+            crate::state::TOP_BAR_HEIGHT
+        } else {
+            0.0
+        };
+        let (y, h) = (y as f32 - bar, h as f32 + bar);
         let half = (w as f32 / 2.0).floor();
         vec![
-            PageDropZone { rect: (x as f32, y as f32, half, h as f32), action: PageDropAction::Create(SplitSide::Left), label: "Split to the left" },
             PageDropZone {
-                rect: (x as f32 + half, y as f32, w as f32 - half, h as f32),
+                rect: (x as f32, y, half, h),
+                action: PageDropAction::Create(SplitSide::Left),
+                label: "Split to the left",
+            },
+            PageDropZone {
+                rect: (x as f32 + half, y, w as f32 - half, h),
                 action: PageDropAction::Create(SplitSide::Right),
                 label: "Split to the right",
             },
         ]
     };
-    Some(PageDropModel { zones, takes, accent: theme.accent, radius: theme.radius.lg.into() })
+    Some(PageDropModel {
+        zones,
+        takes,
+        accent: theme.accent,
+        radius: theme.radius.lg.into(),
+    })
+}
+
+/// One signed displacement for the bar, backing plate, and native compositor.
+/// On a side change we pass through zero (the full page). Hit zones never
+/// move. Reversals start at the presented position even mid-flight.
+pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint) -> i32 {
+    let model = overlay.page_drop.as_ref().filter(|m| {
+        m.zones
+            .first()
+            .is_some_and(|zone| matches!(zone.action, PageDropAction::Create(_)))
+            && !overlay.webkit_active
+            && overlay.onboarding.is_none()
+            && overlay.settings.is_none()
+            && overlay.extensions.is_none()
+            && overlay.dev.is_none()
+            && overlay.surfaces_gallery.is_none()
+            && overlay.extension_side_panel.is_none()
+            && overlay.dividers.is_empty()
+    });
+    let motion = cx
+        .state("split-preview", || {
+            Rc::new(std::cell::Cell::new((0f32, 0f32, 0f64)))
+        })
+        .get(cx);
+    let Some(model) = model else {
+        motion.set((0., 0., 0.));
+        return 0;
+    };
+    let aim = match (cx.dragging::<EntryId>(), secant_kit::chrome::drop_aim(cx)) {
+        (Some(EntryId::Live(tab)), Some(secant_kit::chrome::DropAim::Page { zone }))
+            if model.takes.contains(&tab) =>
+        {
+            model.zones.get(zone)
+        }
+        _ => None,
+    };
+    let target = aim.map_or(0., |zone| {
+        let width = zone.rect.2 + 4.;
+        if zone.action == PageDropAction::Create(SplitSide::Left) {
+            width
+        } else {
+            -width
+        }
+    });
+    let (from, to, at) = motion.get();
+    if from == to && target == to {
+        return to.round() as i32;
+    }
+    let now = cx.now();
+    let t = ((now - at) / 0.18).clamp(0., 1.) as f32;
+    let value = to + (from - to) * (1. - t).powi(3);
+    if cx.reduced_motion() || cx.instant() {
+        motion.set((target, target, now));
+        return target.round() as i32;
+    }
+    if target != to || t == 1. {
+        motion.set((value, target, now));
+    }
+    cx.animate_while(value != target);
+    value.round() as i32
 }
 
 /// The targets while a tab the page takes is dragged; nothing otherwise.
-pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El {
+pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, preview: i32) -> El {
     let layer = stack().key(PAGE_DROP).fill_width().fill_height();
     let Some(EntryId::Live(dragged)) = cx.dragging::<EntryId>() else {
         return layer;
@@ -116,15 +199,53 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El
         let on = shown == Some(at);
         // Over a single page, the target is the half card at that edge;
         // over a split, the whole pane.
-        let inset = 8.0;
+        let opening = preview != 0 && matches!(zone.action, PageDropAction::Create(_));
+        let visible = if opening {
+            if at == 0 {
+                preview.max(0)
+            } else {
+                -preview.min(0)
+            }
+        } else {
+            0
+        } as f32;
+        let inset = if opening { 4.0 } else { 8.0 };
+        let trim = if opening {
+            (w - visible + 4.).max(0.)
+        } else {
+            0.
+        };
+        let on = if opening { visible > 16. } else { on };
         let card = el()
-            .left(inset)
+            .left(inset + if at == 1 { trim } else { 0. })
             .top(inset)
-            .right(inset)
+            .right(inset + if at == 0 { trim } else { 0. })
             .bottom(inset)
+            .squircle()
             .radius((model.radius - inset / 2.0).max(4.0))
-            .fill(paint(Hsla { a: if on { 0.18 } else { 0.0 }, ..accent }))
-            .border(2.0, paint(Hsla { a: if on { 0.9 } else { 0.0 }, ..accent }))
+            .fill(paint(Hsla {
+                a: if !on {
+                    0.
+                } else if opening {
+                    0.05
+                } else {
+                    0.18
+                },
+                ..accent
+            }))
+            .border(
+                if opening { 1. } else { 2. },
+                paint(Hsla {
+                    a: if !on {
+                        0.
+                    } else if opening {
+                        0.65
+                    } else {
+                        0.9
+                    },
+                    ..accent
+                }),
+            )
             .animate_look(secant::motion::SNAPPY)
             .decorative();
         stack()
@@ -134,10 +255,22 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>) -> El
             .size(w, h)
             .role(Role::Group)
             .label(zone.label)
-            .on_drag_enter::<EntryId>(move |act| secant_kit::chrome::retarget(act, Some(secant_kit::chrome::DropAim::Page { zone: at })))
-            .on_drag_over::<EntryId>(move |act, _| secant_kit::chrome::retarget(act, Some(secant_kit::chrome::DropAim::Page { zone: at })))
+            .on_drag_enter::<EntryId>(move |act| {
+                secant_kit::chrome::retarget(
+                    act,
+                    Some(secant_kit::chrome::DropAim::Page { zone: at }),
+                )
+            })
+            .on_drag_over::<EntryId>(move |act, _| {
+                secant_kit::chrome::retarget(
+                    act,
+                    Some(secant_kit::chrome::DropAim::Page { zone: at }),
+                )
+            })
             .on_drag_leave::<EntryId>(move |act| {
-                if secant_kit::chrome::aimed(act) == Some(secant_kit::chrome::DropAim::Page { zone: at }) {
+                if secant_kit::chrome::aimed(act)
+                    == Some(secant_kit::chrome::DropAim::Page { zone: at })
+                {
                     secant_kit::chrome::retarget(act, None);
                 }
             })
@@ -156,8 +289,15 @@ impl Host {
     /// A Today tab dropped on a page target.
     pub(crate) fn page_dropped(&self, dragged: &TabKey, action: &PageDropAction) {
         let event = match action {
-            PageDropAction::Create(side) => HostEvent::SplitCreate { target: dragged.clone(), side: Some(*side) },
-            PageDropAction::Replace(pane) => HostEvent::SplitReplacePane { target: pane.clone(), replacement: dragged.clone() },
+            PageDropAction::Create(side) => HostEvent::SplitCreate {
+                target: dragged.clone(),
+                side: Some(*side),
+                place_at_target: false,
+            },
+            PageDropAction::Replace(pane) => HostEvent::SplitReplacePane {
+                target: pane.clone(),
+                replacement: dragged.clone(),
+            },
         };
         self.emit(event);
     }

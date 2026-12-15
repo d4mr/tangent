@@ -12,9 +12,9 @@
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::{CommandKind, command_bar, command_row};
+use secant_kit::chrome::{CommandKind, CommandRow, command_bar, command_row};
 
-use super::palette::{PaletteProjection, PaletteRowKind};
+use super::palette::{PaletteProjection, PaletteRowFact, PaletteRowKind};
 use super::secant_sidebar::{Host, RootRequest};
 
 /// The field's key: the root focuses it when
@@ -37,27 +37,30 @@ fn kind(kind: PaletteRowKind) -> CommandKind {
     }
 }
 
+/// One result as the kit draws it: the command bar's row, and Landing's.
+pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
+    let mut line = command_row(cx, kind(fact.kind), fact.title.clone());
+    if let Some(glyph) = fact.glyph {
+        line = line.glyph(glyph);
+    }
+    if let Some(bitmap) = fact.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+        line = line.icon(&bitmap);
+    }
+    if let Some(detail) = &fact.detail {
+        line = line.detail(detail.clone());
+    }
+    if let Some(keys) = &fact.shortcut {
+        line = line.shortcut(keys.clone());
+    }
+    line
+}
+
 /// The open bar over a scrim across the window, for `palette`, acting
 /// through `host`.
 pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>, window_width: f32) -> El {
     // The field's query, born with this opening from the palette's.
     let query = cx.state(&format!("command-query-{}", palette.opened), || palette.input.clone());
-    let rows = palette.rows.iter().enumerate().map(|(i, row)| {
-        let mut line = command_row(cx, kind(row.kind), row.title.clone()).key(format!("result-{i}"));
-        if let Some(glyph) = row.glyph {
-            line = line.glyph(glyph);
-        }
-        if let Some(bitmap) = row.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
-            line = line.icon(&bitmap);
-        }
-        if let Some(detail) = &row.detail {
-            line = line.detail(detail.clone());
-        }
-        if let Some(keys) = &row.shortcut {
-            line = line.shortcut(keys.clone());
-        }
-        line
-    });
+    let rows = palette.rows.iter().enumerate().map(|(i, fact)| row(cx, fact).key(format!("result-{i}")));
     let (arm, edit, pick, dismiss) = (host.clone(), host.clone(), host.clone(), host.clone());
     let mut bar = command_bar(cx, query);
     if palette.mode == crate::state::PaletteMode::SplitWith {

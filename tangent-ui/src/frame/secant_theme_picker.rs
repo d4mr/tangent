@@ -131,7 +131,7 @@ fn chip(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .tooltip(move || secant_kit::tooltip(&tip_theme, label).layer(Place::TOOLTIP))
             .child(glyph(mark, 13.5, if chosen { picker.chip_ink } else { picker.chip_quiet.alpha(0.75) }));
         if !chosen {
-            button = button.hover(move |s| s.fill(hover_tint.clone()));
+            button = button.hover(move |s| s.fill(hover_tint.clone())).press_scale(0.94).pressed(|s| s.fill(Tok::Press));
             ask(button, ThemePress::Appearance(appearance), host)
         } else {
             button
@@ -283,7 +283,8 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .fill(fill)
             .shadow(Shadow::drop(0.0, 2.0).paint(Paint::black(if dark { 0.32 } else { 0.12 })))
             .hover(move |s| s.fill(hover_fill.clone()))
-            .pressed(move |s| s.fill(press_fill).scale(0.94))
+            .press_scale(0.94)
+            .pressed(move |s| s.fill(press_fill))
             .animate_look(motion::SNAPPY)
             .role(Role::Button)
             .label(label)
@@ -400,6 +401,8 @@ fn presets(model: &ThemePickerModel, host: &Rc<Host>) -> El {
                 .border(2.0, if pot.active { paint(model.ink) } else { paint(model.ink.alpha(0.0)) })
                 .role(Role::Button)
                 .label(pot.name)
+                .press_scale(0.94)
+                .pressed(|s| s.opacity(0.8))
                 .selected(pot.active)
                 .child(el().fill_width().fill_height().radius(size / 2.0).fill(paint(pot.paint)).border(1.0, paint(model.border)).decorative());
             if !pot.active {

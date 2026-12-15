@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +24,7 @@
 #include "tangent/browser/workspace/workspace_state.h"
 
 class Browser;
+class BrowserWindowInterface;
 class GURL;
 class Profile;
 
@@ -43,6 +43,10 @@ enum class PageEngine : uint8_t;
 }  // namespace webkit
 
 class TangentSavedTabBridge;
+
+namespace production {
+class ProjectionSink;
+}  // namespace production
 
 // Pure startup policy at the persistence/coordinator boundary. The load fact
 // remains explicit so an empty valid catalog can never collapse into first run
@@ -81,13 +85,15 @@ void CompleteTangentSessionRestore(Profile *profile, bool success);
 // in-flight attempt is abandoned so waiting prepares fail instead of hanging.
 void AbandonTangentSessionRestore(Profile *profile);
 
-// The single production workspace authority. Owns the
-// WorkspaceCoordinator plus the four production adapters:
+// The single production workspace authority. Owns the WorkspaceCoordinator plus
+// the production adapters:
 //
 //   ProfileLoader        -> ProfileManager (synchronous already-loaded fast
 //                           path; async LoadProfileByPath otherwise);
 //   SpaceHostBackend     -> TangentPresenterManager host creation/retirement
 //                           (the coordinator owns host binding);
+//   FavoriteBackend      -> favorite rows and live moves between hosts;
+//   PeekBackend          -> provisional page and promotion lifecycle;
 //   PresentationBackend  -> TransplantController checked no-focus replace
 //                           with reported best-effort rollback;
 //   WorkspaceProjectionSink -> per-viewport committed-change diffing driving
@@ -229,6 +235,15 @@ public:
   // out of range, or a transition is running over this host.
   std::optional<int> ReorderTab(const workspace::TabTarget &target,
                                 int final_index);
+  // Restores freshly reopened tab(s) (from TabRestoreService) back to their
+  // recorded `target_index` inside their space host, keeping pinned bounds,
+  // split contiguity, and tab groups intact. Refuses if a transition is
+  // running over the host.
+  void RestoreTabPositionsInHost(
+      const std::string &space_id,
+      Browser *host,
+      const std::vector<content::WebContents *> &contents,
+      int target_index);
   // The one write path for the active tab of a space no viewport has
   // committed: its hidden host is then the only authority for it. A committed
   // space's active tab follows its focused viewport through SelectTab, so
@@ -288,9 +303,15 @@ public:
   // `side`, when set, is the side of the shown tab that `target` takes.
   void CreateSplit(const std::string &viewport_id, workspace::TabTarget target,
                    TabSelectionCallback callback = {},
-                   std::optional<workspace::SplitSide> side = std::nullopt);
+                   std::optional<workspace::SplitSide> side = std::nullopt,
+                   bool place_at_target = false);
   void CloseSplit(const std::string &viewport_id, workspace::TabTarget target,
                   TabSelectionCallback callback = {});
+  // Sidebar pane drag. Validate both members against the current model.
+  // Presented pairs require the coordinator's presentation transaction.
+  void EditSplitPair(const std::string &viewport_id, workspace::TabTarget pane,
+                     workspace::TabTarget peer, bool swap,
+                     TabSelectionCallback callback);
   // Split View transactions; each is refused unless the viewport shows a split
   // with `target` as a pane.
   void SetSplitRatio(const std::string &viewport_id,
@@ -401,13 +422,12 @@ public:
   std::optional<std::string> RestoredViewportSpace(SessionID shell_id) const;
   void ForgetRestoredViewportSpace(SessionID shell_id);
 
-  // Quit's hidden-tab beforeunload gateway; the contract is on
-  // tangent::PresentHiddenTabForBeforeUnload. A tab a visible window shows
-  // dispatches. Otherwise the focused (else most recently focused) durable
-  // window moves to the tab's space and selects it once, then `resume` runs;
-  // a move that did not land skips the tab.
-  BeforeUnloadPresentation PresentHiddenTabForBeforeUnload(
-      Browser *host, content::WebContents *contents, base::OnceClosure resume);
+  bool HasQuitPresentationWindow() const;
+  // Called only for an actual shutdown confirmation. A silent handler
+  // never selects a space or tab. A failed presentation cancels the quit.
+  void PresentHiddenTabForBeforeUnload(
+      BrowserWindowInterface *host, content::WebContents *contents,
+      base::OnceCallback<void(bool)> ready);
   std::string CommittedSpaceId(const std::string &viewport_id) const;
   std::string PendingTargetSpaceId(const std::string &viewport_id) const;
   Browser *CommittedSpaceBrowser(const std::string &viewport_id) const;
@@ -459,7 +479,7 @@ public:
       workspace::PeekCommandTarget target,
       workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
   void PromotePeekToSplit(
-      workspace::PeekCommandTarget target, workspace::TabTarget partner,
+      workspace::PeekCommandTarget target,
       workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
   void OnPeekResourceLost(workspace::PeekTarget target);
   // Pre-destruction gateway (docs/peek.md, "Closing and lifetime"): every Peek
@@ -492,17 +512,13 @@ private:
   std::unique_ptr<workspace::FavoriteBackend> favorite_backend_;
   std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
   std::unique_ptr<workspace::PeekBackend> peek_backend_;
-  std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
+  std::unique_ptr<production::ProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   CatalogInitializationState catalog_initialization_state_ =
       CatalogInitializationState::kNotStarted;
   // Restored viewport shells' session SpaceIds, keyed by the shell's
   // SessionID, for each shell's lifetime.
   std::map<SessionID::id_type, std::string> restored_viewport_spaces_;
-  // Hidden tabs quit already tried to show for their beforeunload. A second
-  // ask for one that is still not shown is a move that did not land.
-  std::set<workspace::TabTarget> quit_presentations_attempted_;
-
   SEQUENCE_CHECKER(sequence_checker_);
 };
 

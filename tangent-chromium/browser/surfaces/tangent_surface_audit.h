@@ -54,11 +54,12 @@ enum class SurfaceReach {
 };
 
 // Observes every views::Widget in the process and classifies it (a dialog or
-// bubble when it is built, any other widget when it is shown), and
-// every surface registered on a tab and judges whether a window can show it.
+// bubble at creation, other widgets when shown). Recheck the parent on show
+// since Chromium can reparent a dialog after creation. Also judge whether a
+// window can show each surface registered on a tab.
 // One instance per process, started with the first Tangent window. Uses
 // AnyWidgetObserver, the production observer Chromium's own breadcrumb
-// logger uses (apply-wiring adds the passkey friendship).
+// logger uses (the Chromium patch adds the passkey friendship).
 class SurfaceAudit : public TangentTabSurfaces::Observer {
  public:
   static void EnsureStarted();

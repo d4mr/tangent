@@ -46,4 +46,26 @@ step 3: host: the host opens the theme picker
 step 4: right-click Tab "Gamma"
   took down true, up false
 step 5: key escape
-  took key false
+  took key true
+  glass hidden
+  names - Dialog "Theme"
+  names - Status "Midnight"
+  names - Button "Light"
+  names - Button "Dark" selected
+  names - Group "Colour"
+  names - Button "Colour 1" selected
+  names - Group "Depth"
+  names - Button "Midnight" selected
+  names - Button "Deep Sea"
+  names - Button "Pine"
+  names - Button "Merlot"
+  names - Button "Slate"
+  names - Button "Mauve"
+  names - Button "Sage"
+  names - Button "Clay"
+  names - Button "Linen"
+  names - Button "Shell"
+  names - Button "Graphite"
+  names - Button "Fog"
+  names - Group "Texture"
+  names - Group "Glass"

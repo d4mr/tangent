@@ -14,7 +14,7 @@
 // The layer view itself: layer-backed, unflipped (AppKit's bottom-up
 // content view is its superview, so the one flip lives in SetFrame), and it
 // answers -tangentAboveOverlay, the selector Chromium's patched SubviewSorter
-// sorts ABOVE every other content subview (apply-wiring.py; the GPUI overlay
+// sorts ABOVE every other content subview (prompts.patch; the GPUI overlay
 // is frontmost by the stock "unassociated views sort last" rule, and this
 // view sorts above those). Events: AppKit hit-tests this view before the
 // overlay because it is in front; inside it the page NSView takes them.

@@ -755,7 +755,7 @@ impl ThemePickerState {
         }
     }
 
-    fn emit_active_space_theme(&self, id: Option<uuid::Uuid>, theme: &SpaceTheme) {
+    pub(super) fn emit_active_space_theme(&self, id: Option<uuid::Uuid>, theme: &SpaceTheme) {
         let Some(id) = id else {
             return;
         };

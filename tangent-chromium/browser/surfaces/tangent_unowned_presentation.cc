@@ -5,7 +5,6 @@
 
 #include "base/logging.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
 #include "components/tabs/public/tab_interface.h"
@@ -69,17 +68,23 @@ void PresentUnownedSurface(views::Widget::InitParams* params) {
   if (!owner_view || !IsInternalBrowser(owner_view->browser())) {
     return;
   }
-  // The surface's own tab where Chromium knows it. Otherwise the host's
-  // active tab: Chromium raises window-anchored UI for the window's active
-  // tab (its callers check the tab is active in its Browser before they
-  // show), which in Tangent need not be the tab a viewport shows (rule 7),
-  // so the inference is logged loudly every time.
   content::WebContents* contents = SurfaceTab(params->delegate);
   if (!contents) {
-    contents = owner_view->browser()->tab_strip_model()->GetActiveWebContents();
-    LOG(WARNING) << "tangent-unowned-surface: "
-                 << params->delegate->GetContentsView()->GetClassName()
-                 << " names no tab; presenting it for its host's active tab";
+    // Window-only UI can use a unique attached pane for geometry. Never
+    // break ties by focus, physical activation or enumeration order.
+    for (const DisplayContext& context :
+         DisplayContextRegistry::GetInstance()->All()) {
+      if (context.contents_host != owner_view->browser()) {
+        continue;
+      }
+      auto* view = TangentBrowserView::ForBrowser(context.viewport_browser);
+      if (contents || !view || !view->transplant_controller() ||
+          view->transplant_controller()->pane_count() != 1) {
+        LOG(WARNING) << "tangent-unowned-surface: ambiguous window anchor";
+        return;
+      }
+      contents = context.contents;
+    }
   }
   tabs::TabInterface* const tab =
       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;

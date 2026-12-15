@@ -38,7 +38,7 @@ API_AVAILABLE(macos(26.0))
 // the sandwich, slot 2 of [backdrop] < underlay < views compositor (every page)
 // < GPUI overlay. Chromium's SubviewSorter (components/remote_cocoa/app_shim/
 // native_widget_ns_window_bridge.mm, TangentSubviewOrder — patched in by
-// tangent-chromium/patches/apply-wiring.py) sorts any NSView answering
+// tangent-chromium/patches/prompts.patch) sorts any NSView answering
 // -tangentBelowCompositor BELOW ViewsCompositorSuperview and ABOVE the
 // background effect views, so the underlay keeps its slot across every
 // native-view attach that re-sorts the content view. It paints only what sits
@@ -60,6 +60,7 @@ API_AVAILABLE(macos(26.0))
 // web-content NSView underneath would otherwise swallow clicks on the
 // overlay, so the view captures mouse events itself and forwards them raw.
 @interface TangentGpuiHostView : NSView
+@property(nonatomic, strong) NSPanel* welcomePanel;
 @property(nonatomic, assign) void* tangentHandle;
 @property(nonatomic, assign) BOOL interceptEvents;
 // Sidebar-resize handle zone in TOP-DOWN view coordinates (x, y-from-top,

@@ -3,6 +3,12 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
+#include "base/task/bind_post_task.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/common/chrome_constants.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
@@ -10,6 +16,7 @@
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
+#include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "ui/compositor/compositor.h"
 
@@ -25,7 +32,6 @@ using browser_view_internal::ParsePeekCommandTarget;
 using browser_view_internal::ParseSavedTarget;
 using browser_view_internal::ParseTabTarget;
 using browser_view_internal::SavedInsertBefore;
-using browser_view_internal::TabTargetForContents;
 using browser_view_internal::VisibleProfiles;
 using browser_view_internal::kDevToolsDockSides;
 
@@ -383,6 +389,93 @@ void TangentBrowserView::OnEventProfileCreateRequested(
                                  *rebind_space_id, viewport_id_});
 }
 
+void TangentBrowserView::OnEventProfileCreate(const base::DictValue& event) {
+  const std::string* raw_name = event.FindString("name");
+  if (!raw_name || !base::IsStringUTF8(*raw_name) ||
+      !profiles::IsProfileCreationAllowed()) {
+    return;
+  }
+  const std::u16string name(
+      base::TrimWhitespace(base::UTF8ToUTF16(*raw_name), base::TRIM_ALL));
+  if (name.empty() || name.size() > 256) {
+    return;
+  }
+  ProfileManager::CreateMultiProfileAsync(
+      name, profiles::GetPlaceholderAvatarIndex(), /*is_hidden=*/false,
+      base::DoNothing());
+}
+
+void TangentBrowserView::OnEventProfileRename(const base::DictValue& event) {
+  const std::string* profile_key = event.FindString("profile_key");
+  const std::string* raw_name = event.FindString("name");
+  if (!profile_key || profile_key->empty() || !raw_name ||
+      !base::IsStringUTF8(*raw_name)) {
+    return;
+  }
+  const std::u16string name(
+      base::TrimWhitespace(base::UTF8ToUTF16(*raw_name), base::TRIM_ALL));
+  if (name.empty() || name.size() > 256) {
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  if (!manager) {
+    return;
+  }
+  for (ProfileAttributesEntry* entry : VisibleProfiles(manager)) {
+    if (entry->GetPath().BaseName().AsUTF8Unsafe() == *profile_key) {
+      entry->SetLocalProfileName(name, /*is_default_name=*/false);
+      return;
+    }
+  }
+}
+
+void TangentBrowserView::OnEventProfileDelete(const base::DictValue& event) {
+  const std::string* profile_key = event.FindString("profile_key");
+  if (!profile_key || profile_key->empty()) {
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  if (!manager) {
+    return;
+  }
+  // Never delete the primary Default profile or the sole remaining profile.
+  const std::vector<ProfileAttributesEntry*> profiles = VisibleProfiles(manager);
+  if (profiles.size() <= 1) {
+    return;
+  }
+  ProfileAttributesEntry* target = nullptr;
+  for (ProfileAttributesEntry* entry : profiles) {
+    if (entry->GetPath().BaseName().AsUTF8Unsafe() == *profile_key) {
+      target = entry;
+      break;
+    }
+  }
+  if (!target || target->GetPath().BaseName().AsUTF8Unsafe() ==
+                     chrome::kInitialProfile) {
+    return;
+  }
+  // Require spaces to be moved off the profile before deletion from Settings.
+  const auto catalog = TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+  for (const workspace::SpaceRecord& space : catalog.spaces) {
+    if (!space.ephemeral_owner && space.profile_key.value() == *profile_key) {
+      return;
+    }
+  }
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      target->GetPath(), base::DoNothing(),
+      ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+}
+
+void TangentBrowserView::OnEventSpaceProfileSet(const base::DictValue& event) {
+  const std::string* space_id = event.FindString("space_id");
+  const std::string* profile_key = event.FindString("profile_key");
+  if (!space_id || space_id->empty() || !profile_key || profile_key->empty()) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->RebindSpaceProfile(*space_id,
+                                                             *profile_key);
+}
+
 void TangentBrowserView::OnEventSpaceMenuRequested(
     const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
@@ -529,7 +622,7 @@ void TangentBrowserView::OnEventSavedFolderIconChanged(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* value = event.FindString("value");
-  if (value && target) {
+  if (value && target && target->space_id.value() == ActiveSpaceIdString()) {
     const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(*target);
     const base::Uuid space_id =
         base::Uuid::ParseLowercase(target->space_id.value());
@@ -537,7 +630,9 @@ void TangentBrowserView::OnEventSavedFolderIconChanged(
         base::Uuid::ParseLowercase(target->saved_id.value());
     if (resolved.bridge && resolved.node && space_id.is_valid() &&
         folder_id.is_valid()) {
-      resolved.bridge->SetFolderIcon(space_id, folder_id, *value);
+      if (resolved.bridge->SetNodeIcon(space_id, folder_id, *value)) {
+        SyncSavedTabsToAllWindows();
+      }
     }
   }
 }
@@ -741,9 +836,7 @@ void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
   ++sidebar_resize_epoch_;
   sidebar_resize_commit_in_flight_ = false;
   sidebar_resize_live_timer_.Stop();
-  if (!sidebar_resize_anchor_x_.has_value() && !gpui_content_bounds_.IsEmpty()) {
-    sidebar_resize_anchor_x_ = gpui_content_bounds_.x();
-  }
+  sidebar_resize_anchor_x_.reset();
   UpdateGpuiMouseIntercept();
 }
 
@@ -752,14 +845,14 @@ void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
       sidebar_resize_live_timer_.IsRunning() || !tangent_layout_) {
     return;
   }
-  if (!sidebar_resize_anchor_x_.has_value() || gpui_content_bounds_.IsEmpty() ||
-      *sidebar_resize_anchor_x_ == gpui_content_bounds_.x()) {
+  if (gpui_content_bounds_.IsEmpty()) {
     return;
   }
-  // Best-effort live reflow paced to ~30Hz max with single-in-flight
-  // backpressure: the sidebar glides at 120fps while Chromium catches up at
-  // whatever rate the page can sustain without piling up reflows.
-  constexpr base::TimeDelta kMinInterval = base::Milliseconds(32);
+  // Best-effort live reflow paced to display cadence (~60Hz max) with single-
+  // in-flight backpressure: avoids piling up Blink reflows while never shifting
+  // the compositor layer against a stale anchor (which caused a 1–2 frame
+  // forward-then-snap-back bounce on every step).
+  constexpr base::TimeDelta kMinInterval = base::Milliseconds(16);
   const base::TimeDelta elapsed =
       base::TimeTicks::Now() - sidebar_resize_last_commit_time_;
   const base::TimeDelta delay =
@@ -772,11 +865,7 @@ void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
 
 void TangentBrowserView::RunLiveSidebarResizeStep() {
   if (!sidebar_resizing_ || sidebar_resize_commit_in_flight_ ||
-      !tangent_layout_) {
-    return;
-  }
-  if (!sidebar_resize_anchor_x_.has_value() || gpui_content_bounds_.IsEmpty() ||
-      *sidebar_resize_anchor_x_ == gpui_content_bounds_.x()) {
+      !tangent_layout_ || gpui_content_bounds_.IsEmpty()) {
     return;
   }
   sidebar_resize_commit_in_flight_ = true;
@@ -800,38 +889,23 @@ void TangentBrowserView::RunLiveSidebarResizeStep() {
             if (!self->sidebar_resizing_) {
               return;
             }
-            // Chromium's compositor now presents the page at `presented_x`:
-            // advance the anchor seamlessly while keeping the left edge
-            // glued to live `gpui_content_bounds_.x()`, then pace the next
-            // step if the drag has moved further.
-            self->sidebar_resize_anchor_x_ = presented_x;
-            if (self->gpui_handle_) {
-              SetIslandClipGpuiMac(self->gpui_handle_,
-                                   self->gpui_content_bounds_,
-                                   self->gpui_corner_radius_,
-                                   self->sidebar_resize_anchor_x_);
-              self->NoteCoreAnimationMutated();
+            if (self->gpui_content_bounds_.x() != presented_x) {
+              self->MaybeScheduleLiveSidebarResize();
             }
-            self->MaybeScheduleLiveSidebarResize();
           },
           weak_factory_.GetWeakPtr(), epoch, committed_x));
       return;
     }
   }
   sidebar_resize_commit_in_flight_ = false;
-  sidebar_resize_anchor_x_ = committed_x;
-  if (gpui_handle_) {
-    SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_,
-                         gpui_corner_radius_, sidebar_resize_anchor_x_);
-    NoteCoreAnimationMutated();
-  }
 }
 
 void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
   sidebar_resizing_ = false;
   sidebar_resize_live_timer_.Stop();
   sidebar_resize_commit_in_flight_ = false;
-  const uint64_t epoch = ++sidebar_resize_epoch_;
+  sidebar_resize_anchor_x_.reset();
+  ++sidebar_resize_epoch_;
   if (gpui_handle_) {
     gfx::Rect resize_zone;
     if (gpui_content_bounds_.x() > 8) {
@@ -840,54 +914,12 @@ void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
                               gpui_content_bounds_.height());
     }
     SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
+    SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_,
+                         gpui_corner_radius_);
   }
   peek_presentation_->UpdateInputClaim();
   UpdateGpuiMouseIntercept();
-
-  const int corner_radius = gpui_corner_radius_;
-  const bool moved =
-      sidebar_resize_anchor_x_.has_value() &&
-      !gpui_content_bounds_.IsEmpty() &&
-      *sidebar_resize_anchor_x_ != gpui_content_bounds_.x();
-  // Run ONE Chromium Views/Blink layout for the final sidebar width now that
-  // the 120fps drag has ended.
   InvalidateLayout();
-  if (!moved) {
-    sidebar_resize_anchor_x_.reset();
-    if (gpui_handle_) {
-      SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_, corner_radius);
-    }
-    return;
-  }
-  // Keep the frozen anchor active until Chromium's compositor actually
-  // presents the single newly laid-out frame so release never flashes 1 frame
-  // at the old x offset.
-  if (views::Widget* widget = GetWidget()) {
-    widget->LayoutRootViewIfNecessary();
-    if (ui::Compositor* compositor = widget->GetCompositor()) {
-      compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> self, uint64_t expected_epoch,
-             const viz::FrameTimingDetails&) {
-            if (!self || self->sidebar_resizing_ ||
-                self->sidebar_resize_epoch_ != expected_epoch) {
-              return;
-            }
-            self->sidebar_resize_anchor_x_.reset();
-            if (self->gpui_handle_) {
-              SetIslandClipGpuiMac(self->gpui_handle_,
-                                   self->gpui_content_bounds_,
-                                   self->gpui_corner_radius_);
-              self->NoteCoreAnimationMutated();
-            }
-          },
-          weak_factory_.GetWeakPtr(), epoch));
-      return;
-    }
-  }
-  sidebar_resize_anchor_x_.reset();
-  if (gpui_handle_) {
-    SetIslandClipGpuiMac(gpui_handle_, gpui_content_bounds_, corner_radius);
-  }
 }
 
 // The user finished changing this window's split: persist it as the
@@ -1074,6 +1106,12 @@ void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSearchClipboardImage(
+    const base::DictValue& event) {
+  const std::string* target = event.FindString("target");
+  HandleSearchClipboardImage(target ? *target : std::string("new_tab"));
+}
+
 // The nav-action family acts directly on the committed display contents.
 // Every logical space is presenter-backed, including spaces sharing the
 // viewport shell's profile; a missing transplant is a disabled/pending state,
@@ -1171,18 +1209,7 @@ void TangentBrowserView::OnEventPeekOpenedInSplit(
   if (!target) {
     return;
   }
-  // The partner is the tab the space shows behind the Peek's anchor: its
-  // host's active tab, which the promotion does not move (a favourite's
-  // Peek promotes into the committed space beside it).
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
-  content::WebContents* behind =
-      host ? host->tab_strip_model()->GetActiveWebContents() : nullptr;
-  if (!behind) {
-    service->PromotePeek(std::move(*target));
-    return;
-  }
-  service->PromotePeekToSplit(std::move(*target), TabTargetForContents(behind));
+  TangentWorkspaceService::GetInstance()->PromotePeekToSplit(std::move(*target));
 }
 
 content::NavigationController* TangentBrowserView::AttachedPeekController(
@@ -1383,7 +1410,9 @@ void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
     LOG(ERROR) << "split_create: malformed event";
     return;
   }
-  HandleSplitCreate(std::move(*target), side);
+  const bool place_at_target =
+      event.FindBool("place_at_target").value_or(false);
+  HandleSplitCreate(std::move(*target), side, place_at_target);
 }
 
 void TangentBrowserView::OnEventSplitRatioCommitted(
@@ -1395,6 +1424,75 @@ void TangentBrowserView::OnEventSplitRatioCommitted(
     return;
   }
   HandleSplitRatioCommitted(std::move(*target), *ratio);
+}
+
+void TangentBrowserView::OnEventSplitPaneDropped(const base::DictValue& event) {
+  const auto pane = ParseTabTarget(event);
+  const auto* partner = event.FindString("partner_id");
+  const auto swap = event.FindBool("swap");
+  const auto anchor = ParseInsertAnchor(event, "before_tab_id");
+  if (!pane || !partner || !base::Uuid::ParseLowercase(*partner).is_valid() ||
+      !swap || !anchor || saved_tabs_->SavedSplitFolderOf(*pane)) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::TabTarget peer{pane->profile_key, workspace::TabId(*partner)};
+  std::optional<workspace::TabId> before;
+  if (anchor->before) {
+    before.emplace(anchor->before->AsLowercaseString());
+    const auto dest = service->Resolve(
+        workspace::TabTarget{pane->profile_key, *before});
+    if (*swap || !dest || dest.host != service->CommittedSpaceBrowser(viewport_id_) ||
+        *before == pane->tab_id) {
+      return;
+    }
+  }
+  // Reordering during coordinator dispatch is refused. Wait for the
+  // presentation transaction to finish, then re-resolve both endpoints.
+  service->EditSplitPair(
+      viewport_id_, *pane, peer, *swap,
+      base::BindPostTaskToCurrentDefault(base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> view, workspace::TabTarget pane,
+             bool swap, std::optional<workspace::TabId> before,
+             workspace::TabSelectionOutcome outcome) {
+            if (!view || outcome != workspace::TabSelectionOutcome::kSelected) {
+              return;
+            }
+            if (!swap) {
+              auto* service = TangentWorkspaceService::GetInstance();
+              const auto tab = service->Resolve(pane);
+              if (!tab || tab.host != service->CommittedSpaceBrowser(view->viewport_id_)) {
+                return;
+              }
+              TabStripModel* model = tab.host->tab_strip_model();
+              const int index = model->GetIndexOfWebContents(tab.contents);
+              if (model->ContainsIndex(index) && !model->GetSplitForTab(index)) {
+                view->HandleTabReordered(pane, before);
+              }
+            }
+            view->SyncTabsToAllWindows();
+            if (view->tangent_layout_) {
+              view->tangent_layout_->RepushPaneFacts();
+            }
+          },
+          weak_factory_.GetWeakPtr(), *pane, *swap, before)));
+}
+
+void TangentBrowserView::OnEventSavedSplitPaneDropped(
+    const base::DictValue& event) {
+  const auto folder = ParseSavedTarget(event);
+  const auto* pane = event.FindString("pane_id");
+  const auto* peer = event.FindString("partner_id");
+  const auto* dest = event.FindString("folder_id");
+  const auto swap = event.FindBool("swap");
+  const auto anchor = ParseInsertAnchor(event, "before_saved_id");
+  if (!folder || !pane || !peer || !dest || !swap || !anchor ||
+      (!dest->empty() && !base::Uuid::ParseLowercase(*dest).is_valid())) {
+    return;
+  }
+  saved_tabs_->DropSplitPane(*folder, base::Uuid::ParseLowercase(*pane),
+                             base::Uuid::ParseLowercase(*peer), *swap, *dest,
+                             SavedInsertBefore(*anchor));
 }
 
 void TangentBrowserView::OnEventSplitSwap(const base::DictValue& event) {
@@ -1414,6 +1512,12 @@ void TangentBrowserView::OnEventSplitOpenUrl(const base::DictValue& event) {
     return;
   }
   HandleSplitOpenUrl(std::move(*target), *input, *side);
+}
+
+void TangentBrowserView::OnEventSplitPreview(const base::DictValue& event) {
+  if (tangent_layout_) {
+    tangent_layout_->SetSplitPreview(event.FindInt("offset").value_or(0));
+  }
 }
 
 void TangentBrowserView::OnEventSplitSetLayout(const base::DictValue& event) {
@@ -1576,6 +1680,18 @@ void TangentBrowserView::OnEventExtensionPopupDismissed(
   extensions_->DismissPopup(event);
 }
 
+void TangentBrowserView::OnEventExtensionSidePanelClosed(
+    const base::DictValue&) {
+  extensions_->CloseSidePanel();
+}
+
+void TangentBrowserView::OnEventExtensionSidePanelResized(
+    const base::DictValue& event) {
+  if (const std::optional<double> width = event.FindDouble("width")) {
+    extensions_->ResizeSidePanel(static_cast<float>(*width));
+  }
+}
+
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
   // Panel closed: cancel any in-flight HistoryService query (the
   // StopPaletteAutocomplete precedent).
@@ -1663,6 +1779,16 @@ void TangentBrowserView::OnEventDownloadsCommand(const base::DictValue& event) {
     downloads_controller_->HandleDownloadsCommand(static_cast<uint32_t>(*id),
                                                   *command);
   }
+}
+
+void TangentBrowserView::OnEventBrowserSettingAction(
+    const base::DictValue& event) {
+  const std::string* key = event.FindString("key");
+  const std::string* value = event.FindString("value");
+  if (!key || !settings_controller_) {
+    return;
+  }
+  settings_controller_->HandleSettingAction(*key, value ? *value : std::string());
 }
 
 }  // namespace tangent

@@ -7,6 +7,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/apple/scoped_cftyperef.h"
 #include "base/functional/callback.h"
@@ -72,9 +74,44 @@ class TangentWebKitSurface {
 
   void set_delegate(Delegate* delegate) { delegate_ = delegate; }
 
-  // Acquires the profile's data store, builds the web view and loads `url`.
+  // Best-effort snapshot of same-origin web storage transferred across an
+  // engine switch (Chromium <-> WebKit).
+  struct StorageHandoff {
+    StorageHandoff();
+    StorageHandoff(const StorageHandoff&);
+    StorageHandoff(StorageHandoff&&);
+    StorageHandoff& operator=(const StorageHandoff&);
+    StorageHandoff& operator=(StorageHandoff&&);
+    ~StorageHandoff();
+
+    bool empty() const {
+      return local_storage.empty() && session_storage.empty();
+    }
+
+    std::string origin;
+    std::vector<std::pair<std::string, std::string>> local_storage;
+    std::vector<std::pair<std::string, std::string>> session_storage;
+  };
+
+  // Acquires the profile's data store, builds the web view, seeds cookies (and
+  // optional storage) from Chromium, and loads `url`.
   // Reports through OnSurfaceCommitted or OnSurfaceFailed.
-  void Start(const GURL& url);
+  void Start(const GURL& url,
+             std::optional<StorageHandoff> handoff_storage = std::nullopt);
+
+  // Best-effort export of registrable-domain cookies and same-origin storage
+  // back to Chromium before tearing down the WebKit surface. Always invokes
+  // `callback` promptly (bounded by a short safety timeout).
+  using ExportSessionCallback =
+      base::OnceCallback<void(std::optional<StorageHandoff>)>;
+  void ExportSessionToChromium(const GURL& target_url,
+                               ExportSessionCallback callback);
+
+  // Shared helpers for extracting/injecting StorageHandoff JSON safely.
+  static std::string BuildStorageExtractScript();
+  static std::optional<StorageHandoff> ParseStorageHandoffJson(
+      std::string_view json);
+  static std::string BuildStorageInjectScript(const StorageHandoff& handoff);
 
   // The container a pane hosts. Exists from construction.
   gfx::NativeView native_view() const;
@@ -137,11 +174,13 @@ class TangentWebKitSurface {
 
  private:
   void BuildWebView(const GURL& url, void* store);
+  void SyncCookiesFromChromiumAndLoad(const GURL& url);
   void ReadMediaState();
 
   raw_ptr<Profile> profile_;
   raw_ptr<Delegate> delegate_;
   PageFacts facts_;
+  std::optional<StorageHandoff> pending_handoff_storage_;
   bool committed_ = false;
   bool media_read_scheduled_ = false;
   bool media_read_running_ = false;

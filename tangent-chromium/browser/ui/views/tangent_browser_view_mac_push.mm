@@ -76,14 +76,12 @@ using gpui_bridge_internal::g_surfaces_push_callback_for_testing;
 using gpui_bridge_internal::g_tabs_push_callback_for_testing;
 using gpui_bridge_internal::g_zoom_push_callback_for_testing;
 
-namespace {
-
 // Renders a download row's file-type icon to 32x32 PNG bytes. Uses the concrete
 // file's icon (iconForFile:) when it still exists on disk; else the generic
 // per-extension icon. Cached: existing files by full path, missing files by
 // lowercased extension, so a 200-row push renders only a few distinct icons.
 // Returns empty on failure.
-std::vector<uint8_t> DownloadRowIconPng(const std::string& path_utf8) {
+std::vector<uint8_t> gpui_bridge_internal::FileIconPng(const std::string& path_utf8) {
   if (path_utf8.empty()) {
     return {};
   }
@@ -114,7 +112,8 @@ std::vector<uint8_t> DownloadRowIconPng(const std::string& path_utf8) {
       icon = [[NSImage alloc] initWithContentsOfFile:path];
     }
     if (!icon) {
-      side = 32;
+      // Application icons are displayed at 30 points in onboarding.
+      side = [ext.lowercaseString isEqualToString:@"app"] ? 64 : 32;
       if (exists) {
         icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
       } else if (UTType* content_type =
@@ -154,8 +153,6 @@ std::vector<uint8_t> DownloadRowIconPng(const std::string& path_utf8) {
   return bytes;
 }
 
-}  // namespace
-
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -187,6 +184,7 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.security_level = tab.security_level;
     ffi_tab.url_bar_color = tab.url_bar_color;
     ffi_tab.split_stacked = tab.split_stacked;
+    ffi_tab.in_other_window = tab.in_other_window;
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -516,7 +514,9 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
                            bool playing,
                            bool can_previous,
                            bool can_next,
-                           const std::vector<uint8_t>& artwork_png) {
+                           const std::vector<uint8_t>& artwork_png,
+                           bool can_mute,
+                           bool player_muted) {
   if (!handle) {
     return;
   }
@@ -524,7 +524,8 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
   g_api.window_set_media(
       reinterpret_cast<void*>(handle), tab_id ? tab_id->data() : nullptr,
       profile_key.c_str(), title.c_str(), playing, can_previous, can_next,
-      artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size());
+      artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size(),
+      can_mute, player_muted);
 }
 
 void WindowSetMediaPositionGpuiMac(uintptr_t handle,
@@ -631,6 +632,7 @@ static_assert(TANGENT_COMMAND_IDC_SELECT_LAST_TAB == IDC_SELECT_LAST_TAB);
 static_assert(TANGENT_COMMAND_IDC_RESTORE_TAB == IDC_RESTORE_TAB);
 static_assert(TANGENT_COMMAND_IDC_CYCLE_TO_NEXT_TAB == IDC_CYCLE_TO_NEXT_TAB);
 static_assert(TANGENT_COMMAND_IDC_CYCLE_TO_PREV_TAB == IDC_CYCLE_TO_PREV_TAB);
+static_assert(TANGENT_COMMAND_IDC_COPY_URL == IDC_COPY_URL);
 static_assert(TANGENT_COMMAND_IDC_BOOKMARK_THIS_TAB == IDC_BOOKMARK_THIS_TAB);
 static_assert(TANGENT_COMMAND_IDC_PRINT == IDC_PRINT);
 static_assert(TANGENT_COMMAND_IDC_FIND == IDC_FIND);
@@ -730,6 +732,9 @@ void InstallCommandBinding(NSMenu* main_menu,
     }
     NSMenu* menu = nil;
     switch (binding.menu) {
+      case TANGENT_COMMAND_MENU_EDIT:
+        menu = SubmenuWithTag(main_menu, IDC_EDIT_MENU);
+        break;
       case TANGENT_COMMAND_MENU_VIEW:
         menu = SubmenuWithTag(main_menu, IDC_VIEW_MENU);
         break;
@@ -759,7 +764,10 @@ void InstallCommandBinding(NSMenu* main_menu,
       }
       [menu addItem:item];
     } else {
-      [menu insertItem:item atIndex:0];
+      NSInteger index = binding.menu == TANGENT_COMMAND_MENU_EDIT
+                            ? [menu indexOfItemWithTag:IDC_CONTENT_CONTEXT_COPY] + 1
+                            : 0;
+      [menu insertItem:item atIndex:index];
     }
   }
   if (title) {
@@ -918,7 +926,7 @@ namespace {
 // Strings point into `rows`, which outlives the call (Rust copies during it).
 // Each row's file-type icon resolves to 32x32 PNG bytes host-side (NSWorkspace
 // is AppKit-only), kept in `icon_pngs` so the FFI structs point into stable
-// storage across the call. DownloadRowIconPng caches per extension, so a
+// storage across the call. FileIconPng caches per extension, so a
 // 200-row push renders only a handful of distinct icons.
 std::vector<TangentDownloadRowInfo> FfiDownloadRows(
     const std::vector<GpuiDownloadRowInfo>& rows,
@@ -927,7 +935,7 @@ std::vector<TangentDownloadRowInfo> FfiDownloadRows(
   std::vector<TangentDownloadRowInfo> ffi_rows;
   ffi_rows.reserve(rows.size());
   for (const auto& row : rows) {
-    icon_pngs.push_back(row.icon_png.empty() ? DownloadRowIconPng(row.path)
+    icon_pngs.push_back(row.icon_png.empty() ? gpui_bridge_internal::FileIconPng(row.path)
                                              : row.icon_png);
     TangentDownloadRowInfo ffi_row;
     ffi_row.filename = row.filename.c_str();
@@ -1094,6 +1102,14 @@ void SetInstalledExtensionsGpuiMac(
       reinterpret_cast<void*>(handle),
       ffi_rows.empty() ? nullptr : ffi_rows.data(), ffi_rows.size(),
       developer_mode);
+}
+
+void SetBrowserSettingsJsonGpuiMac(uintptr_t handle, const std::string& json) {
+  if (!g_api.window_set_browser_settings_json || handle == 0) {
+    return;
+  }
+  g_api.window_set_browser_settings_json(reinterpret_cast<void*>(handle),
+                                         json.c_str());
 }
 
 void PerformHapticGpuiMac(const std::string& pattern) {

@@ -42,6 +42,7 @@ fn seed(state: &mut WindowState) {
             security_level: Default::default(),
             url_bar_color: None,
             split_stacked: false,
+            in_other_window: false,
         })
         .collect();
     state.active_tab_id = Some(tab_key(2));

@@ -13,16 +13,16 @@
 
 namespace tangent {
 
-// The Peek PAGE's native layer: one AppKit view in the
-// viewport's content view that sorts ABOVE the GPUI overlay (Chromium's
-// SubviewSorter honours `-tangentAboveOverlay`, apply-wiring.py), hosting the
-// Peek WebContents' NSView BARE — never through a views::NativeViewHost, so
-// the page keeps drawing through its own CALayer instead of the views
-// compositor that sits below the overlay. Everything the card's page area
-// needs travels with this one layer: the opaque plate under an unpainted
-// page (black, or the page colour), the link snapshot of the open's first
-// frames, the bottom-corner rounding, and the open growth / close melt as a
-// scale-to-fill transform of the settled page into the presented rect.
+// The Peek PAGE's native layer: one AppKit view in the viewport's content view
+// that sorts ABOVE the GPUI overlay (Chromium's SubviewSorter honours
+// `-tangentAboveOverlay`, prompts.patch), hosting the Peek WebContents' NSView
+// BARE — never through a views::NativeViewHost, so the page keeps drawing
+// through its own CALayer instead of the views compositor that sits below the
+// overlay. Everything the card's page area needs travels with this one layer:
+// the opaque plate under an unpainted page (black, or the page colour), the
+// link snapshot of the open's first frames, the bottom-corner rounding, and the
+// open growth / close melt as a scale-to-fill transform of the settled page
+// into the presented rect.
 //
 // Pure presentation adapter: it owns no Peek fact. The presenter
 // (PeekOverlayPresenter) tells it what to show; GPUI reports the motion

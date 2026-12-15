@@ -269,6 +269,22 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByExtensionId(
   return TabByKey(it->second);
 }
 
+std::optional<ExtensionTopology::IndexedIds> ExtensionTopology::LookupIndexedIds(
+    content::WebContents* contents, const SpaceUuid& space) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto key = tab_by_contents_.find(reinterpret_cast<uintptr_t>(contents));
+  auto window = window_index_.find(space);
+  if (key == tab_by_contents_.end() || window == window_index_.end()) {
+    return std::nullopt;
+  }
+  const auto& tab = tab_index_.at(key->second);
+  if (tab.contents.get() != contents || !tab.profile ||
+      tab.profile.get() != window->second.profile.get()) {
+    return std::nullopt;
+  }
+  return IndexedIds{tab.extension_tab_id, window->second.id};
+}
+
 std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
     content::WebContents* contents) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);

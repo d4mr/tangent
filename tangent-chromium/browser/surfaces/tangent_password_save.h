@@ -15,7 +15,7 @@ class WebContents;
 namespace tangent::surfaces {
 
 // The password manager's save / update prompt as an owned surface of the tab.
-// apply-wiring calls these first in TabDialogsViews::ShowManagePasswordsBubble
+// the Chromium patch calls these first in TabDialogsViews::ShowManagePasswordsBubble
 // and HideManagePasswordsBubble, the one seam ManagePasswordsUIController
 // shows and hides every password bubble through.
 //

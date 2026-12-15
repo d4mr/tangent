@@ -20,6 +20,7 @@ pub(crate) struct Entry {
     pub title: String,
     pub url: String,
     pub favicon: Option<Png>,
+    pub custom_icon: String,
     /// The tab this window displays.
     pub active: bool,
     pub multi_selected: bool,
@@ -35,6 +36,8 @@ pub(crate) struct Entry {
     /// Today rows of a split: its panes are stacked, so the tile's
     /// indicator lies flat.
     pub split_stacked: bool,
+    /// True when another Tangent window currently displays this tab.
+    pub in_other_window: bool,
 }
 
 /// A row of the Saved section: a saved tab or a folder, at its depth.
@@ -143,14 +146,17 @@ impl SidebarModel {
                             "Extensions".to_string()
                         } else if crate::state::is_tangent_surfaces_url(&tab.url) {
                             "Surface Gallery".to_string()
+                        } else if crate::state::is_tangent_dev_url(&tab.url) {
+                            "UI Lab".to_string()
                         } else {
                             tab.title.clone()
                         }
                     })
                     .unwrap_or_default(),
                 url: tab.map(|tab| tab.url.clone()).unwrap_or_default(),
+                custom_icon: String::new(),
                 favicon: tab.and_then(|tab| tab.favicon_png.clone()),
-                active: state.active_tab_id.as_ref() == Some(key),
+                active: state.presented_tab_key() == Some(key),
                 multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Live(key.clone())),
                 loaded: tab.is_some(),
                 loading: tab.is_some_and(|tab| tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)),
@@ -159,6 +165,7 @@ impl SidebarModel {
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: tab.map_or(0, |tab| tab.split_group),
                 split_stacked: tab.is_some_and(|tab| tab.split_group != 0 && tab.split_stacked),
+                in_other_window: tab.is_some_and(|tab| tab.in_other_window),
             }
         };
         let saved = |index: usize| {
@@ -169,6 +176,7 @@ impl SidebarModel {
                 title: row.title.clone(),
                 url: row.url.clone(),
                 favicon: state.saved_favicon(row),
+                custom_icon: row.icon.clone(),
                 active: state.saved_is_active(row),
                 multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Saved(row.key())),
                 loaded: state.saved_is_loaded(row),
@@ -178,6 +186,7 @@ impl SidebarModel {
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
                 split_group: 0,
                 split_stacked: false,
+                in_other_window: tab.is_some_and(|tab| tab.in_other_window),
             }
         };
         let favorites = state
@@ -207,6 +216,7 @@ impl SidebarModel {
                             loading: panes.iter().any(|pane| pane.loading),
                             audible: panes.iter().any(|pane| pane.audible),
                             muted: panes.iter().all(|pane| pane.muted),
+                            in_other_window: panes.iter().any(|pane| pane.in_other_window),
                             favicon: None,
                             url: String::new(),
                             ..saved(row.index)
@@ -325,6 +335,7 @@ mod tests {
             security_level: Default::default(),
             url_bar_color: None,
             split_stacked: false,
+            in_other_window: false,
             split_group: 0,
             space_id: space,
         }

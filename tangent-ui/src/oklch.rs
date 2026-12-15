@@ -234,7 +234,7 @@ pub fn c_max(l: f32, h_deg: f32) -> f32 {
 /// The control manifold -> a concrete, always-in-gamut color:
 /// `OKLCH(L, s·C_max(L, H), H)` with L clamped into the curve's domain.
 pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
-    let l = l.clamp(0.08, 0.93);
+    let l = l.clamp(PUCK_L_MIN, PUCK_L_MAX);
     let h_deg = h_deg.rem_euclid(360.0);
     Oklch {
         l,
@@ -246,8 +246,8 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
 // --- The seed lightness band -------------------------------------------------
 
 /// The lightness band a seed may take (airy to deep).
-pub const PUCK_L_MAX: f32 = 0.93;
-pub const PUCK_L_MIN: f32 = 0.08;
+pub const PUCK_L_MAX: f32 = secant::color::SEED_L_MAX;
+pub const PUCK_L_MIN: f32 = secant::color::SEED_L_MIN;
 
 // --- The manifold seed & the harmony constraint -------------------------------
 //
@@ -404,14 +404,14 @@ pub fn derive_harmonic_seed(seeds: &[ManifoldSeed]) -> Option<ManifoldSeed> {
 // --- Appearance bands & re-projection ----------------------------------------
 
 /// The dark seed band (reaches down to deep obsidian black at L 0.08).
-pub const DARK_BAND: (f32, f32) = (0.08, 0.45);
+pub const DARK_BAND: (f32, f32) = secant::color::DARK_BAND;
 /// Highest lightness a Dark-appearance seed may carry while staying solidly on
 /// the white-ink side of APCA (at L 0.62, white ink reaches Lc ~66 > dark ink
 /// Lc ~46, so both `tangent-ui` and Secant agree on dark polarity).
 pub const DARK_SAFE_MAX: f32 = 0.62;
 /// The light seed band. At L 0.72, dark ink reaches APCA Lc ~60.7 (> white ink
 /// Lc ~50.8) and stays unambiguously dark-ink even at 100% glass translucency.
-pub const LIGHT_BAND: (f32, f32) = (0.72, 0.93);
+pub const LIGHT_BAND: (f32, f32) = secant::color::LIGHT_BAND;
 
 /// Re-project a seed across the appearance bands preserving relative depth,
 /// and clamp out of the split-polarity dead zone (0.62..0.72, plus 0.45..0.72

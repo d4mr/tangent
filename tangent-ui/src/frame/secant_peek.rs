@@ -297,6 +297,8 @@ fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -
         let reset = host.clone();
         acts_on_down(row()
             .key("peek-zoom")
+            .pressed(|s| s.fill(Tok::Press))
+            .press_scale(0.96)
             .height(24.0)
             .padding_xy(6.0, 0.0)
             .radius(4.0)
@@ -354,6 +356,8 @@ fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl
         .press_keeps_focus()
         .cursor(Cursor::Pointer)
         .hover(move |s| s.fill(hover.clone()))
+        .pressed(|s| s.fill(Tok::Press))
+        .press_scale(0.94)
         .child(icon(&glyph(which)).size(14.0, 14.0).ink(paint(ink)).decorative())
         .on_press_down(press)
 }
@@ -452,7 +456,7 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .border(1.0, Paint::hsla(0.0, 0.0, 1.0, 0.08))
                 .shadows(painted(&model.pill_shadows))
                 .child(control(CLOSE_LABEL, Glyph::Close, hover, ink, press(false)))
-                .child(control(PROMOTE_LABEL, Glyph::External, hover, ink, press(true)))
+                .child(control(PROMOTE_LABEL, Glyph::Expand, hover, ink, press(true)))
                 .child(control(SPLIT_LABEL, Glyph::Split, hover, ink, split)),
         );
     }

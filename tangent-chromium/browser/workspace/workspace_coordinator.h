@@ -495,6 +495,17 @@ public:
               const ProfileKey &profile_key, const TabId &displayed_tab,
               const TabId &other_tab, std::optional<SplitSide> other_side,
               const std::vector<TabId> &excluded_tabs) = 0;
+  // Same as CreateSplit, but places the formed split at `other_tab`'s position
+  // in the strip instead of pulling `other_tab` to `displayed_tab`'s old slot
+  // (used when dragging a tab onto another tab in the sidebar).
+  virtual PresentationReplaceResult CreateSplitAtTarget(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& displayed_tab,
+      const TabId& other_tab,
+      std::optional<SplitSide> other_side,
+      const std::vector<TabId>& excluded_tabs);
   virtual PresentationReplaceResult CreateSplitWithTabs(
       const ViewportId& viewport_id,
       HostHandle host,
@@ -738,7 +749,7 @@ public:
   // in-Peek routed navigation and the favourites-host fallthrough (a
   // non-trigger new-window navigation must land somewhere visible, never in
   // the headless favourites host).
-  virtual bool OpenTabInSpaceHost(const HostHandle &host,
+  virtual std::optional<TabId> OpenTabInSpaceHost(const HostHandle &host,
                                   const ProfileKey &profile_key,
                                   const GURL &destination, bool foreground);
   // The URL a failed Opening/Live Peek was carrying, for rerouting the
@@ -1031,7 +1042,8 @@ public:
   // `side`, when set, is the side of the displayed tab that `target` takes.
   void CreateSplit(ViewportId viewport_id, TabTarget target,
                    TabSelectionCallback callback = {},
-                   std::optional<SplitSide> side = std::nullopt);
+                   std::optional<SplitSide> side = std::nullopt,
+                   bool place_at_target = false);
   void CreateSplitWithTabs(ViewportId viewport_id,
                            TabTarget first,
                            TabTarget second);
@@ -1287,7 +1299,8 @@ private:
       TabTarget target,
       std::optional<SplitSide> side,
       TabSelectionCallback callback,
-      std::optional<TabTarget> explicit_anchor = std::nullopt);
+      std::optional<TabTarget> explicit_anchor = std::nullopt,
+      bool place_at_target = false);
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
   // The displayed split `target` is a pane of in `viewport_id`, or the
@@ -1365,6 +1378,8 @@ private:
   void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
   void ReduceNavigatePeek(PeekNavigationRequest request);
   void ReduceOpenFavoriteFallthroughTab(ViewportId viewport_id,
+                                        SpaceId space_id, ProfileKey profile_key,
+                                        std::optional<TabId> anchor,
                                         GURL destination, bool foreground);
   // Resolve the committed space's host, lazily preparing one for a hostless
   // space (same contract as promotion's step 7.1.2). Returns nullopt on any

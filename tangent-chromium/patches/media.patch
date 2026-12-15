@@ -1,0 +1,1634 @@
+diff --git a/chrome/browser/ui/views/overlay/back_to_tab_button.cc b/chrome/browser/ui/views/overlay/back_to_tab_button.cc
+index 2aad364..9e66359 100644
+--- a/chrome/browser/ui/views/overlay/back_to_tab_button.cc
++++ b/chrome/browser/ui/views/overlay/back_to_tab_button.cc
+@@ -6,32 +6,20 @@
+ 
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ 
+-namespace {
+-
+-constexpr int kBackToTabButtonVerticalMargin = 5;
+-constexpr int kBackToTabButtonHorizontalMargin = 28;
+-constexpr int kBackToTabButtonSize = 24;
+-constexpr int kBackToTabButtonIconSize = 16;
+-
+-}  // namespace
+-
+ OverlayWindowBackToTabButton::OverlayWindowBackToTabButton(
+     PressedCallback callback)
+     : OverlayWindowImageButton(std::move(callback)) {
+-  SetSize(gfx::Size(kBackToTabButtonSize, kBackToTabButtonSize));
+-
++  SetSize(gfx::Size(kPipActionSize, kPipActionSize));
+   SetImageModel(views::Button::STATE_NORMAL,
+                 ui::ImageModel::FromVectorIcon(
+-                    features::IsRoundedIconsEnabled()
+-                        ? vector_icons::kBackToTabIcon
+-                        : vector_icons::kBackToTabChromeRefreshOldIcon,
+-                    kColorPipWindowForeground, kBackToTabButtonIconSize));
++                    tangent::pip_icons::kBackToTab, kColorPipWindowForeground,
++                    kPipActionSize - 2 * kPipWindowIconPadding));
+ 
+   // Accessibility.
+@@ -44,6 +32,5 @@ OverlayWindowBackToTabButton::OverlayWindowBackToTabButton(
+ void OverlayWindowBackToTabButton::SetPosition(const gfx::Size& size) {
+   views::ImageButton::SetPosition(gfx::Point(
+-      size.width() - kBackToTabButtonSize - kBackToTabButtonHorizontalMargin,
+-      kBackToTabButtonVerticalMargin));
++      size.width() - kPipActionSize - PipActionRightInset(1), kPipVerticalInset));
+ }
+ 
+diff --git a/chrome/browser/ui/views/overlay/close_image_button.cc b/chrome/browser/ui/views/overlay/close_image_button.cc
+index ffaf5f5..62afe0a 100644
+--- a/chrome/browser/ui/views/overlay/close_image_button.cc
++++ b/chrome/browser/ui/views/overlay/close_image_button.cc
+@@ -6,31 +6,19 @@
+ 
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ 
+-namespace {
+-
+-constexpr int kCloseButtonTopMargin = 5;
+-constexpr int kCloseButtonMargin = 4;
+-constexpr int kCloseButtonSize = 24;
+-constexpr int kCloseButtonIconSize = 16;
+-
+-}  // namespace
+-
+ CloseImageButton::CloseImageButton(PressedCallback callback)
+     : OverlayWindowImageButton(std::move(callback)) {
+-  SetSize(gfx::Size(kCloseButtonSize, kCloseButtonSize));
+-
+-  auto* icon = &(features::IsRoundedIconsEnabled()
+-                     ? vector_icons::kCloseIcon
+-                     : vector_icons::kCloseChromeRefreshOldIcon);
++  SetSize(gfx::Size(kPipActionSize, kPipActionSize));
+   SetImageModel(views::Button::STATE_NORMAL,
+-                ui::ImageModel::FromVectorIcon(*icon, kColorPipWindowForeground,
+-                                               kCloseButtonIconSize));
++                ui::ImageModel::FromVectorIcon(
++                    tangent::pip_icons::kClose, kColorPipWindowForeground,
++                    kPipActionSize - 2 * kPipWindowIconPadding));
+ 
+   // Accessibility.
+@@ -44,7 +32,6 @@ void CloseImageButton::SetPosition(
+     const gfx::Size& size,
+     VideoOverlayWindowViews::WindowQuadrant quadrant) {
+-  views::ImageButton::SetPosition(
+-      gfx::Point(size.width() - kCloseButtonSize - kCloseButtonMargin,
+-                 kCloseButtonTopMargin));
++  views::ImageButton::SetPosition(gfx::Point(
++      size.width() - kPipActionSize - PipActionRightInset(0), kPipVerticalInset));
+ }
+ 
+diff --git a/chrome/browser/ui/views/overlay/constants.h b/chrome/browser/ui/views/overlay/constants.h
+index cbd3b58..65c2f1e 100644
+--- a/chrome/browser/ui/views/overlay/constants.h
++++ b/chrome/browser/ui/views/overlay/constants.h
+@@ -6,7 +6,18 @@
+ #define CHROME_BROWSER_UI_VIEWS_OVERLAY_CONSTANTS_H_
+ 
+-inline constexpr int kPipWindowIconPadding = 4;
++// TANGENT_PIP_CONSTANTS
++inline constexpr int kPipWindowIconPadding = 5;
++inline constexpr int kPipActionSize = 28;
++inline constexpr int kPipActionSpacing = 6;
++inline constexpr int kPipHorizontalInset = 12;
++inline constexpr int kPipVerticalInset = 10;
+ 
+-inline constexpr int kCenterButtonSize = 48;
++inline constexpr int PipActionRightInset(int column) {
++  return kPipHorizontalInset + column * (kPipActionSize + kPipActionSpacing);
++}
++
++inline constexpr int kCenterButtonSize = 50;
++
++inline constexpr float kTangentPipCornerRadius = 14.0f;
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_OVERLAY_CONSTANTS_H_
+diff --git a/chrome/browser/ui/views/overlay/minimize_button.cc b/chrome/browser/ui/views/overlay/minimize_button.cc
+index 39989a6..4c0e5d6 100644
+--- a/chrome/browser/ui/views/overlay/minimize_button.cc
++++ b/chrome/browser/ui/views/overlay/minimize_button.cc
+@@ -5,33 +5,21 @@
+ #include "chrome/browser/ui/views/overlay/minimize_button.h"
+ 
+-#include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ 
+-namespace {
+-
+-constexpr int kMinimizeButtonVerticalMargin = 5;
+-constexpr int kMinimizeButtonHorizontalMargin = 52;
+-constexpr int kMinimizeButtonSize = 24;
+-constexpr int kMinimizeButtonIconSize = 16;
+-
+-}  // namespace
+-
+ OverlayWindowMinimizeButton::OverlayWindowMinimizeButton(
+     PressedCallback callback)
+     : OverlayWindowImageButton(std::move(callback)) {
+-  SetSize(gfx::Size(kMinimizeButtonSize, kMinimizeButtonSize));
+-
++  SetSize(gfx::Size(kPipActionSize, kPipActionSize));
+   SetImageModel(views::Button::STATE_NORMAL,
+-                ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+-                                                   ? kChromeMinimizeIcon
+-                                                   : kChromiumMinimizeOldIcon,
+-                                               kColorPipWindowForeground,
+-                                               kMinimizeButtonIconSize));
++                ui::ImageModel::FromVectorIcon(
++                    tangent::pip_icons::kMinimize, kColorPipWindowForeground,
++                    kPipActionSize - 2 * kPipWindowIconPadding));
+ 
+   // Accessibility.
+@@ -44,6 +32,5 @@ OverlayWindowMinimizeButton::OverlayWindowMinimizeButton(
+ void OverlayWindowMinimizeButton::SetPosition(const gfx::Size& size) {
+   views::ImageButton::SetPosition(gfx::Point(
+-      size.width() - kMinimizeButtonSize - kMinimizeButtonHorizontalMargin,
+-      kMinimizeButtonVerticalMargin));
++      size.width() - kPipActionSize - PipActionRightInset(2), kPipVerticalInset));
+ }
+ 
+diff --git a/chrome/browser/ui/views/overlay/overlay_window_image_button.cc b/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
+index 523d9f8..cb23e4a 100644
+--- a/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
++++ b/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
+@@ -11,6 +11,60 @@
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/controls/button/image_button_factory.h"
++#include "cc/paint/paint_flags.h"
++#include "cc/paint/paint_shader.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/views/background.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ 
++namespace {
++
++// TANGENT_PIP_GLASS_BUTTON
++class TangentPipGlassCircleBackground : public views::Background {
++ public:
++  TangentPipGlassCircleBackground(SkColor fill,
++                                  SkColor rim_top,
++                                  SkColor rim_bottom)
++      : fill_(fill), rim_top_(rim_top), rim_bottom_(rim_bottom) {}
++  ~TangentPipGlassCircleBackground() override = default;
++
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    const gfx::RectF bounds(view->GetLocalBounds());
++    if (bounds.IsEmpty()) {
++      return;
++    }
++    const float radius = std::min(bounds.width(), bounds.height()) * 0.5f;
++    cc::PaintFlags fill_flags;
++    fill_flags.setAntiAlias(true);
++    fill_flags.setStyle(cc::PaintFlags::kFill_Style);
++    fill_flags.setColor(fill_);
++    canvas->DrawRoundRect(bounds, radius, fill_flags);
++
++    gfx::RectF stroke_bounds = bounds;
++    stroke_bounds.Inset(0.5f);
++    const SkPoint points[2] = {
++        SkPoint::Make(stroke_bounds.CenterPoint().x(), stroke_bounds.y()),
++        SkPoint::Make(stroke_bounds.CenterPoint().x(), stroke_bounds.bottom())};
++    const SkColor4f colors[2] = {
++        SkColor4f::FromColor(rim_top_),
++        SkColor4f::FromColor(rim_bottom_)};
++    cc::PaintFlags rim_flags;
++    rim_flags.setAntiAlias(true);
++    rim_flags.setStyle(cc::PaintFlags::kStroke_Style);
++    rim_flags.setStrokeWidth(1.0f);
++    rim_flags.setShader(cc::PaintShader::MakeLinearGradient(
++        points, colors, nullptr, 2, SkTileMode::kClamp));
++    canvas->DrawRoundRect(stroke_bounds, std::max(0.0f, radius - 0.5f),
++                          rim_flags);
++  }
++
++ private:
++  const SkColor fill_;
++  const SkColor rim_top_;
++  const SkColor rim_bottom_;
++};
++
++}  // namespace
++
+ OverlayWindowImageButton::OverlayWindowImageButton(PressedCallback callback)
+     : ImageButton(std::move(callback)) {
+@@ -20,4 +74,9 @@ OverlayWindowImageButton::OverlayWindowImageButton(PressedCallback callback)
+   views::ConfigureVectorImageButton(this);
+   views::InstallCircleHighlightPathGenerator(this);
++  SetBackground(std::make_unique<TangentPipGlassCircleBackground>(
++      SkColorSetARGB(0x8A, 0x10, 0x11, 0x16),
++      SkColorSetARGB(0x36, 0xFF, 0xFF, 0xFF),
++      SkColorSetARGB(0x14, 0xFF, 0xFF, 0xFF)));
++  views::InkDrop::Get(this)->SetLayerRegion(views::LayerRegion::kAbove);
+ 
+   SetInstallFocusRingOnFocus(true);
+diff --git a/chrome/browser/ui/views/overlay/playback_image_button.cc b/chrome/browser/ui/views/overlay/playback_image_button.cc
+index f186183..d000c4d 100644
+--- a/chrome/browser/ui/views/overlay/playback_image_button.cc
++++ b/chrome/browser/ui/views/overlay/playback_image_button.cc
+@@ -8,18 +8,65 @@
+ #include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/color/color_id.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/animation/ink_drop.h"
++#include "cc/paint/paint_flags.h"
++#include "cc/paint/paint_shader.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/views/background.h"
+ 
+ namespace {
+ 
++// TANGENT_PIP_PLAYBACK_BUTTON
+ constexpr int kPlaybackButtonIconSize = 24;
+ 
++class TangentPipCenterGlassBackground : public views::Background {
++ public:
++  TangentPipCenterGlassBackground(SkColor fill,
++                                  SkColor rim_top,
++                                  SkColor rim_bottom)
++      : fill_(fill), rim_top_(rim_top), rim_bottom_(rim_bottom) {}
++  ~TangentPipCenterGlassBackground() override = default;
++
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    const gfx::RectF bounds(view->GetLocalBounds());
++    if (bounds.IsEmpty()) {
++      return;
++    }
++    const float radius = std::min(bounds.width(), bounds.height()) * 0.5f;
++    cc::PaintFlags fill_flags;
++    fill_flags.setAntiAlias(true);
++    fill_flags.setStyle(cc::PaintFlags::kFill_Style);
++    fill_flags.setColor(fill_);
++    canvas->DrawRoundRect(bounds, radius, fill_flags);
++
++    gfx::RectF stroke_bounds = bounds;
++    stroke_bounds.Inset(0.5f);
++    const SkPoint points[2] = {
++        SkPoint::Make(stroke_bounds.CenterPoint().x(), stroke_bounds.y()),
++        SkPoint::Make(stroke_bounds.CenterPoint().x(), stroke_bounds.bottom())};
++    const SkColor4f colors[2] = {
++        SkColor4f::FromColor(rim_top_),
++        SkColor4f::FromColor(rim_bottom_)};
++    cc::PaintFlags rim_flags;
++    rim_flags.setAntiAlias(true);
++    rim_flags.setStyle(cc::PaintFlags::kStroke_Style);
++    rim_flags.setStrokeWidth(1.0f);
++    rim_flags.setShader(cc::PaintShader::MakeLinearGradient(
++        points, colors, nullptr, 2, SkTileMode::kClamp));
++    canvas->DrawRoundRect(stroke_bounds, std::max(0.0f, radius - 0.5f),
++                          rim_flags);
++  }
++
++ private:
++  const SkColor fill_;
++  const SkColor rim_top_;
++  const SkColor rim_bottom_;
++};
++
+ }  // namespace
+ 
+@@ -33,16 +80,12 @@ PlaybackImageButton::PlaybackImageButton(PressedCallback callback)
+ 
+   play_image_ = ui::ImageModel::FromVectorIcon(
+-      features::IsRoundedIconsEnabled()
+-          ? vector_icons::kPlayArrowFilledFlippableIcon
+-          : vector_icons::kPlayArrowOldIcon,
+-      ui::kColorSysOnSecondaryContainer, kPlaybackButtonIconSize);
++      tangent::pip_icons::kPlay, kColorPipWindowForeground,
++      kPlaybackButtonIconSize);
+   pause_image_ = ui::ImageModel::FromVectorIcon(
+-      features::IsRoundedIconsEnabled() ? vector_icons::kPauseFilledIcon
+-                                        : vector_icons::kPauseOldIcon,
+-      kColorPipWindowForeground, kPlaybackButtonIconSize);
++      tangent::pip_icons::kPause, kColorPipWindowForeground,
++      kPlaybackButtonIconSize);
+   replay_image_ = ui::ImageModel::FromVectorIcon(
+-      features::IsRoundedIconsEnabled() ? vector_icons::kReplayIcon
+-                                        : vector_icons::kReplayOldIcon,
+-      kColorPipWindowForeground, kPlaybackButtonIconSize);
++      tangent::pip_icons::kReplay, kColorPipWindowForeground,
++      kPlaybackButtonIconSize);
+ 
+   UpdateImageAndText();
+@@ -99,11 +142,17 @@ void PlaybackImageButton::UpdateImageAndText() {
+ }
+ 
++// TANGENT_PIP_PLAY_BG_GLASS
+ void PlaybackImageButton::SetPlayButtonBackground() {
+-  SetBackground(views::CreatePillBackground(ui::kColorSysSecondaryContainer));
++  SetBackground(std::make_unique<TangentPipCenterGlassBackground>(
++      SkColorSetARGB(0xC8, 0x14, 0x15, 0x1C),
++      SkColorSetARGB(0x52, 0xFF, 0xFF, 0xFF),
++      SkColorSetARGB(0x1E, 0xFF, 0xFF, 0xFF)));
+ }
+ 
+ void PlaybackImageButton::SetPauseButtonBackground() {
+-  SetBackground(
+-      views::CreatePillBackground(SkColorSetARGB(0x33, 0xFF, 0xFF, 0xFF)));
++  SetBackground(std::make_unique<TangentPipCenterGlassBackground>(
++      SkColorSetARGB(0xA6, 0x10, 0x11, 0x16),
++      SkColorSetARGB(0x42, 0xFF, 0xFF, 0xFF),
++      SkColorSetARGB(0x18, 0xFF, 0xFF, 0xFF)));
+ }
+ 
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
+index 51526b8..ba0ec55 100644
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
+@@ -6,4 +6,9 @@
+ #define CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
+ 
++// TANGENT_PIP_NATIVE_WIDGET_MAC_H_INCLUDES
++#include <memory>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "ui/views/widget/native_widget_mac.h"
+ 
+@@ -22,9 +27,31 @@ class VideoOverlayWindowNativeWidgetMac : public views::NativeWidgetMac {
+   ~VideoOverlayWindowNativeWidgetMac() override;
+ 
++ protected:
++  // TANGENT_PIP_NATIVE_WIDGET_MAC_H
++ public:
++  // Returns whether macOS natural scroll direction is enabled.
++  static bool IsNaturalScrollDirectionEnabled();
++
+  protected:
+   // NativeWidgetMac:
++  void InitNativeWidget(views::Widget::InitParams params) override;
++  void OnWindowDestroying(gfx::NativeWindow window) override;
+   void PopulateCreateWindowParams(
+       const views::Widget::InitParams& widget_params,
+       remote_cocoa::mojom::CreateWindowParams* params) override;
++
++ private:
++  struct ScrollDragMonitorState;
++  void InstallLocalScrollMonitor();
++  void EnsureGlobalScrollMonitor();
++  void MaybeRemoveGlobalScrollMonitor();
++  void StopScrollDrag(bool swallow_momentum);
++  void StopPinchResize();
++  void RemoveScrollMonitors();
++  bool HandleNativeEvent(void* ns_event, bool is_local);
++
++  raw_ptr<VideoOverlayWindowViews> overlay_window_ = nullptr;
++  std::unique_ptr<ScrollDragMonitorState> scroll_drag_state_;
++  base::WeakPtrFactory<VideoOverlayWindowNativeWidgetMac> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
+index ba3d0d2..0cb5a2d 100644
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
+@@ -6,14 +6,331 @@
+ 
+ #import <Cocoa/Cocoa.h>
++#import <QuartzCore/QuartzCore.h>
+ 
++#include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
++#include "ui/gfx/geometry/point.h"
++
++#include "tangent/browser/ui/views/tangent_pip_drag.h"
++
++// TANGENT_PIP_NATIVE_WIDGET_MAC_MM
++struct VideoOverlayWindowNativeWidgetMac::ScrollDragMonitorState {
++  id local_monitor = nil;
++  id global_monitor = nil;
++  bool drag_active = false;
++  bool pinch_active = false;
++  bool swallow_momentum = false;
++  tangent::PipDragAnchor anchor;
++};
+ 
+ VideoOverlayWindowNativeWidgetMac::VideoOverlayWindowNativeWidgetMac(
+     VideoOverlayWindowViews* widget)
+-    : NativeWidgetMac(widget) {}
++    : NativeWidgetMac(widget),
++      overlay_window_(widget),
++      scroll_drag_state_(std::make_unique<ScrollDragMonitorState>()) {}
++
++VideoOverlayWindowNativeWidgetMac::~VideoOverlayWindowNativeWidgetMac() {
++  RemoveScrollMonitors();
++}
++
++// static
++bool VideoOverlayWindowNativeWidgetMac::IsNaturalScrollDirectionEnabled() {
++  id value = [[NSUserDefaults standardUserDefaults]
++      objectForKey:@"com.apple.swipescrolldirection"];
++  return value ? [value boolValue] : true;
++}
++
++void VideoOverlayWindowNativeWidgetMac::InstallLocalScrollMonitor() {
++  if (!scroll_drag_state_ || scroll_drag_state_->local_monitor) {
++    return;
++  }
++  base::WeakPtr<VideoOverlayWindowNativeWidgetMac> weak =
++      weak_factory_.GetWeakPtr();
++  const NSEventMask mask = NSEventMaskScrollWheel | NSEventMaskMagnify;
++  scroll_drag_state_->local_monitor = [NSEvent
++      addLocalMonitorForEventsMatchingMask:mask
++                                   handler:^NSEvent*(NSEvent* event) {
++                                     if (!weak) {
++                                       return event;
++                                     }
++                                     return weak->HandleNativeEvent(
++                                                (__bridge void*)event, true)
++                                                ? nil
++                                                : event;
++                                   }];
++}
++
++void VideoOverlayWindowNativeWidgetMac::EnsureGlobalScrollMonitor() {
++  if (!scroll_drag_state_ || scroll_drag_state_->global_monitor) {
++    return;
++  }
++  base::WeakPtr<VideoOverlayWindowNativeWidgetMac> weak =
++      weak_factory_.GetWeakPtr();
++  const NSEventMask mask = NSEventMaskScrollWheel | NSEventMaskMagnify;
++  scroll_drag_state_->global_monitor = [NSEvent
++      addGlobalMonitorForEventsMatchingMask:mask
++                                    handler:^(NSEvent* event) {
++                                      if (weak) {
++                                        weak->HandleNativeEvent(
++                                            (__bridge void*)event, false);
++                                      }
++                                    }];
++}
++
++void VideoOverlayWindowNativeWidgetMac::MaybeRemoveGlobalScrollMonitor() {
++  if (!scroll_drag_state_ || scroll_drag_state_->drag_active ||
++      scroll_drag_state_->pinch_active) {
++    return;
++  }
++  if (scroll_drag_state_->global_monitor) {
++    [NSEvent removeMonitor:scroll_drag_state_->global_monitor];
++    scroll_drag_state_->global_monitor = nil;
++  }
++}
++
++void VideoOverlayWindowNativeWidgetMac::StopScrollDrag(
++    bool swallow_momentum) {
++  if (scroll_drag_state_) {
++    scroll_drag_state_->drag_active = false;
++    scroll_drag_state_->swallow_momentum = swallow_momentum;
++    MaybeRemoveGlobalScrollMonitor();
++  }
++  if (overlay_window_) {
++    overlay_window_->ResetScrollDragRemainder();
++  }
++}
++
++void VideoOverlayWindowNativeWidgetMac::StopPinchResize() {
++  if (scroll_drag_state_) {
++    scroll_drag_state_->pinch_active = false;
++    MaybeRemoveGlobalScrollMonitor();
++  }
++}
+ 
+-VideoOverlayWindowNativeWidgetMac::~VideoOverlayWindowNativeWidgetMac() =
+-    default;
++void VideoOverlayWindowNativeWidgetMac::RemoveScrollMonitors() {
++  if (!scroll_drag_state_) {
++    return;
++  }
++  scroll_drag_state_->drag_active = false;
++  scroll_drag_state_->pinch_active = false;
++  scroll_drag_state_->swallow_momentum = false;
++  if (scroll_drag_state_->local_monitor) {
++    [NSEvent removeMonitor:scroll_drag_state_->local_monitor];
++    scroll_drag_state_->local_monitor = nil;
++  }
++  if (scroll_drag_state_->global_monitor) {
++    [NSEvent removeMonitor:scroll_drag_state_->global_monitor];
++    scroll_drag_state_->global_monitor = nil;
++  }
++}
++
++bool VideoOverlayWindowNativeWidgetMac::HandleNativeEvent(
++    void* ns_event,
++    bool is_local) {
++  if (!overlay_window_ || !scroll_drag_state_ || !ns_event) {
++    return false;
++  }
++  NSEvent* event = (__bridge NSEvent*)ns_event;
++  NSWindow* pip_window = GetNativeWindow().GetNativeNSWindow();
++  if (!pip_window || ![pip_window isVisible]) {
++    if (scroll_drag_state_->drag_active) {
++      StopScrollDrag(false);
++    }
++    if (scroll_drag_state_->pinch_active) {
++      StopPinchResize();
++    }
++    return false;
++  }
++
++  // 1. Pinch in / pinch out to shrink and expand the PiP size.
++  if ([event type] == NSEventTypeMagnify) {
++    const NSEventPhase phase = [event phase];
++    const float mag = static_cast<float>([event magnification]);
++    if (scroll_drag_state_->pinch_active) {
++      if (phase == NSEventPhaseEnded) {
++        StopPinchResize();
++        return true;
++      }
++      if (phase == NSEventPhaseCancelled) {
++        const bool departing_pip_cancel =
++            [event window] == pip_window &&
++            !NSPointInRect([NSEvent mouseLocation], [pip_window frame]);
++        if (!departing_pip_cancel) {
++          StopPinchResize();
++        }
++        return true;
++      }
++      overlay_window_->ApplyPinchResizeDelta(mag);
++      return true;
++    }
++    if (!is_local ||
++        (phase != NSEventPhaseBegan && phase != NSEventPhaseChanged)) {
++      return false;
++    }
++    const NSPoint screen_pt = [NSEvent mouseLocation];
++    const NSRect frame = [pip_window frame];
++    if (!NSPointInRect(screen_pt, frame)) {
++      return false;
++    }
++    const gfx::Point local_pt(
++        static_cast<int>(screen_pt.x - frame.origin.x),
++        static_cast<int>(frame.size.height - (screen_pt.y - frame.origin.y)));
++    if (overlay_window_->ShouldIgnoreScrollDragAtPoint(local_pt)) {
++      return false;
++    }
++    scroll_drag_state_->pinch_active = true;
++    overlay_window_->BeginPinchResize();
++    EnsureGlobalScrollMonitor();
++    overlay_window_->ApplyPinchResizeDelta(mag);
++    return true;
++  }
++
++  // 2. AppKit already scales precise trackpad deltas. Apply them once.
++  if ([event type] != NSEventTypeScrollWheel ||
++      ![event hasPreciseScrollingDeltas]) {
++    return false;
++  }
++
++  const NSEventPhase phase = [event phase];
++  const NSEventPhase momentum = [event momentumPhase];
++  float raw_dx = static_cast<float>([event scrollingDeltaX]);
++  float raw_dy = static_cast<float>([event scrollingDeltaY]);
++  if (![event isDirectionInvertedFromDevice]) {
++    raw_dx = -raw_dx;
++    raw_dy = -raw_dy;
++  }
++  auto finish_drag = [&](bool swallow_momentum) {
++    const auto target = scroll_drag_state_->anchor.CursorAfterMove(
++        pip_window.frame, NSEvent.mouseLocation,
++        NSMaxY(NSScreen.screens.firstObject.frame));
++    StopScrollDrag(swallow_momentum);
++    if (target) {
++      CGWarpMouseCursorPosition(*target);
++    }
++  };
++
++  if (scroll_drag_state_->drag_active) {
++    // Once initiated over PiP, keep dragging regardless of cursor location
++    // until the user physically lifts their fingers off the trackpad.
++    if (phase == NSEventPhaseEnded) {
++      finish_drag(/*swallow_momentum=*/true);
++      return true;
++    }
++    if (phase == NSEventPhaseCancelled) {
++      // Ignore synthetic Cancelled delivered to the departing PiP window
++      // after PiP slides out from under the cursor while fingers are down.
++      const bool departing_pip_cancel =
++          [event window] == pip_window &&
++          !NSPointInRect([NSEvent mouseLocation], [pip_window frame]);
++      if (!departing_pip_cancel) {
++        StopScrollDrag(/*swallow_momentum=*/true);
++      }
++      return true;
++    }
++    if (phase == NSEventPhaseNone && momentum != NSEventPhaseNone) {
++      const bool keep_swallowing =
++          momentum != NSEventPhaseEnded && momentum != NSEventPhaseCancelled;
++      finish_drag(keep_swallowing);
++      return true;
++    }
++    if (phase == NSEventPhaseChanged || phase == NSEventPhaseBegan ||
++        phase == NSEventPhaseStationary || phase == NSEventPhaseMayBegin) {
++      overlay_window_->MoveByScrollDragDelta(raw_dx, raw_dy);
++      return true;
++    }
++    return false;
++  }
++
++  // Swallow trailing inertial momentum from a just-finished PiP drag so
++  // the window now under the cursor never accidentally flick-scrolls.
++  if (scroll_drag_state_->swallow_momentum) {
++    if (phase == NSEventPhaseBegan || phase == NSEventPhaseMayBegin) {
++      scroll_drag_state_->swallow_momentum = false;
++    } else if (momentum != NSEventPhaseNone) {
++      if (momentum == NSEventPhaseEnded ||
++          momentum == NSEventPhaseCancelled) {
++        scroll_drag_state_->swallow_momentum = false;
++      }
++      return is_local;
++    } else {
++      scroll_drag_state_->swallow_momentum = false;
++    }
++  }
++
++  if (!is_local || scroll_drag_state_->pinch_active) {
++    return false;
++  }
++  if (phase != NSEventPhaseMayBegin && phase != NSEventPhaseBegan &&
++      phase != NSEventPhaseChanged) {
++    return false;
++  }
++
++  const NSPoint screen_pt = [NSEvent mouseLocation];
++  const NSRect frame = [pip_window frame];
++  if (!NSPointInRect(screen_pt, frame)) {
++    return false;
++  }
++  const gfx::Point local_pt(
++      static_cast<int>(screen_pt.x - frame.origin.x),
++      static_cast<int>(frame.size.height - (screen_pt.y - frame.origin.y)));
++  if (overlay_window_->ShouldIgnoreScrollDragAtPoint(local_pt)) {
++    return false;
++  }
++
++  if (phase == NSEventPhaseMayBegin) {
++    overlay_window_->BeginScrollDrag();
++    return true;
++  }
++
++  scroll_drag_state_->anchor = {screen_pt, frame.origin};
++  scroll_drag_state_->drag_active = true;
++  scroll_drag_state_->swallow_momentum = false;
++  overlay_window_->BeginScrollDrag();
++  EnsureGlobalScrollMonitor();
++  overlay_window_->MoveByScrollDragDelta(raw_dx, raw_dy);
++  return true;
++}
++
++void VideoOverlayWindowNativeWidgetMac::InitNativeWidget(
++    views::Widget::InitParams params) {
++  views::NativeWidgetMac::InitNativeWidget(std::move(params));
++  if (NSWindow* window = GetNativeWindow().GetNativeNSWindow()) {
++    [window setOpaque:NO];
++    [window setBackgroundColor:[NSColor clearColor]];
++    [window setHasShadow:YES];
++    // An unknown accessibility subrole, with the transient, all-spaces
++    // behavior below, makes tiling window managers treat PiP as a popup.
++    // A window whose subrole is standard, dialog or floating is a window of
++    // one workspace to them: they tile it, or hide it when the person goes
++    // to another workspace.
++    [window setAccessibilitySubrole:NSAccessibilityUnknownSubrole];
++    [window setAccessibilityRoleDescription:@"floating video"];
++    [window setHidesOnDeactivate:NO];
++    NSWindowCollectionBehavior behavior = [window collectionBehavior];
++    behavior &= ~NSWindowCollectionBehaviorManaged;
++    behavior |= NSWindowCollectionBehaviorTransient |
++                NSWindowCollectionBehaviorCanJoinAllSpaces |
++                NSWindowCollectionBehaviorFullScreenAuxiliary |
++                NSWindowCollectionBehaviorIgnoresCycle;
++    [window setCollectionBehavior:behavior];
++    if (NSView* content_view = [window contentView]) {
++      [content_view setWantsLayer:YES];
++      if (CALayer* layer = [content_view layer]) {
++        layer.cornerRadius = kTangentPipCornerRadius;
++        layer.cornerCurve = kCACornerCurveContinuous;
++        layer.masksToBounds = YES;
++      }
++    }
++  }
++  InstallLocalScrollMonitor();
++}
++
++void VideoOverlayWindowNativeWidgetMac::OnWindowDestroying(
++    gfx::NativeWindow window) {
++  RemoveScrollMonitors();
++  overlay_window_ = nullptr;
++  views::NativeWidgetMac::OnWindowDestroying(window);
++}
+ 
+ void VideoOverlayWindowNativeWidgetMac::PopulateCreateWindowParams(
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+index 0afdeb6..2594ab1 100644
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -57,4 +57,5 @@
+ #include "media/base/video_util.h"
+ #include "services/media_session/public/cpp/media_image_manager.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "third_party/blink/public/mojom/picture_in_picture/picture_in_picture.mojom.h"
+ #include "ui/base/hit_test.h"
+@@ -115,5 +116,6 @@ constexpr gfx::Size kOverlayViewPadding(64, 46);
+ 
+ // Size for action buttons.
+-constexpr gfx::Size kActionButtonSize(28, 28);
++constexpr gfx::Size kActionButtonSize(kPipActionSize, kPipActionSize);
++constexpr gfx::Size kSeekButtonSize(34, 34);
+ 
+ // The amount of time the seek buttons next to the play button seek.
+@@ -206,4 +208,78 @@ class GradientBackground : public views::Background {
+ };
+ 
++// TANGENT_PIP_UI_HELPERS
++class TangentPipBorderOverlayView : public views::View {
++ public:
++  TangentPipBorderOverlayView() {
++    SetCanProcessEventsWithinSubtree(false);
++    SetPaintToLayer(ui::LAYER_TEXTURED);
++    layer()->SetFillsBoundsOpaquely(false);
++    layer()->SetName("TangentPipBorderOverlayView");
++  }
++  ~TangentPipBorderOverlayView() override = default;
++
++  void OnPaint(gfx::Canvas* canvas) override {
++    gfx::RectF rect(GetLocalBounds());
++    if (rect.IsEmpty()) {
++      return;
++    }
++    rect.Inset(0.5f);
++    const SkPoint points[2] = {
++        SkPoint::Make(rect.CenterPoint().x(), rect.y()),
++        SkPoint::Make(rect.CenterPoint().x(), rect.bottom())};
++    const SkColor4f colors[3] = {
++        SkColor4f::FromColor(SkColorSetARGB(0x3D, 0xFF, 0xFF, 0xFF)),
++        SkColor4f::FromColor(SkColorSetARGB(0x18, 0xFF, 0xFF, 0xFF)),
++        SkColor4f::FromColor(SkColorSetARGB(0x12, 0xFF, 0xFF, 0xFF))};
++    const SkScalar pos[3] = {0.0f, 0.45f, 1.0f};
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setStyle(cc::PaintFlags::kStroke_Style);
++    flags.setStrokeWidth(1.0f);
++    flags.setShader(cc::PaintShader::MakeLinearGradient(
++        points, colors, pos, 3, SkTileMode::kClamp));
++    canvas->DrawRoundRect(rect, kTangentPipCornerRadius - 0.5f, flags);
++  }
++};
++
++class TangentPipOriginPillBackground : public views::Background {
++ public:
++  explicit TangentPipOriginPillBackground(views::Label* origin)
++      : origin_(origin) {}
++  ~TangentPipOriginPillBackground() override = default;
++
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    if (!origin_) {
++      return;
++    }
++    const int max_pill_w = std::max(0, view->width() - kPipHorizontalInset);
++    if (max_pill_w <= 28) {
++      return;
++    }
++    const int text_w = origin_->GetPreferredSize().width();
++    const int pill_w = std::min(max_pill_w, 28 + text_w + 14);
++    gfx::RectF pill(kPipHorizontalInset, kPipVerticalInset, pill_w,
++                    kPipActionSize);
++    constexpr float kRadius = kPipActionSize / 2.0f;
++    cc::PaintFlags fill_flags;
++    fill_flags.setAntiAlias(true);
++    fill_flags.setStyle(cc::PaintFlags::kFill_Style);
++    fill_flags.setColor(SkColorSetARGB(0x8C, 0x10, 0x11, 0x16));
++    canvas->DrawRoundRect(pill, kRadius, fill_flags);
++
++    gfx::RectF stroke = pill;
++    stroke.Inset(0.5f);
++    cc::PaintFlags rim_flags;
++    rim_flags.setAntiAlias(true);
++    rim_flags.setStyle(cc::PaintFlags::kStroke_Style);
++    rim_flags.setStrokeWidth(1.0f);
++    rim_flags.setColor(SkColorSetARGB(0x28, 0xFF, 0xFF, 0xFF));
++    canvas->DrawRoundRect(stroke, kRadius - 0.5f, rim_flags);
++  }
++
++ private:
++  raw_ptr<views::Label> origin_;
++};
++
+ }  // namespace
+ 
+@@ -354,9 +430,8 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+ 
+ #if BUILDFLAG(IS_MAC)
+-  // On Mac, we override the default native widget with our own subclass, which
+-  // allows us to get the default window styling (e.g. corner radius) even
+-  // though we're using `views::Widget::InitParams::remove_standard_frame`.
++  // TANGENT_PIP_MAC_ROUNDED_CORNERS
+   params.native_widget =
+       new VideoOverlayWindowNativeWidgetMac(overlay_window.get());
++  params.rounded_corners = gfx::RoundedCornersF(kTangentPipCornerRadius);
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+@@ -700,4 +775,172 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+ }
+ 
++// TANGENT_PIP_SCROLL_DRAG
++bool VideoOverlayWindowViews::ShouldIgnoreScrollDragAtPoint(
++    const gfx::Point& point) {
++  return live_caption_dialog_ && live_caption_dialog_->GetVisible() &&
++         GetLiveCaptionDialogBounds().Contains(point);
++}
++
++void VideoOverlayWindowViews::BeginScrollDrag() {
++  const gfx::Rect current = GetWindowBoundsInScreen();
++  scroll_drag_origin_x_ = static_cast<float>(current.x());
++  scroll_drag_origin_y_ = static_cast<float>(current.y());
++  scroll_drag_origin_valid_ = true;
++}
++
++void VideoOverlayWindowViews::ResetScrollDragRemainder() {
++  scroll_drag_origin_valid_ = false;
++}
++
++void VideoOverlayWindowViews::BeginPinchResize() {
++  pinch_start_bounds_ = GetWindowBoundsInScreen();
++  pinch_cumulative_scale_ = 1.0f;
++  UpdateMaxSize(GetWorkAreaForWindow());
++}
++
++void VideoOverlayWindowViews::ApplyPinchResizeDelta(float magnification) {
++  if (pinch_start_bounds_.IsEmpty() || magnification == 0.0f) {
++    return;
++  }
++  const float factor = std::clamp(1.0f + magnification, 0.5f, 2.0f);
++  pinch_cumulative_scale_ *= factor;
++  const float aspect =
++      !natural_size_.IsEmpty()
++          ? static_cast<float>(natural_size_.width()) /
++                static_cast<float>(natural_size_.height())
++          : static_cast<float>(pinch_start_bounds_.width()) /
++                static_cast<float>(std::max(1, pinch_start_bounds_.height()));
++  const float start_w = static_cast<float>(pinch_start_bounds_.width());
++  const float min_w = std::max(static_cast<float>(min_size_.width()),
++                               static_cast<float>(min_size_.height()) * aspect);
++  const float max_w = std::max(
++      min_w,
++      std::min(static_cast<float>(max_size_.width()),
++               static_cast<float>(max_size_.height()) * aspect));
++  const float min_scale = min_w / std::max(1.0f, start_w);
++  const float max_scale = max_w / std::max(1.0f, start_w);
++  pinch_cumulative_scale_ =
++      std::clamp(pinch_cumulative_scale_, min_scale, max_scale);
++
++  const int new_w =
++      std::max(min_size_.width(),
++               static_cast<int>(std::round(start_w * pinch_cumulative_scale_)));
++  const int new_h =
++      std::max(min_size_.height(),
++               static_cast<int>(std::round(static_cast<float>(new_w) / aspect)));
++  const gfx::Point center = pinch_start_bounds_.CenterPoint();
++  gfx::Rect proposed(center.x() - new_w / 2, center.y() - new_h / 2,
++                     new_w, new_h);
++  const gfx::Rect work_area = GetWorkAreaForWindow();
++  if (!work_area.IsEmpty()) {
++    proposed.AdjustToFit(work_area);
++  }
++  SetBounds(proposed);
++  hide_controls_timer_.Reset();
++}
++
++void VideoOverlayWindowViews::MoveByScrollDragDelta(float dx, float dy) {
++  if (dx == 0.0f && dy == 0.0f) {
++    return;
++  }
++  const gfx::Rect current = GetWindowBoundsInScreen();
++  if (!scroll_drag_origin_valid_) {
++    scroll_drag_origin_x_ = static_cast<float>(current.x());
++    scroll_drag_origin_y_ = static_cast<float>(current.y());
++    scroll_drag_origin_valid_ = true;
++  }
++  scroll_drag_origin_x_ += dx;
++  scroll_drag_origin_y_ += dy;
++  gfx::Rect proposed(static_cast<int>(std::lround(scroll_drag_origin_x_)),
++                     static_cast<int>(std::lround(scroll_drag_origin_y_)),
++                     current.width(), current.height());
++  const auto& displays = display::Screen::Get()->GetAllDisplays();
++  const gfx::Rect work_area =
++      display::Screen::Get()
++          ->GetDisplayNearestPoint(proposed.CenterPoint())
++          .work_area();
++  if (!work_area.IsEmpty()) {
++    if (displays.size() <= 1) {
++      const int min_x = work_area.x();
++      const int max_x = std::max(min_x, work_area.right() - proposed.width());
++      const int min_y = work_area.y();
++      const int max_y = std::max(min_y, work_area.bottom() - proposed.height());
++      scroll_drag_origin_x_ = std::clamp(
++          scroll_drag_origin_x_, static_cast<float>(min_x),
++          static_cast<float>(max_x));
++      scroll_drag_origin_y_ = std::clamp(
++          scroll_drag_origin_y_, static_cast<float>(min_y),
++          static_cast<float>(max_y));
++      proposed.set_x(static_cast<int>(std::lround(scroll_drag_origin_x_)));
++      proposed.set_y(static_cast<int>(std::lround(scroll_drag_origin_y_)));
++    } else {
++      bool has_left = false;
++      bool has_right = false;
++      bool has_above = false;
++      bool has_below = false;
++      for (const auto& d : displays) {
++        const gfx::Rect wa = d.work_area();
++        if (wa.x() < work_area.x()) has_left = true;
++        if (wa.right() > work_area.right()) has_right = true;
++        if (wa.y() < work_area.y()) has_above = true;
++        if (wa.bottom() > work_area.bottom()) has_below = true;
++      }
++      if (!has_left && scroll_drag_origin_x_ < static_cast<float>(work_area.x())) {
++        scroll_drag_origin_x_ = static_cast<float>(work_area.x());
++      }
++      const float max_x = static_cast<float>(work_area.right() - proposed.width());
++      if (!has_right && scroll_drag_origin_x_ > max_x) {
++        scroll_drag_origin_x_ = max_x;
++      }
++      if (!has_above && scroll_drag_origin_y_ < static_cast<float>(work_area.y())) {
++        scroll_drag_origin_y_ = static_cast<float>(work_area.y());
++      }
++      const float max_y = static_cast<float>(work_area.bottom() - proposed.height());
++      if (!has_below && scroll_drag_origin_y_ > max_y) {
++        scroll_drag_origin_y_ = max_y;
++      }
++      proposed.set_x(static_cast<int>(std::lround(scroll_drag_origin_x_)));
++      proposed.set_y(static_cast<int>(std::lround(scroll_drag_origin_y_)));
++    }
++  }
++  if (proposed.origin() != current.origin()) {
++    SetBounds(proposed);
++  }
++  hide_controls_timer_.Reset();
++}
++
++void VideoOverlayWindowViews::OnScrollEvent(ui::ScrollEvent* event) {
++  // Let the live caption dialog handle its own scroll if open under cursor.
++  if (ShouldIgnoreScrollDragAtPoint(event->location())) {
++    views::Widget::OnScrollEvent(event);
++    return;
++  }
++
++  const ui::EventMomentumPhase phase = event->momentum_phase();
++  if (phase == ui::EventMomentumPhase::MAY_BEGIN ||
++      phase == ui::EventMomentumPhase::END) {
++    ResetScrollDragRemainder();
++    if (phase == ui::EventMomentumPhase::MAY_BEGIN) {
++      event->SetHandled();
++      event->StopPropagation();
++    }
++    return;
++  }
++
++  float dx = event->x_offset();
++  float dy = event->y_offset();
++#if BUILDFLAG(IS_MAC)
++  // Always follow the physical direction of the user's two fingers.
++  if (!VideoOverlayWindowNativeWidgetMac::IsNaturalScrollDirectionEnabled()) {
++    dx = -dx;
++    dy = -dy;
++  }
++#endif  // BUILDFLAG(IS_MAC)
++
++  MoveByScrollDragDelta(dx, dy);
++  event->SetHandled();
++  event->StopPropagation();
++}
++
+ bool VideoOverlayWindowViews::ShowControlsForGestureIfNecessary(
+     ui::GestureEvent* event) {
+@@ -1109,5 +1352,6 @@ void VideoOverlayWindowViews::SetUpViews() {
+       std::u16string(), views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4,
+       gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
+-  origin->SetEnabledColor(ui::kColorSysOnSurface);
++  // TANGENT_PIP_ORIGIN_STYLE
++  origin->SetEnabledColor(SkColorSetA(SK_ColorWHITE, 0xEC));
+   origin->SetBackgroundColor(SK_ColorTRANSPARENT);
+   origin->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+@@ -1140,8 +1384,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+               },
+               base::Unretained(this)),
+-          features::IsRoundedIconsEnabled() ? vector_icons::kReplay10Icon
+-                                            : vector_icons::kReplay10OldIcon,
++          tangent::pip_icons::kSeekBack,
+           l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_REPLAY_10_TEXT));
+-  replay_10_seconds_button->SetSize(kActionButtonSize);
++  // TANGENT_PIP_SEEK_BUTTON_SIZES
++  replay_10_seconds_button->SetSize(kSeekButtonSize);
+ 
+   auto forward_10_seconds_button =
+@@ -1152,8 +1396,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+               },
+               base::Unretained(this)),
+-          features::IsRoundedIconsEnabled() ? vector_icons::kForward10Icon
+-                                            : vector_icons::kForward10OldIcon,
++          tangent::pip_icons::kSeekForward,
+           l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_FORWARD_10_TEXT));
+-  forward_10_seconds_button->SetSize(kActionButtonSize);
++  forward_10_seconds_button->SetSize(kSeekButtonSize);
+ 
+   auto previous_track_controls_view =
+@@ -1168,7 +1411,5 @@ void VideoOverlayWindowViews::SetUpViews() {
+               },
+               base::Unretained(this)),
+-          features::IsRoundedIconsEnabled()
+-              ? vector_icons::kSkipPreviousIcon
+-              : vector_icons::kSkipPreviousOldIcon,
++          tangent::pip_icons::kPrevious,
+           l10n_util::GetStringUTF16(
+               IDS_PICTURE_IN_PICTURE_PREVIOUS_TRACK_CONTROL_ACCESSIBLE_TEXT));
+@@ -1186,6 +1427,5 @@ void VideoOverlayWindowViews::SetUpViews() {
+               },
+               base::Unretained(this)),
+-          features::IsRoundedIconsEnabled() ? vector_icons::kSkipNextIcon
+-                                            : vector_icons::kSkipNextOldIcon,
++          tangent::pip_icons::kNext,
+           l10n_util::GetStringUTF16(
+               IDS_PICTURE_IN_PICTURE_NEXT_TRACK_CONTROL_ACCESSIBLE_TEXT));
+@@ -1193,12 +1433,13 @@ void VideoOverlayWindowViews::SetUpViews() {
+ 
+   // `base::Unretained()` is okay here since we own the progress view.
++  // TANGENT_PIP_PROGRESS_COLORS
+   auto progress_view =
+       std::make_unique<global_media_controls::MediaProgressView>(
+           /*use_squiggly_line=*/false,
+-          /*playing_foreground_color_id=*/ui::kColorSysPrimary,
+-          /*playing_background_color_id=*/ui::kColorSysStateDisabled,
+-          /*paused_foreground_color_id=*/ui::kColorSysStateDisabled,
+-          /*paused_background_color_id=*/ui::kColorSysStateDisabled,
+-          /*focus_ring_color_id=*/ui::kColorSysStateFocusRing,
++          /*playing_foreground_color_id=*/kColorPipWindowForeground,
++          /*playing_background_color_id=*/kColorPipWindowForegroundInactive,
++          /*paused_foreground_color_id=*/kColorPipWindowForeground,
++          /*paused_background_color_id=*/kColorPipWindowForegroundInactive,
++          /*focus_ring_color_id=*/kColorPipWindowForeground,
+           /*drag_state_change_callback=*/
+           base::BindRepeating(
+@@ -1221,5 +1462,6 @@ void VideoOverlayWindowViews::SetUpViews() {
+                                                   views::style::CONTEXT_LABEL,
+                                                   views::style::STYLE_BODY_4);
+-  timestamp->SetEnabledColor(ui::kColorSysOnSurfaceSubtle);
++  // TANGENT_PIP_TIMESTAMP_AND_LIVE
++  timestamp->SetEnabledColor(SkColorSetA(SK_ColorWHITE, 0xCC));
+   timestamp->SetBackgroundColor(SK_ColorTRANSPARENT);
+   timestamp->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+@@ -1228,8 +1470,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+       l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_LIVE_STATUS_TEXT),
+       views::style::CONTEXT_LABEL, views::style::STYLE_CAPTION_BOLD);
+-  live_status->SetEnabledColor(ui::kColorSysTonalContainer);
+-  live_status->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 4)));
+-  live_status->SetBackground(
+-      views::CreateRoundedRectBackground(ui::kColorSysOnTonalContainer, 4));
++  live_status->SetEnabledColor(SK_ColorWHITE);
++  live_status->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, 6)));
++  live_status->SetBackground(views::CreateRoundedRectBackground(
++      SkColorSetARGB(0xE0, 0xEF, 0x44, 0x44), 6));
+   live_status->SetVisible(false);
+ 
+@@ -1349,9 +1591,13 @@ void VideoOverlayWindowViews::SetUpViews() {
+       std::move(vc_controls_container_view));
+ 
+-  // Initialize the favicon view with the default icon.
++  // TANGENT_PIP_ORIGIN_PILL_ATTACH
+   favicon_view_ = title_view_->AddChildView(std::move(favicon_view));
+   UpdateFavicon(gfx::ImageSkia());
+ 
+   origin_ = title_view_->AddChildView(std::move(origin));
++  title_view_->SetBackground(
++      std::make_unique<TangentPipOriginPillBackground>(origin_));
++  border_overlay_view_ = AddChildView(
++      &view_holder_, std::make_unique<TangentPipBorderOverlayView>());
+ 
+   minimize_button_ =
+@@ -1412,7 +1658,13 @@ void VideoOverlayWindowViews::OnRootViewReady() {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++  // TANGENT_PIP_ROOT_ROUNDING
+   GetRootView()->SetPaintToLayer(ui::LAYER_TEXTURED);
+   GetRootView()->layer()->SetName("VideoOverlayWindowViews:RootView");
+   GetRootView()->layer()->SetMasksToBounds(true);
++#if BUILDFLAG(IS_MAC)
++  GetRootView()->layer()->SetRoundedCornerRadius(
++      gfx::RoundedCornersF(kTangentPipCornerRadius));
++  GetRootView()->layer()->SetIsFastRoundedCorner(true);
++#endif  // BUILDFLAG(IS_MAC)
+ 
+   views::View* const contents_view = GetContentsView();
+@@ -1469,6 +1721,11 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
+ 
+   // Update the surface layer bounds to scale with window size changes.
++  // TANGENT_PIP_BORDER_BOUNDS
+   window_background_view_->SetBoundsRect(
+       gfx::Rect(gfx::Point(0, 0), GetBounds().size()));
++  if (border_overlay_view_) {
++    border_overlay_view_->SetBoundsRect(
++        gfx::Rect(gfx::Point(0, 0), GetBounds().size()));
++  }
+   video_view_->SetBoundsRect(video_bounds);
+   video_view_->layer()->AsSurface()->SetSurfaceSize(video_bounds.size());
+@@ -1498,21 +1755,20 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ #endif
+ 
+-  constexpr int kTopControlsHeight = 34;
+-  constexpr int kBottomControlsHeight = 64;
+-  constexpr int kTopScrimHeight = 160;
+-  constexpr int kBottomScrimHeight = 160;
+-  constexpr int kFaviconLeftMargin = 8;
+-  constexpr int kFaviconTopMargin = 5;
++  // TANGENT_PIP_LAYOUT_METRICS
++  constexpr int kTopControlsHeight = 44;
++  constexpr int kBottomControlsHeight = 70;
++  constexpr int kTopScrimHeight = 76;
++  constexpr int kBottomScrimHeight = 96;
++  constexpr int kFaviconLeftMargin = 16;
++  constexpr int kFaviconTopMargin =
++      kPipVerticalInset + (kPipActionSize - kFaviconSize.height()) / 2;
+   constexpr int kFaviconRightMargin = 4;
+-  constexpr int kOriginTopMargin = 5;
+-  constexpr int kOriginHeight = 24;
+-  constexpr int kOriginRightMargin = 80;
+-  constexpr int kProgressBarHeight = 26;
+-  constexpr int kCenterControlMargin = 16;
+-  constexpr int kBottomControlsHorizontalMargin = 12;
+-  constexpr int kBottomControlsVerticalMargin = 4;
+-  constexpr int kTimestampHorizontalMargin = 16;
+-  constexpr int kTimestampVerticalMargin = 10;
++  constexpr int kOriginHeight = kFaviconSize.height();
++  constexpr int kOriginRightMargin = PipActionRightInset(3);
++  constexpr int kCenterControlMargin = 18;
++  constexpr int kTimestampHorizontalMargin = 18;
+   constexpr int kTimestampHeight = 16;
++  constexpr int kTimestampVerticalMargin =
++      kPipVerticalInset + (kPipActionSize - kTimestampHeight) / 2;
+ 
+   gfx::Rect bounds = GetBounds();
+@@ -1530,14 +1786,4 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+       bounds.width(), kBottomControlsHeight);
+ 
+-  // The rest of the vertical space is used for the middle controls area.
+-  gfx::Rect middle_controls_bounds = gfx::BoundingRect(
+-      top_controls_bounds.bottom_left(), bottom_controls_bounds.top_right());
+-
+-  // For video conferencing controls there are no bottom controls, so we center
+-  // the middle vc controls given the height of the top controls.
+-  gfx::Rect vc_middle_controls_bounds(
+-      top_controls_bounds.bottom_left(),
+-      {bounds.width(), bounds.height() - (2 * top_controls_bounds.height())});
+-
+   // TODO(crbug.com/433972713): Set to default behavior once fix is confirmed.
+   if (base::FeatureList::IsEnabled(
+@@ -1546,5 +1792,5 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+         {top_controls_bounds.x(), top_controls_bounds.y(),
+          top_controls_bounds.width() - kOriginRightMargin,
+-         kFaviconTopMargin + kFaviconSize.height()});
++         kPipVerticalInset + kPipActionSize});
+   } else {
+     title_view_->SetSize(bounds.size());
+@@ -1568,5 +1814,5 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ 
+   gfx::Point origin_position(favicon_view_bounds.right() + kFaviconRightMargin,
+-                             kOriginTopMargin);
++                             kFaviconTopMargin);
+   origin_->SetPosition(origin_position);
+   origin_->SetSize(
+@@ -1580,22 +1826,23 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+                                    show_toggle_microphone_button_ ||
+                                    show_hang_up_button_;
+-  gfx::Rect effective_middle_controls_bounds =
+-      showing_vc_controls ? vc_middle_controls_bounds : middle_controls_bounds;
+-
+-  // Positioning of the middle row of controls.
+-  const gfx::Point center_control_position(
+-      effective_middle_controls_bounds.CenterPoint().x() -
+-          kCenterButtonSize / 2,
+-      effective_middle_controls_bounds.CenterPoint().y() -
+-          kCenterButtonSize / 2);
++  // Center on the video. In compact windows leave the progress bar's hit
++  // area clear, even when the seek controls are temporarily hidden.
++  gfx::Point center = bounds.CenterPoint();
++  if (!showing_vc_controls) {
++    const int progress_top = bottom_controls_bounds.y() + kPipVerticalInset;
++    center.set_y(std::min(center.y(), progress_top - kCenterButtonSize / 2 - 2));
++  }
++  const gfx::Point center_control_position(center.x() - kCenterButtonSize / 2,
++                                           center.y() - kCenterButtonSize / 2);
++  // Hidden buttons have empty bounds until SetVisible restores their size.
++  const gfx::Size flank_size =
++      showing_vc_controls ? kActionButtonSize : kSeekButtonSize;
++  const int flank_y = center.y() - flank_size.height() / 2;
+   const gfx::Point center_left_control_position(
+-      center_control_position.x() - kCenterControlMargin -
+-          kActionButtonSize.width(),
+-      effective_middle_controls_bounds.CenterPoint().y() -
+-          kActionButtonSize.height() / 2);
++      center_control_position.x() - kCenterControlMargin - flank_size.width(),
++      flank_y);
+   const gfx::Point center_right_control_position(
+       center_control_position.x() + kCenterButtonSize + kCenterControlMargin,
+-      effective_middle_controls_bounds.CenterPoint().y() -
+-          kActionButtonSize.height() / 2);
++      flank_y);
+ 
+   // If any VC control is visible, then we will hide the playback controls
+@@ -1622,10 +1869,10 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // edges of the bottom controls area.
+   previous_track_controls_view_->SetPosition(
+-      {bottom_controls_bounds.x() + kBottomControlsHorizontalMargin,
+-       bottom_controls_bounds.y() + kBottomControlsVerticalMargin});
++      {bottom_controls_bounds.x() + kPipHorizontalInset,
++       bottom_controls_bounds.y() + kPipVerticalInset});
+   next_track_controls_view_->SetPosition(
+       {bottom_controls_bounds.x() + bottom_controls_bounds.width() -
+-           (kBottomControlsHorizontalMargin + kActionButtonSize.width()),
+-       bottom_controls_bounds.y() + kBottomControlsVerticalMargin});
++           (kPipHorizontalInset + kActionButtonSize.width()),
++       bottom_controls_bounds.y() + kPipVerticalInset});
+ 
+   // The previous and next track buttons are always both visible if at least
+@@ -1646,14 +1893,14 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // position of the progress view.
+   constexpr int kPreviousNextTrackWidthPlusHorizontalMargins =
+-      kBottomControlsHorizontalMargin + kActionButtonSize.width();
++      kPipHorizontalInset + kActionButtonSize.width();
+   const int used_horizontal_space_left_of_progress_bar =
+       should_show_prev_next ? kPreviousNextTrackWidthPlusHorizontalMargins
+-                            : kBottomControlsHorizontalMargin;
++                            : kPipHorizontalInset;
+   progress_view_->SetPosition(
+       {bottom_controls_bounds.x() + used_horizontal_space_left_of_progress_bar,
+-       bottom_controls_bounds.y() + kBottomControlsVerticalMargin});
++       bottom_controls_bounds.y() + kPipVerticalInset});
+   progress_view_->SetSize(
+       {bounds.width() - (2 * used_horizontal_space_left_of_progress_bar),
+-       kProgressBarHeight});
++       kPipActionSize});
+ 
+   gfx::Point timestamp_position(
+@@ -1676,7 +1923,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ 
+   gfx::Rect live_caption_button_bounds(
+-      bottom_controls_bounds.right() - kBottomControlsHorizontalMargin -
++      bottom_controls_bounds.right() - kPipHorizontalInset -
+           kActionButtonSize.width(),
+-      bottom_controls_bounds.bottom() - kBottomControlsVerticalMargin -
++      bottom_controls_bounds.bottom() - kPipVerticalInset -
+           kActionButtonSize.height(),
+       live_caption_button_->width(), live_caption_button_->height());
+@@ -1684,7 +1931,9 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   live_caption_button_->SetPosition(live_caption_button_bounds.origin());
+ 
++  // TANGENT_PIP_MUTE_SPACING
+   if (toggle_mute_button_) {
+     toggle_mute_button_->SetPosition(
+-        {live_caption_button_bounds.x() - kActionButtonSize.width() - 4,
++        {live_caption_button_bounds.x() - kActionButtonSize.width() -
++             kPipActionSpacing,
+          live_caption_button_bounds.y()});
+   }
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.h b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+index 222a516..c01c1b4 100644
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -126,6 +126,14 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+   void OnNativeWidgetSizeChanged(const gfx::Size& new_size) override;
+   void OnKeyEvent(ui::KeyEvent* event) override;
++  // TANGENT_PIP_SCROLL_EVENT_H
+   void OnMouseEvent(ui::MouseEvent* event) override;
++  void OnScrollEvent(ui::ScrollEvent* event) override;
+   void OnGestureEvent(ui::GestureEvent* event) override;
++  bool ShouldIgnoreScrollDragAtPoint(const gfx::Point& point);
++  void BeginScrollDrag();
++  void MoveByScrollDragDelta(float dx, float dy);
++  void ResetScrollDragRemainder();
++  void BeginPinchResize();
++  void ApplyPinchResizeDelta(float magnification);
+ 
+   // display::DisplayObserver:
+@@ -502,5 +510,12 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+   raw_ptr<OverlayWindowLiveCaptionDialog> live_caption_dialog_ = nullptr;
+   raw_ptr<AutoPipSettingOverlayView> overlay_view_ = nullptr;
++  // TANGENT_PIP_MEMBERS_H
+   raw_ptr<views::View> title_view_ = nullptr;
++  raw_ptr<views::View> border_overlay_view_ = nullptr;
++  float scroll_drag_origin_x_ = 0.0f;
++  float scroll_drag_origin_y_ = 0.0f;
++  bool scroll_drag_origin_valid_ = false;
++  gfx::Rect pinch_start_bounds_;
++  float pinch_cumulative_scale_ = 1.0f;
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+diff --git a/content/browser/media/media_web_contents_observer.cc b/content/browser/media/media_web_contents_observer.cc
+index e45e369..2b40438 100644
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -81,4 +81,5 @@ class MediaWebContentsObserver::PlayerInfo {
+ 
+   void set_muted(bool muted) { muted_ = muted; }
++  bool muted() const { return muted_; }
+ 
+   bool is_playing() const { return is_playing_; }
+@@ -372,4 +373,10 @@ int MediaWebContentsObserver::GetCurrentlyPlayingVideoCount() const {
+ }
+ 
++bool MediaWebContentsObserver::IsPlayerMuted(
++    const MediaPlayerId& player_id) const {
++  const PlayerInfo* player = GetPlayerInfo(player_id);
++  return player && player->muted();
++}
++
+ bool MediaWebContentsObserver::IsPlayerActive(
+     const MediaPlayerId& player_id) const {
+@@ -432,4 +439,8 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+     OnMutedStatusChanged(bool muted) {
++  // Observers may synchronously read the addressed player's mute state.
++  if (PlayerInfo* player = GetPlayerInfo()) {
++    player->set_muted(muted);
++  }
+   media_web_contents_observer_->web_contents_impl()->MediaMutedStatusChanged(
+       media_player_id_, muted);
+@@ -438,10 +449,7 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+       ->OnMediaMutedStatusChanged(media_player_id_, muted);
+ 
+-  PlayerInfo* player_info = GetPlayerInfo();
+-  if (!player_info)
+-    return;
+-
+-  player_info->set_muted(muted);
+-  NotifyAudioStreamMonitorIfNeeded();
++  if (GetPlayerInfo()) {
++    NotifyAudioStreamMonitorIfNeeded();
++  }
+ }
+ 
+diff --git a/content/browser/media/media_web_contents_observer.h b/content/browser/media/media_web_contents_observer.h
+index e6395d6..bf89f03 100644
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -155,4 +155,5 @@ class CONTENT_EXPORT MediaWebContentsObserver
+   // Returns whether or not the given player id is active.
+   bool IsPlayerActive(const MediaPlayerId& player_id) const;
++  bool IsPlayerMuted(const MediaPlayerId& player_id) const;
+ 
+   bool has_audio_wake_lock_for_testing() const {
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index 60cf783..376758c 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -474,5 +474,7 @@ void VideoPictureInPictureWindowControllerImpl::RequestMute(bool mute) {
+ 
+ bool VideoPictureInPictureWindowControllerImpl::GetMuteStatus() {
+-  return MediaSessionImpl::Get(web_contents())->GetMuteStatus();
++  return active_session_ && active_session_->player_id() &&
++         GetWebContentsImpl()->media_web_contents_observer()->IsPlayerMuted(
++             *active_session_->player_id());
+ }
+ 
+diff --git a/content/public/browser/media_session_player_observer.h b/content/public/browser/media_session_player_observer.h
+index 3dfda5d..890a47a 100644
+--- a/content/public/browser/media_session_player_observer.h
++++ b/content/public/browser/media_session_player_observer.h
+@@ -66,4 +66,7 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+                                 const std::string& raw_device_id) {}
+ 
++  // The mute state of the same player addressed by OnSetMute.
++  virtual bool IsMuted(int player_id) const;
++
+   // The given |player_id| has been requested to mute or unmute.
+   virtual void OnSetMute(int player_id, bool mute) {}
+diff --git a/content/browser/media/session/media_session_controller.h b/content/browser/media/session/media_session_controller.h
+index 7c1e9e9..300902c 100644
+--- a/content/browser/media/session/media_session_controller.h
++++ b/content/browser/media/session/media_session_controller.h
+@@ -72,4 +72,5 @@ class CONTENT_EXPORT MediaSessionController
+   void OnSetAudioSinkId(int player_id,
+                         const std::string& raw_device_id) override;
++  bool IsMuted(int player_id) const override;
+   void OnSetMute(int player_id, bool mute) override;
+   void OnRequestMediaRemoting(int player_id) override;
+diff --git a/content/browser/media/session/media_session_controller.cc b/content/browser/media/session/media_session_controller.cc
+index 6bc8cbb..6ac20d1 100644
+--- a/content/browser/media/session/media_session_controller.cc
++++ b/content/browser/media/session/media_session_controller.cc
+@@ -147,10 +147,15 @@ void MediaSessionController::OnHashedSinkIdReceived(
+ }
+ 
+-void MediaSessionController::OnSetMute(int player_id, bool mute) {
++bool MediaSessionController::IsMuted(int player_id) const {
+   CHECK_EQ(player_id_, player_id, base::NotFatalUntil::M160);
++  return web_contents_->media_web_contents_observer()->IsPlayerMuted(id_);
++}
+ 
+-  web_contents_->media_web_contents_observer()
+-      ->GetMediaPlayerRemote(id_)
+-      ->RequestMute(mute);
++void MediaSessionController::OnSetMute(int player_id, bool mute) {
++  CHECK_EQ(player_id_, player_id, base::NotFatalUntil::M160);
++  auto* observer = web_contents_->media_web_contents_observer();
++  if (observer->IsMediaPlayerRemoteAvailable(id_)) {
++    observer->GetMediaPlayerRemote(id_)->RequestMute(mute);
++  }
+ }
+ 
+diff --git a/content/browser/media/session/media_session_impl.h b/content/browser/media/session/media_session_impl.h
+index 41ef57c..2dd1ac0 100644
+--- a/content/browser/media/session/media_session_impl.h
++++ b/content/browser/media/session/media_session_impl.h
+@@ -347,7 +347,4 @@ class MediaSessionImpl : public MediaSession,
+   void OnMediaMutedStatusChanged(bool mute);
+ 
+-  // Returns the current mute status of the media session.
+-  bool GetMuteStatus() const { return is_muted_; }
+-
+   void OnPictureInPictureAvailabilityChanged();
+ 
+@@ -433,4 +430,6 @@ class MediaSessionImpl : public MediaSession,
+   };
+ 
++  const PlayerIdentifier* GetMuteTarget() const;
++
+   CONTENT_EXPORT explicit MediaSessionImpl(WebContents* web_contents);
+ 
+@@ -665,6 +664,4 @@ class MediaSessionImpl : public MediaSession,
+   bool focused_ = false;
+ 
+-  bool is_muted_ = false;
+-
+   // Used to persist audio device selection between navigations on the same
+   // origin.
+diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
+index 2ceba89..ec3230f 100644
+--- a/content/browser/media/session/media_session_impl.cc
++++ b/content/browser/media/session/media_session_impl.cc
+@@ -1191,5 +1191,7 @@ MediaSessionImpl::GetMediaSessionInfoSync() {
+   }
+ 
+-  info->muted = is_muted_;
++  if (const auto* target = GetMuteTarget()) {
++    info->muted = target->observer->IsMuted(target->player_id);
++  }
+   info->has_presentation = has_presentation_;
+ 
+@@ -1410,13 +1412,38 @@ void MediaSessionImpl::Raise() {
+ }
+ 
++const MediaSessionImpl::PlayerIdentifier* MediaSessionImpl::GetMuteTarget()
++    const {
++  // Match the frame supplying the session metadata. A single video takes
++  // precedence over accompanying audio. Never guess between two videos or
++  // between two audio-only players.
++  const PlayerIdentifier* video = nullptr;
++  const PlayerIdentifier* audio = nullptr;
++  bool multiple_audio = false;
++  for (const auto& entry : normal_players_) {
++    const auto& player = entry.first;
++    if (routed_service_ && player.observer->render_frame_host() !=
++                               routed_service_->GetRenderFrameHost()) {
++      continue;
++    }
++    if (!player.observer->HasAudio(player.player_id)) {
++      continue;
++    }
++    if (player.observer->HasVideo(player.player_id)) {
++      if (video) {
++        return nullptr;
++      }
++      video = &player;
++    } else {
++      multiple_audio = audio != nullptr;
++      audio = &player;
++    }
++  }
++  return video ? video : (multiple_audio ? nullptr : audio);
++}
++
+ void MediaSessionImpl::SetMute(bool mute) {
+-  // The SetMute action should only be available when there is one normal
+-  // player, though due to the asynchronous nature of mojo, we may no longer
+-  // have 1 normal player. In that case, just return.
+-  if (normal_players_.size() != 1u) {
+-    return;
++  if (const auto* target = GetMuteTarget()) {
++    target->observer->OnSetMute(target->player_id, mute);
+   }
+-  normal_players_.begin()->first.observer->OnSetMute(
+-      normal_players_.begin()->first.player_id, mute);
+ }
+ 
+@@ -1836,5 +1863,4 @@ RenderFrameHost* MediaSessionImpl::ComputeFrameForRouting(bool ensure_service) {
+ 
+ void MediaSessionImpl::OnMediaMutedStatusChanged(bool mute) {
+-  is_muted_ = mute;
+   RebuildAndNotifyMediaSessionInfoChanged();
+ }
+@@ -1923,4 +1949,7 @@ void MediaSessionImpl::RebuildAndNotifyActionsChanged() {
+     actions.insert(media_session::mojom::MediaSessionAction::kPause);
+     actions.insert(media_session::mojom::MediaSessionAction::kStop);
++    if (GetMuteTarget()) {
++      actions.insert(media_session::mojom::MediaSessionAction::kSetMute);
++    }
+ 
+     // Support seeking as long as this isn't live media.
+diff --git a/content/public/browser/media_session_player_observer.cc b/content/public/browser/media_session_player_observer.cc
+index 9e38398..f42b228 100644
+--- a/content/public/browser/media_session_player_observer.cc
++++ b/content/public/browser/media_session_player_observer.cc
+@@ -45,4 +45,8 @@ bool MediaSessionPlayerObserver::HasVideo(int player_id) const {
+ }
+ 
++bool MediaSessionPlayerObserver::IsMuted(int player_id) const {
++  return false;
++}
++
+ bool MediaSessionPlayerObserver::IsPaused(int player_id) const {
+   return false;
+diff --git a/chrome/browser/ui/views/overlay/toggle_mute_button.cc b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
+index 9079ca6..81a7d81 100644
+--- a/chrome/browser/ui/views/overlay/toggle_mute_button.cc
++++ b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
+@@ -8,9 +8,8 @@
+ #include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ 
+ ToggleMuteButton::ToggleMuteButton(PressedCallback callback)
+@@ -37,11 +36,6 @@ void ToggleMuteButton::UpdateImageAndTooltipText() {
+   }
+ 
+-  const auto& icon = is_muted_
+-                         ? features::IsRoundedIconsEnabled()
+-                               ? vector_icons::kVolumeOffIcon
+-                               : vector_icons::kVolumeOffChromeRefreshOldIcon
+-                     : features::IsRoundedIconsEnabled()
+-                         ? vector_icons::kVolumeUpIcon
+-                         : vector_icons::kVolumeUpChromeRefreshOldIcon;
++  const auto& icon =
++      is_muted_ ? tangent::pip_icons::kMuted : tangent::pip_icons::kVolume;
+ 
+   auto text = is_muted_ ? IDS_PICTURE_IN_PICTURE_UNMUTE_TEXT
+diff --git a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
+index 18ea309..f5373b8 100644
+--- a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
++++ b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
+@@ -6,8 +6,7 @@
+ 
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/animation/ink_drop.h"
+@@ -17,7 +16,5 @@ OverlayWindowLiveCaptionButton::OverlayWindowLiveCaptionButton(
+     : SimpleOverlayWindowImageButton(
+           std::move(callback),
+-          features::IsRoundedIconsEnabled()
+-              ? vector_icons::kSubtitlesIcon
+-              : vector_icons::kLiveCaptionOnOldIcon,
++          tangent::pip_icons::kCaptions,
+           l10n_util::GetStringUTF16(
+               IDS_PICTURE_IN_PICTURE_LIVE_CAPTION_CONTROL_TEXT)) {}

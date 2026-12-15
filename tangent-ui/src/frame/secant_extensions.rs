@@ -245,13 +245,13 @@ fn icon_action_button(
     let styled = if active {
         raised(base, craft)
             .hover(move |s| s.fill(c.plate_hover))
-            .pressed(move |s| s.fill(c.plate_press).scale(0.96))
+            .press_scale(0.96).pressed(move |s| s.fill(c.plate_press))
     } else {
         base.fill(c.wash.rest)
             .hairline(c.wash.rim)
             .border_place(BorderPlace::Inside)
             .hover(move |s| s.fill(c.wash.hover))
-            .pressed(move |s| s.fill(c.wash.press).scale(0.96))
+            .press_scale(0.96).pressed(move |s| s.fill(c.wash.press))
     };
     styled.animate_look(motion::SNAPPY)
 }
@@ -302,10 +302,11 @@ fn badge_pill(craft: &Craft, label: &str, accent: bool) -> El {
         .radius(5.0)
         .squircle()
         .align(Align::Center)
+        .justify(Justify::Center)
         .fill(fill)
         .hairline(craft.wash.rim)
         .border_place(BorderPlace::Inside)
-        .child(text(label).font_size(10.5).weight(550.0).ink(if accent { Ink::Quiet } else { Ink::Faint }))
+        .child(text(label).font_size(10.5).line_height(1.0).weight(550.0).ink(if accent { Ink::Quiet } else { Ink::Faint }))
         .decorative()
 }
 
@@ -379,7 +380,7 @@ fn extension_card(
     let top_row = row()
         .fill_width()
         .gap(12.0)
-        .align(Align::Start)
+        .align(Align::Center)
         .child(extension_icon(craft, ext))
         .child(identity)
         .child(toggle);
@@ -501,6 +502,13 @@ fn extension_card(
         .child(row().gap(6.0).align(Align::Center).child(details_btn).children(remove_btn))
         .child(row().gap(6.0).align(Align::Center).children(pin_btn).children(reload_btn));
 
+    let upper = column()
+        .fill_width()
+        .grow()
+        .gap(12.0)
+        .child(top_row)
+        .children(dev_id_row);
+
     glass(
         column()
             .key(format!("ext-card-{id}"))
@@ -510,9 +518,7 @@ fn extension_card(
             .squircle()
             .role(Role::Group)
             .label(display_name)
-            .child(top_row)
-            .children(dev_id_row)
-            .child(el().grow())
+            .child(upper)
             .child(card_rule(craft))
             .child(footer),
         craft,
@@ -725,13 +731,18 @@ fn rail(
                 .child(
                     text(which.title())
                         .font_size(13.0)
-                        .weight(if on { 600.0 } else { 450.0 })
+                        .weight(500.0)
                         .ink(ink)
                         .grow()
                         .min_width(0.0)
                         .truncate(),
                 )
-                .child(text(count.to_string()).font_size(11.5).weight(500.0).ink(Ink::Faint))
+                .child(
+                    text(count.to_string())
+                        .font_size(11.5)
+                        .weight(500.0)
+                        .ink(if on { Ink::Quiet } else { Ink::Faint }),
+                )
         };
         let mut item = stack()
             .key(format!("extensions-nav-{}", which.slug()))

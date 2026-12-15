@@ -5,6 +5,9 @@
 // BrowserView constructs its real member-function map from this list, while
 // the boundary test projects only the event names.
 
+TANGENT_GPUI_EVENT_HANDLER(kOnboardingImport, OnEventOnboardingImport)
+TANGENT_GPUI_EVENT_HANDLER(kOnboardingPresented, OnEventOnboardingPresented)
+TANGENT_GPUI_EVENT_HANDLER(kOnboardingFinished, OnEventOnboardingFinished)
 TANGENT_GPUI_EVENT_HANDLER(kKeyboardClaimChanged, OnEventKeyboardClaimChanged)
 TANGENT_GPUI_EVENT_HANDLER(kPaletteClosed, OnEventPaletteClosed)
 TANGENT_GPUI_EVENT_HANDLER(kChromeFocusReleased, OnEventChromeFocusReleased)
@@ -24,6 +27,10 @@ TANGENT_GPUI_EVENT_HANDLER(kProfileCreationSheetOpened,
                            OnEventProfileCreationSheetOpened)
 TANGENT_GPUI_EVENT_HANDLER(kProfileCreationSheetClosed,
                            OnEventProfileCreationSheetClosed)
+TANGENT_GPUI_EVENT_HANDLER(kProfileCreate, OnEventProfileCreate)
+TANGENT_GPUI_EVENT_HANDLER(kProfileRename, OnEventProfileRename)
+TANGENT_GPUI_EVENT_HANDLER(kProfileDelete, OnEventProfileDelete)
+TANGENT_GPUI_EVENT_HANDLER(kSpaceProfileSet, OnEventSpaceProfileSet)
 TANGENT_GPUI_EVENT_HANDLER(kSpaceMenuRequested, OnEventSpaceMenuRequested)
 TANGENT_GPUI_EVENT_HANDLER(kTabSaveRequested, OnEventTabSaveRequested)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabActivated, OnEventSavedTabActivated)
@@ -63,6 +70,7 @@ TANGENT_GPUI_EVENT_HANDLER(kTransientUiClosed, OnEventTransientUiClosed)
 TANGENT_GPUI_EVENT_HANDLER(kSiteMenuGlass, OnEventSiteMenuGlass)
 TANGENT_GPUI_EVENT_HANDLER(kThemeBackdrop, OnEventThemeBackdrop)
 TANGENT_GPUI_EVENT_HANDLER(kNavigate, OnEventNavigate)
+TANGENT_GPUI_EVENT_HANDLER(kSearchClipboardImage, OnEventSearchClipboardImage)
 TANGENT_GPUI_EVENT_HANDLER(kNavBack, OnEventNavBack)
 TANGENT_GPUI_EVENT_HANDLER(kNavForward, OnEventNavForward)
 TANGENT_GPUI_EVENT_HANDLER(kNavReload, OnEventNavReload)
@@ -89,6 +97,8 @@ TANGENT_GPUI_EVENT_HANDLER(kTabMuteToggled, OnEventTabMuteToggled)
 TANGENT_GPUI_EVENT_HANDLER(kSplitCreate, OnEventSplitCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSplitClose, OnEventSplitClose)
 TANGENT_GPUI_EVENT_HANDLER(kSplitRatioCommitted, OnEventSplitRatioCommitted)
+TANGENT_GPUI_EVENT_HANDLER(kSplitPaneDropped, OnEventSplitPaneDropped)
+TANGENT_GPUI_EVENT_HANDLER(kSavedSplitPaneDropped, OnEventSavedSplitPaneDropped)
 TANGENT_GPUI_EVENT_HANDLER(kSplitSwap, OnEventSplitSwap)
 TANGENT_GPUI_EVENT_HANDLER(kSplitOpenUrl, OnEventSplitOpenUrl)
 TANGENT_GPUI_EVENT_HANDLER(kSplitSetLayout, OnEventSplitSetLayout)
@@ -106,6 +116,10 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupPlaced, OnEventExtensionPopupPlaced)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPopupDismissed,
                            OnEventExtensionPopupDismissed)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionSidePanelClosed,
+                           OnEventExtensionSidePanelClosed)
+TANGENT_GPUI_EVENT_HANDLER(kExtensionSidePanelResized,
+                           OnEventExtensionSidePanelResized)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)
@@ -128,6 +142,8 @@ TANGENT_GPUI_EVENT_HANDLER(kDownloadsOpen, OnEventDownloadsOpen)
 TANGENT_GPUI_EVENT_HANDLER(kDownloadsRemove, OnEventDownloadsRemove)
 TANGENT_GPUI_EVENT_HANDLER(kDownloadsShowMore, OnEventDownloadsShowMore)
 TANGENT_GPUI_EVENT_HANDLER(kDownloadsCommand, OnEventDownloadsCommand)
+TANGENT_GPUI_EVENT_HANDLER(kSplitPreview, OnEventSplitPreview)
+TANGENT_GPUI_EVENT_HANDLER(kTranslatePage, OnEventTranslatePage)
 TANGENT_GPUI_EVENT_HANDLER(kPipToggle, OnEventPipToggle)
 TANGENT_GPUI_EVENT_HANDLER(kWindowDragZones, OnEventWindowDragZones)
 TANGENT_GPUI_EVENT_HANDLER(kSurfaceAction, OnEventSurfaceAction)
@@ -135,3 +151,4 @@ TANGENT_GPUI_EVENT_HANDLER(kInputClaims, OnEventInputClaims)
 TANGENT_GPUI_EVENT_HANDLER(kPageEngineRequested, OnEventPageEngineRequested)
 TANGENT_GPUI_EVENT_HANDLER(kWebkitOriginRemembered,
                            OnEventWebkitOriginRemembered)
+TANGENT_GPUI_EVENT_HANDLER(kBrowserSettingAction, OnEventBrowserSettingAction)

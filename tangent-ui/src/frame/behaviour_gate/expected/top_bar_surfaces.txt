@@ -39,11 +39,14 @@ step 1: command NewTab
   focus TextInput "Search or enter address"
 step 2: key g
   took key true
+  event {"type":"palette_query","input":"g","generation":1}
 step 3: key o
   took key true
+  event {"type":"palette_query","input":"go","generation":2}
 step 4: key enter
   took key true
   event {"type":"navigate","target":"new_tab","input":"go"}
+  event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
   focus Window
 step 5: host: a page opens

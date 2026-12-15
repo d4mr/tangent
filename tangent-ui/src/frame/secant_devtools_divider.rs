@@ -148,20 +148,55 @@ pub(crate) const SPLIT_DIVIDER_LABEL: &str = "Resize split";
 pub(crate) const SPLIT_NUDGE: f32 = 0.01;
 pub(crate) const SPLIT_NUDGE_SHIFT: f32 = 0.04;
 
-/// The split divider, as the layout places it: the 8pt gap between the
-/// panes from the bars' top to the pages' bottom, the frame showing
-/// through, a 3×36 grip centred in it.
+/// Both a split and a docked extension separate two cards with a
+/// persistent grip. The owning window supplies the drag state.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CardDivider {
+    rect: (f32, f32, f32, f32),
+    stacked: bool,
+    pub dragging: bool,
+    rest: Hsla,
+    lit: Hsla,
+}
+
+impl CardDivider {
+    pub(super) fn new(rect: (f32, f32, f32, f32), stacked: bool, dragging: bool, theme: &Theme) -> Self {
+        Self { rect, stacked, dragging, rest: theme.border_strong, lit: theme.text_muted }
+    }
+
+    pub(super) fn handle(&self, key: &'static str, label: &'static str) -> El {
+        let (x, y, w, h) = self.rect;
+        let (grip_w, grip_h) = if self.stacked { (36.0, 3.0) } else { (3.0, 36.0) };
+        let lit = paint(self.lit);
+        let grip = el()
+            .key("divider-grip")
+            .size(grip_w, grip_h)
+            .radius(1.5)
+            .fill(paint(if self.dragging { self.lit } else { self.rest }))
+            .group_hover(key, move |s| s.fill(lit.clone()))
+            .animate_look(secant::motion::SNAPPY)
+            .decorative();
+        row()
+            .key(key)
+            .left(x)
+            .top(y)
+            .size(w, h)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .group(key)
+            .role(Role::Separator)
+            .label(label)
+            .focusable()
+            .cursor(if self.stacked { Cursor::ResizeRow } else { Cursor::ResizeColumn })
+            .on_press_down(|_| {})
+            .child(grip)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SplitDividerModel {
-    pub rect: (f32, f32, f32, f32),
-    /// Pane 0's shown share, for VoiceOver's value.
-    pub ratio: f32,
-    /// The split stacks its panes: the divider is a row (a 36×3 grip, the
-    /// up-down cursor, Up/Down nudges) across the island.
-    pub stacked: bool,
-    pub dragging: bool,
-    pub rest: Hsla,
-    pub lit: Hsla,
+    divider: CardDivider,
+    ratio: f32,
 }
 
 /// The split divider the window shows, `None` without a split.
@@ -174,43 +209,15 @@ pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitD
     // its grab widened by `STACKED_GRAB` each way (the grip stays centred).
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
     let rect = if stacked { (x, y - STACKED_GRAB, w, h + 2.0 * STACKED_GRAB) } else { (x, y - crate::state::TOP_BAR_HEIGHT, w, h + crate::state::TOP_BAR_HEIGHT) };
-    Some(SplitDividerModel {
-        rect,
-        ratio,
-        stacked,
-        dragging: state.split_drag.is_some_and(|drag| !drag.released),
-        rest: theme.border_strong,
-        lit: theme.text_muted,
-    })
+    let dragging = state.split_drag.is_some_and(|drag| !drag.released);
+    Some(SplitDividerModel { divider: CardDivider::new(rect, stacked, dragging, theme), ratio })
 }
 
 fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
-    let (x, y, w, h) = model.rect;
-    let lit = paint(model.lit);
-    let stacked = model.stacked;
-    let (grip_w, grip_h) = if stacked { (36.0, 3.0) } else { (3.0, 36.0) };
-    let grip = el()
-        .size(grip_w, grip_h)
-        .radius(1.5)
-        .fill(paint(if model.dragging { model.lit } else { model.rest }))
-        .group_hover(SPLIT_DIVIDER, move |s| s.fill(lit.clone()))
-        .animate_look(secant::motion::SNAPPY)
-        .decorative();
+    let stacked = model.divider.stacked;
     let (begin, keys) = (host.clone(), host.clone());
-    row()
-        .key(SPLIT_DIVIDER)
-        .left(x)
-        .top(y)
-        .size(w, h)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .group(SPLIT_DIVIDER)
-        .role(Role::Separator)
-        .label(SPLIT_DIVIDER_LABEL)
+    model.divider.handle(SPLIT_DIVIDER, SPLIT_DIVIDER_LABEL)
         .value(format!("{}%", (model.ratio * 100.0).round() as i32))
-        .focusable()
-        .cursor(if stacked { Cursor::ResizeRow } else { Cursor::ResizeColumn })
-        .on_press_down(|_| {})
         .on_pointer_down(move |_, p| {
             if p.button != secant::Button::Primary {
                 return;
@@ -231,5 +238,4 @@ fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
             }
             Handled::Yes
         })
-        .child(grip)
 }

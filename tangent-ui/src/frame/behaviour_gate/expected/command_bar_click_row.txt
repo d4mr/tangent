@@ -24,6 +24,7 @@ step 0: command NewTab
   names + List "Results"
   names + ListItem "New Space" selected
   names + ListItem "Toggle Sidebar"
+  names + ListItem "Switch URL Bar Placement"
   names + ListItem "Copy Current URL"
   names + ListItem "Show History"
   names + ListItem "Downloads"
@@ -33,6 +34,7 @@ step 0: command NewTab
   names + ListItem "Save Tab to Space"
   names + ListItem "Close Tab"
   names + ListItem "Find in Page"
+  names + ListItem "Translate Page"
   names + ListItem "Reload Page"
   names + ListItem "Print"
   names + ListItem "New Window"
@@ -50,6 +52,7 @@ step 1: key g
   took key true
   event {"type":"palette_query","input":"g","generation":1}
   names - ListItem "New Space" selected
+  names - ListItem "Switch URL Bar Placement"
   names - ListItem "Copy Current URL"
   names - ListItem "Downloads"
   names - ListItem "Next Tab"
@@ -70,6 +73,7 @@ step 2: key a
   names - ListItem "Toggle Sidebar"
   names - ListItem "Show History"
   names - ListItem "Find in Page"
+  names - ListItem "Translate Page"
   names - ListItem "Reload Page"
   names - ListItem "Zoom In"
   names - ListItem "Picture in Picture"

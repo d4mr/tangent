@@ -9,9 +9,11 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/no_destructor.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/favicon/core/favicon_service.h"
@@ -20,7 +22,15 @@
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/data_decoder/public/cpp/data_decoder.h"
+#include "services/data_decoder/public/cpp/decode_image.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "services/network/public/cpp/simple_url_loader.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
@@ -178,11 +188,35 @@ TangentFaviconController::HostIcon&
 TangentFaviconController::HostIcon::operator=(HostIcon&&) = default;
 TangentFaviconController::HostIcon::~HostIcon() = default;
 
+void TangentFaviconController::SeedSavedIcon(Profile* profile,
+                                              const GURL& page,
+                                              const GURL& icon,
+                                              const SkBitmap& bitmap) {
+  if (!profile || profile->IsOffTheRecord() ||
+      !IsBitmapSafeForIngest(bitmap, ImageIngestKind::kFavicon)) {
+    return;
+  }
+  auto& entry = cache_[ProfileScopedProjectionKey(
+      profile->GetBaseName().AsUTF8Unsafe(), page.host())];
+  if (!entry.image.IsEmpty()) {
+    return;
+  }
+  entry.image = gfx::Image::CreateFrom1xBitmap(bitmap);
+  entry.min_accept = entry.pixel_size = std::min(bitmap.width(), bitmap.height());
+  entry.processed_done.fill(false);
+  if (auto* service = FaviconServiceFactory::GetForProfile(
+          profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+    service->SetOnDemandFavicons(page, icon, favicon_base::IconType::kFavicon,
+                                 entry.image, base::DoNothing());
+  }
+}
+
 std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     Profile* profile,
     const GURL& page_url,
     content::WebContents* contents,
-    bool dark_background) {
+    bool dark_background,
+    bool visible_favorite) {
   if (!profile || !page_url.is_valid()) {
     return {};
   }
@@ -220,6 +254,13 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
   }
 
   if (entry.image.IsEmpty()) {
+    if (visible_favorite && !entry.tried_origin && !profile->IsOffTheRecord()) {
+      entry.favorite_profile = profile->GetWeakPtr();
+      entry.favorite_page = page_url;
+      if (!entry.lookup_running) {
+        QueueMissingFavorite(cache_key, entry);
+      }
+    }
     return {};
   }
   const size_t appearance = dark_background ? 1 : 0;
@@ -284,7 +325,9 @@ void TangentFaviconController::OnFaviconServiceResult(
   bool improved = false;
   if (result.is_valid()) {
     const int size = MinDimension(result.pixel_size);
-    if (size >= kMinUpgradePixelSize &&
+    // Saved rows have no NavigationEntry fallback. Keep even a small
+    // local bitmap while a live page can still supply an upgrade.
+    if ((size >= kMinUpgradePixelSize || entry.image.IsEmpty()) &&
         size > std::max(entry.pixel_size, entry.min_accept)) {
       std::optional<SkBitmap> decoded =
           DecodePngForIngest(*result.bitmap_data, ImageIngestKind::kFavicon);
@@ -308,6 +351,8 @@ void TangentFaviconController::OnFaviconServiceResult(
   }
   if (improved) {
     ResyncFavicons();
+  } else if (entry.image.IsEmpty() && !entry.lookup_running) {
+    QueueMissingFavorite(cache_key, entry);
   }
 }
 
@@ -399,10 +444,120 @@ void TangentFaviconController::OnPageIconDownloaded(
   ResyncFavicons();
 }
 
+// Only an on-screen Favorite with a local cache miss can request its own
+// public HTTPS origin's icon. Never navigate a tab, send the saved path to
+// a proxy, follow redirects, or include the user's credentials.
+void TangentFaviconController::QueueMissingFavorite(const std::string& key,
+                                                     HostIcon& entry) {
+  namespace domains = net::registry_controlled_domains;
+  const GURL& page = entry.favorite_page;
+  if (entry.tried_origin || !entry.favorite_profile ||
+      !page.SchemeIs("https") || page.has_port() || page.has_username() ||
+      page.has_password() || page.HostIsIPAddress() ||
+      !domains::HostHasRegistryControlledDomain(
+          page.host(), domains::EXCLUDE_UNKNOWN_REGISTRIES,
+          domains::INCLUDE_PRIVATE_REGISTRIES)) {
+    return;
+  }
+  entry.tried_origin = true;
+  waiting_.push_back(key);
+  FetchNextFavorite();
+}
+
+void TangentFaviconController::FetchNextFavorite() {
+  static constexpr auto annotation = net::DefineNetworkTrafficAnnotation(
+      "tangent_favorite_site_icon", R"(
+        semantics {
+          sender: "Tangent Favorites"
+          description: "Retrieves a missing icon for a site in the Favorites grid."
+          trigger: "The profile shows the favorite and has no cached icon."
+          data: "A fixed /favicon.ico request to the saved site's HTTPS origin."
+          destination: WEBSITE
+        }
+        policy {
+          cookies_allowed: NO
+          setting: "Users can remove sites from Favorites."
+          policy_exception_justification: "No separate policy for shortcut icons."
+        })");
+  while (fetching_.size() < 4 && !waiting_.empty()) {
+    std::string key = std::move(waiting_.front());
+    waiting_.pop_front();
+    HostIcon& entry = cache_.at(key);
+    if (!entry.favorite_profile || !entry.image.IsEmpty()) {
+      continue;
+    }
+    auto request = std::make_unique<network::ResourceRequest>();
+    request->url = entry.favorite_page.Resolve("/favicon.ico");
+    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+    request->redirect_mode = network::mojom::RedirectMode::kError;
+    auto& loader = fetching_[key];
+    loader = network::SimpleURLLoader::Create(std::move(request), annotation);
+    // SimpleURLLoader follows a redirect after the callback unless the
+    // callback destroys the loader. An icon miss must stay on this origin.
+    loader->SetOnRedirectCallback(base::BindRepeating(
+        [](base::WeakPtr<TangentFaviconController> controller, std::string key,
+           const GURL&, const net::RedirectInfo&,
+           const network::mojom::URLResponseHead&, std::vector<std::string>*) {
+          if (controller) {
+            controller->OnFavoriteResponse(key, std::nullopt);
+          }
+        },
+        weak_factory_.GetWeakPtr(), key));
+    loader->SetTimeoutDuration(base::Seconds(6));
+    auto factory = entry.favorite_profile->GetDefaultStoragePartition()
+                       ->GetURLLoaderFactoryForBrowserProcess();
+    loader->DownloadToString(
+        factory.get(),
+        base::BindOnce(&TangentFaviconController::OnFavoriteResponse,
+                       weak_factory_.GetWeakPtr(), key),
+        256 * 1024);
+  }
+}
+
+void TangentFaviconController::OnFavoriteResponse(
+    const std::string& key, std::optional<std::string> bytes) {
+  if (!bytes || bytes->empty()) {
+    fetching_.erase(key);
+    FetchNextFavorite();
+    return;
+  }
+  if (!decoder_) {
+    decoder_ = std::make_unique<data_decoder::DataDecoder>();
+  }
+  data_decoder::DecodeImage(
+      decoder_.get(), base::as_byte_span(*bytes),
+      data_decoder::mojom::ImageCodec::kDefault, true, 256 * 256 * 4,
+      gfx::Size(kDesiredPixelSize, kDesiredPixelSize),
+      base::BindOnce(&TangentFaviconController::OnFavoriteDecoded,
+                     weak_factory_.GetWeakPtr(), key));
+}
+
+void TangentFaviconController::OnFavoriteDecoded(const std::string& key,
+                                                 const SkBitmap& bitmap) {
+  fetching_.erase(key);
+  HostIcon& entry = cache_.at(key);
+  if (entry.favorite_profile && entry.image.IsEmpty() &&
+      IsBitmapSafeForIngest(bitmap, ImageIngestKind::kFavicon)) {
+    SeedSavedIcon(entry.favorite_profile.get(), entry.favorite_page,
+                  entry.favorite_page.Resolve("/favicon.ico"), bitmap);
+    ResyncFavicons();
+  }
+  FetchNextFavorite();
+}
+
 void TangentFaviconController::ResyncFavicons() {
-  // Both pushes pull cached bytes from here on their normal path; they are
-  // cheap (serialize existing state) and idempotent, so a full re-push per
-  // landed icon needs no extra debounce.
+  if (push_pending_) {
+    return;
+  }
+  push_pending_ = true;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&TangentFaviconController::PushFavicons,
+                                weak_factory_.GetWeakPtr()),
+      base::Milliseconds(16));
+}
+
+void TangentFaviconController::PushFavicons() {
+  push_pending_ = false;
   view_->tabs_projection().SyncTabs();
   view_->tabs_projection().SyncSavedTabs();
 }

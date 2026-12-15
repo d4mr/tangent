@@ -103,6 +103,7 @@ source_set("unit_tests") {
     ":gpui_boundary",
     ":history_pager",
     "//base",
+    "//tangent/browser/import:unit_tests",
     "//testing/gtest",
     "//ui/gfx/codec",
   ]

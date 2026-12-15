@@ -43,6 +43,31 @@ TEST(PeekTriggerTest, CrossSiteOpensAndSameSiteInstallsRedirectGuard) {
   EXPECT_EQ(ClassifyPeekTrigger(target_blank), PeekTriggerDecision::kOpenPeek);
 }
 
+TEST(PeekTriggerTest, ForegroundBlankLinksPreviewAcrossAndWithinSites) {
+  for (const char *destination : {"https://mail.google.com/another",
+                                  "https://accounts.google.com/AccountChooser",
+                                  "https://www.google.com/url?q=example",
+                                  "https://example.org/article"}) {
+    auto link = Eligible(destination);
+    link.favorite_row_url = GURL("https://mail.google.com/");
+    link.source_last_committed_url = GURL("https://mail.google.com/inbox");
+    link.declarative_target_blank = true;
+    link.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    EXPECT_EQ(ClassifyPeekTrigger(link), PeekTriggerDecision::kOpenPeek);
+    link.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    EXPECT_EQ(ClassifyPeekTrigger(link),
+              PeekTriggerDecision::kPreserveNormalNavigation);
+  }
+  auto link = Eligible("https://site.test/article");
+  link.source_last_committed_url = GURL("https://site.test/after-login");
+  link.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  link.declarative_target_blank = true;
+  EXPECT_EQ(ClassifyPeekTrigger(link), PeekTriggerDecision::kOpenPeek);
+  link.script_created_popup = true;
+  EXPECT_EQ(ClassifyPeekTrigger(link),
+            PeekTriggerDecision::kPreserveNormalNavigation);
+}
+
 TEST(PeekTriggerTest, FullNonTriggerMatrixPreservesChromiumNavigation) {
   const auto expect_normal = [](PeekTriggerEvidence evidence) {
     EXPECT_EQ(ClassifyPeekTrigger(evidence),

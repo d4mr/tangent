@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/tab_targets.h"
 
 #include <algorithm>
 #include <array>
@@ -404,19 +405,25 @@ std::vector<DisplayContext> DisplayContextRegistry::AllByFocusRecency() {
   return contexts;
 }
 
+PhysicalTabOwner PhysicalTabOwner::ForTab(tabs::TabInterface& tab) {
+  return PhysicalTabOwner(tab.GetBrowserWindowInterface());
+}
+
+PresentationTarget PresentationTarget::ForPage(content::WebContents* page) {
+  const DisplayContext context =
+      page ? DisplayContextRegistry::GetInstance()->ForContents(page)
+           : DisplayContext{};
+  return PresentationTarget(context.contents == page
+                                ? context.viewport_browser.get()
+                                : nullptr);
+}
+
 BrowserWindowInterface* PresentationWindowForTab(tabs::TabInterface* tab) {
   if (!tab) {
     return nullptr;
   }
-  content::WebContents* const contents = tab->GetContents();
-  // The presentation map's own answer (either pane of a verified split),
-  // never a guess from the host's active tab or from NSView parentage.
-  const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForContents(contents);
-  if (contents && context.contents == contents && context.viewport_browser) {
-    return context.viewport_browser.get();
-  }
-  return tab->GetBrowserWindowInterface();
+  auto target = PresentationTarget::ForPage(tab->GetContents());
+  return target.window() ? target.window() : PhysicalTabOwner::ForTab(*tab).window();
 }
 
 }  // namespace tangent

@@ -71,7 +71,7 @@ void ConfirmReloadForExtensions(content::WebContents* contents,
                                 std::vector<std::string> names,
                                 base::OnceClosure reload) {
   WindowConfirmation::AskOnce(
-      WindowConfirmation::WindowToAskIn(contents->GetTopLevelNativeWindow()),
+      WindowConfirmation::WindowForPage(contents),
       {GpuiConfirm::kReloadForExtensions, std::move(names)},
       base::BindOnce(
           [](base::OnceClosure reload, bool confirmed, bool,

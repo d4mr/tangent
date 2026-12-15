@@ -54,12 +54,13 @@ pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
                     .shadows(shadows),
             );
         } else {
-            // Keep the drop shadow on the exact island outline, and inset the
-            // opaque resize-tear fallback fill by 1.5pt so it never bleeds a
-            // bright crescent halo behind Chromium's anti-aliased rounded
-            // corners (especially visible on dark banners over light pages in
-            // frameless Sidebar URL Bar mode).
-            const EDGE_INSET: f32 = 1.5;
+            // Keep the drop shadow on the exact island outline, and draw the
+            // opaque page backing FLUSH with the island's straight edges (so
+            // it aligns to the sub-pixel with the top bar's cap during loads,
+            // space switches, and resizes) while increasing its corner radius
+            // slightly (+3pt) so the curved corners tuck cleanly behind
+            // Chromium's anti-aliased rounded corners with zero bright halo.
+            const CORNER_TUCK: f32 = 3.0;
             root = root.child(
                 el().left(x)
                     .top(y)
@@ -68,14 +69,17 @@ pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
                     .fill(Paint::Clear)
                     .shadows(shadows),
             );
-            let iw = (width - 2.0 * EDGE_INSET).max(0.0);
-            let ih = (height - 2.0 * EDGE_INSET).max(0.0);
-            if iw > 0.0 && ih > 0.0 {
+            if width > 0.0 && height > 0.0 {
+                let tuck_radius = if plate.radius > 0.0 {
+                    (plate.radius + CORNER_TUCK).min(width * 0.5).min(height * 0.5)
+                } else {
+                    0.0
+                };
                 root = root.child(
-                    el().left(x + EDGE_INSET)
-                        .top(y + EDGE_INSET)
-                        .size(iw, ih)
-                        .radius((plate.radius - EDGE_INSET).max(0.0))
+                    el().left(x)
+                        .top(y)
+                        .size(width, height)
+                        .radius(tuck_radius)
                         .fill(paint(plate.color)),
                 );
             }
@@ -255,5 +259,30 @@ mod tests {
         tick(&mut schedule, facts(0.5), true);
         use Tick::*;
         assert_eq!(log, [Presented, Clean, Skipped, Presented, Clean, Presented, Skipped, Presented, Clean]);
+    }
+
+    /// The opaque page plate shares the exact straight left/right/top/bottom
+    /// edges of the island (flush with the top bar cap — zero 1.5pt ledge)
+    /// while tucking only its corner arcs slightly inward behind Chromium's
+    /// anti-aliased rounded corners.
+    #[test]
+    fn page_plate_is_flush_with_island_edges_and_tucks_corners() {
+        use secant::scene::Prim;
+        let theme = Theme::default_dark();
+        let facts = facts(0.0);
+        let paint_spec = UnderlayPaint::new(&facts, &theme);
+        assert_eq!(paint_spec.plates.len(), 1);
+        let expected = paint_spec.plates[0].rect;
+        let island_r = paint_spec.plates[0].radius;
+        let mut ui = new_ui(2.0);
+        ui.provide(paint_spec);
+        let scene = super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
+        let quads: Vec<_> = scene.prims.iter().filter_map(|prim| if let Prim::Quad(quad) = prim { Some(quad) } else { None }).collect();
+        // Frame quad + shadow caster (alpha == 0) + opaque page backing quad.
+        let plate_quad = quads
+            .iter()
+            .find(|q| q.rect == [expected.0, expected.1, expected.2, expected.3] && q.color[3] > 0.5)
+            .expect("opaque plate must be flush with island edges");
+        assert!(plate_quad.radii[0] > island_r, "corner radius {} must tuck inside island radius {}", plate_quad.radii[0], island_r);
     }
 }

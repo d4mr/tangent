@@ -448,7 +448,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
       saved_->CreateFolder(first_space, kFirstSpaceName, u"Nested/Folder");
   ASSERT_TRUE(outer);
   ASSERT_TRUE(inner);
-  ASSERT_TRUE(saved_->SetFolderIcon(first_space, *outer, kFolderIcon));
+  ASSERT_TRUE(saved_->SetNodeIcon(first_space, *outer, kFolderIcon));
 
   const std::optional<base::Uuid> favorite_a =
       AddSavedRow(kFirstSpaceId, kFirstSpaceName,

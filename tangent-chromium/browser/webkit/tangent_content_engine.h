@@ -176,9 +176,14 @@ class TangentContentEngine final
   explicit TangentContentEngine(content::WebContents* contents);
 
   void BeginEnter(const GURL& url);
+  void StartSurfaceWithHandoff(
+      const GURL& url,
+      std::optional<webkit::TangentWebKitSurface::StorageHandoff> handoff);
   void CommitEnter();
   void AbortEnter(const std::string& reason);
   void BeginExit();
+  void OnExitHandoffComplete(
+      std::optional<webkit::TangentWebKitSurface::StorageHandoff> handoff);
   void OnExitFinished(bool switched);
   void EnsureRestoredSurface();
   void ProjectPageFacts();
@@ -196,6 +201,9 @@ class TangentContentEngine final
   GURL pending_url_;
   std::optional<GURL> exit_target_;
   bool exit_pending_ = false;
+  bool exit_handoff_in_flight_ = false;
+  std::optional<webkit::TangentWebKitSurface::StorageHandoff>
+      pending_chromium_storage_;
   bool projection_scheduled_ = false;
   GURL persisted_url_;
   base::OneShotTimer commit_timeout_;

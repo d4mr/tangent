@@ -35,6 +35,7 @@ class TangentTestInput {
   void Start();
 
  private:
+  bool WelcomePanelIsKey() const;
   void PollTestInput();
   void RunCommands(std::string_view commands);
   void WriteStateDump();
@@ -43,6 +44,7 @@ class TangentTestInput {
   const base::FilePath input_path_;
   const base::FilePath state_path_;
   base::RepeatingTimer timer_;
+  base::RepeatingTimer scroll_timer_;
 };
 
 }  // namespace tangent

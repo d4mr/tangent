@@ -242,6 +242,45 @@ class TangentBookmarkImportTest : public testing::Test {
   base::Uuid space_id_;
 };
 
+TEST_F(TangentBookmarkImportTest, FavoritesAppendOnceInProfileOrder) {
+  ASSERT_TRUE(bridge()->ImportFavoriteTiles({Row("https://kept.test/")}));
+  const auto before = bridge()->FavoriteRows();
+  ASSERT_EQ(before.size(), 1u);
+  const auto receipt = bridge()->ImportFavoriteTiles(
+      {Row("https://z.test/"), Row("https://kept.test/"),
+       Row("https://a.test/"), Row("https://z.test/")});
+  ASSERT_TRUE(receipt);
+  EXPECT_EQ(receipt->visible_rows, 2u);
+  const auto tiles = bridge()->FavoriteRows();
+  ASSERT_EQ(tiles.size(), 3u);
+  EXPECT_EQ(tiles[0].saved_id, before[0].saved_id);
+  EXPECT_EQ(tiles[1].url, GURL("https://z.test/"));
+  EXPECT_EQ(tiles[2].url, GURL("https://a.test/"));
+  for (const auto& tile : tiles) {
+    EXPECT_TRUE(tile.is_favorite);
+    EXPECT_FALSE(tile.is_folder);
+    EXPECT_TRUE(tile.tab_id.is_valid());
+  }
+  EXPECT_NE(tiles[1].tab_id, tiles[2].tab_id);
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_).empty());
+  EXPECT_FALSE(bridge()->SpaceFolderUuid(space_id_));
+}
+
+TEST_F(TangentBookmarkImportTest, FavoriteFailureRollsBackOnlyNewTiles) {
+  const std::vector<Item> batch = {Row("https://a.test/"),
+                                   Row("https://b.test/")};
+  bridge()->FailNextImportAfterForTesting(1);
+  EXPECT_FALSE(bridge()->ImportFavoriteTiles(batch));
+  EXPECT_TRUE(model()->other_node()->children().empty());
+  ASSERT_TRUE(bridge()->ImportFavoriteTiles({Row("https://kept.test/")}));
+  EXPECT_FALSE(bridge()->ImportFavoriteTiles({Folder(u"Favorites")}));
+  bridge()->FailNextImportAfterForTesting(1);
+  EXPECT_FALSE(bridge()->ImportFavoriteTiles(batch));
+  const auto tiles = bridge()->FavoriteRows();
+  ASSERT_EQ(tiles.size(), 1u);
+  EXPECT_EQ(tiles.front().url, GURL("https://kept.test/"));
+}
+
 TEST_F(TangentBookmarkImportTest, TheTreeLandsInOneFolderOfTheSpace) {
   const auto receipt = Import({Row("https://a.test/"), Folder(u"Work"),
                                Row("https://b.test/", 1)});
@@ -315,6 +354,7 @@ TEST_F(TangentBookmarkImportTest, AFailureLeavesAnEmptyProfileEmpty) {
       << "the minted root and overflow holder are gone";
   EXPECT_EQ(bridge()->SpaceFolderUuid(space_id_), std::nullopt);
   EXPECT_FALSE(OverflowHolder());
+  EXPECT_TRUE(bridge()->ImportFavoriteTiles({Row("https://retry.test/")}));
 }
 
 TEST_F(TangentBookmarkImportTest, AFailureInOverflowKeepsWhatWasThere) {

@@ -1,0 +1,99 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index d98c86e..a147a54 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1302,4 +1302,6 @@ if (is_win) {
+ 
+   target(_dll_target_type, "chrome_dll") {
++    configs += [ "//tangent/crash:client_config" ]
++
+     visibility = [
+       ":chrome_framework",
+@@ -1399,4 +1401,5 @@ if (is_win) {
+       "//chrome/browser/web_applications/isolated_web_apps/key_distribution/preload:component_bundle",
+       "//components/privacy_sandbox/privacy_sandbox_attestations/preload:component_bundle",
++      "//tangent/browser/ui/views:tangent_ui_bundle_data",
+     ]
+ 
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 238f862..a8fb7a0 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -3406,4 +3406,11 @@ static_library("ui") {
+     ]
+     include_dirs = [ "$target_gen_dir" ]
++
++    # Tangent: the one seam into this target. Every Tangent source
++    # compiled here is listed in //tangent/sources.gni.
++    import("//tangent/sources.gni")
++    sources += tangent_ui_sources
++    deps += tangent_ui_deps
++    include_dirs += tangent_ui_include_dirs
+     frameworks = [
+       "Carbon.framework",
+diff --git a/chrome/browser/ui/startup/BUILD.gn b/chrome/browser/ui/startup/BUILD.gn
+index 716f94e..b3f30b4 100644
+--- a/chrome/browser/ui/startup/BUILD.gn
++++ b/chrome/browser/ui/startup/BUILD.gn
+@@ -205,4 +205,8 @@ source_set("impl") {
+       "profile_launch_observer.cc",
+       "startup_browser_creator.cc",
++
++      # Tangent: startup window policy (one visible window at launch).
++      "//tangent/browser/ui/tangent_startup.cc",
++      "//tangent/browser/ui/tangent_startup.h",
+       "startup_browser_creator_impl.cc",
+       "startup_infobar_observer.cc",
+diff --git a/chrome/browser/ui/toasts/BUILD.gn b/chrome/browser/ui/toasts/BUILD.gn
+index 9879f68..6634079 100644
+--- a/chrome/browser/ui/toasts/BUILD.gn
++++ b/chrome/browser/ui/toasts/BUILD.gn
+@@ -38,4 +38,8 @@ source_set("impl") {
+   sources = [
+     "toast_controller.cc",
++
++    # Tangent: native-toast suppression predicate (GPUI owns the chrome).
++    "//tangent/browser/ui/tangent_toasts.cc",
++    "//tangent/browser/ui/tangent_toasts.h",
+     "toast_features.cc",
+     "toast_metrics.cc",
+diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
+index c71ffc1..4d0bf8c 100644
+--- a/chrome/test/BUILD.gn
++++ b/chrome/test/BUILD.gn
+@@ -1611,4 +1611,21 @@ if (is_android) {
+ }
+ 
++if (!is_android) {
++  test("tangent_browser_tests") {
++    use_xvfb = use_xvfb_in_this_config
++    configs += [ ":disable_thinlto_cache_flags" ]
++    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
++    deps = [
++      ":test_support",
++      ":test_support_ui",
++      "//chrome:packed_resources",
++      "//chrome:resources",
++      "//chrome:strings",
++      "//chrome/test/base:browser_tests_runner",
++      "//tangent/browser/test:browser_tests",
++    ]
++  }
++}
++
+ if (!is_android) {
+   test("browser_tests") {
+@@ -4920,4 +4937,13 @@ test("unit_tests") {
+     "//chrome/browser/devtools:unit_tests",
+     "//chrome/browser/diagnostics:unit_tests",
++    "//components/saved_tab_groups:unit_tests",
++    "//tangent/browser/extensions:unit_tests",
++    "//tangent/browser/saved_tabs:unit_tests",
++    "//tangent/browser/session:unit_tests",
++    "//tangent/browser/spaces:unit_tests",
++    "//tangent/browser/surfaces:unit_tests",
++    "//tangent/browser/ui/views:unit_tests",
++    "//tangent/browser/workspace:unit_tests",
++    "//tangent/browser/safe_browsing:unit_tests",
+     "//chrome/browser/digital_credentials:unit_tests",
+     "//chrome/browser/domain_reliability",

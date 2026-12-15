@@ -217,10 +217,8 @@ fn a_tab_dropped_high_on_a_split_header_lands_before_the_split() {
     assert!(reorder.contains(&key(4).uuid().to_string()) && reorder.contains(&key(2).uuid().to_string()), "before the split's lead: {reorder}");
 }
 
-/// Grabbing a split's pane to drag the folder does not show that pane
-/// first: a split pane acts as the button comes up, and a drag is no press.
 #[test]
-fn grabbing_a_split_half_to_drag_it_shows_nothing() {
+fn dragging_a_pane_past_another_tab_extracts_only_that_pane() {
     let mut cx = SecantDriver::mount_product(with_split);
     let start = centre(&mut cx, Role::Tab, "Tab 3");
     let [.., bottom] = bounds(&mut cx, Role::Tab, "Tab 4");
@@ -229,12 +227,111 @@ fn grabbing_a_split_half_to_drag_it_shows_nothing() {
     cx.mouse(0, start.0, start.1, 0, 0, 1);
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        cx.mouse(2, start.0, start.1 + (bottom + 4.0 - start.1) * t, 0, 0, 1);
+        cx.mouse(2, start.0, start.1 + (bottom + 44.0 - start.1) * t, 0, 0, 1);
     }
-    cx.mouse(1, start.0, bottom + 4.0, 0, 0, 1);
+    cx.mouse(1, start.0, bottom + 44.0, 0, 0, 1);
     let events = take_events();
     assert!(!events.iter().any(|json| json.contains("tab_selected")), "{events:#?}");
-    assert!(events.iter().any(|json| json.contains("tab_reordered")), "the split folder moved: {events:#?}");
+    assert!(!events.iter().any(|json| json.contains("tab_reordered")), "{events:#?}");
+    let drops = saved_events(&events, "split_pane_dropped");
+    assert_eq!(drops.len(), 1, "{events:#?}");
+    let drop: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
+    assert_eq!(drop["target"]["tab_id"], key(3).uuid().to_string());
+    assert_eq!(drop["partner_id"], key(2).uuid().to_string());
+    assert_eq!(drop["swap"], false);
+    assert!(drop["before_tab_id"].is_null());
+}
+
+#[test]
+fn a_pane_can_leave_above_its_own_split_without_anchoring_to_itself() {
+    let mut cx = SecantDriver::mount_product(with_split);
+    let [left, top, right, _] = bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3");
+    let at = ((left + right) / 2., top + 3.);
+    take_events();
+    carry_to(&mut cx, "Tab 2", at);
+    cx.mouse(1, at.0, at.1, 0, 0, 1);
+    let events = take_events();
+    let drops = saved_events(&events, "split_pane_dropped");
+    assert_eq!(drops.len(), 1, "{events:#?}");
+    let drop: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
+    assert_eq!(drop["target"]["tab_id"], key(2).uuid().to_string());
+    assert_eq!(drop["before_tab_id"], key(3).uuid().to_string());
+    assert_eq!(drop["swap"], false);
+}
+
+#[test]
+fn a_split_child_drag_keeps_the_header_and_swaps_only_on_its_sibling() {
+    for (from, to) in [("Tab 2", "Tab 3"), ("Tab 3", "Tab 2"), ("Tab 3", "Tab 3")] {
+        let mut cx = SecantDriver::mount_product(with_split);
+        let header = bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3");
+        let at = centre(&mut cx, Role::Tab, to);
+        take_events();
+        if from == to {
+            let away = centre(&mut cx, Role::Tab, "Tab 2");
+            carry_to(&mut cx, from, away);
+            cx.mouse(2, at.0, at.1, 0, 0, 1);
+        } else {
+            carry_to(&mut cx, from, at);
+        }
+        assert_eq!(bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3"), header);
+        cx.mouse(1, at.0, at.1, 0, 0, 1);
+        let events = take_events();
+        assert!(!events.iter().any(|e| e.contains("tab_reordered") || e.contains("tab_selected")), "{events:#?}");
+        let drops = saved_events(&events, "split_pane_dropped");
+        assert_eq!(drops.len(), usize::from(from != to), "{events:#?}");
+        assert!(drops.iter().all(|e| e.contains(r#""swap":true"#)), "{events:#?}");
+    }
+}
+
+#[test]
+fn saved_panes_drag_individually_even_when_unloaded() {
+    for (to, swap) in [("Docs", true), ("Notes", false)] {
+        let mut cx = SecantDriver::mount_product(saved_split);
+        let at = centre(&mut cx, Role::Tab, to);
+        take_events();
+        carry_to(&mut cx, "Mail", at);
+        cx.mouse(1, at.0, at.1, 0, 0, 1);
+        let events = take_events();
+        let drops = saved_events(&events, "saved_split_pane_dropped");
+        assert_eq!(drops.len(), 1, "{events:#?}");
+        let drop: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
+        assert_eq!(drop["swap"], swap);
+        assert_eq!(drop["pane_id"], saved_uuid(3));
+        assert_eq!(drop["partner_id"], saved_uuid(2));
+        assert!(!events.iter().any(|e| e.contains("saved_tab_activated") || e.contains("saved_tab_moved")), "{events:#?}");
+    }
+}
+
+#[test]
+fn dragging_a_collapsed_split_header_up_emits_tab_reordered() {
+    fn collapsed_bottom_split(state: &mut WindowState) {
+        seed(state);
+        state.tabs[3].split_group = 5;
+        state.tabs[4].split_group = 5;
+        state.active_tab_id = Some(key(3));
+        state.collapsed_today_splits.insert(5);
+    }
+    let mut cx = SecantDriver::mount_product(collapsed_bottom_split);
+    let start = centre(&mut cx, Role::Tab, "Tab 3 · Tab 4");
+    let [x0, top, x1, _] = bounds(&mut cx, Role::Tab, "Tab 0");
+    let to = ((x0 + x1) / 2.0, top + 4.0);
+    take_events();
+    cx.mouse(2, start.0, start.1, u32::MAX, 0, 0);
+    cx.mouse(0, start.0, start.1, 0, 0, 1);
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+    }
+    cx.mouse(1, to.0, to.1, 0, 0, 1);
+    let events = take_events();
+    let reorder = events
+        .iter()
+        .find(|json| json.contains("tab_reordered"))
+        .unwrap_or_else(|| panic!("expected tab_reordered, got: {events:#?}"));
+    assert!(
+        reorder.contains(&key(3).uuid().to_string()) && reorder.contains(&key(0).uuid().to_string()),
+        "collapsed split dragged before Tab 0: {reorder}"
+    );
 }
 
 #[test]
@@ -949,6 +1046,28 @@ fn carry_to(cx: &mut SecantDriver, from: &str, to: (f32, f32)) {
     for _ in 0..3 {
         cx.mouse(2, to.0, to.1, 0, 0, 1);
     }
+}
+
+#[test]
+fn a_split_preview_follows_the_pointer_then_retracts_without_a_drop() {
+    let mut cx = SecantDriver::mount_product(seed);
+    let start = centre(&mut cx, Role::Tab, "Tab 3");
+    let page = cx.read(|state| state.page_rect());
+    let (x, y, w, h) = page;
+    let mid = y as f32 + h as f32 / 2.;
+    take_events();
+    carry_to(&mut cx, "Tab 3", (x as f32 + 16., mid));
+    assert_eq!(cx.read(|s| s.split_preview), w as i32 / 2 + 4);
+    cx.mouse(2, x as f32 + w as f32 * 0.8, mid, 0, 0, 1);
+    assert_eq!(cx.read(|s| s.split_preview), -(w as i32 - w as i32 / 2 + 4));
+    assert_eq!(cx.read(|s| s.page_rect()), page);
+    cx.mouse(2, start.0, start.1, 0, 0, 1);
+    assert_eq!(cx.read(|s| s.split_preview), 0);
+    cx.mouse(1, start.0, start.1, 0, 0, 1);
+    let events = take_events();
+    assert!(!events.iter().any(|e| e.contains("tab_selected")), "{events:#?}");
+    assert!(page_drops(&events).is_empty(), "{events:#?}");
+    assert!(events.iter().any(|e| e.contains("split_preview") && e.contains(r#""offset":0"#)));
 }
 
 #[test]

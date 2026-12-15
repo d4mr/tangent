@@ -459,6 +459,9 @@ std::string TangentDisplayUrl(const GURL& url) {
   if (spec == "about:blank#tangent-surfaces") {
     return "tangent://surfaces";
   }
+  if (spec == "about:blank#tangent-dev") {
+    return "tangent://dev";
+  }
   constexpr std::string_view kChrome = "chrome://";
   if (base::StartsWith(spec, kChrome, base::CompareCase::INSENSITIVE_ASCII)) {
     return std::string("tangent://") + spec.substr(kChrome.size());
@@ -489,6 +492,9 @@ GURL TangentNavigationUrl(const std::string& input) {
   if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-surfaces")) {
     return GURL("about:blank#tangent-surfaces");
   }
+  if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-dev")) {
+    return GURL("about:blank#tangent-dev");
+  }
   constexpr std::string_view kTangent = "tangent://";
   if (base::StartsWith(input, kTangent, base::CompareCase::INSENSITIVE_ASCII)) {
     const std::string_view rest = std::string_view(input).substr(kTangent.size());
@@ -503,6 +509,10 @@ GURL TangentNavigationUrl(const std::string& input) {
     if (base::EqualsCaseInsensitiveASCII(rest, "surfaces") ||
         base::EqualsCaseInsensitiveASCII(rest, "surfaces/")) {
       return GURL("about:blank#tangent-surfaces");
+    }
+    if (base::EqualsCaseInsensitiveASCII(rest, "dev") ||
+        base::EqualsCaseInsensitiveASCII(rest, "dev/")) {
+      return GURL("about:blank#tangent-dev");
     }
     return GURL(std::string("chrome://") + std::string(rest));
   }
@@ -530,6 +540,17 @@ std::optional<int> DevToolsCommandForKeyEvent(
     return IDC_DEV_TOOLS;
   }
   return std::nullopt;
+}
+
+bool IsUnmodifiedEscapeKeyEvent(const input::NativeWebKeyboardEvent& event) {
+  if (event.GetType() != blink::WebInputEvent::Type::kRawKeyDown &&
+      event.GetType() != blink::WebInputEvent::Type::kKeyDown) {
+    return false;
+  }
+  const ui::Accelerator accelerator =
+      ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
+  return accelerator.key_code() == ui::VKEY_ESCAPE &&
+         accelerator.modifiers() == ui::EF_NONE;
 }
 
 // static

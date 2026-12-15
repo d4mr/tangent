@@ -298,6 +298,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 @end
 
 @implementation TangentGpuiHostView
+@synthesize welcomePanel = _welcomePanel;
 @synthesize tangentHandle = _tangentHandle;
 @synthesize interceptEvents = _interceptEvents;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
@@ -387,7 +388,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 // The resize cursor of the DevTools divider under `local` (an UNFLIPPED
 // view-local point, as above), or nil, also while a palette or menu is up.
 - (NSCursor*)tangentDividerCursorAt:(NSPoint)local {
-  if (self.interceptEvents) {
+  if (self.welcomePanel || self.interceptEvents) {
     return nil;
   }
   const NSPoint top_down =
@@ -435,7 +436,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 }
 
 - (NSView*)hitTest:(NSPoint)point {
-  if (self.interceptEvents) {
+  if (self.welcomePanel || self.interceptEvents) {
     return [super hitTest:point];
   }
   NSPoint local = [self convertPoint:point fromView:[self superview]];
@@ -467,7 +468,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   // While any modal overlay intercepts events (Command Palette, Site Menu,
   // History, Extension Popup, About, etc.), neither the sidebar-resize strip
   // nor docked DevTools dividers are reachable under it.
-  if (self.interceptEvents) {
+  if (self.welcomePanel || self.interceptEvents) {
     return;
   }
   // The island side of the handle zone never reaches the views tree, so

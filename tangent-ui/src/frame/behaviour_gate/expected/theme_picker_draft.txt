@@ -55,10 +55,7 @@ step 2: click Button "Mauve"
   names + Button "Midnight"
   names + Button "Mauve" selected
 step 3: key escape
-  took key false
-  event {"type":"space_draft_closed"}
-  event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
+  took key true
   glass hidden
   names - Dialog "Theme"
   names - Status "Mauve"
@@ -82,4 +79,3 @@ step 3: key escape
   names - Button "Fog"
   names - Group "Texture"
   names - Group "Glass"
-  focus Window

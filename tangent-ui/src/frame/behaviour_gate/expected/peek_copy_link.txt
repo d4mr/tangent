@@ -20,14 +20,17 @@ mount
   names Button "Copy link"
   names TextInput "Address"
   focus Window
-step 0: click Button "Copy link" in "Peek navigation"
-  took down true, up false
+step 0: command CopyCurrentUrl
 step 1: read the clipboard
   clipboard Some("https://peek.example/article")
-step 2: read the frame facts
+step 2: click Button "Copy link" in "Peek navigation"
+  took down true, up false
+step 3: read the clipboard
+  clipboard Some("https://peek.example/article")
+step 4: read the frame facts
   fact theme 0.659 0.391 0.094 1.000
   fact drag zones gated
   fact peek report recede 0.00 presented Some((312, 44, 969, 848)) snapshot 0.00 plate ff000000 scrim 000f101c
-step 3: click Button "Close Peek"
+step 5: click Button "Close Peek"
   took down true, up false
   event {"type":"peek_dismissed","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}

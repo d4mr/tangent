@@ -1,0 +1,1608 @@
+diff --git a/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc b/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
+index a1827e2..a918d68 100644
+--- a/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
++++ b/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"
+ 
++#include "tangent/browser/extensions/extension_api_adapter.h"
++#include "tangent/browser/tangent_headless_registry.h"
++
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -828,4 +831,12 @@ BookmarkManagerPrivateOpenInNewTabFunction::RunOnReady() {
+   }
+ 
++  // Tangent: the split below edits the TabStripModel directly. A Tangent
++  // host refuses splits, so fail before any tab is created.
++  if (params->params && params->params->split &&
++      tangent::IsTangentLogicalBrowser(maybe_browser.value()) &&
++      tangent::TangentExtensionApi::ShouldRejectTabCreation(
++          *maybe_browser.value(), /*split=*/true, &error)) {
++    return RespondNow(Error(std::move(error)));
++  }
+   base::expected<content::WebContents*, std::string> result =
+       OpenTabHelper::OpenTab(validated_url, *maybe_browser.value(), *this,
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index 0f416f0..7b35a44 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -110,4 +110,6 @@
+ #include "chrome/browser/ui/safety_hub/safety_hub_constants.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/tab_list/tab_list_interface.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "chrome/common/extensions/manifest_handlers/app_launch_info.h"
+ #include "chrome/common/url_constants.h"
+@@ -2186,7 +2188,12 @@ ExtensionFunction::ResponseAction DeveloperPrivateOpenDevToolsFunction::Run() {
+   }
+ 
+-  TabStripModel* tab_strip = browser->GetTabStripModel();
+-  tab_strip->ActivateTabAt(tab_strip->GetIndexOfWebContents(
+-      web_contents));  // Not through direct user gesture.
++  // Tangent: activate through the tab list; on a Tangent host that is
++  // the workspace's activation gateway, not the hidden host model.
++  TabListInterface* tab_list = TabListInterface::From(browser);
++  ::tabs::TabInterface* tab =
++      ::tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (tab_list && tab) {
++    tab_list->ActivateTab(tab->GetHandle());
++  }
+ #endif                 // BUILDFLAG(ENABLE_EXTENSIONS)
+   return RespondNow(NoArguments());
+diff --git a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
+index fb00714..0aec55c 100644
+--- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
++++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
+@@ -23,4 +23,5 @@
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/extensions/browser_window_util.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/updater/extension_updater.h"
+@@ -449,8 +450,15 @@ void ChromeRuntimeAPIDelegate::OpenOptionsPage(
+     return;
+ #else
+-    // Other platforms create windows synchronously. Fallthrough and open
+-    // the options page afterwards.
+-    browser = CreateBrowserWindow(std::move(params));
+-    CHECK(browser);
++    // Tangent: no window is created for an options page here. Its open
++    // goes through the windowless-open gateway, which opens a window on
++    // `profile`'s last-used space when none shows it (docs/tab-model.md
++    // "Opens that name no window").
++    NavigateParams tangent_params(
++        profile, extensions::OptionsPageInfo::GetOptionsPage(extension),
++        ui::PAGE_TRANSITION_LINK);
++    tangent_params.disposition = WindowOpenDisposition::SINGLETON_TAB;
++    Navigate(&tangent_params);
++    std::move(callback).Run(true);
++    return;
+ #endif
+   }
+diff --git a/chrome/browser/extensions/api/search/search_api.cc b/chrome/browser/extensions/api/search/search_api.cc
+index 087cec7..dd49c65 100644
+--- a/chrome/browser/extensions/api/search/search_api.cc
++++ b/chrome/browser/extensions/api/search/search_api.cc
+@@ -21,4 +21,5 @@
+ #include "extensions/browser/api/constants.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "tangent/browser/extensions/extension_api_adapter.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+@@ -125,12 +126,11 @@ ExtensionFunction::ResponseAction SearchQueryFunction::Run() {
+         return RespondNow(Error("No active browser."));
+       }
+-      browser =
+-          ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser(
+-              /*match_original_profiles=*/
+-              include_incognito_information());
+-      if (!browser) {
++      // Tangent: the current logical window's active tab.
++      web_contents = tangent::TangentExtensionApi::LogicalActiveContents(
++          tangent::TangentExtensionApi::CurrentLogicalWindowId(
++              profile, include_incognito_information()));
++      if (!web_contents) {
+         return RespondNow(Error("No active browser."));
+       }
+-      web_contents = browser->GetTabStripModel()->GetActiveWebContents();
+     }
+ #else
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 2a631eb..6297180 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/extensions/api/tabs/tabs_api.h"
+ 
++#include "tangent/browser/extensions/extension_api_adapter.h"
++#include "tangent/browser/extensions/extension_topology.h"
++
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -1908,4 +1911,46 @@ base::ListValue TabsQueryFunction::BuildTabList(
+     int tab_index) {
+   base::ListValue result;
++  Profile* profile = Profile::FromBrowserContext(browser_context());
++  std::vector<tangent::LogicalWindowSnapshot> logical_windows =
++      tangent::ExtensionTopology::GetInstance()->WindowsForProfile(profile);
++  if (!logical_windows.empty()) {
++    const int current_window_id =
++        tangent::TangentExtensionApi::CurrentLogicalWindowId(
++            profile, include_incognito_information());
++    for (const tangent::LogicalWindowSnapshot& window : logical_windows) {
++      if (window_id >= 0 && window.id.value() != window_id) {
++        continue;
++      }
++      const bool is_current = window.id.value() == current_window_id;
++      if (window_id == extension_misc::kCurrentWindowId && !is_current) {
++        continue;
++      }
++      if (!MatchesBool(query_info_.current_window, is_current) ||
++          !MatchesBool(query_info_.last_focused_window, window.focused) ||
++          (!window_type.empty() && window_type != "normal")) {
++        continue;
++      }
++      for (const tangent::LogicalTabSnapshot& logical_tab :
++           tangent::ExtensionTopology::GetInstance()->TabsForWindow(
++               window.id)) {
++        if (tab_index > -1 &&
++            logical_tab.index != static_cast<size_t>(tab_index)) {
++          continue;
++        }
++        content::WebContents* contents = logical_tab.contents.get();
++        ::tabs::TabInterface* tab =
++            contents ? ::tabs::TabInterface::MaybeGetFromContents(contents)
++                     : nullptr;
++        if (!tab || !MatchesTab(tab, url_patterns)) {
++          continue;
++        }
++        result.Append(tabs_internal::CreateTabObjectHelper(
++                          contents, extension(), source_context_type(), nullptr,
++                          static_cast<int>(logical_tab.index))
++                          .ToValue());
++      }
++    }
++    return result;
++  }
+   // Historically, we queried browsers in creation order. Maintain that behavior
+   // (for now).
+@@ -2010,13 +2055,22 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+   }
+ 
+-  if (!MatchesBool(query_info_.highlighted, candidate_tab->IsSelected())) {
++  std::optional<tangent::LogicalTabSnapshot> logical_tab =
++      tangent::ExtensionTopology::GetInstance()->TabForContents(web_contents);
++
++  if (!MatchesBool(query_info_.highlighted,
++                   logical_tab ? logical_tab->highlighted
++                               : candidate_tab->IsSelected())) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.active, candidate_tab->IsActivated())) {
++  if (!MatchesBool(query_info_.active, logical_tab
++                                           ? logical_tab->active
++                                           : candidate_tab->IsActivated())) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.pinned, candidate_tab->IsPinned())) {
++  if (!MatchesBool(query_info_.pinned, logical_tab
++                                           ? logical_tab->pinned
++                                           : candidate_tab->IsPinned())) {
+     return false;
+   }
+@@ -2205,4 +2259,27 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+   }
+ 
++  // A hostless Tangent space is still a real logical window. Creating
++  // its first tab waits for the sole checked host-materialization
++  // transaction instead of falling through to a visible stock window.
++  // No windowId means the current logical window, resolved now so the
++  // tab lands in that space even if focus moves while its host is made.
++  int requested_window_id = create_properties.window_id.value_or(
++      extension_misc::kCurrentWindowId);
++  if (requested_window_id == extension_misc::kCurrentWindowId) {
++    requested_window_id =
++        tangent::TangentExtensionApi::CurrentLogicalWindowId(
++            Profile::FromBrowserContext(browser_context()),
++            include_incognito_information());
++  }
++  if (!browser && !opener &&
++      tangent::TangentExtensionApi::MaterializeLogicalWindow(
++          Profile::FromBrowserContext(browser_context()),
++          requested_window_id, include_incognito_information(),
++          base::BindOnce(
++              &TabsCreateFunction::OnTangentLogicalWindowMaterialized,
++              this, requested_window_id))) {
++    return RespondLater();
++  }
++
+   // We didn't find a browser. Bail.
+   // TODO(https://crbug.com/468223125): This isn't consistent, since sometimes
+@@ -2361,4 +2438,21 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+ }
+ 
++void TabsCreateFunction::OnTangentLogicalWindowMaterialized(
++    int window_id,
++    bool success) {
++  WindowController* controller =
++      success ? tangent::TangentExtensionApi::ResolveWindow(
++                    Profile::FromBrowserContext(browser_context()), window_id,
++                    include_incognito_information())
++              : nullptr;
++  BrowserWindowInterface* browser =
++      controller ? controller->GetBrowserWindowInterface() : nullptr;
++  if (!browser) {
++    Respond(Error(ExtensionTabUtil::kNoCurrentWindowError));
++    return;
++  }
++  OpenTabInBrowser(*browser, /*opener_tab=*/nullptr);
++}
++
+ void TabsCreateFunction::OnBrowserWindowCreated(
+     BrowserWindowInterface* browser) {
+@@ -2847,4 +2941,11 @@ bool TabsUpdateFunction::UpdateActiveTab(
+   }
+ 
++  if (std::optional<bool> tangent_activated =
++          tangent::TangentExtensionApi::ActivateLogicalTab(
++              tab_list.GetTab(tab_index)->GetContents(), &profile,
++              include_incognito_information(), &error)) {
++    return *tangent_activated;
++  }
++
+   CHECK_LT(tab_index, tab_list.GetTabCount());
+   if (tab_list.GetActiveIndex() != tab_index) {
+@@ -3059,4 +3160,28 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+                                const std::optional<int>& window_id,
+                                std::string* error) {
++  if (std::optional<bool> moved =
++          tangent::TangentExtensionApi::MoveWithinLogicalWindow(
++              tab_id, browser_context(), include_incognito_information(),
++              window_id, *new_index)) {
++    if (!*moved) {
++      *error = ExtensionTabUtil::kTabStripNotEditableError;
++      return false;
++    }
++    content::WebContents* logical_contents = nullptr;
++    ExtensionTabUtil::GetTabById(tab_id, browser_context(),
++                                 include_incognito_information(), nullptr,
++                                 &logical_contents, nullptr);
++    if (has_callback() && logical_contents) {
++      tab_values.Append(tabs_internal::CreateTabObjectHelper(
++                            logical_contents, extension(),
++                            source_context_type(), nullptr, *new_index)
++                            .ToValue());
++    }
++    ++*new_index;
++    return true;
++  }
++  // Only non-Tangent ids reach the stock move path; every recognized
++  // logical move returned an explicit coordinator outcome above.
++
+   WindowController* source_window = nullptr;
+   content::WebContents* contents = nullptr;
+@@ -3845,5 +3970,12 @@ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
+     return nullptr;
+   }
+-  ::tabs::TabInterface* tab = tab_list->GetActiveTab();
++  // Tangent: capture the logical active tab (what the window shows),
++  // not the hidden host's physical active tab.
++  content::WebContents* const active_contents =
++      window_controller->GetActiveTab();
++  ::tabs::TabInterface* tab =
++      active_contents
++          ? ::tabs::TabInterface::MaybeGetFromContents(active_contents)
++          : nullptr;
+   if (!tab) {
+     *error = "No active web contents to capture";
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.h b/chrome/browser/extensions/api/tabs/tabs_api.h
+index 19ed3ed..2c8a75f 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.h
++++ b/chrome/browser/extensions/api/tabs/tabs_api.h
+@@ -318,4 +318,5 @@ class TabsCreateFunction : public ExtensionFunction {
+   // Called after a new browser window has been created.
+   void OnBrowserWindowCreated(BrowserWindowInterface* browser);
++  void OnTangentLogicalWindowMaterialized(int window_id, bool success);
+ 
+   // Opens a new tab in the given `browser`. If non-null, sets its opener to
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index 46e7836..fcc3bd3 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
+ 
++#include "tangent/browser/tangent_headless_registry.h"
++
+ #include <memory>
+ #include <set>
+@@ -232,4 +234,7 @@ TabsEventRouter::~TabsEventRouter() {
+ 
+ bool TabsEventRouter::ShouldTrackBrowser(BrowserWindowInterface& browser) {
++  if (tangent::IsTangentLogicalBrowser(&browser)) {
++    return false;
++  }
+   return profile_->IsSameOrParent(browser.GetProfile()) &&
+          ExtensionTabUtil::BrowserSupportsTabs(&browser);
+diff --git a/chrome/browser/extensions/api/tabs/windows_util.cc b/chrome/browser/extensions/api/tabs/windows_util.cc
+index d85e817..7b10270 100644
+--- a/chrome/browser/extensions/api/tabs/windows_util.cc
++++ b/chrome/browser/extensions/api/tabs/windows_util.cc
+@@ -26,4 +26,5 @@
+ #include "extensions/common/extension.h"
+ #include "url/gurl.h"
++#include "tangent/browser/extensions/extension_api_adapter.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -36,4 +37,9 @@ bool GetControllerFromWindowID(ExtensionFunction* function,
+                                extensions::WindowController** out_controller,
+                                std::string* error) {
++  if (std::optional<bool> tangent_resolved =
++          tangent::TangentExtensionApi::ResolveWindowForFunction(
++              *function, window_id, filter, out_controller)) {
++    return *tangent_resolved;
++  }
+   DCHECK(out_controller);
+   DCHECK(error);
+diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
+index b48c045..21ac202 100644
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ 
++#include "tangent/browser/tangent_headless_registry.h"
++#include "tangent/browser/extensions/extension_api_adapter.h"
++
+ #include <optional>
+ #include <string>
+@@ -18,4 +21,5 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/common/extensions/api/tabs.h"
+@@ -120,9 +124,16 @@ BrowserExtensionWindowController::BrowserExtensionWindowController(
+       window_type_(GetTabsWindowType(browser)),
+       scoped_data_holder_(browser->GetUnownedUserDataHost(), *this) {
+-  WindowControllerList::GetInstance()->AddExtensionWindow(this);
++  // Tangent-owned logical Browsers have a raw controller for Chrome
++  // internals, but it is never part of the extension-visible world.
++  registered_ = !tangent::IsTangentLogicalBrowser(browser);
++  if (registered_) {
++    WindowControllerList::GetInstance()->AddExtensionWindow(this);
++  }
+ }
+ 
+ BrowserExtensionWindowController::~BrowserExtensionWindowController() {
+-  WindowControllerList::GetInstance()->RemoveExtensionWindow(this);
++  if (registered_) {
++    WindowControllerList::GetInstance()->RemoveExtensionWindow(this);
++  }
+ }
+ 
+@@ -134,4 +145,9 @@ BrowserExtensionWindowController* BrowserExtensionWindowController::From(
+ 
+ int BrowserExtensionWindowController::GetWindowId() const {
++  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(
++      const_cast<BrowserExtensionWindowController*>(this));
++  if (logical_id >= 0) {
++    return logical_id;
++  }
+   return static_cast<int>(session_id_.id());
+ }
+@@ -167,4 +183,9 @@ BrowserWindowInterface* BrowserExtensionWindowController::GetBrowser() const {
+ 
+ content::WebContents* BrowserExtensionWindowController::GetActiveTab() const {
++  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(
++      const_cast<BrowserExtensionWindowController*>(this));
++  if (logical_id >= 0) {
++    return tangent::TangentExtensionApi::LogicalActiveContents(logical_id);
++  }
+   // In some situations, especially tests, there may not be an active tab.
+   tabs::TabInterface* active_tab = tab_list_->GetActiveTab();
+@@ -200,4 +221,10 @@ base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(
+     PopulateTabBehavior populate_tab_behavior,
+     mojom::ContextType context) const {
++  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(
++      const_cast<BrowserExtensionWindowController*>(this));
++  if (logical_id >= 0) {
++    return tangent::TangentExtensionApi::CreateWindowValue(
++        logical_id, extension, populate_tab_behavior, context);
++  }
+   base::DictValue dict;
+ 
+@@ -249,4 +276,10 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+     const Extension* extension,
+     mojom::ContextType context) const {
++  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(
++      const_cast<BrowserExtensionWindowController*>(this));
++  if (logical_id >= 0) {
++    return tangent::TangentExtensionApi::CreateTabList(logical_id, extension,
++                                                       context);
++  }
+   base::ListValue tab_list;
+   const int tab_count = tab_list_->GetTabCount();
+@@ -314,8 +347,14 @@ bool BrowserExtensionWindowController::OpenOptionsPage(
+   // the action menu, since that's not initiated by the extension.
+   BrowserWindowInterface* browser_to_use = GetBrowser();
+-  std::optional<chrome::ScopedTabbedBrowserDisplayer> displayer;
+   if (profile()->IsOffTheRecord() && !IncognitoInfo::IsSplitMode(extension)) {
+-    displayer.emplace(profile()->GetOriginalProfile());
+-    browser_to_use = displayer->browser_window_interface();
++    // Tangent: a windowless open of the regular profile (docs/tab-model.md
++    // "Opens that name no window"); no window is found or created for it.
++    Profile* regular = profile()->GetOriginalProfile();
++    NavigateParams params(regular, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
++    params.disposition = WindowOpenDisposition::SINGLETON_TAB;
++    params.path_behavior = open_in_tab ? NavigateParams::RESPECT
++                                       : NavigateParams::IGNORE_AND_NAVIGATE;
++    Navigate(&params);
++    return true;
+   }
+ 
+diff --git a/chrome/browser/extensions/browser_extension_window_controller.h b/chrome/browser/extensions/browser_extension_window_controller.h
+index 14e1885..bc62a36 100644
+--- a/chrome/browser/extensions/browser_extension_window_controller.h
++++ b/chrome/browser/extensions/browser_extension_window_controller.h
+@@ -76,4 +76,9 @@ class BrowserExtensionWindowController : public WindowController {
+   const api::tabs::WindowType window_type_;
+ 
++  // Raw presenter/parking controllers are implementation details.
++  // They never enter WindowControllerList; Tangent registers one
++  // logical controller per (viewport, profile) instead.
++  bool registered_ = false;
++
+   ui::ScopedUnownedUserData<BrowserExtensionWindowController>
+       scoped_data_holder_;
+diff --git a/chrome/browser/extensions/browser_window_util.cc b/chrome/browser/extensions/browser_window_util.cc
+index c6f2c6e..dec0351 100644
+--- a/chrome/browser/extensions/browser_window_util.cc
++++ b/chrome/browser/extensions/browser_window_util.cc
+@@ -10,4 +10,5 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -34,5 +35,6 @@ bool BrowserMatchesHelper(BrowserWindowInterface& browser,
+ 
+   if (restrict_to_normal_browsers &&
+-      browser.GetType() != BrowserWindowInterface::TYPE_NORMAL) {
++      (browser.GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++       tangent::IsNeverATabTarget(&browser))) {
+     return false;
+   }
+@@ -82,4 +84,10 @@ BrowserWindowInterface* GetLastActiveNormalBrowserWithProfile(
+     Profile& profile,
+     bool include_incognito_or_parent) {
++  // Tangent: the window that shows this profile (docs/tab-model.md "Opens
++  // that name no window").
++  if (BrowserWindowInterface* shown = tangent::WindowShowingProfile(
++          &profile, include_incognito_or_parent)) {
++    return shown;
++  }
+   BrowserWindowInterface* last_active_browser = nullptr;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+diff --git a/chrome/browser/extensions/chrome_extension_function_details.cc b/chrome/browser/extensions/chrome_extension_function_details.cc
+index 9cfacb4..07f3de6 100644
+--- a/chrome/browser/extensions/chrome_extension_function_details.cc
++++ b/chrome/browser/extensions/chrome_extension_function_details.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ 
++#include "tangent/browser/tangent_headless_registry.h"
++#include "tangent/browser/extensions/extension_api_adapter.h"
++
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/window_controller.h"
+@@ -38,12 +41,24 @@ ChromeExtensionFunctionDetails::~ChromeExtensionFunctionDetails() = default;
+ WindowController* ChromeExtensionFunctionDetails::GetCurrentWindowController()
+     const {
++  if (Profile* const tangent_profile =
++          Profile::FromBrowserContext(function_->browser_context());
++      tangent::TangentExtensionApi::CurrentLogicalWindowId(
++          tangent_profile, function_->include_incognito_information()) >= 0) {
++    return tangent::TangentExtensionApi::ResolveCurrentWindow(
++        tangent_profile, function_->include_incognito_information());
++  }
++
+   // If the delegate has an associated window controller, return it.
+   if (function_->dispatcher()) {
+     if (WindowController* window_controller =
+             function_->dispatcher()->GetExtensionWindowController()) {
+-      // Only return the found controller if it's not about to be deleted,
+-      // otherwise fall through to finding another one.
+-      if (!window_controller->GetBrowserWindowInterface()
+-               ->IsDeleteScheduled()) {
++      // Tangent: a popup document may be owned by an internal
++      // physical host. Never make that raw controller
++      // the extension's current logical window.
++      BrowserWindowInterface* associated_browser =
++          window_controller->GetBrowserWindowInterface();
++      if (associated_browser &&
++          !tangent::IsInternalBrowser(associated_browser) &&
++          !associated_browser->IsDeleteScheduled()) {
+         return window_controller;
+       }
+@@ -61,4 +76,9 @@ WindowController* ChromeExtensionFunctionDetails::GetCurrentWindowController()
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [&](BrowserWindowInterface* browser) {
++        // Tangent: never resolve the current-window fallback to an
++        // internal physical host.
++        if (tangent::IsInternalBrowser(browser)) {
++          return true;  // Continue iterating.
++        }
+         if (browser->GetProfile() == profile ||
+             (function_->include_incognito_information() &&
+diff --git a/chrome/browser/extensions/chrome_extension_host_delegate.cc b/chrome/browser/extensions/chrome_extension_host_delegate.cc
+index 0eaffcf..9b29ccd 100644
+--- a/chrome/browser/extensions/chrome_extension_host_delegate.cc
++++ b/chrome/browser/extensions/chrome_extension_host_delegate.cc
+@@ -17,4 +17,5 @@
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -89,15 +90,15 @@ void ChromeExtensionHostDelegate::CreateTab(
+   }
+ 
+-  // Otherwise we need to create a browser.
++  // Tangent: no window is created to hold an extension page's window.open.
++  // Navigate() chooses: a tab goes through the windowless-open gateway
++  // (docs/tab-model.md "Opens that name no window"), and a popup or new
++  // window is created by Navigate() itself.
+   if (GetBrowserWindowCreationStatusForProfile(*profile) !=
+       BrowserWindowInterface::CreationStatus::kOk) {
+-    // No active browser and can't create a new one. Bail.
+     return;
+   }
+-
++#if BUILDFLAG(IS_ANDROID)
+   BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                    *profile, user_gesture);
+-#if BUILDFLAG(IS_ANDROID)
+-  // Android creates windows asynchronously.
+   auto callback = base::BindOnce(
+       &ChromeExtensionHostDelegate::NavigateBrowser, weak_factory_.GetWeakPtr(),
+@@ -105,12 +106,16 @@ void ChromeExtensionHostDelegate::CreateTab(
+       extension_id, disposition, window_features, user_gesture);
+   CreateBrowserWindow(std::move(params), std::move(callback));
+-  return;
+ #else
+-  // Other platforms create windows synchronously.
+-  browser = CreateBrowserWindow(std::move(params));
+-  CHECK(browser);
+-  NavigateBrowser(/*browser_created=*/true, std::move(web_contents), target_url,
+-                  extension_id, disposition, window_features, user_gesture,
+-                  browser);
++  NavigateParams params(static_cast<BrowserWindowInterface*>(nullptr),
++                        std::move(web_contents));
++  params.initiating_profile = profile;
++  if (disposition == WindowOpenDisposition::NEW_POPUP) {
++    params.app_id = extension_id;
++  }
++  params.disposition = disposition;
++  params.window_features = window_features;
++  params.window_action = NavigateParams::WindowAction::kShowWindow;
++  params.user_gesture = user_gesture;
++  Navigate(&params);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_api_provider.cc b/chrome/browser/extensions/chrome_extensions_browser_api_provider.cc
+index a251aaa..4bf528e 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_api_provider.cc
++++ b/chrome/browser/extensions/chrome_extensions_browser_api_provider.cc
+@@ -8,4 +8,5 @@
+ #include "extensions/browser/extension_function_registry.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "tangent/browser/extensions/tangent_extension_functions.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -20,4 +21,5 @@ ChromeExtensionsBrowserAPIProvider::~ChromeExtensionsBrowserAPIProvider() =
+ void ChromeExtensionsBrowserAPIProvider::RegisterExtensionFunctions(
+     ExtensionFunctionRegistry* registry) {
++  tangent::InstallTangentExtensionFunctions();
+   // Generated APIs from Chrome.
+   api::ChromeGeneratedFunctionRegistry::RegisterAll(registry);
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client.cc b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+index 9822471..aabb492 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_client.cc
++++ b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+@@ -55,4 +55,6 @@
+ #include "chrome/browser/extensions/extension_service.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "extensions/browser/api/web_request/web_request_info.h"
++#include "tangent/browser/extensions/extension_api_adapter.h"
+ #include "chrome/browser/extensions/extension_util.h"
+ #include "chrome/browser/extensions/favicon/favicon_util.h"
+@@ -279,4 +281,6 @@ ChromeExtensionsBrowserClient::ChromeExtensionsBrowserClient()
+       api_client_(std::make_unique<ChromeExtensionsAPIClient>()),
+       event_router_forwarder_(base::MakeRefCounted<EventRouterForwarder>()) {
++  WebRequestInfoInitParams::SetEventIdResolver(
++      &tangent::TangentExtensionApi::ResolveRequestEventIds);
+   AddAPIProvider(std::make_unique<CoreExtensionsBrowserAPIProvider>());
+   AddAPIProvider(std::make_unique<ChromeExtensionsBrowserAPIProvider>());
+diff --git a/chrome/browser/extensions/extension_action_dispatcher.cc b/chrome/browser/extensions/extension_action_dispatcher.cc
+index c34bb38..e0908e2 100644
+--- a/chrome/browser/extensions/extension_action_dispatcher.cc
++++ b/chrome/browser/extensions/extension_action_dispatcher.cc
+@@ -129,5 +129,5 @@ void ExtensionActionDispatcher::ClearAllValuesForTab(
+     bool web_contents_being_destroyed) {
+   DCHECK(web_contents);
+-  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(web_contents);
++  const int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+   content::BrowserContext* browser_context = web_contents->GetBrowserContext();
+   const ExtensionSet& enabled_extensions =
+@@ -140,9 +140,9 @@ void ExtensionActionDispatcher::ClearAllValuesForTab(
+         action_manager->GetExtensionAction(*extension);
+     if (extension_action) {
+-      extension_action->ClearAllValuesForTab(tab_id.id());
++      extension_action->ClearAllValuesForTab(tab_id);
+       // Declarative state is reverted by the ContentRulesRegistry on
+       // navigations, but must be explicitly cleaned up on destruction.
+       if (web_contents_being_destroyed) {
+-        extension_action->ClearDeclarativeValuesForTab(tab_id.id());
++        extension_action->ClearDeclarativeValuesForTab(tab_id);
+       }
+       NotifyChange(extension_action, web_contents, browser_context);
+diff --git a/chrome/browser/extensions/extension_action_runner.cc b/chrome/browser/extensions/extension_action_runner.cc
+index 2025f3a..5b5b924 100644
+--- a/chrome/browser/extensions/extension_action_runner.cc
++++ b/chrome/browser/extensions/extension_action_runner.cc
+@@ -96,5 +96,6 @@ ExtensionAction::ShowAction ExtensionActionRunner::RunAction(
+     const Extension* extension,
+     bool grant_tab_permissions) {
+-  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents()).id();
++  // Tangent: ExtensionAction values use extension-visible tab identity.
++  int tab_id = ExtensionTabUtil::GetTabId(web_contents());
+ 
+   if (grant_tab_permissions && GetBlockedActions(extension->id())) {
+diff --git a/chrome/browser/extensions/extension_context_menu_model.cc b/chrome/browser/extensions/extension_context_menu_model.cc
+index 946494e..14eb78e 100644
+--- a/chrome/browser/extensions/extension_context_menu_model.cc
++++ b/chrome/browser/extensions/extension_context_menu_model.cc
+@@ -458,5 +458,5 @@ bool ExtensionContextMenuModel::IsCommandIdEnabled(int command_id) const {
+       return web_contents && extension_action_ &&
+              extension_action_->HasPopup(
+-                 sessions::SessionTabHelper::IdForTab(web_contents).id()) &&
++                 ExtensionTabUtil::GetTabId(web_contents)) &&
+              IsExtensionInspectionAllowed(*extension, profile_);
+     }
+diff --git a/chrome/browser/extensions/extension_keybinding_registry.cc b/chrome/browser/extensions/extension_keybinding_registry.cc
+index fb7152b..0d24987 100644
+--- a/chrome/browser/extensions/extension_keybinding_registry.cc
++++ b/chrome/browser/extensions/extension_keybinding_registry.cc
+@@ -28,4 +28,5 @@
+ #include "extensions/common/manifest_constants.h"
+ #include "extensions/common/mojom/context_type.mojom.h"
++#include "tangent/browser/tabs/display_context.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -242,8 +243,37 @@ void ExtensionKeybindingRegistry::CommandExecuted(
+ 
+   base::Value tab_value;
+-  if (tab_list_interface_) {
++  content::WebContents* web_contents = nullptr;
++  bool has_tangent_context = false;
++  Profile* profile = Profile::FromBrowserContext(browser_context_);
++  for (const tangent::DisplayContext& context :
++       tangent::DisplayContextRegistry::GetInstance()->All()) {
++    if (context.profile_key !=
++        profile->GetBaseName().AsUTF8Unsafe()) {
++      continue;
++    }
++    has_tangent_context = true;
++    if (context.focused && context.contents &&
++        tangent::DisplayContextRegistry::GetInstance()->IsCommitted(
++            context)) {
++      web_contents = context.contents;
++      break;
++    }
++    if (!web_contents && context.contents &&
++        tangent::DisplayContextRegistry::GetInstance()->IsCommitted(
++            context)) {
++      web_contents = context.contents;
++    }
++  }
++  if (!web_contents && !has_tangent_context && tab_list_interface_) {
+     auto* active_tab = tab_list_interface_->GetActiveTab();
+-    content::WebContents* web_contents =
++    content::WebContents* fallback_contents =
+         active_tab ? active_tab->GetContents() : nullptr;
++    if (fallback_contents &&
++        Profile::FromBrowserContext(fallback_contents->GetBrowserContext()) ==
++            profile) {
++      web_contents = fallback_contents;
++    }
++  }
++  if (tab_list_interface_) {
+     // Grant before sending the event so that the permission is granted before
+     // the extension acts on the command. NOTE: The Global Commands handler does
+@@ -257,17 +287,18 @@ void ExtensionKeybindingRegistry::CommandExecuted(
+     }
+ 
+-    if (web_contents) {
+-      // The action APIs (browserAction, pageAction, action) are only available
+-      // to privileged extension contexts. As such, we deterministically know
+-      // that the right context type here is privileged.
+-      constexpr mojom::ContextType context_type =
+-          mojom::ContextType::kPrivilegedExtension;
+-      ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+-          ExtensionTabUtil::GetScrubTabBehavior(extension, context_type,
+-                                                web_contents);
+-      tab_value = base::Value(ExtensionTabUtil::CreateTabObject(
+-                                  web_contents, scrub_tab_behavior, extension)
+-                                  .ToValue());
+-    }
++  }
++
++  if (web_contents) {
++    // The action APIs (browserAction, pageAction, action) are only available
++    // to privileged extension contexts. As such, we deterministically know
++    // that the right context type here is privileged.
++    constexpr mojom::ContextType context_type =
++        mojom::ContextType::kPrivilegedExtension;
++    ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
++        ExtensionTabUtil::GetScrubTabBehavior(extension, context_type,
++                                              web_contents);
++    tab_value = base::Value(ExtensionTabUtil::CreateTabObject(
++                                web_contents, scrub_tab_behavior, extension)
++                                .ToValue());
+   }
+ 
+diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
+index dd919b9..fc31906 100644
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ 
++#include "tangent/browser/extensions/extension_api_adapter.h"
++
+ #include <stddef.h>
+ 
+@@ -263,5 +265,6 @@ int GetWindowIdOfGroup(const tab_groups::TabGroupId& id) {
+   if (BrowserWindowInterface* const browser = FindBrowserWithGroup(id);
+       browser) {
+-    return browser->GetSessionID().id();
++    // Tangent: the logical window id, never a hidden host's SessionID.
++    return ExtensionTabUtil::GetWindowId(browser);
+   }
+   return -1;
+@@ -298,4 +301,14 @@ WindowController* ExtensionTabUtil::GetControllerFromWindowID(
+     int window_id,
+     std::string* error) {
++  if (Profile* const tangent_profile = Profile::FromBrowserContext(
++          details.function()->browser_context());
++      window_id == extension_misc::kCurrentWindowId &&
++      tangent::TangentExtensionApi::CurrentLogicalWindowId(
++          tangent_profile,
++          details.function()->include_incognito_information()) >= 0) {
++    return tangent::TangentExtensionApi::ResolveCurrentWindow(
++        tangent_profile,
++        details.function()->include_incognito_information());
++  }
+   if (window_id == extension_misc::kCurrentWindowId) {
+     if (WindowController* window_controller =
+@@ -318,4 +331,9 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
+     bool also_match_incognito_profile,
+     std::string* error_message) {
++  if (WindowController* controller =
++          tangent::TangentExtensionApi::ResolveWindow(
++              profile, window_id, also_match_incognito_profile)) {
++    return controller;
++  }
+   const Profile* incognito_profile =
+       also_match_incognito_profile
+@@ -345,8 +363,18 @@ int ExtensionTabUtil::GetWindowId(BrowserWindowInterface* browser) {
+ 
+ int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {
++  const int logical_id = tangent::TangentExtensionApi::LogicalTabId(
++      const_cast<WebContents*>(web_contents));
++  if (logical_id >= 0) {
++    return logical_id;
++  }
+   return sessions::SessionTabHelper::IdForTab(web_contents).id();
+ }
+ 
+ int ExtensionTabUtil::GetWindowIdOfTab(const WebContents* web_contents) {
++  const int logical_id = tangent::TangentExtensionApi::LogicalWindowId(
++      const_cast<WebContents*>(web_contents));
++  if (logical_id >= 0) {
++    return logical_id;
++  }
+   return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)
+       .id();
+@@ -466,4 +494,5 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   }
+ 
++  tangent::TangentExtensionApi::OverrideTab(contents, &tab_object);
+   ScrubTabForExtension(extension, contents, &tab_object, scrub_tab_behavior);
+   return tab_object;
+@@ -622,4 +651,9 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+                                   WebContents** out_contents,
+                                   int* out_tab_index) {
++  if (tangent::TangentExtensionApi::ResolveTab(
++          tab_id, browser_context, include_incognito, out_window, out_contents,
++          out_tab_index)) {
++    return true;
++  }
+   // Zero the output parameters so they have predictable values on failure.
+   if (out_window) {
+diff --git a/chrome/browser/extensions/extension_url_overrides.cc b/chrome/browser/extensions/extension_url_overrides.cc
+index fe6cd3a..2aed76a 100644
+--- a/chrome/browser/extensions/extension_url_overrides.cc
++++ b/chrome/browser/extensions/extension_url_overrides.cc
+@@ -459,4 +459,9 @@ bool ExtensionUrlOverrides::HandleChromeURLOverride(
+     return false;
+   }
++  if (url->host() == chrome::kChromeUIBookmarksHost ||
++      url->host() == chrome::kChromeUINewTabHost) {
++    // Tangent does not let extensions resurrect removed Chromium entry URLs.
++    return false;
++  }
+ 
+   std::vector<GURL> overrides =
+diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
+index 9ee4de8..3f5ec5b 100644
+--- a/chrome/browser/extensions/open_tab_helper.cc
++++ b/chrome/browser/extensions/open_tab_helper.cc
+@@ -33,4 +33,7 @@
+ #include "url/gurl.h"
+ 
++#include "tangent/browser/extensions/extension_api_adapter.h"
++#include "tangent/browser/tangent_headless_registry.h"
++
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+@@ -246,4 +249,15 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+   MaybeSetPdfNavigateParams(function, navigate_params);
+ 
++  const bool tangent_host = tangent::IsTangentLogicalBrowser(&browser);
++  if (tangent_host) {
++    std::string error;
++    if (tangent::TangentExtensionApi::ShouldRejectTabCreation(
++            browser, split_tab != nullptr, &error)) {
++      return base::unexpected(std::move(error));
++    }
++    navigate_params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
++    navigate_params.tabstrip_add_types &= ~AddTabTypes::ADD_ACTIVE;
++  }
++
+   base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);
+   if (handle && params.bookmark_id) {
+@@ -275,4 +289,14 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+   }
+ 
++  if (tangent_host && active) {
++    std::string error;
++    if (!tangent::TangentExtensionApi::PresentCreatedTab(new_contents,
++                                                         &error)) {
++      tab_list->CloseTab(
++          tabs::TabInterface::GetFromContents(new_contents)->GetHandle());
++      return base::unexpected(std::move(error));
++    }
++  }
++
+   if (active) {
+     new_contents->SetInitialFocus();
+diff --git a/chrome/browser/ui/extensions/application_launch.cc b/chrome/browser/ui/extensions/application_launch.cc
+index b408f2b..ee7a842 100644
+--- a/chrome/browser/ui/extensions/application_launch.cc
++++ b/chrome/browser/ui/extensions/application_launch.cc
+@@ -47,4 +47,5 @@
+ #include "chrome/common/extensions/manifest_handlers/app_launch_info.h"
+ #include "chrome/common/url_constants.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ #include "components/services/app_service/public/cpp/app_launch_params.h"
+ #include "components/services/app_service/public/cpp/app_launch_util.h"
+@@ -77,29 +78,6 @@ using extensions::ExtensionRegistry;
+ namespace {
+ 
+-// Returns the most recently activated tabbed (TYPE_NORMAL) browser for
+-// `profile`, filtered by `display_id` when it is not kInvalidDisplayId.
+-// Browsers scheduled for deletion are excluded.
+-BrowserWindowInterface* FindTabbedBrowser(Profile* profile,
+-                                          int64_t display_id) {
+-  BrowserWindowInterface* match = nullptr;
+-  ProfileBrowserCollection::GetForProfile(profile)->ForEach(
+-      [&match, display_id](BrowserWindowInterface* browser) {
+-        if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+-            browser->IsDeleteScheduled()) {
+-          return true;
+-        }
+-        if (display_id != display::kInvalidDisplayId &&
+-            display::Screen::Get()
+-                    ->GetDisplayNearestWindow(
+-                        browser->GetWindow()->GetNativeWindow())
+-                    .id() != display_id) {
+-          return true;
+-        }
+-        match = browser;
+-        return false;  // stop iterating
+-      },
+-      BrowserCollection::Order::kActivation);
+-  return match;
+-}
++// Tangent: the tabbed-Browser search is gone; app tabs open through the
++// windowless-open gateway.
+ 
+ // Attempts to launch an app, prompting the user to enable it if necessary.
+@@ -257,38 +235,11 @@ WebContents* OpenApplicationTab(Profile* profile,
+   WindowOpenDisposition disposition = launch_params.disposition;
+ 
+-  BrowserWindowInterface* browser =
+-      FindTabbedBrowser(profile, launch_params.display_id);
+-  WebContents* contents = nullptr;
+-  if (browser) {
+-    // For existing browser, ensure its window is shown and activated.
+-    browser->GetWindow()->Show();
+-    browser->GetWindow()->Activate();
+-  } else {
+-    // No browser for this profile, need to open a new one.
+-    if (GetBrowserWindowCreationStatusForProfile(*profile) !=
+-        BrowserWindowInterface::CreationStatus::kOk) {
+-      return contents;
+-    }
+-
+-    // TODO(erg): AppLaunchParams should pass user_gesture from the extension
+-    // system to here.
+-    browser = CreateBrowserWindow(BrowserWindowCreateParams(
+-        BrowserWindowInterface::TYPE_NORMAL, profile, true));
+-    browser->GetWindow()->Show();
+-    // There's no current tab in this browser window, so add a new one.
+-    disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+-  }
+-
+-  extensions::LaunchType launch_type =
+-      extensions::GetLaunchType(ExtensionPrefs::Get(profile), extension);
+-
+-  int add_type = AddTabTypes::ADD_ACTIVE;
+-  if (launch_type == extensions::LaunchType::kPinned) {
+-    add_type |= AddTabTypes::ADD_PINNED;
+-  }
+-
+-  ui::PageTransition transition = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
+-  NavigateParams params(browser, url, transition);
+-  params.tabstrip_add_types = add_type;
++  // Tangent: the app's tab opens through the windowless-open gateway
++  // (docs/tab-model.md "Opens that name no window"): in the space a window
++  // shows for `profile` (else a window opened on its last-used space),
++  // presented there. No window is activated and no tab is navigated in
++  // place; an app's pinned or fullscreen launch type does not apply to a
++  // space's tab.
++  NavigateParams params(profile, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+   params.disposition = disposition;
+   if (auto nav_launch_params =
+@@ -298,53 +249,6 @@ WebContents* OpenApplicationTab(Profile* profile,
+         std::move(*nav_launch_params));
+   }
+-
+-  if (disposition == WindowOpenDisposition::CURRENT_TAB) {
+-    WebContents* existing_tab =
+-        browser->GetTabStripModel()->GetActiveWebContents();
+-    TabStripModel* model = browser->GetTabStripModel();
+-    int tab_index = model->GetIndexOfWebContents(existing_tab);
+-
+-    existing_tab->OpenURL(
+-        content::OpenURLParams::CreateBrowserInitiated(
+-            url, disposition, transition,
+-            content::Referrer::SanitizeForRequest(
+-                url,
+-                content::Referrer(existing_tab->GetURL(),
+-                                  network::mojom::ReferrerPolicy::kDefault))),
+-        /*navigation_handle_callback=*/{});
+-    // Reset existing_tab as OpenURL() may have clobbered it.
+-    existing_tab = browser->GetTabStripModel()->GetActiveWebContents();
+-    if (params.tabstrip_add_types & AddTabTypes::ADD_PINNED) {
+-      model->SetTabPinned(tab_index, true);
+-      // Pinning may have moved the tab.
+-      tab_index = model->GetIndexOfWebContents(existing_tab);
+-    }
+-    if (params.tabstrip_add_types & AddTabTypes::ADD_ACTIVE) {
+-      model->ActivateTabAt(
+-          tab_index, TabStripUserGestureDetails(
+-                         TabStripUserGestureDetails::GestureType::kOther));
+-    }
+-
+-    contents = existing_tab;
+-  } else {
+-    Navigate(&params);
+-    contents = params.navigated_or_inserted_contents;
+-  }
+-
+-#if BUILDFLAG(IS_CHROMEOS)
+-  // In ChromeOS, extensions::LaunchType::kFullscreen launches in the
+-  // OpenApplicationWindow function i.e. it should not reach here.
+-  DCHECK(launch_type != extensions::LaunchType::kFullscreen);
+-#else
+-  // TODO(skerner):  If we are already in full screen mode, and the user set the
+-  // app to open as a regular or pinned tab, what should happen? Today we open
+-  // the tab, but stay in full screen mode.  Should we leave full screen mode in
+-  // this case?
+-  if (launch_type == extensions::LaunchType::kFullscreen &&
+-      !browser->GetWindow()->IsFullscreen()) {
+-    chrome::ToggleFullscreenMode(browser, /*user_initiated=*/false);
+-  }
+-#endif  // BUILDFLAG(IS_CHROMEOS)
+-  return contents;
++  Navigate(&params);
++  return params.navigated_or_inserted_contents;
+ }
+ 
+diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+index c9e2a59..611219f 100644
+--- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
++++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+@@ -32,4 +32,5 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "tangent/browser/workspace/windowless_open.h"
+ #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
+ #include "chrome/browser/ui/simple_message_box.h"
+@@ -70,12 +71,5 @@ using extensions::Extension;
+ namespace {
+ 
+-BrowserWindowInterface* FindOrCreateVisibleBrowser(Profile* profile) {
+-  chrome::ScopedTabbedBrowserDisplayer displayer(profile);
+-  BrowserWindowInterface* browser = displayer.browser_window_interface();
+-  if (browser->GetTabStripModel()->count() == 0) {
+-    chrome::AddTabAt(browser, GURL(), -1, true);
+-  }
+-  return browser;
+-}
++// Tangent: no window is found or created for install UI.
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -99,10 +93,11 @@ void ShowAppInstalledNotification(
+                                        base::UTF8ToUTF16(extension->name())));
+ #else
+-  Profile* current_profile = profile->GetOriginalProfile();
+-  BrowserWindowInterface* browser_window =
+-      FindOrCreateVisibleBrowser(current_profile);
+-  CHECK(browser_window);
+-  NavigateParams params(GetSingletonTabNavigateParams(
+-      browser_window, GURL(chrome::kChromeUIAppsURL)));
++  // Tangent: a windowless open of the apps page (docs/tab-model.md "Opens
++  // that name no window").
++  NavigateParams params(profile->GetOriginalProfile(),
++                        GURL(chrome::kChromeUIAppsURL),
++                        ui::PAGE_TRANSITION_AUTO_BOOKMARK);
++  params.disposition = WindowOpenDisposition::SINGLETON_TAB;
++  params.user_gesture = true;
+   Navigate(&params);
+ #endif
+@@ -134,17 +129,13 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
+   // the install in a normal window.
+   Profile* current_profile = profile()->GetOriginalProfile();
+-  BrowserWindowInterface* browser_window =
+-      FindOrCreateVisibleBrowser(current_profile);
+-  CHECK(browser_window);
+ 
+   if (!extension->is_app()) {
+     SkBitmap icon_to_use = icon ? *icon : SkBitmap();
++    // Tangent: the dialog anchors to the tab a window displays for the
++    // profile when it opens; with none it is not shown.
+     extensions::TriggerPostInstallDialog(
+         profile(), extension, icon_to_use,
+-        base::BindOnce(
+-            [](BrowserWindowInterface* bwi) {
+-              return bwi->GetActiveTabInterface()->GetContents();
+-            },
+-            browser_window),
++        base::BindOnce(&tangent::DisplayedContentsForProfile,
++                       current_profile),
+         base::BindOnce(
+             [](const extensions::ExtensionId& extension_id,
+@@ -187,11 +178,10 @@ void ExtensionInstallUIDesktop::OnInstallFailure(
+   }
+ 
+-  BrowserWindowInterface* const browser =
+-      ProfileBrowserCollection::GetForProfile(profile())
+-          ->GetLastActiveBrowser();
+-  if (!browser) {  // Can be nullptr in unittests.
+-    return;
+-  }
+-  tabs::TabInterface* const tab = browser->GetTabStripModel()->GetActiveTab();
++  // Tangent: the tab a window displays for this profile.
++  content::WebContents* const displayed =
++      tangent::DisplayedContentsForProfile(profile());
++  tabs::TabInterface* const tab =
++      displayed ? tabs::TabInterface::MaybeGetFromContents(displayed)
++                : nullptr;
+   if (!tab) {
+     return;
+diff --git a/chrome/browser/ui/extensions/extension_post_install_dialog.cc b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+index bc61086..f87a6c7 100644
+--- a/chrome/browser/ui/extensions/extension_post_install_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+@@ -18,4 +18,5 @@
+ #include "chrome/browser/ui/extensions/extension_installed_watcher.h"
+ #include "chrome/browser/ui/extensions/extension_post_install_dialog_model.h"
++#include "tangent/browser/surfaces/tangent_extension_install_prompt.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/grit/branded_strings.h"
+@@ -220,4 +221,11 @@ void TriggerPostInstallDialog(
+             auto model = std::make_unique<ExtensionPostInstallDialogModel>(
+                 prof, ext.get(), icon_val);
++            if (ext->is_extension()) {
++              tangent::surfaces::ShowExtensionInstalled(
++                  web_contents, *model,
++                  base::BindOnce(&OpenExtensionsShortcutsPage,
++                                 web_contents->GetWeakPtr()));
++              return;
++            }
+             extensions::ShowExtensionPostInstallDialog(
+                 prof, web_contents, std::move(model), std::move(show_iph_cb));
+diff --git a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+index 9bc1098..b9f23e0 100644
+--- a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
++++ b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+@@ -9,4 +9,5 @@
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/extensions/extension_uninstall_dialog.h"
++#include "tangent/browser/surfaces/tangent_extension_dialogs.h"
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -164,5 +165,6 @@ extensions::ExtensionUninstallDialog::Create(Profile* profile,
+                                              gfx::NativeWindow parent,
+                                              Delegate* delegate) {
+-  return std::make_unique<ExtensionUninstallDialogImpl>(profile, parent,
+-                                                        delegate);
++  // Tangent: a native sheet, never the stock dialog.
++  return tangent::surfaces::CreateExtensionUninstallDialog(
++      profile, parent, delegate);
+ }
+diff --git a/chrome/browser/ui/extensions/reload_page_dialog_controller.cc b/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
+index f7d3b3a..3b8ef2a 100644
+--- a/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
++++ b/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
+@@ -12,4 +12,5 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
++#include "tangent/browser/surfaces/tangent_extension_dialogs.h"
+ #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -49,5 +50,6 @@ std::optional<bool> g_accept_bubble_for_testing_;
+ constexpr int kIconSize = extension_misc::EXTENSION_ICON_SMALLISH;
+ 
+-std::u16string GetTitle(
++// Tangent: Android's only; desktop asks in Tangent's own alert.
++[[maybe_unused]] std::u16string GetTitle(
+     const std::vector<extensions::ReloadPageDialogController::ExtensionInfo>&
+         extensions_info) {
+@@ -106,4 +108,6 @@ void ReloadPageDialogController::TriggerShow(
+       ExtensionInfo extension_info;
+       extension_info.id = extension->id();
++      // Tangent: the alert names them.
++      extension_info.name = extension->name();
+       extensions_info_.push_back(extension_info);
+     }
+@@ -200,42 +204,13 @@ void ReloadPageDialogController::Show() {
+ 
+ #else
+-  ui::DialogModel::Builder dialog_builder;
+-  dialog_builder.SetTitle(GetTitle(extensions_info_))
+-      .AddOkButton(base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,
+-                                  weak_ptr_factory_.GetWeakPtr()),
+-                   ui::DialogModel::Button::Params()
+-                       .SetLabel(l10n_util::GetStringUTF16(
+-                           IDS_EXTENSION_RELOAD_PAGE_BUBBLE_OK_BUTTON))
+-                       .SetId(kReloadPageDialogOkButtonElementId))
+-      .AddCancelButton(base::DoNothing(),
+-                       ui::DialogModel::Button::Params().SetId(
+-                           kReloadPageDialogCancelButtonElementId));
+-
+-  int extensions_count = extensions_info_.size();
+-
+-  if (base::FeatureList::IsEnabled(
+-          extensions_features::kExtensionsMenuAccessControl)) {
+-    if (extensions_count == 1) {
+-      dialog_builder.SetIcon(
+-          ui::ImageModel::FromImage(extensions_info_[0].icon));
+-    } else {
+-      for (auto extension_info : extensions_info_) {
+-        dialog_builder.AddMenuItem(
+-            ui::ImageModel::FromImage(extension_info.icon),
+-            ui_util::GetFixupExtensionNameForUIDisplay(extension_info.name),
+-            base::DoNothing(),
+-            ui::DialogModelMenuItem::Params().SetIsEnabled(false));
+-      }
+-    }
+-  }
+-
+-  std::vector<ExtensionId> extension_ids;
+-  extension_ids.reserve(extensions_info_.size());
++  // Tangent: asks in Tangent's own alert, never the stock dialog.
++  std::vector<std::string> names;
+   for (const auto& info : extensions_info_) {
+-    extension_ids.push_back(info.id);
++    names.push_back(info.name);
+   }
+-
+-  ShowDialog(web_contents_->GetTopLevelNativeWindow(), extension_ids,
+-             dialog_builder.Build());
++  tangent::surfaces::ConfirmReloadForExtensions(
++      web_contents_, std::move(names),
++      base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,
++                     weak_ptr_factory_.GetWeakPtr()));
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+diff --git a/chrome/browser/ui/tabs/tab_list_bridge.cc b/chrome/browser/ui/tabs/tab_list_bridge.cc
+index e9e09e0..8f5eb52 100644
+--- a/chrome/browser/ui/tabs/tab_list_bridge.cc
++++ b/chrome/browser/ui/tabs/tab_list_bridge.cc
+@@ -29,4 +29,6 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
++#include "tangent/browser/extensions/tangent_tab_list_gateway.h"
++#include "tangent/browser/tangent_headless_registry.h"
+ 
+ namespace {
+@@ -515,4 +517,8 @@ void TabListBridge::MoveTabToWindow(tabs::TabHandle tab,
+       GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());
+   CHECK(target_window);
++  if (tangent::IsTangentLogicalBrowser(target_window)) {
++    tangent::TangentTabListGateway::RefuseForeignInsertion();
++    return;
++  }
+   TabListInterface* target_list_interface =
+       TabListInterface::From(target_window);
+@@ -538,4 +544,8 @@ bool TabListBridge::MoveTabGroupToWindow(tab_groups::TabGroupId group_id,
+       GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());
+   CHECK(target_window);
++  if (tangent::IsTangentLogicalBrowser(target_window)) {
++    tangent::TangentTabListGateway::RefuseForeignInsertion();
++    return false;
++  }
+   TabListInterface* target_list_interface =
+       TabListInterface::From(target_window);
+diff --git a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+index 83ce5b5..c0d08c9 100644
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
+ 
++#include "tangent/browser/surfaces/tangent_extension_install_prompt.h"
++
+ #include <memory>
+ #include <string>
+@@ -733,4 +735,7 @@ END_METADATA
+ ExtensionInstallPrompt::ShowDialogCallback
+ ExtensionInstallPrompt::GetDefaultShowDialogCallback() {
+-  return base::BindRepeating(&ShowExtensionInstallDialogImpl);
++  // Tangent: an owned surface; the stock dialog is only the fallback.
++  return base::BindRepeating(
++      &tangent::surfaces::ShowExtensionInstallPrompt,
++      base::BindRepeating(&ShowExtensionInstallDialogImpl));
+ }
+diff --git a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
+index 2692110..b884b9c 100644
+--- a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
++++ b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.cc
+@@ -42,4 +42,16 @@ ExtensionKeybindingRegistryViews::ExtensionKeybindingRegistryViews(
+ }
+ 
++ExtensionKeybindingRegistryViews::ExtensionKeybindingRegistryViews(
++    BrowserWindowInterface* browser,
++    Profile* profile,
++    ExtensionFilter extension_filter,
++    views::FocusManager* focus_manager)
++    : ExtensionKeybindingRegistryViews(profile,
++                                       TabListInterface::From(browser),
++                                       extension_filter,
++                                       focus_manager) {
++  scoped_unowned_user_data_.emplace(browser->GetUnownedUserDataHost(), *this);
++}
++
+ // static
+ ExtensionKeybindingRegistryViews* ExtensionKeybindingRegistryViews::From(
+diff --git a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h
+index e0ecb9f..fff7f63 100644
+--- a/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h
++++ b/chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h
+@@ -45,4 +45,10 @@ class ExtensionKeybindingRegistryViews
+                                    ExtensionFilter extension_filter,
+                                    views::FocusManager* focus_manager);
++  // Tangent: a window-scoped registry bound to `profile`, the profile the
++  // window currently displays, instead of the window's own profile.
++  ExtensionKeybindingRegistryViews(BrowserWindowInterface* browser,
++                                   Profile* profile,
++                                   ExtensionFilter extension_filter,
++                                   views::FocusManager* focus_manager);
+ 
+   ExtensionKeybindingRegistryViews(const ExtensionKeybindingRegistryViews&) =
+diff --git a/extensions/browser/api/web_request/extension_web_request_event_router.cc b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+index 7e2fc38..34fd148 100644
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+@@ -1884,5 +1884,5 @@ int WebRequestEventRouter::DispatchEventToTargets(
+     // matching, beyond the event details themselves.
+     base::DictValue payload;
+-    payload.Set(kContextDispatchWindowIdKey, request->frame_data.window_id);
++    payload.Set(kContextDispatchWindowIdKey, request->event_ids.window_id);
+     payload.Set(kContextDispatchInstanceIdKey, key.web_view_instance_id);
+     payload.Set(kContextDispatchAwaitResponseKey, await_response);
+@@ -3105,9 +3105,9 @@ bool WebRequestEventRouter::ListenerMatchesRequest(
+   // listener params.
+   if (listener.filter.tab_id != -1 &&
+-      request.frame_data.tab_id != listener.filter.tab_id) {
++      request.event_ids.tab_id != listener.filter.tab_id) {
+     return false;
+   }
+   if (listener.filter.window_id != -1 &&
+-      request.frame_data.window_id != listener.filter.window_id) {
++      request.event_ids.window_id != listener.filter.window_id) {
+     return false;
+   }
+diff --git a/extensions/browser/api/web_request/web_request_event_details.cc b/extensions/browser/api/web_request/web_request_event_details.cc
+index 79d52d9..11aebe5 100644
+--- a/extensions/browser/api/web_request/web_request_event_details.cc
++++ b/extensions/browser/api/web_request/web_request_event_details.cc
+@@ -106,5 +106,5 @@ WebRequestEventDetails::WebRequestEventDetails(const WebRequestInfo& request,
+             WebRequestResourceTypeToString(request.web_request_type));
+   dict_.Set(keys::kUrlKey, request.url.spec());
+-  dict_.Set(keys::kTabIdKey, request.frame_data.tab_id);
++  dict_.Set(keys::kTabIdKey, request.event_ids.tab_id);
+   dict_.Set(keys::kFrameIdKey, request.frame_data.frame_id);
+   dict_.Set(keys::kParentFrameIdKey, request.frame_data.parent_frame_id);
+diff --git a/extensions/browser/api/web_request/web_request_info.cc b/extensions/browser/api/web_request/web_request_info.cc
+index 13c8767..0ff15cb 100644
+--- a/extensions/browser/api/web_request/web_request_info.cc
++++ b/extensions/browser/api/web_request/web_request_info.cc
+@@ -22,4 +22,5 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/browser/websocket_handshake_request_info.h"
+ #include "extensions/browser/api/web_request/upload_data_presenter.h"
+@@ -247,4 +248,12 @@ WebRequestResourceType ToWebRequestResourceType(
+ }  // namespace
+ 
++namespace {
++WebRequestInfoInitParams::EventIdResolver g_event_id_resolver = nullptr;
++}  // namespace
++
++void WebRequestInfoInitParams::SetEventIdResolver(EventIdResolver resolver) {
++  g_event_id_resolver = resolver;
++}
++
+ WebRequestInfoInitParams::WebRequestInfoInitParams() = default;
+ 
+@@ -273,4 +282,15 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+ 
+   InitializeWebViewAndFrameData(navigation_ui_data.get());
++  if (g_event_id_resolver && frame_data.tab_id >= 0 && !is_web_view) {
++    auto* contents = navigation_ui_data
++        ? content::WebContents::FromFrameTreeNodeId(
++              navigation_ui_data->frame_tree_node_id())
++        : content::WebContents::FromRenderFrameHost(
++              content::RenderFrameHost::FromID(global_id));
++    if (contents) {
++      event_ids = WebRequestEventIds{frame_data.tab_id, frame_data.window_id};
++      g_event_id_resolver(contents, &event_ids->tab_id, &event_ids->window_id);
++    }
++  }
+ 
+   // Determine whether this request is for privileged content (see //chrome's
+@@ -362,4 +382,6 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
+       initiator(std::move(params.initiator)),
+       frame_data(std::move(params.frame_data)),
++      event_ids(params.event_ids.value_or(
++          WebRequestEventIds{frame_data.tab_id, frame_data.window_id})),
+       web_request_type(params.web_request_type),
+       is_async(params.is_async),
+diff --git a/extensions/browser/api/web_request/web_request_info.h b/extensions/browser/api/web_request/web_request_info.h
+index 9e7cd68..b066e5e 100644
+--- a/extensions/browser/api/web_request/web_request_info.h
++++ b/extensions/browser/api/web_request/web_request_info.h
+@@ -33,10 +33,23 @@
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++namespace content {
++class WebContents;
++}
++
+ namespace extensions {
+ 
++struct WebRequestEventIds {
++  int tab_id;
++  int window_id;
++};
++
+ class ExtensionNavigationUIData;
+ 
+ // Helper struct to initialize WebRequestInfo.
+ struct WebRequestInfoInitParams {
++  using EventIdResolver = void (*)(content::WebContents*, int*, int*);
++  static void SetEventIdResolver(EventIdResolver resolver);
++  std::optional<WebRequestEventIds> event_ids;
++
+   WebRequestInfoInitParams();
+ 
+@@ -147,4 +160,7 @@ struct WebRequestInfo {
+   ExtensionApiFrameIdMap::FrameData frame_data;
+ 
++  // For event serialization and filters only. Permissions use frame_data.
++  const WebRequestEventIds event_ids;
++
+   // The resource type being requested.
+   const WebRequestResourceType web_request_type = WebRequestResourceType::OTHER;
+diff --git a/extensions/browser/extension_function.cc b/extensions/browser/extension_function.cc
+index 6205531..e61ba24 100644
+--- a/extensions/browser/extension_function.cc
++++ b/extensions/browser/extension_function.cc
+@@ -10,5 +10,7 @@
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/dcheck_is_on.h"
++#include "tangent/browser/extensions/extension_function_seam.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/feature_list.h"
+@@ -477,4 +479,34 @@ bool ExtensionFunction::PreRunValidation(std::string* error) {
+ }
+ 
++namespace {
++
++// Tangent: the function whose Run() is on the stack (UI thread only).
++ExtensionFunction*& RunningFunctionForEmbedderRefusal() {
++  static ExtensionFunction* running = nullptr;
++  return running;
++}
++
++}  // namespace
++
++namespace tangent {
++
++// Tangent: the function seam's hook (extension_function_seam.h).
++ExtensionFunctionPreRunHook& ExtensionFunctionPreRunHookSlot() {
++  static ExtensionFunctionPreRunHook hook = nullptr;
++  return hook;
++}
++
++}  // namespace tangent
++
++// static
++ExtensionFunction* ExtensionFunction::RecordEmbedderRefusal(
++    std::string error) {
++  ExtensionFunction* const running = RunningFunctionForEmbedderRefusal();
++  if (running && !running->embedder_refusal_) {
++    running->embedder_refusal_ = std::move(error);
++  }
++  return running;
++}
++
+ ExtensionFunction::ResponseAction ExtensionFunction::RunWithValidation() {
+   DCHECK(!did_run_);
+@@ -491,4 +523,24 @@ ExtensionFunction::ResponseAction ExtensionFunction::RunWithValidation() {
+     return bad_message_ ? ValidationFailure(this) : RespondNow(Error(error));
+   }
++  base::AutoReset<ExtensionFunction*> running(
++      &RunningFunctionForEmbedderRefusal(), this);
++  // Tangent: the function seam answers or refuses before Run(), or
++  // holds `tangent_scope` across it (extension_function_seam.h).
++  base::ScopedClosureRunner tangent_scope;
++  if (tangent::ExtensionFunctionPreRunHook tangent_hook =
++          tangent::ExtensionFunctionPreRunHookSlot();
++      tangent_hook && has_args()) {
++    base::ListValue tangent_results;
++    std::string tangent_error;
++    switch (tangent_hook(*this, args(), tangent_results, tangent_error,
++                         tangent_scope)) {
++      case tangent::ExtensionFunctionPreRun::kRespond:
++        return RespondNow(ArgumentList(std::move(tangent_results)));
++      case tangent::ExtensionFunctionPreRun::kRespondWithError:
++        return RespondNow(Error(std::move(tangent_error)));
++      case tangent::ExtensionFunctionPreRun::kRun:
++        break;
++    }
++  }
+   return Run();
+ }
+@@ -738,4 +790,12 @@ void ExtensionFunction::SendResponseImpl(bool success) {
+   DCHECK(!did_respond()) << name_;
+ 
++  // Tangent: an embedder refusal replaces the function's own response.
++  if (embedder_refusal_) {
++    results_.reset();
++    error_ = std::move(*embedder_refusal_);
++    embedder_refusal_.reset();
++    success = false;
++  }
++
+   ResponseType response =
+       success ? ResponseType::kSucceeded : ResponseType::kFailed;
+diff --git a/extensions/browser/extension_function.h b/extensions/browser/extension_function.h
+index 017dc99..5f923d7 100644
+--- a/extensions/browser/extension_function.h
++++ b/extensions/browser/extension_function.h
+@@ -408,4 +408,10 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
+   ResponseType* response_type() const { return response_type_.get(); }
+ 
++  // Tangent: records `error` as the response of the function whose Run()
++  // is on the stack (the first refusal wins) and returns that function.
++  // Returns null when no function is running, so the caller can log the
++  // refusal instead.
++  static ExtensionFunction* RecordEmbedderRefusal(std::string error);
++
+   // Whether this function has responded.
+   bool did_respond() const {
+@@ -699,4 +705,7 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
+   bool did_run_ = false;
+ 
++  // Tangent: see RecordEmbedderRefusal().
++  std::optional<std::string> embedder_refusal_;
++
+   // The sample value to record with the histogram API when the function
+   // is invoked.
+diff --git a/extensions/browser/install_observer.h b/extensions/browser/install_observer.h
+index 51ec771..47665c6 100644
+--- a/extensions/browser/install_observer.h
++++ b/extensions/browser/install_observer.h
+@@ -84,4 +84,6 @@ class InstallObserver : public base::CheckedObserver {
+                                   bool success) {}
+ 
++  virtual void OnActiveInstallRemoved(const ExtensionId& id) {}
++
+   // Called when the app list is reordered. If `extension_id` is set, it
+   // indicates the extension ID that was re-ordered.
+diff --git a/extensions/browser/install_tracker.cc b/extensions/browser/install_tracker.cc
+index 2ab2349..d262652 100644
+--- a/extensions/browser/install_tracker.cc
++++ b/extensions/browser/install_tracker.cc
+@@ -64,5 +64,9 @@ void InstallTracker::AddActiveInstall(const ActiveInstallData& install_data) {
+ 
+ void InstallTracker::RemoveActiveInstall(const std::string& extension_id) {
+-  active_installs_.erase(extension_id);
++  if (active_installs_.erase(extension_id)) {
++    for (auto& observer : observers_) {
++      observer.OnActiveInstallRemoved(extension_id);
++    }
++  }
+ }
+ 
+diff --git a/extensions/browser/manifest_v2_util.cc b/extensions/browser/manifest_v2_util.cc
+index 08d7786..fe74a60 100644
+--- a/extensions/browser/manifest_v2_util.cc
++++ b/extensions/browser/manifest_v2_util.cc
+@@ -40,7 +40,13 @@ bool IsExtensionAffected(int manifest_version,
+   }
+ 
+-  // The extension is an MV2 (or lower) extension; we should warn the user
+-  // about it.
+-  return true;
++  // Tangent: MV2 is a fully supported manifest version, so no extension is
++  // ever "affected" by the MV2 deprecation. Returning false here is the
++  // single chokepoint that disables the entire deprecation subsystem: every
++  // ManifestV2Handler decision (install blocking, enable blocking, the
++  // startup auto-disable sweep, metrics) and the chrome://extensions
++  // deprecation panel route through this function. MV2 extensions a prior
++  // build auto-disabled are re-enabled on the next startup sweep
++  // (ManifestV2Handler::MaybeReEnableExtension).
++  return false;
+ }
+ 
+diff --git a/extensions/common/extension.cc b/extensions/common/extension.cc
+index 28a3cac..8c9d7c7 100644
+--- a/extensions/common/extension.cc
++++ b/extensions/common/extension.cc
+@@ -98,10 +98,6 @@ bool IsManifestSupported(int manifest_version,
+   if (manifest_version >= kMinimumSupportedManifestVersion &&
+       manifest_version <= kMaximumSupportedManifestVersion) {
+-    // Emit a warning for unpacked extensions on Manifest V2 warning that
+-    // MV2 is deprecated.
+-    if (type == Manifest::Type::kExtension && manifest_version == 2 &&
+-        Manifest::IsUnpackedLocation(location)) {
+-      *warning = errors::kManifestV2IsDeprecatedWarning;
+-    }
++    // Tangent: MV2 is fully supported; never surface the deprecated-manifest
++    // install warning for unpacked MV2 extensions.
+     return true;
+   }

@@ -99,6 +99,10 @@ class TangentSavedTabsController {
   // (a pane; pane 0 when absent) shown.
   void SeparateSplit(workspace::SavedTarget folder,
                      std::optional<workspace::TabTarget> shown = std::nullopt);
+  void DropSplitPane(workspace::SavedTarget folder,
+                     base::Uuid pane, base::Uuid peer, bool swap,
+                     std::string destination,
+                     std::optional<TangentSavedTabBridge::InsertBefore> before);
   // A Today tab dropped on the space-root row `row`: the two become a
   // saved split in the row's place, `tab` on `side`, and it is shown.
   void CreateSplitFromRow(workspace::SavedTarget row,

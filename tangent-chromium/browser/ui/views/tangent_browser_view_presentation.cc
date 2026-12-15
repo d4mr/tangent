@@ -2,18 +2,28 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/tabs/tab_targets.h"
 
 #include "base/check_is_test.h"
 #include "base/command_line.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
+#include "tangent/browser/tabs/fullscreen_routing.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/views/controls/webview/webview.h"
 
 namespace tangent {
@@ -38,7 +48,8 @@ bool IsTangentSettingsContents(content::WebContents* contents) {
   const GURL& url = contents->GetVisibleURL();
   if (url.spec() == "about:blank#tangent-settings" ||
       url.spec() == "about:blank#tangent-extensions" ||
-      url.spec() == "about:blank#tangent-surfaces") {
+      url.spec() == "about:blank#tangent-surfaces" ||
+      url.spec() == "about:blank#tangent-dev") {
     return true;
   }
   return url.SchemeIs(content::kChromeUIScheme) &&
@@ -79,21 +90,15 @@ void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   // not there. The GPUI chrome moves the expand affordance inline into the top
   // bar's nav cluster while collapsed (top_bar.rs "sidebar-expand").
   SetTrafficLightsClipGpuiMac(gpui_handle_, bounds.x());
-  // During an active sidebar drag, glide+crop the compositor layer at locked
-  // 120fps (`SetIslandClipGpuiMac`) relative to Chromium's last presented
-  // `sidebar_resize_anchor_x_`, and schedule a single backpressured, paced
-  // best-effort live reflow (~30Hz max, never piling up) off the 120Hz tick.
+  // During an active sidebar drag, clip the compositor layer at the live
+  // divider x (120fps, zero stale-anchor double-shift) and schedule a single
+  // backpressured, paced live reflow (~60Hz max) off the drag tick.
   if (sidebar_resizing_) {
-    if (!sidebar_resize_anchor_x_.has_value()) {
-      sidebar_resize_anchor_x_ = bounds.x();
-    }
-    SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,
-                         sidebar_resize_anchor_x_);
+    SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius);
     MaybeScheduleLiveSidebarResize();
     return;
   }
-  SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius,
-                       sidebar_resize_anchor_x_);
+  SetIslandClipGpuiMac(gpui_handle_, bounds, layout.corner_radius);
   gfx::Rect resize_zone;
   if (bounds.x() > 8) {
     resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
@@ -237,6 +242,56 @@ content::WebContents* TangentBrowserView::EffectivePageWebContents() {
     return peek->contents;
   }
   return EffectiveActiveWebContents();
+}
+
+content::WebContents* FullscreenPageForWindow(BrowserWindowInterface* window,
+                                              content::WebContents* stock) {
+  if (IsInternalBrowser(window)) {
+    return nullptr;
+  }
+  auto* view = TangentBrowserView::ForBrowser(window);
+  return view && !view->viewport_id().empty() ? view->EffectivePageWebContents()
+                                               : stock;
+}
+
+namespace {
+
+BrowserWindowInterface* FullscreenPresenter(BrowserWindowInterface* owner,
+                                            const content::WebContents* page) {
+  if (!page || !IsInternalBrowser(owner)) {
+    return nullptr;
+  }
+  // Resolve the exact page even when two windows share a space. Chromium
+  // separately checks the window's eligible page before allowing entry.
+  auto target = PresentationTarget::ForPage(const_cast<content::WebContents*>(page));
+  BrowserWindowInterface* window = target.window();
+  if (!window && GetInternalBrowserRole(owner->GetSessionID().id()) ==
+                     InternalBrowserRole::kPeek) {
+    auto* view = TangentBrowserView::ShowingPeekHost(BrowserForInterface(owner));
+    if (view && view->EffectivePageWebContents() == page) {
+      window = view->browser();
+    }
+  }
+  return window;
+}
+
+}  // namespace
+
+bool IsFullscreenForPage(BrowserWindowInterface* owner,
+                         const content::WebContents* page,
+                         BrowserWindow& stock) {
+  auto* presenter = FullscreenPresenter(owner, page);
+  auto* window = presenter ? presenter->GetWindow() : nullptr;
+  return window ? window->IsFullscreen() : stock.IsFullscreen();
+}
+
+ExclusiveAccessManager* FullscreenAccessForPage(
+    BrowserWindowInterface* owner,
+    const content::WebContents* page,
+    ExclusiveAccessManager* stock) {
+  auto* window = FullscreenPresenter(owner, page);
+  auto* manager = window ? ExclusiveAccessManager::From(window) : nullptr;
+  return manager ? manager : stock;
 }
 
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
@@ -689,6 +744,10 @@ void TangentBrowserView::OnChromeKeyboard(bool held) {
 }
 
 void TangentBrowserView::FocusDisplayedPage() {
+  // A chrome keyboard claim can end after the popup's first placement.
+  if (extensions_ && extensions_->FocusPopup()) {
+    return;
+  }
   TangentContentEngine::FocusPresentedSurface(EffectiveActiveWebContents());
 }
 
@@ -741,9 +800,18 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
         /*dark_background=*/committed_space->theme_appearance == 0);
   }
   ghost_active_ = true;
-  WindowSetRemoteActiveGpuiMac(gpui_handle_,
-                               committed_space->profile_key.value(),
-                               remote->tab_id.value(), title, favicon_png);
+  const std::string profile_key = committed_space->profile_key.value();
+  const std::string tab_id = remote->tab_id.value();
+  const bool is_favorite = remote->is_favorite;
+  WindowSetRemoteActiveGpuiMac(gpui_handle_, profile_key, tab_id, title,
+                               favicon_png);
+  const std::string snapshot_key = profile_key + ":" + tab_id;
+  if (remote_snapshot_key_ != snapshot_key) {
+    remote_snapshot_key_ = snapshot_key;
+    const uint64_t serial = ++remote_snapshot_serial_;
+    RequestRemoteActiveSnapshot(profile_key, tab_id, is_favorite, serial,
+                                /*attempt=*/0);
+  }
   // The ghost's bring-back button lives in the (otherwise empty) content
   // region. Its input rides the views tree, NOT AppKit interception: with
   // the tab detached there is no web-content NSView to swallow events, and
@@ -757,11 +825,137 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   UpdateGpuiMouseIntercept();
 }
 
+void TangentBrowserView::RequestRemoteActiveSnapshot(
+    const std::string& profile_key,
+    const std::string& tab_id,
+    bool is_favorite,
+    uint64_t serial,
+    int attempt) {
+  if (!ghost_active_ || !gpui_handle_ || serial != remote_snapshot_serial_ ||
+      viewport_id_.empty()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  Browser* owner = is_favorite ? service->FavoritesHostBrowser(viewport_id_)
+                               : service->CommittedSpaceBrowser(viewport_id_);
+  content::WebContents* contents =
+      owner ? TangentTabId::FindInModel(owner->tab_strip_model(),
+                                        base::Uuid::ParseLowercase(tab_id))
+            : nullptr;
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  auto schedule_retry = [this, profile_key, tab_id, is_favorite, serial,
+                         attempt]() {
+    if (attempt >= 2) {
+      return;
+    }
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&TangentBrowserView::RequestRemoteActiveSnapshot,
+                       weak_factory_.GetWeakPtr(), profile_key, tab_id,
+                       is_favorite, serial, attempt + 1),
+        base::Milliseconds(160));
+  };
+  if (TangentContentEngine::IsCarrier(contents)) {
+    TangentContentEngine* engine = TangentContentEngine::ForCarrier(contents);
+    if (!engine || !engine->surface()) {
+      schedule_retry();
+      return;
+    }
+    engine->surface()->CaptureSnapshot(base::BindOnce(
+        [](base::WeakPtr<TangentBrowserView> self, std::string profile_key,
+           std::string tab_id, bool is_favorite, uint64_t serial, int attempt,
+           base::apple::ScopedCFTypeRef<IOSurfaceRef> io_surface,
+           const gfx::Rect&) {
+          if (!self || !self->ghost_active_ || !self->gpui_handle_ ||
+              serial != self->remote_snapshot_serial_) {
+            return;
+          }
+          std::vector<uint8_t> png =
+              EncodeIOSurfaceToPngMac(io_surface.get(), /*max_edge=*/960);
+          if (png.empty()) {
+            if (attempt < 2) {
+              base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+                  FROM_HERE,
+                  base::BindOnce(&TangentBrowserView::RequestRemoteActiveSnapshot,
+                                 self, std::move(profile_key),
+                                 std::move(tab_id), is_favorite, serial,
+                                 attempt + 1),
+                  base::Milliseconds(160));
+            }
+            return;
+          }
+          WindowSetRemoteActiveSnapshotGpuiMac(self->gpui_handle_, profile_key,
+                                               tab_id, png);
+        },
+        weak_factory_.GetWeakPtr(), profile_key, tab_id, is_favorite, serial,
+        attempt));
+    return;
+  }
+  content::RenderWidgetHostView* rwhv = contents->GetRenderWidgetHostView();
+  if (!rwhv || !rwhv->IsSurfaceAvailableForCopy()) {
+    schedule_retry();
+    return;
+  }
+  const gfx::Size view_size = rwhv->GetViewBounds().size();
+  gfx::Size output_size;
+  if (!view_size.IsEmpty()) {
+    const int longest = std::max(view_size.width(), view_size.height());
+    constexpr int kMaxEdge = 960;
+    if (longest > kMaxEdge) {
+      const double scale = static_cast<double>(kMaxEdge) / longest;
+      output_size = gfx::Size(
+          std::max(1, static_cast<int>(std::lround(view_size.width() * scale))),
+          std::max(1,
+                   static_cast<int>(std::lround(view_size.height() * scale))));
+    } else {
+      output_size = view_size;
+    }
+  }
+  rwhv->CopyFromSurface(
+      gfx::Rect(), output_size, base::Milliseconds(250),
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> self, std::string profile_key,
+             std::string tab_id, bool is_favorite, uint64_t serial, int attempt,
+             const content::CopyFromSurfaceResult& result) {
+            if (!self || !self->ghost_active_ || !self->gpui_handle_ ||
+                serial != self->remote_snapshot_serial_) {
+              return;
+            }
+            if (!result.has_value() || result->bitmap.drawsNothing()) {
+              if (attempt < 2) {
+                base::SingleThreadTaskRunner::GetCurrentDefault()
+                    ->PostDelayedTask(
+                        FROM_HERE,
+                        base::BindOnce(
+                            &TangentBrowserView::RequestRemoteActiveSnapshot,
+                            self, std::move(profile_key), std::move(tab_id),
+                            is_favorite, serial, attempt + 1),
+                        base::Milliseconds(160));
+              }
+              return;
+            }
+            std::optional<std::vector<uint8_t>> png =
+                gfx::PNGCodec::FastEncodeBGRASkBitmap(
+                    result->bitmap, /*discard_transparency=*/true);
+            if (!png || png->empty()) {
+              return;
+            }
+            WindowSetRemoteActiveSnapshotGpuiMac(self->gpui_handle_,
+                                                 profile_key, tab_id, *png);
+          },
+          weak_factory_.GetWeakPtr(), profile_key, tab_id, is_favorite, serial,
+          attempt));
+}
+
 void TangentBrowserView::ClearGhostMode() {
   if (!ghost_active_) {
     return;
   }
   ghost_active_ = false;
+  remote_snapshot_key_.clear();
+  ++remote_snapshot_serial_;
   WindowClearGhostGpuiMac(gpui_handle_);
   if (contents_container()) {
     contents_container()->SetCanProcessEventsWithinSubtree(true);
@@ -790,24 +984,47 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     }
   };
 
-  // A Space draft is an ephemeral GPUI mode, not a workspace presentation.
-  // Hide (but do not detach) the committed native panes so its claims,
-  // attachment receipt, and WorkspaceState remain unchanged. Mirroring
-  // Landing's transparent ContentsWebView/backdrop treatment prevents the
-  // previous page from painting while preserving desktop showthrough.
+  // A Space draft or pending cross-space switch is an ephemeral mode, not a
+  // committed presentation. Hide (but do not detach) the committed native
+  // panes so its claims, attachment receipt, and WorkspaceState remain
+  // unchanged.
   const bool draft_open = space_draft_generation_.has_value();
+  const std::string pending_space =
+      viewport_id_.empty()
+          ? std::string()
+          : TangentWorkspaceService::GetInstance()->PendingTargetSpaceId(
+                viewport_id_);
+  const bool cross_space_pending =
+      !pending_space.empty() && pending_space != ActiveSpaceIdString();
+  bool revealed_pane = false;
   if (transplant_controller_) {
     for (int pane = 0; pane < 2; ++pane) {
       if (views::View* host = transplant_controller_->pane_host_view(pane)) {
         const bool secant_owned = IsTangentSettingsContents(
             transplant_controller_->pane_contents(pane));
-        host->SetVisible(!draft_open && !secant_owned);
+        const bool want_visible =
+            !draft_open && !cross_space_pending && !secant_owned;
+        if (want_visible && !host->GetVisible()) {
+          revealed_pane = true;
+        }
+        host->SetVisible(want_visible);
       }
+    }
+  }
+  SyncIslandCompositorVisibility();
+  if (revealed_pane) {
+    if (views::Widget* widget = GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
     }
   }
   if (draft_open) {
     clear_contents_web(/*background_visible=*/false);
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
+    return;
+  }
+  if (cross_space_pending) {
+    clear_contents_web(/*background_visible=*/false);
+    WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
     return;
   }
 
@@ -870,6 +1087,27 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   clear_contents_web(/*background_visible=*/!has_transplant && !has_island_gap);
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
   empty_state_ = false;
+}
+
+void TangentBrowserView::SyncIslandCompositorVisibility() {
+  if (!gpui_handle_) {
+    return;
+  }
+  const bool draft_open = space_draft_generation_.has_value();
+  const std::string pending_space =
+      viewport_id_.empty()
+          ? std::string()
+          : TangentWorkspaceService::GetInstance()->PendingTargetSpaceId(
+                viewport_id_);
+  const bool cross_space_pending =
+      !pending_space.empty() && pending_space != ActiveSpaceIdString();
+  const bool transition_hidden =
+      transplant_controller_ &&
+      transplant_controller_->ShouldHideCompositorForTransition();
+  SetIslandHiddenGpuiMac(gpui_handle_,
+                         draft_open || cross_space_pending ||
+                             transition_hidden);
+  NoteCoreAnimationMutated();
 }
 
 void TangentBrowserView::SyncIslandGapBackground(bool has_gap) {

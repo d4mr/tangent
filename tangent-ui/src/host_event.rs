@@ -236,6 +236,12 @@ pub enum HostEvent {
     /// An outside click (or any other close of the transient UI) closed the
     /// extension popup, shown or loading.
     ExtensionPopupDismissed,
+    /// The user closed the active extension side panel card.
+    ExtensionSidePanelClosed,
+    /// The user drag-resized the extension side panel card to `width` points.
+    ExtensionSidePanelResized {
+        width: f32,
+    },
     ExtensionContextRequested {
         id: String,
     },
@@ -281,6 +287,9 @@ pub enum HostEvent {
         target: TabTarget,
     },
     PipToggle,
+    TranslatePage,
+    /// Signed inset in points. Positive opens the left side, negative the right.
+    SplitPreview { offset: i32 },
     ZoomReset,
 
     // --- History ---
@@ -307,6 +316,11 @@ pub enum HostEvent {
     Navigate {
         target: &'static str,
         input: String,
+    },
+    /// Launch a visual search for the image currently on the system pasteboard
+    /// using the configured search engine (or Google Lens fallback).
+    SearchClipboardImage {
+        target: &'static str,
     },
     /// The nav verbs act on `target` when set: a split pane's own bar acts on
     /// its tab without activating the pane first. Absent, the window's shown
@@ -595,6 +609,24 @@ pub enum HostEvent {
     },
     ProfileCreationSheetClosed,
     ProfileCreationSheetOpened,
+    /// Standalone profile creation from Settings → Profiles.
+    ProfileCreate {
+        name: String,
+    },
+    /// Rename an existing Chromium profile from Settings → Profiles.
+    ProfileRename {
+        profile_key: String,
+        name: String,
+    },
+    /// Delete an unused non-default Chromium profile from Settings → Profiles.
+    ProfileDelete {
+        profile_key: String,
+    },
+    /// Rebind an existing durable Space to another profile from Settings → Profiles.
+    SpaceProfileSet {
+        space_id: String,
+        profile_key: String,
+    },
     SpaceIconChanged {
         space_id: String,
         value: String,
@@ -615,6 +647,9 @@ pub enum HostEvent {
     SpaceSelected {
         space_id: String,
     },
+    OnboardingPresented,
+    OnboardingImport { request: crate::onboarding::transfer::Request },
+    OnboardingFinished { skipped: bool, search: Option<crate::onboarding::SearchChoice> },
     SpaceThemeChanged {
         space_id: String,
         /// Seed colors as `"#rrggbb"` strings.
@@ -638,11 +673,16 @@ pub enum HostEvent {
     // --- Splits ---
     /// `target` joins the viewport's single tab in a split. `side`, when
     /// set, is the side of the shown tab `target` takes; absent keeps tab
-    /// order (the tab higher in the list is the left pane).
+    /// order (the tab higher in the list is the left pane). When
+    /// `place_at_target` is true (a sidebar drag dropped onto `target`), the
+    /// formed split stays at `target`'s position in the strip instead of
+    /// pulling `target` to the dragged tab's old slot.
     SplitCreate {
         target: TabTarget,
         #[serde(skip_serializing_if = "Option::is_none")]
         side: Option<SplitSide>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        place_at_target: bool,
     },
     SplitClose {
         target: TabTarget,
@@ -658,6 +698,22 @@ pub enum HostEvent {
     /// the tabs.
     SplitSwap {
         target: TabTarget,
+    },
+    /// Dragging one child never reorders its containing split. The expected
+    /// partner lets the host refuse a stale drag after a pane replacement.
+    SplitPaneDropped {
+        target: TabTarget,
+        partner_id: String,
+        swap: bool,
+        before_tab_id: InsertBefore,
+    },
+    SavedSplitPaneDropped {
+        target: SavedTarget,
+        pane_id: String,
+        partner_id: String,
+        swap: bool,
+        folder_id: String,
+        before_saved_id: InsertBefore,
     },
     /// Open `input` (a URL or a search, classified as the address bar does)
     /// in a new tab as the `side` pane of a split with `target`, the shown
@@ -753,6 +809,13 @@ pub enum HostEvent {
     TabMovedToSpace {
         target: TabTarget,
         space_id: String,
+    },
+    /// Mutate one Chromium-backed setting for the displayed space's profile
+    /// (default search engine, search suggestions, startup, downloads, default
+    /// zoom, memory saver, hardware acceleration, privacy & autofill).
+    BrowserSettingAction {
+        key: String,
+        value: String,
     },
 }
 
@@ -913,6 +976,7 @@ mod tests {
             HostEvent::SplitCreate {
                 target: tab_target(),
                 side: None,
+                place_at_target: false,
             }
             .to_json()
             .unwrap(),
@@ -922,10 +986,21 @@ mod tests {
             HostEvent::SplitCreate {
                 target: tab_target(),
                 side: Some(SplitSide::Left),
+                place_at_target: false,
             }
             .to_json()
             .unwrap(),
             r#"{"type":"split_create","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"side":"left"}"#
+        );
+        assert_eq!(
+            HostEvent::SplitCreate {
+                target: tab_target(),
+                side: Some(SplitSide::Right),
+                place_at_target: true,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"split_create","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"side":"right","place_at_target":true}"#
         );
         assert_eq!(
             HostEvent::SplitRatioCommitted {

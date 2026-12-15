@@ -137,11 +137,20 @@ pub struct ExtensionPermission {
     pub details: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InstallPhase {
+    Prompt,
+    Installing,
+    Installed,
+    Failed,
+}
+
 /// An extension install / re-enable / permissions-increase prompt. Every
 /// string is Chromium's: it alone computes permission messages and the
 /// per-prompt-type title and button labels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionInstall {
+    pub phase: InstallPhase,
     pub name: String,
     pub title: String,
     pub permissions: Vec<ExtensionPermission>,
@@ -154,9 +163,11 @@ pub struct ExtensionInstall {
 impl ExtensionInstall {
     /// The answers this prompt offers, primary first.
     pub fn actions(&self) -> Vec<SurfaceAction> {
-        match self.accept_label {
-            Some(_) => vec![SurfaceAction::Allow, SurfaceAction::Deny],
-            None => vec![SurfaceAction::Deny],
+        match (self.phase, self.accept_label.is_some()) {
+            (InstallPhase::Prompt, true) => vec![SurfaceAction::Allow, SurfaceAction::Deny],
+            (InstallPhase::Prompt, false) => vec![SurfaceAction::Deny],
+            (InstallPhase::Installed, true) => vec![SurfaceAction::FollowLink],
+            _ => Vec::new(),
         }
     }
 }

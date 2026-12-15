@@ -1,0 +1,15 @@
+{
+  "fullscreen.patch": "Route fullscreen to the presenting viewport and style its notice.",
+  "media.patch": "Route sidebar and PiP mute to the selected player and customize PiP controls and gestures.",
+  "extensions.patch": "Project logical tab and space identity through Chromium extension APIs.",
+  "devtools.patch": "Dock DevTools in the presenting window.",
+  "sessions.patch": "Restore physical hosts and viewport state separately.",
+  "signin.patch": "Remove account and sync entry points from desktop profiles, history and settings.",
+  "privacy.patch": "Configure the network, reputation and data collection services shipped by Tangent.",
+  "prompts.patch": "Attach native prompts and bubbles to their page.",
+  "appearance.patch": "Apply the desktop product name, menus and platform appearance.",
+  "navigation.patch": "Carry navigation and window creation facts across content embedders.",
+  "build.patch": "Register the browser, bridge and test targets.",
+  "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
+  "desktop.patch": "Integrate desktop startup, browser views and native chrome services."
+}

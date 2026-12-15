@@ -58,3 +58,30 @@ fn a_folder_closes_over_its_rows_and_opens_back() {
     cx.host(toggle);
     assert_eq!(top(&mut cx, "Saved 103"), Some(open));
 }
+
+#[test]
+fn imported_subfolders_toggle_independently_and_keep_their_state() {
+    let mut cx = SecantDriver::mount_product(|state| {
+        state.saved_tabs = vec![
+            saved(100, true, 0), // an imported folder
+            saved(101, true, 1), // chrome
+            saved(102, true, 2), // Bookmarks Bar
+            saved(103, false, 3),
+            saved(104, false, 2),
+            saved(105, false, 1),
+        ];
+    });
+    assert!(top(&mut cx, "Saved 103").is_some());
+    assert!(top(&mut cx, "Saved 102").is_none());
+    cx.a11y_click(Role::Button, "Saved 102");
+    assert!(top(&mut cx, "Saved 103").is_none());
+    assert!(top(&mut cx, "Saved 104").is_some());
+    cx.a11y_click(Role::Button, "Saved 101");
+    assert!(top(&mut cx, "Saved 104").is_none());
+    assert!(top(&mut cx, "Saved 105").is_some());
+    cx.a11y_click(Role::Button, "Saved 101");
+    assert!(top(&mut cx, "Saved 104").is_some());
+    assert!(top(&mut cx, "Saved 103").is_none());
+    cx.a11y_click(Role::Button, "Saved 102");
+    assert!(top(&mut cx, "Saved 103").is_some());
+}

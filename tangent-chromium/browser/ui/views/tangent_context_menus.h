@@ -18,6 +18,7 @@
 #include "ui/menus/simple_menu_model.h"
 
 class Browser;
+class GURL;
 class Profile;
 
 namespace content {
@@ -71,7 +72,17 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   bool IsCommandIdEnabled(int command_id) const override;
   void ExecuteCommand(int command_id, int event_flags) override;
 
+  // The native menu and its tests use the same model. Submenus and the
+  // captured target belong to this delegate until the next menu is built.
+  std::unique_ptr<ui::SimpleMenuModel> BuildSavedTabMenu(
+      const workspace::SavedTarget& target);
+
  private:
+  void EditSavedPage(int command_id);
+  void OpenFavoriteSplit(workspace::SavedTarget target,
+                         std::optional<workspace::TabTarget> live,
+                         const GURL& partner);
+
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
   void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model,
                       bool multi_tab = false);
@@ -108,6 +119,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::unique_ptr<ui::SimpleMenuModel> space_menu_model_;
   std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
+  bool menu_command_executed_ = false;
   std::string menu_target_space_id_;
   workspace::ProfileKey menu_target_space_profile_key_;
   std::optional<workspace::SavedTarget> menu_target_saved_;
@@ -134,6 +146,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   // Auxiliary submenus and targets for single-item / folder / space menus.
   std::unique_ptr<ui::SimpleMenuModel> aux_move_menu_model_;
   std::unique_ptr<ui::SimpleMenuModel> aux_edit_pinned_menu_model_;
+  std::unique_ptr<ui::SimpleMenuModel> aux_share_menu_model_;
   std::unique_ptr<ui::SimpleMenuModel> space_export_menu_model_;
   std::map<int, workspace::SpaceRecord> menu_move_space_targets_;
   std::map<int, workspace::SpaceRecord> menu_export_space_targets_;

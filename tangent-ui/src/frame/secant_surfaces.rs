@@ -265,7 +265,7 @@ fn ground(theme: &Theme, lift: f32, frost: bool) -> Paint {
 }
 
 /// Make `el` a sheet of the cards' glass, `level` steps above the page.
-fn glazed(el: El, cx: &Cx, level: u8) -> El {
+pub(super) fn glazed(el: El, cx: &Cx, level: u8) -> El {
     let ground = ground(cx.theme(), 0.0, cx.frost_fallback());
     el.squircle().clip().material(cx, Material::Thick).fill(ground).floating(cx, level)
 }
@@ -334,7 +334,7 @@ fn mark_button(craft: &Craft, face: El, size: f32, radius: f32, label: &str, ena
             .press_keeps_focus()
             .cursor(Cursor::Pointer)
             .hover(move |s| s.fill(wash.hover))
-            .pressed(move |s| s.fill(wash.press).scale(0.94))
+            .press_scale(0.94).pressed(move |s| s.fill(wash.press))
             .animate_look(motion::SNAPPY)
     } else {
         button.disabled(true).opacity(0.4)
@@ -468,7 +468,7 @@ fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
             let (over, down) = (theme.clone(), theme.clone());
             filled(button, theme, 0.0)
                 .hover(move |s| filled(s, &over, 0.03))
-                .pressed(move |s| filled(s, &down, -0.04).scale(0.985))
+                .press_scale(0.985).pressed(move |s| filled(s, &down, -0.04))
                 .child(words.weight(600.0).ink(Paint::white(0.97)))
         }
         Look::Ghost => button
@@ -476,7 +476,7 @@ fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
             .hairline(wash.rim)
             .border_place(BorderPlace::Inside)
             .hover(move |s| s.fill(wash.hover))
-            .pressed(move |s| s.fill(wash.press).scale(0.985))
+            .press_scale(0.985).pressed(move |s| s.fill(wash.press))
             .child(words.weight(520.0).ink(Ink::Primary)),
         Look::Quiet => button
             .fill(Paint::Clear)
@@ -606,7 +606,7 @@ fn quiet_permission(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionProm
     let words = format!("{} asked to {}", prompt.origin, label.to_lowercase());
     glazed(row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0), cx, 3)
         .hover(move |s| s.fill(ground(&theme, 0.035, frost)))
-        .pressed(|s| s.scale(0.99))
+        .press_scale(0.99).pressed(|s| s.opacity(0.82))
         .animate_look(motion::SNAPPY)
         .role(Role::Button)
         .label(words.clone())
@@ -626,6 +626,20 @@ fn extension_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &ExtensionInstall
         None => medallion(&craft, Sign::Puzzle, Tone::Plain),
     };
     let mut card = shell(cx, id, &prompt.title).child(header(medal, title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))));
+    use crate::surfaces::InstallPhase;
+    match prompt.phase {
+        InstallPhase::Installing => {
+            return card.child(row().align(Align::Center).gap(7.0).child(searching_mark()).child(note("Installing…")));
+        }
+        InstallPhase::Installed => {
+            if let Some(label) = &prompt.accept_label {
+                card = card.child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), label));
+            }
+            return card;
+        }
+        InstallPhase::Failed => return card.child(note("Try installing it again from the Web Store.")),
+        InstallPhase::Prompt => {}
+    }
     if !prompt.permissions.is_empty() {
         let rows = prompt.permissions.iter().map(|permission| {
             let words = column()
@@ -638,15 +652,18 @@ fn extension_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &ExtensionInstall
         });
         card = card.child(column().fill_width().gap(6.0).child(caption("It can:")).child(well_rows(&craft, MARKED_INSET, rows)));
     }
-    let answers = prompt
-        .actions()
-        .into_iter()
-        .map(|action| {
-            let label = if action == SurfaceAction::Allow { prompt.accept_label.clone().unwrap_or_default() } else { prompt.abort_label.clone() };
-            (action, label)
-        })
-        .collect();
-    card.child(surface_buttons(cx, wire, id, answers))
+    // Commit on release so dragging off an install button cancels the press.
+    let buttons = prompt.actions().into_iter().map(|action| {
+        let (label, look) = match (action, &prompt.accept_label) {
+            (SurfaceAction::Allow, Some(label)) => (label, Look::Filled),
+            _ => (&prompt.abort_label, Look::Ghost),
+        };
+        Answer {
+            letters: label.chars().count(),
+            el: answer_face(cx.theme(), label, look).on_press(answer(wire, id, action, Vec::new())),
+        }
+    });
+    card.child(answer_stack(buttons.collect(), Vec::new()))
 }
 
 /// A device's signal, of four bars.
@@ -940,7 +957,7 @@ fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
 
 /// Set a core field into the card as a recess that lights in the accent
 /// while it has focus.
-fn sunk(field: El, theme: &Theme) -> El {
+pub(super) fn sunk(field: El, theme: &Theme) -> El {
     let craft = Craft::of(theme);
     // The ring is the accent where it is light enough to read on dark
     // glass, and the filled answer's deeper body of it on light glass. Its
@@ -1002,7 +1019,7 @@ fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
         card = card.child(
             raised(row().fill_width().height(36.0).padding_sides([10.0, 0.0, 9.0, 0.0]).gap(9.0).radius(10.0).squircle().align(Align::Center), &craft)
                 .hover(move |s| s.fill(over))
-                .pressed(move |s| s.fill(down).scale(0.99))
+                .press_scale(0.99).pressed(move |s| s.fill(down))
                 .animate_look(motion::SNAPPY)
                 .role(Role::Button)
                 .label(words.clone())
@@ -1352,6 +1369,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
         card(
             "Extension Install",
             SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                phase: crate::surfaces::InstallPhase::Prompt,
                 name: "1Password – Password Manager".into(),
                 title: "Add “1Password – Password Manager”?".into(),
                 permissions: vec![
@@ -1839,6 +1857,27 @@ mod tests {
     }
 
     /// The same card over a page asks the root.
+    #[test]
+    fn install_only_commits_on_release_inside_the_button() {
+        let host = host();
+        let view_host = host.clone();
+        let (cards, _, facts) = sample_gallery_cards();
+        let card = cards.into_iter().find(|card| matches!(card.facts, SurfaceFacts::ExtensionInstall(_))).unwrap();
+        let id = card.id;
+        let model = PromptsModel { columns: vec![((20.0, 20.0, GALLERY_CARD), vec![card])], facts, leading_first: true };
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &view_host));
+        ui.frame_at(400.0, 600.0, 10.0);
+        let (x, y) = ui.find_label("Add extension").unwrap();
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::PointerDown { x, y });
+        assert!(host.take_requests().is_empty());
+        ui.input(Input::PointerMove { x: 1.0, y: 1.0 });
+        ui.input(Input::PointerUp { x: 1.0, y: 1.0 });
+        assert!(host.take_requests().is_empty());
+        press(&mut ui, (400.0, 600.0), "Add extension");
+        assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Allow, choices: Vec::new() }]);
+    }
+
     #[test]
     fn a_card_over_a_page_asks_the_root() {
         let host = host();

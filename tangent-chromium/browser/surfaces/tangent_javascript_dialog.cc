@@ -12,11 +12,17 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/ui/unload_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_view.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/buildflags/buildflags.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
+#include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "extensions/browser/app_window/app_window_registry.h"
@@ -113,7 +119,7 @@ class TangentJavaScriptDialog : public javascript_dialogs::TabModalDialogView {
   // was last in, which TabModalDialogManager required to be foremost).
   void Ask(Question question) {
     confirmation_.Ask(
-        WindowConfirmation::WindowToAskIn(contents_->GetTopLevelNativeWindow()),
+        WindowConfirmation::WindowForPage(contents_),
         std::move(question),
         base::BindOnce(&TangentJavaScriptDialog::Answer,
                        base::Unretained(this)));
@@ -165,7 +171,50 @@ class TangentJavaScriptDialog : public javascript_dialogs::TabModalDialogView {
   base::WeakPtrFactory<TangentJavaScriptDialog> weak_factory_{this};
 };
 
+BrowserWindowInterface* QuittingHost(content::WebContents* contents) {
+  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents)
+                       : nullptr;
+  auto* host = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  auto* unload = IsInternalBrowser(host) ? UnloadController::From(host) : nullptr;
+  return unload && unload->is_running_shutdown_before_unload() ? host : nullptr;
+}
+
+void ShowQuitConfirmation(
+    content::WeakDocumentPtr document,
+    bool is_reload,
+    content::JavaScriptDialogManager::DialogClosedCallback callback,
+    bool presented) {
+  auto* frame = document.AsRenderFrameHostIfValid();
+  auto* contents =
+      frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+  if (!presented || !frame || !frame->IsActive() || !QuittingHost(contents) ||
+      !TangentWorkspaceService::GetInstance()->IsTabDisplayedInAnyViewport(
+          contents)) {
+    // Never silently grant permission to discard changes on a failed move.
+    std::move(callback).Run(false, std::u16string());
+    return;
+  }
+  javascript_dialogs::AppModalDialogManager::GetInstance()->RunBeforeUnloadDialog(
+      contents, frame, is_reload, std::move(callback));
+}
+
 }  // namespace
+
+bool HandleQuitConfirmation(
+    content::RenderFrameHost* frame,
+    bool is_reload,
+    content::JavaScriptDialogManager::DialogClosedCallback& callback) {
+  auto* contents = content::WebContents::FromRenderFrameHost(frame);
+  auto* host = QuittingHost(contents);
+  if (!host) {
+    return false;
+  }
+  TangentWorkspaceService::GetInstance()->PresentHiddenTabForBeforeUnload(
+      host, contents,
+      base::BindOnce(&ShowQuitConfirmation, frame->GetWeakDocumentPtr(),
+                     is_reload, std::move(callback)));
+  return true;
+}
 
 base::WeakPtr<javascript_dialogs::TabModalDialogView> CreateJavaScriptDialog(
     StockJavaScriptDialog stock,

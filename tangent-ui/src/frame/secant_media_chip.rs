@@ -90,7 +90,7 @@ pub(crate) struct MediaChipModel {
     pub target: TabKey,
     pub title: String,
     pub playing: bool,
-    pub muted: bool,
+    pub player_muted: Option<bool>,
     pub can_previous: bool,
     pub can_next: bool,
     pub icon_png: Option<Png>,
@@ -107,7 +107,6 @@ pub(crate) struct MediaChipModel {
 impl MediaChipModel {
     pub(crate) fn capture(media: &MediaStatus, state: &WindowState, theme: &Theme) -> Self {
         let live_tab = state.tabs.iter().find(|t| t.key == media.key);
-        let muted = live_tab.is_some_and(|t| t.is_muted);
         // Prefer the tab's crisp high-DPI favicon for the compact brand mark,
         // falling back to MediaSession artwork when no tab favicon exists.
         let icon_png = live_tab
@@ -117,7 +116,7 @@ impl MediaChipModel {
             target: media.key.clone(),
             title: media_title(media),
             playing: media.playing,
-            muted,
+            player_muted: media.player_muted,
             can_previous: media.can_previous,
             can_next: media.can_next,
             icon_png,
@@ -215,6 +214,8 @@ fn icon_button(
         .label(label.to_string())
         .tooltip(move || secant_kit::tooltip(&tip_theme, tip_label.clone()).layer(Place::TOOLTIP))
         .hover(move |s| s.fill(hover.clone()))
+        .pressed(|s| s.fill(Tok::Press))
+        .press_scale(0.94)
         .press_keeps_focus()
         .on_press_down(move |_| host.emit(press.clone()))
         .on_context_menu(right_press)
@@ -368,24 +369,26 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         disabled_icon_slot("media-next", 26.0, 13.0, phosphor("skip-forward"))
     };
 
-    let mute_el = {
+    let mute_el = if let Some(muted) = model.player_muted {
         let btn = icon_button(
             cx,
             model,
             "media-mute",
             26.0,
             13.5,
-            phosphor(if model.muted { "speaker-slash" } else { "speaker-high" }),
-            if model.muted { Ink::Primary } else { Ink::Quiet },
-            if model.muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
-            HostEvent::TabMuteToggled { target: model.target.clone() },
+            phosphor(if muted { "speaker-slash" } else { "speaker-high" }),
+            if muted { Ink::Primary } else { Ink::Quiet },
+            if muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
+            event(if muted { "unmute" } else { "mute" }),
             host,
         );
-        if model.muted {
+        if muted {
             btn.fill(paint(model.hover))
         } else {
             btn
         }
+    } else {
+        disabled_icon_slot("media-mute", 26.0, 13.5, phosphor("speaker-high"))
     };
 
     let transport = row()
@@ -633,13 +636,12 @@ mod tests {
         (host, events)
     }
 
-    fn sample_model(duration_ms: u64) -> MediaChipModel {
-        let theme = Theme::default_dark();
-        let state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
-        let media = MediaStatus {
+    fn sample_media(duration_ms: u64) -> MediaStatus {
+        MediaStatus {
             key: TabKey::new(ProfileKey::new("Default"), uuid::Uuid::from_bytes([3; 16])),
             title: "A Walk Through the Old Harbour Town".into(),
             playing: true,
+            player_muted: Some(false),
             can_previous: true,
             can_next: true,
             artwork_png: None,
@@ -647,8 +649,12 @@ mod tests {
             position_ms: duration_ms / 3,
             playback_rate: 0.0,
             position_updated_at: None,
-        };
-        MediaChipModel::capture(&media, &state, &theme)
+        }
+    }
+
+    fn sample_model(duration_ms: u64) -> MediaChipModel {
+        let state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        MediaChipModel::capture(&sample_media(duration_ms), &state, &Theme::default_dark())
     }
 
     /// Hovering the media card expands it UPWARDS while keeping every compact
@@ -765,26 +771,31 @@ mod tests {
         assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary when open");
     }
 
-    /// Muting from the mini-player emits `tab_mute_toggled`, and when muted the
-    /// chip keeps rendering with an interactive "Unmute" button to unmute back.
     #[test]
-    fn muted_chip_stays_interactive_and_toggles_unmute() {
-        let (host, events) = test_host();
-        let mut model = sample_model(180_000);
-        model.muted = true;
-        let h = host.clone();
-        let m = model.clone();
-        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-            column().width(220.0).height(120.0).child(element(cx, &m, 220.0, &h))
-        });
-        ui.frame_at(220.0, 120.0, 0.0);
-        let mute_rect = ui.rect_of_key("media-mute").expect("unmute button visible while muted");
-        ui.input(Input::PointerDown { x: mute_rect[0] + mute_rect[2] * 0.5, y: mute_rect[1] + mute_rect[3] * 0.5 });
-        ui.frame_at(220.0, 120.0, 0.016);
-        assert!(
-            events.borrow().iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#)),
-            "clicking unmute must emit tab_mute_toggled: {:?}",
-            events.borrow()
-        );
+    fn mini_player_mute_targets_the_session_and_follows_player_feedback() {
+        for (muted, label, control) in [(false, MEDIA_MUTE_LABEL, "mute"), (true, MEDIA_UNMUTE_LABEL, "unmute")] {
+            let (host, events) = test_host();
+            let mut media = sample_media(180_000);
+            media.player_muted = Some(muted);
+            let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+            let mut tab = super::super::test_frame::tab(0);
+            tab.key = media.key.clone();
+            tab.is_muted = !muted;
+            state.tabs.push(tab);
+            let model = MediaChipModel::capture(&media, &state, &Theme::default_dark());
+            let target = serde_json::to_value(&model.target).unwrap();
+            let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+                column().width(220.0).height(120.0).child(element(cx, &model, 220.0, &host))
+            });
+            ui.frame_at(220.0, 120.0, 0.0);
+            let (x, y) = ui.find_label(label).expect("player mute control");
+            ui.input(Input::PointerDown { x, y });
+            ui.frame_at(220.0, 120.0, 0.016);
+            assert_eq!(events.borrow().len(), 1);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&events.borrow()[0]).unwrap(),
+                serde_json::json!({"type": "media_control", "target": target, "control": control})
+            );
+        }
     }
 }

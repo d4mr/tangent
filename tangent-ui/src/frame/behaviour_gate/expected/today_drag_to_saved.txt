@@ -42,7 +42,6 @@ mount
   focus Window
 step 0: drag Tab "Gamma" to Tab "Notes"
   took down false, drag false false false false false false false false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones cleared
   haptic alignment (one or more)
   event {"type":"tab_save_requested","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"before_saved_id":"00000000-0000-0000-0000-000000001003"}

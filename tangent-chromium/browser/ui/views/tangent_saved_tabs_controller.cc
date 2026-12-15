@@ -90,9 +90,8 @@ void TangentSavedTabsController::Activate(workspace::SavedTarget target) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
             resolved.bridge->GetSavedSplit(space_id, guid)) {
       int active_pane = 0;
-      Browser* host = service->SpaceHostBrowser(target.space_id.value());
       content::WebContents* shown =
-          host ? host->tab_strip_model()->GetActiveWebContents() : nullptr;
+          service->DisplayedContents(view_->viewport_id());
       const base::Uuid* shown_id = shown ? TangentTabId::Get(shown) : nullptr;
       if (shown_id && split->panes[1].tab_id == *shown_id) {
         active_pane = 1;
@@ -735,6 +734,67 @@ void TangentSavedTabsController::SeparateSplit(
   }
   view_->SyncTabsToAllWindows();
   view_->SyncSavedTabsToAllWindows();
+}
+
+void TangentSavedTabsController::DropSplitPane(
+    workspace::SavedTarget folder, base::Uuid pane, base::Uuid peer, bool swap,
+    std::string destination,
+    std::optional<TangentSavedTabBridge::InsertBefore> before) {
+  const SplitScope scope = ScopeOf(folder);
+  const auto split = scope ? scope.bridge->GetSavedSplit(scope.space_id,
+                                                        scope.saved_id)
+                           : std::nullopt;
+  if (!split || pane == peer ||
+      !((split->panes[0].saved_id == pane && split->panes[1].saved_id == peer) ||
+        (split->panes[1].saved_id == pane && split->panes[0].saved_id == peer))) {
+    return;
+  }
+  const auto finish = [](base::WeakPtr<TangentBrowserView> view,
+                         workspace::SavedTarget folder, base::Uuid pane,
+                         TangentSavedTabBridge::SavedSplit original, bool swap,
+                         std::string destination,
+                         std::optional<TangentSavedTabBridge::InsertBefore> before,
+                         workspace::TabSelectionOutcome outcome) {
+    if (!view || outcome != workspace::TabSelectionOutcome::kSelected) {
+      return;
+    }
+    const SplitScope scope = ScopeOf(folder);
+    const auto current = scope ? scope.bridge->GetSavedSplit(scope.space_id,
+                                                              scope.saved_id)
+                               : std::nullopt;
+    if (!current || current->panes[0].saved_id != original.panes[0].saved_id ||
+        current->panes[1].saved_id != original.panes[1].saved_id) {
+      return;
+    }
+    if (swap) {
+      scope.bridge->SetSavedSplitShape(
+          scope.space_id, scope.saved_id, current->layout, 1. - current->ratio,
+          {current->panes[1].tab_id, current->panes[0].tab_id});
+    } else if (scope.bridge->DissolveSavedSplit(scope.space_id, scope.saved_id)) {
+      folder.saved_id = workspace::SavedId(pane.AsLowercaseString());
+      view->saved_tabs_->MoveToFolder(folder, destination, before);
+    }
+    view->SyncSavedTabsToAllWindows();
+    view->SyncTabsToAllWindows();
+  };
+  auto done = base::BindOnce(finish, view_->weak_factory_.GetWeakPtr(), folder,
+                             pane, *split, swap, std::move(destination), before);
+  const auto tab = [&](int i) {
+    return workspace::TabTarget{
+        folder.profile_key,
+        workspace::TabId(split->panes[i].tab_id.AsLowercaseString())};
+  };
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto first = service->Resolve(tab(0));
+  const auto second = service->Resolve(tab(1));
+  if ((first && LiveSplitOf(first.host, first.contents)) ||
+      (second && LiveSplitOf(second.host, second.contents))) {
+    service->EditSplitPair(view_->viewport_id_, tab(0), tab(1), swap,
+                           std::move(done));
+  } else {
+    // An unloaded pair can be rearranged without opening its URLs.
+    std::move(done).Run(workspace::TabSelectionOutcome::kSelected);
+  }
 }
 
 void TangentSavedTabsController::CreateSplitFromRow(

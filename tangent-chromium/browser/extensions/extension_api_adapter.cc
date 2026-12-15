@@ -31,6 +31,7 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_function.h"
@@ -1288,6 +1289,38 @@ bool TangentExtensionApi::ShouldRejectWindowUpdate(Profile* profile,
         "window was modified.";
   }
   return true;
+}
+
+// static
+void TangentExtensionApi::ResolveRequestEventIds(content::WebContents* contents,
+                                                 int* tab_id,
+                                                 int* window_id) {
+  // Navigation attribution can outlive a frame. Never attribute a request
+  // to a different session now occupying its frame tree node.
+  if (sessions::SessionTabHelper::IdForTab(contents).id() != *tab_id) {
+    return;
+  }
+  EnsureEventBridgeInstalled();
+  auto* topology = ExtensionTopology::GetInstance();
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  const auto* info =
+      owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
+  // Avoid projecting every space on every subresource. A live space host
+  // establishes membership. The index supplies only stable integers.
+  if (info && info->role == InternalBrowserRole::kSpace &&
+      !owner->IsDeleteScheduled()) {
+    if (auto ids = topology->LookupIndexedIds(
+            contents, SpaceUuid(base::Uuid::ParseLowercase(info->space_id)))) {
+      *tab_id = ids->tab.value();
+      *window_id = ids->window.value();
+      return;
+    }
+  }
+  if (auto logical = topology->TabForContents(contents)) {
+    *tab_id = logical->extension_tab_id.value();
+    *window_id = logical->window_id.value();
+  }
 }
 
 // static

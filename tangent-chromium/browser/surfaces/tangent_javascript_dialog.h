@@ -11,6 +11,7 @@
 #include "content/public/browser/javascript_dialog_manager.h"
 
 namespace content {
+class RenderFrameHost;
 class WebContents;
 }
 
@@ -19,6 +20,13 @@ class TabModalDialogView;
 }
 
 namespace tangent::surfaces {
+
+// Only an actual request for confirmation can change presentation during
+// shutdown. Takes the callback if the request belongs to a quitting host.
+bool HandleQuitConfirmation(
+    content::RenderFrameHost* frame,
+    bool is_reload,
+    content::JavaScriptDialogManager::DialogClosedCallback& callback);
 
 // The stock JavaScriptTabModalDialogViewViews, built by
 // JavaScriptTabModalDialogManagerDelegateDesktop::CreateNewDialog's own body.
@@ -30,13 +38,13 @@ using StockJavaScriptDialog =
 // A JavaScript alert / confirm / prompt as Tangent's own alert: a question
 // on the window showing its tab (WindowConfirmation, the one path for system
 // alerts).
-// apply-wiring makes the desktop delegate's CreateNewDialog, the one factory
-// TabModalDialogManager builds every tab-modal JavaScript dialog through,
-// call this. TabModalDialogManager keeps every decision: whether the dialog
-// may show at all (foremost tab, no other modal UI), its title, the elided
-// message, when it closes (navigation, tab switch, a newer dialog) and what
-// the page is told. Tangent asks with Chromium's words and answers with the
-// user's choice; GPUI presents it as a native sheet.
+// the Chromium patch makes the desktop delegate's CreateNewDialog, the one
+// factory TabModalDialogManager builds every tab-modal JavaScript dialog
+// through, call this. TabModalDialogManager keeps every decision: whether the
+// dialog may show at all (foremost tab, no other modal UI), its title, the
+// elided message, when it closes (navigation, tab switch, a newer dialog) and
+// what the page is told. Tangent asks with Chromium's words and answers with
+// the user's choice; GPUI presents it as a native sheet.
 //
 // Chrome App windows keep the stock dialog.
 base::WeakPtr<javascript_dialogs::TabModalDialogView> CreateJavaScriptDialog(

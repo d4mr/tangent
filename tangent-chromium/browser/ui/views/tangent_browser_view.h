@@ -94,6 +94,7 @@ class TangentHistoryController;
 class TangentMediaController;
 class TangentTestInput;
 class TangentPaletteAutocompleteController;
+class TangentSettingsController;
 class PeekOverlayPresenter;
 class TangentPeekScrimView;
 class TransplantController;
@@ -298,6 +299,10 @@ class TangentBrowserView : public BrowserView,
   // Purely project THIS viewport's committed DisplayedPresentation plus its
   // checked native receipt; host occupancy is never an input.
   void UpdateSpaceEmptyState();
+  // Keep Chromium's views compositor layer hidden during a Space draft,
+  // pending cross-space switch, or cold-tab/compositor transition so the
+  // outgoing page never lingers over the incoming space's chrome.
+  void SyncIslandCompositorVisibility();
   // Keep `ContentsWebView`'s opaque safety background off whenever the island
   // has an internal divider gap (split view or docked DevTools) so the frosted
   // space frame shows cleanly through the 8pt separator instead of Chromium's
@@ -309,6 +314,11 @@ class TangentBrowserView : public BrowserView,
   // (or clear it for every other presentation). Runs before empty-state
   // reconciliation so the detached island remains GPUI-owned.
   void SyncRemoteActiveOverlay();
+  void RequestRemoteActiveSnapshot(const std::string& profile_key,
+                                   const std::string& tab_id,
+                                   bool is_favorite,
+                                   uint64_t serial,
+                                   int attempt);
 
   // Push the displayed space profile's reading list (Chromium's per-profile
   // synced ReadingListModel) to GPUI, newest-first. Driven by the per-window
@@ -355,6 +365,9 @@ class TangentBrowserView : public BrowserView,
   int NonClientHitTest(const gfx::Point& point) override;
 
   TangentBrowserViewLayout* GetTangentLayout() { return tangent_layout_; }
+  TangentExtensionsController* extensions_controller() const {
+    return extensions_.get();
+  }
 
   // RemoteActive overlay: GPUI owns the empty island after another viewport
   // takes this presentation's claim.
@@ -478,6 +491,7 @@ class TangentBrowserView : public BrowserView,
   // gpui_host_ excluded from hit-testing, this view is that target over the
   // frame regions.
   void OnMouseMoved(const ui::MouseEvent& event) override;
+  void OnMouseCaptureLost() override;
   // Trackpad scrolls reach the views tree as ui::ScrollEvent (kScroll)
   // carrying the NSEvent gesture/momentum phase. Forward them to GPUI with
   // the phase encoded in the FFI mouse-kind (5 began / 3 update / 6 ended /
@@ -546,12 +560,9 @@ class TangentBrowserView : public BrowserView,
   // sheet). Position dialogs against the GPUI content bounds.
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost()
       override;
-  // The host a TabDialogManager dialog raised for `web_contents` is placed
-  // by. TabDialogManager reads it through the window presenting the tab
-  //: in a
-  // viewport that is the pane showing the tab (centered over that pane's
-  // page), else this window's GPUI-bound host. A hidden host keeps
-  // BrowserView's answer: it is read only for a tab no viewport presents.
+  // TabDialogManager asks the presenting window. WebContentsModalDialogManager
+  // can ask the hidden owner. Both use the pane showing this exact tab. Without
+  // a pane, keep the window's own host.
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHostFor(
       content::WebContents* web_contents) override;
 
@@ -578,6 +589,8 @@ class TangentBrowserView : public BrowserView,
   friend class TangentMediaController;
   friend class TangentPeekPresentation;
   friend class TangentSavedTabsController;
+  friend class TangentSettingsController;
+  friend class TangentOnboardingImport;
   friend class TangentTabsProjection;
   friend class TangentTestInput;
   // The view that runs Tangent's commands for this one: itself when it has a
@@ -615,6 +628,12 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
+  // Native context menus pump a modal AppKit loop that swallows mouseUp and
+  // steals first responder from the page. Clear any GPUI mouse capture/hover
+  // before the menu opens, and restore page focus on dismiss when no command
+  // took chrome focus.
+  void PrepareForNativeContextMenu();
+  void OnNativeContextMenuClosed(bool command_executed);
 
   // Drives one GPUI frame; called by frame_clock_ when a frame is needed.
   FrameClockPolicy::TickReport OnFrameTick();
@@ -667,8 +686,10 @@ class TangentBrowserView : public BrowserView,
   // Split View (Approach A: native MultiContentsView): `target` splits with
   // the ACTIVE tab; GPUI emits `split_close`. Same profile + same window only.
   // `side`, when set, is the side of the shown tab `target` takes.
-  void HandleSplitCreate(workspace::TabTarget target,
-                         std::optional<workspace::SplitSide> side = std::nullopt);
+  void HandleSplitCreate(
+      workspace::TabTarget target,
+      std::optional<workspace::SplitSide> side = std::nullopt,
+      bool place_at_target = false);
   void HandleSplitClose(workspace::TabTarget target);
   // Split View: the divider's one commit per gesture, a swap, and a typed URL
   // or search opened as a pane.
@@ -741,6 +762,7 @@ class TangentBrowserView : public BrowserView,
   // Ends the in-flight creation and shows `error` on sheet `generation`.
   void FailProfileCreation(uint64_t generation, const std::string& error);
   void HandleNavigate(const std::string& target, const std::string& input);
+  void HandleSearchClipboardImage(const std::string& target);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred
   // from the physical viewport shell or a process-global active space.
@@ -764,6 +786,10 @@ class TangentBrowserView : public BrowserView,
   // delegate to the Handle* methods above (one-liners stay inline).
   void DispatchGpuiEvent(std::string_view type,
                          const base::DictValue& event) override;
+  void OnEventOnboardingImport(const base::DictValue& event);
+  base::RepeatingCallback<void(const base::DictValue&)> onboarding_import_;
+  void OnEventOnboardingPresented(const base::DictValue& event);
+  void OnEventOnboardingFinished(const base::DictValue& event);
   void OnEventKeyboardClaimChanged(const base::DictValue& event);
   void OnEventPaletteClosed(const base::DictValue& event);
   void OnEventChromeFocusReleased(const base::DictValue& event);
@@ -780,6 +806,10 @@ class TangentBrowserView : public BrowserView,
   void OnEventProfileCreateRequested(const base::DictValue& event);
   void OnEventProfileCreationSheetOpened(const base::DictValue& event);
   void OnEventProfileCreationSheetClosed(const base::DictValue& event);
+  void OnEventProfileCreate(const base::DictValue& event);
+  void OnEventProfileRename(const base::DictValue& event);
+  void OnEventProfileDelete(const base::DictValue& event);
+  void OnEventSpaceProfileSet(const base::DictValue& event);
   void OnEventSpaceMenuRequested(const base::DictValue& event);
   void OnEventTabSaveRequested(const base::DictValue& event);
   void OnEventSavedTabActivated(const base::DictValue& event);
@@ -812,6 +842,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSiteMenuGlass(const base::DictValue& event);
   void OnEventThemeBackdrop(const base::DictValue& event);
   void OnEventNavigate(const base::DictValue& event);
+  void OnEventSearchClipboardImage(const base::DictValue& event);
   void OnEventNavBack(const base::DictValue& event);
   void OnEventNavForward(const base::DictValue& event);
   void OnEventNavReload(const base::DictValue& event);
@@ -843,6 +874,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventSplitCreate(const base::DictValue& event);
   void OnEventSplitClose(const base::DictValue& event);
   void OnEventSplitRatioCommitted(const base::DictValue& event);
+  void OnEventSplitPaneDropped(const base::DictValue& event);
+  void OnEventSavedSplitPaneDropped(const base::DictValue& event);
   void OnEventSplitSwap(const base::DictValue& event);
   void OnEventSplitOpenUrl(const base::DictValue& event);
   void OnEventSplitSetLayout(const base::DictValue& event);
@@ -851,6 +884,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedSplitUnsaved(const base::DictValue& event);
   void OnEventSavedSplitCreated(const base::DictValue& event);
   void OnEventBrowserCommand(const base::DictValue& event);
+  void OnEventBrowserSettingAction(const base::DictValue& event);
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteControlsOpened(const base::DictValue& event);
   void OnEventSiteControl(const base::DictValue& event);
@@ -879,6 +913,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsRemove(const base::DictValue& event);
   void OnEventDownloadsShowMore(const base::DictValue& event);
   void OnEventDownloadsCommand(const base::DictValue& event);
+  void OnEventSplitPreview(const base::DictValue& event);
+  void OnEventTranslatePage(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);
   // GPUI recomputed the window-drag dead zones (rects of chrome with no
   // interactive element, pushed deduped on change); stores them on the GPUI
@@ -896,6 +932,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionActionClicked(const base::DictValue& event);
   void OnEventExtensionPopupPlaced(const base::DictValue& event);
   void OnEventExtensionPopupDismissed(const base::DictValue& event);
+  void OnEventExtensionSidePanelClosed(const base::DictValue& event);
+  void OnEventExtensionSidePanelResized(const base::DictValue& event);
 
   // zoom::ZoomObserver: the active tab's zoom changed (Cmd+= / Cmd+- / Cmd+0,
   // or a per-host change from another tab of the same site) — re-push the
@@ -1000,6 +1038,8 @@ class TangentBrowserView : public BrowserView,
   void ComposeIslandFrame();
 
   bool ghost_active_ = false;
+  std::string remote_snapshot_key_;
+  uint64_t remote_snapshot_serial_ = 0;
   // BrowserView registers every TangentBrowserView with its own Browser's
   // TabStripModel in the base constructor. Internal kSpace/kFavoritesHost
   // Browsers have headless TangentBrowserViews (AddedToWidget calls the base
@@ -1135,6 +1175,7 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<TangentHistoryController> history_controller_;
   std::unique_ptr<TangentMediaController> media_controller_;
   std::unique_ptr<TangentPaletteAutocompleteController> palette_controller_;
+  std::unique_ptr<TangentSettingsController> settings_controller_;
 
   // Last mouse event was over the GPUI frame regions (not the content
   // island): the frame->island transition synthesizes kMouseExited so GPUI

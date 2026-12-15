@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -36,6 +37,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/webkit/tangent_webkit_loader.h"
@@ -48,6 +50,10 @@ namespace tangent {
 namespace {
 
 constexpr base::TimeDelta kCommitTimeout = base::Seconds(15);
+constexpr base::TimeDelta kChromiumStorageExtractTimeout =
+    base::Milliseconds(200);
+constexpr int32_t kStorageHandoffIsolatedWorldId =
+    content::ISOLATED_WORLD_ID_CONTENT_END + 8;
 
 using Surface = webkit::TangentWebKitSurface;
 
@@ -286,7 +292,54 @@ void TangentContentEngine::BeginEnter(const GURL& url) {
       FROM_HERE, kCommitTimeout,
       base::BindOnce(&TangentContentEngine::AbortEnter, base::Unretained(this),
                      std::string("WebKit took too long to open this page.")));
-  surface_->Start(url);
+
+  content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  if (rfh && rfh->IsRenderFrameLive() &&
+      rfh->GetLastCommittedOrigin() == url::Origin::Create(url)) {
+    auto started = std::make_shared<bool>(false);
+    auto finish = base::BindRepeating(
+        [](base::WeakPtr<TangentContentEngine> weak,
+           std::shared_ptr<bool> started_flag, GURL target_url,
+           std::optional<Surface::StorageHandoff> handoff) {
+          if (*started_flag) {
+            return;
+          }
+          *started_flag = true;
+          if (weak) {
+            weak->StartSurfaceWithHandoff(target_url, std::move(handoff));
+          }
+        },
+        weak_factory_.GetWeakPtr(), started, url);
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(finish, std::nullopt),
+        kChromiumStorageExtractTimeout);
+    rfh->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16(Surface::BuildStorageExtractScript()),
+        base::BindOnce(
+            [](base::RepeatingCallback<void(
+                   std::optional<Surface::StorageHandoff>)> cb,
+               base::Value result) {
+              std::optional<Surface::StorageHandoff> handoff;
+              if (result.is_string()) {
+                handoff = Surface::ParseStorageHandoffJson(result.GetString());
+              }
+              cb.Run(std::move(handoff));
+            },
+            finish),
+        kStorageHandoffIsolatedWorldId);
+    return;
+  }
+
+  StartSurfaceWithHandoff(url, std::nullopt);
+}
+
+void TangentContentEngine::StartSurfaceWithHandoff(
+    const GURL& url,
+    std::optional<Surface::StorageHandoff> handoff) {
+  if (state_ != State::kWebKitPreparing || !surface_) {
+    return;
+  }
+  surface_->Start(url, std::move(handoff));
 }
 
 void TangentContentEngine::CommitEnter() {
@@ -382,6 +435,27 @@ bool TangentContentEngine::RequestChromium(content::WebContents* contents,
 
 void TangentContentEngine::BeginExit() {
   exit_pending_ = false;
+  if (exit_handoff_in_flight_) {
+    return;
+  }
+  if (surface_) {
+    exit_handoff_in_flight_ = true;
+    const GURL exit_url = exit_target_.value_or(CurrentUrl());
+    surface_->ExportSessionToChromium(
+        exit_url, base::BindOnce(&TangentContentEngine::OnExitHandoffComplete,
+                                 weak_factory_.GetWeakPtr()));
+    return;
+  }
+  OnExitHandoffComplete(std::nullopt);
+}
+
+void TangentContentEngine::OnExitHandoffComplete(
+    std::optional<Surface::StorageHandoff> handoff) {
+  exit_handoff_in_flight_ = false;
+  if (state_ != State::kWebKit) {
+    return;
+  }
+  pending_chromium_storage_ = std::move(handoff);
   TangentWorkspaceService::GetInstance()->SwitchContentEngine(
       web_contents(), webkit::PageEngine::kChromium,
       base::BindOnce(&TangentContentEngine::OnExitFinished,
@@ -654,6 +728,28 @@ void TangentContentEngine::PrimaryPageChanged(content::Page& page) {
 
 void TangentContentEngine::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
+  if (state_ == State::kChromium && pending_chromium_storage_ &&
+      navigation_handle && navigation_handle->IsInPrimaryMainFrame() &&
+      navigation_handle->HasCommitted()) {
+    std::optional<Surface::StorageHandoff> handoff =
+        std::move(pending_chromium_storage_);
+    pending_chromium_storage_.reset();
+    if (!navigation_handle->IsErrorPage() && !handoff->empty() &&
+        url::Origin::Create(navigation_handle->GetURL()).Serialize() ==
+            handoff->origin) {
+      if (content::RenderFrameHost* rfh =
+              navigation_handle->GetRenderFrameHost();
+          rfh && rfh->IsRenderFrameLive()) {
+        const std::string inject_js = Surface::BuildStorageInjectScript(*handoff);
+        if (!inject_js.empty()) {
+          rfh->ExecuteJavaScriptInIsolatedWorld(
+              base::UTF8ToUTF16(inject_js), base::NullCallback(),
+              kStorageHandoffIsolatedWorldId);
+        }
+      }
+    }
+    return;
+  }
   if (state_ != State::kWebKit || !navigation_handle ||
       navigation_handle->HasCommitted()) {
     return;

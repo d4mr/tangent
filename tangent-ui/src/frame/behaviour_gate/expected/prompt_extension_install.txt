@@ -23,5 +23,5 @@ mount
   focus Window
 step 0: wait 600 ms
 step 1: click Button "Add extension"
-  took down true, up false
+  took down true, up true
   event {"type":"surface_action","id":"7","action":"allow"}

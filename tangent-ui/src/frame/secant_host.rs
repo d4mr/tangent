@@ -39,6 +39,13 @@ thread_local! {
     static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Drop the last cached queue while wgpu's thread-local lock tracking is
+/// still alive. Letting it run in the TLS destructor can abort a debug host
+/// that closes its only window from the welcome screen.
+pub(super) fn release_idle_context() {
+    CONTEXT.with(|slot| drop(slot.take()));
+}
+
 fn context() -> Result<GpuContext, String> {
     CONTEXT.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -148,8 +155,12 @@ impl<F> Schedule<F> {
 }
 
 impl<F: PartialEq> Schedule<F> {
+    pub(crate) fn matches_shown(&self, facts: &F) -> bool {
+        self.shown.as_ref() == Some(facts)
+    }
+
     pub(crate) fn wants(&self, facts: &F, now: f64) -> bool {
-        !self.hidden && (self.owed || self.shown.as_ref() != Some(facts) || self.wake_at.is_some_and(|at| now >= at))
+        !self.hidden && (self.owed || !self.matches_shown(facts) || self.wake_at.is_some_and(|at| now >= at))
     }
 
     /// `wake_in`: the surface's [`secant::Ui::wake_in`] after this frame,
@@ -161,6 +172,9 @@ impl<F: PartialEq> Schedule<F> {
             self.shown = Some(facts);
             Tick::Presented
         } else {
+            // The UI may have consumed new facts even though its surface
+            // skipped. Re-supply on retry, including an A -> B -> A change.
+            self.shown = None;
             Tick::Skipped
         }
     }
@@ -183,9 +197,12 @@ fn pixels(points: f64, scale: f32) -> u32 {
     (points * scale as f64).round().max(1.0) as u32
 }
 
+pub(super) mod trace;
+
 /// A transparent `CAMetalLayer` added on top of a host view's layer, and a
 /// Secant surface on it.
 pub(crate) struct HostLayer {
+    trace_frames: bool,
     size: (f64, f64, f32),
     // Fields drop in order: the surface before the layer it draws into.
     surface: Surface,
@@ -216,7 +233,7 @@ impl HostLayer {
             let _: () = msg_send![&*layer, setAutoresizingMask: (1u32 << 1) | (1u32 << 4)];
             let _: () = msg_send![&*layer, setContentsScale: scale as f64];
             let with_transaction = std::env::var_os("TANGENT_PRESENT_WITH_TRANSACTION")
-                .is_none_or(|v| v != "0");
+                .is_some_and(|v| v != "0");
             let _: () = msg_send![&*layer, setPresentsWithTransaction: with_transaction];
             let _: () = msg_send![host_layer, addSublayer: &*layer];
             (layer, with_transaction)
@@ -225,19 +242,38 @@ impl HostLayer {
         let context = context()?;
         // Safety: a valid CAMetalLayer, retained by `self` for as long as
         // the surface lives (declared after it, so dropped after it).
-        // Two drawables suffice (one on screen, one being drawn) and save one
-        // full-window Retina Metal drawable per surface; setting transaction
-        // pacing up front avoids a second surface.configure on the first frame.
-        let surface = unsafe {
+        // Encode before acquiring a drawable. Direct presentation uses
+        // Metal’s three drawables for backpressure. Only transaction-bound
+        // layers need the extra guard against waiting on their own commit.
+        let mut surface = unsafe {
             Surface::from_core_animation_layer_with_pacing(
                 &context,
                 Retained::as_ptr(&layer).cast_mut().cast(),
                 pixels(width, scale),
                 pixels(height, scale),
-                Pacing { drawables: 2, transaction: with_transaction, ..Pacing::default() },
+                Pacing { acquire_late: true, transaction: with_transaction, ..Pacing::default() },
             )
         }?;
-        Ok(Self { size: (width, height, scale), surface, layer })
+        let trace_frames = std::env::var_os("TANGENT_TRACE_PRESENT").is_some();
+        surface.measure_gpu(trace_frames);
+        Ok(Self {
+            trace_frames,
+            size: (width, height, scale),
+            surface,
+            layer,
+        })
+    }
+
+    /// During first run the overlay lives in a centered AppKit panel while
+    /// the underlay and page layout retain the browser's actual tile size.
+    pub(crate) fn host_bounds(&self) -> Option<(f64, f64)> {
+        // Safety: the layer is retained and read synchronously on the UI thread.
+        unsafe {
+            let host: *mut AnyObject = msg_send![&*self.layer, superlayer];
+            let bounds: NSRect = msg_send![host.as_ref()?, bounds];
+            (bounds.size.width > 0. && bounds.size.height > 0.)
+                .then_some((bounds.size.width, bounds.size.height))
+        }
     }
 
     /// The host resized the window or moved it to another display. Returns
@@ -264,8 +300,20 @@ impl HostLayer {
     pub(crate) fn present(&mut self, ui: &mut secant::Ui, now: f64) -> bool {
         self.follow_host_present_mode();
         let (width, height, scale) = self.size;
+        if !self.surface.ready_to_present() {
+            return false; // Schedule keeps the latest frame owed.
+        }
+        let started = self.trace_frames.then(std::time::Instant::now);
         let scene = host_frame(ui, width, height, now);
-        self.surface.present(scene, scale)
+        let presented = self.surface.present(scene, scale);
+        if presented && let Some(start) = started {
+            trace::present(Retained::as_ptr(&self.layer), &self.surface, start);
+        }
+        presented
+    }
+
+    pub(crate) fn tracing(&self) -> bool {
+        self.trace_frames
     }
 
     /// The host decides whether a window's Metal layers present with the
@@ -292,6 +340,11 @@ impl HostLayer {
     ) -> Result<secant::prelude::ExternalTexture, String> {
         // Safety: forwarded from the caller.
         unsafe { self.surface.set_io_surface(texture, surface) }
+    }
+
+    /// Use the layer’s device for an inline render pass.
+    pub(crate) fn gpu_surface(&mut self) -> &mut Surface {
+        &mut self.surface
     }
 
     /// Forget a host texture and its hold on the `IOSurface`.
@@ -330,9 +383,8 @@ impl HostLayer {
 mod tests {
     use super::*;
 
-    /// The surface's own clock owes frames too: unchanged facts draw once
-    /// the time the last frame asked to wake at comes, every tick while it
-    /// asks for none (animating), and never once nothing will move.
+    /// Unchanged facts draw once the time the last frame asked to wake at
+    /// comes, every tick while animating, and never once nothing will move.
     #[test]
     fn the_schedule_draws_when_the_surface_clock_wakes() {
         let mut schedule = Schedule::default();

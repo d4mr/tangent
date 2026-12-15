@@ -10,11 +10,17 @@
 #include "extensions/browser/install_prompt_data.h"
 
 class ExtensionInstallPromptShowParams;
+class ExtensionPostInstallDialogModel;
 
 namespace tangent::surfaces {
 
+// Chromium calls this once its installed watcher confirms the extension.
+void ShowExtensionInstalled(content::WebContents* contents,
+                            const ExtensionPostInstallDialogModel& model,
+                            base::OnceClosure shortcuts);
+
 // The ExtensionInstallPrompt::ShowDialogCallback Tangent installs as the
-// default (apply-wiring, at GetDefaultShowDialogCallback): every install,
+// default (the Chromium patch, at GetDefaultShowDialogCallback): every install,
 // re-enable, permissions-increase, external and repair prompt is published as
 // an owned surface on its parent tab. Chromium keeps every decision; the
 // adapter maps the user's answer onto the prompt's DoneCallback exactly as the

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 
+import os
 import shutil
 import subprocess
 import tempfile
-import textwrap
+from patch_fixture import add_patch
 import unittest
 from pathlib import Path
 
@@ -22,19 +23,8 @@ class WiringCompletenessTest(unittest.TestCase):
         # The fixture is not a git checkout, so the tree resolves to its own
         # chromium/ rather than a shared one.
         shutil.copy2(TREE_LIB, root / "scripts" / "lib" / TREE_LIB.name)
-        (root / "scripts" / "apply-chromium-compat.py").write_text("")
-        (root / "tangent-chromium" / "patches" / "apply-wiring.py").write_text(
-            textwrap.dedent(
-                """\
-                import pathlib
-                import sys
-                src = pathlib.Path(sys.argv[1])
-                path = src / "chrome/browser/ui/browser.cc"
-                text = path.read_text()
-                path.write_text(text.replace("upstream\\n", "wired\\n"))
-                """
-            )
-        )
+        shutil.copy2(TREE_LIB.with_name("patches.py"), root / "scripts/lib")
+        add_patch(root, "chrome/browser/ui/browser.cc", "upstream", "wired")
         chromium = root / "chromium" / "src"
         (chromium / "chrome" / "browser" / "ui").mkdir(parents=True)
         target = chromium / "chrome" / "browser" / "ui" / "browser.cc"
@@ -115,17 +105,7 @@ class WiringCompletenessTest(unittest.TestCase):
             cwd=chromium,
             check=True,
         )
-        wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
-        wiring.write_text(
-            wiring.read_text()
-            + textwrap.dedent(
-                """\
-                path = src / "chrome/browser/resources/picker.ts"
-                text = path.read_text()
-                path.write_text(text.replace("upstream ts\\n", "wired ts\\n"))
-                """
-            )
-        )
+        add_patch(root, "chrome/browser/resources/picker.ts", "upstream ts", "wired ts")
         (chromium / "chrome/browser/ui/browser.cc").write_text("wired\n")
         target.write_text("wired ts\n")
 
@@ -167,23 +147,33 @@ class WiringCompletenessTest(unittest.TestCase):
         subprocess.run([*commit, "gitlink"], cwd=chromium, check=True)
         subprocess.run(["git", "config", "diff.ignoreSubmodules", "dirty"],
                        cwd=chromium, check=True)
-        wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
-        wiring.write_text(
-            wiring.read_text()
-            + textwrap.dedent(
-                f"""\
-                path = src / "{self.NESTED}/{self.FRONTEND}"
-                text = path.read_text()
-                path.write_text(text.replace("upstream frontend\\n",
-                                             "wired frontend\\n"))
-                """
-            )
-        )
+        add_patch(root, f"{self.NESTED}/{self.FRONTEND}", "upstream frontend", "wired frontend")
         (chromium / "chrome/browser/ui/browser.cc").write_text("wired\n")
         target.write_text("wired frontend\n")
         result = self.run_checker(root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return root
+
+    def test_preflight_and_backup_before_repin(self):
+        root = self.make_nested_fixture()
+        src = root / "chromium/src"
+        (src / "tangent").symlink_to(root / "tangent-chromium")
+        lock = root / "build.lock"
+        command = ["lockf", str(lock), "python3", CHECKER.with_name("point-chromium-tree.py"),
+                   "--prepare-repin", "156.0.0.0"]
+        env = dict(os.environ, TANGENT_CHROMIUM_DIR=str(src.parent), TANGENT_BUILD_LOCK=str(lock))
+        extra = src / self.NESTED / "extra"
+        extra.write_text("local work")
+        refused = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertIn("unowned stock changes", refused.stderr)
+        self.assertEqual((src / "chrome/browser/ui/browser.cc").read_text(), "wired\n")
+        extra.unlink()
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual((src / "chrome/browser/ui/browser.cc").read_text(), "upstream\n")
+        self.assertEqual((src / self.NESTED / self.FRONTEND).read_text(), "upstream frontend\n")
+        backup, = src.parent.glob("prepin-*.diff")
+        subprocess.run(["git", "apply", "--no-index", backup], cwd=src, check=True)
+        self.assertEqual(self.run_checker(root).returncode, 0)
 
     def test_correct_nested_wiring_passes(self) -> None:
         # Guards the rest: a checker that refused every nested file would

@@ -211,6 +211,13 @@ class ExtensionTopology : public ProfileObserver {
   std::optional<LogicalTabSnapshot> TabByUuid(Profile* profile,
                                               const TangentTabUuid& tab_id);
   std::optional<LogicalTabSnapshot> TabByExtensionId(ExtensionTabId tab_id);
+  // Read only existing integer IDs for a caller-verified space member.
+  struct IndexedIds {
+    ExtensionTabId tab;
+    LogicalWindowId window;
+  };
+  std::optional<IndexedIds> LookupIndexedIds(content::WebContents* contents,
+                                             const SpaceUuid& space) const;
   std::optional<LogicalTabSnapshot> TabForContents(
       content::WebContents* contents);
   std::vector<LogicalTabSnapshot> TabsForWindow(LogicalWindowId window_id);

@@ -20,15 +20,37 @@
 #include <string>
 #include <vector>
 
+#include "base/apple/foundation_util.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
 #include "tangent_gpui.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/views/view.h"
+#include "ui/views/widget/widget.h"
 
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
+
+// Native clip container for the extension side panel (`chrome.sidePanel`).
+// Sorts in `contentView` above Chromium's `ViewsCompositorSuperview` and
+// directly below `TangentGpuiHostView` (the Secant overlay), so it slides in
+// and out via Core Animation at 120fps independently of `DisplayCALayerTree`
+// while keeping Command Bar, menus, popups, and Peek above it.
+@interface TangentExtensionSidePanelLayerView : NSView
+@property(nonatomic, strong) NSView* pageView;
+@end
+
+@implementation TangentExtensionSidePanelLayerView
+
+@synthesize pageView = _pageView;
+
+- (BOOL)isFlipped {
+  return NO;
+}
+
+@end
 
 namespace tangent {
 
@@ -123,6 +145,70 @@ void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
              profile_key.c_str(), tab_uuid.c_str(), title.c_str(),
              favicon_png.empty() ? nullptr : favicon_png.data(),
              favicon_png.size());
+}
+
+void WindowSetExtensionSidePanelGpuiMac(uintptr_t handle,
+                                        const std::string& extension_id,
+                                        const std::string& title,
+                                        const std::vector<uint8_t>& icon_png,
+                                        float width) {
+  CallWindow(handle, &TangentGpuiApi::window_set_extension_side_panel,
+             extension_id.empty() ? nullptr : extension_id.c_str(),
+             title.c_str(), icon_png.empty() ? nullptr : icon_png.data(),
+             icon_png.size(), width);
+}
+
+void WindowSetRemoteActiveSnapshotGpuiMac(
+    uintptr_t handle,
+    const std::string& profile_key,
+    const std::string& tab_uuid,
+    const std::vector<uint8_t>& snapshot_png) {
+  CallWindow(handle, &TangentGpuiApi::window_set_remote_active_snapshot,
+             profile_key.c_str(), tab_uuid.c_str(),
+             snapshot_png.empty() ? nullptr : snapshot_png.data(),
+             snapshot_png.size());
+}
+
+std::vector<uint8_t> EncodeIOSurfaceToPngMac(IOSurfaceRef io_surface,
+                                             int max_edge) {
+  if (!io_surface) {
+    return {};
+  }
+  @autoreleasepool {
+    CIImage* image = [CIImage imageWithIOSurface:io_surface];
+    if (!image) {
+      return {};
+    }
+    CGRect extent = image.extent;
+    if (extent.size.width <= 0 || extent.size.height <= 0) {
+      return {};
+    }
+    const CGFloat longest = std::max(extent.size.width, extent.size.height);
+    if (max_edge > 0 && longest > max_edge) {
+      const CGFloat scale = static_cast<CGFloat>(max_edge) / longest;
+      image = [image
+          imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+      extent = image.extent;
+    }
+    CGImageRef cg_image = [IslandFrameContext() createCGImage:image
+                                                     fromRect:extent];
+    if (!cg_image) {
+      return {};
+    }
+    NSBitmapImageRep* rep =
+        [[NSBitmapImageRep alloc] initWithCGImage:cg_image];
+    CGImageRelease(cg_image);
+    if (!rep) {
+      return {};
+    }
+    NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG
+                                    properties:@{}];
+    if (!png || png.length == 0) {
+      return {};
+    }
+    const base::span<const uint8_t> span = base::apple::NSDataToSpan(png);
+    return std::vector<uint8_t>(span.begin(), span.end());
+  }
 }
 
 void WindowClearGhostGpuiMac(uintptr_t handle) {
@@ -680,6 +766,27 @@ void SetIslandClipGpuiMac(uintptr_t handle,
   [CATransaction commit];
 }
 
+void SetIslandHiddenGpuiMac(uintptr_t handle, bool hidden) {
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  NSView* superview = CompositorSuperviewFor(host_view);
+  CALayer* root_layer = [superview layer];
+  if (!root_layer) {
+    return;
+  }
+  CALayer* clip_layer = root_layer.sublayers.firstObject;
+  if (!clip_layer || !clip_layer.geometryFlipped) {
+    return;
+  }
+  const BOOL target = hidden ? YES : NO;
+  if (clip_layer.hidden == target) {
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  clip_layer.hidden = target;
+  [CATransaction commit];
+}
+
 void FlushCoreAnimationGpuiMac() {
   [CATransaction flush];
 }
@@ -755,6 +862,269 @@ void PickUnpackedExtensionDirGpuiMac(
     [panel beginSheetModalForWindow:window completionHandler:finish];
   } else {
     [panel beginWithCompletionHandler:finish];
+  }
+}
+
+namespace {
+
+NSMutableDictionary<NSValue*, TangentExtensionSidePanelLayerView*>*
+SidePanelLayers() {
+  static NSMutableDictionary<NSValue*, TangentExtensionSidePanelLayerView*>*
+      layers = [[NSMutableDictionary alloc] init];
+  return layers;
+}
+
+}  // namespace
+
+void PlaceExtensionSidePanelLayerGpuiMac(uintptr_t handle,
+                                         views::Widget* widget,
+                                         gfx::NativeView page_view,
+                                         const gfx::Rect& clip_bounds,
+                                         int content_width,
+                                         float corner_radius) {
+  if (!handle || !widget) {
+    return;
+  }
+  NSValue* key = [NSValue valueWithPointer:reinterpret_cast<void*>(handle)];
+  NSMutableDictionary<NSValue*, TangentExtensionSidePanelLayerView*>* layers =
+      SidePanelLayers();
+  TangentExtensionSidePanelLayerView* clip_view = layers[key];
+  NSView* content = widget->GetNativeView().GetNativeNSView();
+  NSView* page = page_view ? page_view.GetNativeNSView() : nil;
+  if (!content || !page) {
+    if (clip_view) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      clip_view.hidden = YES;
+      [CATransaction commit];
+    }
+    return;
+  }
+
+  if (!clip_view) {
+    clip_view = [[TangentExtensionSidePanelLayerView alloc]
+        initWithFrame:NSZeroRect];
+    clip_view.wantsLayer = YES;
+    clip_view.autoresizingMask = NSViewNotSizable;
+    layers[key] = clip_view;
+  }
+
+  TangentGpuiHostView* overlay = HostViewFor(handle);
+  const CGFloat root_h =
+      widget->GetRootView() ? widget->GetRootView()->height()
+                            : NSHeight(content.bounds);
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (overlay && overlay.superview == content) {
+    NSUInteger overlay_idx = [content.subviews indexOfObjectIdenticalTo:overlay];
+    NSUInteger clip_idx = [content.subviews indexOfObjectIdenticalTo:clip_view];
+    if (clip_idx == NSNotFound || clip_idx > overlay_idx) {
+      [content addSubview:clip_view
+               positioned:NSWindowBelow
+               relativeTo:overlay];
+    }
+  } else if (clip_view.superview != content) {
+    [content addSubview:clip_view];
+  }
+
+  if (page.superview != clip_view) {
+    if (clip_view.pageView && clip_view.pageView != page) {
+      [clip_view.pageView removeFromSuperview];
+    }
+    [page removeFromSuperview];
+    [clip_view addSubview:page];
+    page.autoresizingMask = NSViewNotSizable;
+    clip_view.pageView = page;
+  }
+
+  if (clip_bounds.IsEmpty()) {
+    clip_view.hidden = YES;
+    if (content_width > 0 && root_h > 44.0) {
+      const NSRect prewarm = NSMakeRect(0, 0, content_width, root_h - 52.0);
+      if (NSWidth(page.frame) <= 0.0 || NSHeight(page.frame) <= 0.0) {
+        page.frame = prewarm;
+      }
+    }
+  } else {
+    clip_view.hidden = NO;
+    const NSRect clip_frame = NSMakeRect(
+        clip_bounds.x(), root_h - clip_bounds.bottom(), clip_bounds.width(),
+        clip_bounds.height());
+    if (!NSEqualRects(clip_view.frame, clip_frame)) {
+      clip_view.frame = clip_frame;
+    }
+    const CGFloat web_w = std::max(content_width, clip_bounds.width());
+    const NSRect page_frame = NSMakeRect(0, 0, web_w, clip_bounds.height());
+    if (!NSEqualRects(page.frame, page_frame)) {
+      page.frame = page_frame;
+    }
+    if (CALayer* layer = clip_view.layer) {
+      layer.masksToBounds = YES;
+      layer.cornerRadius = corner_radius;
+      layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    }
+  }
+  [CATransaction commit];
+}
+
+void RemoveExtensionSidePanelLayerGpuiMac(uintptr_t handle) {
+  if (!handle) {
+    return;
+  }
+  NSValue* key = [NSValue valueWithPointer:reinterpret_cast<void*>(handle)];
+  NSMutableDictionary<NSValue*, TangentExtensionSidePanelLayerView*>* layers =
+      SidePanelLayers();
+  TangentExtensionSidePanelLayerView* clip_view = layers[key];
+  if (!clip_view) {
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (clip_view.pageView) {
+    [clip_view.pageView removeFromSuperview];
+    clip_view.pageView = nil;
+  }
+  [clip_view removeFromSuperview];
+  [CATransaction commit];
+  [layers removeObjectForKey:key];
+}
+
+bool ReadClipboardImageMac(ClipboardImageData* out) {
+  if (!out) {
+    return false;
+  }
+  @autoreleasepool {
+    NSPasteboard* board = [NSPasteboard generalPasteboard];
+    if (!board) {
+      return false;
+    }
+
+    NSImage* image = nil;
+    // Prefer a single copied image file URL from Finder (reads the real file
+    // contents rather than Finder's generic file-icon TIFF).
+    NSArray<NSURL*>* urls = [board
+        readObjectsForClasses:@[ [NSURL class] ]
+                      options:@{
+                        NSPasteboardURLReadingFileURLsOnlyKey : @YES,
+                      }];
+    if (urls.count > 1) {
+      return false;
+    }
+    if (urls.count == 1) {
+      NSURL* file_url = urls[0];
+      if (!file_url.isFileURL) {
+        return false;
+      }
+      NSString* ext = file_url.pathExtension.lowercaseString;
+      static NSSet<NSString*>* const kImageExts = [NSSet
+          setWithObjects:@"png", @"jpg", @"jpeg", @"webp", @"gif", @"bmp",
+                         @"tif", @"tiff", @"heic", @"heif", @"avif", nil];
+      if (!ext || ![kImageExts containsObject:ext]) {
+        return false;
+      }
+      image = [[NSImage alloc] initWithContentsOfURL:file_url];
+    } else {
+      @try {
+        if (NSData* png = [board dataForType:NSPasteboardTypePNG]) {
+          image = [[NSImage alloc] initWithData:png];
+        }
+        if (!image) {
+          image = [[NSImage alloc] initWithPasteboard:board];
+        }
+      } @catch (NSException*) {
+        image = nil;
+      }
+    }
+
+    if (!image || image.representations.count == 0) {
+      return false;
+    }
+
+    CGImageRef cg_image =
+        [image CGImageForProposedRect:nullptr context:nil hints:nil];
+    if (!cg_image) {
+      return false;
+    }
+
+    const int orig_w = static_cast<int>(CGImageGetWidth(cg_image));
+    const int orig_h = static_cast<int>(CGImageGetHeight(cg_image));
+    if (orig_w <= 0 || orig_h <= 0) {
+      return false;
+    }
+
+    constexpr int kMaxEdge = 1000;
+    int target_w = orig_w;
+    int target_h = orig_h;
+    if (orig_w > kMaxEdge || orig_h > kMaxEdge) {
+      const double scale =
+          static_cast<double>(kMaxEdge) / std::max(orig_w, orig_h);
+      target_w = std::max(1, static_cast<int>(std::lround(orig_w * scale)));
+      target_h = std::max(1, static_cast<int>(std::lround(orig_h * scale)));
+    }
+
+    std::vector<uint8_t> rgba(
+        static_cast<size_t>(target_w) * static_cast<size_t>(target_h) * 4u, 0);
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!srgb) {
+      return false;
+    }
+    CGContextRef cg_ctx = CGBitmapContextCreate(
+        rgba.data(), static_cast<size_t>(target_w),
+        static_cast<size_t>(target_h), 8, static_cast<size_t>(target_w) * 4u,
+        srgb,
+        static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) |
+            static_cast<uint32_t>(kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(srgb);
+    if (!cg_ctx) {
+      return false;
+    }
+    CGContextSetInterpolationQuality(cg_ctx, kCGInterpolationHigh);
+    CGContextDrawImage(cg_ctx, CGRectMake(0, 0, target_w, target_h), cg_image);
+
+    bool has_transparency = false;
+    for (size_t i = 3; i < rgba.size(); i += 4) {
+      if (rgba[i] < 255) {
+        has_transparency = true;
+        break;
+      }
+    }
+
+    CGImageRef scaled_cg = CGBitmapContextCreateImage(cg_ctx);
+    CGContextRelease(cg_ctx);
+    if (!scaled_cg) {
+      return false;
+    }
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:scaled_cg];
+    CGImageRelease(scaled_cg);
+    if (!rep) {
+      return false;
+    }
+
+    NSData* encoded = nil;
+    std::string content_type;
+    if (!has_transparency) {
+      encoded = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                                  properties:@{
+                                    NSImageCompressionFactor : @0.85,
+                                  }];
+      content_type = "image/jpeg";
+    }
+    if (!encoded) {
+      encoded = [rep representationUsingType:NSBitmapImageFileTypePNG
+                                  properties:@{}];
+      content_type = "image/png";
+    }
+    if (!encoded || encoded.length == 0) {
+      return false;
+    }
+
+    const base::span<const uint8_t> span = base::apple::NSDataToSpan(encoded);
+    out->bytes.assign(span.begin(), span.end());
+    out->content_type = std::move(content_type);
+    out->original_size = gfx::Size(orig_w, orig_h);
+    out->downscaled_size = gfx::Size(target_w, target_h);
+    return true;
   }
 }
 

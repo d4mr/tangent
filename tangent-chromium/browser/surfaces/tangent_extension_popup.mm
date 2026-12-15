@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/message_loop/message_pump_apple.h"
+#include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/ui/browser.h"
@@ -16,6 +17,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/web_modal/web_modal_utils.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -25,7 +27,7 @@
 
 // The popup page's layer: a view in the window's content view that answers
 // -tangentAboveOverlay, so Chromium's patched SubviewSorter keeps it above
-// the GPUI chrome (apply-wiring.py), and AppKit hit-tests it first.
+// the GPUI chrome (prompts.patch), and AppKit hit-tests it first.
 // Unflipped, like its superview: the flip lives in Place.
 @interface TangentExtensionPopupLayerView : NSView
 @end
@@ -50,12 +52,66 @@ struct ExtensionPopupPanel::Layer {
     view.autoresizingMask = NSViewMinYMargin;
   }
   ~Layer() {
+    [NSEvent removeMonitor:monitor];
     [page removeFromSuperview];
     [view removeFromSuperview];
   }
 
+  // AppKit can keep routing presses to the previous view after navigation,
+  // even when the window's hit test already returns the new renderer. Resolve
+  // the live target on each down, then keep the drag and up with that press.
+  // Return nil only for events actually delivered, so no click fires twice.
+  void TrackInput(base::WeakPtr<ExtensionPopupPanel> popup) {
+    monitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown |
+                                              NSEventMaskLeftMouseDragged |
+                                              NSEventMaskLeftMouseUp
+        handler:^NSEvent*(NSEvent* event) {
+          if (!popup || popup->closed_ || !popup->shown_) {
+            return event;
+          }
+          return popup->layer_->RouteMouse(event, popup->host_->host_contents());
+        }];
+  }
+
+  NSEvent* RouteMouse(NSEvent* event, content::WebContents* contents) {
+    NSWindow* window = page.window;
+    if (!window || event.window != window) {
+      return event;
+    }
+    NSView* renderer = contents->GetContentNativeView().GetNativeNSView();
+    if (event.type == NSEventTypeLeftMouseDown) {
+      pressed = nil;
+      if (!window.keyWindow || window.attachedSheet || NSApp.modalWindow ||
+          !renderer || ![renderer isDescendantOf:page] ||
+          web_modal::WebContentsHasActiveWebModal(contents) ||
+          javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog()) {
+        return event;
+      }
+      NSView* root = window.contentView;
+      NSPoint point = [root.superview convertPoint:event.locationInWindow
+                                          fromView:nil];
+      if ([root hitTest:point] != renderer) {
+        return event;
+      }
+      contents->Focus();
+      pressed = renderer;
+      [renderer mouseDown:event];
+    } else if (!renderer || pressed != renderer) {
+      return event;
+    } else if (event.type == NSEventTypeLeftMouseUp) {
+      pressed = nil;
+      [renderer mouseUp:event];
+    } else {
+      [renderer mouseDragged:event];
+    }
+    return nil;
+  }
+
   TangentExtensionPopupLayerView* __strong view = nil;
   NSView* __strong page = nil;
+  NSView* __weak pressed = nil;
+  id __strong monitor = nil;
 };
 
 ExtensionPopupPanel::ExtensionPopupPanel(
@@ -101,6 +157,7 @@ void ExtensionPopupPanel::Place(const gfx::Rect& bounds, int radius) {
   }
   if (!layer_) {
     layer_ = std::make_unique<Layer>();
+    layer_->TrackInput(weak_factory_.GetWeakPtr());
   }
   // GPUI owns the motion: the layer shows this frame's place now.
   [CATransaction begin];
@@ -128,8 +185,35 @@ void ExtensionPopupPanel::Place(const gfx::Rect& bounds, int radius) {
   if (!shown_) {
     shown_ = true;
     host_->host_contents()->WasShown();
-    host_->host_contents()->Focus();
   }
+  FocusIfShown();
+}
+
+bool ExtensionPopupPanel::FocusIfShown() {
+  if (closed_ || !shown_ || !layer_->page.window) {
+    return false;
+  }
+  auto* contents = host_->host_contents();
+  NSWindow* window = layer_->page.window;
+  if (!window.attachedSheet && !web_modal::WebContentsHasActiveWebModal(contents) &&
+      !javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog()) {
+    contents->Focus();
+  }
+  return true;
+}
+
+void ExtensionPopupPanel::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (!shown_ || closed_ || !navigation->HasCommitted() ||
+      !navigation->IsInPrimaryMainFrame()) {
+    return;
+  }
+  // The panel can keep exactly the same bounds across a renderer swap or
+  // a client-side route change. No Place arrives in that case. Restore the
+  // responder after Chromium finishes attaching the new document.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(base::IgnoreResult(&ExtensionPopupPanel::FocusIfShown),
+                                weak_factory_.GetWeakPtr()));
 }
 
 void ExtensionPopupPanel::Dismiss() {

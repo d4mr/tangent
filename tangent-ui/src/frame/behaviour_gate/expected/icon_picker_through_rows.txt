@@ -28,8 +28,8 @@ step 0: host: the host opens the picker for a space
   focus TextInput "Search 1,500+ icons…"
 step 1: click Tab "Alpha"
   took down false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
   event {"type":"keyboard_claim_changed","claimed":false}
+  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
   glass hidden
   zones present
   names - Dialog "Choose an Icon"

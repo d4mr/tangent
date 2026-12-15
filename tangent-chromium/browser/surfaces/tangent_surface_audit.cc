@@ -29,6 +29,7 @@
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "ui/base/class_property.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -87,6 +88,10 @@ constexpr std::array<KnownUnowned, 2> kKnownUnowned = {{
 }};
 
 constexpr std::string_view kHiddenHostPrefix = "hidden-host:";
+
+// Deduplicate the diagnostic on this widget only. Its current parent is
+// always read from Views, including after a web-modal HostChanged().
+DEFINE_UI_CLASS_PROPERTY_KEY(bool, kReportedHiddenHost, false)
 
 SurfaceAudit* g_audit = nullptr;
 
@@ -156,6 +161,10 @@ bool IsDialog(views::Widget* widget) {
 // The surface name the audit uses for `widget`: the class of its contents
 // view, refined past generic containers.
 std::string SurfaceNameOf(views::Widget* widget) {
+  // Video PiP uses a plain View. Never exempt every View to test PiP.
+  if (widget->GetName() == "PictureInPictureWindow") {
+    return widget->GetName();
+  }
   // Dialogs and bubbles put the interesting class behind generic containers
   // (NonClientView -> ClientView -> ...); the delegate's own contents view is
   // the innermost one, e.g. PageInfoBubbleView.
@@ -189,7 +198,8 @@ SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
       base::Unretained(this)));
   observer_.set_shown_callback(base::BindRepeating(
       [](SurfaceAudit* audit, views::Widget* widget) {
-        if (!IsDialog(widget)) {
+        if (!IsDialog(widget) ||
+            (OnHiddenHost(widget) && !widget->GetProperty(kReportedHiddenHost))) {
           audit->Judge(widget);
         }
       },
@@ -235,6 +245,7 @@ void SurfaceAudit::Judge(views::Widget* widget) {
       // A surface left on a window nobody sees is its own, never-known
       // failure (PresentUnownedSurface found no viewport for its tab).
       if (OnHiddenHost(widget)) {
+        widget->SetProperty(kReportedHiddenHost, true);
         name = base::StrCat({kHiddenHostPrefix, name});
       }
       ++unowned_counts_[name];

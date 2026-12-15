@@ -78,9 +78,11 @@ impl BrowserFrame {
         self.palette.close();
     }
 
-    /// Carry out what the palette asked of the root, in the order it asked.
+    /// Carry out what the palette (and Landing's field, which picks the same
+    /// rows) asked of the root, in the order it asked.
     pub(super) fn run_palette_events(&mut self) {
-        for event in self.palette.take_events() {
+        let events: Vec<PaletteEvent> = self.palette.take_events().into_iter().chain(self.landing_input.take_events()).collect();
+        for event in events {
             match event {
                 // The palette, the menu bar and the keyboard share one executor.
                 PaletteEvent::RunCommand(command) => self.run_command(command),
@@ -190,34 +192,7 @@ impl PaletteState {
             return state.other_spaces_tabs(MAX_SUGGESTIONS);
         }
         // A typed query searches the active space's tabs.
-        let mut scored: Vec<(u8, crate::state::Tab)> = state
-            .today_tabs(active_space_id)
-            .filter_map(|tab| {
-                let title = tab.title.to_lowercase();
-                let url = tab.url.to_lowercase();
-                // Strip the scheme so "you" matches "https://youtube.com".
-                let host_path = url
-                    .strip_prefix("https://")
-                    .or_else(|| url.strip_prefix("http://"))
-                    .unwrap_or(&url);
-                let score = if title.starts_with(&query) || host_path.starts_with(&query) {
-                    0
-                } else if title.contains(&query) {
-                    1
-                } else if host_path.contains(&query) {
-                    2
-                } else {
-                    return None;
-                };
-                Some((score, tab.clone()))
-            })
-            .collect();
-        scored.sort_by_key(|(score, _)| *score);
-        scored
-            .into_iter()
-            .map(|(_, tab)| tab)
-            .take(MAX_SUGGESTIONS)
-            .collect()
+        tabs_matching(state.today_tabs(active_space_id), &query, MAX_SUGGESTIONS)
     }
 
     /// Switch to a suggested tab, through the root when it lives in another
@@ -226,7 +201,7 @@ impl PaletteState {
         let target = tab.key.clone();
         if self.mode == PaletteMode::SplitWith {
             // The chosen tab joins the shown one as the trailing pane.
-            self.bridge.emit(HostEvent::SplitCreate { target, side: Some(SplitSide::Right) });
+            self.bridge.emit(HostEvent::SplitCreate { target, side: Some(SplitSide::Right), place_at_target: false });
         } else if self.state.borrow().active_space_id == Some(tab.space_id) {
             self.bridge.emit(HostEvent::TabSelected { target });
         } else {
@@ -355,6 +330,9 @@ impl PaletteState {
                 if *command == Command::SurfaceGallery && !(q.starts_with("surf") || q.starts_with("gall") || q.starts_with("promp")) {
                     return false;
                 }
+                if *command == Command::DevLab && !(q.starts_with("dev") || q.starts_with("ui ") || q.starts_with("lab") || q.starts_with("deb") || q.starts_with("play") || q.starts_with("insp")) {
+                    return false;
+                }
                 command.matches(&q)
             })
             .collect()
@@ -397,6 +375,60 @@ impl PaletteState {
 
 }
 
+/// The tabs among `tabs` that `query` (trimmed, lowercase) finds, best
+/// first: a title or address that starts with it, then a title holding it,
+/// then an address holding it. The command bar's and Landing's one search.
+pub(super) fn tabs_matching<'a>(tabs: impl Iterator<Item = &'a crate::state::Tab>, query: &str, limit: usize) -> Vec<crate::state::Tab> {
+    let mut scored: Vec<(u8, &crate::state::Tab)> = tabs
+        .filter_map(|tab| {
+            let title = tab.title.to_lowercase();
+            let url = tab.url.to_lowercase();
+            // Strip the scheme so "you" matches "https://youtube.com".
+            let host_path = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or(&url);
+            let score = if title.starts_with(query) || host_path.starts_with(query) {
+                0
+            } else if title.contains(query) {
+                1
+            } else if host_path.contains(query) {
+                2
+            } else {
+                return None;
+            };
+            Some((score, tab))
+        })
+        .collect();
+    scored.sort_by_key(|(score, _)| *score);
+    scored.into_iter().map(|(_, tab)| tab.clone()).take(limit).collect()
+}
+
+/// An open tab's row: its title and favicon, and the space it lives in
+/// when that is not the shown one.
+pub(super) fn tab_row(tab: crate::state::Tab, spaces: &[crate::state::Space], active_space: Option<uuid::Uuid>) -> PaletteRowFact {
+    PaletteRowFact {
+        kind: PaletteRowKind::Tab,
+        detail: spaces.iter().find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id).map(|space| space.name.clone()),
+        title: tab.title,
+        shortcut: None,
+        favicon: tab.favicon_png,
+        glyph: None,
+    }
+}
+
+/// A host autocomplete row: a search by its words, a page by its title
+/// over its site.
+pub(super) fn suggestion_row(sug: &crate::state::PaletteSuggestion) -> PaletteRowFact {
+    use crate::state::PaletteSuggestionKind::*;
+    let (kind, detail) = match sug.kind {
+        Search => (PaletteRowKind::Search, None),
+        History => (PaletteRowKind::History, Some(format_url(&sug.url))),
+        Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
+    };
+    PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None, glyph: None }
+}
+
 /// What a palette row is, for a chrome drawing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteRowKind {
@@ -419,11 +451,11 @@ pub(crate) struct PaletteRowFact {
 }
 
 /// Every command's bespoke chrome glyph in the command bar.
-fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
+pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
     use secant_kit::chrome::Glyph;
     match command {
         Command::NewSpace => Glyph::SpaceNew,
-        Command::ToggleSidebar => Glyph::Sidebar,
+        Command::ToggleSidebar | Command::ToggleUrlBarPlacement => Glyph::Sidebar,
         Command::CopyCurrentUrl => Glyph::Link,
         Command::History => Glyph::History,
         Command::Downloads => Glyph::Library,
@@ -433,6 +465,7 @@ fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::SaveTab => Glyph::BookmarkAdd,
         Command::CloseTab => Glyph::Close,
         Command::FindInPage => Glyph::Search,
+        Command::TranslatePage => Glyph::Globe,
         Command::Reload => Glyph::Reload,
         Command::Print => Glyph::Printer,
         Command::NewWindow => Glyph::WindowNew,
@@ -444,6 +477,7 @@ fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::Settings => Glyph::Cog,
         Command::About => Glyph::Info,
         Command::SurfaceGallery => Glyph::Grid,
+        Command::DevLab => Glyph::Sliders,
         Command::Extensions => Glyph::Puzzle,
         Command::ToggleWebKit => Glyph::Compass,
         Command::AddSplitView => Glyph::Split,
@@ -481,27 +515,9 @@ impl PaletteState {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        let mut rows: Vec<PaletteRowFact> = self
-            .palette_tab_suggestions(&input)
-            .into_iter()
-            .map(|tab| PaletteRowFact {
-                kind: PaletteRowKind::Tab,
-                detail: spaces.iter().find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id).map(|space| space.name.clone()),
-                title: tab.title,
-                shortcut: None,
-                favicon: tab.favicon_png,
-                glyph: None,
-            })
-            .collect();
-        rows.extend(self.host_suggestions().iter().map(|sug| {
-            use crate::state::PaletteSuggestionKind::*;
-            let (kind, detail) = match sug.kind {
-                Search => (PaletteRowKind::Search, None),
-                History => (PaletteRowKind::History, Some(format_url(&sug.url))),
-                Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
-            };
-            PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None, glyph: None }
-        }));
+        let mut rows: Vec<PaletteRowFact> =
+            self.palette_tab_suggestions(&input).into_iter().map(|tab| tab_row(tab, &spaces, active_space)).collect();
+        rows.extend(self.host_suggestions().iter().map(suggestion_row));
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
         rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
             let row = crate::commands::row(command);

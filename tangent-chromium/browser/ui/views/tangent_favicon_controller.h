@@ -5,7 +5,10 @@
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_FAVICON_CONTROLLER_H_
 
 #include <array>
+#include <deque>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,6 +18,14 @@
 #include "base/time/time.h"
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
+
+namespace network {
+class SimpleURLLoader;
+}
+
+namespace data_decoder {
+class DataDecoder;
+}
 
 class Profile;
 class SkBitmap;
@@ -83,7 +94,12 @@ class TangentFaviconController {
   std::vector<uint8_t> HiResFaviconPngFor(Profile* profile,
                                           const GURL& page_url,
                                           content::WebContents* contents,
-                                          bool dark_background);
+                                          bool dark_background,
+                                          bool visible_favorite = false);
+
+  // Prime before the first saved projection and persist for later windows.
+  void SeedSavedIcon(Profile* profile, const GURL& page, const GURL& icon,
+                     const SkBitmap& bitmap);
 
  private:
   struct HostIcon {
@@ -96,6 +112,9 @@ class TangentFaviconController {
     // `lookup_started` staleness so a DownloadImage whose WebContents died
     // mid-flight (its callback never runs) cannot wedge the host forever.
     bool lookup_running = false;
+    bool tried_origin = false;
+    base::WeakPtr<Profile> favorite_profile;
+    GURL favorite_page;
     base::TimeTicks lookup_started;
 
     // The NavigationEntry favicon URL observed when the current resolution
@@ -153,9 +172,21 @@ class TangentFaviconController {
                             const std::vector<SkBitmap>& bitmaps,
                             const std::vector<gfx::Size>& sizes);
 
-  // A better icon landed: re-run the pushes that embed favicon bytes. Cheap —
-  // both syncs serialize existing state, and the encoded PNG is cached here.
+  void QueueMissingFavorite(const std::string& key, HostIcon& entry);
+  void FetchNextFavorite();
+  void OnFavoriteResponse(const std::string& key,
+                          std::optional<std::string> bytes);
+  void OnFavoriteDecoded(const std::string& key, const SkBitmap& bitmap);
+
+  std::deque<std::string> waiting_;
+  std::map<std::string, std::unique_ptr<network::SimpleURLLoader>> fetching_;
+  std::unique_ptr<data_decoder::DataDecoder> decoder_;
+
+  // Coalesce bursts of icons so a restore does not push the entire
+  // catalog once per resolved host.
   void ResyncFavicons();
+  void PushFavicons();
+  bool push_pending_ = false;
 
   raw_ptr<TangentBrowserView> view_;
 

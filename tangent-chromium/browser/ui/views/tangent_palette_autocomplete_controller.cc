@@ -11,7 +11,7 @@
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
-#include "components/omnibox/browser/autocomplete_classifier.h"
+#include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
 #include "components/omnibox/browser/autocomplete_enums.h"
 #include "components/omnibox/browser/autocomplete_input.h"
@@ -19,13 +19,41 @@
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/url_formatter/url_fixer.h"
-#include "content/public/browser/web_contents.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "url/gurl.h"
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 
 namespace tangent {
+namespace {
+
+// The palette has only one network source. Chromium's SearchProvider keeps
+// its private-input filters, debounce, profile consent and incognito checks.
+// Don't warm pages or fetch third-party artwork for unsubmitted text.
+class PaletteClient final : public ChromeAutocompleteProviderClient {
+ public:
+  using ChromeAutocompleteProviderClient::ChromeAutocompleteProviderClient;
+  bool SearchSuggestEnabled() const override {
+    const auto* service = GetTemplateURLService();
+    const auto* engine = service ? service->GetDefaultSearchProvider() : nullptr;
+    return ChromeAutocompleteProviderClient::SearchSuggestEnabled() &&
+           !IsOffTheRecord() && engine &&
+           engine->GenerateSuggestionURL(service->search_terms_data())
+               .SchemeIs("https");
+  }
+  void PrefetchImage(const GURL&) override {}
+  void StartServiceWorker(const GURL&) override {}
+};
+
+using Provider = AutocompleteProvider::Type;
+constexpr int kPaletteProviders = static_cast<int>(
+    Provider::kBookmark | Provider::kBuiltin | Provider::kHistoryQuick |
+    Provider::kHistoryUrl | Provider::kSearch | Provider::kShortcuts |
+    Provider::kHistoryFuzzy | Provider::kOpenTab | Provider::kCalculator);
+
+}  // namespace
 
 TangentPaletteAutocompleteController::TangentPaletteAutocompleteController(
     TangentBrowserView* view)
@@ -69,10 +97,8 @@ void TangentPaletteAutocompleteController::HandlePaletteQuery(
   // observed: OnResultChanged pushes results as they land.
   if (!controller_) {
     controller_ = std::make_unique<AutocompleteController>(
-        std::make_unique<ChromeAutocompleteProviderClient>(profile),
-        AutocompleteControllerConfig{
-            .provider_types =
-                AutocompleteClassifier::DefaultOmniboxProviders()});
+        std::make_unique<PaletteClient>(profile),
+        AutocompleteControllerConfig{.provider_types = kPaletteProviders});
     controller_observation_.Observe(controller_.get());
   }
 
@@ -84,14 +110,9 @@ void TangentPaletteAutocompleteController::HandlePaletteQuery(
   autocomplete_input.set_prevent_inline_autocomplete(true);
   autocomplete_input.set_focus_type(
       metrics::OmniboxFocusType::INTERACTION_DEFAULT);
-  // Give providers the page context (used by some scoring / dedup paths).
-  if (content::WebContents* contents = view_->EffectiveActiveWebContents()) {
-    const GURL& current = contents->GetLastCommittedURL();
-    if (current.is_valid()) {
-      autocomplete_input.set_current_url(current);
-      autocomplete_input.set_current_title(contents->GetTitle());
-    }
-  }
+  // A keyword prefix must not silently switch the suggestion recipient.
+  // Leave the current page URL and title unset.
+  autocomplete_input.set_allow_exact_keyword_match(false);
   // Start() calls OnResultChanged synchronously at least once (history/URL/
   // what-you-typed), then again as async search suggestions arrive.
   controller_->Start(autocomplete_input);

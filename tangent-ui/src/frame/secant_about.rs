@@ -72,6 +72,7 @@ phosphor_names! {
     STOREFRONT = "storefront",
     FOLDER_OPEN = "folder-open",
     RELOAD = "arrows-clockwise",
+    GLOBE = "globe",
 }
 
 /// A Phosphor icon at `size` in `ink`; a name the kit lacks leaves its room
@@ -279,10 +280,10 @@ pub(super) fn push_button(craft: &Craft, weight: Weight, height: f32, face: El) 
             .hairline(c.wash.rim)
             .border_place(BorderPlace::Inside)
             .hover(move |s| s.fill(c.wash.hover))
-            .pressed(move |s| s.fill(c.wash.press).scale(0.985)),
+            .press_scale(0.985).pressed(move |s| s.fill(c.wash.press)),
         Weight::Raised => raised(body, craft)
             .hover(move |s| s.fill(c.plate_hover))
-            .pressed(move |s| s.fill(c.plate_press).scale(0.985)),
+            .press_scale(0.985).pressed(move |s| s.fill(c.plate_press)),
     };
     body.animate_look(motion::SNAPPY).child(face)
 }
@@ -452,7 +453,7 @@ pub(super) fn version_pill(cx: &mut Cx, model: &AboutModel, name: &str) -> El {
     recessed(row().height(26.0).padding_xy(11.0, 0.0).radius(13.0).align(Align::Center).justify(Justify::Center), &craft)
         .key(name)
         .hover(move |s| s.fill(hover))
-        .pressed(|s| s.scale(0.975))
+        .press_scale(0.975).pressed(|s| s.opacity(0.82))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Button)
@@ -543,7 +544,7 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .align(Align::Center)
         .justify(Justify::Center)
         .hover(move |s| s.fill(wash.hover))
-        .pressed(move |s| s.fill(wash.press).scale(0.94))
+        .press_scale(0.94).pressed(move |s| s.fill(wash.press))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Button)

@@ -30,6 +30,7 @@ mount
   names Group "Alpha · Beta"
   names Tab "Alpha · Beta"
   names Button "Unsplit Alpha"
+  names Button "Alpha panes" expanded
   names Tab "Alpha"
   names Button "Close Alpha"
   names Tab "Beta" selected
@@ -45,7 +46,6 @@ mount
   focus Window
 step 0: drag Tab "Gamma" to Tab "Beta"
   took down false, drag false false false false false false false false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones cleared
   zones present
   focus Tab "Gamma"

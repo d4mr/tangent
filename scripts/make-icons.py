@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate Tangent's macOS branding asset set from one source image.
 
-    ./scripts/make-icons.py tangent-chromium/branding/src/app.svg
+    ./scripts/make-icons.py tangent-chromium/branding/src/app.png
     ./scripts/make-icons.py --placeholder          # synthesize obvious stand-ins
 
 Chromium keys every branded asset off `branding_path_component` and expects the
@@ -253,15 +253,13 @@ ICON_COMPOSER = BRANDING / "src" / "icon-composer" / "tangent.icon"
 def build_mac_icon(mac_dir: Path, work: Path) -> None:
     """Compile the Icon Composer document into app.icns and Assets.car.
 
-    These two were rasterized from app.svg into a hand-built iconset and
-    appiconset, which meant hand-rolling a squircle and getting a flat sticker
-    with no material response. Icon Composer owns the squircle, the specular
-    lighting and the Dark/Tinted appearances, and `actool` applies the real
-    Liquid Glass rendering -- so the document IS the source for macOS and
-    nothing here should redraw what it already decides.
+    Icon Composer owns the squircle, the specular lighting and the Dark/Tinted
+    appearances, and `actool` applies the Liquid Glass rendering. The document
+    is the source for macOS, and nothing here redraws what it decides.
 
-    app.svg stays the source for the non-macOS PNG slots below, which want a
-    finished flat image rather than a layered material.
+    app.png, a flat render of the same document, is the source for the
+    non-macOS PNG slots below, which want a finished flat image rather than a
+    layered material.
     """
     if not ICON_COMPOSER.is_dir():
         fail(f"missing Icon Composer document: {ICON_COMPOSER}")
@@ -272,6 +270,11 @@ def build_mac_icon(mac_dir: Path, work: Path) -> None:
     if not actool:
         fail("actool not found (needs Xcode command line tools)")
 
+    # Both Chromium bundle plists look up CFBundleIconName = AppIcon.
+    # actool derives the catalog key from the document basename, even if
+    # the emitted fallback .icns is subsequently renamed.
+    document = work / "AppIcon.icon"
+    shutil.copytree(ICON_COMPOSER, document, dirs_exist_ok=True)
     compiled = work / "iconout"
     if compiled.exists():
         shutil.rmtree(compiled)
@@ -281,13 +284,13 @@ def build_mac_icon(mac_dir: Path, work: Path) -> None:
          # Icon Composer documents are a macOS 26 feature; below that target
          # actool silently declines to emit the .icns.
          "--minimum-deployment-target", "26.0",
-         "--app-icon", ICON_COMPOSER.stem,
+         "--app-icon", document.stem,
          "--output-partial-info-plist", str(work / "actool.plist"),
-         str(ICON_COMPOSER)],
+         str(document)],
         capture_output=True, text=True,
     )
     car = compiled / "Assets.car"
-    icns = compiled / f"{ICON_COMPOSER.stem}.icns"
+    icns = compiled / f"{document.stem}.icns"
     # actool has been known to exit 0 having emitted nothing; check artifacts.
     if proc.returncode != 0 or not car.exists() or not icns.exists():
         fail(f"actool failed to compile {ICON_COMPOSER.name}:\n"

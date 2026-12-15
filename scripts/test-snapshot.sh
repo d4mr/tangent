@@ -4,6 +4,9 @@
 # Usage: ./scripts/test-snapshot.sh SNAPSHOT BINARY [ARGS...]
 #   SNAPSHOT  a path or name printed by ./scripts/build-chromium.sh --snapshot
 #   BINARY    a binary in it, e.g. unit_tests or tangent_browser_tests
+# Browser windows use normal placement by default. Set TANGENT_TEST_DISPLAY
+# to desktop or offscreen for one run, or set tangent.testDisplay in local Git
+# config for this clone. Only offscreen mode requires Secant's display helper.
 #
 # The snapshot (scripts/lib/build_snapshot.py) is a copy-on-write clone of the
 # shared tree's out/Tangent taken right after this checkout's build, so the
@@ -17,8 +20,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 SNAPSHOT_PY="$SCRIPT_DIR/lib/build_snapshot.py"
 
+usage() {
+    echo "Usage: $0 SNAPSHOT BINARY [ARGS...]"
+    echo "For browser tests, TANGENT_TEST_DISPLAY=desktop|offscreen overrides the local"
+    echo "Git setting tangent.testDisplay. New clones use desktop."
+}
+if [ "${1:-}" = "--help" ]; then
+    usage
+    exit 0
+fi
 if [ "$#" -lt 2 ]; then
-    echo "Usage: $0 SNAPSHOT BINARY [ARGS...]" >&2
+    usage >&2
     exit 2
 fi
 SNAPSHOT="$(python3 "$SNAPSHOT_PY" resolve --checkout "$PROJECT_ROOT" "$1")"
@@ -50,6 +62,23 @@ case "$BINARY" in
             echo "ERROR: $SNAPSHOT holds no GPUI dylib (the checkout had none built)." >&2
             exit 1
         fi
+        display_mode="${TANGENT_TEST_DISPLAY:-$(git -C "$PROJECT_ROOT" config --local --default desktop --get tangent.testDisplay)}"
+        case "$display_mode" in
+            desktop)
+                # A display ID inherited from another tool must not enable the
+                # test-only AppKit hooks on a normal run.
+                unset SECANT_OFFSCREEN_DISPLAY
+                ;;
+            offscreen)
+                SECANT_OFFSCREEN_DISPLAY="$(python3 "$SCRIPT_DIR/lib/offscreen_display.py" "$SNAPSHOT/$BINARY")"
+                export SECANT_OFFSCREEN_DISPLAY
+                echo "Running browser tests on Secant Offscreen ($SECANT_OFFSCREEN_DISPLAY)"
+                ;;
+            *)
+                echo "Unknown test display '$display_mode'. Choose desktop or offscreen." >&2
+                exit 2
+                ;;
+        esac
         ARGS=("--tangent-dylib=$DYLIB" ${ARGS[@]+"${ARGS[@]}"})
         ;;
 esac

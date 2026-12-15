@@ -20,7 +20,7 @@ class WebContents;
 
 namespace tangent::surfaces {
 
-// What ExtensionUninstallDialog::Create returns in Tangent (apply-wiring):
+// What ExtensionUninstallDialog::Create returns in Tangent (the Chromium patch):
 // every uninstall confirmation (the extension menu's Remove, the Extensions
 // page, chrome.management.uninstall / uninstallSelf with a confirmation)
 // asks in Tangent's own alert (WindowConfirmation) on the window that asked,
@@ -33,7 +33,7 @@ CreateExtensionUninstallDialog(
     gfx::NativeWindow parent,
     extensions::ExtensionUninstallDialog::Delegate* delegate);
 
-// What ReloadPageDialogController shows in Tangent (apply-wiring): extensions
+// What ReloadPageDialogController shows in Tangent (the Chromium patch): extensions
 // `names` were granted `contents`' site on a click, and their blocked
 // scripts run only after a reload. Asks in Tangent's own alert on the window
 // showing `contents`; Reload runs `reload`.

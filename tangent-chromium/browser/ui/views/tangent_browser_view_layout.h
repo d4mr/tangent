@@ -60,6 +60,7 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // the page layout says, and nothing else: all a split change needs, so a
   // divider drag step never runs a full layout.
   void PlacePanes();
+  void SetSplitPreview(int offset);
   // Pushes the pane facts again even when unchanged: the answer to a split
   // ratio request the host refused, so GPUI drops the in-flight ratio it
   // held for the gesture and lays out the standing one.
@@ -107,6 +108,13 @@ class TangentBrowserViewLayout : public views::LayoutManager {
     bool split_stacked = false;
     bool operator==(const PaneFacts&) const = default;
   };
+
+  // The unmodified page placement. A drag changes only its hardware clip.
+  void ApplyPageClip();
+  gfx::Rect page_clip_;
+  int page_radius_ = 0;
+  int preview_offset_ = 0;
+  bool single_page_ = false;
 
   raw_ptr<TangentBrowserView> browser_view_;
   // Empty island until GPUI's first report.

@@ -3,12 +3,16 @@
 
 #include "tangent/browser/import/tangent_import_coordinator.h"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <utility>
 
+#include "base/containers/fixed_flat_map.h"
 #include "base/json/json_reader.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 
@@ -20,18 +24,25 @@ constexpr size_t kMaxBookmarkRecursionDepth = 32;
 constexpr size_t kMaxArcItemVisits = 8192;
 
 std::optional<ImportBrowserKind> ParseBrowserKind(std::string_view name) {
-  if (name == "arc") return ImportBrowserKind::kArc;
-  if (name == "chrome") return ImportBrowserKind::kChrome;
-  if (name == "dia") return ImportBrowserKind::kDia;
-  if (name == "brave") return ImportBrowserKind::kBrave;
-  if (name == "edge") return ImportBrowserKind::kEdge;
-  if (name == "firefox") return ImportBrowserKind::kFirefox;
-  if (name == "zen") return ImportBrowserKind::kZen;
+  if (name == "arc")
+    return ImportBrowserKind::kArc;
+  if (name == "chrome")
+    return ImportBrowserKind::kChrome;
+  if (name == "dia")
+    return ImportBrowserKind::kDia;
+  if (name == "brave")
+    return ImportBrowserKind::kBrave;
+  if (name == "edge")
+    return ImportBrowserKind::kEdge;
+  if (name == "firefox")
+    return ImportBrowserKind::kFirefox;
+  if (name == "zen")
+    return ImportBrowserKind::kZen;
   return std::nullopt;
 }
 
 void CollectBookmarkNode(
-    const base::Value::Dict& node,
+    const base::DictValue& node,
     bool in_toolbar,
     std::vector<std::u16string>& path,
     size_t depth,
@@ -46,7 +57,8 @@ void CollectBookmarkNode(
       return;
     }
     GURL url(*raw_url);
-    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+        url.has_password()) {
       return;
     }
     user_data_importer::ImportedBookmarkEntry entry;
@@ -60,7 +72,7 @@ void CollectBookmarkNode(
     return;
   }
 
-  const base::Value::List* children = node.FindList("children");
+  const base::ListValue* children = node.FindList("children");
   if (!children) {
     return;
   }
@@ -79,7 +91,7 @@ void CollectBookmarkNode(
   }
 }
 
-std::string ExtractArcProfileDir(const base::Value::Dict& profile_dict) {
+std::string ExtractArcProfileDir(const base::DictValue& profile_dict) {
   if (profile_dict.Find("default")) {
     return "Default";
   }
@@ -98,6 +110,217 @@ std::string ExtractArcProfileDir(const base::Value::Dict& profile_dict) {
   return "Default";
 }
 
+// Arc stores the source colors as extended sRGB. Keep the original seeds
+// instead of sampling its derived text, contrast or overlay palette.
+ArcSpaceStyle ReadArcStyle(const base::DictValue& space) {
+  ArcSpaceStyle style;
+  const auto* info = space.FindDict("customInfo");
+  if (!info)
+    return style;
+  if (const auto* emoji = info->FindStringByDottedPath("iconType.emoji");
+      emoji && !emoji->empty() && emoji->size() <= 32 &&
+      !base::IsStringASCII(*emoji)) {
+    style.icon = *emoji;
+  } else if (const auto* name = info->FindStringByDottedPath("iconType.icon")) {
+    // Arc serializes picker names (including Ionicons-style aliases).
+    // Keep only IDs from Tangent's searchable Phosphor set. In particular,
+    // "medical" is the six-spoke star, distinct from "bandage".
+    static constexpr auto icons =
+        base::MakeFixedFlatMap<std::string_view, std::string_view>({
+            {"airplane", "airplane"},
+            {"albums", "cards"},
+            {"albums-outline", "cards"},
+            {"apps", "dots-nine"},
+            {"archive", "archive"},
+            {"asterisk", "asterisk"},
+            {"bag", "shopping-bag"},
+            {"bandage", "bandaids"},
+            {"bandaids", "bandaids"},
+            {"barbell", "barbell"},
+            {"baseball", "baseball"},
+            {"basket", "basket"},
+            {"bed", "bed"},
+            {"bell", "bell"},
+            {"bonfire", "campfire"},
+            {"book", "book-open"},
+            {"book-open", "book-open"},
+            {"bookmark", "bookmark-simple"},
+            {"bookmark-simple", "bookmark-simple"},
+            {"books", "books"},
+            {"briefcase", "briefcase"},
+            {"bulb", "lightbulb"},
+            {"calendar", "calendar"},
+            {"calendar-number", "calendar"},
+            {"camera", "camera"},
+            {"campfire", "campfire"},
+            {"car", "car"},
+            {"cards", "cards"},
+            {"chat-circle-dots", "chat-circle-dots"},
+            {"chatbox", "chat"},
+            {"chatbox-ellipses", "chat-circle-dots"},
+            {"chatbubble", "chat-circle-dots"},
+            {"chatbubble-ellipses", "chat-circle-dots"},
+            {"chatbubbles", "chats-circle"},
+            {"check-square", "check-square"},
+            {"checkbox", "check-square"},
+            {"checkbox-outline", "check-square"},
+            {"checkmark-circle", "check-circle"},
+            {"circle", "circle"},
+            {"cloud", "cloud"},
+            {"cloud-done", "cloud-check"},
+            {"cloud-outline", "cloud-fog"},
+            {"cloudy", "cloud"},
+            {"cloudy-outline", "cloud-fog"},
+            {"code", "code"},
+            {"code-slash", "code"},
+            {"coffee", "coffee"},
+            {"color-fill", "paint-bucket"},
+            {"color-filter", "circles-three"},
+            {"color-palette", "palette"},
+            {"color-wand", "magic-wand"},
+            {"construct", "wrench"},
+            {"copy", "copy"},
+            {"database", "database"},
+            {"diamond", "diamond"},
+            {"document", "file"},
+            {"document-text", "file-text"},
+            {"documents", "files"},
+            {"dots-nine", "dots-nine"},
+            {"egg", "egg"},
+            {"ellipse", "circle"},
+            {"envelope", "envelope"},
+            {"file", "file"},
+            {"file-tray", "tray"},
+            {"file-tray-full", "tray"},
+            {"file-tray-stacked", "stack"},
+            {"fire", "fire"},
+            {"flag", "flag"},
+            {"flash", "lightning"},
+            {"flash-outline", "lightning"},
+            {"flower", "flower"},
+            {"folder", "folder"},
+            {"fork-knife", "fork-knife"},
+            {"game-controller", "game-controller"},
+            {"gift", "gift"},
+            {"globe", "globe"},
+            {"graduation-cap", "graduation-cap"},
+            {"grid", "squares-four"},
+            {"grid-outline", "squares-four"},
+            {"hammer", "hammer"},
+            {"headphones", "headphones"},
+            {"heart", "heart"},
+            {"heart-half", "heart"},
+            {"home", "house"},
+            {"house", "house"},
+            {"laptop", "laptop"},
+            {"layers", "stack"},
+            {"leaf", "leaf"},
+            {"lightbulb", "lightbulb"},
+            {"lightning", "lightning"},
+            {"mail", "envelope"},
+            {"map", "map-trifold"},
+            {"map-trifold", "map-trifold"},
+            {"medical", "asterisk"},
+            {"moon", "moon"},
+            {"music", "music-note"},
+            {"music-note", "music-note"},
+            {"music-notes", "music-notes"},
+            {"musical-note", "music-note"},
+            {"musical-notes", "music-notes"},
+            {"notifications", "bell"},
+            {"paint-brush", "paint-brush"},
+            {"palette", "palette"},
+            {"paw", "paw-print"},
+            {"paw-print", "paw-print"},
+            {"people", "users"},
+            {"people-circle", "users"},
+            {"people-sharp", "users"},
+            {"pizza", "pizza"},
+            {"planet", "planet"},
+            {"receipt", "receipt"},
+            {"restaurant", "fork-knife"},
+            {"rocket", "rocket-launch"},
+            {"server", "database"},
+            {"shapes", "shapes"},
+            {"skull", "skull"},
+            {"smiley", "smiley"},
+            {"square", "square"},
+            {"squares-four", "squares-four"},
+            {"stack", "stack"},
+            {"star", "star"},
+            {"sun", "sun"},
+            {"sunny", "sun"},
+            {"terminal", "terminal-window"},
+            {"terminal-outline", "terminal-window"},
+            {"terminal-window", "terminal-window"},
+            {"thumbs-up", "thumbs-up"},
+            {"train", "train"},
+            {"train-outline", "train"},
+            {"train-sharp", "train"},
+            {"tray", "tray"},
+            {"tree", "tree"},
+            {"tree-palm", "tree-palm"},
+            {"triangle", "triangle"},
+            {"user", "user"},
+            {"users", "users"},
+            {"video-camera", "video-camera"},
+            {"videocam", "video-camera"},
+            {"work", "briefcase"},
+            {"wrench", "wrench"},
+        });
+    // Accept dashed and Swift camel-case spellings of compound names.
+    std::string key;
+    for (char c : *name) {
+      if (base::IsAsciiUpper(c) && !key.empty() && key.back() != '-')
+        key.push_back('-');
+      key.push_back(base::ToLowerASCII(c));
+    }
+    if (auto match = icons.find(key); match != icons.end()) {
+      style.icon = "phosphor:";
+      style.icon.append(match->second);
+    }
+  }
+  const auto* single =
+      info->FindDictByDottedPath("windowTheme.background.single._0");
+  if (!single)
+    return style;
+  const auto* appearance =
+      single->FindString("contentOverBackgroundAppearance");
+  style.appearance = appearance && *appearance == "light" ? 1 : 0;
+  auto add = [&](const base::DictValue* color) {
+    if (!color || style.colors.size() >= 3 ||
+        color->FindDouble("alpha").value_or(1.) <= 0)
+      return;
+    auto r = color->FindDouble("red"), g = color->FindDouble("green"),
+         b = color->FindDouble("blue");
+    if (!r || !g || !b)
+      return;
+    auto unit = [](double v) {
+      return static_cast<unsigned>(std::round(255 * std::clamp(v, 0., 1.)));
+    };
+    style.colors.push_back(
+        base::StringPrintf("#%02x%02x%02x", unit(*r), unit(*g), unit(*b)));
+  };
+  const auto* paint =
+      single->FindDictByDottedPath("style.color._0.blendedGradient._0");
+  if (!paint)
+    paint =
+        single->FindDictByDottedPath("style.color._0.blendedSingleColor._0");
+  if (paint) {
+    style.grain = std::clamp(
+        paint->FindDoubleByDottedPath("modifiers.noiseFactor").value_or(0.), 0.,
+        1.);
+    if (const auto* colors = paint->FindList("baseColors")) {
+      for (const auto& color : *colors)
+        add(color.GetIfDict());
+    } else
+      add(paint->FindDict("color"));
+  }
+  if (style.colors.empty())
+    add(info->FindDictByDottedPath("windowTheme.primaryColorPalette.shaded"));
+  return style;
+}
+
 struct ArcRawItem {
   std::string id;
   std::string title;
@@ -111,12 +334,13 @@ void CollectArcEntries(
     const std::map<std::string, ArcRawItem>& items,
     const std::map<std::string, std::vector<std::string>>& parent_children,
     std::vector<std::u16string>& folder_path,
-    size_t* visits,
-    std::vector<user_data_importer::ImportedBookmarkEntry>* out) {
-  if (*visits >= kMaxArcItemVisits) {
+    std::set<std::string>* visits,
+    std::vector<user_data_importer::ImportedBookmarkEntry>* out,
+    size_t depth = 0) {
+  if (visits->size() >= kMaxArcItemVisits ||
+      depth >= kMaxBookmarkRecursionDepth || !visits->insert(node_id).second) {
     return;
   }
-  ++(*visits);
 
   const auto it = parent_children.find(node_id);
   if (it == parent_children.end()) {
@@ -129,15 +353,15 @@ void CollectArcEntries(
     }
     const ArcRawItem& item = item_it->second;
     if (item.is_tab) {
-      if (item.url.is_valid() && item.url.SchemeIsHTTPOrHTTPS()) {
+      if (item.url.is_valid() && item.url.SchemeIsHTTPOrHTTPS() &&
+          !item.url.has_username() && !item.url.has_password()) {
         user_data_importer::ImportedBookmarkEntry entry;
         entry.in_toolbar = false;
         entry.is_folder = false;
         entry.url = item.url;
         entry.path = folder_path;
-        entry.title = item.title.empty()
-                          ? base::UTF8ToUTF16(item.url.spec())
-                          : base::UTF8ToUTF16(item.title);
+        entry.title = item.title.empty() ? base::UTF8ToUTF16(item.url.spec())
+                                         : base::UTF8ToUTF16(item.title);
         out->push_back(std::move(entry));
       }
     } else {
@@ -146,7 +370,7 @@ void CollectArcEntries(
         folder_path.push_back(base::UTF8ToUTF16(item.title));
       }
       CollectArcEntries(child_id, items, parent_children, folder_path, visits,
-                        out);
+                        out, depth + 1);
       if (pushed) {
         folder_path.pop_back();
       }
@@ -163,7 +387,7 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
   if (!parsed || !parsed->is_dict()) {
     return std::nullopt;
   }
-  const base::Value::List* targets_list = parsed->GetDict().FindList("targets");
+  const base::ListValue* targets_list = parsed->GetDict().FindList("targets");
   if (!targets_list || targets_list->empty()) {
     return std::nullopt;
   }
@@ -171,7 +395,7 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
   ValidatedMigrationPlan plan;
   std::set<std::string> seen_target_ids;
   for (const base::Value& target_val : *targets_list) {
-    const base::Value::Dict* target_dict = target_val.GetIfDict();
+    const base::DictValue* target_dict = target_val.GetIfDict();
     if (!target_dict) {
       return std::nullopt;
     }
@@ -195,12 +419,12 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
       target.primary_session_source_id = *primary;
     }
 
-    const base::Value::List* sources_list = target_dict->FindList("sources");
+    const base::ListValue* sources_list = target_dict->FindList("sources");
     if (!sources_list) {
       return std::nullopt;
     }
     for (const base::Value& src_val : *sources_list) {
-      const base::Value::Dict* src_dict = src_val.GetIfDict();
+      const base::DictValue* src_dict = src_val.GetIfDict();
       if (!src_dict) {
         return std::nullopt;
       }
@@ -208,7 +432,7 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
       const std::string* browser_str = src_dict->FindString("browser");
       const std::string* dir_name = src_dict->FindString("profile_dir_name");
       const std::string* raw_path = src_dict->FindString("profile_path");
-      const base::Value::Dict* cats = src_dict->FindDict("categories");
+      const base::DictValue* cats = src_dict->FindDict("categories");
       if (!source_id || source_id->empty() || !browser_str || !dir_name ||
           !raw_path || raw_path->empty() || !cats) {
         return std::nullopt;
@@ -248,7 +472,7 @@ ParseChromiumBookmarksJson(std::string_view json) {
   if (!parsed || !parsed->is_dict()) {
     return out;
   }
-  const base::Value::Dict* roots = parsed->GetDict().FindDict("roots");
+  const base::DictValue* roots = parsed->GetDict().FindDict("roots");
   if (!roots) {
     return out;
   }
@@ -273,30 +497,30 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
   if (!parsed || !parsed->is_dict()) {
     return extract;
   }
-  const base::Value::Dict* sidebar = parsed->GetDict().FindDict("sidebar");
+  const base::DictValue* sidebar = parsed->GetDict().FindDict("sidebar");
   if (!sidebar) {
     return extract;
   }
-  const base::Value::List* containers = sidebar->FindList("containers");
+  const base::ListValue* containers = sidebar->FindList("containers");
   if (!containers) {
     return extract;
   }
 
   for (const base::Value& container_val : *containers) {
-    const base::Value::Dict* container = container_val.GetIfDict();
+    const base::DictValue* container = container_val.GetIfDict();
     if (!container) {
       continue;
     }
-    const base::Value::List* spaces = container->FindList("spaces");
+    const base::ListValue* spaces = container->FindList("spaces");
     if (!spaces) {
       continue;
     }
 
     std::map<std::string, ArcRawItem> items;
     std::map<std::string, std::vector<std::string>> parent_children;
-    if (const base::Value::List* items_list = container->FindList("items")) {
+    if (const base::ListValue* items_list = container->FindList("items")) {
       for (const base::Value& item_val : *items_list) {
-        const base::Value::Dict* item_dict = item_val.GetIfDict();
+        const base::DictValue* item_dict = item_val.GetIfDict();
         if (!item_dict) {
           continue;
         }
@@ -310,8 +534,8 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
         if (const std::string* title = item_dict->FindString("title")) {
           raw.title = *title;
         }
-        if (const base::Value::Dict* data = item_dict->FindDict("data")) {
-          if (const base::Value::Dict* tab = data->FindDict("tab")) {
+        if (const base::DictValue* data = item_dict->FindDict("data")) {
+          if (const base::DictValue* tab = data->FindDict("tab")) {
             raw.is_tab = true;
             if (const std::string* url = tab->FindString("savedURL")) {
               raw.url = GURL(*url);
@@ -324,6 +548,11 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
             }
           }
         }
+        if (const auto* children = item_dict->FindList("childrenIds")) {
+          for (const auto& child : *children)
+            if (child.is_string())
+              raw.children.push_back(child.GetString());
+        }
         if (parent && !parent->empty()) {
           parent_children[*parent].push_back(*id);
         }
@@ -331,11 +560,27 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
       }
     }
 
-    size_t visits = 0;
-    if (const base::Value::List* top_apps =
+    // Arc's flat items array is unordered. Honor each folder's ordering,
+    // retaining any links missing from an older childrenIds list.
+    for (auto& [id, children] : parent_children) {
+      auto parent = items.find(id);
+      if (parent == items.end() || parent->second.children.empty())
+        continue;
+      std::set<std::string> rest(children.begin(), children.end());
+      std::vector<std::string> ordered;
+      for (const auto& child : parent->second.children)
+        if (rest.erase(child))
+          ordered.push_back(child);
+      for (const auto& child : children)
+        if (rest.erase(child))
+          ordered.push_back(child);
+      children = std::move(ordered);
+    }
+    std::set<std::string> visits;
+    if (const base::ListValue* top_apps =
             container->FindList("topAppsContainerIDs")) {
       for (size_t i = 0; i + 1 < top_apps->size(); i += 2) {
-        const base::Value::Dict* key_dict = (*top_apps)[i].GetIfDict();
+        const base::DictValue* key_dict = (*top_apps)[i].GetIfDict();
         const std::string* cid = (*top_apps)[i + 1].GetIfString();
         if (key_dict && cid &&
             ExtractArcProfileDir(*key_dict) == profile_dir_name) {
@@ -347,7 +592,7 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
     }
 
     for (const base::Value& space_val : *spaces) {
-      const base::Value::Dict* space_dict = space_val.GetIfDict();
+      const base::DictValue* space_dict = space_val.GetIfDict();
       if (!space_dict) {
         continue;
       }
@@ -355,7 +600,7 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
       if (!space_id || space_id->empty()) {
         continue;
       }
-      const base::Value::Dict* prof_dict = space_dict->FindDict("profile");
+      const base::DictValue* prof_dict = space_dict->FindDict("profile");
       const std::string space_profile =
           prof_dict ? ExtractArcProfileDir(*prof_dict) : "Default";
       if (space_profile != profile_dir_name) {
@@ -363,17 +608,24 @@ ArcSidebarImportExtract ParseArcSidebarSpacesJson(
       }
 
       ArcImportedSpace imported;
+      imported.style = ReadArcStyle(*space_dict);
       imported.source_space_id = *space_id;
       const std::string* title = space_dict->FindString("title");
       imported.title = (title && !title->empty()) ? *title : "Space";
 
-      if (const base::Value::List* cids = space_dict->FindList("containerIDs")) {
+      if (const base::ListValue* cids = space_dict->FindList("containerIDs")) {
+        bool recent = false;
         for (const base::Value& cid_val : *cids) {
           const std::string* cid = cid_val.GetIfString();
-          if (cid && *cid != "pinned" && *cid != "unpinned") {
+          if (cid && (*cid == "pinned" || *cid == "unpinned")) {
+            recent = *cid == "unpinned";
+            continue;
+          }
+          if (cid) {
             std::vector<std::u16string> path;
-            CollectArcEntries(*cid, items, parent_children, path, &visits,
-                              &imported.saved_entries);
+            CollectArcEntries(
+                *cid, items, parent_children, path, &visits,
+                recent ? &imported.open_entries : &imported.saved_entries);
           }
         }
       }

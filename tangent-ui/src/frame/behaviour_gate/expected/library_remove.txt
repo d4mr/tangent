@@ -46,33 +46,7 @@ step 3: key down
 step 4: key cmd-backspace
   took key true
   event {"type":"downloads_remove","id":1}
-step 5: click Button "Filter downloads"
-  took down true, up false
-  glass shown
-  names - Button "All" selected
-  names - Button "Images"
-  names - Button "PDFs"
-  names - Button "Archives"
-  names + Button "Filter downloads" expanded
-  names + Menu "Filter downloads"
-  names + MenuItem "All downloads" selected
-  names + MenuItem "Images"
-  names + MenuItem "PDFs"
-  names + MenuItem "Archives"
-step 6: key escape
-  took key false
-  glass hidden
-  names - Button "Filter downloads" expanded
-  names - Menu "Filter downloads"
-  names - MenuItem "All downloads" selected
-  names - MenuItem "Images"
-  names - MenuItem "PDFs"
-  names - MenuItem "Archives"
-  names + Button "All" selected
-  names + Button "Images"
-  names + Button "PDFs"
-  names + Button "Archives"
-step 7: key escape
+step 5: key escape
   took key false
   event {"type":"downloads_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}

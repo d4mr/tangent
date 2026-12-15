@@ -1,7 +1,4 @@
 {
-  "features": [
-    "refractivity"
-  ],
   "fill-specializations": [
     {
       "value": "automatic"
@@ -9,7 +6,6 @@
   ],
   "groups": [
     {
-      "blur-material": null,
       "layers": [
         {
           "glass": true,
@@ -23,19 +19,14 @@
         }
       ],
       "lighting": "individual",
-      "refractivity": {
-        "depth": 0.4,
-        "enabled": true,
-        "strength": 0
-      },
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.45
+        "opacity": 0.5
       },
-      "specular": false,
+      "specular": true,
       "translucency": {
-        "enabled": true,
-        "value": 0.1
+        "enabled": false,
+        "value": 0
       }
     },
     {
@@ -43,15 +34,16 @@
         {
           "blend-mode": "normal",
           "glass": false,
-          "image-name": "0-background.svg",
-          "name": "0-background",
+          "image-name": "0-sky.png",
+          "name": "0-sky",
           "opacity": 1
         }
       ],
       "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
+        "kind": "none",
+        "opacity": 0
       },
+      "specular": false,
       "translucency": {
         "enabled": false,
         "value": 0

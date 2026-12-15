@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3364_55cf_8582_0d26;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xadef_abf4_8662_2597;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x4eca_7c5a_5239_1c17;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xe196_85f6_47fe_b5f1;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x9671_d71b_dafb_2102;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x03f4_a5e3_afec_9a71;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x3ef7_052d_ca00_a8a2;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x70ad_24e7_bf0f_a21d;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {

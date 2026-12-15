@@ -194,6 +194,8 @@ class TangentExtensionApi {
                                        bool include_incognito,
                                        std::string* error);
 
+  static void ResolveRequestEventIds(content::WebContents* contents,
+                                     int* tab_id, int* window_id);
   static int LogicalTabId(content::WebContents* contents);
   static int LogicalWindowId(content::WebContents* contents);
   static int LogicalWindowId(extensions::WindowController* controller);

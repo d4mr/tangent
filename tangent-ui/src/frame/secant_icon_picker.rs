@@ -69,7 +69,10 @@ impl IconPickerModel {
 
 fn ask(el: El, press: IconPress, host: &Rc<Host>) -> El {
     let host = host.clone();
-    el.cursor(Cursor::Pointer).on_press_down(move |_| host.request(RootRequest::IconPicker(press.clone())))
+    el.cursor(Cursor::Pointer)
+        .press_scale(0.95)
+        .pressed(|s| s.opacity(0.76))
+        .on_press_down(move |_| host.request(RootRequest::IconPicker(press.clone())))
 }
 
 fn segment(model: &IconPickerModel, tab: IconPickerTab, label: &str, host: &Rc<Host>) -> El {
@@ -80,6 +83,7 @@ fn segment(model: &IconPickerModel, tab: IconPickerTab, label: &str, host: &Rc<H
         .align(Align::Center)
         .justify(Justify::Center)
         .radius(model.radius_xs)
+        .squircle()
         .role(Role::Button)
         .label(label.to_string())
         .selected(active)
@@ -173,6 +177,7 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
         .gap(8.0)
         .align(Align::Center)
         .radius(model.radius_md)
+        .squircle()
         .fill(paint(model.well))
         .child(icon(&glyph(Glyph::Search)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Faint).decorative())
         .child(search);
@@ -181,6 +186,7 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
         .padding(3.0)
         .align(Align::Center)
         .radius(model.radius_md)
+        .squircle()
         .fill(paint(model.well))
         .child(segment(model, IconPickerTab::Icons, "Icon", host))
         .child(segment(model, IconPickerTab::Emoji, "Emoji", host));

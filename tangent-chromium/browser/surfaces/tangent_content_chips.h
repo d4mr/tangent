@@ -11,7 +11,7 @@ class WebContents;
 namespace tangent::surfaces {
 
 // The location bar's content-setting chips that Tangent owns (blocked
-// pop-ups) as surfaces of the tab. apply-wiring calls this first in
+// pop-ups) as surfaces of the tab. the Chromium patch calls this first in
 // content_settings::UpdateLocationBarUiForWebContents, the one seam every
 // content-setting change refreshes the location bar's icons through; the
 // stock icons resolve the tab's host Browser, which nobody sees.

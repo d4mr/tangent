@@ -4,6 +4,8 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "content/public/common/content_switches.h"
+#include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
@@ -13,6 +15,7 @@
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_secant_text_input_mac.h"
+#include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
 #include "ui/base/ime/input_method.h"
@@ -20,6 +23,7 @@
 namespace tangent {
 
 using browser_view_internal::DevToolsCommandForKeyEvent;
+using browser_view_internal::IsUnmodifiedEscapeKeyEvent;
 using browser_view_internal::GlobalProfileProjectionObserver;
 using browser_view_internal::IsSessionRestoredViewport;
 using browser_view_internal::PeekCommandTargetIn;
@@ -31,6 +35,17 @@ using browser_view_internal::kSavedFolderMenuSetIcon;
 using browser_view_internal::kSavedMenuRename;
 using browser_view_internal::kTabMenuClose;
 using browser_view_internal::kTabMenuCopyLink;
+
+namespace {
+
+// Only a surviving regular window can own the introduction. Destruction
+// releases an interrupted run without writing either Local State preference.
+base::WeakPtr<TangentBrowserView>& OnboardingWindow() {
+  static base::NoDestructor<base::WeakPtr<TangentBrowserView>> owner;
+  return *owner;
+}
+
+}  // namespace
 
 BEGIN_METADATA(TangentBrowserView)
 END_METADATA
@@ -68,6 +83,7 @@ TangentBrowserView::~TangentBrowserView() {
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
+  onboarding_import_.Reset();
   extensions_->ClosePopup();
   displayed_loading_observer_.reset();
   window_page_security_observer_.reset();
@@ -516,7 +532,43 @@ void TangentBrowserView::FinishStartupInitialization() {
       HandleSpaceSelected(startup_default_space_id, /*startup_default=*/true);
     }
   }
+  const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (startup_created_window && !OnboardingWindow() &&
+      !command_line.HasSwitch(::switches::kTestType) &&
+      !TangentWorkspaceService::GetInstance()->catalog_authority_unestablished() &&
+      ShouldPresentOnboarding(g_browser_process->local_state(), command_line)) {
+    OnboardingWindow() = weak_factory_.GetWeakPtr();
+    if (!StartOnboardingGpuiMac(gpui_handle_)) {
+      OnboardingWindow().reset();
+    }
+  }
   InvalidateLayout();
+}
+
+void TangentBrowserView::OnEventOnboardingPresented(const base::DictValue&) {
+  SetWelcomePanelGpuiMac(gpui_handle_, true);
+}
+
+void TangentBrowserView::OnEventOnboardingFinished(
+    const base::DictValue& event) {
+  const std::optional<bool> skipped = event.FindBool("skipped");
+  onboarding_import_.Reset();
+  SetWelcomePanelGpuiMac(gpui_handle_, false);
+  // Developer replay uses the same visual treatment without writing prefs.
+  if (!skipped || OnboardingWindow().get() != this) {
+    return;
+  }
+  if (!*skipped && settings_controller_) {
+    if (const auto* search = event.FindDict("search")) {
+      const auto* id = search->FindString("engine");
+      const auto suggest = search->FindBool("suggest");
+      if (id && suggest) {
+        settings_controller_->FinishSearchSetup(*id, *suggest);
+      }
+    }
+  }
+  MarkOnboardingCompleted(g_browser_process->local_state(), *skipped);
+  OnboardingWindow().reset();
 }
 
 void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
@@ -623,6 +675,75 @@ void TangentBrowserView::OnMouseMoved(const ui::MouseEvent& event) {
     return;
   }
   BrowserView::OnMouseMoved(event);
+}
+
+void TangentBrowserView::OnMouseCaptureLost() {
+  if (gpui_mouse_captured_ && gpui_handle_) {
+    gpui_mouse_captured_ = false;
+    const gfx::Point offscreen(-1, -1);
+    ui::MouseEvent released(ui::EventType::kMouseReleased, offscreen, offscreen,
+                            base::TimeTicks::Now(), ui::EF_LEFT_MOUSE_BUTTON,
+                            ui::EF_LEFT_MOUSE_BUTTON);
+    ForwardMouseEventGpuiMac(gpui_handle_, released);
+  }
+  if (gpui_pointer_in_frame_ && gpui_handle_) {
+    gpui_pointer_in_frame_ = false;
+    const gfx::Point offscreen(-1, -1);
+    ui::MouseEvent exited(ui::EventType::kMouseExited, offscreen, offscreen,
+                          base::TimeTicks::Now(), 0, 0);
+    ForwardMouseEventGpuiMac(gpui_handle_, exited);
+  }
+  BrowserView::OnMouseCaptureLost();
+}
+
+void TangentBrowserView::PrepareForNativeContextMenu() {
+  // Native NSMenu runs a modal AppKit tracking loop that swallows mouseUp and
+  // steals mouse tracking. Drop RootView's press capture and Secant's held
+  // press before opening so nothing stays stuck after the menu closes.
+  if (views::Widget* widget = GetWidget()) {
+    if (views::View* root = widget->GetRootView()) {
+      root->OnMouseCaptureLost();
+    }
+  }
+  if (gpui_mouse_captured_ && gpui_handle_) {
+    gpui_mouse_captured_ = false;
+    const gfx::Point offscreen(-1, -1);
+    ui::MouseEvent released(ui::EventType::kMouseReleased, offscreen, offscreen,
+                            base::TimeTicks::Now(), ui::EF_LEFT_MOUSE_BUTTON,
+                            ui::EF_LEFT_MOUSE_BUTTON);
+    ForwardMouseEventGpuiMac(gpui_handle_, released);
+  }
+}
+
+void TangentBrowserView::OnNativeContextMenuClosed(bool command_executed) {
+  if (views::Widget* widget = GetWidget()) {
+    if (views::View* root = widget->GetRootView()) {
+      root->OnMouseCaptureLost();
+    }
+  }
+  gpui_mouse_captured_ = false;
+  gpui_pointer_in_frame_ = false;
+  if (gpui_handle_) {
+    const gfx::Point offscreen(-1, -1);
+    ui::MouseEvent released(ui::EventType::kMouseReleased, offscreen, offscreen,
+                            base::TimeTicks::Now(), ui::EF_LEFT_MOUSE_BUTTON,
+                            ui::EF_LEFT_MOUSE_BUTTON);
+    ForwardMouseEventGpuiMac(gpui_handle_, released);
+    ui::MouseEvent exited(ui::EventType::kMouseExited, offscreen, offscreen,
+                          base::TimeTicks::Now(), 0, 0);
+    ForwardMouseEventGpuiMac(gpui_handle_, exited);
+  }
+  // Clicking the sidebar/chrome to open a context menu made BridgedContentView
+  // first responder. When the menu is dismissed without running a command that
+  // claims chrome keyboard focus, hand focus straight back to the active page
+  // so no extra click is needed to interact with the tab.
+  if (!command_executed && !gpui_wants_keys_) {
+    if (page_pane_) {
+      page_pane_->RequestFocus();
+    } else {
+      FocusDisplayedPage();
+    }
+  }
 }
 
 namespace {
@@ -784,6 +905,22 @@ void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
       return;
     }
   }
+  // Unmodified Escape while a Peek is attached (and no chrome overlay or HTML5
+  // fullscreen claimed it) dismisses the Peek.
+  if (event->type() == ui::EventType::kKeyPressed &&
+      event->key_code() == ui::VKEY_ESCAPE &&
+      (event->flags() & (ui::EF_SHIFT_DOWN | ui::EF_CONTROL_DOWN |
+                         ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN)) == 0 &&
+      !gpui_wants_keys_) {
+    if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
+      if (!(peek->contents && peek->contents->IsFullscreen())) {
+        TangentWorkspaceService::GetInstance()->DismissPeek(
+            PeekCommandTargetIn(viewport_id_, peek->target));
+        event->SetHandled();
+        return;
+      }
+    }
+  }
   BrowserView::OnKeyEvent(event);
 }
 
@@ -797,6 +934,25 @@ bool TangentBrowserView::HandleKeyboardEvent(
     // a native view that Tangent has transplanted into the visible viewport.
     if (chrome::ExecuteCommand(browser(), *command, event.TimeStamp())) {
       return true;
+    }
+  }
+  // An unmodified Escape that the peeked page did not capture dismisses the
+  // attached Peek (unless the page is in HTML5 fullscreen, where Escape exits
+  // fullscreen first, or a chrome overlay holds keyboard focus).
+  if (IsUnmodifiedEscapeKeyEvent(event)) {
+    TangentBrowserView* viewport =
+        ShowingPeekHost(BrowserForInterface(browser()));
+    if (!viewport) {
+      viewport = TangentCommandTarget();
+    }
+    if (viewport && !viewport->gpui_wants_keys_) {
+      if (const std::optional<AttachedPeek> peek = viewport->AttachedPeekPage()) {
+        if (!(peek->contents && peek->contents->IsFullscreen())) {
+          TangentWorkspaceService::GetInstance()->DismissPeek(
+              PeekCommandTargetIn(viewport->viewport_id_, peek->target));
+          return true;
+        }
+      }
     }
   }
   return BrowserView::HandleKeyboardEvent(event);
@@ -1067,6 +1223,10 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
   // A WebKit tab's page has no renderer for the stock verbs to reach.
   if (TangentContentEngine::HandlePageCommand(EffectivePageWebContents(),
                                               command_id)) {
+    if (command_id == IDC_RELOAD || command_id == IDC_RELOAD_BYPASSING_CACHE ||
+        command_id == IDC_RELOAD_CLEARING_CACHE) {
+      OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/true);
+    }
     return true;
   }
   // Rust's command table is the one list of Tangent commands. Every id it
@@ -1276,6 +1436,7 @@ bool TangentBrowserView::InitGpuiBridge() {
     history_controller_ = std::make_unique<TangentHistoryController>(this);
     palette_controller_ =
         std::make_unique<TangentPaletteAutocompleteController>(this);
+    settings_controller_ = std::make_unique<TangentSettingsController>(this);
     VLOG(1) << "TangentBrowserView: GPUI bridge initialized";
     return true;
   } else {

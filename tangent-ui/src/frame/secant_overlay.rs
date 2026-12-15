@@ -52,6 +52,8 @@ pub(crate) struct OverlayPaint {
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
     /// Landing, while the space is empty.
     pub landing: Option<super::secant_landing::LandingModel>,
+    /// "Active in another window" overlay, while another viewport holds this tab.
+    pub remote_active: Option<super::secant_remote_active::RemoteActiveModel>,
     /// First-run onboarding surface, while active on this window.
     pub onboarding: Option<super::secant_onboarding::OnboardingViewModel>,
     /// A new space's draft, while it is presented (in the sidebar's sheet).
@@ -66,6 +68,8 @@ pub(crate) struct OverlayPaint {
     pub overview: Option<super::library_overview::OverviewProjection>,
     /// The extension popup's panel, while its page shows.
     pub extension_popup: Option<super::extension_popup::ExtensionPopupProjection>,
+    /// The docked extension side panel header + 8pt resize divider.
+    pub extension_side_panel: Option<super::secant_extension_side_panel::ExtensionSidePanelModel>,
     /// The docked DevTools dividers, one per pane with a panel.
     pub dividers: Vec<super::secant_devtools_divider::DividerModel>,
     /// The split divider, while the island shows a split.
@@ -117,6 +121,8 @@ pub(crate) struct OverlayPaint {
     pub settings: Option<super::secant_settings::SettingsModel>,
     /// Native `tangent://extensions` page, while open.
     pub extensions: Option<super::secant_extensions::ExtensionsModel>,
+    /// Native `tangent://dev` UI Lab page, while open.
+    pub dev: Option<super::secant_dev::DevModel>,
     /// Live `tangent://surfaces` preview gallery pane `(rect, has_top_bar)`.
     pub surfaces_gallery: Option<([f32; 4], bool)>,
     /// Top-gutter loading indicator in frameless Sidebar URL Bar mode
@@ -223,9 +229,11 @@ impl OverlayPaint {
         let hide_native_pages = state.fullscreen || overview.is_some() || state.space_draft_layout_active() || facts.onboarding.is_some();
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
         let extensions_pane = (!hide_native_pages).then(|| state.tangent_extensions_pane()).flatten();
+        let dev_pane = (!hide_native_pages).then(|| state.tangent_dev_pane()).flatten();
         let surfaces_gallery = (!hide_native_pages).then(|| state.tangent_surfaces_pane()).flatten();
         let hide_top_bar_for_native = settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || extensions_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
+            || dev_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || surfaces_gallery.is_some_and(|(_, has_top_bar)| !has_top_bar);
         let has_top_bar = state.has_top_bar();
         let top_bar = (!state.fullscreen && !hide_top_bar_for_native && has_top_bar).then(|| TopBarModel::capture(state, facts));
@@ -258,9 +266,18 @@ impl OverlayPaint {
             .landing
             .clone()
             .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into(), has_top_bar));
+        let remote_active = (!state.fullscreen && !facts.draft_open)
+            .then_some(state.ghost.as_ref())
+            .flatten()
+            .map(|ghost| super::secant_remote_active::RemoteActiveModel::capture(ghost, theme, state.effective_sidebar_width().into(), has_top_bar));
         let onboarding = facts.onboarding.clone();
         let reading_list = facts.reading_list.clone().map(|list| secant_sidebar::ReadingListModel::capture(list, theme));
         let extension_popup = if state.fullscreen { None } else { facts.extension_popup.clone() };
+        let extension_side_panel = if state.fullscreen || facts.draft_open {
+            None
+        } else {
+            super::secant_extension_side_panel::ExtensionSidePanelModel::capture(state, theme)
+        };
         let dividers = if state.fullscreen { Vec::new() } else { super::secant_devtools_divider::capture(state, theme) };
         let split_divider = if state.fullscreen { None } else { super::secant_devtools_divider::capture_split(state, theme) };
         let page_drop = super::secant_page_drop::capture(state, theme);
@@ -271,6 +288,7 @@ impl OverlayPaint {
             rename: state.rename().cloned().map(|rename| super::secant_rename::RenameModel::capture(rename, theme)),
             sheet: facts.sheet.and_then(|motion| secant_sidebar::SheetModel::capture(state, motion, facts.draft_open)),
             scroll_visit: facts.scroll_visit,
+            assistive_navigation: super::ASSISTIVE_NAVIGATION.get(),
             hairline: theme.border,
             effective_width: Some(state.effective_sidebar_width().into()),
             saved_collapsed: state.saved_section_collapsed,
@@ -279,6 +297,8 @@ impl OverlayPaint {
             collapsed_today_splits: state.collapsed_today_splits.clone(),
             today_split_names: state.today_split_names.clone(),
             sidebar_bar,
+            window_fullscreen: state.window_fullscreen,
+            favorites_hint_dismissed: crate::state::favorites_hint_dismissed(),
         };
         let rebind = if state.fullscreen {
             None
@@ -296,6 +316,7 @@ impl OverlayPaint {
         let about = (!state.fullscreen && state.about_open).then(|| super::secant_about::AboutModel::capture(state));
         let settings = settings_pane.map(|_| super::secant_settings::SettingsModel::capture(state));
         let extensions = extensions_pane.map(|_| super::secant_extensions::ExtensionsModel::capture(state));
+        let dev = dev_pane.map(|_| super::secant_dev::DevModel::capture(state));
         let frameless_loading = (!state.fullscreen && !has_top_bar && !state.empty_state && !state.space_draft_layout_active()).then(|| {
             let (left, _, right, _) = crate::state::island_edges(
                 state.width as f32,
@@ -307,7 +328,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, onboarding, draft, library, history, reading_list, overview, extension_popup, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { sidebar, top_bar, prompts, command_bar, site_menu, landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -485,6 +506,7 @@ const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
 const SETTINGS_VIEW: &str = "chrome-settings";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
+const DEV_VIEW: &str = "chrome-dev";
 
 /// The root: every surface, in z-order.
 ///
@@ -498,11 +520,25 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let page = cx.read::<PageUnderGlass>().0;
     let mut root = stack().fill_width().fill_height().child(page_element(page));
     let host = cx.read::<SidebarHost>().0.clone();
+    let preview = super::secant_page_drop::preview(cx, overlay);
+    if let Some(host) = &host {
+        host.split_preview.set(preview);
+    }
+    if let (Some(onboarding), Some(host)) = (&overlay.onboarding, &host) {
+        let host = host.clone();
+        let sink: super::secant_onboarding::ActionSink = std::rc::Rc::new(move |action| {
+            host.request(secant_sidebar::RootRequest::Onboarding(action));
+        });
+        return cx.component("onboarding", |cx| super::secant_onboarding::element(cx, onboarding, &sink, overlay.width, overlay.height));
+    }
     if let Some(host) = &host {
         // The top bar first: Tab walks it before the sidebar (they do not
         // overlap, so paint order is moot).
         if let Some(model) = &overlay.top_bar {
-            let facts = (Through(host.clone()), model.clone());
+            let mut bar = model.clone();
+            bar.left += preview.max(0) as f32;
+            bar.right += preview.min(0) as f32;
+            let facts = (Through(host.clone()), bar);
             root = root.child(cx.memo(TOP_BAR_VIEW, facts, |cx, (host, model)| secant_top_bar::element(cx, model, &host.0)));
         } else if let Some((left, width, loading)) = overlay.frameless_loading {
             root = root.child(
@@ -535,6 +571,12 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
                 super::secant_extensions::element(cx, extensions, &host.0, *width, *height)
             }));
         }
+        if let Some(dev) = &overlay.dev {
+            let facts = (Through(host.clone()), dev.clone());
+            root = root.child(cx.memo(DEV_VIEW, facts, |cx, (host, dev)| {
+                super::secant_dev::element(cx, dev, &host.0)
+            }));
+        }
         if let Some((rect, has_top_bar)) = overlay.surfaces_gallery {
             root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, rect, has_top_bar));
         }
@@ -550,6 +592,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(landing), Some(host)) = (&overlay.landing, &host) {
         root = root.child(super::secant_landing::element(cx, landing, host));
     }
+    if let (Some(remote_active), Some(host)) = (&overlay.remote_active, &host) {
+        root = root.child(super::secant_remote_active::element(cx, remote_active, host));
+    }
     if let Some(host) = &host {
         // After sidebar, top bar, native pages (`settings`, `surfaces`), and
         // Landing so all 12pt of the sidebar resize strip always win hit-test
@@ -560,8 +605,11 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // The dividers in the page's gaps, then the cards over the page, under
         // every chrome overlay.
         root = root.child(super::secant_devtools_divider::element(&overlay.dividers, overlay.split_divider.as_ref(), host));
+        if let Some(panel) = &overlay.extension_side_panel {
+            root = root.child(super::secant_extension_side_panel::element(panel, host));
+        }
         if let Some(model) = &overlay.page_drop {
-            root = root.child(super::secant_page_drop::element(cx, model, host));
+            root = root.child(super::secant_page_drop::element(cx, model, host, preview));
         }
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
@@ -592,20 +640,13 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         root = root.child(super::secant_icon_picker::element(cx, picker, host));
     }
     if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
-        root = root.child(super::secant_profile_sheet::element(cx, sheet, host));
+        root = root.child(super::secant_profile_sheet::element(cx, sheet, host, overlay.draft.is_some()));
     }
     if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
         root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
     }
     if let (Some(history), Some(host)) = (&overlay.history, &host) {
         root = root.child(super::secant_history::element(cx, history, host, overlay.width));
-    }
-    if let (Some(onboarding), Some(host)) = (&overlay.onboarding, &host) {
-        let host = host.clone();
-        let sink: super::secant_onboarding::ActionSink = std::rc::Rc::new(move |action| {
-            host.request(secant_sidebar::RootRequest::Onboarding(action));
-        });
-        root = root.child(super::secant_onboarding::element(cx, onboarding, &sink));
     }
     if let (Some(about), Some(host)) = (&overlay.about, &host) {
         root = root.child(super::secant_about::element(cx, about, host));
@@ -911,6 +952,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     let native_page_drag = ui
         .rect_of_key("settings-drag")
         .or_else(|| ui.rect_of_key(super::secant_extensions::DRAG_STRIP_KEY))
+        .or_else(|| ui.rect_of_key(super::secant_dev::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
         .map(|[x, y, w, h]| (probe_keys::GUTTER, Some([x, 0.0, w, y + h])));
@@ -1004,12 +1046,17 @@ impl OverlayRoot {
             .filter_map(|key| self.ui.rect_of_key(key))
             .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
             let panels = [
+                super::secant_onboarding::STAGE,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
                 super::secant_settings::BACKDROP,
                 super::secant_settings::PANEL,
                 super::secant_extensions::PANEL,
+                super::secant_dev::PANEL,
                 super::secant_surfaces::GALLERY_PANEL,
+                super::secant_remote_active::PANEL,
+                super::secant_extension_side_panel::HEADER,
+                super::secant_extension_side_panel::DIVIDER,
             ]
             .into_iter()
             .filter_map(|key| self.ui.rect_of_key(key))
@@ -1034,7 +1081,8 @@ impl OverlayRoot {
             .or_else(|| self.ui.rect_of_key(super::secant_theme_picker::PANEL).map(|rect| (rect, self.theme_picker_radius)))
             .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
             .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
-            .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, crate::state::ISLAND_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_landing::GLASS).map(|rect| (rect, super::secant_landing::GLASS_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_remote_active::CARD).map(|rect| (rect, super::secant_remote_active::CARD_RADIUS)))
     }
 
     /// Tell the host where the frontmost glass panel is.
@@ -1144,6 +1192,9 @@ impl OverlayRoot {
     }
 
     fn follow_layout(&mut self) {
+        if let Some(host) = &self.sidebar {
+            host.publish_split_preview();
+        }
         if let Some(zones) = &mut self.zones {
             zones.geometry = keyed_geometry(&self.ui);
         }
@@ -1231,7 +1282,8 @@ impl OverlayRoot {
         let on_field = self.ui.focused_key().is_some_and(|key| {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
                 || key == super::secant_extensions::SEARCH_FIELD
-        }) || feedback_open || modal_open;
+                || key.starts_with(super::secant_settings::PROFILE_FIELD_PREFIX)
+        }) || modal_open;
         if on_field != self.card_field_focused {
             self.card_field_focused = on_field;
             if let Some(host) = &self.sidebar {
@@ -1269,8 +1321,35 @@ impl OverlayRoot {
         &self.ui
     }
 
+    /// Resolve layout and opening identity before scheduling. Compare,
+    /// supply and commit the same snapshot, even on an input-only tick.
+    fn resolve(&self, mut paint_spec: OverlayPaint) -> OverlayPaint {
+        if let Some(model) = &mut paint_spec.sidebar_extras.rename {
+            model.serial = self.rename_serial + u64::from(self.rename.as_ref() != Some(&model.rename));
+        }
+        if let Some(draft) = &mut paint_spec.draft {
+            draft.anchor = self.draft_profile_row;
+        }
+        let anchor_x = if paint_spec.site_menu_from_lock {
+            self.lock_button_x.or(self.site_button_x)
+        } else {
+            self.site_button_x
+        };
+        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, anchor_x) {
+            if paint_spec.site_menu_from_lock && paint_spec.top_bar.is_some() {
+                let edge = crate::state::EDGE_PADDING;
+                let max_left = (paint_spec.width - edge - super::secant_site_menu::PANEL_W).max(edge);
+                menu.left = (x - super::secant_site_menu::PANEL_W / 2.0).clamp(edge, max_left);
+            }
+            if x >= menu.left && x <= menu.left + super::secant_site_menu::PANEL_W {
+                menu.tip = Some(x - menu.left);
+            }
+        }
+        paint_spec
+    }
+
     /// Give the tree this tick's paint, and its theme when that changed.
-    pub(crate) fn provide(&mut self, paint_spec: OverlayPaint) {
+    fn provide(&mut self, paint_spec: OverlayPaint) {
         if let Some(theme) = paint_spec.theme.filter(|theme| Some(*theme) != self.theme) {
             self.ui.set_theme(theme);
             self.theme = Some(theme);
@@ -1288,7 +1367,9 @@ impl OverlayRoot {
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
         let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
-        if paint_spec.sidebar_resizing || paint_spec.split_dragging || sidebar_resized || window_resized {
+        let panel_dragging = paint_spec.extension_side_panel.as_ref()
+            .and_then(|panel| panel.divider.as_ref()).is_some_and(|divider| divider.dragging);
+        if paint_spec.sidebar_resizing || paint_spec.split_dragging || panel_dragging || sidebar_resized || window_resized {
             self.ui.instantly();
         }
         if let Some(width) = sidebar_width {
@@ -1363,37 +1444,10 @@ impl OverlayRoot {
             .as_ref()
             .filter(|history| history.history.interactive)
             .map(|history| history.history.opened);
-        let mut paint_spec = paint_spec;
-        // A rename opening, as GPUI's `load_rename` tells them apart: each
-        // is a fresh field that takes the keyboard.
-        let rename = paint_spec.sidebar_extras.rename.as_ref().map(|model| model.rename.clone());
-        if rename != self.rename {
-            if rename.is_some() {
-                self.rename_serial += 1;
-            }
-            self.rename = rename;
-        }
-        if let Some(model) = &mut paint_spec.sidebar_extras.rename {
-            model.serial = self.rename_serial;
-        }
-        if let Some(draft) = &mut paint_spec.draft {
-            draft.anchor = self.draft_profile_row;
-        }
-        let anchor_x = if paint_spec.site_menu_from_lock {
-            self.lock_button_x.or(self.site_button_x)
-        } else {
-            self.site_button_x
-        };
-        if let (Some(menu), Some(x)) = (&mut paint_spec.site_menu, anchor_x) {
-            if paint_spec.site_menu_from_lock && paint_spec.top_bar.is_some() {
-                let edge = crate::state::EDGE_PADDING;
-                let max_left = (paint_spec.width - edge - super::secant_site_menu::PANEL_W).max(edge);
-                menu.left = (x - super::secant_site_menu::PANEL_W / 2.0).clamp(edge, max_left);
-            }
-            if x >= menu.left && x <= menu.left + super::secant_site_menu::PANEL_W {
-                menu.tip = Some(x - menu.left);
-            }
-        }
+        self.rename = paint_spec.sidebar_extras.rename.as_ref().map(|model| {
+            self.rename_serial = model.serial;
+            model.rename.clone()
+        });
         self.ui.provide(paint_spec);
     }
 
@@ -1402,7 +1456,7 @@ impl OverlayRoot {
     #[cfg(test)]
     pub(crate) fn layout(&mut self, paint_spec: OverlayPaint, width: f32, height: f32, now: f64) {
         self.size = (width, height);
-        self.provide(paint_spec);
+        self.provide(self.resolve(paint_spec));
         host_frame(&mut self.ui, width as f64, height as f64, now);
         self.laid_out();
     }
@@ -1505,6 +1559,35 @@ impl OverlayRoot {
     /// surface is the page's.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
+        let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) else { return false };
+        let onboarding = self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some();
+        if let Input::Scroll { x, y, dx, dy, phase, .. } = input {
+            // Modal surfaces own the wheel. An open picker blocks scrolling
+            // behind it. The sidebar also feeds every delta to the swipe
+            // machine, which holds the column still during a space swipe.
+            if !onboarding && self.outside_picker(x, y) {
+                return true;
+            }
+            let sidebar = !onboarding && self.sidebar_is_at(x, y);
+            if sidebar && let Some(host) = &self.sidebar {
+                let momentum = phase == ScrollPhase::Momentum;
+                let phase = match phase {
+                    ScrollPhase::Began => crate::ui_types::TouchPhase::Started,
+                    ScrollPhase::Ended => crate::ui_types::TouchPhase::Ended,
+                    _ => crate::ui_types::TouchPhase::Moved,
+                };
+                host.request(secant_sidebar::RootRequest::SwipeScroll { dx, dy, phase, momentum });
+            }
+            // Apply deltas now, paint once at vsync. Propagation is separate:
+            // onboarding captures even at an edge, the sidebar never captures.
+            let handled = !(sidebar && self.swiping) && self.ui.input(input).yes();
+            self.touched |= handled;
+            return onboarding || (!sidebar && handled);
+        }
+        if onboarding {
+            self.ui.input(input);
+            return self.settle(true);
+        }
         if kind == 0 {
             self.overview_pressed = self.stage_is_at(x as f32, y as f32);
         }
@@ -1512,7 +1595,7 @@ impl OverlayRoot {
         // Non-modal floating popovers/menus: check outside-bounds before dispatching
         // the pointer event so a press outside any open popover dismisses it cleanly
         // (sidebar, top bar, or web page) without breaking its own trigger toggle.
-        let outside_picker = self.icon_picker_reset.is_some() && !self.point_in_key(super::secant_icon_picker::PANEL, px, py);
+        let outside_picker = self.outside_picker(px, py);
         let outside_theme = self.theme_picker_open && !self.point_in_key(super::secant_theme_picker::PANEL, px, py);
         let outside_draft_menu = self.draft_menu_open
             && !self.point_in_key(super::secant_space_draft::MENU, px, py)
@@ -1520,30 +1603,7 @@ impl OverlayRoot {
         let outside_rename = self.rename.is_some()
             && self.ui.rect_of_key(super::secant_rename::FIELD).is_some()
             && !self.point_in_key(super::secant_rename::FIELD, px, py);
-        if outside_picker && matches!(kind, 3 | 5 | 6 | 7) {
-            return self.settle(true);
-        }
-        // A scroll on the sidebar feeds the space swipe, the one machine
-        // (frame/swipe.rs). While it holds the sheet the deltas stop there:
-        // they do not scroll a column riding under the finger. Either way
-        // the host hears "not taken", as GPUI's scroll listeners never stop
-        // an event.
-        let on_sidebar = matches!(kind, 3 | 5 | 6 | 7) && self.sidebar_is_at(x as f32, y as f32);
-        if on_sidebar && let Some(host) = &self.sidebar {
-            let phase = match kind {
-                5 => crate::ui_types::TouchPhase::Started,
-                6 => crate::ui_types::TouchPhase::Ended,
-                _ => crate::ui_types::TouchPhase::Moved,
-            };
-            host.request(secant_sidebar::RootRequest::SwipeScroll { dx: dx as f32, dy: dy as f32, phase, momentum: kind == 7 });
-        }
-        if on_sidebar {
-            if !self.swiping && let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) {
-                self.ui.input(input);
-            }
-            return self.settle(false);
-        }
-        let handled = mouse_input(kind, x, y, button, bits, clicks, dx, dy).is_some_and(|input| self.ui.input(input).yes());
+        let handled = self.ui.input(input).yes();
         let handled = handled && !(kind == 1 && std::mem::take(&mut self.overview_pressed));
         // A window-level drag's moves leave the pointer to the host too.
         let handled = handled && !(kind == 2 && self.sidebar.as_ref().is_some_and(|host| host.chrome_drag_live()));
@@ -1560,12 +1620,15 @@ impl OverlayRoot {
         // The live divider drag is tracked at the window's level, wherever the
         // pointer has gone.
         if let Some(host) = &self.sidebar {
-            host.track_divider_drag(kind, x as f32, y as f32, button, clicks);
-            host.track_split_drag(kind, x as f32, y as f32, button, clicks, modifiers(bits).cmd);
+            host.track_divider_drag(kind, px, py, button, clicks, modifiers(bits).cmd);
             host.track_theme_drag(kind, x as f32, y as f32, button);
             host.track_sidebar_edge(self.edge, kind, x as f32, y as f32, button, self.size);
         }
         self.settle(handled)
+    }
+
+    fn outside_picker(&self, x: f32, y: f32) -> bool {
+        self.icon_picker_reset.is_some() && !self.point_in_key(super::secant_icon_picker::PANEL, x, y)
     }
 
     /// Whether logical point `(x, y)` lies inside the laid-out rect of `key`.
@@ -1660,10 +1723,42 @@ impl OverlayRoot {
     /// One host key event; whether a surface took it. An unclaimed printable
     /// key-down is offered as typed text.
     pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
-        // AppKit offers this Escape even when the page is focused. Only
-        // sidebar selection handles that route, with other owners taking
-        // their keys through the regular dispatch below.
+        if self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some() {
+            // The native local monitor offers Escape to sidebar selection
+            // first. Leave that probe unclaimed so the real key reaches us.
+            if name == "tab-selection-escape" { return false; }
+            if let Some(key) = key(name) {
+                let modifiers = modifiers(bits);
+                if is_down && key == Key::Char('t') && modifiers.cmd && !modifiers.shift && !modifiers.ctrl && !modifiers.alt {
+                    if let Some(host) = &self.sidebar {
+                        host.request(secant_sidebar::RootRequest::Command(crate::commands::Command::NewTab));
+                    }
+                } else if is_down && key == Key::Enter && !self.ui.has_focus() && modifiers == Modifiers::NONE {
+                    if let Some(host) = &self.sidebar {
+                        host.request(secant_sidebar::RootRequest::Onboarding(super::secant_onboarding::OnboardingAction::Advance));
+                    }
+                } else {
+                    self.ui.input(if is_down { Input::KeyDown { key, modifiers, repeat: false } } else { Input::KeyUp { key, modifiers } });
+                }
+            }
+            return self.settle(true);
+        }
+        // AppKit offers unmodified Escape even when the web page is focused.
+        // Dismiss the non-modal Theme Picker popover first on Escape (whether
+        // focus is on the page or in chrome), then fall through to sidebar
+        // multi-selection clear.
         let sidebar_escape = name == "tab-selection-escape";
+        if is_down
+            && (sidebar_escape || name == "escape")
+            && modifiers(bits) == Modifiers::NONE
+            && self.theme_picker_open
+            && let Some(host) = &self.sidebar
+        {
+            host.request(secant_sidebar::RootRequest::ThemePicker(
+                super::theme_picker::ThemePress::Dismiss,
+            ));
+            return true;
+        }
         if is_down && (sidebar_escape || name == "escape")
             && modifiers(bits) == Modifiers::NONE
             && !self.landing_field_focused
@@ -1679,6 +1774,12 @@ impl OverlayRoot {
             return false;
         };
         let modifiers = modifiers(bits);
+        // Pasting an image into the Command Bar (Cmd+T / Cmd+L) or Landing's
+        // inline new-tab field launches a visual search with the configured
+        // search engine instead of pasting nothing or a Finder filename.
+        if is_down && self.try_paste_image_search(key, modifiers) {
+            return self.settle(true);
+        }
         let handled = if !is_down {
             self.ui.input(Input::KeyUp { key, modifiers }).yes()
         } else if self.overview_keys && !self.feedback_was_open && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
@@ -1705,6 +1806,38 @@ impl OverlayRoot {
             self.route_peek_key(key, modifiers);
         }
         self.settle(handled)
+    }
+
+    /// Intercept Cmd+V in the Command Bar (Cmd+T / Cmd+L) or Landing field when
+    /// the pasteboard holds an image: dismiss the palette and ask the host to
+    /// launch an image search with the configured search engine.
+    fn try_paste_image_search(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        let paste_chord = Modifiers { cmd: true, ..Modifiers::NONE };
+        if key != Key::Char('v') || modifiers != paste_chord {
+            return false;
+        }
+        let palette_mode = self.ui.read::<OverlayPaint>().command_bar.as_ref().map(|p| p.mode);
+        let (target, close_palette, blur_landing) = match palette_mode {
+            Some(crate::state::PaletteMode::NewTab) => ("new_tab", true, false),
+            Some(crate::state::PaletteMode::Navigate) => ("current", true, false),
+            Some(_) => return false,
+            None if self.ui.focused_key() == Some(super::secant_landing::FIELD) => ("new_tab", false, true),
+            None => return false,
+        };
+        if !super::pasteboard::has_image() {
+            return false;
+        }
+        if blur_landing {
+            self.ui.blur();
+        }
+        if let Some(host) = &self.sidebar {
+            if close_palette {
+                host.request(secant_sidebar::RootRequest::ClosePalette);
+            }
+            host.emit(crate::host_event::HostEvent::SearchClipboardImage { target });
+            return true;
+        }
+        false
     }
 
     /// A key no surface took, while a Peek is attached and the chrome holds the
@@ -1760,10 +1893,15 @@ fn tick_root(
     // Input frames ran on the surface's clock since the last tick.
     let (clock, wake_in) = (root.ui().now(), root.ui().wake_in());
     schedule.rearm(clock, wake_in);
+    let paint_spec = root.resolve(paint_spec);
     if !schedule.wants(&paint_spec, now) {
         return Tick::Clean;
     }
-    root.provide(paint_spec.clone());
+    // Providing a model dirties Secant's whole view. When only the
+    // scroller moved, let the retained tree paint at its new offset.
+    if !schedule.matches_shown(&paint_spec) {
+        root.provide(paint_spec.clone());
+    }
     root.gate_page(now);
     let presented = present(root.ui(), now);
     root.laid_out();
@@ -1780,6 +1918,7 @@ pub(crate) struct SecantOverlay {
     root: OverlayRoot,
     schedule: Schedule<OverlayPaint>,
     layer: HostLayer,
+    eclipse: Option<super::secant_onboarding::eclipse::Eclipse>,
     page: PageSlot,
     /// The frame `page` was last given, retained so its identity stays its
     /// own for as long as it is compared against.
@@ -1799,7 +1938,7 @@ impl SecantOverlay {
         let layer = unsafe { HostLayer::attach(view, width, height, scale) }?;
         let mut root = OverlayRoot::new(scale);
         root.set_size(width as f32, height as f32);
-        Ok(Self { root, schedule: Schedule::default(), layer, page: PageSlot::default(), held_frame: None })
+        Ok(Self { root, schedule: Schedule::default(), layer, eclipse: None, page: PageSlot::default(), held_frame: None })
     }
 
     pub(crate) fn root(&mut self) -> &mut OverlayRoot {
@@ -1831,7 +1970,14 @@ impl SecantOverlay {
     /// and a frame is drawn whenever the tree asked to wake by then.
     ///
     /// `visible` is the host's occlusion fact: off screen nothing draws.
-    pub(crate) fn tick(&mut self, paint_spec: OverlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
+    pub(crate) fn tick(&mut self, mut paint_spec: OverlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
+        if paint_spec.onboarding.is_some()
+            && let Some((w, h)) = self.layer.host_bounds()
+        {
+            paint_spec.width = w as f32;
+            paint_spec.height = h as f32;
+            self.set_size_and_scale(w, h, self.layer.scale());
+        }
         let Self { root, schedule, layer, .. } = self;
         let visible = visible && !layer.is_occluded();
         schedule.set_visible(visible);
@@ -1842,7 +1988,34 @@ impl SecantOverlay {
         if root.follow_reduce_motion() {
             schedule.invalidate();
         }
+        use super::secant_onboarding::{RELEASE, eclipse::Eclipse, film_time};
+        let film = paint_spec.onboarding.as_mut().and_then(|model| {
+            let t = film_time(model, now, root.read_ui().reduced_motion());
+            (model.beat == crate::onboarding::OnboardingBeat::Arrival && t < RELEASE)
+                .then_some((model, t))
+        });
+        if let Some((model, t)) = film {
+            let surface = layer.gpu_surface();
+            let (w, h) = (paint_spec.width.max(1.), paint_spec.height.max(1.));
+            let film = self.eclipse.get_or_insert_with(|| {
+                // Bound fill cost on a zoomed panel. Resizes update projection
+                // uniforms without reallocating the target mid-shot.
+                let scale = 1.5_f32.min(1920. / w).min(1440. / h);
+                let size = [(w * scale).ceil() as u32, (h * scale).ceil() as u32];
+                let pass = Eclipse::new(surface.context(), size);
+                surface.set_texture(&pass.texture, &pass.view);
+                pass
+            });
+            film.draw(surface.context(), t, w, h);
+            model.eclipse = Some(film.texture);
+        } else if let Some(film) = self.eclipse.take() {
+            layer.remove_texture(&film.texture);
+        }
+        let visit = paint_spec.sidebar_extras.scroll_visit;
         let tick = tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now));
+        if layer.tracing() && tick == Tick::Presented {
+            super::secant_host::trace::sidebar(root.read_ui(), visit);
+        }
         report(tick, schedule.demand(now))
     }
 
@@ -2006,6 +2179,7 @@ mod tests {
             command_bar: None,
             site_menu: None,
             landing: None,
+            remote_active: None,
             onboarding: None,
             draft: None,
             library: None,
@@ -2013,6 +2187,7 @@ mod tests {
             reading_list: None,
             overview: None,
             extension_popup: None,
+            extension_side_panel: None,
             dividers: Vec::new(),
             split_divider: None,
             page_drop: None,
@@ -2037,6 +2212,7 @@ mod tests {
             about: None,
             settings: None,
             extensions: None,
+            dev: None,
             surfaces_gallery: None,
             frameless_loading: None,
             site_menu_from_lock: false,
@@ -2222,6 +2398,63 @@ mod tests {
         assert!(root.owes_frame(), "the hover shows");
     }
 
+    #[test]
+    fn layout_alone_can_move_an_anchor_and_unchanged_anchors_reuse_the_tree() {
+        let mut root = OverlayRoot::with_tree(|| {
+            stack().fill_width().fill_height().child(
+                stack().key(probe_keys::TOP_BAR).fill_width().height(40.0)
+                    .child(el().key("site-settings").left(100.0).top(0.0).size(24.0, 24.0)),
+            )
+        });
+        root.set_size(400.0, 300.0);
+        let mut schedule = Schedule::default();
+        let mut paint = OverlayPaint::default();
+        paint.site_menu = Some(super::super::secant_site_menu::SiteMenuModel {
+            menu: super::super::menus::SiteMenuProjection {
+                site: None, security: None, rows: vec![], zoom: 100, extensions: vec![], pending: None, arrival: 1.0,
+            },
+            left: 40.0, top: 40.0, tip: None,
+        });
+        let tick = |root: &mut OverlayRoot, schedule: &mut Schedule<_>, now| {
+            tick_root(root, schedule, paint.clone(), now, |ui, now| {
+                host_frame(ui, 400.0, 300.0, now);
+                true
+            })
+        };
+        assert_eq!(tick(&mut root, &mut schedule, 1.0), Tick::Presented);
+        assert_eq!(tick(&mut root, &mut schedule, 1.1), Tick::Presented);
+        assert_eq!(root.ui().read::<OverlayPaint>().site_menu.as_ref().unwrap().tip, Some(72.0));
+        let builds = root.read_ui().stats().builds;
+        schedule.invalidate();
+        assert_eq!(tick(&mut root, &mut schedule, 1.2), Tick::Presented);
+        assert_eq!(root.read_ui().stats().builds, builds);
+        assert_eq!(tick(&mut root, &mut schedule, 1.3), Tick::Clean);
+    }
+
+    #[test]
+    fn wheel_deltas_accumulate_without_intermediate_layout() {
+        for (key, capture) in [(probe_keys::SIDEBAR, false), (super::super::secant_onboarding::STAGE, true), ("list", true)] {
+            let mut root = OverlayRoot::with_tree(move || {
+                stack().fill_width().fill_height().child(
+                    column().key(key).fill_width().fill_height().scroll()
+                        .child(el().key("row").height(900.0).fill_width()),
+                )
+            });
+            root.layout(OverlayPaint::default(), 400.0, 300.0, 1.0);
+            root.take_touched();
+            let y = root.read_ui().rect_of_key("row").unwrap()[1];
+            let frames = root.read_ui().stats().frames;
+            for dy in [-4.0, -9.0, -3.0] {
+                assert_eq!(root.handle_mouse(3, 50.0, 50.0, 0, 0, 0, 0.0, dy), capture, "{key}");
+            }
+            assert!(root.owes_frame());
+            assert_eq!(root.read_ui().stats().frames, frames);
+            assert_eq!(root.read_ui().scroll_state(key).unwrap().offset, 16.0);
+            root.layout(OverlayPaint::default(), 400.0, 300.0, 1.01);
+            assert_eq!(root.read_ui().rect_of_key("row").unwrap()[1], y - 16.0);
+        }
+    }
+
     fn page_facts(frame: usize, surface: usize, x: f32) -> PageFacts {
         PageFacts { frame, surface, size: (800, 600), page: [x, 0.0, 400.0, 300.0], buffer: [x, 0.0, 400.0, 300.0] }
     }
@@ -2402,5 +2635,60 @@ mod tests {
         // Fullscreen paints no chrome: no zones.
         root.push_drag_zones(true);
         assert!(ZONES.with(|zones| zones.borrow().last().is_some_and(|zone| zone.contains("\"zones\":[]"))));
+    }
+
+    thread_local! {
+        static IMAGE_SEARCH_EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn image_search_host(_: *mut c_void, json: *const std::ffi::c_char) {
+        let json = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        IMAGE_SEARCH_EVENTS.with(|ev| ev.borrow_mut().push(json));
+    }
+
+    #[test]
+    fn pasting_image_in_command_bar_launches_image_search() {
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1280.0,
+            800.0,
+            std::ptr::null_mut(),
+            Some(image_search_host),
+            None,
+        )));
+        let bridge = HostBridge::for_window(state.clone());
+        let mut root = OverlayRoot::new(2.0);
+        let host = secant_sidebar::Host::new(state, bridge);
+        root.sidebar = Some(host.clone());
+
+        let paint = OverlayPaint {
+            command_bar: Some(super::super::palette::PaletteProjection {
+                mode: crate::state::PaletteMode::NewTab,
+                input: String::new(),
+                rows: Vec::new(),
+                armed: 0,
+                opened: 1,
+                arrival: 1.0,
+            }),
+            ..OverlayPaint::default()
+        };
+        root.layout(paint, 1280.0, 800.0, 1.0);
+
+        // With plain text on the pasteboard, Cmd+V does not trigger image search.
+        super::super::pasteboard::write("https://example.com");
+        IMAGE_SEARCH_EVENTS.with(|ev| ev.borrow_mut().clear());
+        let _ = root.handle_key(true, "v", None, 8);
+        assert!(IMAGE_SEARCH_EVENTS.with(|ev| ev.borrow().is_empty()));
+
+        // With an image on the pasteboard, Cmd+V closes the palette and emits
+        // search_clipboard_image with target="new_tab".
+        super::super::pasteboard::set_test_image(true);
+        IMAGE_SEARCH_EVENTS.with(|ev| ev.borrow_mut().clear());
+        assert!(root.handle_key(true, "v", None, 8));
+        assert!(host.has_requests(), "palette close requested");
+        let events = IMAGE_SEARCH_EVENTS.with(|ev| ev.borrow().clone());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].contains("\"type\":\"search_clipboard_image\""), "{events:?}");
+        assert!(events[0].contains("\"target\":\"new_tab\""), "{events:?}");
+        super::super::pasteboard::set_test_image(false);
     }
 }

@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
+from patch_fixture import add_patch
 import time
 import unittest
 from pathlib import Path
@@ -65,20 +65,13 @@ class SharedTreeFixture:
         tangent = checkout / "tangent-chromium"
         (tangent / "patches").mkdir(parents=True)
         (checkout / "scripts").mkdir()
-        (checkout / "scripts" / "apply-chromium-compat.py").write_text("")
         for rel, text in BRANDING.items():
             (tangent / rel).parent.mkdir(parents=True, exist_ok=True)
             (tangent / rel).write_text(text)
         (tangent / "same.cc").write_text("same\n")
         (tangent / "diff.cc").write_text(f"{diff}\n")
-        (tangent / "patches" / "apply-wiring.py").write_text(textwrap.dedent(f"""\
-            import pathlib, sys
-            src = pathlib.Path(sys.argv[1])
-            for name, new in (("chrome/one.cc", "wired-one\\n"),
-                              ("chrome/{wired}", "wired-{name}\\n")):
-                path = src / name
-                path.write_text(path.read_text().replace("upstream\\n", new))
-            """))
+        add_patch(checkout, "chrome/one.cc", "upstream", "wired-one")
+        add_patch(checkout, f"chrome/{wired}", "upstream", f"wired-{name}")
         # The dylib reaches the tree the way the real one does: a relative
         # symlink inside tangent-chromium/ to the checkout's Cargo output.
         release = checkout / "tangent-ui" / "target" / "release"
@@ -276,11 +269,7 @@ class PointChromiumTreeTest(unittest.TestCase):
                      ("-c", "user.email=t@t", "-c", "user.name=t",
                       "commit", "-qm", "front")):
             subprocess.run(["git", "-C", str(nested), *args], check=True)
-        wiring = self.b / "tangent-chromium" / "patches" / "apply-wiring.py"
-        wiring.write_text(wiring.read_text() + textwrap.dedent("""\
-            path = src / "third_party/front/src/app/main.ts"
-            path.write_text(path.read_text().replace("upstream\\n", "wired-b\\n"))
-            """))
+        add_patch(self.b, "third_party/front/src/app/main.ts", "upstream", "wired-b")
         live = nested / "app" / "main.ts"
         self.tree.point(self.b)
         self.assertEqual(live.read_text(), "wired-b\n")

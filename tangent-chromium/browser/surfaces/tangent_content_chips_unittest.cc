@@ -36,7 +36,7 @@ using blocked_content::TestPopupNavigationDelegate;
 constexpr char kPage[] = "https://a.test/";
 
 // Chrome's own content-settings delegate, so a blocked pop-up reaches the
-// chips through the location-bar seam apply-wiring edits, as in the product.
+// chips through the location-bar seam the Chromium patch edits, as in the product.
 class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
  protected:
   void SetUp() override {

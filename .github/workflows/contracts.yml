@@ -1,0 +1,18 @@
+name: Chromium contracts
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the patch series and tree switch on synthetic repositories
+        run: ./scripts/check.sh --tools
+      - name: Exercise compiler rules on valid and invalid examples
+        run: |
+          brew install llvm@23
+          ./scripts/check-semantic.sh --fixtures

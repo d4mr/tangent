@@ -1158,10 +1158,16 @@ public:
   bool retire_success = true;
   bool promotion_native_verified = true;
   bool undo_promotion_success = true;
-  bool OpenTabInSpaceHost(const HostHandle &host, const ProfileKey &profile_key,
-                          const GURL &destination, bool foreground) override {
+  std::optional<TabId> OpenTabInSpaceHost(
+      const HostHandle &host, const ProfileKey &profile_key,
+      const GURL &destination, bool foreground) override {
     opened_in_space_host.push_back(host);
-    return true;
+    const TabId tab = Tab(presentation->next_opened_tab++);
+    presentation->host_tabs[host].push_back(tab);
+    if (foreground) {
+      presentation->host_active[host] = tab;
+    }
+    return tab;
   }
 
   GURL PeekRecoveryURL(const PeekRecord &) override { return recovery_url; }
@@ -4402,6 +4408,38 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteActivatesFavoritesHostNotSpaceHost) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, BackgroundSpaceCannotActivateSharedFavorite) {
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.favorites_tabs[Profile(1)] = {Tab(7), Tab(8)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(2), Space(2));
+  CompleteSelectionWithHost(HostHandle(2));
+  coordinator.SetFocusedViewport(Viewport(2));
+  coordinator.SelectTab(Viewport(2), Target(8));
+  coordinator.SetFocusedViewport(Viewport(1));
+  coordinator.SelectTab(Viewport(1), Target(7));
+  ASSERT_EQ(DisplayedIn(Viewport(1)), FavoriteDisplay(7));
+  ASSERT_EQ(DisplayedIn(Viewport(2)), FavoriteDisplay(8));
+  ASSERT_FALSE(hosts.favorite_activated.empty());
+  EXPECT_EQ(hosts.favorite_activated.back(),
+            (std::pair<ViewportId, TabId>{Viewport(1), Tab(7)}));
+
+  // Window 2 is its space's only viewport, but the favorites host is
+  // shared with the focused window in space 1.
+  const size_t before = hosts.favorite_activated.size();
+  coordinator.RefreshPresentation(Viewport(2));
+  EXPECT_EQ(DisplayedIn(Viewport(2)), FavoriteDisplay(8));
+  EXPECT_EQ(hosts.favorite_activated.size(), before);
+  coordinator.SetFocusedViewport(Viewport(2));
+  EXPECT_EQ(hosts.favorite_activated.back(),
+            (std::pair<ViewportId, TabId>{Viewport(2), Tab(8)}));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, FavoriteSelectableOnHostlessSpace) {
   // An empty (hostless) committed space can still display a favorite: the
   // instance lives in the profile's favorites host.
@@ -4942,6 +4980,26 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(refreshed, RefreshOutcome::kRefreshed);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, OnlyForegroundFavoriteOpenSelectsInsertedTab) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(std::nullopt);
+  coordinator.SetFocusedViewport(Viewport(1));
+  coordinator.SelectTab(Viewport(1), Target(7));
+  coordinator.OpenFavoriteFallthroughTab(
+      Viewport(1), GURL("https://example.com/background"), false);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            FavoriteDisplay(7));
+  coordinator.OpenFavoriteFallthroughTab(
+      Viewport(1), GURL("https://example.com/foreground"), true);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(501));
   ExpectValid();
 }
 

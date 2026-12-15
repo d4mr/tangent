@@ -24,9 +24,13 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/web_modal/web_contents_modal_dialog_host.h"
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -44,6 +48,7 @@
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 
 namespace tangent {
 namespace {
@@ -235,6 +240,29 @@ TangentInvariantResult TangentInvariants::Check() {
                              " has display claim without transplant"}));
       continue;
     }
+    // Check both routes even when no dialog is open. Chromium can install
+    // the owning Browser's delegate independently of native attachment.
+    for (int i = 0; i < 2; ++i) {
+      auto *page = transplant->pane_contents(i);
+      if (!page) {
+        continue;
+      }
+      auto *manager =
+          web_modal::WebContentsModalDialogManager::FromWebContents(page);
+      auto *owner = TransplantController::OwningBrowserOf(page);
+      auto *delegate = owner ? BrowserWindowModalDialogDelegate::From(owner)
+                             : nullptr;
+      auto *pane = transplant->StockDialogHostFor(page);
+      if (!pane || !view->GetWidget() ||
+          pane->GetHostView() != view->GetWidget()->GetNativeView() ||
+          !delegate || delegate->GetWebContentsModalDialogHost(page) != pane ||
+          !manager || !manager->delegate() ||
+          manager->delegate()->GetWebContentsModalDialogHost(page) != pane) {
+        AddError(&result, base::StrCat({"viewport ", viewport.id.value(),
+                                       " modal host disagrees with pane ",
+                                       base::NumberToString(i)}));
+      }
+    }
     if (const auto *single = std::get_if<DisplayedTab>(&*viewport.displayed)) {
       content::WebContents *expected =
           service->DisplayedContents(viewport.id.value());
@@ -335,6 +363,19 @@ TangentInvariantResult TangentInvariants::Check() {
     const InternalBrowserInfo *role =
         browser ? GetInternalBrowserInfo(browser->GetSessionID().id())
                 : nullptr;
+    // A hidden host must stay hidden even during a native fullscreen
+    // transition. Its active tab can be attached to a different window.
+    if (browser && IsInternalBrowser(browser)) {
+      auto *frame = BrowserView::GetBrowserViewForBrowser(browser);
+      auto *manager = ExclusiveAccessManager::From(browser);
+      if ((frame && frame->GetWidget() && frame->GetWidget()->IsVisible()) ||
+          (manager && manager->fullscreen_controller()
+                          ->IsWindowFullscreenForTabOrPending())) {
+        AddError(&result, base::StrCat({"internal host ",
+            base::NumberToString(browser->GetSessionID().id()),
+            " is visible or owns tab fullscreen"}));
+      }
+    }
     if (role && role->role == InternalBrowserRole::kPeek) {
       live_role_peek_hosts.push_back(browser);
       profiles[browser->GetProfile()->GetBaseName().AsUTF8Unsafe()] =

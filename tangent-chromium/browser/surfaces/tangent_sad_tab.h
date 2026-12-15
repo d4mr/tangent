@@ -16,7 +16,7 @@ class WebContents;
 
 namespace tangent::surfaces {
 
-// Chromium's Sad Tab as an owned surface of the tab. apply-wiring makes
+// Chromium's Sad Tab as an owned surface of the tab. the Chromium patch makes
 // SadTab::Create, the one factory SadTabHelper installs every sad tab
 // through, return this instead of the stock SadTabController, whose view
 // looks for the tab in its host Browser's window and so is never seen.

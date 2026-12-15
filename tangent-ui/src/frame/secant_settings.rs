@@ -23,9 +23,8 @@
 //! layout chosen here is seen at once.
 //!
 //! The emblem and copy confirmation are the About sheet's
-//! ([`super::secant_about`]); the same restraint holds here. Icons are one
-//! monochrome family, and colour is the theme's accent on what is on, a
-//! space's own theme on its tile, and the dot of the engine drawing a tab.
+//! ([`super::secant_about`]). Navigation uses the chrome's monochrome glyphs.
+//! Bundled favicons identify search providers without fetching remote assets.
 
 use std::rc::Rc;
 
@@ -35,12 +34,12 @@ use secant_kit::chrome::{CARD_RADIUS, Glyph, SpaceIcon, frame_gradient, glyph, p
 use uuid::Uuid;
 
 use super::secant_about::{
-    AboutModel, CHROMIUM_MAJOR, Craft, Mark, TAGLINE, Weight, button_label, counted, diagnostics_button, emblem, ico, live_dot, mark, ph, push_button, raised, raised_rim,
+    AboutModel, CHROMIUM_MAJOR, Craft, Mark, TAGLINE, Weight, button_label, card, counted, diagnostics_button, emblem, ico, live_dot, mark, ph, push_button, raised, raised_rim,
     recessed, rule, version_pill,
 };
 use super::secant_sidebar::{Host, RootRequest};
 use crate::commands::{Command, Ordinal};
-use crate::state::{BROWSER, LibrarySection, PageEngine, WindowState, is_tangent_settings_url};
+use crate::state::{BROWSER, BrowserSettingsSnapshot, LibrarySection, PageEngine, WindowState, is_tangent_settings_url};
 
 /// The key a scrim behind Settings had while it was a sheet. A page has no
 /// scrim, so nothing is keyed with it; the overlay still names it among its
@@ -49,6 +48,24 @@ pub(crate) const BACKDROP: &str = "tangent-settings-backdrop";
 /// Key for the Settings page itself: the clear card over its pane. The
 /// overlay claims its rect.
 pub(crate) const PANEL: &str = "tangent-settings-panel";
+
+/// Prefix for inline text inputs inside Settings → Profiles so the overlay
+/// claims keyboard focus while typing a new or renamed profile name.
+pub(crate) const PROFILE_FIELD_PREFIX: &str = "settings-profile-field-";
+const NEW_PROFILE_FIELD_KEY: &str = "settings-profile-field-new";
+const RENAME_PROFILE_FIELD_KEY: &str = "settings-profile-field-rename";
+const NEW_ENGINE_NAME_KEY: &str = "settings-profile-field-engine-name";
+const NEW_ENGINE_KEYWORD_KEY: &str = "settings-profile-field-engine-keyword";
+const NEW_ENGINE_URL_KEY: &str = "settings-profile-field-engine-url";
+
+/// Profile management actions triggered from `tangent://settings` → Profiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileActionRequest {
+    Create { name: String },
+    Rename { profile_key: String, name: String },
+    Delete { profile_key: String },
+    SetSpaceProfile { space_id: Uuid, profile_key: String },
+}
 /// Corner radius of the Settings page: the island's own.
 pub(crate) const PANEL_RADIUS: f32 = CARD_RADIUS;
 
@@ -114,7 +131,9 @@ impl Plan {
 enum SettingsSection {
     #[default]
     General,
+    Search,
     Spaces,
+    Profiles,
     Shortcuts,
     Engines,
     Privacy,
@@ -124,7 +143,7 @@ enum SettingsSection {
 impl SettingsSection {
     /// The rail's quiet groups, in order.
     const GROUPS: [(&'static str, &'static [Self]); 3] = [
-        ("Workspace", &[Self::General, Self::Spaces, Self::Shortcuts]),
+        ("Workspace", &[Self::General, Self::Search, Self::Spaces, Self::Profiles, Self::Shortcuts]),
         ("Web", &[Self::Engines, Self::Privacy]),
         ("Tangent", &[Self::About]),
     ];
@@ -132,7 +151,9 @@ impl SettingsSection {
     fn slug(self) -> &'static str {
         match self {
             Self::General => "general",
+            Self::Search => "search",
             Self::Spaces => "spaces",
+            Self::Profiles => "profiles",
             Self::Shortcuts => "shortcuts",
             Self::Engines => "engines",
             Self::Privacy => "privacy",
@@ -143,34 +164,41 @@ impl SettingsSection {
     fn title(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Search => "Search",
             Self::Spaces => "Spaces",
+            Self::Profiles => "Profiles",
             Self::Shortcuts => "Shortcuts",
             Self::Engines => "WebKit & Engines",
-            Self::Privacy => "Privacy & Chromium",
+            Self::Privacy => "Privacy",
             Self::About => "About",
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::General => "How the sidebar sits beside your pages, and how this space looks.",
+            Self::General => "Sidebar, URL bar, startup, downloads, zoom and default browser.",
+            Self::Search => "Default search engine, custom search providers and live completions.",
             Self::Spaces => "Switch spaces, start a new one, or change how this one looks.",
+            Self::Profiles => "Separate cookies, logins, history and extensions across your spaces.",
             Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
-            Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video.",
-            Self::Privacy => "Passwords, permissions, extensions and Chromium's own settings.",
+            Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance.",
+            Self::Privacy => "HTTPS, cookies, tracking protection, passwords, autofill and Chromium pages.",
             Self::About => "This build, its engines, and what to paste into a bug report.",
         }
     }
 
-    fn icon(self) -> &'static str {
-        match self {
+    fn rail_icon(self, ink: Ink) -> El {
+        let name = match self {
             Self::General => ph::GENERAL,
+            Self::Search => return icon(&glyph(Glyph::Search)).size(18., 18.).ink(ink).decorative(),
             Self::Spaces => ph::SPACES,
+            Self::Profiles => ph::PROFILE,
             Self::Shortcuts => ph::SHORTCUTS,
             Self::Engines => ph::ENGINES,
             Self::Privacy => ph::PRIVACY,
             Self::About => ph::ABOUT,
-        }
+        };
+        ico(name, 16., ink)
     }
 }
 
@@ -179,12 +207,22 @@ pub(crate) struct SettingsSpace {
     pub id: Uuid,
     pub name: String,
     pub icon: String,
+    pub profile_key: String,
     pub profile_name: String,
     pub active: bool,
     pub tab_count: usize,
     /// The space's own look for its tile: its first seed on the kit's
     /// manifold, in its appearance.
     pub theme: ThemeSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsProfile {
+    pub key: String,
+    pub name: String,
+    pub is_default: bool,
+    pub active: bool,
+    pub space_ids: Vec<Uuid>,
 }
 
 /// The tab in front of the window, as the engine section sees it. The
@@ -213,7 +251,9 @@ pub(crate) struct SettingsModel {
     /// margin moves the window.
     pub has_top_bar: bool,
     pub spaces: Vec<SettingsSpace>,
+    pub profiles: Vec<SettingsProfile>,
     pub active_space_name: String,
+    pub active_profile_name: String,
     pub sidebar_collapsed: bool,
     pub sidebar_autohide: bool,
     pub sidebar_url_bar: bool,
@@ -221,6 +261,7 @@ pub(crate) struct SettingsModel {
     /// The engine drawing the tab in front.
     pub page_engine: PageEngine,
     pub saved_tabs: usize,
+    pub browser_settings: BrowserSettingsSnapshot,
     pub about: AboutModel,
 }
 
@@ -254,9 +295,14 @@ impl SettingsModel {
             ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
         });
         let active_space_id = state.active_space_id;
-        let spaces: Vec<SettingsSpace> = BROWSER.with(|b| {
+        let (spaces, profiles): (Vec<SettingsSpace>, Vec<SettingsProfile>) = BROWSER.with(|b| {
             let browser = b.borrow();
-            browser
+            let active_profile_key = browser
+                .spaces
+                .iter()
+                .find(|sp| Some(sp.id) == active_space_id)
+                .map(|sp| sp.profile_id.clone());
+            let spaces: Vec<SettingsSpace> = browser
                 .spaces
                 .iter()
                 .map(|sp| {
@@ -271,30 +317,60 @@ impl SettingsModel {
                         id: sp.id,
                         name: sp.name.clone(),
                         icon: sp.icon.clone(),
+                        profile_key: sp.profile_id.clone(),
                         profile_name,
                         active: Some(sp.id) == active_space_id,
                         tab_count,
                         theme: tile_theme(&sp.theme),
                     }
                 })
-                .collect()
+                .collect();
+            let profiles: Vec<SettingsProfile> = browser
+                .profiles
+                .iter()
+                .map(|p| {
+                    let space_ids: Vec<Uuid> = browser
+                        .spaces
+                        .iter()
+                        .filter(|sp| sp.profile_id == p.key)
+                        .map(|sp| sp.id)
+                        .collect();
+                    SettingsProfile {
+                        key: p.key.clone(),
+                        name: p.name.clone(),
+                        is_default: p.key == browser.default_profile_key || p.key == "Default",
+                        active: active_profile_key.as_deref() == Some(p.key.as_str()),
+                        space_ids,
+                    }
+                })
+                .collect();
+            (spaces, profiles)
         });
         let active_space_name = spaces
             .iter()
             .find(|s| s.active)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "Space".to_string());
+        let active_profile_name = profiles
+            .iter()
+            .find(|p| p.active)
+            .map(|p| p.name.clone())
+            .or_else(|| spaces.iter().find(|s| s.active).map(|s| s.profile_name.clone()))
+            .unwrap_or_else(|| "Default".to_string());
         Self {
             island,
             has_top_bar,
             spaces,
+            profiles,
             active_space_name,
+            active_profile_name,
             sidebar_collapsed: state.sidebar_collapsed,
             sidebar_autohide: state.sidebar_autohide,
             sidebar_url_bar: state.sidebar_url_bar,
             front: front_tab(state),
             page_engine: state.page_engine,
             saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
+            browser_settings: state.browser_settings.clone(),
             about: AboutModel::capture(state),
         }
     }
@@ -465,6 +541,8 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Switch)
+        .press_scale(0.95)
+        .pressed(|s| s.opacity(0.8))
         .label(label)
         .selected(on)
         .on_press(on_toggle)
@@ -532,7 +610,7 @@ fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El
     } else if chosen {
         shell.cursor(Cursor::Pointer).on_press(on_press)
     } else {
-        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).pressed(move |s| s.fill(pane_press(&c)).scale(0.99)).on_press(on_press)
+        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c))).on_press(on_press)
     };
     shell.animate_look(motion::SNAPPY).child(body)
 }
@@ -748,6 +826,60 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
     }
 }
 
+fn send_setting(host: &Rc<Host>, key: &'static str, value: impl Into<String>) {
+    host.request(RootRequest::BrowserSettingAction { key: key.to_string(), value: value.into() });
+}
+
+fn bool_setting_row(craft: &Craft, title: &str, detail: &str, on: bool, key: &'static str, host: &Rc<Host>) -> El {
+    let h = host.clone();
+    let next = if on { "false" } else { "true" };
+    setting_row(title, detail, switch(craft, on, title, move |_| send_setting(&h, key, next)).key(format!("settings-toggle-{key}")))
+}
+
+fn compact_download_path(path: &str) -> String {
+    if path.is_empty() {
+        return "~/Downloads".to_string();
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && let Some(rest) = path.strip_prefix(&home)
+    {
+        return if rest.is_empty() { "~".to_string() } else { format!("~{rest}") };
+    }
+    path.to_string()
+}
+
+fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, setting_key: &'static str, host: &Rc<Host>) -> El {
+    let c = *craft;
+    let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
+    for (value, label) in options {
+        let chosen = value == active;
+        let h = host.clone();
+        let pill = row()
+            .key(format!("{key_prefix}-{value}"))
+            .height(24.0)
+            .padding_xy(if N > 3 { 8.0 } else { 10.0 }, 0.0)
+            .radius(6.5)
+            .squircle()
+            .align(Align::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Radio)
+            .label(label)
+            .selected(chosen)
+            .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
+        let pill = if chosen {
+            raised(pill, craft)
+        } else {
+            pill.hover(move |s| s.fill(c.wash.rest))
+                .press_scale(0.97).pressed(move |s| s.fill(c.wash.hover))
+                .animate_look(motion::SNAPPY)
+                .on_press(move |_| send_setting(&h, setting_key, value))
+        };
+        bar = bar.child(pill);
+    }
+    bar
+}
+
 fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
     // A layout card's own padding is 9 a side.
@@ -815,9 +947,8 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, false, in_sidebar, name, preview_width)).child(caption);
         choice_card(&craft, &format!("{title} URL bar"), chosen, true, body, move |_| {
             if change_mode {
-                pick.request(RootRequest::ToggleSidebarUrlBar);
-            }
-            if in_sidebar && collapsed {
+                pick.request(RootRequest::Command(Command::ToggleUrlBarPlacement));
+            } else if in_sidebar && collapsed {
                 pick.request(RootRequest::Command(Command::ToggleSidebar));
             }
         })
@@ -849,7 +980,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
         .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
 
-    let (overview, downloads, history) = (host.clone(), host.clone(), host.clone());
+    let (overview, downloads, history, extensions) = (host.clone(), host.clone(), host.clone(), host.clone());
     let jumps = rows(
         &craft,
         ICON_ROW_TEXT,
@@ -863,9 +994,73 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             link_row(&craft, ph::HISTORY, "History", "Search and reopen pages you have visited.", Chord::glyphs(Command::History), Mark::Caret, move |_| {
                 history.request(RootRequest::Command(Command::History))
             }),
+            link_row(&craft, ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", None, Mark::Caret, move |_| {
+                extensions.request(RootRequest::NavigateChromeUrl("tangent://extensions".to_string()))
+            }),
         ],
     );
     let jumps = group(Some("Jump To"), jumps, None).key("settings-general-jumps");
+
+    let bs = &model.browser_settings;
+    let default_browser_trailing = if bs.is_default_browser {
+        active_pill(cx.theme())
+    } else {
+        let h = host.clone();
+        push_button(&craft, Weight::Raised, 28.0, button_label("Make Default"))
+            .key("settings-make-default-browser")
+            .label("Set Tangent as Default Browser")
+            .on_press(move |_| send_setting(&h, "set_default_browser", "true"))
+    };
+    let default_browser_row = setting_row(
+        "Default Browser",
+        if bs.is_default_browser { "Tangent is your default browser on macOS." } else { "Open links from other apps directly in Tangent." },
+        default_browser_trailing,
+    );
+    let startup_row = setting_row(
+        "On Startup",
+        "Choose what Tangent shows when you launch a fresh session.",
+        segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
+    );
+    let startup_group = group(Some("Startup & System"), rows(&craft, 14.0, [default_browser_row, startup_row]), None).key("settings-general-startup");
+
+    let choose_dl = host.clone();
+    let dl_path = compact_download_path(&bs.download_dir);
+    let download_dir_row = setting_row(
+        "Download Location",
+        "Where downloaded files are saved for this profile.",
+        row()
+            .gap(10.0)
+            .align(Align::Center)
+            .child(text(dl_path).font(Font::Mono).font_size(11.5).ink(Ink::Quiet).max_width(if plan.two_up { 240.0 } else { 150.0 }).truncate())
+            .child(
+                push_button(&craft, Weight::Quiet, 28.0, button_label("Change…"))
+                    .key("settings-choose-download-dir")
+                    .label("Change download folder")
+                    .on_press(move |_| send_setting(&choose_dl, "choose_download_dir", "")),
+            ),
+    );
+    let prompt_dl_row = bool_setting_row(
+        &craft,
+        "Ask Where to Save Each File",
+        "Show a macOS save sheet before downloading files.",
+        bs.prompt_for_download,
+        "prompt_for_download",
+        host,
+    );
+    let zoom_active = bs.default_zoom_percent.to_string();
+    let zoom_row = setting_row(
+        "Default Page Zoom",
+        "Scale applied to web pages that do not have a custom zoom.",
+        segmented_pills(
+            &craft,
+            [("75", "75%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("125", "125%"), ("150", "150%")],
+            &zoom_active,
+            "settings-zoom",
+            "default_zoom_percent",
+            host,
+        ),
+    );
+    let browsing_group = group(Some("Downloads & Page Defaults"), rows(&craft, 14.0, [download_dir_row, prompt_dl_row, zoom_row]), None).key("settings-general-browsing");
 
     column()
         .fill_width()
@@ -873,6 +1068,247 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .child(group(Some("Sidebar"), layouts, None))
         .child(group(Some("URL Bar"), url_bar_modes, None))
         .child(pair(plan, controls, jumps))
+        .child(startup_group)
+        .child(browsing_group)
+}
+
+// --- Search ---------------------------------------------------------------
+
+/// Bundled site marks. Listing providers must never contact any of them.
+pub(super) fn engine_icon(engine: &crate::state::SearchEngineOption) -> El {
+    macro_rules! marks {
+        ($($slug:literal),+) => {
+            thread_local! {
+                static MARKS: [(&'static str, Option<Bitmap>); 10] = [
+                    $((concat!("curated:", $slug), Bitmap::from_png(
+                        include_bytes!(concat!("../../assets/search/", $slug, ".png"))
+                    ).ok())),+
+                ];
+            }
+        };
+    }
+    marks!("google", "duckduckgo", "kagi", "brave", "perplexity", "bing", "ecosia", "startpage", "qwant", "yahoo");
+    let mark = MARKS.with(|marks| marks.iter().find(|(id, _)| *id == engine.id).and_then(|(_, bitmap)| bitmap.clone()));
+    let content = match mark {
+        Some(bitmap) => image(&bitmap).size(20., 20.),
+        None => text(engine.name.chars().next().unwrap_or('?').to_uppercase().to_string()).font_size(14.).weight(600.).ink(Paint::black(0.8)),
+    };
+    row().size(30., 30.).shrink(0.).align(Align::Center).justify(Justify::Center)
+        .radius(9.).squircle().fill(Paint::white(0.96)).border(1., Paint::black(0.06))
+        .child(content).decorative()
+}
+
+fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let c = craft;
+    let bs = &model.browser_settings;
+
+    let adding = cx.component("settings-search", |cx| cx.state("adding", || false));
+    let draft_name = cx.component("settings-search", |cx| cx.state("draft-name", String::new));
+    let draft_keyword = cx.component("settings-search", |cx| cx.state("draft-keyword", String::new));
+    let draft_url = cx.component("settings-search", |cx| cx.state("draft-url", String::new));
+    let is_adding = adding.get(cx);
+
+    let active_engine_name = bs
+        .search_engines
+        .iter()
+        .find(|e| e.is_default || e.id == bs.default_search_engine_id)
+        .map(|e| e.name.as_str())
+        .unwrap_or("No default engine");
+
+    let summary = column()
+        .grow()
+        .min_width(0.0)
+        .gap(2.0)
+        .child(text(format!("Default: {active_engine_name}")).font_size(13.5).weight(600.0).ink(Ink::Primary))
+        .child(text(format!("Applies to “{}” profile's address bar, Landing and Command Bar.", model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
+
+    let add_btn = push_button(
+        &craft,
+        Weight::Raised,
+        30.0,
+        row().gap(6.0).align(Align::Center).child(mark(Mark::Plus, 12.0, Ink::Primary)).child(button_label("Add Search Engine")),
+    )
+    .key("settings-add-search-engine")
+    .label("Add custom search engine")
+    .on_press(move |act| {
+        draft_name.set(act, String::new());
+        draft_keyword.set(act, String::new());
+        draft_url.set(act, String::new());
+        adding.set(act, true);
+        act.focus_key(NEW_ENGINE_NAME_KEY);
+    });
+
+    let header_bar = row().fill_width().gap(12.0).align(Align::Center).child(summary).child(add_btn);
+    let mut col = column().fill_width().gap(GROUP_GAP).child(header_bar);
+
+    if is_adding {
+        let name_val = draft_name.get(cx);
+        let kw_val = draft_keyword.get(cx);
+        let url_val = draft_url.get(cx);
+        let url_valid = !name_val.trim().is_empty()
+            && (url_val.contains("%s") || url_val.contains("{searchTerms}"))
+            && (url_val.trim().starts_with("https://") || url_val.trim().starts_with("http://"));
+
+        let field_box = |state: State<String>, key: &'static str, placeholder: &'static str, label: &'static str| {
+            row()
+                .fill_width()
+                .height(34.0)
+                .padding_xy(11.0, 0.0)
+                .radius(9.0)
+                .squircle()
+                .align(Align::Center)
+                .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
+                .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                .border_place(BorderPlace::Inside)
+                .child(
+                    field(state)
+                        .key(key)
+                        .grow()
+                        .font_size(13.0)
+                        .focus_ring(false)
+                        .placeholder(placeholder)
+                        .label(label)
+                        .on_key(move |act, press| {
+                            if press.key == Key::Escape {
+                                adding.set(act, false);
+                                act.blur();
+                                Handled::Yes
+                            } else {
+                                Handled::No
+                            }
+                        }),
+                )
+        };
+
+        let submit_host = host.clone();
+        let save_name = name_val.clone();
+        let save_kw = kw_val.clone();
+        let save_url = url_val.clone();
+        let save_btn = push_button(&craft, Weight::Raised, 30.0, button_label("Add & Set Default"))
+            .key("settings-search-engine-submit")
+            .label("Add custom search engine")
+            .opacity(if url_valid { 1.0 } else { 0.45 })
+            .on_press(move |act| {
+                if !url_valid {
+                    return;
+                }
+                let payload = serde_json::json!({
+                    "name": save_name.trim(),
+                    "keyword": save_kw.trim(),
+                    "url": save_url.trim(),
+                })
+                .to_string();
+                send_setting(&submit_host, "add_search_engine", payload);
+                adding.set(act, false);
+                draft_name.set(act, String::new());
+                draft_keyword.set(act, String::new());
+                draft_url.set(act, String::new());
+                act.blur();
+            });
+        let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
+            .key("settings-search-engine-cancel")
+            .label("Cancel")
+            .on_press(move |act| {
+                adding.set(act, false);
+                act.blur();
+            });
+
+        let creator = glass(
+            column()
+                .key("settings-search-engine-creator")
+                .fill_width()
+                .padding_xy(15.0, 14.0)
+                .gap(10.0)
+                .radius(14.0)
+                .squircle()
+                .child(text("Custom Search Engine").font_size(13.0).weight(600.0).ink(Ink::Primary))
+                .child(
+                    row()
+                        .fill_width()
+                        .gap(10.0)
+                        .child(field_box(draft_name, NEW_ENGINE_NAME_KEY, "Name (e.g. Marginalia)", "Search engine name").grow())
+                        .child(field_box(draft_keyword, NEW_ENGINE_KEYWORD_KEY, "Keyword (e.g. m)", "Search engine keyword").width(180.0)),
+                )
+                .child(field_box(draft_url, NEW_ENGINE_URL_KEY, "https://example.com/search?q=%s", "Search URL with %s"))
+                .child(
+                    row()
+                        .fill_width()
+                        .align(Align::Center)
+                        .gap(8.0)
+                        .child(text("Use %s where the search query goes.").font_size(11.5).ink(Ink::Faint).grow())
+                        .child(cancel_btn)
+                        .child(save_btn),
+                ),
+            &craft,
+        );
+        col = col.child(creator);
+    }
+
+    let engine_rows: Vec<El> = bs
+        .search_engines
+        .iter()
+        .map(|engine| {
+            let chosen = engine.is_default || engine.id == bs.default_search_engine_id;
+            let select_host = host.clone();
+            let select_id = engine.id.clone();
+            let mut trailing = row().gap(8.0).align(Align::Center);
+            if chosen {
+                trailing = trailing.child(flat_tag_pill("Default", c.dark));
+            } else if engine.is_custom {
+                let rm_host = host.clone();
+                let rm_id = engine.id.clone();
+                trailing = trailing.child(
+                    push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
+                        .key(format!("settings-remove-engine-{}", engine.id))
+                        .label(format!("Remove {}", engine.name))
+                        .on_press(move |_| send_setting(&rm_host, "remove_search_engine", rm_id.clone())),
+                );
+            }
+            trailing = trailing.child(choice_mark(chosen));
+
+            let mut r = row()
+                .key(format!("settings-engine-row-{}", engine.id))
+                .fill_width()
+                .min_height(52.0)
+                .padding_xy(14.0, 10.0)
+                .gap(12.0)
+                .align(Align::Center)
+                .cursor(Cursor::Pointer)
+                .role(Role::Radio)
+                .label(format!("Use {} as default search engine", engine.name))
+                .selected(chosen)
+                .child(engine_icon(engine))
+                .child(row_text(&engine.name, &engine.url_hint))
+                .child(trailing);
+            // A legacy plain template may be missing the provider's
+            // suggestion URL. Re-selecting its curated row refreshes it.
+            if !chosen || (!bs.search_suggest_available && engine.id.starts_with("curated:")) {
+                r = r
+                    .hover(move |s| s.fill(c.wash.rest))
+                    .pressed(move |s| s.fill(c.wash.hover))
+                    .animate_look(motion::SNAPPY)
+                    .on_press(move |_| send_setting(&select_host, "default_search_engine", select_id.clone()));
+            }
+            r
+        })
+        .collect();
+
+    let suggest_row = if bs.search_suggest_available {
+        bool_setting_row(
+            &craft,
+            "Search Suggestions",
+            &format!("Send what you type to your default engine ({active_engine_name}) for live suggestions. Turn off to keep completions on this device."),
+            bs.search_suggest_enabled,
+            "search_suggest_enabled",
+            host,
+        )
+    } else {
+        setting_row("Search Suggestions", &format!("{active_engine_name} has no compatible suggestion URL. Completions stay on this device."), el())
+    };
+
+    col.child(group(None, rows(&craft, 14.0, [suggest_row]), None))
+        .child(group(Some("Default Search Engine"), rows(&craft, 56.0, engine_rows), None))
 }
 
 // --- Spaces ---------------------------------------------------------------
@@ -953,7 +1389,7 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
     let shell = if space.active {
         raised(shell, craft)
     } else {
-        glass(shell, craft).hover(move |s| s.fill(pane_hover(&c))).pressed(move |s| s.fill(pane_press(&c)).scale(0.99))
+        glass(shell, craft).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c)))
     };
     let trailing = if space.active { active_pill(cx.theme()) } else { mark(Mark::Caret, 13.0, Ink::Faint) };
     shell
@@ -1002,6 +1438,483 @@ fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> 
         .gap(18.0)
         .child(actions)
         .child(group(None, cards, Some("Choosing a space switches this window to it. Each space keeps its own tabs and theme, in the profile it names.")))
+}
+
+// --- Profiles -------------------------------------------------------------
+
+fn profile_badge_avatar(profile_name: &str, dark: bool) -> El {
+    let hue = profile_pill_hue(profile_name);
+    let fill = if dark {
+        Paint::Raw(Oklch::new(0.74, 0.13, hue), 0.22)
+    } else {
+        Paint::Raw(Oklch::new(0.55, 0.15, hue), 0.16)
+    };
+    let ink = if dark {
+        Paint::Raw(Oklch::new(0.88, 0.08, hue), 0.95)
+    } else {
+        Paint::Raw(Oklch::new(0.36, 0.11, hue), 0.95)
+    };
+    row()
+        .size(38.0, 38.0)
+        .radius(19.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .fill(fill)
+        .child(ico(ph::PROFILE, 18.0, ink))
+        .decorative()
+}
+
+fn flat_tag_pill(label: &str, dark: bool) -> El {
+    row()
+        .height(20.0)
+        .padding_xy(8.0, 0.0)
+        .radius(10.0)
+        .align(Align::Center)
+        .fill(if dark { Paint::white(0.08) } else { Paint::black(0.06) })
+        .child(text(label.to_string()).font_size(11.0).weight(550.0).ink(Ink::Quiet))
+        .decorative()
+}
+
+fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let c = craft;
+
+    let creating = cx.component("settings-profiles", |cx| cx.state("creating", || false));
+    let new_name = cx.component("settings-profiles", |cx| cx.state("new-name", String::new));
+    let renaming_key = cx.component("settings-profiles", |cx| cx.state("renaming-key", || Option::<String>::None));
+    let rename_draft = cx.component("settings-profiles", |cx| cx.state("rename-draft", String::new));
+
+    let is_creating = creating.get(cx);
+    let active_rename = renaming_key.get(cx);
+
+    let new_profile_btn = push_button(
+        &craft,
+        Weight::Raised,
+        30.0,
+        row()
+            .gap(6.0)
+            .align(Align::Center)
+            .child(mark(Mark::Plus, 12.0, Ink::Primary))
+            .child(button_label("New Profile")),
+    )
+    .key("settings-new-profile")
+    .label("New Profile")
+    .on_press(move |act| {
+        renaming_key.set(act, None);
+        new_name.set(act, String::new());
+        creating.set(act, true);
+        act.focus_key(NEW_PROFILE_FIELD_KEY);
+    });
+
+    let summary = column()
+        .grow()
+        .min_width(0.0)
+        .gap(2.0)
+        .child(text(counted(model.profiles.len(), "Profile", "Profiles")).font_size(13.5).weight(600.0).ink(Ink::Primary))
+        .child(text(format!("This space uses “{}”.", model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
+
+    let actions = row()
+        .key("settings-profiles-actions")
+        .fill_width()
+        .gap(12.0)
+        .align(Align::Center)
+        .child(summary)
+        .child(new_profile_btn);
+
+    let mut stack_col = column().fill_width().gap(18.0).child(actions);
+
+    if is_creating {
+        let submit_host = host.clone();
+        let submit_enter = host.clone();
+        let input_shell = row()
+            .grow()
+            .min_width(0.0)
+            .height(34.0)
+            .padding_xy(11.0, 0.0)
+            .radius(9.0)
+            .squircle()
+            .align(Align::Center)
+            .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
+            .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+            .border_place(BorderPlace::Inside)
+            .child(
+                field(new_name)
+                    .key(NEW_PROFILE_FIELD_KEY)
+                    .grow()
+                    .font_size(13.0)
+                    .focus_ring(false)
+                    .placeholder("Profile name (e.g. Work, Personal, Studio)…")
+                    .label("New profile name")
+                    .on_submit(move |act| {
+                        let trimmed = new_name.get(act).trim().to_string();
+                        if !trimmed.is_empty() {
+                            submit_enter.request(RootRequest::ProfileAction(ProfileActionRequest::Create { name: trimmed }));
+                            creating.set(act, false);
+                            new_name.set(act, String::new());
+                            act.blur();
+                        }
+                    })
+                    .on_key(move |act, press| {
+                        if press.key == Key::Escape {
+                            creating.set(act, false);
+                            new_name.set(act, String::new());
+                            act.blur();
+                            Handled::Yes
+                        } else {
+                            Handled::No
+                        }
+                    }),
+            );
+        let current_new = new_name.get(cx);
+        let can_create = !current_new.trim().is_empty();
+        let create_btn = push_button(&craft, Weight::Raised, 30.0, button_label("Create"))
+            .key("settings-profile-create-submit")
+            .label("Create Profile")
+            .opacity(if can_create { 1.0 } else { 0.45 })
+            .on_press(move |act| {
+                let trimmed = current_new.trim().to_string();
+                if !trimmed.is_empty() {
+                    submit_host.request(RootRequest::ProfileAction(ProfileActionRequest::Create { name: trimmed }));
+                    creating.set(act, false);
+                    new_name.set(act, String::new());
+                    act.blur();
+                }
+            });
+        let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
+            .key("settings-profile-create-cancel")
+            .label("Cancel")
+            .on_press(move |act| {
+                creating.set(act, false);
+                new_name.set(act, String::new());
+                act.blur();
+            });
+        let creator_card = glass(
+            row()
+                .key("settings-profile-creator")
+                .fill_width()
+                .padding_xy(14.0, 12.0)
+                .gap(10.0)
+                .radius(14.0)
+                .squircle()
+                .align(Align::Center)
+                .child(input_shell)
+                .child(create_btn)
+                .child(cancel_btn),
+            &craft,
+        );
+        stack_col = stack_col.child(creator_card);
+    }
+
+    let profile_cards: Vec<El> = model
+        .profiles
+        .iter()
+        .map(|profile| {
+            let bound_spaces: Vec<&SettingsSpace> = profile
+                .space_ids
+                .iter()
+                .filter_map(|sid| model.spaces.iter().find(|s| &s.id == sid))
+                .collect();
+            let is_renaming = active_rename.as_deref() == Some(profile.key.as_str());
+            let can_delete = !profile.is_default && bound_spaces.is_empty() && model.profiles.len() > 1;
+
+            let header_row = if is_renaming {
+                let save_host = host.clone();
+                let enter_host = host.clone();
+                let key_save = profile.key.clone();
+                let key_enter = profile.key.clone();
+                let draft_val = rename_draft.get(cx);
+                let can_save = !draft_val.trim().is_empty();
+                let input_shell = row()
+                    .grow()
+                    .min_width(0.0)
+                    .height(32.0)
+                    .padding_xy(10.0, 0.0)
+                    .radius(8.0)
+                    .squircle()
+                    .align(Align::Center)
+                    .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
+                    .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                    .border_place(BorderPlace::Inside)
+                    .child(
+                        field(rename_draft)
+                            .key(RENAME_PROFILE_FIELD_KEY)
+                            .grow()
+                            .font_size(13.0)
+                            .focus_ring(false)
+                            .placeholder("Profile name")
+                            .label(format!("Rename {}", profile.name))
+                            .on_submit(move |act| {
+                                let trimmed = rename_draft.get(act).trim().to_string();
+                                if !trimmed.is_empty() {
+                                    enter_host.request(RootRequest::ProfileAction(ProfileActionRequest::Rename {
+                                        profile_key: key_enter.clone(),
+                                        name: trimmed,
+                                    }));
+                                    renaming_key.set(act, None);
+                                    act.blur();
+                                }
+                            })
+                            .on_key(move |act, press| {
+                                if press.key == Key::Escape {
+                                    renaming_key.set(act, None);
+                                    act.blur();
+                                    Handled::Yes
+                                } else {
+                                    Handled::No
+                                }
+                            }),
+                    );
+                let save_btn = push_button(&craft, Weight::Raised, 28.0, button_label("Save"))
+                    .key(format!("settings-profile-save-{}", profile.key))
+                    .label("Save name")
+                    .opacity(if can_save { 1.0 } else { 0.45 })
+                    .on_press(move |act| {
+                        let trimmed = draft_val.trim().to_string();
+                        if !trimmed.is_empty() {
+                            save_host.request(RootRequest::ProfileAction(ProfileActionRequest::Rename {
+                                profile_key: key_save.clone(),
+                                name: trimmed,
+                            }));
+                            renaming_key.set(act, None);
+                            act.blur();
+                        }
+                    });
+                let cancel_btn = push_button(&craft, Weight::Quiet, 28.0, button_label("Cancel"))
+                    .key(format!("settings-profile-cancel-{}", profile.key))
+                    .label("Cancel rename")
+                    .on_press(move |act| {
+                        renaming_key.set(act, None);
+                        act.blur();
+                    });
+                row()
+                    .fill_width()
+                    .gap(10.0)
+                    .align(Align::Center)
+                    .child(profile_badge_avatar(&profile.name, c.dark))
+                    .child(input_shell)
+                    .child(save_btn)
+                    .child(cancel_btn)
+            } else {
+                let mut badges = row().gap(6.0).align(Align::Center);
+                if profile.active {
+                    badges = badges.child(active_pill(cx.theme()));
+                }
+                if profile.is_default {
+                    badges = badges.child(flat_tag_pill("Default", c.dark));
+                }
+                let space_note = if bound_spaces.is_empty() {
+                    "No spaces assigned".to_string()
+                } else {
+                    counted(bound_spaces.len(), "space", "spaces")
+                };
+                let info = column()
+                    .grow()
+                    .min_width(0.0)
+                    .gap(4.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .child(text(profile.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
+                            .child(badges),
+                    )
+                    .child(text(space_note).font_size(12.0).ink(Ink::Faint));
+
+                let rename_key = profile.key.clone();
+                let rename_seed = profile.name.clone();
+                let rename_btn = push_button(&craft, Weight::Quiet, 28.0, button_label("Rename"))
+                    .key(format!("settings-profile-rename-{}", profile.key))
+                    .label(format!("Rename {}", profile.name))
+                    .on_press(move |act| {
+                        creating.set(act, false);
+                        rename_draft.set(act, rename_seed.clone());
+                        renaming_key.set(act, Some(rename_key.clone()));
+                        act.focus_key(RENAME_PROFILE_FIELD_KEY);
+                    });
+
+                let mut controls = row().gap(6.0).align(Align::Center).child(rename_btn);
+                if can_delete {
+                    let del_host = host.clone();
+                    let del_key = profile.key.clone();
+                    controls = controls.child(
+                        push_button(&craft, Weight::Quiet, 28.0, button_label("Delete"))
+                            .key(format!("settings-profile-delete-{}", profile.key))
+                            .label(format!("Delete {}", profile.name))
+                            .on_press(move |_| {
+                                del_host.request(RootRequest::ProfileAction(ProfileActionRequest::Delete {
+                                    profile_key: del_key.clone(),
+                                }));
+                            }),
+                    );
+                }
+
+                row()
+                    .fill_width()
+                    .gap(12.0)
+                    .align(Align::Center)
+                    .child(profile_badge_avatar(&profile.name, c.dark))
+                    .child(info)
+                    .child(controls)
+            };
+
+            let mut card = column()
+                .key(format!("settings-profile-card-{}", profile.key))
+                .fill_width()
+                .padding_xy(15.0, 14.0)
+                .gap(11.0)
+                .radius(14.0)
+                .squircle()
+                .child(header_row);
+
+            if !bound_spaces.is_empty() {
+                let space_chips = row().fill_width().wrap().gap(6.0).children(bound_spaces.into_iter().map(|sp| {
+                    let switch_host = host.clone();
+                    let sid = sp.id;
+                    row()
+                        .key(format!("settings-profile-space-{}", sp.id))
+                        .height(26.0)
+                        .padding_sides([5.0, 0.0, 9.0, 0.0])
+                        .gap(6.0)
+                        .radius(8.0)
+                        .squircle()
+                        .align(Align::Center)
+                        .fill(if c.dark { Paint::white(0.06) } else { Paint::black(0.05) })
+                        .hover(move |s| s.fill(if c.dark { Paint::white(0.11) } else { Paint::black(0.09) }))
+                        .press_scale(0.97).pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.13) }))
+                        .animate_look(motion::SNAPPY)
+                        .cursor(Cursor::Pointer)
+                        .role(Role::Button)
+                        .label(format!("Switch to {}", sp.name))
+                        .on_press(move |_| switch_host.request(RootRequest::SwitchSpace(sid)))
+                        .child(space_tile(&craft, sp, 16.0))
+                        .child(text(sp.name.clone()).font_size(12.0).weight(500.0).ink(Ink::Primary))
+                }));
+                card = card
+                    .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], c.rule()).decorative())
+                    .child(space_chips);
+            }
+
+            if profile.active {
+                raised(card, &craft)
+            } else {
+                glass(card, &craft)
+            }
+        })
+        .collect();
+
+    stack_col = stack_col.child(group(
+        None,
+        column().fill_width().gap(10.0).children(profile_cards),
+        Some("Each profile keeps separate cookies, logins, bookmarks, history and extensions. Non-default profiles with no assigned spaces can be deleted here."),
+    ));
+
+    if !model.spaces.is_empty() && model.profiles.len() > 1 {
+        let assignment_rows: Vec<El> = model
+            .spaces
+            .iter()
+            .map(|sp| {
+                let pills = row().wrap().gap(5.0).align(Align::Center).children(model.profiles.iter().map(|prof| {
+                    let chosen = sp.profile_key == prof.key;
+                    let rebind_host = host.clone();
+                    let sid = sp.id;
+                    let pkey = prof.key.clone();
+                    let hue = profile_pill_hue(&prof.name);
+                    let active_fill = if c.dark {
+                        Paint::Raw(Oklch::new(0.74, 0.13, hue), 0.24)
+                    } else {
+                        Paint::Raw(Oklch::new(0.55, 0.15, hue), 0.18)
+                    };
+                    let active_ink = if c.dark {
+                        Paint::Raw(Oklch::new(0.90, 0.08, hue), 0.96)
+                    } else {
+                        Paint::Raw(Oklch::new(0.32, 0.12, hue), 0.96)
+                    };
+                    let mut pill = row()
+                        .key(format!("settings-assign-{}-{}", sp.id, prof.key))
+                        .height(24.0)
+                        .padding_xy(9.0, 0.0)
+                        .radius(12.0)
+                        .align(Align::Center)
+                        .fill(if chosen {
+                            active_fill
+                        } else if c.dark {
+                            Paint::white(0.05)
+                        } else {
+                            Paint::black(0.04)
+                        })
+                        .cursor(Cursor::Pointer)
+                        .role(Role::Button)
+                        .label(format!("Assign {} to {}", sp.name, prof.name))
+                        .selected(chosen)
+                        .child(
+                            text(prof.name.clone())
+                                .font_size(11.5)
+                                .weight(550.0)
+                                .ink(if chosen { active_ink } else { Paint::Ink(Ink::Quiet) }),
+                        );
+                    if !chosen {
+                        pill = pill
+                            .hover(move |s| s.fill(if c.dark { Paint::white(0.10) } else { Paint::black(0.08) }))
+                            .press_scale(0.96).pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.12) }))
+                            .animate_look(motion::SNAPPY)
+                            .on_press(move |_| {
+                                rebind_host.request(RootRequest::ProfileAction(ProfileActionRequest::SetSpaceProfile {
+                                    space_id: sid,
+                                    profile_key: pkey.clone(),
+                                }));
+                            });
+                    }
+                    pill
+                }));
+                let space_label = row()
+                    .gap(10.0)
+                    .align(Align::Center)
+                    .min_width(140.0)
+                    .child(space_tile(&craft, sp, 26.0))
+                    .child(text(sp.name.clone()).font_size(13.0).weight(550.0).ink(Ink::Primary).truncate());
+                if plan.measure >= 560.0 {
+                    row()
+                        .fill_width()
+                        .padding_xy(16.0, 11.0)
+                        .gap(12.0)
+                        .align(Align::Center)
+                        .child(space_label.grow())
+                        .child(pills)
+                } else {
+                    column()
+                        .fill_width()
+                        .padding_xy(16.0, 11.0)
+                        .gap(8.0)
+                        .child(space_label)
+                        .child(pills)
+                }
+            })
+            .collect();
+        stack_col = stack_col.child(group(
+            Some("Space Assignments"),
+            rows(&craft, 16.0, assignment_rows),
+            Some("Choose which profile backs each space. Changing a space’s profile moves it into that profile’s cookies and extensions."),
+        ));
+    }
+
+    let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
+        let open = host.clone();
+        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
+    };
+    let across = if plan.two_up { 2 } else { 1 };
+    stack_col.child(group(
+        Some("Active Profile Data"),
+        grid(
+            plan,
+            across,
+            [
+                page(ph::PASSWORDS, "Passwords & Autofill", "Saved passwords and payment methods for this profile.", "chrome://password-manager"),
+                page(ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", "chrome://extensions"),
+                page(ph::CLEAR, "Clear Browsing Data", "Delete cookies, cache and history for this profile.", "chrome://settings/clearBrowserData"),
+            ],
+        ),
+        Some("These pages open for the profile backing your current space."),
+    ))
 }
 
 // --- Shortcuts ------------------------------------------------------------
@@ -1077,6 +1990,7 @@ fn shortcuts_body(cx: &Cx, plan: &Plan) -> El {
         [
             chromium("New Tab", "⌘T"),
             chromium("Open Location", "⌘L"),
+            bound(Command::CopyCurrentUrl),
             chromium("Reload Page", "⌘R"),
             chromium("Find in Page", "⌘F"),
             bound(Command::History),
@@ -1101,7 +2015,7 @@ fn shortcuts_body(cx: &Cx, plan: &Plan) -> El {
     let chrome = shortcut_group(
         &craft,
         "Chrome",
-        [bound(Command::ToggleSidebar), bound(Command::Downloads), chromium("Settings", "⌘,"), chromium("Developer Tools", "⌥⌘I")],
+        [bound(Command::ToggleSidebar), bound(Command::ToggleUrlBarPlacement), bound(Command::Downloads), chromium("Settings", "⌘,"), chromium("Developer Tools", "⌥⌘I")],
     );
     // Two columns of near equal length (nine rows and ten), so every key is
     // on one screen; down one column in reading order on a narrow page.
@@ -1145,20 +2059,12 @@ fn fact_value(value: impl Into<String>) -> El {
     text(value).font_size(12.5).weight(500.0).ink(Ink::Quiet).truncate()
 }
 
-fn engines_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
-    // The page the engine command acts on, if the tab in front is one.
-    // Settings itself is Tangent's own page, which neither engine draws.
-    let (page, web) = match &model.front {
-        FrontTab::Page { host, web } => (Some(host.as_str()), *web),
-        FrontTab::Settings { .. } => (None, false),
-    };
-    let on_webkit = page.is_some() && model.page_engine == PageEngine::WebKit;
-    let engine = |name: &str, short: &str, standing: &str, icon: &str, about: &str, traits: [&str; 3], webkit: bool| {
-        let drawing = page.is_some() && on_webkit == webkit;
-        // The toggle is the engine command itself; it only takes a tab to
-        // WebKit from an http(s) page, so only then is that card live.
-        let reachable = page.is_some() && (drawing || !webkit || web);
+    let bs = &model.browser_settings;
+    let dark = craft.dark;
+
+    let engine_card = |key_id: &'static str, name: &str, standing: &str, icon: &str, about: &str, traits: [&str; 3], badge: El, footer_line: String, active_dot: bool| {
         let head = row()
             .fill_width()
             .gap(12.0)
@@ -1172,123 +2078,251 @@ fn engines_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                     .child(text(name).font_size(15.0).weight(600.0).ink(Ink::Primary).truncate())
                     .child(text(standing).font_size(12.0).ink(Ink::Faint).truncate()),
             )
-            .child(choice_mark(drawing));
-        let state = |live: bool, line: String, strong: bool| {
-            row()
-                .grow()
-                .min_width(0.0)
-                .gap(7.0)
-                .align(Align::Center)
-                .child(live_dot(&craft, live))
-                .child(text(line).font_size(12.0).weight(if strong { 550.0 } else { 450.0 }).ink(if strong { Ink::Primary } else { Ink::Faint }).truncate())
-        };
-        let idle = if page.is_some() { "Standing by" } else { "For web pages" };
-        let status = if drawing {
-            row().fill_width().min_height(26.0).align(Align::Center).child(state(true, format!("Drawing {}", page.unwrap_or_default()), true))
-        } else if reachable {
-            // The card is the control; this says what its press does.
-            let action = raised(row().height(26.0).padding_sides([11.0, 0.0, 7.0, 0.0]).gap(3.0).radius(13.0).align(Align::Center), &craft)
-                .child(text(format!("Switch to {short}")).font_size(12.0).weight(550.0).ink(Ink::Primary))
-                .child(mark(Mark::Caret, 11.0, Ink::Quiet))
-                .decorative();
-            row().fill_width().min_height(26.0).gap(10.0).align(Align::Center).child(state(false, idle.to_string(), false)).child(action)
-        } else {
-            row().fill_width().min_height(26.0).align(Align::Center).child(state(false, idle.to_string(), false))
-        };
-        // The two cards stand the same height, and each sets its status on
-        // its foot: the room a shorter one has left goes above its rule.
+            .child(badge);
+        let footer = row()
+            .fill_width()
+            .min_height(24.0)
+            .gap(7.0)
+            .align(Align::Center)
+            .child(live_dot(&craft, active_dot))
+            .child(text(footer_line).font_size(12.0).weight(500.0).ink(Ink::Quiet).truncate());
         let body = column()
             .fill_width()
             .grow()
             .shrink(0.0)
-            .padding_sides([6.0, 5.0, 6.0, 4.0])
-            .gap(13.0)
+            .padding_sides([15.0, 14.0, 15.0, 13.0])
+            .gap(12.0)
             .child(head)
             .child(text(about).font_size(12.5).line_height(1.42).ink(Ink::Quiet).wrap())
-            .child(row().fill_width().gap(6.0).wrap().children(traits.into_iter().map(|name| trait_chip(&craft, name))))
+            .child(row().fill_width().gap(6.0).wrap().children(traits.into_iter().map(|t| trait_chip(&craft, t))))
             .child(el().grow().decorative())
             .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], craft.rule()).decorative())
-            .child(status);
-        let switch_engine = host.clone();
-        choice_card(&craft, &format!("{short} for this tab"), drawing, reachable, body, move |_| {
-            if !drawing {
-                switch_engine.request(RootRequest::Command(Command::ToggleWebKit));
-            }
-        })
-        .key(if webkit { "settings-engine-webkit" } else { "settings-engine-chromium" })
+            .child(footer);
+        card(&craft).key(key_id).grow().shrink(1.0).min_width(0.0).child(body)
     };
-    let chromium = engine(
+
+    let chromium_card = engine_card(
+        "settings-engine-chromium",
         &format!("Chromium {CHROMIUM_MAJOR}"),
-        "Chromium",
-        "The default, for every tab",
+        "Default for every tab",
         ph::CHROMIUM,
-        "Draws every tab unless told otherwise: extensions, DevTools and the whole web platform.",
+        "Draws every tab unless a site is set to WebKit: extensions, DevTools, and full web platform compatibility.",
         ["Extensions", "DevTools", "Web platform"],
-        false,
-    );
-    let webkit = engine(
-        "Apple WebKit",
-        "WebKit",
-        "With FairPlay, chosen per tab",
-        ph::WEBKIT,
-        "Hardware-protected playback for Netflix, Apple TV+ and other DRM streams, decoded by the system at full resolution.",
-        ["FairPlay", "Hardware decoding", "Full resolution"],
+        active_pill(cx.theme()),
+        "Default engine".to_string(),
         true,
     );
-    // Side by side while each has room for its own lines.
-    let cards = if plan.measure >= 520.0 { row().fill_width().gap(GRID_GAP) } else { column().fill_width().gap(GRID_GAP) };
-    let cards = cards.role(Role::RadioGroup).label("Engine for this tab").child(chromium).child(webkit);
-
-    let note = match (&model.front, web, on_webkit) {
-        (FrontTab::Settings { beside: Some(beside) }, ..) => Some(format!(
-            "Settings is Tangent's own page, so neither engine draws it. Click {beside} beside it to choose that page's engine here."
-        )),
-        (FrontTab::Settings { beside: None }, ..) => Some(
-            "Settings is Tangent's own page, so neither engine draws it. WebKit FairPlay is chosen per web page: from Site Settings in its address bar, or “Play with WebKit” in the Command Bar."
-                .to_string(),
-        ),
-        (FrontTab::Page { .. }, false, false) => Some("This page is not on the web, so Chromium draws it. WebKit takes over on http and https pages.".to_string()),
-        _ => None,
+    let wk_count = bs.webkit_origins.len();
+    let webkit_footer = if wk_count == 0 {
+        "Switch any tab via Site Menu or ⌘K".to_string()
+    } else {
+        format!("Automatic for {}", counted(wk_count, "site", "sites"))
     };
+    let webkit_card = engine_card(
+        "settings-engine-webkit",
+        "Apple WebKit",
+        "FairPlay DRM on demand",
+        ph::WEBKIT,
+        "Hardware-protected playback for Netflix, Apple TV+, Spotify, and other DRM streams at full resolution, with two-way session handoff.",
+        ["FairPlay", "Hardware decoding", "Full resolution"],
+        flat_tag_pill("On demand", dark),
+        webkit_footer,
+        wk_count > 0,
+    );
+    let cards = if plan.measure >= 520.0 {
+        row().fill_width().gap(GRID_GAP)
+    } else {
+        column().fill_width().gap(GRID_GAP)
+    }
+    .child(chromium_card)
+    .child(webkit_card);
 
-    let drawn_by = match page {
-        Some(_) => {
-            let name = if on_webkit { "WebKit FairPlay".to_string() } else { format!("Chromium {CHROMIUM_MAJOR}") };
-            row().gap(7.0).align(Align::Center).child(live_dot(&craft, true)).child(fact_value(name))
+    // --- Always Open in WebKit (profile pref: tangent.webkit_origins) ---
+    let origin_draft = cx.state("settings-webkit-origin-draft", String::new);
+    let draft_text = origin_draft.get(cx);
+    let can_add = !draft_text.trim().is_empty();
+
+    let mut origin_rows: Vec<El> = bs
+        .webkit_origins
+        .iter()
+        .map(|origin| {
+            let host_display = host_of(origin).to_string();
+            let rm_host = host.clone();
+            let rm_origin = origin.clone();
+            row()
+                .key(format!("settings-webkit-origin-{host_display}"))
+                .fill_width()
+                .min_height(52.0)
+                .padding_xy(14.0, 9.0)
+                .gap(12.0)
+                .align(Align::Center)
+                .child(icon_well(&craft, ph::WEBKIT, 30.0))
+                .child(
+                    column()
+                        .grow()
+                        .min_width(0.0)
+                        .gap(2.0)
+                        .child(text(host_display.clone()).font_size(13.5).weight(550.0).ink(Ink::Primary).truncate())
+                        .child(text(origin.clone()).font(Font::Mono).font_size(11.5).ink(Ink::Faint).truncate()),
+                )
+                .child(
+                    push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
+                        .key(format!("settings-webkit-remove-{host_display}"))
+                        .label(format!("Remove {host_display} from WebKit"))
+                        .on_press(move |_| send_setting(&rm_host, "remove_webkit_origin", &rm_origin)),
+                )
+        })
+        .collect();
+
+    if origin_rows.is_empty() {
+        origin_rows.push(
+            row()
+                .fill_width()
+                .min_height(50.0)
+                .padding_xy(14.0, 11.0)
+                .gap(10.0)
+                .align(Align::Center)
+                .child(ico(ph::GLOBE, 16.0, Ink::Faint))
+                .child(
+                    text("No sites configured yet — add a domain below, or toggle “Always use WebKit” from any page’s Site Menu.")
+                        .font_size(12.5)
+                        .ink(Ink::Quiet)
+                        .wrap()
+                        .grow(),
+                ),
+        );
+    }
+
+    // Inline add-site input row
+    let add_submit_host = host.clone();
+    let add_btn_host = host.clone();
+    let draft_for_btn = draft_text.clone();
+    let input_box = row()
+        .grow()
+        .min_width(0.0)
+        .height(32.0)
+        .padding_xy(10.0, 0.0)
+        .radius(8.0)
+        .squircle()
+        .align(Align::Center)
+        .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
+        .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+        .border_place(BorderPlace::Inside)
+        .child(
+            field(origin_draft)
+                .key("settings-profile-field-webkit-origin")
+                .grow()
+                .font_size(13.0)
+                .focus_ring(false)
+                .placeholder("netflix.com or https://tv.apple.com")
+                .label("Site domain to always open in WebKit")
+                .on_submit(move |act| {
+                    let val = origin_draft.get(act).trim().to_string();
+                    if !val.is_empty() {
+                        send_setting(&add_submit_host, "add_webkit_origin", &val);
+                        origin_draft.set(act, String::new());
+                    }
+                }),
+        );
+    let add_btn = push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
+        .key("settings-webkit-add-site")
+        .label("Add site to Always Open in WebKit")
+        .opacity(if can_add { 1.0 } else { 0.45 })
+        .on_press(move |act| {
+            let val = draft_for_btn.trim().to_string();
+            if !val.is_empty() {
+                send_setting(&add_btn_host, "add_webkit_origin", &val);
+                origin_draft.set(act, String::new());
+                act.blur();
+            }
+        });
+
+    let suggestions: Vec<(&str, &str)> = [
+        ("Netflix", "https://www.netflix.com"),
+        ("Apple TV+", "https://tv.apple.com"),
+        ("Spotify", "https://open.spotify.com"),
+        ("Disney+", "https://www.disneyplus.com"),
+        ("Prime Video", "https://www.primevideo.com"),
+    ]
+    .into_iter()
+    .filter(|(_, url)| {
+        let h = host_of(url);
+        !bs.webkit_origins.iter().any(|o| host_of(o).eq_ignore_ascii_case(h))
+    })
+    .collect();
+
+    let mut add_block = column()
+        .fill_width()
+        .padding_xy(14.0, 12.0)
+        .gap(10.0)
+        .child(row().fill_width().gap(8.0).align(Align::Center).child(input_box).child(add_btn));
+
+    if !suggestions.is_empty() {
+        let mut chips = row().fill_width().gap(6.0).wrap().align(Align::Center).child(
+            text("Quick add:")
+                .font_size(11.5)
+                .ink(Ink::Faint)
+                .margin_sides([0.0, 0.0, 2.0, 0.0]),
+        );
+        for (label, url) in suggestions {
+            let h = host.clone();
+            let pill = row()
+                .key(format!("settings-webkit-quick-{}", host_of(url)))
+                .height(24.0)
+                .padding_xy(9.0, 0.0)
+                .gap(4.0)
+                .radius(6.5)
+                .squircle()
+                .align(Align::Center)
+                .fill(if dark { Paint::white(0.06) } else { Paint::black(0.05) })
+                .hover(move |s| s.fill(if dark { Paint::white(0.11) } else { Paint::black(0.09) }))
+                .press_scale(0.96).pressed(move |s| s.fill(if dark { Paint::white(0.16) } else { Paint::black(0.13) }))
+                .animate_look(motion::SNAPPY)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(format!("Always open {label} in WebKit"))
+                .on_press(move |_| send_setting(&h, "add_webkit_origin", url))
+                .child(text(format!("+ {label}")).font_size(11.5).weight(500.0).ink(Ink::Quiet));
+            chips = chips.child(pill);
         }
-        None => row().gap(7.0).align(Align::Center).child(live_dot(&craft, true)).child(fact_value("Tangent")),
-    };
-    let can_webkit = match page {
-        Some(_) if web => "Yes",
-        Some(_) => "Web pages only",
-        None => "Web pages only",
-    };
-    let this_tab = rows(
+        add_block = add_block.child(chips);
+    }
+    origin_rows.push(add_block);
+
+    let webkit_sites_note = format!(
+        "Sites listed here automatically open in Apple WebKit for the “{}” profile. You can also switch any tab individually from its Site Menu.",
+        model.active_profile_name
+    );
+
+    let performance = rows(
         &craft,
         14.0,
         [
-            fact_row("Page", fact_value(page.unwrap_or("Tangent Settings"))),
-            fact_row("Drawn by", drawn_by),
-            fact_row("WebKit can draw it", fact_value(can_webkit)),
-        ],
-    );
-    let note_row = |icon: &str, title: &str, detail: &str| {
-        row().fill_width().min_height(60.0).padding_xy(14.0, 11.0).gap(11.0).align(Align::Center).child(ico(icon, 16.0, Ink::Quiet)).child(row_text(title, detail))
-    };
-    let switching = rows(
-        &craft,
-        ICON_ROW_TEXT,
-        [
-            note_row(ph::HISTORY, "Switching Reloads the Page", "The page loads again in the other engine, in the same tab."),
-            note_row(ph::GENERAL, "From Any Web Page", "Site Settings in the address bar, or “Play with WebKit” in the Command Bar."),
+            bool_setting_row(
+                &craft,
+                "Memory Saver",
+                "Free memory from inactive background tabs so active spaces stay responsive.",
+                bs.memory_saver_enabled,
+                "memory_saver_enabled",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Hardware Acceleration",
+                "Use GPU acceleration for pages and video decoding (takes effect after restarting Tangent).",
+                bs.hardware_acceleration,
+                "hardware_acceleration",
+                host,
+            ),
         ],
     );
 
     column()
         .fill_width()
         .gap(GROUP_GAP)
-        .child(group(Some("Engine for This Tab"), cards, note.as_deref()))
-        .child(pair(plan, group(Some("This Tab"), this_tab, None), group(Some("Switching"), switching, None)))
+        .child(group(Some("Two Engines"), cards, None))
+        .child(group(Some("Always Open in WebKit"), rows(&craft, 14.0, origin_rows), Some(&webkit_sites_note)))
+        .child(group(Some("Performance & System"), performance, None))
 }
 
 // --- Privacy & Chromium ---------------------------------------------------
@@ -1312,7 +2346,7 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .squircle();
     glass(card, craft)
         .hover(move |s| s.fill(pane_hover(&c)))
-        .pressed(move |s| s.fill(pane_press(&c)).scale(0.99))
+        .press_scale(0.99).pressed(move |s| s.fill(pane_press(&c)))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Link)
@@ -1330,8 +2364,69 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .child(mark(Mark::Out, 14.0, Ink::Faint))
 }
 
-fn privacy_body(cx: &Cx, plan: &Plan, host: &Rc<Host>) -> El {
+fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
+    let bs = &model.browser_settings;
+    let protection = rows(
+        &craft,
+        14.0,
+        [
+            bool_setting_row(
+                &craft,
+                "Always Use HTTPS",
+                "Upgrade navigations to HTTPS and warn before loading insecure HTTP sites.",
+                bs.https_only_mode,
+                "https_only_mode",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Block Third-Party Cookies",
+                "Prevent sites from tracking you across domains using third-party cookies.",
+                bs.block_third_party_cookies,
+                "block_third_party_cookies",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Send “Do Not Track” Request",
+                "Include a Do Not Track header with your outgoing web requests.",
+                bs.do_not_track,
+                "do_not_track",
+                host,
+            ),
+        ],
+    );
+    let autofill = rows(
+        &craft,
+        14.0,
+        [
+            bool_setting_row(
+                &craft,
+                "Offer to Save Passwords",
+                "Prompt to save logins and fill saved credentials for this profile.",
+                bs.offer_save_passwords,
+                "offer_save_passwords",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Autofill Addresses & Contact Info",
+                "Fill saved addresses, phone numbers and emails into web forms.",
+                bs.autofill_addresses,
+                "autofill_addresses",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Autofill Payment Methods",
+                "Fill saved cards and payment details into checkout forms.",
+                bs.autofill_payments,
+                "autofill_payments",
+                host,
+            ),
+        ],
+    );
     let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
         let open = host.clone();
         surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
@@ -1340,14 +2435,22 @@ fn privacy_body(cx: &Cx, plan: &Plan, host: &Rc<Host>) -> El {
     column()
         .fill_width()
         .gap(GROUP_GAP)
+        .child(pair(plan, group(Some("Browsing Protection"), protection, None), group(Some("Autofill"), autofill, None)))
         .child(group(
-            Some("Privacy"),
+            Some("On-Device Translation"),
+            rows(&craft, 14., [setting_row("Translate Page",
+                "On macOS 15 or later, choose Translate Page in the Command Bar. Apple identifies the language on this Mac. You can decline any language pack download. Installed packs use disk space and work offline.",
+                el())]),
+            Some("Run Translate Page again to show the original text."),
+        ))
+        .child(group(
+            Some("Data & Permissions"),
             grid(
                 plan,
                 across,
                 [
                     page(ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, payment methods and addresses.", "chrome://password-manager"),
-                    page(ph::PRIVACY, "Privacy & Security", "Cookies, Safe Browsing, secure DNS and tracking.", "chrome://settings/privacy"),
+                    page(ph::PRIVACY, "Privacy & Security", "Safe Browsing, secure DNS and security keys.", "chrome://settings/privacy"),
                     page(ph::PERMISSIONS, "Site Permissions", "Camera, microphone, location, notifications and pop-ups.", "chrome://settings/content"),
                     page(ph::CLEAR, "Clear Browsing Data", "Delete cached files, cookies and history.", "chrome://settings/clearBrowserData"),
                 ],
@@ -1355,7 +2458,7 @@ fn privacy_body(cx: &Cx, plan: &Plan, host: &Rc<Host>) -> El {
             None,
         ))
         .child(group(
-            Some("Chromium"),
+            Some("Extensions & Engine"),
             grid(
                 plan,
                 across,
@@ -1364,7 +2467,7 @@ fn privacy_body(cx: &Cx, plan: &Plan, host: &Rc<Host>) -> El {
                     page(ph::ADVANCED, "Full Chromium Settings", "Everything else the engine lets you change.", CHROMIUM_SETTINGS),
                 ],
             ),
-            Some("Each of these opens Chromium's own page in a new tab."),
+            Some("Deep sub-pages open in a new tab for the profile backing your current space."),
         ))
 }
 
@@ -1468,15 +2571,15 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         });
         let ink = if on { Ink::Primary } else { Ink::Quiet };
         let face = if compact {
-            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(ico(which.icon(), 16.0, ink))
+            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(which.rail_icon(ink))
         } else {
             row()
                 .inset(0.0)
                 .padding_xy(10.0, 0.0)
                 .gap(10.0)
                 .align(Align::Center)
-                .child(ico(which.icon(), 16.0, ink))
-                .child(text(which.title()).font_size(13.0).weight(if on { 600.0 } else { 450.0 }).ink(ink))
+                .child(which.rail_icon(ink))
+                .child(text(which.title()).font_size(13.0).weight(500.0).ink(ink))
         };
         let mut item = stack()
             .key(format!("settings-nav-{}", which.slug()))
@@ -1487,10 +2590,13 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
             .label(which.title())
+            .press_scale(0.98)
+            .pressed(move |s| s.fill(c.wash.press))
+            .animate_look(motion::SNAPPY)
             .selected(on)
             .on_press(move |act| section.set(act, which));
         if !on {
-            item = item.hover(move |s| s.fill(c.wash.rest)).pressed(move |s| s.fill(c.wash.hover)).animate_look(motion::SNAPPY);
+            item = item.hover(move |s| s.fill(c.wash.rest));
         }
         if compact {
             // An icon alone is named under the pointer.
@@ -1577,10 +2683,12 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
 
     let body = match active {
         SettingsSection::General => general_body(cx, &plan, model, host),
+        SettingsSection::Search => search_body(cx, &plan, model, host),
         SettingsSection::Spaces => spaces_body(cx, &plan, model, host),
+        SettingsSection::Profiles => profiles_body(cx, &plan, model, host),
         SettingsSection::Shortcuts => shortcuts_body(cx, &plan),
         SettingsSection::Engines => engines_body(cx, &plan, model, host),
-        SettingsSection::Privacy => privacy_body(cx, &plan, host),
+        SettingsSection::Privacy => privacy_body(cx, &plan, model, host),
         SettingsSection::About => about_body(cx, &plan, model, host),
     };
     let scroll = column()
@@ -1651,11 +2759,12 @@ mod tests {
         [left, top, right - left, bottom - top]
     }
 
-    fn space(n: u128, name: &str, icon: &str, profile: &str, active: bool, tabs: usize, palette: usize) -> SettingsSpace {
+    fn space(n: u128, name: &str, icon: &str, profile_key: &str, profile: &str, active: bool, tabs: usize, palette: usize) -> SettingsSpace {
         SettingsSpace {
             id: Uuid::from_u128(n),
             name: name.into(),
             icon: icon.into(),
+            profile_key: profile_key.into(),
             profile_name: profile.into(),
             active,
             tab_count: tabs,
@@ -1668,17 +2777,42 @@ mod tests {
             island: island(WINDOW, SIDEBAR),
             has_top_bar: false,
             spaces: vec![
-                space(1, "Work", "phosphor:briefcase", "Studio", true, 12, 0),
-                space(2, "Personal", "🌿", "Personal", false, 7, 2),
-                space(3, "Reading", "phosphor:book-open", "Personal", false, 1, 3),
+                space(1, "Work", "phosphor:briefcase", "Profile 1", "Studio", true, 12, 0),
+                space(2, "Personal", "🌿", "Default", "Personal", false, 7, 2),
+                space(3, "Reading", "phosphor:book-open", "Default", "Personal", false, 1, 3),
+            ],
+            profiles: vec![
+                SettingsProfile {
+                    key: "Default".into(),
+                    name: "Personal".into(),
+                    is_default: true,
+                    active: false,
+                    space_ids: vec![Uuid::from_u128(2), Uuid::from_u128(3)],
+                },
+                SettingsProfile {
+                    key: "Profile 1".into(),
+                    name: "Studio".into(),
+                    is_default: false,
+                    active: true,
+                    space_ids: vec![Uuid::from_u128(1)],
+                },
+                SettingsProfile {
+                    key: "Profile 2".into(),
+                    name: "Sandbox".into(),
+                    is_default: false,
+                    active: false,
+                    space_ids: Vec::new(),
+                },
             ],
             active_space_name: "Work".into(),
+            active_profile_name: "Studio".into(),
             sidebar_collapsed: false,
             sidebar_autohide: false,
             sidebar_url_bar: false,
             front: FrontTab::Settings { beside: None },
             page_engine: PageEngine::Chromium,
             saved_tabs: 9,
+            browser_settings: BrowserSettingsSnapshot::default(),
             about: AboutModel { version: "0.1.0".into(), arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
         }
     }
@@ -1764,9 +2898,11 @@ mod tests {
         ui.tree_json().to_string().contains(&format!("\"{label}\""))
     }
 
-    const SECTIONS: [SettingsSection; 6] = [
+    const SECTIONS: [SettingsSection; 8] = [
         SettingsSection::General,
+        SettingsSection::Search,
         SettingsSection::Spaces,
+        SettingsSection::Profiles,
         SettingsSection::Shortcuts,
         SettingsSection::Engines,
         SettingsSection::Privacy,
@@ -1957,14 +3093,14 @@ mod tests {
         press(&mut ui, "Top Bar URL bar");
         assert!(host.take_requests().is_empty(), "already in Top Bar mode");
         press(&mut ui, "Sidebar URL bar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarUrlBar]));
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleUrlBarPlacement)]));
 
         let in_sidebar = SettingsModel { sidebar_url_bar: true, ..model() };
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), in_sidebar);
         press(&mut ui, "Sidebar URL bar");
         assert!(host.take_requests().is_empty(), "already in Sidebar URL Bar mode");
         press(&mut ui, "Top Bar URL bar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarUrlBar]));
+        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleUrlBarPlacement)]));
     }
 
     /// The theme picker and the jumps open over the page, which is a tab
@@ -1994,35 +3130,80 @@ mod tests {
         assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
     }
 
-    /// The engine cards run the one engine command, and only where that
-    /// command would act: on a web page beside Settings in a split, never
-    /// on Settings itself.
+    #[test]
+    fn profiles_create_rename_delete_and_rebind() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Profiles);
+
+        // Create a profile via inline creator
+        press(&mut ui, "New Profile");
+        ui.input(Input::Commit { text: "Studio".into() });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
+        press(&mut ui, "Create Profile");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::ProfileAction(ProfileActionRequest::Create { name })] if name == "Studio"
+        ));
+
+        // Rename an existing profile via inline editor (focus_key selects all text for instant replacement)
+        press(&mut ui, "Rename Studio");
+        ui.input(Input::Commit { text: "Client Work".into() });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
+        press(&mut ui, "Save name");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::ProfileAction(ProfileActionRequest::Rename { profile_key, name })]
+                if profile_key == "Profile 1" && name == "Client Work"
+        ));
+
+        // Escape cancels inline profile creation without sending a request
+        press(&mut ui, "New Profile");
+        assert!(ui.rect_of_key("settings-profile-creator").is_some());
+        ui.input(Input::KeyDown { key: Key::Escape, modifiers: Modifiers::NONE, repeat: false });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
+        assert!(ui.rect_of_key("settings-profile-creator").is_none());
+        assert!(host.take_requests().is_empty());
+
+        // Delete an unused non-default profile
+        press(&mut ui, "Delete Sandbox");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::ProfileAction(ProfileActionRequest::Delete { profile_key })] if profile_key == "Profile 2"
+        ));
+
+        // Rebind a space to another profile
+        press(&mut ui, "Assign Work to Personal");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::ProfileAction(ProfileActionRequest::SetSpaceProfile { space_id, profile_key })]
+                if *space_id == Uuid::from_u128(1) && profile_key == "Default"
+        ));
+    }
+
+    /// The WebKit & Engines section manages profile-wide Always Open in WebKit
+    /// origins and performance settings (never a disabled per-tab switcher).
     #[test]
     fn the_engine_cards_follow_the_engine_command() {
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), split(true));
+        let mut m = model();
+        m.browser_settings.webkit_origins = vec!["https://open.spotify.com".into()];
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
         open(&mut ui, SettingsSection::Engines);
-        press(&mut ui, "Chromium for this tab");
-        assert!(host.take_requests().is_empty(), "the engine drawing the tab asks for nothing");
-        press(&mut ui, "WebKit for this tab");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleWebKit)]), "the tab stays open as it switches");
 
-        let local = SettingsModel { front: FrontTab::Page { host: "localhost".into(), web: false }, ..split(true) };
-        for stuck in [model(), split(false), local] {
-            let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), stuck.clone());
-            open(&mut ui, SettingsSection::Engines);
-            press(&mut ui, "WebKit for this tab");
-            press(&mut ui, "Chromium for this tab");
-            assert!(host.take_requests().is_empty(), "no engine can take this tab: {:?}", stuck.front);
-            if let FrontTab::Settings { .. } = stuck.front {
-                assert!(ui.tree_json().to_string().contains("Settings is Tangent's own page"), "the page says why");
-            }
-        }
+        // Quick-add emits add_webkit_origin
+        press_key(&mut ui, "settings-webkit-quick-netflix.com");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::BrowserSettingAction { key, value }]
+                if key == "add_webkit_origin" && value == "https://www.netflix.com"
+        ));
 
-        let on_webkit = SettingsModel { page_engine: PageEngine::WebKit, ..split(true) };
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), on_webkit);
-        open(&mut ui, SettingsSection::Engines);
-        press(&mut ui, "Chromium for this tab");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleWebKit)]));
+        // Remove emits remove_webkit_origin
+        press_key(&mut ui, "settings-webkit-remove-open.spotify.com");
+        assert!(matches!(
+            &host.take_requests()[..],
+            [RootRequest::BrowserSettingAction { key, value }]
+                if key == "remove_webkit_origin" && value == "https://open.spotify.com"
+        ));
     }
 
     /// The page shows the command table's own keys, and no row for a
@@ -2033,10 +3214,11 @@ mod tests {
         assert_eq!(Chord::bound(Command::Downloads).expect("bound").caps, ["⇧", "⌘", "J"]);
         assert_eq!(Chord::digits("⌃1").caps, ["⌃", "1 – 9"]);
         assert_eq!(Chord::bound(Command::NextTab).expect("bound").caps, ["⌃", "tab"], "Tab's cap is lettered");
-        assert!(bound(Command::CopyCurrentUrl).is_none(), "an unbound command gets no row");
+        assert_eq!(Chord::glyphs(Command::CopyCurrentUrl).as_deref(), Some("⇧⌘C"));
+        assert!(bound(Command::NewSpace).is_none(), "an unbound command gets no row");
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Shortcuts);
-        for label in ["Toggle Sidebar, ⌘S", "Show History, ⌘Y", "Switch to Space 1 – 9, ⌃1 – 9", "New Tab, ⌘T"] {
+        for label in ["Toggle Sidebar, ⌘S", "Switch URL Bar Placement, ⇧⌘D", "Copy Current URL, ⇧⌘C", "Show History, ⌘Y", "Switch to Space 1 – 9, ⌃1 – 9", "New Tab, ⌘T"] {
             assert!(labelled(&ui, label), "no shortcut row {label:?}");
         }
     }
@@ -2077,6 +3259,38 @@ mod tests {
         assert_eq!(host_of("https://www.netflix.com/watch/1?t=2"), "netflix.com");
         assert_eq!(host_of("chrome://settings/privacy"), "settings");
         assert_eq!(host_of("example.org"), "example.org");
+    }
+
+    #[test]
+    fn search_section_switches_default_engine_and_toggles_suggestions() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Search);
+        press(&mut ui, "Use Kagi as default search engine");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "default_search_engine".into(), value: "curated:kagi".into() }]
+        );
+        press_key(&mut ui, "settings-toggle-search_suggest_enabled");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "search_suggest_enabled".into(), value: "true".into() }]
+        );
+    }
+
+    #[test]
+    fn privacy_toggles_emit_browser_setting_actions() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Privacy);
+        press_key(&mut ui, "settings-toggle-https_only_mode");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "https_only_mode".into(), value: "true".into() }]
+        );
+        press_key(&mut ui, "settings-toggle-block_third_party_cookies");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "block_third_party_cookies".into(), value: "true".into() }]
+        );
     }
 
     /// Every section per theme, to PNG, in a laptop's window beside a

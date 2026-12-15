@@ -841,6 +841,30 @@ TEST_F(TangentSavedTabBridgeTest, RenameSavedRowUsesBookmarkTitleGateway) {
                                     /*expect_folder=*/false));
 }
 
+TEST_F(TangentSavedTabBridgeTest, FavoriteEditsKeepTheOriginalBinding) {
+  WaitForModelLoad();
+  const auto tab = NewUuid();
+  const auto saved = AddRow(tab, "https://example.com/");
+  ASSERT_TRUE(saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  ASSERT_TRUE(bridge()->SetNodeIcon(space_id_, *saved, "phosphor:star"));
+  ASSERT_TRUE(bridge()->RenameNode(space_id_, *saved, u"Mail", false));
+  const GURL updated("https://example.com/inbox");
+  ASSERT_TRUE(bridge()->SetNodeUrl(space_id_, *saved, updated));
+  const auto row = bridge()->RowForSavedId(other_space_id_, *saved);
+  ASSERT_TRUE(row);
+  EXPECT_TRUE(row->is_favorite);
+  EXPECT_EQ(tab, row->tab_id);
+  EXPECT_EQ("phosphor:star", row->icon);
+  EXPECT_EQ(u"Mail", row->title);
+  EXPECT_EQ(updated, row->url);
+  ASSERT_TRUE(bridge()->SetNodeIcon(space_id_, *saved, ""));
+  const auto favorites = bridge()->FavoriteRows();
+  ASSERT_EQ(1u, favorites.size());
+  EXPECT_TRUE(favorites.front().icon.empty());
+  EXPECT_FALSE(bridge()->SetNodeIcon(space_id_, NewUuid(), "🧪"));
+}
+
 TEST_F(TangentSavedTabBridgeTest, FolderIconUsesSyncedMetaInfoGrammar) {
   WaitForModelLoad();
   const std::optional<base::Uuid> folder_id =
@@ -848,7 +872,7 @@ TEST_F(TangentSavedTabBridgeTest, FolderIconUsesSyncedMetaInfoGrammar) {
   ASSERT_TRUE(folder_id);
 
   ASSERT_TRUE(
-      bridge()->SetFolderIcon(space_id_, *folder_id, "phosphor:folder-open"));
+      bridge()->SetNodeIcon(space_id_, *folder_id, "phosphor:folder-open"));
   std::optional<TangentSavedTabBridge::FolderInfo> info =
       bridge()->GetFolderInfo(space_id_, *folder_id);
   ASSERT_TRUE(info);
@@ -866,9 +890,9 @@ TEST_F(TangentSavedTabBridgeTest, FolderIconUsesSyncedMetaInfoGrammar) {
   ASSERT_TRUE(node->GetMetaInfo(kIconKey, &stored));
   EXPECT_EQ("phosphor:folder-open", stored);
 
-  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, "🧪"));
+  ASSERT_TRUE(bridge()->SetNodeIcon(space_id_, *folder_id, "🧪"));
   EXPECT_EQ("🧪", bridge()->RowsForSpace(space_id_)[0].icon);
-  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, ""));
+  ASSERT_TRUE(bridge()->SetNodeIcon(space_id_, *folder_id, ""));
   EXPECT_TRUE(bridge()->RowsForSpace(space_id_)[0].icon.empty());
   EXPECT_FALSE(node->GetMetaInfo(kIconKey, &stored));
 }
@@ -1762,7 +1786,7 @@ TEST_F(TangentSavedTabBridgeTest, ResetNameAndIconClearsBothOnASavedSplit) {
   ASSERT_TRUE(folder_id);
   ASSERT_TRUE(bridge()->RenameNode(space_id_, *folder_id, u"Reading",
                                    /*expect_folder=*/true));
-  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, "📚"));
+  ASSERT_TRUE(bridge()->SetNodeIcon(space_id_, *folder_id, "📚"));
   std::optional<TangentSavedTabBridge::SavedSplit> split =
       bridge()->GetSavedSplit(space_id_, *folder_id);
   EXPECT_EQ(split->title, u"Reading");

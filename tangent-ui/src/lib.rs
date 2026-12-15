@@ -273,6 +273,7 @@ unsafe fn parse_tab_row(tab: &TabInfo) -> Option<Tab> {
             security_level: crate::state::SecurityLevel::from_host(tab.security_level),
             url_bar_color: hsla_from_rgba_u32(tab.url_bar_color),
             split_stacked: tab.split_stacked,
+            in_other_window: tab.in_other_window,
         })
     }
 }
@@ -493,6 +494,8 @@ pub struct TabInfo {
     pub url_bar_color: u32,
     /// The host split this tab is in stacks its panes. Appended LAST.
     pub split_stacked: bool,
+    /// True when another Tangent window currently displays this live tab. Appended LAST.
+    pub in_other_window: bool,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -1018,6 +1021,10 @@ const SURFACE_ITEM_FLAG_PROMINENT: u32 = 1 << 2;
 /// `TANGENT_SURFACE_ITEM_SIGNAL_SHIFT` / `_MASK`.
 const SURFACE_ITEM_SIGNAL_SHIFT: u32 = 8;
 const SURFACE_ITEM_SIGNAL_MASK: u32 = 0xF;
+const SURFACE_FLAG_EXTENSION_INSTALLING: u32 = 1 << 0;
+const SURFACE_FLAG_EXTENSION_INSTALLED: u32 = 1 << 1;
+const SURFACE_FLAG_EXTENSION_FAILED: u32 = 1 << 2;
+
 /// `TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE`.
 const SURFACE_FLAG_PERMISSION_ALLOW_ONCE: u32 = 1 << 0;
 /// `TANGENT_SURFACE_FLAG_PERMISSION_QUIET`.
@@ -1445,6 +1452,13 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
             let accept_label = unsafe { c_str_to_string(info.primary_label) };
             let icon_png = unsafe { copy_png(info.icon_png, info.icon_png_len) };
             SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                phase: match info.flags {
+                    0 => surfaces::InstallPhase::Prompt,
+                    SURFACE_FLAG_EXTENSION_INSTALLING => surfaces::InstallPhase::Installing,
+                    SURFACE_FLAG_EXTENSION_INSTALLED => surfaces::InstallPhase::Installed,
+                    SURFACE_FLAG_EXTENSION_FAILED => surfaces::InstallPhase::Failed,
+                    _ => return None,
+                },
                 name: unsafe { c_str_to_string(info.origin) },
                 title: unsafe { c_str_to_string(info.title) },
                 permissions,
@@ -2220,6 +2234,23 @@ ffi_window_setter! {
     }
 }
 
+ffi_window_setter! {
+    /// Replace ONE window's Chromium-backed browser settings snapshot for the
+    /// displayed space's profile (powering `tangent://settings`).
+    fn tangent_gpui_window_set_browser_settings_json(json: *const c_char) => |state| {
+        let raw = c_str_to_string(json);
+        if raw.is_empty() {
+            return false;
+        }
+        let Ok(parsed) = serde_json::from_str::<state::BrowserSettingsSnapshot>(&raw) else {
+            return false;
+        };
+        let changed = state.browser_settings != parsed;
+        state.browser_settings = parsed;
+        changed
+    }
+}
+
 ffi_window_list_setter! {
     /// Replace ONE window's live owned surfaces: every surface on every tab the
     /// window displays. The host pushes the whole list
@@ -2331,6 +2362,18 @@ fn apply_active_space_projection(
     let old_id = state.active_space_id;
     if old_id != new_id {
         state.clear_tab_selection();
+        if old_id.is_some() {
+            // Leaving a committed space: clear the outgoing space's top-bar
+            // facts immediately so its URL, page color, and nav buttons never
+            // linger over the incoming space while its profile/host loads.
+            // A synchronous commit calls `SyncTabs` right after this push.
+            state.url_text.clear();
+            state.url_bar_color = None;
+            state.can_go_back = false;
+            state.can_go_forward = false;
+            state.displayed_is_loading = false;
+            state.zoom_percent = 100;
+        }
     }
     let Some(new_id) = new_id else {
         state.active_space_id = None;
@@ -2620,6 +2663,19 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
+    /// Toggle macOS native window fullscreen (`NSWindowStyleMaskFullScreen`):
+    /// browser chrome stays visible while traffic lights move to AppKit's
+    /// auto-hiding menu bar, so the sidebar header reclaims their leading room.
+    fn tangent_gpui_window_set_window_fullscreen(window_fullscreen: bool) => |state| {
+        if state.window_fullscreen == window_fullscreen {
+            return false;
+        }
+        state.window_fullscreen = window_fullscreen;
+        true
+    }
+}
+
+ffi_window_setter! {
     /// Set the page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or
     /// 0 = none, strip falls back to the neutral viewport-top tone).
     fn tangent_gpui_window_set_url_bar_color(rgba: u32) => |state| {
@@ -2819,6 +2875,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scal
                 (state.width, state.height)
             };
             frame::set_window_size_and_scale(&handle, width, height, scale_factor as f32);
+            // A presentation host can change bounds on the same display.
+            frame::notify_window(&handle);
         },
     )
 }
@@ -2832,7 +2890,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
         || {
             if let Some(handle) = window_from(handle) {
                 if active {
-                    frame::reread_reduce_motion();
+                    frame::reread_accessibility();
                 }
                 handle.window.set_active(active);
                 frame::overlay_view_focused(&handle, active);
@@ -2893,18 +2951,9 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
             if kind == 4 {
                 // The pointer left the forwarded frame region (into web
                 // content): retract a peeked auto-hidden sidebar HERE, at the
-                // one seam that reliably observes the exit. The render-side
-                // retract listeners only see moves INSIDE the frame, so a
-                // pointer teleporting into content would strand the peek
-                // forever (the stuck-transient family — see docs/idioms.md
-                // "Transient UI state"). A TTL is wrong for peek (a resting
-                // pointer inside the sidebar must not retract it); the exit
-                // event is the truth. A window fact, so it holds whichever
-                // overlay takes the input. The borrow ends before the
-                // dispatch below, per the scroll_is_momentum discipline.
-                if frame::pointer_left_chrome(&handle.state) {
-                    frame::notify_window(&handle);
-                }
+                // one seam that reliably observes the exit (ignoring premature
+                // exits inside the sidebar's lane while it is still sliding in).
+                frame::pointer_left_chrome_at(&handle, x);
             }
             // The window's one hit-test tree. A dead window takes no input.
             let Some(overlay) = handle.secant_overlay() else {
@@ -3008,6 +3057,8 @@ ffi_window_setter! {
         can_next: bool,
         artwork_png: *const u8,
         artwork_png_len: usize,
+        can_mute: bool,
+        player_muted: bool,
     ) => |state| {
         if tab_id.is_null() {
             return state.media.take().is_some();
@@ -3029,6 +3080,7 @@ ffi_window_setter! {
             playing,
             can_previous,
             can_next,
+            player_muted: can_mute.then_some(player_muted),
             artwork_png: copy_png(artwork_png, artwork_png_len),
             duration_ms,
             position_ms,
@@ -3334,6 +3386,30 @@ pub unsafe extern "C" fn tangent_gpui_command_binding_at(
     })
 }
 
+/// Typed replies to the presenting window. No source paths or URLs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_onboarding_update(handle: *mut c_void, json: *const c_char) {
+    ffi_guard("tangent_gpui_window_onboarding_update", || (), || {
+        let Some(handle) = window_from(handle) else { return };
+        // SAFETY: json is borrowed from the caller for this call only.
+        let raw = unsafe { c_str_to_string(json) };
+        let reply = serde_json::from_str(&raw).unwrap_or(crate::onboarding::transfer::Reply::Error {
+            message: "Couldn’t read the import result.".into(),
+        });
+        frame::update_frame_later(&handle, move |frame| frame.onboarding_import_reply(reply));
+    })
+}
+
+/// Called only for the initial regular viewport selected by the host.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_start_onboarding(handle: *mut c_void) -> bool {
+    ffi_guard("tangent_gpui_window_start_onboarding", || false, || {
+        let Some(handle) = window_from(handle) else { return false };
+        frame::update_frame_later(&handle, |frame| frame.start_onboarding(true));
+        true
+    })
+}
+
 /// Offer a Chromium command id to the command table. Every command
 /// the host executes — menu item, accelerator or a direct call — reaches
 /// here first; a claimed id runs in this window's one executor
@@ -3390,6 +3466,51 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
             frame::update_frame_later(&handle, move |frame| frame.set_extension_popup(page));
         },
     )
+}
+
+/// Show (non-empty `extension_id`) or hide (null/empty) the native extension
+/// side panel card on the right of the island, separated from the page by an
+/// 8pt space-frame gap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_extension_side_panel(
+    handle: *mut c_void,
+    extension_id: *const c_char,
+    title: *const c_char,
+    icon_png: *const u8,
+    icon_png_len: usize,
+    width: f32,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_set_extension_side_panel",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let next = if extension_id.is_null() {
+                    None
+                } else {
+                    let id = c_str_to_string(extension_id);
+                    if id.is_empty() {
+                        None
+                    } else {
+                        Some(crate::state::ExtensionSidePanelState {
+                            extension_id: id,
+                            title: if title.is_null() { String::new() } else { c_str_to_string(title) },
+                            icon_png: copy_png(icon_png, icon_png_len),
+                            width: if width.is_finite() && width > 0.0 { width } else { 360.0 },
+                        })
+                    }
+                };
+                let changed = handle.state.borrow_mut().set_extension_side_panel(next);
+                if changed {
+                    WindowState::report_viewport_geometry(&handle.state);
+                    frame::notify_window(&handle);
+                }
+            },
+        )
+    }
 }
 
 ffi_window_setter! {
@@ -3751,15 +3872,54 @@ ffi_window_setter! {
         } else {
             c_str_to_string(title)
         };
+        let preserved_snapshot = state
+            .ghost
+            .as_ref()
+            .filter(|existing| existing.target == target)
+            .and_then(|existing| existing.snapshot_png.clone());
         let next = Some(crate::state::RemoteActiveOverlay {
             target,
             title,
             favicon_png: copy_png(favicon_png, favicon_png_len),
+            snapshot_png: preserved_snapshot,
         });
         if state.ghost == next {
             return false;
         }
         state.ghost = next;
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Attach a captured page-contents PNG to the active RemoteActive overlay
+    /// when it still names the same `(profile_key, tab_uuid)` target.
+    fn tangent_gpui_window_set_remote_active_snapshot(
+        profile_key: *const c_char,
+        tab_uuid: *const c_char,
+        snapshot_png: *const u8,
+        snapshot_png_len: usize
+    ) => |state| {
+        if tab_uuid.is_null() {
+            return false;
+        }
+        let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
+            return false;
+        };
+        let Some(target) = parse_tab_key(profile_key, tab_id) else {
+            return false;
+        };
+        let Some(ghost) = state.ghost.as_mut() else {
+            return false;
+        };
+        if ghost.target != target {
+            return false;
+        }
+        let next = copy_png(snapshot_png, snapshot_png_len);
+        if ghost.snapshot_png == next {
+            return false;
+        }
+        ghost.snapshot_png = next;
         true
     }
 }
@@ -3803,11 +3963,35 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
     )
 }
 
+/// Present the system sheet independently of any borrowed frame state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_translate_page(
+    parent: *mut c_void,
+    json: *const c_char,
+    context: *mut c_void,
+    done: extern "C" fn(*mut c_void, *const c_char),
+) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            fn tangent_show_translation(
+                parent: *mut c_void,
+                json: *const c_char,
+                context: *mut c_void,
+                done: extern "C" fn(*mut c_void, *const c_char),
+            );
+        }
+        tangent_show_translation(parent, json, context, done);
+    }
+    #[cfg(not(target_os = "macos"))]
+    done(context, ptr::null());
+}
+
 /// Bridge version.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.14.0\0";
+        static VERSION: &[u8] = b"0.15.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -3816,10 +4000,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x3364_55cf_8582_0d26,
-    0xadef_abf4_8662_2597,
-    0x4eca_7c5a_5239_1c17,
-    0xe196_85f6_47fe_b5f1,
+    0x9671_d71b_dafb_2102,
+    0x03f4_a5e3_afec_9a71,
+    0x3ef7_052d_ca00_a8a2,
+    0x70ad_24e7_bf0f_a21d,
 ];
 
 #[cfg(test)]
@@ -4417,6 +4601,27 @@ mod surface_ingress_tests {
     }
 
     #[test]
+    fn install_status_never_offers_permission_actions() {
+        use crate::surfaces::SurfaceAction;
+        let mut info = row(&[], 0, 0);
+        info.kind = SURFACE_KIND_EXTENSION_INSTALL;
+        info.primary_label = c"Manage shortcuts".as_ptr();
+        for (flag, actions) in [
+            (SURFACE_FLAG_EXTENSION_INSTALLING, vec![]),
+            (SURFACE_FLAG_EXTENSION_FAILED, vec![]),
+            (SURFACE_FLAG_EXTENSION_INSTALLED, vec![SurfaceAction::FollowLink]),
+        ] {
+            info.flags = flag;
+            let SurfaceFacts::ExtensionInstall(status) =
+                unsafe { surface_from_ffi(&info) }.unwrap().facts
+            else {
+                panic!("expected an extension status");
+            };
+            assert_eq!(status.actions(), actions);
+        }
+    }
+
+    #[test]
     fn an_orphan_extension_detail_is_malformed() {
         let items = [item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"a.test")];
         let mut info = row(&items, 1, 0);
@@ -4549,6 +4754,7 @@ mod scoped_identity_ingress_tests {
             security_level: 0,
             url_bar_color: 0,
             split_stacked: false,
+            in_other_window: false,
         }
     }
 
@@ -4771,6 +4977,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 security_level,
                 url_bar_color,
                 split_stacked,
+                in_other_window,
             });
             abi_struct!(SpaceInfo {
                 id,

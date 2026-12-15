@@ -1,0 +1,29 @@
+{
+  "unit_tests": [
+    "Workspace*",
+    "ExtensionTopology*",
+    "*TangentSavedTab*",
+    "*Tangent*",
+    "ProfileRestoreGate*",
+    "SpaceRegistry*",
+    "SpaceSelectionRequestReceipt*",
+    "Peek*",
+    "TabListMutation*",
+    "ExtensionProxyMetadataCache*",
+    "ExtensionRefusal*",
+    "FrameClockPolicyTest*"
+  ],
+  "tangent_browser_tests": [
+    "Tangent*"
+  ],
+  "serial": [
+    "TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground",
+    "TangentAgentFoundationTest.HoldSurvivesOtherSessions",
+    "TangentDevToolsDockTest.ClaimTransferRehomesAfterOldEndpointUnbinds",
+    "TangentDevToolsDockTest.ViewportCloseTearsDownDockWithoutFallbackWindow",
+    "TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact",
+    "TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact",
+    "TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs",
+    "TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace"
+  ]
+}

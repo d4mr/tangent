@@ -1,0 +1,405 @@
+diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+index 7d19744..f54e975 100644
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+@@ -7,4 +7,5 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
++#include "tangent/browser/workspace/tangent_discard_protection.h"
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
+ #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+@@ -274,5 +275,9 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+   };
+ 
+-  if (page_node->IsVisible()) {
++  const tangent::DiscardProtection tangent_protection =
++      tangent::DiscardProtectionFor(page_node->GetWebContents().get());
++  if (page_node->IsVisible() ||
++      tangent_protection == tangent::DiscardProtection::kDisplayed ||
++      tangent_protection == tangent::DiscardProtection::kWebKitCarrier) {
+     add_reason_and_update_result(CannotDiscardReason::kVisible,
+                                  CanDiscardResult::kProtected);
+@@ -405,5 +410,7 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+     // visible. Otherwise the user would see a blank page when the window
+     // becomes visible again, as the tab isn't reloaded until they click on it.
+-    if (live_state_data->IsActiveTab()) {
++    if (live_state_data->IsActiveTab() &&
++        tangent_protection !=
++            tangent::DiscardProtection::kUndisplayedHostTab) {
+       add_reason_and_update_result(CannotDiscardReason::kActiveTab,
+                                    CanDiscardResult::kProtected);
+diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
+index 07de580..e3b2755 100644
+--- a/chrome/browser/ui/browser.cc
++++ b/chrome/browser/ui/browser.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/ui/browser.h"
+ 
++#include "tangent/browser/ui/tangent_commands.h"
++#include "tangent/browser/tangent_headless_registry.h"
++
+ #include <stddef.h>
+ 
+@@ -282,4 +285,19 @@ Browser::Browser(BrowserWindowCreateParams params)
+           std::make_unique<ScopedKeepAlive>(KeepAliveOrigin::BROWSER,
+                                             KeepAliveRestartOption::DISABLED)) {
++  // Tangent: publish logical-host identity before features Init.
++  int32_t tangent_role = params.tangent_internal_browser_role;
++  if (tangent_role == 0 && params.type == TYPE_NORMAL &&
++      profile_->IsIncognitoProfile() && !profile_->IsGuestSession()) {
++    tangent_role = static_cast<int32_t>(
++        tangent::InternalBrowserRole::kEphemeralViewport);
++  }
++  if (tangent_role != 0) {
++    tangent::RegisterInternalBrowser(
++        session_id_.id(),
++        static_cast<tangent::InternalBrowserRole>(tangent_role),
++        params.tangent_space_id, params.tangent_peek_anchor_tab_id,
++        params.tangent_peek_generation);
++  }
++
+   const bool user_gesture = params.from_user_gesture;
+   const bool in_tab_dragging = params.in_tab_dragging;
+@@ -396,4 +414,8 @@ Browser::~Browser() {
+     service->WindowClosed(session_id_);
+   }
++
++  // Keep creation-time infrastructure identity visible through window and
++  // feature teardown; their destruction can synchronously route events.
++  tangent::UnregisterInternalBrowser(session_id_.id());
+ }
+ 
+@@ -616,4 +638,9 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+ 
+ void Browser::TabStripEmpty() {
++  // Tangent: a window whose last tab was taken by another window stays open
++  // showing a ghost viewport (bring-back UI) instead of closing.
++  if (tangent::ShouldKeepEmptyWindowOpen(this)) {
++    return;
++  }
+   // A touch tab drag session may still be delivering OS touch events to this
+   // window's native widget. Destroying it mid-gesture would strand the drag, so
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index 921461b..46a3e32 100644
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -5,4 +5,7 @@
+ #include "chrome/browser/ui/browser_command_controller.h"
+ 
++#include "tangent/browser/tangent_browser_for_interface.h"
++#include "tangent/browser/ui/tangent_commands.h"
++
+ #include <stddef.h>
+ 
+@@ -629,8 +632,40 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
+ 
+ bool BrowserCommandController::SupportsCommand(int id) const {
++  // Tangent's own commands (Rust's command table) run in its chrome,
++  // and only a Browser with one supports them.
++  if (tangent::IsTangentOwnCommand(id)) {
++    return tangent::RunsTangentCommands(
++        tangent::BrowserForInterface(browser_));
++  }
++  // Route command capability through the displayed owner too; callers may
++  // consult support/enablement without attempting execution.
++  Browser* const browser = tangent::BrowserForInterface(browser_);
++  Browser* command_browser = tangent::BrowserForUnhandledCommand(browser, id);
++  if (!command_browser) {
++    return false;
++  }
++  if (command_browser != browser) {
++    const BrowserCommandController* command_controller =
++        BrowserCommandController::From(command_browser);
++    return command_controller && command_controller->SupportsCommand(id);
++  }
+   return command_updater_->SupportsCommand(id);
+ }
+ 
+ bool BrowserCommandController::IsCommandEnabled(int id) const {
++  if (tangent::IsTangentOwnCommand(id)) {
++    return tangent::RunsTangentCommands(
++        tangent::BrowserForInterface(browser_));
++  }
++  Browser* const browser = tangent::BrowserForInterface(browser_);
++  Browser* command_browser = tangent::BrowserForUnhandledCommand(browser, id);
++  if (!command_browser) {
++    return false;
++  }
++  if (command_browser != browser) {
++    const BrowserCommandController* command_controller =
++        BrowserCommandController::From(command_browser);
++    return command_controller && command_controller->IsCommandEnabled(id);
++  }
+   return command_updater_->IsCommandEnabled(id);
+ }
+@@ -641,4 +676,28 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+     std::optional<actions::ActionInvocationContext> context,
+     base::TimeTicks time_stamp) {
++  // Tangent owns a small set of browser-chrome semantics. Offer those
++  // before source-window enablement, then route every remaining command
++  // through the Browser that owns the displayed WebContents.
++  Browser* const browser = tangent::BrowserForInterface(browser_);
++  if (tangent::MaybeHandleBrowserCommand(browser, id)) {
++    return true;
++  }
++  // A Tangent command no Tangent window took has no Chromium meaning.
++  if (tangent::IsTangentOwnCommand(id)) {
++    return false;
++  }
++
++  Browser* command_browser = tangent::BrowserForUnhandledCommand(browser, id);
++  if (!command_browser) {
++    return false;
++  }
++  if (command_browser != browser) {
++    BrowserCommandController* command_controller =
++        BrowserCommandController::From(command_browser);
++    return command_controller &&
++           command_controller->ExecuteCommandWithDisposition(
++               id, disposition, std::move(context), time_stamp);
++  }
++
+   if (!SupportsCommand(id) || !IsCommandEnabled(id)) {
+     return false;
+@@ -652,5 +711,7 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+   // crashes, e.g. from Windows sending WM_COMMANDs at random times during
+   // window construction.  This probably could use closer examination someday.
+-  if (browser_->tab_strip_model()->active_index() == TabStripModel::kNoTab) {
++  if (browser_->tab_strip_model()->active_index() ==
++          TabStripModel::kNoTab &&
++      !tangent::ShouldExecuteWithoutSelectedTab(id)) {
+     return true;
+   }
+@@ -1855,5 +1916,5 @@ void BrowserCommandController::InitCommandState() {
+   command_updater_->UpdateCommandEnabled(IDC_TASK_MANAGER_MAIN_MENU,
+                                          CanOpenTaskManager());
+-  command_updater_->UpdateCommandEnabled(IDC_PROFILE_MENU_IN_APP_MENU, true);
++  command_updater_->UpdateCommandEnabled(IDC_PROFILE_MENU_IN_APP_MENU, false);
+   command_updater_->UpdateCommandEnabled(
+       IDC_SHOW_HISTORY, (!guest_session && !profile()->IsSystemProfile()));
+@@ -1864,5 +1925,5 @@ void BrowserCommandController::InitCommandState() {
+       IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL,
+       TabsFromOtherDevicesSidePanelCoordinator::IsSupported(profile()));
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, true);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, false);
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_COMMENTS_SIDE_PANEL, true);
+   command_updater_->UpdateCommandEnabled(IDC_FIND_AND_EDIT_MENU, true);
+@@ -1885,9 +1946,10 @@ void BrowserCommandController::InitCommandState() {
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_PAYMENT_METHODS,
+                                          !guest_session);
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, true);
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG, true);
+-  command_updater_->UpdateCommandEnabled(IDC_TURN_ON_SYNC, true);
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, true);
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN, true);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, false);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG,
++                                         false);
++  command_updater_->UpdateCommandEnabled(IDC_TURN_ON_SYNC, false);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, false);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN, false);
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_CONTACT_INFO, !guest_session);
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_IDENTITY_DOCS,
+@@ -1909,7 +1971,5 @@ void BrowserCommandController::InitCommandState() {
+        !profile()->IsPrimaryOTRProfileWithRegularParent()));
+   command_updater_->UpdateCommandEnabled(
+-      IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
+-      (!guest_session && !profile()->IsSystemProfile() &&
+-       !profile()->IsPrimaryOTRProfileWithRegularParent()));
++      IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS, false);
+   command_updater_->UpdateCommandEnabled(
+       IDC_RECENT_TABS_SEE_DEVICE_TABS,
+@@ -1918,9 +1978,9 @@ void BrowserCommandController::InitCommandState() {
+ #if !BUILDFLAG(IS_CHROMEOS)
+   command_updater_->UpdateCommandEnabled(IDC_CUSTOMIZE_CHROME, true);
+-  command_updater_->UpdateCommandEnabled(IDC_CLOSE_PROFILE, true);
+-  command_updater_->UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, true);
++  command_updater_->UpdateCommandEnabled(IDC_CLOSE_PROFILE, false);
++  command_updater_->UpdateCommandEnabled(IDC_MANAGE_GOOGLE_ACCOUNT, false);
+   command_updater_->UpdateCommandEnabled(IDC_OPEN_GUEST_PROFILE, true);
+-  command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, true);
+-  command_updater_->UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, true);
++  command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_PROFILE, false);
++  command_updater_->UpdateCommandEnabled(IDC_MANAGE_CHROME_PROFILES, false);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -1940,6 +2000,5 @@ void BrowserCommandController::InitCommandState() {
+       IDC_SHOW_AVATAR_MENU, /*state=*/profile()->IsIncognitoProfile());
+ #else
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU,
+-                                         /*state=*/normal_window);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_AVATAR_MENU, false);
+ #endif
+   command_updater_->UpdateCommandEnabled(IDC_CARET_BROWSING_TOGGLE, true);
+@@ -2021,5 +2080,5 @@ void BrowserCommandController::InitCommandState() {
+   }
+ 
+-  command_updater_->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, true);
++  command_updater_->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_SIDE_PANEL, false);
+ 
+   if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+@@ -2079,7 +2138,6 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+   const bool is_guest = profile->IsGuestSession();
+ 
+-  command_updater->UpdateCommandEnabled(
+-      IDC_SHOW_BOOKMARK_MANAGER,
+-      browser_defaults::bookmarks_enabled && !forced_incognito && !is_guest);
++  command_updater->UpdateCommandEnabled(IDC_SHOW_BOOKMARK_MANAGER,
++                                         false);
+   extensions::ExtensionRegistrar* extension_registrar =
+       extensions::ExtensionRegistrar::Get(profile);
+@@ -2298,6 +2356,5 @@ void BrowserCommandController::UpdateCommandsForBookmarkEditing() {
+   command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_THIS_TAB,
+                                          CanBookmarkCurrentTab(browser_));
+-  command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS,
+-                                         CanBookmarkAllTabs(browser_));
++  command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_ALL_TABS, false);
+ }
+ 
+@@ -2307,7 +2364,5 @@ void BrowserCommandController::UpdateCommandsForBookmarkBar() {
+   }
+ 
+-  const bool common_enabled =
+-      browser_defaults::bookmarks_enabled && !profile()->IsGuestSession() &&
+-      !profile()->IsSystemProfile() && IsShowingMainUI();
++  const bool common_enabled = false;
+ 
+   const bool visibility_commands_enabled =
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index 14f5a75..54fd599 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/ui/browser_commands.h"
+ 
++#include "tangent/browser/ui/tangent_startup.h"
++
+ #include <algorithm>
+ #include <memory>
+@@ -993,5 +995,8 @@ BrowserWindowInterface* OpenEmptyWindow(Profile* profile,
+   // Startup tabs could be created during browser creation. Add an empty tab
+   // only if no tabs are created.
+-  if (browser->GetTabStripModel()->empty()) {
++  // Tangent: no NTP — a new empty window (Cmd+N) opens with zero
++  // tabs and shows the active space's empty-state Landing.
++  if (browser->GetTabStripModel()->empty() &&
++      !tangent::ShouldStartWithZeroTabs(profile)) {
+     AddTabAt(browser, GURL(), -1, true);
+   }
+diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
+index d48ee3c..eb7596e 100644
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -48,4 +48,6 @@
+ #include "components/sessions/content/content_live_tab.h"
+ #include "components/sessions/content/content_platform_specific_tab_data.h"
++#include "tangent/browser/session/tangent_tab_restore_scope.h"
++#include "tangent/browser/tangent_headless_registry.h"
+ #include "components/sessions/core/live_tab_context.h"
+ #include "components/sessions/core/session_id.h"
+@@ -157,4 +159,9 @@ BrowserLiveTabContext::~BrowserLiveTabContext() {
+ 
+ void BrowserLiveTabContext::ShowBrowserWindow() {
++  // Tangent: a restore into a hidden host never shows it; the restore
++  // gateway presents the tab in a viewport.
++  if (tangent::IsInternalBrowser(&*browser_)) {
++    return;
++  }
+   base_window_->Show();
+ }
+@@ -201,4 +208,6 @@ std::map<std::string, std::string> BrowserLiveTabContext::GetExtraDataForTab(
+   glic::PopulateGlicExtraData(tab_strip_model_->GetTabAtIndex(index),
+                               &extra_data);
++  tangent::PopulateClosedTabExtraData(
++      tab_strip_model_->GetWebContentsAt(index), &extra_data);
+ 
+   return extra_data;
+diff --git a/chrome/browser/ui/browser_tab_strip_model_delegate.cc b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+index c86b74f..88a2bd7 100644
+--- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+@@ -4,4 +4,5 @@
+ 
+ #include "chrome/browser/ui/browser_tab_strip_model_delegate.h"
++#include "tangent/browser/session/tangent_tab_restore_scope.h"
+ 
+ #include <stddef.h>
+@@ -574,5 +575,8 @@ bool BrowserTabStripModelDelegate::BrowserSupportsHistoricalEntries() {
+   // We don't create historical tabs for incognito windows or windows without
+   // profiles.
+-  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord();
++  // Tangent: which Tangent containers record closed tabs, and when, is
++  // one policy (tangent_tab_restore_scope.h).
++  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord() &&
++         tangent::BrowserRecordsClosedTabs(browser_);
+ }
+ 
+diff --git a/components/bookmarks/browser/bookmark_model.cc b/components/bookmarks/browser/bookmark_model.cc
+index 3dc2181..8f317be 100644
+--- a/components/bookmarks/browser/bookmark_model.cc
++++ b/components/bookmarks/browser/bookmark_model.cc
+@@ -53,4 +53,17 @@ using base::Time;
+ namespace bookmarks {
+ 
++bool BookmarkModelObserver::CanRemoveBookmarks(
++    const BookmarkNode* parent,
++    size_t old_index,
++    const BookmarkNode* node,
++    const base::Location& location) {
++  return true;
++}
++
++bool BookmarkModelObserver::CanRemoveAllUserBookmarks(
++    const base::Location& location) {
++  return true;
++}
++
+ namespace {
+ 
+@@ -508,4 +521,10 @@ void BookmarkModel::RemoveAllUserBookmarks(const base::Location& location) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(loaded_);
++  for (BookmarkModelObserver& observer : observers_) {
++    if (!observer.CanRemoveAllUserBookmarks(location)) {
++      return;
++    }
++  }
++
+   std::set<GURL> removed_urls;
+   struct RemoveNodeData {
+@@ -1453,4 +1472,9 @@ void BookmarkModel::RemoveChildAt(
+ 
+   if (notify_observers) {
++    for (BookmarkModelObserver& observer : observers_) {
++      if (!observer.CanRemoveBookmarks(parent, index, node, location)) {
++        return;
++      }
++    }
+     for (BookmarkModelObserver& observer : observers_) {
+       observer.OnWillRemoveBookmarks(parent, index, node, location);
+diff --git a/components/bookmarks/browser/bookmark_model_observer.h b/components/bookmarks/browser/bookmark_model_observer.h
+index 04880c8..324169a 100644
+--- a/components/bookmarks/browser/bookmark_model_observer.h
++++ b/components/bookmarks/browser/bookmark_model_observer.h
+@@ -69,4 +69,12 @@ class BookmarkModelObserver : public base::CheckedObserver {
+   // `old_index` the index of the node about to be removed in `parent`.
+   // `node` is the node to be removed.
++  // A bounded authority adapter may veto before BookmarkModel mutates.
++  // This is prevention, not observer rollback: false means no removal
++  // notification, durable write, or undo entry is produced.
++  virtual bool CanRemoveBookmarks(const BookmarkNode* parent,
++                                  size_t old_index,
++                                  const BookmarkNode* node,
++                                  const base::Location& location);
++
+   virtual void OnWillRemoveBookmarks(const BookmarkNode* parent,
+                                      size_t old_index,
+@@ -137,4 +145,8 @@ class BookmarkModelObserver : public base::CheckedObserver {
+   // Invoked before all non-permanent bookmark nodes that are editable by
+   // the user are removed.
++  // Same pre-mutation veto for the bulk gateway. An observer that owns
++  // protected durable structure may decline the whole operation.
++  virtual bool CanRemoveAllUserBookmarks(
++      const base::Location& location);
+   virtual void OnWillRemoveAllUserBookmarks(const base::Location& location) {}
+ 

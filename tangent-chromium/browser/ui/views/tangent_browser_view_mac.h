@@ -41,11 +41,19 @@ namespace tangent {
 // Opens the system share picker at the cursor in this viewport.
 void ShowTabLinksSharePicker(views::Widget* widget, std::vector<GURL> urls);
 
-// Opens a native macOS sheet over `widget` allowing the user to edit a saved
-// tab or favorite's pinned URL; calls `on_save` with the entered string on Save.
-void ShowEditSavedUrlDialog(views::Widget* widget,
-                            const std::string& current_url,
-                            base::OnceCallback<void(std::string)> on_save);
+enum class LinkShareService { kMail, kMessages, kAirDrop };
+bool CanShareLink(LinkShareService service, const GURL& url);
+void ShareLink(LinkShareService service, const GURL& url);
+
+enum class SavedPageField { kUrl, kName, kSplitPartner };
+void ShowSavedPageDialog(views::Widget* widget,
+                         SavedPageField field,
+                         const std::string& initial,
+                         base::OnceCallback<void(std::string)> on_save);
+void ShowCustomizePageDialog(views::Widget* widget,
+                             const std::string& host,
+                             int zoom_percent,
+                             base::OnceCallback<void(int)> on_save);
 
 namespace webkit {
 enum class PageEngine : uint8_t;
@@ -91,6 +99,8 @@ struct GpuiTabInfo {
   uint32_t url_bar_color = 0;
   // The host split this tab is in stacks its panes (SplitTabLayout::kStacked).
   bool split_stacked = false;
+  // True when another Tangent viewport currently displays this live tab.
+  bool in_other_window = false;
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome for
@@ -117,6 +127,10 @@ void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden);
 /* `alive` is false once the GPUI window is dead (a draw panicked); the caller
  * should stop the frame clock for this window. */
 TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle);
+
+// True when the live Rust frame accepted the first-run request.
+bool StartOnboardingGpuiMac(uintptr_t handle);
+void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible);
 
 // The window's on-screen fact, for GPUI's visibility and present retry.
 void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible);
@@ -328,6 +342,12 @@ void SetIslandClipGpuiMac(uintptr_t handle,
                           const gfx::Rect& island_top_down,
                           int corner_radius,
                           std::optional<int> content_anchor_x = std::nullopt);
+// Synchronously hide or reveal Chromium's views compositor layer
+// (`clip_layer.hidden`) in Core Animation without touching AppKit NSView or
+// WebContents visibility. Used during cross-space transitions and cold-tab
+// attaches so the outgoing page vanishes in 0ms while Blink continues painting
+// the incoming page at full speed underneath.
+void SetIslandHiddenGpuiMac(uintptr_t handle, bool hidden);
 // Receipt for the edge (recede exactly 0 / 1): the superview layer's actual
 // transform equals the one `inset` implies for `island_top_down`. Names the
 // difference in `mismatch` when it does not.
@@ -354,6 +374,15 @@ void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
                                   const std::string& tab_uuid,
                                   const std::string& title,
                                   const std::vector<uint8_t>& favicon_png);
+void WindowSetRemoteActiveSnapshotGpuiMac(
+    uintptr_t handle,
+    const std::string& profile_key,
+    const std::string& tab_uuid,
+    const std::vector<uint8_t>& snapshot_png);
+// Encodes an IOSurface (e.g. from WKWebView snapshot capture) into PNG bytes,
+// downscaling so the longest edge is at most `max_edge` pixels.
+std::vector<uint8_t> EncodeIOSurfaceToPngMac(IOSurfaceRef io_surface,
+                                             int max_edge = 960);
 void WindowClearGhostGpuiMac(uintptr_t handle);
 
 // No-NTP empty viewport: this window has zero tabs under
@@ -715,6 +744,9 @@ inline constexpr uint32_t kGpuiSurfaceItemPaired = TANGENT_SURFACE_ITEM_FLAG_PAI
 inline constexpr uint32_t kGpuiSurfaceItemProminent = TANGENT_SURFACE_ITEM_FLAG_PROMINENT;
 inline constexpr uint32_t kGpuiSurfaceItemSignalShift = TANGENT_SURFACE_ITEM_SIGNAL_SHIFT;
 // GpuiSurfaceInfo::flags for kPermission (TANGENT_SURFACE_FLAG_PERMISSION_*).
+inline constexpr uint32_t kGpuiSurfaceExtensionInstalling = TANGENT_SURFACE_FLAG_EXTENSION_INSTALLING;
+inline constexpr uint32_t kGpuiSurfaceExtensionInstalled = TANGENT_SURFACE_FLAG_EXTENSION_INSTALLED;
+inline constexpr uint32_t kGpuiSurfaceExtensionFailed = TANGENT_SURFACE_FLAG_EXTENSION_FAILED;
 inline constexpr uint32_t kGpuiSurfacePermissionAllowOnce = TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE;
 inline constexpr uint32_t kGpuiSurfacePermissionQuiet = TANGENT_SURFACE_FLAG_PERMISSION_QUIET;
 // GpuiSurfaceInfo::flags for kDeviceChooser (TANGENT_SURFACE_FLAG_CHOOSER_*).
@@ -782,6 +814,9 @@ void SetInstalledExtensionsGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiInstalledExtensionInfo>& extensions,
     bool developer_mode);
+// Push this window's active-profile Chromium settings snapshot as UTF-8 JSON
+// (powering tangent://settings).
+void SetBrowserSettingsJsonGpuiMac(uintptr_t handle, const std::string& json);
 // Present a native macOS folder picker sheet to select an unpacked extension
 // directory, invoking `callback` on the UI thread with the selected path.
 void PickUnpackedExtensionDirGpuiMac(
@@ -838,7 +873,9 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
                            bool playing,
                            bool can_previous,
                            bool can_next,
-                           const std::vector<uint8_t>& artwork_png);
+                           const std::vector<uint8_t>& artwork_png,
+                           bool can_mute,
+                           bool player_muted);
 void WindowSetMediaPositionGpuiMac(uintptr_t handle,
                                    uint64_t duration_ms,
                                    uint64_t position_ms,
@@ -904,6 +941,11 @@ void InstallCommandBindingsMac();
 // The open extension popup's page size; empty once it closed by itself, or
 // when the click opened none.
 void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size);
+void WindowSetExtensionSidePanelGpuiMac(uintptr_t handle,
+                                        const std::string& extension_id,
+                                        const std::string& title,
+                                        const std::vector<uint8_t>& icon_png,
+                                        float width);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
@@ -986,6 +1028,30 @@ void SetSurfacesPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t,
                                  const std::vector<GpuiSurfaceInfo>&)>
         callback);
+
+struct ClipboardImageData {
+  std::vector<uint8_t> bytes;
+  std::string content_type;
+  gfx::Size original_size;
+  gfx::Size downscaled_size;
+};
+
+// Places (or hides, when `clip_bounds` is empty) the extension side panel's
+// native AppKit clip layer directly below the GPUI overlay view so it glides
+// in/out at 120fps in the same Core Animation transaction as the header bar
+// and `SetIslandClipGpuiMac`, while keeping `page_view` at `content_width`.
+void PlaceExtensionSidePanelLayerGpuiMac(uintptr_t handle,
+                                         views::Widget* widget,
+                                         gfx::NativeView page_view,
+                                         const gfx::Rect& clip_bounds,
+                                         int content_width,
+                                         float corner_radius);
+void RemoveExtensionSidePanelLayerGpuiMac(uintptr_t handle);
+
+// Reads an image from the macOS general pasteboard (a single copied image file
+// URL or direct image data), downscales to at most 1000px on the longest edge,
+// and encodes as JPEG (opaque) or PNG (transparent).
+bool ReadClipboardImageMac(ClipboardImageData* out);
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_

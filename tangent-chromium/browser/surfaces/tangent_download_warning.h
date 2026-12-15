@@ -21,7 +21,7 @@ class DownloadWarning;
 
 // Starts publishing `manager`'s held downloads (dangerous, suspicious or
 // insecure: those waiting on the user's keep / discard) as owned surfaces.
-// apply-wiring calls it once per profile, where DownloadCoreServiceImpl
+// the Chromium patch calls it once per profile, where DownloadCoreServiceImpl
 // creates the manager, so every download of every profile is covered whether
 // or not a window shows that profile; the watcher lives with the profile.
 void WatchDownloadWarnings(content::DownloadManager* manager);

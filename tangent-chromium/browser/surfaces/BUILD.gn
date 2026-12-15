@@ -2,7 +2,7 @@
 # Use of this source code is governed by the MIT license in the LICENSE file.
 
 # The surface sources are compiled into //chrome/browser/ui's sources list
-# (see tangent/patches/apply-wiring.py), matching every other Tangent browser
+# (see tangent/patches/build.patch), matching every other Tangent browser
 # source. This target carries only the focused unit suite, registered
 # directly in chrome/test/BUILD.gn.
 

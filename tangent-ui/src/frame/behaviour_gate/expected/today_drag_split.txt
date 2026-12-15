@@ -42,9 +42,9 @@ mount
   focus Window
 step 0: drag Tab "Alpha" to Tab "Gamma"
   took down false, drag false false false false false false false false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
   zones cleared
   haptic alignment (one or more)
-  event {"type":"split_create","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"side":"left"}
+  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
+  event {"type":"split_create","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"side":"left","place_at_target":true}
   zones present
   focus Tab "Alpha"

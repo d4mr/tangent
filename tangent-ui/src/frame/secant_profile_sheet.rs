@@ -10,10 +10,12 @@ use std::rc::Rc;
 
 use crate::ui_types::Hsla;
 use secant::prelude::*;
-use secant_kit::{Finish, Kit, Themed};
+use secant_kit::{Finish, Kit, Material, Themed};
 
 use super::secant_host::paint;
 use super::secant_sidebar::{Host, RootRequest};
+use super::secant_space_draft::{FIELD_RADIUS, name_input};
+use super::secant_surfaces::{glazed, sunk};
 use super::space_ftux::{PROFILE_CANCEL_LABEL, PROFILE_CREATE_LABEL, PROFILE_CREATING_LABEL, PROFILE_NAME_LABEL, PROFILE_SHEET_NOTE, PROFILE_SHEET_TITLE, ProfilePress, ProfileSheetProjection};
 use crate::components::BUTTON_HEIGHT;
 use crate::theme::Theme;
@@ -22,6 +24,7 @@ use crate::theme::Theme;
 pub(crate) const FIELD: &str = "profile-sheet-name";
 /// The layer over the window.
 const LAYER: &str = "profile-sheet-layer";
+const PANEL_RADIUS: f32 = 20.0;
 
 /// The sheet, with the measures it is drawn at.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,14 +34,10 @@ pub(crate) struct ProfileSheetModel {
     pub padding: f32,
     pub gap: f32,
     pub section: f32,
-    pub radius: f32,
-    pub field_radius: f32,
     pub title: f32,
     pub text: f32,
     pub caption: f32,
     pub scrim: Hsla,
-    pub fill: Hsla,
-    pub field: Hsla,
     pub error: Hsla,
 }
 
@@ -50,14 +49,10 @@ impl ProfileSheetModel {
             padding: f32::from(theme.space.xl) + f32::from(theme.space.md),
             gap: theme.space.md.into(),
             section: f32::from(theme.space.lg) * 2.0,
-            radius: theme.radius.panel.into(),
-            field_radius: theme.radius.md.into(),
             title: theme.text.greeting.into(),
             text: theme.text.sidebar_row.into(),
             caption: theme.text.caption.into(),
             scrim: theme.overlay,
-            fill: theme.palette_bg,
-            field: theme.surface_active,
             error: theme.badge_bg,
         }
     }
@@ -82,31 +77,21 @@ fn button(cx: &Cx, label: &str, primary: bool, enabled: bool, press: ProfilePres
         return base.disabled(true).opacity(0.45);
     }
     let host = host.clone();
-    base.cursor(Cursor::Pointer).on_press_down(move |_| host.request(RootRequest::Profile(press.clone())))
+    base.cursor(Cursor::Pointer).press_scale(0.97).on_press_down(move |_| host.request(RootRequest::Profile(press.clone())))
 }
 
-pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -> El {
+pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>, over_draft: bool) -> El {
     let sheet = &model.sheet;
     let name = cx.state(&format!("profile-name-{}", sheet.generation), String::new);
     let (edit, submit) = (host.clone(), host.clone());
-    let name_field = field(name)
-        .key(FIELD)
+    let name_field = name_input(name, FIELD, PROFILE_NAME_LABEL, model.text, 12.0, 12.0)
         .fill_width()
-        .font_size(model.text)
-        .focus_ring(false)
-        .placeholder(PROFILE_NAME_LABEL)
-        .label(PROFILE_NAME_LABEL)
+        .radius(FIELD_RADIUS)
+        .squircle()
         .disabled(sheet.creating)
         .on_edit(move |_, value| edit.request(RootRequest::Profile(ProfilePress::Name(value.to_string()))))
         .on_submit(move |_| submit.request(RootRequest::Profile(ProfilePress::Submit)));
-    let name_row = row()
-        .fill_width()
-        .height(BUTTON_HEIGHT)
-        .padding_xy(12.0, 0.0)
-        .align(Align::Center)
-        .radius(model.field_radius)
-        .fill(paint(model.field))
-        .child(name_field);
+    let name_row = sunk(name_field, cx.theme());
     let create_label = if sheet.creating { PROFILE_CREATING_LABEL } else { PROFILE_CREATE_LABEL };
     let actions = row()
         .fill_width()
@@ -114,15 +99,17 @@ pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -
         .justify(Justify::End)
         .child(button(cx, PROFILE_CANCEL_LABEL, false, !sheet.creating, ProfilePress::Cancel, host))
         .child(button(cx, create_label, true, !sheet.creating && !sheet.name_empty, ProfilePress::Submit, host));
-    let mut panel = column()
+    let panel = column().width(model.width).padding(model.padding).radius(PANEL_RADIUS);
+    // The space draft hides the page. A rebind may instead sit above a
+    // live page with no capture, so use the prompt cards' denser frosting.
+    let panel = if over_draft {
+        panel.squircle().clip().material(cx, Material::Thick).floating(cx, 4)
+    } else {
+        glazed(panel, cx, 4)
+    };
+    let mut panel = panel
         .role(Role::Dialog)
         .label(PROFILE_SHEET_TITLE)
-        .width(model.width)
-        .padding(model.padding)
-        .radius(model.radius)
-        .squircle()
-        .fill(paint(model.fill))
-        .floating(cx, 3)
         .child(text(PROFILE_SHEET_TITLE).font_size(model.title).weight(700.0).ink(Ink::Primary).decorative())
         .child(el().height(model.gap).decorative())
         .child(text(PROFILE_SHEET_NOTE).font_size(model.text).ink(Ink::Quiet).decorative())
@@ -144,4 +131,60 @@ pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -
         .press_keeps_focus()
         .on_press_down(|_| {})
         .child(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::secant_about::tests::{host, themes};
+
+    #[test]
+    fn profile_name_accepts_pointer_selection_inside_the_modal() {
+        let host = host();
+        let sheet = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
+        let model = ProfileSheetModel::capture(sheet, &Theme::default_dark());
+        let (_, spec) = themes().next().unwrap();
+        let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host, true));
+        ui.frame(900.0, 640.0, 0.0);
+        assert!(ui.focus_key(FIELD));
+        ui.input(Input::Commit { text: "Work".into() });
+        ui.frame(900.0, 640.0, 0.016);
+        assert_eq!(ui.focused_field_selection_utf16(), Some((4, 0)));
+        let [left, top, width, height] = ui.rect_of_key(FIELD).unwrap();
+        let y = top + height / 2.0;
+        ui.input(Input::PointerDown { x: left + 0.5, y });
+        assert_eq!(ui.focused_field_selection_utf16(), Some((0, 0)), "press places the caret");
+        ui.input(Input::PointerMove { x: left + width - 1.0, y });
+        ui.input(Input::PointerUp { x: left + width - 1.0, y });
+        assert_eq!(ui.focused_field_selection_utf16(), Some((0, 4)), "drag selects the name");
+    }
+
+    #[test]
+    fn profile_sheet_has_frosted_glass_and_a_local_name_well() {
+        for (_, spec) in themes().take(2) {
+            for over_draft in [true, false] {
+                let host = host();
+                let sheet = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
+                let model = ProfileSheetModel::capture(sheet, &Theme::default_dark());
+                let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host, over_draft));
+                ui.frame(900.0, 640.0, 0.0);
+                let panel = ui.scene().quads().find(|q| q.backdrop.is_some()).expect("frosted glass");
+                assert!(panel.squircle && panel.radii == [PANEL_RADIUS; 4]);
+                let rect = ui.rect_of_key(FIELD).unwrap();
+                let well = |ui: &Ui| {
+                    let q = ui.scene().quads().find(|q| q.rect == rect).expect("name well");
+                    assert!(q.squircle && q.radii == [FIELD_RADIUS; 4]);
+                    q.color
+                };
+                let rest = well(&ui);
+                ui.input(Input::PointerMove { x: 12.0, y: 12.0 });
+                ui.frame(900.0, 640.0, 0.5);
+                assert_eq!(well(&ui), rest, "hovering the scrim");
+                let (x, y) = ui.find_label(PROFILE_NAME_LABEL).unwrap();
+                ui.input(Input::PointerMove { x, y });
+                ui.frame(900.0, 640.0, 0.5);
+                assert_ne!(well(&ui), rest, "hovering the field");
+            }
+        }
+    }
 }

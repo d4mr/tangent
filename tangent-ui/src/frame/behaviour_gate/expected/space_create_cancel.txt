@@ -32,12 +32,14 @@ step 0: command NewSpace
 step 1: click Button "Profile"
   took down false, up false
   glass shown
+  claims 1
   names - Button "Profile" collapsed
   names + Button "Profile" expanded
   focus Navigation "Sidebar"
 step 2: click Button "Profile"
   took down false, up false
   glass hidden
+  claims 0
   names - Button "Profile" expanded
   names + Button "Profile" collapsed
 step 3: click Button "Cancel"

@@ -93,6 +93,9 @@ pub(crate) struct TopBarModel {
     pub back: bool,
     pub forward: bool,
     pub loading: bool,
+    /// Host-classified reload generation (`WindowState::displayed_reload_generation`),
+    /// driving the reload glyph's 360° twirl on `⌘R` / `⌘⇧R` / View -> Reload.
+    pub reload_pulse: u64,
     pub page_shown: bool,
     pub reload_enabled: bool,
     pub url_interactive: bool,
@@ -107,6 +110,10 @@ pub(crate) struct TopBarModel {
     pub zoom: i32,
     pub pinned: Vec<Pinned>,
     pub surface: StripSurface,
+    /// True when the strip caps the empty-space Landing card (as opposed to
+    /// Settings/Extensions), so its fill matches `Theme::landing_plate` with no
+    /// horizontal seam and without double-stacking opacity over the underlay.
+    pub is_landing: bool,
     /// How far a Peek has receded the window, 0..1.
     pub recede: f32,
     pub site_menu_open: bool,
@@ -277,6 +284,24 @@ pub(crate) struct Pinned {
     pub icon: Option<Png>,
 }
 
+impl Pinned {
+    /// Both URL bar placements use the displayed profile's action and menu.
+    pub(super) fn button(&self, host: &Rc<Host>) -> secant_kit::chrome::PinnedAction {
+        let run = {
+            let (host, id) = (host.clone(), self.id.clone());
+            move |_: &mut Act, right: f32| host.request(RootRequest::RunExtensionAction { id: id.clone(), right })
+        };
+        let title = if self.title.is_empty() { "Extension" } else { &self.title };
+        let mut button = pinned_action(title, run)
+            .badge(self.badge.clone())
+            .on_context_menu(emit(host, HostEvent::ExtensionContextRequested { id: self.id.clone() }));
+        if let Some(bitmap) = self.icon.as_ref().and_then(super::secant_favicons::bitmap) {
+            button = button.icon(&bitmap);
+        }
+        button
+    }
+}
+
 impl PartialEq for Pinned {
     fn eq(&self, other: &Self) -> bool {
         let icon = match (&self.icon, &other.icon) {
@@ -292,7 +317,12 @@ impl TopBarModel {
     pub(crate) fn capture(state: &WindowState, facts: &RootFacts) -> Self {
         let bar = project_top_bar(state, facts.draft_open, TopBarSource::Window);
         let sidebar_width: f32 = state.effective_sidebar_width().into();
-        let (left, top, right, _) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_width, state.peek_recede);
+        let (left, top, mut right, _) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_width, state.peek_recede);
+        if state.peek_recede == 0.0
+            && let Some((shown_w, gap, _)) = state.extension_side_panel_metrics()
+        {
+            right = (right - (shown_w + gap) as f32).max(left);
+        }
         // A split shown with no Peek receding the island: each pane wears its
         // own bar, this one over the shown pane's card.
         let panes = (bar.page_shown && !facts.draft_open && state.peek_recede == 0.0 && !state.fullscreen_hides_chrome())
@@ -306,6 +336,7 @@ impl TopBarModel {
             back: bar.can_go_back,
             forward: bar.can_go_forward,
             loading: bar.active_is_loading,
+            reload_pulse: state.displayed_reload_generation,
             page_shown: bar.page_shown,
             reload_enabled: bar.reload_enabled,
             url_interactive: bar.url_interactive,
@@ -328,6 +359,7 @@ impl TopBarModel {
             } else {
                 StripSurface::Page
             },
+            is_landing: !facts.draft_open && state.empty_state,
             recede: state.peek_recede,
             shown: if bar.page.label.is_empty() { super::page_identity::ADDRESS_PLACEHOLDER.to_string() } else { bar.page.label },
             address: bar.address,
@@ -535,6 +567,118 @@ fn resolve_strip_color(
     }
 }
 
+/// Responsive chrome budget for a top bar of `width` points.
+///
+/// As a split pane or window narrows, lower-priority controls yield before the
+/// address pill is crushed or essential controls (`Site settings`, `Close Tab`)
+/// ever clip or overflow the card:
+/// 1. Pinned extensions yield first (every extension remains one click away in
+///    Site settings).
+/// 2. The inline Copy-link button inside the URL pill yields next (still ⇧⌘C
+///    and Site settings).
+/// 3. The zoom chip yields if still ultra-narrow (still ⌘0 and Site settings).
+/// 4. The Split button yields only on extreme widths so Back/Forward/Reload,
+///    Site settings, and Close Tab (`×`) always fit cleanly inside the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BarBudget {
+    max_pinned: usize,
+    show_copy: bool,
+    show_zoom: bool,
+    show_split: bool,
+}
+
+fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
+    const BTN: f32 = 28.0;
+    const BTN_GAP: f32 = 2.0;
+    const BTN_STEP: f32 = BTN + BTN_GAP;
+    const ZOOM_W: f32 = 44.0;
+    const WEBKIT_W: f32 = 54.0;
+    const CAPTURE_W: f32 = 32.0;
+    const OVERHEAD: f32 = 24.0; // 2 * TOOLBAR_PAD(8) + 2 * TOOLBAR_GAP(4)
+    const MIN_ADDRESS_WITH_PINNED: f32 = 120.0;
+    const MIN_ADDRESS_WITH_COPY: f32 = 104.0;
+    const MIN_ADDRESS_FLOOR: f32 = 52.0;
+
+    let width = (model.right - model.left).max(0.0);
+    let start_count = 2usize + usize::from(model.sidebar_collapsed) + usize::from(model.page_shown);
+    let start_w = if start_count > 0 { start_count as f32 * BTN_STEP - BTN_GAP } else { 0.0 };
+
+    let has_zoom = model.page_actions_visible && model.zoom != 100;
+    let has_site = model.page_actions_visible && model.page_shown;
+    let has_audio = model.page_shown && model.audio.is_some() && model.active_tab.is_some();
+    let has_split = model.split.is_some();
+    let has_close = model.panes.is_some();
+
+    let cluster_width = |pinned: usize, show_zoom: bool, show_split: bool| -> f32 {
+        let mut total = 0.0;
+        let mut count = 0usize;
+        let mut add = |w: f32| {
+            if count > 0 {
+                total += BTN_GAP;
+            }
+            total += w;
+            count += 1;
+        };
+        if has_zoom && show_zoom {
+            add(ZOOM_W);
+        }
+        for _ in 0..pinned {
+            add(BTN);
+        }
+        if has_site {
+            add(BTN);
+        }
+        if model.webkit {
+            add(WEBKIT_W);
+        }
+        if has_audio {
+            add(BTN);
+        }
+        if has_capture_pill {
+            add(CAPTURE_W);
+        }
+        if has_split && show_split {
+            add(BTN);
+        }
+        if has_close {
+            add(BTN);
+        }
+        total
+    };
+
+    let mut show_zoom = has_zoom;
+    let mut show_split = has_split;
+
+    // 1. Fit as many pinned extensions as leave comfortable room for the address.
+    let mut max_pinned = 0usize;
+    if model.page_actions_visible {
+        for candidate in 1..=model.pinned.len() {
+            let needed = OVERHEAD + start_w + cluster_width(candidate, show_zoom, show_split) + MIN_ADDRESS_WITH_PINNED;
+            if needed <= width + 0.5 {
+                max_pinned = candidate;
+            } else {
+                break;
+            }
+        }
+    }
+
+    // 2. If even with 0 pinned extensions the bar is ultra-cramped, drop zoom
+    //    then Split so Close (`×`) and Site settings never clip or overflow.
+    if max_pinned == 0 && show_zoom && OVERHEAD + start_w + cluster_width(0, true, show_split) + MIN_ADDRESS_FLOOR > width + 0.5 {
+        show_zoom = false;
+    }
+    if max_pinned == 0 && show_split && OVERHEAD + start_w + cluster_width(0, show_zoom, true) + MIN_ADDRESS_FLOOR > width + 0.5 {
+        show_split = false;
+    }
+
+    // 3. Drop the inline Copy-link button inside the URL pill when the remaining
+    //    address space is tight so the hostname stays readable.
+    let address_room = width - OVERHEAD - start_w - cluster_width(max_pinned, show_zoom, show_split);
+    let show_copy = address_room >= MIN_ADDRESS_WITH_COPY - 0.5;
+
+    BarBudget { max_pinned, show_copy, show_zoom, show_split }
+}
+
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
@@ -544,6 +688,22 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         let (theme, l) = page_strip_theme(opaque);
         (opaque, theme, l)
     });
+    let capture_pill = if model.page_shown {
+        match &page_strip {
+            Some((_, strip_theme, _)) => {
+                let mut pill = None;
+                let _ = cx.themed(strip_theme, |cx| {
+                    pill = capture::top_bar_pill(cx, model.capture);
+                    el()
+                });
+                pill
+            }
+            None => capture::top_bar_pill(cx, model.capture),
+        }
+    } else {
+        None
+    };
+    let budget = bar_budget(model, capture_pill.is_some());
     let mut bar = top_bar(cx).loading(model.loading);
     if let Some((_, ref strip_theme, strip_l)) = page_strip {
         bar = bar.strip_theme(strip_theme, strip_l);
@@ -572,7 +732,10 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.notice(text.clone(), Some(cx.now() - ago));
     }
     if model.page_shown && model.reload_enabled {
-        bar = bar.on_reload(nav(host, NavVerb::Reload)).on_stop(nav(host, NavVerb::Stop));
+        bar = bar
+            .reload_pulse(model.reload_pulse)
+            .on_reload(nav(host, NavVerb::Reload))
+            .on_stop(nav(host, NavVerb::Stop));
     }
     if model.page_shown {
         let pill = with_strip_theme(cx, &|cx| {
@@ -585,7 +748,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             if model.url_interactive {
                 pill = pill.on_press(ask(host, RootRequest::OpenPalette));
             }
-            if !model.address.is_empty() {
+            if budget.show_copy && !model.address.is_empty() {
                 pill = pill.on_copy(ask(host, RootRequest::Command(Command::CopyCurrentUrl)));
             }
             // The pill shows the short label; VoiceOver reads the whole URL.
@@ -596,21 +759,11 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.address(pill);
     }
     if model.page_actions_visible {
-        if model.zoom != 100 {
+        if budget.show_zoom && model.zoom != 100 {
             bar = bar.zoom(model.zoom, emit(host, HostEvent::ZoomReset));
         }
-        for action in &model.pinned {
-            let run = {
-                let (host, id) = (host.clone(), action.id.clone());
-                move |_: &mut Act, right: f32| host.request(RootRequest::RunExtensionAction { id: id.clone(), right })
-            };
-            let mut pinned = pinned_action(action.title.clone(), run)
-                .badge(action.badge.clone())
-                .on_context_menu(emit(host, HostEvent::ExtensionContextRequested { id: action.id.clone() }));
-            if let Some(bitmap) = action.icon.as_ref().and_then(super::secant_favicons::bitmap) {
-                pinned = pinned.icon(&bitmap);
-            }
-            bar = bar.pinned(pinned);
+        for action in model.pinned.iter().take(budget.max_pinned) {
+            bar = bar.pinned(action.button(host));
         }
         if model.page_shown {
             bar = bar.site_settings(model.site_menu_open, ask(host, RootRequest::ToggleSiteMenu));
@@ -640,25 +793,14 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.trailing(mute_btn);
     }
     // Whatever else the bar hides, a page that is capturing says so.
-    if model.page_shown {
-        let capture_pill = match &page_strip {
-            Some((_, strip_theme, _)) => {
-                let mut pill = None;
-                let _ = cx.themed(strip_theme, |cx| {
-                    pill = capture::top_bar_pill(cx, model.capture);
-                    el()
-                });
-                pill
-            }
-            None => capture::top_bar_pill(cx, model.capture),
-        };
-        if let Some(pill) = capture_pill {
-            bar = bar.trailing(pill);
-        }
+    if let Some(pill) = capture_pill {
+        bar = bar.trailing(pill);
     }
     // After the page's own chips.
     let active_target = model.panes.as_ref().map(|panes| panes.active_target.clone());
-    if let Some(split) = model.split {
+    if budget.show_split
+        && let Some(split) = model.split
+    {
         let button = with_strip_theme(cx, &|cx| {
             let enabled = !matches!(split, SplitButton::Add { enabled: false });
             El::from(toolbar_button(cx, Glyph::Split, split.label()).active(split == SplitButton::Menu)
@@ -691,6 +833,7 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     // top corners rounded like the island's, riding a Peek's recede as the
     // bar's row does.
     let cap_fill = match model.surface {
+        StripSurface::Landing if model.is_landing => Some(Paint::white(if cx.theme().dark { 0.05 } else { 0.10 })),
         StripSurface::Landing => Some(page_plate(cx)),
         StripSurface::Page => Some(match &page_strip {
             Some((color, _, _)) => super::secant_host::paint(*color),
@@ -808,9 +951,12 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         });
         bar = bar.trailing(mute_btn);
     }
-    bar = bar.trailing(split).trailing(close);
-    let bar = bar.motion(cx);
     let width = right - left;
+    if width >= 220.0 {
+        bar = bar.trailing(split);
+    }
+    bar = bar.trailing(close);
+    let bar = bar.motion(cx);
     let r = CARD_RADIUS;
     let fill = match &page_strip {
         Some((color, _, _)) => super::secant_host::paint(*color),
@@ -1057,5 +1203,65 @@ mod tests {
             events.iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#) && e.contains(&key(1).uuid().to_string())),
             "clicking top bar Unmute must emit tab_mute_toggled: {events:#?}"
         );
+    }
+
+    /// Squeezing a split pane down to its minimum width (or shrinking the whole
+    /// window) must never push the Close (`×`) button or other controls outside
+    /// the pane card, even with pinned extensions, long domains, zoom, audio,
+    /// and a collapsed sidebar.
+    #[test]
+    fn squeezed_split_pane_keeps_close_and_controls_inside_card() {
+        let mut cx = SecantDriver::mount_product(|state: &mut WindowState| {
+            split(state);
+            state.tabs[2].url = "https://www.reddit.com/r/MacOS/comments/very-long-url".into();
+            state.tabs[2].is_audible = true;
+            state.zoom_percent = 125;
+            state.extension_actions = vec![
+                crate::state::ExtensionAction {
+                    id: "metamask".into(),
+                    title: "MetaMask".into(),
+                    badge: String::new(),
+                    pinned: true,
+                    icon_png: None,
+                },
+                crate::state::ExtensionAction {
+                    id: "ublock".into(),
+                    title: "uBlock Origin".into(),
+                    badge: "12".into(),
+                    pinned: true,
+                    icon_png: None,
+                },
+            ];
+            // Squeeze the active left pane all the way to MIN_SPLIT_PANE (320px).
+            state.page_panes.split_ratio = Some(0.05);
+        });
+        let assert_close_inside = |cx: &mut SecantDriver, case: &str| {
+            let island = cx.read(|state| state.page_rect());
+            let ratio = cx.read(|state| state.shown_split_ratio()).expect("split");
+            let rects = crate::devtools_dock::split_panes_on(island, ratio, false);
+            let pane_left = rects[0].0 as f32;
+            let pane_right = (rects[0].0 + rects[0].2) as f32;
+            let close = cx.rect_of_key(super::PANE_CLOSE).unwrap_or_else(|| panic!("{case}: close button missing"));
+            assert!(
+                close[0] >= pane_left && close[0] + close[2] <= pane_right - 7.5,
+                "{case}: close button overflowed pane [{pane_left}, {pane_right}]: {close:?}"
+            );
+            let bar = cx.rect_of_key(super::probe_keys::TOP_BAR).unwrap_or_else(|| panic!("{case}: top bar missing"));
+            assert!(
+                (bar[0] - pane_left).abs() <= 1.0 && (bar[0] + bar[2] - pane_right).abs() <= 1.0,
+                "{case}: top bar box mismatch [{pane_left}, {pane_right}]: {bar:?}"
+            );
+        };
+        assert_close_inside(&mut cx, "320px split with 2 pinned extensions + zoom + audio");
+
+        // Collapse sidebar too (adds the Show Sidebar button to the left cluster).
+        cx.host(|state| state.sidebar_collapsed = true);
+        cx.dwell(32);
+        assert_close_inside(&mut cx, "320px split with collapsed sidebar");
+
+        // Shrink the entire window so even 50/50 split panes drop below 260px.
+        cx.resize(520.0, 720.0);
+        cx.dwell(32);
+        assert_close_inside(&mut cx, "ultra-narrow 520px window split");
     }
 }

@@ -69,6 +69,20 @@ void Project(const surfaces::PermissionPromptFacts& facts,
 void Project(const surfaces::ExtensionInstallFacts& facts,
              GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kExtensionInstall;
+  using Phase = surfaces::ExtensionInstallFacts::Phase;
+  switch (facts.phase) {
+    case Phase::kPrompt:
+      break;
+    case Phase::kInstalling:
+      row.flags = kGpuiSurfaceExtensionInstalling;
+      break;
+    case Phase::kInstalled:
+      row.flags = kGpuiSurfaceExtensionInstalled;
+      break;
+    case Phase::kFailed:
+      row.flags = kGpuiSurfaceExtensionFailed;
+      break;
+  }
   row.origin = facts.extension_name;
   row.title = facts.title;
   row.primary_label = facts.accept_label;

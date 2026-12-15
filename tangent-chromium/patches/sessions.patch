@@ -1,0 +1,335 @@
+diff --git a/chrome/browser/prefs/session_startup_pref.cc b/chrome/browser/prefs/session_startup_pref.cc
+index 0159cee..48beab0 100644
+--- a/chrome/browser/prefs/session_startup_pref.cc
++++ b/chrome/browser/prefs/session_startup_pref.cc
+@@ -68,5 +68,7 @@ SessionStartupPref::Type SessionStartupPref::GetDefaultStartupType() {
+ #else
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+-  if (features::kSetDefaultToContinueSession.Get()) {
++  // Tangent: relaunch continues the session, every window on its own
++  // space (docs/tab-model.md).
++  if (BUILDFLAG(IS_MAC) || features::kSetDefaultToContinueSession.Get()) {
+     return SessionStartupPref::LAST;
+   }
+diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
+index e21bf8d..d353bbf 100644
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -5,4 +5,9 @@
+ #include "chrome/browser/sessions/session_restore.h"
+ 
++#include "tangent/browser/session/tangent_session_restore_attempt.h"
++#include "tangent/browser/session/tangent_window_tag_controller.h"
++#include "tangent/browser/tangent_headless_registry.h"
++#include "tangent/browser/ui/tangent_startup.h"
++
+ #include <stddef.h>
+ 
+@@ -371,4 +376,5 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+           SessionServiceFactory::GetForProfileForSessionRestore(profile_);
+       CHECK(service);
++      tangent_attempt_.WatchRead(service);
+       service->GetLastSession(base::BindOnce(&SessionRestoreImpl::OnGotSession,
+                                              weak_factory_.GetWeakPtr(),
+@@ -380,4 +386,5 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+           AppSessionServiceFactory::GetForProfileForSessionRestore(profile_);
+       CHECK(app_service);
++      tangent_attempt_.WatchRead(app_service);
+       app_service->GetLastSession(base::BindOnce(
+           &SessionRestoreImpl::OnGotSession, weak_factory_.GetWeakPtr(),
+@@ -560,5 +567,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+         // line, or only the What's New page is specified at startup and may or
+         // may not add a tab. Open the new tab page.
+-        startup_tabs_.emplace_back(chrome::ChromeUINewTabURLAsGURL());
++        // Tangent: no NTP — a restore that produced nothing opens a
++        // ZERO-tab window on the space Landing instead. (On macOS
++        // this is the DEFAULT no-session startup path:
++        // kSetDefaultToContinueSession => startup type LAST.)
++        if (!tangent::ShouldStartWithZeroTabs(profile_)) {
++          startup_tabs_.emplace_back(chrome::ChromeUINewTabURLAsGURL());
++        }
+       }
+       AppendURLsToBrowser(browser, startup_tabs_);
+@@ -711,4 +724,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       std::vector<std::unique_ptr<sessions::SessionWindow>>* windows,
+       SessionID active_window_id) {
++    // Tangent: a read lost to a destroyed session service restores
++    // nothing. Otherwise the per-profile gate completes as this returns,
++    // after every restored window passed the adoption hand-over.
++    const tangent::SessionRestoreAttempt::Processing tangent_processing =
++        tangent_attempt_.BeginProcessing(read_error_);
++    if (tangent_processing.read_lost()) {
++      return nullptr;
++    }
+     int window_count = 0;
+     int tab_count = 0;
+@@ -799,4 +820,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     bool has_visible_browser = false;
+     for (const auto& window : *windows) {
++      // Tangent: hidden space and favorites hosts (any session-tagged
++      // internal role) never participate in visible-window bookkeeping.
++      if (tangent::IsTangentInternalSessionWindow(window->extra_data)) {
++        continue;
++      }
+       if (window->show_state != ui::mojom::WindowShowState::kMinimized ||
+           window->window_id == active_window_id) {
+@@ -815,4 +841,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+ 
+     for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {
++      if (tangent::SkipMalformedSessionWindow(window->extra_data)) {
++        continue;
++      }
+       ++(*window_count);
+       // 1. Choose between restoring tabs in an existing browser or in a newly
+@@ -832,4 +861,5 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+ 
+       if (is_first_window && is_normal_window &&
++          !tangent::IsTangentInternalSessionWindow(window->extra_data) &&
+           ShouldRestoreToExistingBrowser()) {
+         // The first set of tabs is added to the existing browser.
+@@ -843,5 +873,6 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+         // WindowShowState::kNormal if there are no visible browsers.
+         ui::mojom::WindowShowState show_state = window->show_state;
+-        if (!has_visible_browser) {
++        if (!has_visible_browser &&
++            !tangent::IsTangentInternalSessionWindow(window->extra_data)) {
+           show_state = ui::mojom::WindowShowState::kNormal;
+           has_visible_browser = true;
+@@ -870,5 +901,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+ 
+       // 2. Track TYPE_NORMAL browsers.
+-      if (is_normal_window) {
++      // Tangent: hidden space hosts are internal — never the returned
++      // normal browser, never a startup-URL target, and they must not
++      // suppress the visible-shell fallback.
++      if (is_normal_window && !tangent::IsInternalBrowser(browser)) {
+         has_normal_browser = true;
+         last_normal_browser = browser;
+@@ -893,8 +927,23 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       }
+ 
+-      if (window->window_id == active_window_id) {
++      if (window->window_id == active_window_id &&
++          !tangent::IsInternalBrowser(browser)) {
+         browser_to_activate = browser;
+       }
+ 
++      // Tangent: every record's viewport key is read, whether or not it
++      // holds tabs, so a shell that held a tab keeps its space.
++      tangent::RestoreViewportShell(window->extra_data, browser);
++      // A viewport shell record restores its window and the space it
++      // showed; it never holds tabs, so the tab steps below do not apply
++      // (the load kept it only for its viewport key).
++      if (window->tabs.empty()) {
++        if (browser != browser_) {
++          browser->GetWindow()->Show();
++          BrowserInitState::From(browser)->set_is_session_restore(false);
++        }
++        continue;
++      }
++
+       // 5. Restore tabs in |browser|. This will also call Show() on |browser|
+       //    if its initial show state is not mimimized.
+@@ -954,4 +1003,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       // why some browsers don't have an active tab on startup.
+       CHECK(browser->GetTabStripModel()->GetActiveWebContents());
++
++      // Tangent: hand restored hidden space hosts to the workspace
++      // layer for catalog validation and adoption; a deleted/rebound/
++      // duplicate record is closed there (deterministic discard).
++      tangent::MaybeAdoptRestoredSpaceHost(window->extra_data, browser);
+     }
+ 
+@@ -1352,4 +1406,6 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     }
+ 
++    tangent::ApplyRestoredWindowIdentity(extra_data, params);
++
+     base::TimeTicks now = base::TimeTicks::Now();
+     BrowserWindowInterface* browser_window =
+@@ -1376,4 +1432,10 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     }
+ 
++    // Tangent: internal space hosts restore hidden — never Show().
++    if (tangent::IsInternalBrowser(browser)) {
++      BrowserInitState::From(browser)->set_is_session_restore(false);
++      return;
++    }
++
+     browser->GetWindow()->Show();
+     BrowserInitState::From(browser)->set_is_session_restore(false);
+@@ -1540,4 +1602,27 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   bool read_error_ = false;
+ 
++  // Tangent: this restore's session reads and its per-profile gate
++  // (tangent/browser/session/tangent_session_restore_attempt.h). Destroyed
++  // before the keep-alives, it abandons the gate from every exit. A lost
++  // read ends the restore: it quits a synchronous restore's nested loop,
++  // or deletes an asynchronous one (posted: this runs inside the
++  // service's destructor, and nothing can delete the restorer first).
++  tangent::SessionRestoreAttempt tangent_attempt_{
++      profile_, base::BindOnce(
++                    [](SessionRestoreImpl* restorer) {
++                      if (restorer->synchronous_) {
++                        if (restorer->quit_closure_for_sync_restore_) {
++                          std::move(
++                              restorer->quit_closure_for_sync_restore_)
++                              .Run();
++                        }
++                        return;
++                      }
++                      restorer->browser_collection_observation_.Reset();
++                      base::SingleThreadTaskRunner::GetCurrentDefault()
++                          ->DeleteSoon(FROM_HERE, restorer);
++                    },
++                    base::Unretained(this))};
++
+   base::WeakPtrFactory<SessionRestoreImpl> weak_factory_{this};
+ };
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+index 2e2a9d2..1ebb246 100644
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -50,4 +50,6 @@
+ #include "components/sessions/core/session_service_commands.h"
+ #include "components/sessions/core/session_types.h"
++#include "tangent/browser/session/tangent_window_tag_controller.h"
++#include "tangent/browser/tabs/tangent_tab_id.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+@@ -162,5 +164,5 @@ class SessionServiceBaseUserData : public base::SupportsUserData::Data {
+ SessionServiceBase::SessionServiceBase(Profile* profile,
+                                        SessionServiceType type)
+-    : profile_(profile) {
++    : profile_(profile), session_service_type_(type) {
+   // Covert SessionServiceType to backend CSM::SessionType enum.
+   sessions::CommandStorageManager::SessionType backend_type =
+@@ -281,4 +283,16 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+   SetTabWindow(session_tab_helper->window_id(),
+                session_tab_helper->session_id());
++  // Tangent: durable identity must enter the incremental command log at the
++  // same gateway as tab insertion. Waiting for command-log compaction makes a
++  // clean quit restore the WebContents with a fresh UUID, so a saved favorite
++  // materializes a duplicate beside its unrecognized restored carrier.
++  if (session_service_type_ == SessionServiceType::kSessionRestore) {
++    std::map<std::string, std::string> tangent_extra_data;
++    tangent::TangentTabId::PopulateExtraData(contents, &tangent_extra_data);
++    for (const auto& [key, value] : tangent_extra_data) {
++      ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++          session_tab_helper->session_id(), key, value));
++    }
++  }
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+   if (!app_id.empty()) {
+@@ -616,4 +630,10 @@ void SessionServiceBase::BuildCommandsForTab(
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateSetTabWindowCommand(window_id, session_id));
++  std::map<std::string, std::string> tangent_extra_data;
++  tangent::TangentTabId::PopulateExtraData(tab, &tangent_extra_data);
++  for (const auto& [key, value] : tangent_extra_data) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(session_id, key, value));
++  }
+ 
+   const int current_index = tab->GetController().GetCurrentEntryIndex();
+@@ -698,4 +718,11 @@ void SessionServiceBase::BuildCommandsForBrowser(
+           WindowTypeForBrowserType(browser->GetType())));
+ 
++  // Tangent: host and viewport identity must survive command-log
++  // compaction (an untagged restored host would become a visible window).
++  if (session_service_type_ == SessionServiceType::kSessionRestore) {
++    tangent::AppendWindowIdentityRebuildCommands(
++        browser, *command_storage_manager());
++  }
++
+   if (!BrowserInitState::From(browser)->create_params().app_name.empty()) {
+     command_storage_manager()->AppendRebuildCommand(
+@@ -804,6 +831,10 @@ void SessionServiceBase::BuildCommandsFromBrowsers(
+         // removed. If the tab count is 0 or the window is NULL, the browser is
+         // about to be deleted, so we ignore it.
++        // Tangent: a viewport shell holds no tabs but is kept for its
++        // window and the space it showed.
+         if (ShouldTrackBrowser(browser) &&
+-            browser->GetTabStripModel()->count() && browser->GetWindow()) {
++            (browser->GetTabStripModel()->count() ||
++             tangent::ViewportSessionSpace(browser)) &&
++            browser->GetWindow()) {
+           BuildCommandsForBrowser(browser, tab_to_available_range,
+                                   windows_to_track);
+diff --git a/chrome/browser/sessions/session_service_base.h b/chrome/browser/sessions/session_service_base.h
+index a5f2ff4..2d32a9e 100644
+--- a/chrome/browser/sessions/session_service_base.h
++++ b/chrome/browser/sessions/session_service_base.h
+@@ -315,4 +315,9 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
+   raw_ptr<Profile> profile_;
+ 
++  // App and regular browser sessions share this base but have independent
++  // stores and restore policies. Tangent replaces only the regular browser
++  // topology; app windows remain Chromium-owned.
++  const SessionServiceType session_service_type_;
++
+   // Whether to use delayed save. Set to false when constructed with a FilePath
+   // (which should only be used for testing).
+diff --git a/chrome/browser/ui/browser_tab_restorer.cc b/chrome/browser/ui/browser_tab_restorer.cc
+index 0c83ecf..16fffbf 100644
+--- a/chrome/browser/ui/browser_tab_restorer.cc
++++ b/chrome/browser/ui/browser_tab_restorer.cc
+@@ -16,4 +16,5 @@
+ #include "components/sessions/core/tab_restore_service.h"
+ #include "components/sessions/core/tab_restore_service_observer.h"
++#include "tangent/browser/ui/tangent_commands.h"
+ 
+ namespace chrome {
+@@ -102,4 +103,7 @@ void BrowserTabRestorer::OnBrowserRemoved(BrowserWindowInterface* browser) {
+ void RestoreTab(BrowserWindowInterface* browser) {
+   base::RecordAction(base::UserMetricsAction("RestoreTab"));
++  if (tangent::RestoreClosedEntryForBrowser(browser)) {
++    return;
++  }
+ 
+   sessions::TabRestoreService* service =
+diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
+index 6aca93a..d02a69d 100644
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -40,4 +40,5 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/range/range.h"
++#include "tangent/browser/session/tangent_tab_restore_scope.h"
+ 
+ using content::NavigationEntry;
+@@ -83,4 +84,9 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+                                extension_app_id);
+ 
++  // Tangent identity must exist before this WebContents enters any
++  // TabStripModel; reconciliation is validation, never assignment.
++  // A favorite's identity is admitted only into the favorites host.
++  tangent::AdmitRestoredTabIdentity(browser, web_contents.get(),
++                                    extra_data);
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+   send_tab_to_self::SendTabToSelfActivationTracker::RestoreFromExtraData(
+diff --git a/components/sessions/core/session_service_commands.cc b/components/sessions/core/session_service_commands.cc
+index 6832a5e..9879df7 100644
+--- a/components/sessions/core/session_service_commands.cc
++++ b/components/sessions/core/session_service_commands.cc
+@@ -407,5 +407,10 @@ void SortTabsBasedOnVisualOrderAndClear(
+   for (auto& window_pair : *windows) {
+     std::unique_ptr<SessionWindow> window = std::move(window_pair.second);
+-    if (window->tabs.empty() || window->is_constrained) {
++    // Tangent: a viewport shell holds no tabs and is kept for its window
++    // and the space it showed ("tangent.viewport_space").
++    const bool tangent_viewport_shell =
++        window->extra_data.contains("tangent.viewport_space");
++    if ((window->tabs.empty() && !tangent_viewport_shell) ||
++        window->is_constrained) {
+       discarded_window_ids->insert(window->window_id);
+       continue;
+@@ -1465,5 +1470,7 @@ SessionReplayResult RestoreSessionFromCommands(
+ #if DCHECK_IS_ON()
+   for (const auto& window : *valid_windows) {
+-    DCHECK(!window->tabs.empty());
++    // Tangent: a viewport shell is the one tabless window kept.
++    DCHECK(!window->tabs.empty() ||
++           window->extra_data.contains("tangent.viewport_space"));
+     for (const auto& tab : window->tabs)
+       DCHECK(!tab->navigations.empty());
