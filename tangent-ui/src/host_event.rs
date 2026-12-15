@@ -355,6 +355,8 @@ pub enum HostEvent {
     /// takes typing is open. The only grab/release signal.
     KeyboardClaimChanged {
         claimed: bool,
+        /// A docked search field owns typing without capturing page clicks or scrolls.
+        keyboard_only: bool,
     },
 
     // --- Palette ---
@@ -1403,10 +1405,10 @@ mod tests {
             r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
-            HostEvent::KeyboardClaimChanged { claimed: true }
+            HostEvent::KeyboardClaimChanged { claimed: true, keyboard_only: false }
                 .to_json()
                 .unwrap(),
-            r#"{"type":"keyboard_claim_changed","claimed":true}"#
+            r#"{"type":"keyboard_claim_changed","claimed":true,"keyboard_only":false}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

@@ -957,7 +957,7 @@ impl BrowserFrame {
             let library = state
                 .library
                 .as_ref()
-                .is_some_and(|library| library.leg_progress(anim::PANEL_ENTER_MS) < 1.0);
+                .is_some_and(|library| library.progress < 1.0);
             (library, state.extension_side_panel_anim.is_some())
         };
         library_sliding
@@ -1966,35 +1966,22 @@ impl BrowserFrame {
         }
     }
 
-    /// Drain the library's exit slide. Returns whether the library is open.
+    /// Sample the slide once. Even a late frame that jumps directly to
+    /// completion must publish the exact final bounds in both directions.
     fn drain_library_slide(&self) -> bool {
-        let (done, animating, open) = {
-            let mut s = self.state.borrow_mut();
-            let (done, animating) = match s.library.as_ref() {
-                Some(lib) => {
-                    let landed = lib.leg_progress(anim::PANEL_ENTER_MS) >= 1.0;
-                    match lib.closing {
-                        Some(_) => (landed, !landed),
-                        None => (false, !landed),
-                    }
-                }
-                None => (false, false),
-            };
-            if done {
-                s.library = None;
+        let open = {
+            let mut state = self.state.borrow_mut();
+            let Some(lib) = state.library.as_mut() else { return false };
+            if lib.progress >= 1.0 {
+                return true;
             }
-            (done, animating, s.library.is_some())
+            lib.progress = lib.leg_progress(anim::PANEL_ENTER_MS);
+            if lib.closing.is_some() && lib.progress >= 1.0 {
+                state.library = None;
+            }
+            state.library.is_some()
         };
-        if done || animating {
-            // Borrow released above: the bounds callback re-enters the
-            // host (relayout). While the open/close slide runs, the
-            // library WIDTH eases every frame (`effective_sidebar_width`
-            // is time-derived) — re-report per frame so the island
-            // reflow rides the animation, exactly as the collapse
-            // ease's clock ticks do. The drain's final report lands on
-            // the plain sidebar width.
-            WindowState::report_viewport_geometry(&self.state);
-        }
+        WindowState::report_viewport_geometry(&self.state);
         open
     }
 
@@ -2283,8 +2270,14 @@ impl BrowserFrame {
 
     /// Send the keyboard claim when it changed.
     fn update_keyboard_claim(&mut self) {
-        let claimed = self.onboarding.is_some() || KeySurfaces::read(self).claims_keyboard();
-        if let Some(event) = self.keyboard_claim.update(claimed) {
+        let keys = KeySurfaces::read(self);
+        let claimed = self.onboarding.is_some() || keys.claims_keyboard();
+        let keyboard_only = self.onboarding.is_none()
+            && keys.downloads_only()
+            && self.state.borrow().library.as_ref().is_some_and(|lib| {
+                lib.section != crate::state::LibrarySection::Spaces
+            });
+        if let Some(event) = self.keyboard_claim.update(claimed, keyboard_only) {
             self.emit(event);
         }
     }

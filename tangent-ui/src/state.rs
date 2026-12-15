@@ -1038,8 +1038,9 @@ pub struct LibraryState {
     pub section: LibrarySection,
     pub opened_at: std::time::Instant,
     pub closing: Option<std::time::Instant>,
-    /// Reduce Motion, read when the leg in flight began: the width ease is
-    /// read from geometry that has no app to ask.
+    /// Sampled once per frame for the native page, toolbar and sidebar.
+    pub progress: f32,
+    /// Reduce Motion at the start of this leg.
     pub reduce_motion: bool,
     /// The effective sidebar width at the moment the library opened — the
     /// width ease's starting point ([`WindowState::effective_sidebar_width`]
@@ -2518,21 +2519,13 @@ impl WindowState {
         if let Some(width) = self.sidebar_transition_width {
             return width;
         }
-        // The Library panel is at least [`LIBRARY_MIN_WIDTH`] wide (owner
-        // QA: narrower clipped its content) but never narrower than the
-        // sidebar it replaces. The width is TIME-DERIVED, like the strip
-        // slide it accompanies (frame/sidebar.rs `lib_shift`): opening eases
-        // `from_width -> target` and closing eases back toward the plain
-        // sidebar width on `anim::PANEL_ENTER_MS` (one clock for the width,
-        // the strip's slide and the exit drain), so the island reflow rides
-        // the exact mechanism the collapse ease uses (a width that changes
-        // every frame + per-frame report_page_layout from the root
-        // render) and never snaps. The close leg lands exactly
-        // on the non-library width the drain reveals at t = 1.
+        // The Library panel is at least [`LIBRARY_MIN_WIDTH`] wide but never
+        // narrower than the sidebar it replaces. The native page uses whole
+        // points. Quantize the shared edge here so the toolbar and handle use
+        // exactly its x.
         if let Some(lib) = &self.library {
             let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let slide = lib.leg_progress(crate::frame::anim::PANEL_ENTER_MS);
-            let e = crate::frame::eased_out_cubic(slide);
+            let e = crate::frame::eased_out_cubic(lib.progress);
             let width = match lib.closing {
                 None => lib.from_width + (target - lib.from_width) * e,
                 Some(_) => {
@@ -2540,7 +2533,7 @@ impl WindowState {
                     target + (back - target) * e
                 }
             };
-            return px(width.max(0.0));
+            return px(width.max(0.0).floor());
         }
         self.base_sidebar_width()
     }
@@ -3386,6 +3379,7 @@ mod sealed_window_tests {
             closing: None,
             reduce_motion: false,
             from_width: 200.0,
+            progress: 1.0,
         });
 
         // If these were not seeded, the assertions below would hold for an

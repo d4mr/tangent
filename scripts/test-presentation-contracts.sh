@@ -8,6 +8,7 @@ python3 scripts/fuzz_tangent_test.py
 
 tests=(
     TangentOwnedSurfacesTest.BrowserWindowsRespectDisplayMode
+    TangentOwnedSurfacesTest.DownloadsLeavesPageInteractiveAndEdgeResizable
     TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
     TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned
     TangentOwnedSurfacesTest.ExtensionSidePanelDefaultSurvivesInvokerClose

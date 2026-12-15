@@ -7,14 +7,16 @@ use super::*;
 #[derive(Debug, Default)]
 pub(super) struct KeyboardClaim {
     claimed: bool,
+    keyboard_only: bool,
 }
 
 impl KeyboardClaim {
     /// The event that tells the host about a changed claim, if it changed.
-    pub(super) fn update(&mut self, claimed: bool) -> Option<HostEvent> {
-        (claimed != self.claimed).then(|| {
+    pub(super) fn update(&mut self, claimed: bool, keyboard_only: bool) -> Option<HostEvent> {
+        (claimed != self.claimed || keyboard_only != self.keyboard_only).then(|| {
             self.claimed = claimed;
-            HostEvent::KeyboardClaimChanged { claimed }
+            self.keyboard_only = keyboard_only;
+            HostEvent::KeyboardClaimChanged { claimed, keyboard_only }
         })
     }
 }
@@ -23,25 +25,47 @@ impl KeyboardClaim {
 mod keyboard_claim_tests {
     use super::*;
 
+    #[test]
+    fn docked_library_keeps_the_resize_edge_while_search_owns_typing() {
+        use crate::state::LibrarySection;
+        let (mut frame, _) = test_frame::mount(|_| {});
+        frame.advance_unseen();
+        test_frame::take_events();
+        for (section, allowed) in [
+            (LibrarySection::Downloads, true),
+            (LibrarySection::Spaces, false),
+            (LibrarySection::Media, true),
+        ] {
+            frame.open_library(section);
+            frame.advance_unseen();
+            let events = test_frame::take_events();
+            assert!(events.iter().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                event["type"] == "keyboard_claim_changed" &&
+                    event["claimed"] == true && event["keyboard_only"] == allowed
+            }), "{section:?}: {events:?}");
+        }
+    }
+
     /// Landing (focused) then Cmd+L. The palette opens and Landing blurs, which
     /// must not release the host's keyboard: typing would go to the page under
     /// the open palette.
     #[test]
     fn one_surface_closing_does_not_release_keys_another_holds() {
         let mut claim = KeyboardClaim::default();
-        let landing_focused = claim.update(true);
-        let palette_opened = claim.update(true);
-        let landing_blurred = claim.update(true);
-        let palette_closed = claim.update(false);
+        let landing_focused = claim.update(true, false);
+        let palette_opened = claim.update(true, false);
+        let landing_blurred = claim.update(true, false);
+        let palette_closed = claim.update(false, false);
         assert!(matches!(
             landing_focused,
-            Some(HostEvent::KeyboardClaimChanged { claimed: true })
+            Some(HostEvent::KeyboardClaimChanged { claimed: true, .. })
         ));
         assert!(palette_opened.is_none());
         assert!(landing_blurred.is_none());
         assert!(matches!(
             palette_closed,
-            Some(HostEvent::KeyboardClaimChanged { claimed: false })
+            Some(HostEvent::KeyboardClaimChanged { claimed: false, .. })
         ));
     }
 
@@ -177,6 +201,10 @@ impl KeySurfaces {
         } else {
             KeyOwner::Unrouted
         }
+    }
+
+    pub(super) fn downloads_only(self) -> bool {
+        self.downloads && !(Self { downloads: false, ..self }).claims_keyboard()
     }
 
     /// Whether the host must route this window's keys to the chrome: every surface

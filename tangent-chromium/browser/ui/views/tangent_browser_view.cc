@@ -621,7 +621,7 @@ void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
        // via the AppKit mouse-intercept; this also lets the synthetic test
        // harness (which calls OnMouseEvent directly, bypassing AppKit) reach
        // those rows.
-       gpui_wants_keys_ || type == ui::EventType::kMouseExited ||
+       gpui_captures_page_pointer_ || type == ui::EventType::kMouseExited ||
        // Peek chrome (scrim, bar, margin controls) is GPUI paint INSIDE the
        // island; without this term those events stop at the content-bounds
        // guard below and every Peek control is dead.
@@ -807,7 +807,7 @@ void TangentBrowserView::OnScrollEvent(ui::ScrollEvent* event) {
   // OnMouseEvent's forwarding condition.
   if (gpui_handle_ && event->type() == ui::EventType::kScroll &&
       (gpui_mouse_captured_ || ghost_active_ || sidebar_resizing_ ||
-       gpui_transient_ui_open_ || gpui_wants_keys_ ||
+       gpui_transient_ui_open_ || gpui_captures_page_pointer_ ||
        !gpui_content_bounds_.Contains(event->location()))) {
     const bool consumed = ForwardScrollEventGpuiMac(
         gpui_handle_, GpuiScrollKindForEvent(*event), event->location().x(),
@@ -843,7 +843,7 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
   }
   const gfx::PointF loc_f(event.location());
   bool occluded_by_overlay =
-      gpui_wants_keys_ || gpui_transient_ui_open_ ||
+      gpui_captures_page_pointer_ || gpui_transient_ui_open_ ||
       (overlay_glass_visible_ && overlay_glass_rect_.Contains(loc_f));
   if (!occluded_by_overlay) {
     for (const gfx::RectF& claim : input_claims_) {
@@ -865,7 +865,7 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
   // rects and drag hold (SetDevToolsDividersGpuiMac) carry the cursor there;
   // this answers wherever RootView does ask here.
   std::optional<bool> divider_column = DevToolsDividerDragGpuiMac(gpui_handle_);
-  if (!divider_column && tangent_layout_ && !gpui_wants_keys_ &&
+  if (!divider_column && tangent_layout_ && !gpui_captures_page_pointer_ &&
       !gpui_transient_ui_open_) {
     if (const std::optional<GpuiDevToolsDivider> divider =
             tangent_layout_->DividerAt(event.location())) {
@@ -1357,13 +1357,12 @@ void TangentBrowserView::UpdateGpuiMouseIntercept() {
     return;
   }
   // Single recompute point: every reason to intercept ORs in here, so no
-  // feature's "off" path can clobber another's intercept (the old direct
-  // SetGpuiMouseInterceptMac(false) in palette_closed used to kill ghost
-  // clicks). AppKit-level capture is only needed while a native web view could
-  // swallow events over the content region: a focused GPUI text surface,
-  // transient overlay, or sidebar-resize drag. Ghost/empty mode has no web
-  // view and otherwise rides the views tree without claiming the whole island.
-  SetGpuiMouseInterceptMac(gpui_handle_, gpui_wants_keys_ ||
+  // feature's "off" path can clobber another's intercept. AppKit-level capture
+  // is only needed while a native web view could swallow events over the
+  // content region: a modal GPUI surface, transient overlay, or sidebar-resize
+  // drag. Ghost/empty mode has no web view and otherwise rides the views tree
+  // without claiming the whole island.
+  SetGpuiMouseInterceptMac(gpui_handle_, gpui_captures_page_pointer_ ||
                                              sidebar_resizing_ ||
                                              gpui_transient_ui_open_);
 }

@@ -814,7 +814,7 @@ fn after_thumb(kind: DownloadKind, png: Option<&crate::state::Png>, size: f32, d
     }
 }
 
-fn after_glass_circle(g: Glaze, dark: bool, size: f32, icon_name: &str, fallback: Glyph, label: String) -> El {
+fn after_glass_circle(g: Glaze, dark: bool, size: f32, symbol: El, label: String) -> El {
     let hv = g.tile_hover;
     column()
         .size(size, size)
@@ -830,7 +830,7 @@ fn after_glass_circle(g: Glaze, dark: bool, size: f32, icon_name: &str, fallback
         .press_scale(0.94)
         .pressed(move |s| s.fill(g.tile_press))
         .hover(move |s| s.fill(hv.clone()))
-        .child(after_ico(icon_name, fallback, size * 0.50, Ink::Quiet))
+        .child(symbol)
 }
 
 fn after_inset_rim(dark: bool) -> Gradient {
@@ -864,7 +864,11 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
     let g = glaze(cx);
 
     let back_btn = on_down(
-        glass_circle(g, dark, 28.0, "arrow-left", Glyph::Back, lib::LIBRARY_BACK_LABEL.to_string()),
+        glass_circle(
+            g, dark, 28.0,
+            icon(&glyph(Glyph::Back)).size(16.0, 16.0).ink(Ink::Quiet).decorative(),
+            lib::LIBRARY_BACK_LABEL.to_string(),
+        ),
         ask(host, LibraryPress::Close),
     );
 
@@ -1191,7 +1195,7 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
             DownloadCommand::Retry => ("arrow-clockwise", Glyph::Reload),
             DownloadCommand::Cancel => ("x", Glyph::Close),
         };
-        let btn = after_glass_circle(g, dark, 24.0, name, fb, format!("{} {}", lib::download_verb(command), dl.filename))
+        let btn = after_glass_circle(g, dark, 24.0, after_ico(name, fb, 12.0, Ink::Quiet), format!("{} {}", lib::download_verb(command), dl.filename))
             .focusable()
             .press_keeps_focus()
             .on_press_down(ask(host, LibraryPress::Command(dl.id, command)));
@@ -1279,7 +1283,7 @@ fn download_row(
     }
     if removable {
         let remove = host.clone();
-        let control = after_glass_circle(g, dark, 22.0, "x", Glyph::Close, format!("Remove {filename}"))
+        let control = after_glass_circle(g, dark, 22.0, after_ico("x", Glyph::Close, 11.0, Ink::Quiet), format!("Remove {filename}"))
             .opacity(0.0)
             .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()

@@ -69,6 +69,7 @@ impl SidebarState {
                 closing: None,
                 reduce_motion: crate::frame::anim::reduce_motion(),
                 from_width,
+                progress: 0.0,
             });
         }
         self.downloads_panel = Some(DownloadsPanel::default());
@@ -116,6 +117,7 @@ impl SidebarState {
                 && lib.closing.is_none()
             {
                 lib.closing = Some(std::time::Instant::now());
+                lib.progress = 0.0;
                 lib.reduce_motion = crate::frame::anim::reduce_motion();
             }
         }
@@ -342,7 +344,7 @@ impl SidebarState {
         let state = self.state.borrow();
         let lib = state.library.clone()?;
         let panel_width = f32::from(state.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
-        let e = eased_out_cubic(lib.leg_progress(anim::PANEL_ENTER_MS));
+        let e = eased_out_cubic(lib.progress);
         let shift = panel_width * if lib.closing.is_some() { 1.0 - e } else { e };
         let panel = self.downloads_panel.clone().unwrap_or_default();
         // A live download is shown once, above the day groups, and the filter
@@ -707,3 +709,43 @@ impl DayGroup {
 #[cfg(test)]
 #[path = "library_tests.rs"]
 mod library_tests;
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn library_reports_the_final_open_edge_even_when_the_last_frame_is_late() {
+        thread_local! { static EDGE: Cell<i32> = const { Cell::new(-1) }; }
+        extern "C" fn record(_: *mut std::ffi::c_void, layout: *const crate::PageLayoutInfo) {
+            // The bridge keeps the layout alive for the duration of this call.
+            EDGE.set(unsafe { (*layout).island_x });
+        }
+        let (mut frame, state) = test_frame::mount(|s| {
+            s.sidebar_width = crate::ui_types::px(240.0);
+            s.page_layout_callback = Some(record);
+        });
+        frame.open_library(LibrarySection::Downloads);
+        {
+            let mut s = state.borrow_mut();
+            let lib = s.library.as_mut().unwrap();
+            lib.reduce_motion = false;
+            lib.progress = 0.82;
+            lib.opened_at -= std::time::Duration::from_secs(1);
+            assert_eq!(f32::from(s.effective_sidebar_width()), s.page_rect().0 as f32);
+            assert!(s.page_rect().0 < crate::state::LIBRARY_MIN_WIDTH as i32);
+        }
+        EDGE.set(-1);
+        assert!(frame.drain_library_slide());
+        assert_eq!(EDGE.get(), crate::state::LIBRARY_MIN_WIDTH as i32);
+        assert_eq!(EDGE.get(), state.borrow().page_rect().0);
+        EDGE.set(-1);
+        assert!(frame.drain_library_slide());
+        assert_eq!(EDGE.get(), -1, "settled library must not relayout every tick");
+        frame.sidebar.close_downloads_panel();
+        state.borrow_mut().library.as_mut().unwrap().reduce_motion = true;
+        assert!(!frame.drain_library_slide());
+        assert_eq!(EDGE.get(), 240);
+    }
+}

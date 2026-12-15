@@ -928,6 +928,37 @@ void ShowExtensionTestPage(TangentBrowserView* view,
   ASSERT_TRUE(content::WaitForLoadStop(service->Resolve(*tab).contents));
 }
 
+// AppKit routes clicks and trackpad scrolling to the view returned here.
+// Library search must leave the page reachable, unlike a floating palette.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DownloadsLeavesPageInteractiveAndEdgeResizable) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, browser()->GetProfile()));
+  NSView* content = view->GetWidget()->GetNativeWindow().GetNativeNSWindow().contentView;
+  const int index = SandwichOrder(content).overlay;
+  ASSERT_GE(index, 0);
+  NSView* overlay = content.subviews[index];
+  auto claims = [&](gfx::Point point) {
+    NSPoint local = NSMakePoint(point.x(), NSHeight(overlay.bounds) - point.y());
+    return [overlay hitTest:[overlay convertPoint:local toView:overlay.superview]] != nil;
+  };
+  ASSERT_TRUE(WindowRunCommandGpuiMac(view->gpui_handle(), IDC_SHOW_DOWNLOADS));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view->GetGpuiContentBounds().x() >= 340;
+  }));
+  const gfx::Rect page = view->GetGpuiContentBounds();
+  EXPECT_FALSE(claims(page.CenterPoint()));
+  EXPECT_TRUE(claims(gfx::Point(page.x(), page.CenterPoint().y())));
+  // A modal can take over while keyboard ownership stays true.
+  view->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":true})");
+  EXPECT_TRUE(claims(page.CenterPoint()));
+  view->OnGpuiEvent(
+      R"({"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true})");
+  EXPECT_FALSE(claims(page.CenterPoint()));
+}
+
 scoped_refptr<const extensions::Extension> LoadTestDrawer(
     Profile* profile,
     extensions::TestExtensionDir& dir) {

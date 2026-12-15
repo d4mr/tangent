@@ -145,10 +145,11 @@ void TangentBrowserView::OnEventKeyboardClaimChanged(
   }
   // Claimed: steal keyboard focus from the web contents, because key events
   // only reach the views tree (and OnKeyEvent's GPUI forwarding) while a
-  // views view is focused, not while the renderer is first responder; island
-  // mouse events are intercepted too so the surface's controls stay
-  // clickable. Released: key routing and focus return to the page.
+  // views view is focused. A docked field leaves the page interactive.
+  // Older bridges omit keyboard_only and retain modal behavior.
   gpui_wants_keys_ = *claimed;
+  gpui_captures_page_pointer_ =
+      *claimed && !event.FindBool("keyboard_only").value_or(false);
   if (*claimed && gpui_host_) {
     // A WKWebView is a real first responder that views focus doesn't move.
     if (TangentContentEngine::IsCarrier(EffectivePageWebContents()) &&

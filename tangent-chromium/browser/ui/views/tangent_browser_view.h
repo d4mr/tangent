@@ -984,8 +984,9 @@ class TangentBrowserView : public BrowserView,
   // Opaque handle to the GPUI window (TangentWindowHandle in tangent-ui).
   uintptr_t gpui_handle_ = 0;
 
-  // While the palette is open, key events are forwarded to GPUI.
+  // Docked search accepts typing while the page keeps its own pointer input.
   bool gpui_wants_keys_ = false;
+  bool gpui_captures_page_pointer_ = false;
 
   // While a GPUI-owned transient menu is open, AppKit forwards pointer input
   // over the web-content island too so the first outside click can dismiss it.
