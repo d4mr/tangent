@@ -10,7 +10,9 @@ WRITES = set("""
 ActivateTabAt AddToNewSplit AddWebContents AppendWebContents CloseAllTabs
 CloseWebContentsAt DetachAndDeleteWebContentsAt DetachWebContentsAtForInsertion
 DiscardWebContents DiscardWebContentsAt InsertWebContentsAt MoveGroupTo
-MoveSelectedTabsTo MoveTabForSplit MoveWebContentsAt ReplaceWebContentsAt SetTabPinned
+ExecuteCloseTabsCommand MoveSelectedTabsTo MoveSplitTo MoveTabForSplit MoveWebContentsAt
+RemoveSplit ReplaceWebContentsAt RestoreSplit ReverseTabsInSplit SetTabPinned
+UpdateSplitLayout UpdateSplitRatio UpdateTabInSplit
 """.split())
 READS = set("""
 GetActiveWebContents GetActiveTabInterface GetActiveTab active_index

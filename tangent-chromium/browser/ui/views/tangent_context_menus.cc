@@ -2198,17 +2198,17 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
         view_->HandleSplitRatioCommitted(*menu_target_tab_, 0.5);
       }
       return;
-    case kSplitMenuCloseBoth:
-      // Each close re-resolves its own pane; the trailing one first, so the
-      // leading tab's close never reorders what the second names.
-      for (int pane = 3; pane >= 0; --pane) {
-        if (menu_target_split_panes_[pane] &&
-            TangentWorkspaceService::GetInstance()->Resolve(
-                *menu_target_split_panes_[pane])) {
-          view_->HandleTabClosed(*menu_target_split_panes_[pane]);
+    case kSplitMenuCloseBoth: {
+      std::vector<workspace::TabTarget> panes;
+      for (const auto& pane : menu_target_split_panes_) {
+        if (pane) {
+          panes.push_back(*pane);
         }
       }
+      TangentWorkspaceService::GetInstance()->CloseSplitTabs(
+          view_->viewport_id(), panes);
       return;
+    }
     case kSplitMenuPane0:
     case kSplitMenuPane1:
     case browser_view_internal::kSplitMenuPane2:

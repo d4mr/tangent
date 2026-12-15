@@ -3000,15 +3000,21 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
                     : TabSelectionOutcome::kPresentationFailed);
     return;
   }
+  // A background replacement keeps the existing focus, or the adjacent
+  // survivor when the outgoing pane itself was active.
+  int active = replacement_active ? pane : split.split.active_pane;
+  if (!replacement_active && active == pane) {
+    active = pane == 0 ? 1 : pane - 1;
+  }
   const bool replaced = RunPresentationTransaction(
       viewport_id,
       base::BindOnce(&PresentationBackend::ReplaceSplitPane,
                      base::Unretained(&*presentation_backend_), viewport_id,
                      split.host, split.profile_key, split.split, pane,
-                     replacement.tab_id, replacement_active, excluded),
+                     replacement.tab_id, active, excluded),
       {},
       // The replaced tab stayed open, so replacing it back is the inverse;
-      // only the exact original pair (and active pane) counts as replayed.
+      // only the exact original order and focus count as replayed.
       base::BindOnce(
           [](PresentationBackend *backend, const ViewportId &viewport_id,
              HostHandle host, const ProfileKey &profile_key,
@@ -3021,7 +3027,7 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
             const PresentationReplaceResult back = backend->ReplaceSplitPane(
                 viewport_id, host, profile_key, *replaced.displayed_split,
                 pane, original.panes[pane].tab_id,
-                /*replacement_active=*/original.active_pane == pane, excluded);
+                original.active_pane, excluded);
             return back.success && back.displayed_split == original;
           },
           base::Unretained(&*presentation_backend_), viewport_id, split.host,
@@ -3081,7 +3087,7 @@ void WorkspaceCoordinator::ReduceOpenUrlReplacingOtherPane(
             const PresentationReplaceResult back = backend->ReplaceSplitPane(
                 viewport_id, host, profile_key, *opened.displayed_split, pane,
                 original.panes[pane].tab_id,
-                /*replacement_active=*/original.active_pane == pane, excluded);
+                original.active_pane, excluded);
             return back.success && back.displayed_split == original &&
                    backend->UnwindSplitEffect(host, profile_key, original,
                                               opened.opened_tabs,

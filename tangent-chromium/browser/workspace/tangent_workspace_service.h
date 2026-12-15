@@ -228,6 +228,9 @@ public:
   // gesture takes, so saved rows and history stay consistent. False when
   // the target does not resolve to a workspace tab.
   bool CloseTab(const workspace::TabTarget &target);
+  // Close an exact ordered split as a single recently closed entry.
+  bool CloseSplitTabs(const std::string &viewport_id,
+                      const std::vector<workspace::TabTarget> &panes);
   // The one write path for a tab's order inside its own host (a sidebar drag,
   // tabs.move within a window). `final_index` is where the tab should end up.
   // Returns where the model put it, which a pinned boundary can constrain.

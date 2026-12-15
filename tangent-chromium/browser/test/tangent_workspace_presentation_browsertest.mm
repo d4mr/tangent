@@ -100,6 +100,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   check({a, c, b}, 1);
   drop(b, d, "right");
   check({a, c, b, d}, 3);
+  EXPECT_FALSE(TangentBrowserView::OpenLinkInSplitFrom(
+      model->GetActiveWebContents(), GURL("https://example.test/")));
   ASSERT_EQ(changes.changes().size(), 2u);
   for (const auto change : changes.changes()) {
     EXPECT_EQ(change, SplitTabChange::Type::kContentsChanged);
@@ -985,6 +987,28 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                 .DisplayingViewport(ProfileKey(profile_key_), TabId(second_tab))
                 ->id,
             ViewportId(second_view->viewport_id()));
+
+  // The same ownership check applies at the edge of a larger split.
+  view_->HandleSplitCreateForTesting(TabTarget(hidden));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(ExpectSplit(space_id, first_tab, hidden, first_tab, host));
+  const auto third = AddTab(host, false);
+  const auto insert = [&](const std::string &incoming) {
+    base::test::TestFuture<TabSelectionOutcome> result;
+    service_->ReplaceSplitPane(view_->viewport_id(), TabTarget(hidden),
+                               TabTarget(incoming), /*replacement_active=*/true,
+                               result.GetCallback(), workspace::SplitSide::kRight);
+    return result.Get();
+  };
+  ASSERT_EQ(insert(third), TabSelectionOutcome::kSelected);
+  ASSERT_EQ(view_->transplant_controller()->pane_count(), 3u);
+  EXPECT_EQ(insert(second_tab), TabSelectionOutcome::kClaimedByOtherViewport);
+  EXPECT_EQ(view_->transplant_controller()->pane_count(), 3u);
+  EXPECT_EQ(prompt_window(second_tab), second_view);
+  EXPECT_EQ(prompt_window(third), view_);
+  EXPECT_FALSE(service_->CloseSplitTabs(
+      second_view->viewport_id(),
+      {TabTarget(first_tab), TabTarget(hidden), TabTarget(third)}));
   ExpectSystemInvariants();
 }
 

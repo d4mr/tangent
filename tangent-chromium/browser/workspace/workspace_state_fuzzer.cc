@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string>
@@ -71,11 +72,16 @@ std::optional<DisplayedPresentation> PresentationFor(size_t a, size_t b) {
       return std::nullopt;
     case 1:
       return DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
-    default:
-      return DisplayedSplit{
-          TabId("split-" + std::to_string(a % kPoolSize)),
-          {DisplayedTab{TabFor(a), false}, DisplayedTab{TabFor(a + b), false}},
-          static_cast<int>(b % 2)};
+    default: {
+      DisplayedSplit split;
+      split.split_id = TabId("split-" + std::to_string(a % kPoolSize));
+      const size_t count = 2 + (b / 3) % (kMaxSplitPanes - 1);
+      for (size_t i = 0; i < count; ++i) {
+        split.panes.push_back({TabFor(a + i), false});
+      }
+      split.active_pane = static_cast<int>(a % count);
+      return split;
+    }
   }
 }
 
@@ -239,17 +245,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         break;
       }
       case 15: {
-        // Split display: pane ids may collide and active_pane may be out of
-        // range. A granted split claims BOTH panes and remembers the ACTIVE
-        // pane.
+        // Include invalid sizes, duplicate identities and invalid focus.
+        // Every accepted member must belong exclusively to this viewport.
         DisplayedSplit split;
-        split.panes.resize(2);
         split.split_id = TabId("split-" + std::to_string(a % kPoolSize));
-        split.panes[0] = DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
-        split.panes[1] =
-            DisplayedTab{TabFor(a + b), /*is_favorite=*/(b & 8) != 0};
-        split.active_pane =
-            static_cast<int>(provider.ConsumeIntegral<uint8_t>() % 3);
+        const size_t count = b % (kMaxSplitPanes + 2);
+        for (size_t i = 0; i < count; ++i) {
+          const size_t offset = (a & 8) && i == 1 ? 0 : i;
+          split.panes.push_back({TabFor(a + offset), (b & (16 << i)) != 0});
+        }
+        split.active_pane = provider.ConsumeIntegralInRange<int>(-1, count);
         status = state.SetDisplayedPresentation(viewport, split);
         if (*status == Status::kOk) {
           const SpaceRecord* committed = state.CommittedSpace(viewport);
@@ -316,7 +321,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
         if (DisplayedSplit* split =
                 std::get_if<DisplayedSplit>(&presentation)) {
-          split->active_pane = split->panes[1].tab_id == selected_id ? 1 : 0;
+          const auto it = std::ranges::find(split->panes, selected_id,
+                                            &DisplayedTab::tab_id);
+          CHECK(it != split->panes.end());
+          split->active_pane = static_cast<int>(it - split->panes.begin());
         }
         status = state.TransferDisplayedPresentation(
             viewport, loser, selected, std::move(presentation));

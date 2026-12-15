@@ -73,6 +73,25 @@ NavigationTarget NavigationTarget::Resolve(Browser* viewport,
   return {owner, current};
 }
 
+// A null handle means create a pair. No result means the gesture must
+// continue through normal navigation, without intercepting the request.
+std::optional<tabs::TabHandle> SplitLinkPeer(tabs::TabInterface& tab) {
+  const auto split = tab.GetSplit();
+  if (!split) {
+    return tabs::TabHandle::Null();
+  }
+  auto* home = PhysicalTabOwner::ForTab(tab).window();
+  TabStripModel* model = home ? home->GetTabStripModel() : nullptr;
+  if (!model || !model->ContainsSplit(*split)) {
+    return std::nullopt;
+  }
+  const auto panes = model->GetSplitData(*split)->ListTabs();
+  if (panes.size() != 2 || (panes[0] != &tab && panes[1] != &tab)) {
+    return std::nullopt;
+  }
+  return panes[panes[0] == &tab ? 1 : 0]->GetHandle();
+}
+
 }  // namespace
 
 void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
@@ -1006,6 +1025,11 @@ bool TangentBrowserView::OpenLinkInSplitFrom(content::WebContents* source,
   if (!tab_id || !tab_id->is_valid() || !profile || !url.is_valid()) {
     return false;
   }
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(source);
+  const auto peer = tab ? SplitLinkPeer(*tab) : std::nullopt;
+  if (!peer) {
+    return false;
+  }
   workspace::TabTarget target{workspace::ProfileKey(ProfileRuntimeKey(profile)),
                               workspace::TabId(tab_id->AsLowercaseString())};
   const std::string viewport =
@@ -1020,7 +1044,7 @@ bool TangentBrowserView::OpenLinkInSplitFrom(content::WebContents* source,
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&TangentBrowserView::HandleOpenLinkInSplit,
                                     view->weak_factory_.GetWeakPtr(),
-                                    std::move(target), url));
+                                    std::move(target), tab->GetHandle(), *peer, url));
       return true;
     }
   }
@@ -1028,38 +1052,23 @@ bool TangentBrowserView::OpenLinkInSplitFrom(content::WebContents* source,
 }
 
 void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
+                                               tabs::TabHandle origin,
+                                               tabs::TabHandle peer,
                                                const GURL& url) {
-  if (!url.is_valid()) {
-    return;
-  }
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  auto* service = TangentWorkspaceService::GetInstance();
   const auto live = service->Resolve(source);
-  if (!live) {
+  auto* tab = origin.Get();
+  if (!live || !tab || tab->GetContents() != live.contents ||
+      service->DisplayingViewportId(source.profile_key.value(),
+                                    source.tab_id.value()) != viewport_id_ ||
+      SplitLinkPeer(*tab) != peer) {
     return;
   }
-  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(live.contents);
-  if (tab && tab->IsSplit()) {
-    // Already in a split: navigate the OTHER pane in-place rather than
-    // spawning a new tab and evicting the existing partner out of the split
-    // group. Works identically for Today splits and Saved splits, keeps the
-    // group intact, preserves Back/Forward history in the other pane, and
-    // leaves focus on the source pane.
-    auto* home = PhysicalTabOwner::ForTab(*tab).window();
-    TabStripModel* model = home ? home->GetTabStripModel() : nullptr;
-    split_tabs::SplitTabData* data =
-        model ? model->GetSplitData(*tab->GetSplit()) : nullptr;
-    if (data) {
-      for (tabs::TabInterface* pane_tab : data->ListTabs()) {
-        content::WebContents* other = pane_tab ? pane_tab->GetContents() : nullptr;
-        if (other && other != live.contents) {
-          if (!TangentContentEngine::RouteLoad(other, url)) {
-            other->GetController().LoadURL(url, content::Referrer(),
-                                           ui::PAGE_TRANSITION_LINK,
-                                           std::string());
-          }
-          return;
-        }
-      }
+  if (auto* partner = peer.Get()) {
+    auto* other = partner->GetContents();
+    if (other && !TangentContentEngine::RouteLoad(other, url)) {
+      other->GetController().LoadURL(url, content::Referrer(),
+                                     ui::PAGE_TRANSITION_LINK, std::string());
     }
     return;
   }

@@ -584,15 +584,14 @@ public:
 
   // Puts `replacement` in place of pane `pane` of the displayed split. The
   // replaced tab stays open in the host (UpdateTabInSplit kSwap: it takes
-  // the replacement's old index). `replacement_active` makes the new pane
-  // the active one; otherwise the other pane keeps focus. The presenter
-  // attaches the new pair first (checked), then the model commits and the
-  // pair reads back; any failure restores the old pair and reads it back.
+  // the replacement's old index). Specify the exact desired focus so an
+  // inverse swap can return to any original pane, including a third or fourth.
+  // The presenter verifies attachment before committing to the model.
   virtual PresentationReplaceResult
   ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
                    const ProfileKey &profile_key,
                    const DisplayedSplit &displayed_split, int pane,
-                   const TabId &replacement, bool replacement_active,
+                   const TabId &replacement, int active_pane,
                    const std::vector<TabId> &excluded_tabs) = 0;
   // Opens `url` in a new background tab of `host` and puts it in place of
   // pane `pane` as ReplaceSplitPane does, the other pane staying active.

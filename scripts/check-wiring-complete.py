@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import shutil
 import subprocess
 import sys
@@ -209,6 +210,37 @@ def replay_wiring(root: Path,
         raise
 
 
+def split_pair_assertions(src: Path) -> list[str]:
+    """Flag pair-only assertions in shared split paths during Chromium rolls."""
+    tabs = src / "chrome/browser/ui/tabs"
+    sessions = src / "components/sessions/core"
+    paths = [
+        tabs / "tab_strip_model.cc",
+        *tabs.glob("split_tab_*.cc"),
+        *sessions.glob("tab_restore_service_*.cc"),
+        src / "chrome/browser/sessions/session_restore.cc",
+    ]
+    # Match assertions only. Pair-only menu operations legitimately check
+    # for two members and decline a command on larger splits.
+    assertion = re.compile(
+        r"\bD?CHECK(?:_EQ)?\s*\(\s*"
+        r"(?:tabs_in_split|split_tabs|tab_contents_list|split(?:\.|->)tabs|tabs|indices)"
+        r"\s*\.size\(\)\s*(?:==|,)\s*2[uU]?\s*\)")
+    failures = []
+    for path in sorted(paths):
+        if not path.exists() or path.name.endswith("test.cc"):
+            continue
+        source = path.read_text()
+        for match in assertion.finditer(source):
+            # Generic names like 'indices' also occur in unrelated functions.
+            function = source[:match.start()].rsplit("\n}", 1)[-1]
+            if "split" not in (function + match.group()).lower():
+                continue
+            line = source.count("\n", 0, match.start()) + 1
+            failures.append(f"{path.relative_to(src)}:{line} assumes a split has two tabs")
+    return failures
+
+
 def main() -> int:
     root = repo_root()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -327,6 +359,12 @@ def main() -> int:
             "the local-only edits.",
             file=sys.stderr,
         )
+        return 1
+
+    pair_assertions = split_pair_assertions(chromium_src)
+    if pair_assertions:
+        for failure in pair_assertions:
+            print(f"ERROR: {failure}", file=sys.stderr)
         return 1
 
     print(f"OK: {len(replayed)} wired stock Chromium file(s) exactly match "

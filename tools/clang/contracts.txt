@@ -238,6 +238,8 @@ content::VideoPictureInPictureWindowControllerImpl::RequestMute -> media::mojom:
 [physical]
 BrowserView::ExclusiveAccessContextImpl::GetWebContentsForExclusiveAccess -> BrowserView::GetActiveWebContents
 JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost -> GetLastActiveBrowserWindowInterfaceWithAnyProfile
+TabStripModel::MoveTabForSplit -> TabStripModel::GetActiveTab
+TabStripModel::MoveTabForSplit -> TabStripModel::GetActiveWebContents
 chrome::BrowserCommandController::ExecuteCommandWithDispositionAndContext -> TabStripModel::active_index
 extensions::ChromeExtensionFunctionDetails::GetCurrentWindowController -> extensions::WindowController::GetBrowserWindowInterface
 extensions::TabsCaptureVisibleTabFunction::GetWebContentsForID -> extensions::WindowController::GetActiveTab
@@ -303,28 +305,44 @@ tangent::surfaces::WindowConfirmation::WindowForPage -> content::WebContents::Ge
 
 # Workspace backends, presenter creation and gateway rollback. Only SplitParticipants can form a split.
 [writers]
+BrowserLiveTabContext::ReconstructSplitTabs -> TabStripModel::RestoreSplit
 tangent::TangentBrowserView::MaterializeGpuiUrlInSpace -> TabStripModel::CloseWebContentsAt
 tangent::TangentPresenterManager::BuildPeekHost -> TabStripModel::AppendWebContents
 tangent::TangentSavedTabsController::MaterializeOrActivateFavorite -> TabStripModel::CloseWebContentsAt
 tangent::TangentTabListGateway::DuplicateTab -> TabStripModel::InsertWebContentsAt
 tangent::TangentTabListGateway::PresentOrRollBack -> TabStripModel::DetachAndDeleteWebContentsAt
 tangent::TangentWorkspaceService::ActivateTabInUnpresentedSpace -> TabStripModel::ActivateTabAt
+tangent::TangentWorkspaceService::CloseSplitTabs -> TabStripModel::ExecuteCloseTabsCommand
 tangent::TangentWorkspaceService::CloseTab -> TabStripModel::CloseWebContentsAt
+tangent::TangentWorkspaceService::EditSplitPair -> TabStripModel::RemoveSplit
+tangent::TangentWorkspaceService::EditSplitPair -> TabStripModel::ReverseTabsInSplit
+tangent::TangentWorkspaceService::EditSplitPair -> TabStripModel::UpdateSplitRatio
+tangent::TangentWorkspaceService::ReorderTab -> TabStripModel::MoveSplitTo
 tangent::TangentWorkspaceService::ReorderTab -> TabStripModel::MoveWebContentsAt
 tangent::TangentWorkspaceService::RestoreTabPositionsInHost -> TabStripModel::MoveGroupTo
+tangent::TangentWorkspaceService::RestoreTabPositionsInHost -> TabStripModel::MoveSplitTo
 tangent::TangentWorkspaceService::RestoreTabPositionsInHost -> TabStripModel::MoveWebContentsAt
 tangent::production::MoveTabModelBetweenHosts -> TabStripModel::ActivateTabAt
 tangent::production::ProductionPeekBackend::OpenTabInSpaceHost -> TabStripModel::AppendWebContents
 tangent::production::ProductionPresentationBackend::CloseOpenedTab -> TabStripModel::DetachAndDeleteWebContentsAt
+tangent::production::ProductionPresentationBackend::CloseSplit -> TabStripModel::RemoveSplit
 tangent::production::ProductionPresentationBackend::FormSplit -> TabStripModel::MoveWebContentsAt
 tangent::production::ProductionPresentationBackend::MaterializeSavedRow -> TabStripModel::DetachAndDeleteWebContentsAt
 tangent::production::ProductionPresentationBackend::MoveSplitMember -> TabStripModel::MoveTabForSplit
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::ActivateTabAt
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::MoveWebContentsAt
+tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::RemoveSplit
 tangent::production::ProductionPresentationBackend::ReplaceSplitPane -> TabStripModel::ActivateTabAt
+tangent::production::ProductionPresentationBackend::ReplaceSplitPane -> TabStripModel::UpdateTabInSplit
+tangent::production::ProductionPresentationBackend::SetSplitLayout -> TabStripModel::UpdateSplitLayout
+tangent::production::ProductionPresentationBackend::SetSplitRatio -> TabStripModel::UpdateSplitRatio
+tangent::production::ProductionPresentationBackend::SwapSplit -> TabStripModel::ReverseTabsInSplit
+tangent::production::ProductionPresentationBackend::SwapSplit -> TabStripModel::UpdateSplitRatio
 tangent::production::ProductionPresentationBackend::UndoCreatedSplit -> TabStripModel::MoveWebContentsAt
+tangent::production::ProductionPresentationBackend::UndoCreatedSplit -> TabStripModel::RemoveSplit
 tangent::production::ProductionSpaceHostBackend::ActivateFavorite -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::ActivateTab -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::CarryTabsForRebind -> TabStripModel::ActivateTabAt
+tangent::production::ProductionSpaceHostBackend::CarryTabsForRebind -> TabStripModel::RestoreSplit
 tangent::production::RunContentEngineEffect -> TabStripModel::DiscardWebContents
 tangent::production::SplitParticipants::Commit -> TabStripModel::AddToNewSplit

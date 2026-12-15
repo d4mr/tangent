@@ -455,7 +455,9 @@ public:
     // the old pane 1's.
     model->ReverseTabsInSplit(split->id);
     model->UpdateSplitRatio(split->id, swapped_ratio);
-    split_tabs::SplitTabData *data = model->GetSplitData(split->id);
+    auto *data = model->ContainsSplit(split->id)
+                     ? model->GetSplitData(split->id)
+                     : nullptr;
     const std::vector<tabs::TabInterface *> order =
         data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
     if (order.size() != 2 || order[0]->GetContents() != split->panes[1].contents ||
@@ -970,11 +972,12 @@ public:
   ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
                    const ProfileKey &profile_key,
                    const DisplayedSplit &displayed_split, int pane,
-                   const TabId &replacement, bool replacement_active,
+                   const TabId &replacement, int active_pane,
                    const std::vector<TabId> &excluded_tabs) override {
     Browser *browser = ResolveHostOwnedBy(host, profile_key);
     const std::optional<ModelSplit> split =
-        browser && static_cast<size_t>(pane) < displayed_split.panes.size()
+        browser && static_cast<size_t>(pane) < displayed_split.panes.size() &&
+                static_cast<size_t>(active_pane) < displayed_split.panes.size()
             ? ResolveModelSplit(browser, displayed_split, excluded_tabs)
             : std::nullopt;
     TransplantController *transplant = ShownSplitTransplant(viewport_id, split);
@@ -986,7 +989,6 @@ public:
     }
     TabStripModel *model = split->model.get();
     auto* replaced = split->panes[pane].contents.get();
-    const int kept = displayed_split.active_pane != pane ? displayed_split.active_pane : (pane == 0 ? 1 : 0);
     const int incoming_index = model->GetIndexOfWebContents(incoming);
     const int replaced_index = model->GetIndexOfWebContents(replaced);
     // UpdateTabInSplit carries pinned state across the swap; a pane and a
@@ -994,6 +996,8 @@ public:
     // one of them, so that is refused rather than approximated.
     if (incoming_index == TabStripModel::kNoTab ||
         model->GetSplitForTab(incoming_index) ||
+        model->GetTabGroupForTab(incoming_index) !=
+            model->GetTabGroupForTab(replaced_index) ||
         model->IsTabPinned(incoming_index) !=
             model->IsTabPinned(replaced_index) ||
         std::exchange(fail_next_replace_for_testing_, false)) {
@@ -1001,7 +1005,6 @@ public:
     }
     const double ratio =
         model->GetSplitData(split->id)->visual_data()->split_ratio();
-    const int active_pane = replacement_active ? pane : kept;
     auto panes = split->panes;
     panes[pane] = TransplantPane{incoming, browser};
     // Native first: the new pair attaches and reads back; on failure the
@@ -1020,11 +1023,13 @@ public:
     const auto replaced_handle = model->GetTabAtIndex(replaced_index)->GetHandle();
     const auto incoming_handle = model->GetTabAtIndex(incoming_index)->GetHandle();
     const int restore_active = model->active_index();
-    model->ActivateTabAt(replacement_active ? replaced_index
-                                            : model->GetIndexOfWebContents(panes[kept].contents));
+    model->ActivateTabAt(
+        model->GetIndexOfWebContents(split->panes[active_pane].contents));
     model->UpdateTabInSplit(replaced_handle, incoming_handle,
                             TabStripModel::SplitUpdateType::kSwap);
-    split_tabs::SplitTabData *data = model->GetSplitData(split->id);
+    auto *data = model->ContainsSplit(split->id)
+                     ? model->GetSplitData(split->id)
+                     : nullptr;
     const std::vector<tabs::TabInterface *> order =
         data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
     content::WebContents *active_contents = model->GetActiveWebContents();
@@ -1045,8 +1050,13 @@ public:
         model->ActivateTabAt(restore_active);
       }
       PresentationReplaceResult failed;
-      failed.previous_restored = transplant->ReplaceAttachedSplit(
-          split->panes, displayed_split.active_pane, ratio);
+      failed.previous_restored =
+          ResolveModelSplit(browser, displayed_split, excluded_tabs).has_value() &&
+          model->GetIndexOfWebContents(incoming) == incoming_index &&
+          model->GetActiveWebContents() ==
+              split->panes[displayed_split.active_pane].contents &&
+          transplant->ReplaceAttachedSplit(split->panes,
+                                            displayed_split.active_pane, ratio);
       return failed;
     }
     PresentationReplaceResult result;
@@ -1091,7 +1101,7 @@ public:
         Profile::FromBrowserContext(opened->GetBrowserContext()) ==
                 browser->GetProfile()
             ? ReplaceSplitPane(viewport_id, host, profile_key, displayed_split,
-                               pane, opened_tab, /*replacement_active=*/false,
+                               pane, opened_tab, /*active_pane=*/1 - pane,
                                excluded_tabs)
             : PresentationReplaceResult{};
     if (!replaced.success) {

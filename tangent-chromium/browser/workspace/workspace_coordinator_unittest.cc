@@ -454,7 +454,7 @@ public:
   ReplaceSplitPane(const ViewportId &viewport_id, HostHandle host,
                    const ProfileKey &profile_key,
                    const DisplayedSplit &displayed_split, int pane,
-                   const TabId &replacement, bool replacement_active,
+                   const TabId &replacement, int active_pane,
                    const std::vector<TabId> &excluded_tabs) override {
     split_mutations_were_suppressed &= model_mutation_suppressed;
     ++replace_pane_calls;
@@ -474,7 +474,7 @@ public:
     const HostSplit saved = *split;
     std::iter_swap(replacement_it, replaced_it);
     split->tabs[pane] = replacement;
-    const TabId active = replacement_active ? replacement : split->tabs[1 - pane];
+    const TabId active = split->tabs[active_pane];
     PresentationReplaceResult result =
         Replace(viewport_id, host, host, profile_key, active,
                 /*require_target=*/true, excluded_tabs);

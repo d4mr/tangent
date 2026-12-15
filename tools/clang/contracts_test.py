@@ -51,6 +51,25 @@ class CompilerTest(unittest.TestCase):
             rows = self.compile("tangent/browser/example.cc", source.replace("CALL", call))
             self.assertEqual(bool(contracts.collect(rows, {})[-1]), invalid)
 
+    def test_split_writers_include_restore_and_membership(self):
+        rows = self.compile("tangent/browser/split.cc", """
+            struct TabStripModel {
+              void RestoreSplit();
+              void MoveTabForSplit();
+              void UpdateTabInSplit();
+            };
+            void Bypass(TabStripModel& model) {
+              model.RestoreSplit();
+              model.MoveTabForSplit();
+              model.UpdateTabInSplit();
+            }
+        """)
+        writers = contracts.collect(rows, {})[0]["writers"]
+        self.assertEqual(set(writers), {
+            f"Bypass -> TabStripModel::{name}"
+            for name in ("RestoreSplit", "MoveTabForSplit", "UpdateTabInSplit")
+        })
+
     def test_implicit_split_partner(self):
         source = """
             struct TabStripModel { void AddToNewSplit(int const (&)[2]);

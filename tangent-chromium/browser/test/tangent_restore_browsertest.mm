@@ -42,6 +42,10 @@
 #include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -935,6 +939,79 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   EXPECT_EQ(first->tab_strip_model()->count(), first_count);
   EXPECT_EQ(browser()->tab_strip_model()->count(), shell_count);
   EXPECT_FALSE(second->GetWindow()->IsVisible());
+  EXPECT_TRUE(journal->entries().empty());
+  ExpectCleanInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RestoresFourPanesWithoutDividingAnotherSplit) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  auto* host = service_->SpaceHostBrowser(kFirstSpaceId);
+  ASSERT_TRUE(host);
+  auto* model = host->tab_strip_model();
+  const int start = model->count();
+  std::vector<workspace::TabTarget> targets;
+  for (int i = 0; i < 9; ++i) {
+    const auto id = AddTab(host, embedded_test_server()->GetURL(
+                                     "/split/" + std::to_string(i)), i == 0);
+    targets.push_back({workspace::ProfileKey(profile_key_), workspace::TabId(id)});
+  }
+  const auto first = split_tabs::SplitTabId::GenerateNew();
+  const auto second = split_tabs::SplitTabId::GenerateNew();
+  model->RestoreSplit(first, {start, start + 1, start + 2, start + 3},
+                      split_tabs::SplitTabVisualData());
+  model->RestoreSplit(second, {start + 4, start + 5, start + 6, start + 7},
+                      split_tabs::SplitTabVisualData());
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(model->ContainsSplit(first));
+  ASSERT_TRUE(model->ContainsSplit(second));
+  SelectTab(targets[0].tab_id.value());
+
+  // Exercise the inverse of an insertion after the model has committed.
+  const auto member = model->GetTabAtIndex(start + 2)->GetHandle();
+  const auto collection = model->GetSplitData(first)->GetCollectionHandle();
+  EXPECT_FALSE(model->MoveTabForSplit(first, member, start + 5,
+                                      TabStripModel::SplitMembership::kLeave));
+  ASSERT_TRUE(model->MoveTabForSplit(first, member, start + 3,
+                                     TabStripModel::SplitMembership::kLeave));
+  EXPECT_FALSE(model->GetSplitForTab(start + 3));
+  ASSERT_TRUE(model->MoveTabForSplit(first, member, start + 2,
+                                     TabStripModel::SplitMembership::kJoin));
+  EXPECT_EQ(model->GetSplitData(first)->GetCollectionHandle(), collection);
+
+  // A destination in the middle of a split snaps beyond all four members.
+  auto* single = model->GetWebContentsAt(start + 8);
+  service_->RestoreTabPositionsInHost(kFirstSpaceId, host, {single}, start + 1);
+  EXPECT_EQ(model->GetIndexOfWebContents(single), start + 4);
+  service_->RestoreTabPositionsInHost(kFirstSpaceId, host, {single}, start + 6);
+  EXPECT_EQ(model->GetIndexOfWebContents(single), start + 8);
+  ASSERT_TRUE(model->ContainsSplit(second));
+
+  auto* journal = TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(journal);
+  journal->ClearEntries();
+  targets.erase(targets.begin() + 4, targets.end());
+  auto stale = targets;
+  std::swap(stale[1], stale[2]);
+  EXPECT_FALSE(service_->CloseSplitTabs(view_->viewport_id(), stale));
+  EXPECT_TRUE(journal->entries().empty());
+  ASSERT_TRUE(service_->CloseSplitTabs(view_->viewport_id(), targets));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(journal->entries().size(), 1u);
+  const auto& entry = *journal->entries().front();
+  ASSERT_EQ(entry.type, sessions::tab_restore::Type::SPLIT);
+  ASSERT_EQ(static_cast<const sessions::tab_restore::Split&>(entry).tabs.size(), 4u);
+  app_controller_mac::TabRestorer::RestoreByID(browser()->GetProfile(), entry.id);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return model->count() == start + 9 && model->ContainsSplit(first);
+  }));
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(model->GetSplitForTab(start + i), first);
+    EXPECT_EQ(model->GetSplitForTab(start + 4 + i), second);
+    EXPECT_EQ(model->GetWebContentsAt(start + i), TangentTabId::FindInModel(
+        model, base::Uuid::ParseLowercase(targets[i].tab_id.value())));
+  }
   EXPECT_TRUE(journal->entries().empty());
   ExpectCleanInvariants();
 }

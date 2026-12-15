@@ -323,7 +323,6 @@ index 9d29638..1a952e9 100644
    }
  
 diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
-index 96d3d1a..8c02e66 100644
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
 @@ -50,6 +50,8 @@
@@ -335,7 +334,7 @@ index 96d3d1a..8c02e66 100644
  #include "components/sessions/core/live_tab_context.h"
  #include "components/sessions/core/session_id.h"
  #include "components/sessions/core/session_types.h"
-@@ -159,6 +161,11 @@ BrowserLiveTabContext::~BrowserLiveTabContext() {
+@@ -159,6 +161,11 @@
  }
  
  void BrowserLiveTabContext::ShowBrowserWindow() {
@@ -347,7 +346,7 @@ index 96d3d1a..8c02e66 100644
    base_window_->Show();
  }
  
-@@ -203,6 +210,7 @@ std::map<std::string, std::string> BrowserLiveTabContext::GetExtraDataForTab(
+@@ -203,6 +210,7 @@
    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
  
    glic::PopulateGlicExtraData(tab, &extra_data);
@@ -355,6 +354,50 @@ index 96d3d1a..8c02e66 100644
    if (auto* contextual_tasks_controller =
            contextual_tasks::ContextualTasksPanelController::From(
                &browser_.get())) {
+@@ -496,26 +504,23 @@
+     sessions::LiveTab* trailing_tab,
+     split_tabs::SplitTabId split_id,
+     const split_tabs::SplitTabVisualData& visual_data) {
+-  auto* leading_content_tab =
+-      static_cast<sessions::ContentLiveTab*>(leading_tab);
+-  auto* trailing_content_tab =
+-      static_cast<sessions::ContentLiveTab*>(trailing_tab);
+-
+-  const int leading_index = tab_strip_model_->GetIndexOfWebContents(
+-      &leading_content_tab->GetWebContents());
+-  const int trailing_index = tab_strip_model_->GetIndexOfWebContents(
+-      &trailing_content_tab->GetWebContents());
+-
+-  // When restoring a window or group whose Saved Tab Group is already open,
+-  // `AddRestoredTab()` moves the live group (and any active split within it)
+-  // as-is. Do not attempt to recreate a split if either tab is already split.
+-  if (leading_index != TabStripModel::kNoTab &&
+-      trailing_index != TabStripModel::kNoTab &&
+-      !tab_strip_model_->GetTabAtIndex(leading_index)->IsSplit() &&
+-      !tab_strip_model_->GetTabAtIndex(trailing_index)->IsSplit()) {
+-    tab_strip_model_->RestoreSplit(split_id, {leading_index, trailing_index},
+-                                   visual_data);
+-  }
++  ReconstructSplitTabs({leading_tab, trailing_tab}, split_id, visual_data);
++}
++
++void BrowserLiveTabContext::ReconstructSplitTabs(
++    const std::vector<sessions::LiveTab*>& tabs,
++    split_tabs::SplitTabId split_id,
++    const split_tabs::SplitTabVisualData& visual_data) {
++  std::vector<int> indices;
++  for (auto* tab : tabs) {
++    if (!tab) {
++      return;
++    }
++    auto* content_tab = static_cast<sessions::ContentLiveTab*>(tab);
++    indices.push_back(tab_strip_model_->GetIndexOfWebContents(
++        &content_tab->GetWebContents()));
++  }
++  tab_strip_model_->RestoreSplit(split_id, indices, visual_data);
+ }
+ 
+ void BrowserLiveTabContext::CloseTab() {
 diff --git a/chrome/browser/ui/browser_tab_strip_model_delegate.cc b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
 index e1eda57..ce3b74d 100644
 --- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc

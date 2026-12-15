@@ -162,6 +162,31 @@ using workspace::ViewportRecord;
 using workspace::WorkspaceSnapshot;
 
 namespace {
+// Translate the destination gap back into pre-move coordinates. A gap
+// inside a split snaps past the entire split, in either direction.
+int MoveDestination(TabStripModel &model, int start, int length, int requested) {
+  const int boundary = model.IndexOfFirstNonPinnedTab();
+  const bool pinned = model.IsTabPinned(start);
+  const int lo = pinned ? 0 : boundary;
+  const int hi = (pinned ? boundary : model.count()) - length;
+  if (hi < lo) {
+    return start;
+  }
+  const int dest = std::clamp(requested, lo, hi);
+  const int removed = start < dest ? length : 0;
+  const int gap = dest + removed;
+  if (dest == start || gap == 0 || gap == model.count()) {
+    return dest;
+  }
+  const auto split = model.GetSplitForTab(gap);
+  if (!split || split != model.GetSplitForTab(gap - 1)) {
+    return dest;
+  }
+  const auto range = model.GetSplitData(*split)->GetIndexRange();
+  const int after = static_cast<int>(range.end()) - removed;
+  return after <= hi ? after : start;
+}
+
 // Deterministic discard for an invalid/duplicate restored internal host, off
 // the restore machinery's stack.
 void CloseDiscardedRestoredHost(Browser *browser) {
@@ -615,6 +640,67 @@ bool TangentWorkspaceService::CloseTab(const TabTarget &command) {
   return true;
 }
 
+bool TangentWorkspaceService::CloseSplitTabs(
+    const std::string &viewport_id, const std::vector<TabTarget> &panes) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (panes.size() < 2 || panes.size() > workspace::kMaxSplitPanes) {
+    return false;
+  }
+  const auto lead = Resolve(panes.front());
+  if (!lead || lead.is_favorite || !lead.space_id ||
+      lead.host != CommittedSpaceBrowser(viewport_id) ||
+      !coordinator_->CanEditHostNow(lead.space_id, panes.front().profile_key)) {
+    return false;
+  }
+  auto *model = lead.host->tab_strip_model();
+  const int start = model->GetIndexOfWebContents(lead.contents);
+  const auto id = model->ContainsIndex(start) ? model->GetSplitForTab(start)
+                                              : std::nullopt;
+  if (!id) {
+    return false;
+  }
+
+  // Chromium may ask for group-close confirmation. Recheck the same split
+  // and every target again when it actually dispatches the close.
+  auto resolve = base::BindRepeating(
+      [](const std::string &viewport, const std::vector<TabTarget> &targets,
+         split_tabs::SplitTabId split, base::WeakPtr<BrowserWindowInterface> host)
+          -> std::vector<tabs::TabHandle> {
+        auto *service = TangentWorkspaceService::GetInstance();
+        auto *browser = host ? tangent::BrowserForInterface(host.get()) : nullptr;
+        if (!browser || service->CommittedSpaceBrowser(viewport) != browser) {
+          return {};
+        }
+        auto *strip = browser->tab_strip_model();
+        if (!strip->ContainsSplit(split)) {
+          return {};
+        }
+        const auto members = strip->GetSplitData(split)->ListTabs();
+        if (members.size() != targets.size()) {
+          return {};
+        }
+        std::vector<tabs::TabHandle> handles;
+        for (size_t i = 0; i < members.size(); ++i) {
+          const auto target = service->Resolve(targets[i]);
+          const auto owner = service->DisplayingViewportId(
+              targets[i].profile_key.value(), targets[i].tab_id.value());
+          if (!target || target.is_favorite || target.host != browser ||
+              target.contents != members[i]->GetContents() ||
+              (!owner.empty() && owner != viewport)) {
+            return {};
+          }
+          handles.push_back(members[i]->GetHandle());
+        }
+        return handles;
+      },
+      viewport_id, panes, *id, lead.host->GetWeakPtr());
+  if (resolve.Run().empty()) {
+    return false;
+  }
+  model->ExecuteCloseTabsCommand(resolve, /*delete_groups=*/false);
+  return true;
+}
+
 std::optional<int> TangentWorkspaceService::ReorderTab(const TabTarget &command,
                                                        int final_index) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -630,37 +716,6 @@ std::optional<int> TangentWorkspaceService::ReorderTab(const TabTarget &command,
     return std::nullopt;
   }
 
-  // Keep split pairs intact when reordering: calling MoveWebContentsAt on a
-  // split tab breaks the split via MaybeRemoveSplitsForMove. Also never land
-  // any moved tab or split inside another split pair.
-  const auto avoid_splitting_destination = [&](int move_start, int move_len,
-                                               int dest, int lo, int hi) {
-    dest = std::clamp(dest, lo, hi);
-    if (dest == move_start) {
-      return dest;
-    }
-    const int prev =
-        move_start < dest ? (dest - 1 + move_len) : (dest - 1);
-    const int next = prev + 1;
-    if (model->ContainsIndex(prev) && model->ContainsIndex(next)) {
-      const std::optional<split_tabs::SplitTabId> prev_split =
-          model->GetSplitForTab(prev);
-      if (prev_split.has_value() && prev_split == model->GetSplitForTab(next)) {
-        if (const split_tabs::SplitTabData *split_data =
-                model->GetSplitData(*prev_split)) {
-          const gfx::Range split_range = split_data->GetIndexRange();
-          const int after_split =
-              move_start < dest
-                  ? static_cast<int>(split_range.end()) - move_len
-                  : static_cast<int>(split_range.end());
-          dest = std::clamp(after_split, lo, hi);
-        }
-      }
-    }
-    return dest;
-  };
-
-  const int first_non_pinned = model->IndexOfFirstNonPinnedTab();
   if (const std::optional<split_tabs::SplitTabId> split =
           model->GetSplitForTab(from_index)) {
     const split_tabs::SplitTabData *split_data = model->GetSplitData(*split);
@@ -671,10 +726,7 @@ std::optional<int> TangentWorkspaceService::ReorderTab(const TabTarget &command,
     const int start = static_cast<int>(range.start());
     const int len = std::max(1, static_cast<int>(range.length()));
     const bool pinned = model->IsTabPinned(start);
-    const int lo = pinned ? 0 : first_non_pinned;
-    const int hi = pinned ? std::max(0, first_non_pinned - len)
-                          : std::max(lo, model->count() - len);
-    const int dest = avoid_splitting_destination(start, len, final_index, lo, hi);
+    const int dest = MoveDestination(*model, start, len, final_index);
     if (dest == start) {
       return start;
     }
@@ -682,12 +734,7 @@ std::optional<int> TangentWorkspaceService::ReorderTab(const TabTarget &command,
     return model->GetIndexOfWebContents(target.contents);
   }
 
-  const bool pinned = model->IsTabPinned(from_index);
-  const int lo = pinned ? 0 : first_non_pinned;
-  const int hi = pinned ? std::max(0, first_non_pinned - 1)
-                        : std::max(lo, model->count() - 1);
-  const int dest =
-      avoid_splitting_destination(from_index, 1, final_index, lo, hi);
+  const int dest = MoveDestination(*model, from_index, 1, final_index);
   if (dest == from_index) {
     return from_index;
   }
@@ -719,85 +766,34 @@ void TangentWorkspaceService::RestoreTabPositionsInHost(
   if (!model || model->count() <= 1) {
     return;
   }
-  std::vector<content::WebContents *> contents;
-  contents.reserve(restored_contents.size());
-  for (content::WebContents *wc : restored_contents) {
-    if (wc && model->GetIndexOfWebContents(wc) != TabStripModel::kNoTab) {
-      contents.push_back(wc);
-    }
-  }
-  if (contents.empty()) {
+  // A stale or partial restore receipt must never move unrelated tabs.
+  const int start = model->GetIndexOfWebContents(restored_contents.front());
+  if (!model->ContainsIndex(start) ||
+      restored_contents.size() > static_cast<size_t>(model->count() - start)) {
     return;
   }
-  const int first_non_pinned = model->IndexOfFirstNonPinnedTab();
-
-  // Restored split pair: keep both panes together using MoveSplitTo.
-  if (contents.size() == 2) {
-    const int idx0 = model->GetIndexOfWebContents(contents[0]);
-    const int idx1 = model->GetIndexOfWebContents(contents[1]);
-    if (idx0 != TabStripModel::kNoTab && idx1 != TabStripModel::kNoTab) {
-      const std::optional<split_tabs::SplitTabId> split0 =
-          model->GetSplitForTab(idx0);
-      const std::optional<split_tabs::SplitTabId> split1 =
-          model->GetSplitForTab(idx1);
-      if (split0.has_value() && split0 == split1) {
-        const bool pinned = model->IsTabPinned(idx0);
-        const int lo = pinned ? 0 : first_non_pinned;
-        const int hi = pinned ? std::max(0, first_non_pinned - 2)
-                              : std::max(lo, model->count() - 2);
-        int dest = std::clamp(target_index, lo, hi);
-        if (dest > lo && dest < idx0) {
-          const auto at_dest = model->GetSplitForTab(dest);
-          if (at_dest.has_value() &&
-              at_dest == model->GetSplitForTab(dest - 1)) {
-            dest = std::min(dest + 1, hi);
-          }
-        }
-        if (dest != idx0) {
-          model->MoveSplitTo(*split0, dest, pinned,
-                             model->GetTabGroupForTab(idx0));
-        }
-        return;
-      }
-    }
-  }
-
-  // Restored single tab: clamp to its pinned/unpinned range and avoid landing
-  // inside another split pair.
-  if (contents.size() == 1) {
-    const int current = model->GetIndexOfWebContents(contents[0]);
-    if (current == TabStripModel::kNoTab) {
+  const int length = static_cast<int>(restored_contents.size());
+  for (int i = 0; i < length; ++i) {
+    if (model->GetWebContentsAt(start + i) != restored_contents[i]) {
       return;
     }
-    const bool pinned = model->IsTabPinned(current);
-    const int lo = pinned ? 0 : first_non_pinned;
-    const int hi = pinned ? std::max(0, first_non_pinned - 1)
-                          : std::max(lo, model->count() - 1);
-    int dest = std::clamp(target_index, lo, hi);
-    if (dest > lo && dest < current) {
-      const auto at_dest = model->GetSplitForTab(dest);
-      if (at_dest.has_value() && at_dest == model->GetSplitForTab(dest - 1)) {
-        dest = std::min(dest + 1, hi);
-      }
-    }
-    if (dest != current) {
-      model->MoveWebContentsAt(current, dest, /*select_after_move=*/false);
-    }
+  }
+  const int dest = MoveDestination(*model, start, length, target_index);
+  if (dest == start) {
     return;
   }
-
-  // Restored tab group: move the whole group to the original start index.
-  const int first_idx = model->GetIndexOfWebContents(contents.front());
-  if (first_idx != TabStripModel::kNoTab) {
-    if (const std::optional<tab_groups::TabGroupId> group =
-            model->GetTabGroupForTab(first_idx)) {
-      const int hi = std::max(
-          first_non_pinned, model->count() - static_cast<int>(contents.size()));
-      const int dest = std::clamp(target_index, first_non_pinned, hi);
-      if (dest != first_idx) {
-        model->MoveGroupTo(*group, dest);
-      }
-    }
+  const auto split = model->GetSplitForTab(start);
+  const auto group = model->GetTabGroupForTab(start);
+  if (split && model->GetSplitData(*split)->GetIndexRange() ==
+                   gfx::Range(start, start + length)) {
+    model->MoveSplitTo(*split, dest, model->IsTabPinned(start), group);
+  } else if (length == 1 && !split) {
+    model->MoveWebContentsAt(start, dest, /*select_after_move=*/false);
+  } else if (group && model->GetTabGroupForTab(start + length - 1) == group &&
+             (start == 0 || model->GetTabGroupForTab(start - 1) != group) &&
+             (start + length == model->count() ||
+              model->GetTabGroupForTab(start + length) != group)) {
+    model->MoveGroupTo(*group, dest);
   }
 }
 

@@ -716,7 +716,10 @@ class TangentBrowserView : public BrowserView,
   void HandleSplitReplacePane(workspace::TabTarget target,
                               workspace::TabTarget replacement,
                               std::optional<workspace::SplitSide> side);
-  void HandleOpenLinkInSplit(workspace::TabTarget source, const GURL& url);
+  void HandleOpenLinkInSplit(workspace::TabTarget source,
+                             tabs::TabHandle origin,
+                             tabs::TabHandle peer,
+                             const GURL& url);
   // A committed ratio, layout or swap of the split `pane` is a pane of
   // (`outcome`): a saved split writes its shape back, and the standing pane
   // facts are pushed again either way.

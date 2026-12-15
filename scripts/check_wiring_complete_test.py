@@ -55,6 +55,20 @@ class WiringCompletenessTest(unittest.TestCase):
             capture_output=True,
         )
 
+    def test_new_pair_assertion_in_shared_split_path_fails(self) -> None:
+        root = self.make_fixture()
+        src = root / "chromium/src"
+        stock = src / "chrome/browser/ui/tabs/split_tab_util.cc"
+        stock.parent.mkdir(parents=True)
+        stock.write_text("void RestoreSplit() {\n  CHECK_EQ(\n    tabs.size(), 2u);\n}\n")
+        subprocess.run(["git", "add", str(stock)], cwd=src, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "upstream split change"], cwd=src, check=True)
+        (src / "chrome/browser/ui/browser.cc").write_text("wired\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("split_tab_util.cc:2 assumes a split", result.stderr)
+
     def test_extra_hunk_in_wired_file_fails(self) -> None:
         root = self.make_fixture()
         target = root / "chromium/src/chrome/browser/ui/browser.cc"
