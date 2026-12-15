@@ -13,6 +13,7 @@
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
+#include "tangent/browser/ui/views/tangent_frame_monitor.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
@@ -74,6 +75,7 @@ TangentBrowserView::TangentBrowserView(BrowserWindowInterface* browser)
 }
 
 TangentBrowserView::~TangentBrowserView() {
+  frame_monitor_.reset();
   // GPUI's wake holds the clock's context: clear it first. Once this returns
   // no wake is running.
   if (frame_clock_) {

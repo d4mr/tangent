@@ -90,6 +90,7 @@ class TangentPeekPresentation;
 class TangentExtensionsController;
 class TangentSavedTabsController;
 class TangentFrameClock;
+class TangentFrameMonitor;
 class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
@@ -932,6 +933,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsCommand(const base::DictValue& event);
   void OnEventSplitPreview(const base::DictValue& event);
   void OnEventTranslatePage(const base::DictValue& event);
+  void OnEventToggleFrameRateMonitor(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);
   // GPUI recomputed the window-drag dead zones (rects of chrome with no
   // interactive element, pushed deduped on change); stores them on the GPUI
@@ -1126,6 +1128,7 @@ class TangentBrowserView : public BrowserView,
   // GPUI's frame clock, at the window's display cadence; see
   // TangentFrameClock. Created by the first StartFrameClock.
   std::unique_ptr<TangentFrameClock> frame_clock_;
+  std::unique_ptr<TangentFrameMonitor> frame_monitor_;
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();

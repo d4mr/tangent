@@ -21,6 +21,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
+#include "tangent/browser/ui/views/tangent_frame_monitor.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
@@ -1227,6 +1228,9 @@ void TangentBrowserView::ApplyWindowVisibility(bool visible) {
     return;
   }
   window_visible_ = visible;
+  if (frame_monitor_) {
+    frame_monitor_->SetVisible(visible);
+  }
   // GPUI first: a show moves any held present back before the clock's
   // immediate frame.
   WindowSetVisibleGpuiMac(gpui_handle_, visible);
@@ -1255,6 +1259,9 @@ FrameClockPolicy::TickReport TangentBrowserView::OnFrameTick() {
     return {.alive = false};
   }
   const TangentFrameTickResult result = FrameTickGpuiMac(gpui_handle_);
+  if (frame_monitor_ && result.mutated_ca) {
+    frame_monitor_->Submitted();
+  }
   if (!result.alive) {
     // The GPUI window is dead (a draw panicked and gpui dropped it). The
     // clock stops on this report; the log carries the Rust backtrace.

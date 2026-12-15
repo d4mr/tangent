@@ -290,6 +290,7 @@ pub enum HostEvent {
     MediaTabSelected {
         target: TabTarget,
     },
+    ToggleFrameRateMonitor,
     PipToggle,
     TranslatePage {
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -355,6 +355,12 @@ impl PaletteState {
                 if *command == Command::SurfaceGallery && !(q.starts_with("surf") || q.starts_with("gall") || q.starts_with("promp")) {
                     return false;
                 }
+                // Keep diagnostics out of general navigation and toggle results.
+                if *command == Command::ToggleFrameRateMonitor
+                    && !["fp", "fr", "mon", "perf", "toggle f"].iter().any(|prefix| q.starts_with(prefix))
+                {
+                    return false;
+                }
                 if *command == Command::DevLab && !(q.starts_with("dev") || q.starts_with("ui ") || q.starts_with("lab") || q.starts_with("deb") || q.starts_with("play") || q.starts_with("insp")) {
                     return false;
                 }
@@ -498,6 +504,7 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::ZoomOut => Glyph::ZoomOut,
         Command::ActualSize => Glyph::ZoomActual,
         Command::DeveloperTools => Glyph::Code,
+        Command::ToggleFrameRateMonitor => Glyph::Bolt,
         Command::PictureInPicture => Glyph::PictureInPicture,
         Command::Settings => Glyph::Cog,
         Command::Service(page) => match page {

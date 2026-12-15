@@ -17,6 +17,64 @@
 namespace tangent::presentation_test {
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FrameRateMonitorFollowsOnlyThisWindowsPage) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto url = embedded_test_server()->GetURL("/empty.html");
+  const auto tab = AddTab(host, true, url);
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  auto* other = AddViewport();
+  auto panel = [](TangentBrowserView* view) -> NSView* {
+    NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    for (NSView* overlay in window.contentView.subviews) {
+      for (NSView* child in overlay.subviews) {
+        if ([child.identifier isEqualToString:@"TangentFrameRateMonitor"]) {
+          return child;
+        }
+      }
+    }
+    return nil;
+  };
+  auto toggle = [&] { view_->OnGpuiEvent(TypedEvent("toggle_frame_rate_monitor")); };
+  EXPECT_FALSE(panel(view_));
+  toggle();
+  NSView* graph = panel(view_);
+  ASSERT_TRUE(graph);
+  EXPECT_FALSE(panel(other));
+  EXPECT_FALSE([graph hitTest:NSMakePoint(NSMidX(graph.frame), NSMidY(graph.frame))]);
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    const box = document.body.appendChild(document.createElement('div'));
+    box.style.cssText = 'background:blue;width:40px;height:40px';
+    box.animate({transform:['translateX(0px)', 'translateX(160px)']},
+                {duration:500, iterations:Infinity});
+  )JS"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    NSString* value = graph.accessibilityValue;
+    return [value hasPrefix:@"Page "] && [[value substringFromIndex:5] intValue] > 0;
+  }));
+  // Switching sinks must discard the moving page's history and baseline.
+  SelectTab(AddTab(host, true, url));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return [graph.accessibilityValue hasPrefix:@"Page 0 FPS,"];
+  }));
+  view_->SetWindowVisibleForTesting(false);
+  EXPECT_TRUE(graph.hidden);
+  view_->SetWindowVisibleForTesting(true);
+  EXPECT_FALSE(graph.hidden);
+  EXPECT_TRUE([graph.accessibilityValue hasPrefix:@"Page — FPS,"]);
+  toggle();  // Retire the view with a sample in flight.
+  EXPECT_FALSE(graph.superview);
+  EXPECT_FALSE(panel(view_));
+  EXPECT_FALSE(panel(other));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        FullscreenNoticePreservesOriginAndShortcut) {
   SubtleNotificationView notice;
   notice.UpdateContent(u"www.youtube.com – To exit full screen, press |esc|");

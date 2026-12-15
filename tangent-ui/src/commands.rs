@@ -156,6 +156,7 @@ pub enum Command {
     /// Give the shown split's panes equal widths.
     ResetSplitRatio,
     // Sent to the host as an event.
+    ToggleFrameRateMonitor,
     PictureInPicture,
     Settings,
     Service(ServicePage),
@@ -559,6 +560,12 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             &["developer tools", "devtools"],
             crate::icons::SETTINGS,
         ),
+        CommandRow::new(C::ToggleFrameRateMonitor).palette(
+            c"Toggle Frame Rate Monitor",
+            "fps monitor framerate performance frames per second",
+            &["fps", "fps monitor", "frame rate monitor", "toggle frame rate monitor"],
+            crate::icons::SETTINGS,
+        ),
         CommandRow::new(C::PictureInPicture).palette(
             c"Picture in Picture",
             "pip video pop out floating picture",
@@ -766,6 +773,7 @@ impl Command {
             C::SwapSplitSides => Route::Window(W::SwapSplitSides),
             C::FocusOtherPane => Route::Window(W::FocusOtherPane),
             C::ResetSplitRatio => Route::Window(W::ResetSplitRatio),
+            C::ToggleFrameRateMonitor => Route::Host(HostEvent::ToggleFrameRateMonitor),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             C::Settings => Route::Window(W::Settings),
             C::Service(page) => Route::Window(W::Service(page)),
@@ -1187,6 +1195,8 @@ mod tests {
     #[test]
     fn a_commands_own_name_runs_it() {
         for (typed, command) in [
+            ("FPS", Command::ToggleFrameRateMonitor),
+            ("frame rate monitor", Command::ToggleFrameRateMonitor),
             ("pip", Command::PictureInPicture),
             ("hist", Command::History),
             ("History", Command::History),
