@@ -1,0 +1,270 @@
+//! Section 8.2: cookies and sign-ins.
+//!
+//! The browser owns its cookies. This module owns which sign-in each site on this device belongs to, and decides
+//! what to send and what to change. Cookies of two sign-ins are never mixed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::engine::Engine;
+use crate::record::{Contents, Key, new_id};
+use crate::wire::{Bytes, Error};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    /// The top-level site of a partitioned cookie.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub partition: String,
+    /// Missing for a session cookie. In the past for a cookie that was removed, the way websites do it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+    /// `host_only`, `secure`, `http_only`, `same_site` and anything a newer app adds.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Cookie {
+    fn removed(&self, now: i64) -> bool {
+        self.expires.is_some_and(|t| t <= now)
+    }
+}
+
+/// What the browser must do for one site, in this order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub site: String,
+    /// First remove all of the site's cookies.
+    pub clear: bool,
+    pub set: Vec<Cookie>,
+    pub remove: Vec<Cookie>,
+    seen: Vec<(Bytes<16>, i64)>,
+}
+
+/// What this device remembers about a site.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Site {
+    /// The shared sign-in that the cookies here belong to. `None`: they're this device's own.
+    sign_in: Option<String>,
+    /// When the person last signed in, signed out or cleared cookies here, or when a sign-in from another device
+    /// replaced the cookies. Older sign-ins change nothing here.
+    moved: i64,
+    /// The browser hasn't finished replacing the cookies.
+    switching: bool,
+    /// The person doesn't want to share this site here.
+    off: bool,
+}
+
+/// The cookies of one profile.
+pub struct Jar<'e> {
+    engine: &'e mut Engine,
+    profile: &'e str,
+}
+
+impl<'e> Jar<'e> {
+    pub fn new(engine: &'e mut Engine, profile: &'e str) -> Result<Self, Error> {
+        engine.db().execute_batch(
+            "CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL,
+               off INTEGER NOT NULL, PRIMARY KEY(profile, site)) WITHOUT ROWID;",
+        )?;
+        Ok(Self { engine, profile })
+    }
+
+    /// Rule 1. Cookie sync was just turned on, and these sites have cookies here. Needs a finished full read.
+    pub fn join(&mut self, sites: &BTreeMap<String, Vec<Cookie>>, now: i64) -> Result<(), Error> {
+        if self.engine.must_read_everything(now)? {
+            return Err(Error::Broken("finish syncing first"));
+        }
+        let ended = self.ended()?;
+        for (site, cookies) in sites.iter().filter(|(_, c)| !c.is_empty()) {
+            let state = self.site(site)?;
+            if state.off || state.sign_in.is_some() {
+                continue;
+            }
+            match self.current(site, &ended)? {
+                None => self.begin(site, cookies, "sign-in-joined", now)?,
+                // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
+                Some(c) => self.save(Vec::new(), site, &Site { moved: c.time.max(self.engine.corrected(now)?), ..state }, now)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule 3. The person signed in to a site on this device. `cookies` is everything the site has here now.
+    pub fn signed_in(&mut self, site: &str, cookies: &[Cookie], now: i64) -> Result<(), Error> {
+        if self.site(site)?.off { Ok(()) } else { self.begin(site, cookies, "sign-in", now) }
+    }
+
+    /// Rule 5.
+    pub fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
+        let state = self.site(site)?;
+        let mut edits = Vec::new();
+        if let Some(id) = state.sign_in.as_ref().filter(|_| !state.off) {
+            edits.push((Key::of("sign-in-ended", self.profile, &[site, id]), json!(true)));
+        }
+        let moved = self.engine.corrected(now)?;
+        self.save(edits, site, &Site { sign_in: None, moved, switching: false, ..state.clone() }, now)
+    }
+
+    /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
+    /// change was [`Jar::applied`]. So what sync set itself is no difference, and nothing can arrive late.
+    pub fn changed(&mut self, site: &str, cookies: &[Cookie], now: i64) -> Result<(), Error> {
+        let mut state = self.site(site)?;
+        if state.off || state.switching {
+            return Ok(());
+        }
+        if cookies.is_empty() {
+            // Clearing cookies isn't signing out. This device just stops following.
+            state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };
+            return self.save(Vec::new(), site, &state, now);
+        }
+        let Some(id) = state.sign_in.clone() else { return Ok(()) };
+        let waiting: BTreeSet<Key> = self.engine.arrived(self.profile)?.into_iter().map(|c| c.key).collect();
+        let shared = self.engine.list("cookie", self.profile)?.into_iter().filter(|c| c.key.part(0) == site && c.key.part(1) == id && !waiting.contains(&c.key));
+        let mut shared: BTreeMap<Key, Value> = shared.filter_map(|c| Some((c.key, c.value?))).collect();
+        let mut edits = Vec::new();
+        for cookie in cookies {
+            let (key, new) = (self.cookie_key(site, &id, cookie), json!(cookie));
+            if shared.remove(&key).as_ref() != Some(&new) && !waiting.contains(&key) {
+                edits.push((key, new));
+            }
+        }
+        for (key, old) in shared {
+            let gone = serde_json::from_value::<Cookie>(old).ok().filter(|c| c.expires != Some(0));
+            edits.extend(gone.map(|c| (key, json!(Cookie { value: String::new(), expires: Some(0), ..c }))));
+        }
+        if edits.is_empty() { Ok(()) } else { self.save(edits, site, &state, now) }
+    }
+
+    /// The person stops or starts sharing a site on this device. Afterwards [`Jar::join`] it again.
+    pub fn share(&mut self, site: &str, on: bool, now: i64) -> Result<(), Error> {
+        let state = Site { off: !on, sign_in: None, switching: false, ..self.site(site)? };
+        self.save(Vec::new(), site, &state, now)
+    }
+
+    /// What other devices changed. Do it, then call [`Jar::applied`]. If the app quits in between, it comes again.
+    pub fn changes(&mut self, has_cookies: &dyn Fn(&str) -> bool, now: i64) -> Result<Vec<Change>, Error> {
+        let ended = self.ended()?;
+        let corrected = self.engine.corrected(now)?;
+        let mut cookies: HashMap<(String, String), Vec<(Contents, Cookie)>> = HashMap::new();
+        for c in self.engine.list("cookie", self.profile)? {
+            if let Some(cookie) = c.value.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                cookies.entry((c.key.part(0).into(), c.key.part(1).into())).or_default().push((c, cookie));
+            }
+        }
+        let fresh: BTreeSet<Key> = self.engine.arrived(self.profile)?.into_iter().map(|c| c.key).collect();
+        let mut sites: BTreeSet<String> = self.known()?.into_iter().collect();
+        for kind in ["sign-in", "sign-in-joined"] {
+            sites.extend(self.engine.list(kind, self.profile)?.into_iter().map(|c| c.key.name));
+        }
+        let mut out = Vec::new();
+        for site in sites {
+            let state = self.site(&site)?;
+            if state.off {
+                continue;
+            }
+            let mut next = state.clone();
+            let over = next.sign_in.as_ref().is_some_and(|id| ended.contains(id));
+            if over {
+                next = Site { sign_in: None, switching: true, ..next };
+            }
+            if let Some(c) = self.current(&site, &ended)?.filter(|c| next.sign_in.as_ref() != Some(&c.id) && c.time > next.moved) {
+                // Rule 2: cookies from joining only go where there are none, and don't count as a sign-in here.
+                if !c.joined {
+                    next = Site { sign_in: Some(c.id), moved: c.time, switching: true, ..next };
+                } else if over || (next.sign_in.is_none() && !has_cookies(&site)) {
+                    next = Site { sign_in: Some(c.id), switching: true, ..next };
+                }
+            }
+            if next != state {
+                // Remembered before the browser changes anything, so that quitting halfway can't mix two sign-ins.
+                self.save(Vec::new(), &site, &next, now)?;
+            }
+            let theirs = next.sign_in.as_ref().and_then(|id| cookies.get(&(site.clone(), id.clone())));
+            let wanted: Vec<&(Contents, Cookie)> = theirs.into_iter().flatten().filter(|(c, _)| next.switching || fresh.contains(&c.key)).collect();
+            if wanted.is_empty() && !next.switching {
+                continue;
+            }
+            let seen = wanted.iter().map(|(c, _)| (c.key.id(&self.engine.session().master), c.time)).collect();
+            let (remove, set): (Vec<Cookie>, Vec<Cookie>) = wanted.iter().map(|(_, c)| c.clone()).partition(|c| c.removed(corrected));
+            out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, seen });
+        }
+        Ok(out)
+    }
+
+    /// The browser has done it.
+    pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
+        let tx = self.engine.db_mut().transaction()?;
+        for (id, time) in &change.seen {
+            tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![id.0, time])?;
+        }
+        tx.execute("UPDATE sites SET switching = 0 WHERE profile = ? AND site = ?", [self.profile, &change.site])?;
+        Ok(tx.commit()?)
+    }
+
+    /// The sign-in and its cookies go out together, and the sign-in last, so that nobody sees it without them.
+    fn begin(&mut self, site: &str, cookies: &[Cookie], kind: &str, now: i64) -> Result<(), Error> {
+        let id = new_id();
+        let mut edits: Vec<(Key, Value)> = cookies.iter().map(|c| (self.cookie_key(site, &id, c), json!(c))).collect();
+        edits.push((Key::new(kind, self.profile, site), json!({"id": id})));
+        let moved = self.engine.corrected(now)? + 1;
+        self.save(edits, site, &Site { sign_in: Some(id), moved, ..Site::default() }, now)
+    }
+
+    /// All of it in one transaction.
+    fn save(&mut self, edits: Vec<(Key, Value)>, site: &str, state: &Site, now: i64) -> Result<(), Error> {
+        let profile = self.profile;
+        self.engine.edit_together(edits, now, |tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?, ?)",
+                params![profile, site, state.sign_in, state.moved, state.switching, state.off],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn site(&self, site: &str) -> Result<Site, Error> {
+        let row = |r: &rusqlite::Row| Ok(Site { sign_in: r.get(0)?, moved: r.get(1)?, switching: r.get(2)?, off: r.get(3)? });
+        let sql = "SELECT sign_in, moved, switching, off FROM sites WHERE profile = ? AND site = ?";
+        Ok(self.engine.db().query_row(sql, [self.profile, site], row).optional()?.unwrap_or_default())
+    }
+
+    fn known(&self) -> Result<Vec<String>, Error> {
+        let mut rows = self.engine.db().prepare("SELECT site FROM sites WHERE profile = ?")?;
+        Ok(rows.query_map([self.profile], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    }
+
+    /// The last sign-in that nobody signed out of. If there's none, the one from joining.
+    fn current(&self, site: &str, ended: &BTreeSet<String>) -> Result<Option<SignIn>, Error> {
+        for (kind, joined) in [("sign-in", false), ("sign-in-joined", true)] {
+            let found = self.engine.get(&Key::new(kind, self.profile, site))?;
+            let id = found.as_ref().and_then(|c| c.value.as_ref()?["id"].as_str().map(String::from));
+            if let (Some(c), Some(id)) = (found, id.filter(|id| !ended.contains(id))) {
+                return Ok(Some(SignIn { id, joined, time: c.time }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sign-in IDs are random, so they identify a sign-in without its site.
+    fn ended(&self) -> Result<BTreeSet<String>, Error> {
+        let ended = self.engine.list("sign-in-ended", self.profile)?;
+        Ok(ended.iter().map(|c| c.key.part(1).into()).collect())
+    }
+
+    fn cookie_key(&self, site: &str, id: &str, c: &Cookie) -> Key {
+        Key::of("cookie", self.profile, &[site, id, &c.name, &c.domain, &c.path, &c.partition])
+    }
+}
+
+struct SignIn {
+    id: String,
+    joined: bool,
+    time: i64,
+}

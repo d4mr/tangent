@@ -1,0 +1,307 @@
+//! One site on three devices: section 8.2 with the real engine, a network that loses answers,
+//! and browsers that quit while cookies are being replaced.
+//!
+//! RUNS=100000 cargo test --release --test cookies
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{Dice, HOUR, Net};
+use rusqlite::Connection;
+use tangent_sync::crypto::Master;
+use tangent_sync::wire::Bytes;
+use tangent_sync::{Choice, Cookie, Device, Engine, Error, Jar, Progress, Session};
+
+const SITE: &str = "example.com";
+
+struct Mac {
+    engine: Option<Engine>,
+    /// What the browser holds. Each value starts with the number of the sign-in it came from.
+    browser: BTreeMap<String, Cookie>,
+    skew: i64,
+    joined: bool,
+    /// Who must be signed in here in the end, if that's certain.
+    expect: Option<String>,
+    /// The site changed a cookie and sync hasn't looked yet.
+    dirty: bool,
+    /// Quit while cookies were being replaced. The app finishes that before the person can do anything.
+    halfway: bool,
+}
+
+fn cookie(name: &str, sign_in: usize, n: usize) -> Cookie {
+    Cookie {
+        name: name.into(),
+        value: format!("{sign_in}:{n}"),
+        domain: SITE.into(),
+        path: "/".into(),
+        partition: String::new(),
+        expires: (name != "session").then_some(9_000_000_000_000),
+        rest: Default::default(),
+    }
+}
+
+fn fresh(sign_in: usize) -> BTreeMap<String, Cookie> {
+    ["session", "token", "visitor"].map(|n| (n.to_string(), cookie(n, sign_in, 0))).into()
+}
+
+impl Mac {
+    fn jar(&mut self) -> Jar<'_> {
+        Jar::new(self.engine.as_mut().unwrap(), "p").unwrap()
+    }
+
+    fn all(&self) -> Vec<Cookie> {
+        self.browser.values().cloned().collect()
+    }
+
+    fn sign_ins(&self) -> BTreeSet<String> {
+        self.browser.values().map(|c| c.value.split(':').next().unwrap().to_string()).collect()
+    }
+
+    /// The browser reports the site's cookies. Without a change by the site, that must never send anything.
+    fn report(&mut self, now: i64) -> Result<(), String> {
+        let (all, dirty) = (self.all(), std::mem::take(&mut self.dirty));
+        let before = self.engine.as_ref().unwrap().waiting().unwrap();
+        self.jar().changed(SITE, &all, now).unwrap();
+        let after = self.engine.as_ref().unwrap().waiting().unwrap();
+        if !dirty && after != before { Err("cookies that came from sync were sent again".into()) } else { Ok(()) }
+    }
+
+    /// Turns cookie sync on.
+    fn join(&mut self, net: &Net, now: i64) -> Result<(), String> {
+        if !(0..20).any(|_| self.sync(net, true)) {
+            return Err("never finishes syncing".into());
+        }
+        let sites = BTreeMap::from([(SITE.to_string(), self.all())]);
+        self.jar().join(&sites, now).unwrap();
+        self.joined = true;
+        self.dirty = false;
+        self.expect = self.sign_ins().pop_first();
+        Ok(())
+    }
+
+    fn sync(&mut self, net: &Net, patient: bool) -> bool {
+        let skew = self.skew;
+        let clock = || net.0.borrow().now + skew;
+        for _ in 0..if patient { 100 } else { 4 } {
+            match self.engine.as_mut().unwrap().step(net, false, &clock) {
+                Ok(Progress::Idle) => return true,
+                Ok(_) | Err(Error::Later(_)) => {}
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        false
+    }
+
+    /// Does what sync asks, and perhaps quits halfway.
+    fn apply(&mut self, now: i64, quits_after: usize) {
+        let has = !self.browser.is_empty();
+        self.halfway = true;
+        for change in self.jar().changes(&|_| has, now).unwrap() {
+            let mut steps = 0;
+            let mut go = || {
+                steps += 1;
+                steps <= quits_after
+            };
+            if !go() {
+                return self.restart();
+            }
+            if change.clear {
+                self.browser.clear();
+            }
+            for c in &change.set {
+                if !go() {
+                    return self.restart();
+                }
+                self.browser.insert(c.name.clone(), c.clone());
+            }
+            for c in &change.remove {
+                self.browser.remove(&c.name);
+            }
+            self.jar().applied(&change).unwrap();
+        }
+        self.halfway = false;
+    }
+
+    fn restart(&mut self) {
+        let engine = self.engine.take().unwrap();
+        let session = engine.session().clone();
+        self.engine = Some(Engine::open(engine.close(), session, choice()).unwrap());
+    }
+}
+
+fn choice() -> Choice {
+    Choice { kinds: ["sign-in", "sign-in-joined", "sign-in-ended", "cookie"].map(String::from).into(), without_profiles: Default::default() }
+}
+
+fn history(seed: u64) -> Result<(), String> {
+    let mut dice = Dice(seed.wrapping_mul(0x9876_5432_1fed_cba9));
+    let net = Net::new(1, seed);
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let trace = std::env::var("SEED").is_ok();
+    let (mut ids, mut n, mut last) = (0, 0, None);
+    let mut macs: Vec<Mac> = (0..3)
+        .map(|_| {
+            let engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
+            Mac { engine: Some(engine), browser: BTreeMap::new(), skew: [-30 * HOUR, 0, 50 * HOUR][dice.roll(3)], joined: false, expect: None, dirty: false, halfway: false }
+        })
+        .collect();
+    for mac in macs.iter_mut().take(1 + dice.roll(3)) {
+        ids += 1;
+        mac.browser = fresh(ids);
+    }
+    // Sometimes the last device turns sync on later.
+    let first = 3 - dice.roll(2);
+    for mac in macs.iter_mut().take(first) {
+        net.0.borrow_mut().now += HOUR;
+        let now = net.0.borrow().now + mac.skew;
+        mac.join(&net, now)?;
+    }
+    for _ in 0..3 + dice.roll(40) {
+        net.0.borrow_mut().now += HOUR / 10;
+        let i = dice.roll(macs.len());
+        let mac = &mut macs[i];
+        let now = net.0.borrow().now + mac.skew;
+        let roll = dice.roll(100);
+        match roll {
+            _ if !mac.joined => {
+                if roll < 30 {
+                    mac.join(&net, now)?;
+                }
+            }
+            0..10 => {
+                ids += 1;
+                mac.browser = fresh(ids);
+                mac.dirty = false;
+                let all = mac.all();
+                mac.jar().signed_in(SITE, &all, now).unwrap();
+                last = Some(("in", ids.to_string()));
+                for mac in macs.iter_mut().filter(|m| m.joined) {
+                    mac.expect = Some(ids.to_string());
+                }
+            }
+            10..14 if !mac.browser.is_empty() => {
+                let id = mac.sign_ins().pop_first().unwrap();
+                mac.browser.clear();
+                mac.dirty = false;
+                mac.jar().signed_out(SITE, now).unwrap();
+                last = Some(("out", id));
+                macs.iter_mut().for_each(|m| m.expect = None);
+            }
+            14..17 if !mac.browser.is_empty() && !mac.halfway => {
+                // Clears cookies. Nobody else notices, and this device doesn't get them back.
+                mac.browser.clear();
+                mac.dirty = false;
+                mac.report(now)?;
+                if mac.engine.as_ref().unwrap().waiting().unwrap() == 0 {
+                    mac.expect = Some(String::new());
+                } else {
+                    macs.iter_mut().for_each(|m| m.expect = None);
+                }
+            }
+            17..50 if !mac.browser.is_empty() => {
+                // The site changes, adds or removes a cookie. The browser reports it now or later.
+                n += 1;
+                let sign_in = mac.sign_ins().pop_first().unwrap().parse().unwrap();
+                let name = ["session", "token", "visitor", "extra"][dice.roll(4)];
+                if name == "extra" && dice.chance(40.0) {
+                    mac.browser.remove(name);
+                } else {
+                    mac.browser.insert(name.into(), cookie(name, sign_in, n));
+                }
+                mac.dirty = true;
+                if dice.chance(60.0) {
+                    mac.report(now)?;
+                }
+            }
+            50..62 => {
+                if !mac.browser.is_empty() {
+                    mac.report(now)?;
+                }
+            }
+            62..66 => mac.restart(),
+            66..84 => drop(mac.sync(&net, false)),
+            _ => mac.apply(now, if dice.chance(30.0) { dice.roll(4) } else { 99 }),
+        }
+        if trace {
+            let seen: Vec<String> = macs.iter().map(|m| m.browser.values().map(|c| c.value.clone()).collect::<Vec<_>>().join(",")).collect();
+            println!("roll {roll} mac {i}: {seen:?} expect {:?}", macs.iter().map(|m| m.expect.clone()).collect::<Vec<_>>());
+        }
+        if macs.iter().any(|m| m.sign_ins().len() > 1) {
+            return Err("two sign-ins mixed".into());
+        }
+    }
+    net.0.borrow_mut().faults = false;
+    let late = std::mem::take(&mut net.0.borrow_mut().late);
+    for body in late {
+        net.0.borrow_mut().upload(&body);
+    }
+    for _ in 0..4 {
+        for mac in &mut macs {
+            net.0.borrow_mut().now += HOUR / 10;
+            let now = net.0.borrow().now + mac.skew;
+            mac.sync(&net, true);
+            mac.apply(now, 99);
+            if !mac.browser.is_empty() {
+                mac.report(now)?;
+            }
+            mac.sync(&net, true);
+        }
+    }
+    if trace {
+        println!("end: {:?}", macs.iter().map(|m| m.browser.values().map(|c| c.value.clone()).collect::<Vec<_>>()).collect::<Vec<_>>());
+    }
+    for mac in macs.iter().filter(|m| m.joined) {
+        if mac.sign_ins().len() > 1 {
+            return Err("two sign-ins mixed".into());
+        }
+        let now = mac.sign_ins().pop_first().unwrap_or_default();
+        if mac.expect.as_ref().is_some_and(|id| *id != now) {
+            return Err(format!("signed in as {now:?} instead of {:?}", mac.expect));
+        }
+        if last.as_ref().is_some_and(|(what, id)| *what == "out" && *id == now) {
+            return Err(format!("still signed in as {now} after signing out"));
+        }
+        for other in &macs {
+            if mac.sign_ins() == other.sign_ins() && mac.browser != other.browser {
+                return Err("devices with the same sign-in differ".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Larger than one upload. A device that has only the first part must not switch yet.
+#[test]
+fn a_sign_in_is_never_seen_without_its_cookies() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, false, &clock), Ok(Progress::Idle)));
+    let many: Vec<Cookie> = (0..180).map(|i| Cookie { value: "x".repeat(6000), ..cookie(&i.to_string(), 1, 0) }).collect();
+    let [a, b] = &mut engines;
+    Jar::new(a, "p").unwrap().signed_in(SITE, &many, clock()).unwrap();
+    let mut uploads = 0;
+    while a.waiting().unwrap() > 0 {
+        a.step(&net, false, &clock).unwrap();
+        b.sync(&net, false, &clock).unwrap();
+        let changes = Jar::new(b, "p").unwrap().changes(&|_| false, clock()).unwrap();
+        uploads += 1;
+        assert!(changes.is_empty() || changes[0].set.len() == many.len());
+    }
+    assert!(uploads > 1);
+}
+
+#[test]
+fn random_cookie_histories() {
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    if let Some(one) = number("SEED") {
+        return history(one).unwrap();
+    }
+    let runs = number("RUNS").unwrap_or(500);
+    let failed: Vec<(u64, String)> = (0..runs).filter_map(|seed| history(seed).err().map(|why| (seed, why))).collect();
+    failed.iter().take(6).for_each(|(seed, why)| println!("{seed}: {why}"));
+    assert_eq!(failed.len(), 0, "of {runs} histories");
+}

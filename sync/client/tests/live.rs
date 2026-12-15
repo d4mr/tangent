@@ -1,0 +1,391 @@
+//! Devices that stay connected by themselves, on the real server. Nobody tells them when to sync.
+//!     cargo test --release --test live -- --ignored
+
+mod common;
+
+use std::io::ErrorKind;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::Dice;
+use common::http::Server;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tangent_sync::account::Who;
+use tangent_sync::live::{Line, News, Pace, Socket, State, When};
+use tangent_sync::wire::{Answer, NoAnswer};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Host, Key, Live, Proofs, Session, Transport};
+use tungstenite::Message;
+
+const EMAIL: &str = "ada@example.com";
+const PASSWORD: &str = "correct horse battery staple";
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// Like a person's devices, but a lot faster.
+fn pace() -> Pace {
+    Pace { at_once: ms(20), soon: ms(1500), ping: ms(500), look: ms(60_000), retry: ms(50), longest_wait: ms(400) }
+}
+
+/// What the platform does for a device, with a network that can be switched off.
+#[derive(Clone)]
+struct Computer(Arc<Inner>);
+
+struct Inner {
+    server: Arc<Server>,
+    offline: AtomicBool,
+    /// The server takes a call and doesn't answer.
+    hanging: AtomicBool,
+    /// Cuts the socket once.
+    cut: AtomicBool,
+    /// Loses the next message.
+    skip: AtomicBool,
+    /// Sockets take this many milliseconds to open.
+    slow: AtomicUsize,
+    calls: AtomicUsize,
+    sockets: AtomicUsize,
+    news: Mutex<Vec<News>>,
+}
+
+impl Deref for Computer {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl Computer {
+    fn new(server: &Arc<Server>) -> Computer {
+        let [offline, hanging, cut, skip] = [(); 4].map(|_| AtomicBool::new(false));
+        let [slow, calls, sockets] = [(); 3].map(|_| AtomicUsize::new(0));
+        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, calls, sockets, news: Mutex::new(Vec::new()) }))
+    }
+
+    fn pump(&self, credential: &str, line: &Line, texts: &Receiver<String>) {
+        std::thread::sleep(ms(self.slow.load(Relaxed) as u64));
+        let mut dead = false;
+        let socket = if self.offline.load(Relaxed) { None } else { self.server.try_socket(credential, ms(5)) };
+        let Some(mut socket) = socket else { return };
+        self.sockets.fetch_add(1, Relaxed);
+        line.opened();
+        loop {
+            let text = match texts.try_recv() {
+                Ok(text) => Some(text),
+                Err(TryRecvError::Disconnected) => return, // the device dropped it
+                Err(TryRecvError::Empty) => None,
+            };
+            if self.cut.swap(false, Relaxed) {
+                return;
+            }
+            dead |= self.offline.load(Relaxed);
+            if dead {
+                std::thread::sleep(ms(5)); // it says nothing, swallows what it's given, and never comes back
+                continue;
+            }
+            if text.is_some_and(|t| socket.send(Message::text(t)).is_err()) {
+                return;
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) if text.as_str() == "pong" || !self.skip.swap(false, Relaxed) => line.received(text.as_bytes().to_vec()),
+                Ok(Message::Close(_)) => return,
+                Err(tungstenite::Error::Io(why)) if matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    fn state(&self) -> Option<State> {
+        self.news.lock().unwrap().iter().rev().find_map(|n| if let News::State(s) = n { Some(s.clone()) } else { None })
+    }
+}
+
+impl Transport for Computer {
+    fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        self.calls.fetch_add(1, Relaxed);
+        if self.hanging.load(Relaxed) {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        if self.offline.load(Relaxed) { Err(NoAnswer) } else { self.server.call(method, path, credential, body) }
+    }
+}
+
+struct Wire(Sender<String>);
+
+impl Socket for Wire {
+    fn send(&mut self, text: &str) {
+        let _ = self.0.send(text.into());
+    }
+}
+
+impl Host for Computer {
+    fn now(&self) -> i64 {
+        self.server.now()
+    }
+
+    fn connect(&self, credential: &str, line: Line) -> Box<dyn Socket> {
+        let (to, texts) = channel();
+        let (this, credential) = (self.clone(), credential.to_string());
+        std::thread::spawn(move || {
+            this.pump(&credential, &line, &texts);
+            line.closed();
+        });
+        Box::new(Wire(to))
+    }
+
+    fn tell(&self, news: News) {
+        self.news.lock().unwrap().push(news);
+    }
+}
+
+struct Mac {
+    computer: Computer,
+    session: Session,
+    live: Option<Live>,
+}
+
+impl Mac {
+    fn start(server: &Arc<Server>, session: Session) -> Mac {
+        let mut mac = Mac { computer: Computer::new(server), session, live: None };
+        mac.run(Connection::open_in_memory().unwrap());
+        mac
+    }
+
+    fn run(&mut self, db: Connection) {
+        let choice = Choice { kinds: ["item", "visit"].map(String::from).into(), ..Default::default() };
+        let engine = Engine::open(db, self.session.clone(), choice).unwrap();
+        self.live = Some(Live::start(engine, Arc::new(self.computer.clone()), pace()));
+    }
+
+    fn live(&self) -> &Live {
+        self.live.as_ref().unwrap()
+    }
+
+    fn edit(&self, when: When, kind: &str, name: &str, value: Value) {
+        let (key, now) = (Key::new(kind, "", name), self.computer.server.now());
+        self.live().with(when, move |e| e.edit(key, value, now).unwrap());
+    }
+
+    fn ask<T: Send + 'static>(&self, question: impl FnOnce(&mut Engine) -> T + Send + 'static) -> T {
+        let (to, answer) = channel();
+        self.live().with(When::AtOnce, move |e| to.send(question(e)).unwrap());
+        answer.recv().unwrap()
+    }
+
+    fn all(&self) -> Vec<(String, i64, Value)> {
+        let all = self.ask(|e| [e.list("item", "").unwrap(), e.list("visit", "").unwrap()].concat());
+        all.into_iter().map(|c| (c.key.name, c.time, c.value.unwrap())).collect()
+    }
+
+    fn has(&self, kind: &str, name: &str) -> Option<Value> {
+        let key = Key::new(kind, "", name);
+        self.ask(move |e| e.get(&key).unwrap()).and_then(|c| c.value)
+    }
+}
+
+/// How long until this is true.
+fn until(what: &str, most: Duration, mut done: impl FnMut() -> bool) -> Duration {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < most, "{what}: not within {most:?}");
+        std::thread::sleep(ms(5));
+    }
+    start.elapsed()
+}
+
+fn sessions(server: &Server, count: usize) -> Vec<Session> {
+    let account = Account::new(server);
+    account.send_code(EMAIL, "sign-up", None).unwrap();
+    let mut all = vec![account.create(EMAIL, &server.code(EMAIL), PASSWORD, Device::new("Mac 0")).unwrap().0];
+    while all.len() < count {
+        let device = Device::new(&format!("Mac {}", all.len()));
+        let proofs = Proofs { password: Some(PASSWORD), ..Default::default() };
+        assert_eq!(account.sign_in(EMAIL, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
+        all.push(account.sign_in(EMAIL, &Proofs { code: Some(&server.code(EMAIL)), ..proofs }, device).unwrap());
+    }
+    all
+}
+
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn changes_arrive_by_themselves() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    let up_to_date = |m: &Mac| m.computer.state() == Some(State::UpToDate) && m.computer.sockets.load(Relaxed) == 1;
+    until("both connect", ms(5000), || up_to_date(&a) && up_to_date(&b));
+    std::thread::sleep(ms(200));
+
+    // At once, over the socket and without a call from the one that receives it.
+    let calls = b.computer.calls.load(Relaxed);
+    a.edit(When::AtOnce, "item", "tab", json!({"title": "One"}));
+    let took = until("a change arrives", ms(1000), || b.has("item", "tab").is_some());
+    println!("a change took {took:?}");
+    assert_eq!(b.computer.calls.load(Relaxed), calls);
+    assert!(b.computer.news.lock().unwrap().contains(&News::Arrived));
+
+    // Many changes in a row become few uploads.
+    let calls = a.computer.calls.load(Relaxed);
+    (0..200).for_each(|i| a.edit(When::AtOnce, "item", "tab", json!({"title": i})));
+    until("the last change arrives", ms(2000), || b.has("item", "tab") == Some(json!({"title": 199})));
+    assert!(a.computer.calls.load(Relaxed) - calls <= 12, "{} calls", a.computer.calls.load(Relaxed) - calls);
+
+    // History waits a little, and goes along with something urgent.
+    a.edit(When::Soon, "visit", "1", json!({}));
+    std::thread::sleep(ms(400));
+    assert_eq!(b.has("visit", "1"), None);
+    a.edit(When::AtOnce, "item", "tab", json!({"title": "Urgent"}));
+    until("history goes along", ms(800), || b.has("visit", "1").is_some());
+    a.edit(When::Soon, "visit", "2", json!({}));
+    until("history goes by itself", ms(3000), || b.has("visit", "2").is_some());
+
+    // Nothing happens when there's nothing to do, except pings.
+    std::thread::sleep(ms(300));
+    let calls = || (a.computer.calls.load(Relaxed), b.computer.calls.load(Relaxed), b.computer.sockets.load(Relaxed));
+    let before = calls();
+    std::thread::sleep(ms(2500));
+    assert_eq!(calls(), before);
+}
+
+/// What the socket doesn't deliver is noticed, although the device that misses it has nothing to send itself.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn nothing_is_missed() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    let sockets = || b.computer.sockets.load(Relaxed);
+    let arrives = |name: &str, most: u64| until(name, ms(most), || b.has("item", name).is_some());
+    until("both connect", ms(5000), || a.computer.sockets.load(Relaxed) == 1 && sockets() == 1);
+    std::thread::sleep(ms(200));
+
+    // One message gets lost. The next one shows the gap.
+    b.computer.skip.store(true, Relaxed);
+    a.edit(When::AtOnce, "item", "lost", json!(1));
+    until("the message is lost", ms(1000), || !b.computer.skip.load(Relaxed));
+    assert_eq!(b.has("item", "lost"), None);
+    a.edit(When::AtOnce, "item", "after it", json!(1));
+    arrives("lost", 1000);
+
+    // The socket breaks. It opens again long before a missing pong would show it.
+    let before = sockets();
+    b.computer.cut.store(true, Relaxed);
+    until("the socket opens again", ms(400), || sockets() > before);
+
+    // Something is uploaded after the last download and before the socket opens.
+    std::thread::sleep(ms(200));
+    b.computer.slow.store(300, Relaxed);
+    let (before, calls) = (sockets(), b.computer.calls.load(Relaxed));
+    b.computer.cut.store(true, Relaxed);
+    until("the last download", ms(1000), || b.computer.calls.load(Relaxed) > calls);
+    std::thread::sleep(ms(30));
+    a.edit(When::AtOnce, "item", "in between", json!(1));
+    std::thread::sleep(ms(100));
+    assert_eq!((sockets(), b.has("item", "in between")), (before, None));
+    arrives("in between", 400);
+
+    // The connection dies without a word, and the network is back soon. Only the missing pong shows it.
+    b.computer.slow.store(0, Relaxed);
+    std::thread::sleep(ms(200));
+    b.computer.offline.store(true, Relaxed);
+    std::thread::sleep(ms(20));
+    a.edit(When::AtOnce, "item", "into the void", json!(1));
+    std::thread::sleep(ms(100));
+    b.computer.offline.store(false, Relaxed);
+    arrives("into the void", 2500);
+}
+
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn a_lost_network_comes_back() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, mut b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    a.edit(When::AtOnce, "item", "tab", json!("One"));
+    until("a change arrives", ms(5000), || b.has("item", "tab").is_some());
+
+    // The connection dies without a word. The missing pong shows it, and edits on both sides meet again.
+    b.computer.offline.store(true, Relaxed);
+    a.edit(When::AtOnce, "item", "tab", json!("Two"));
+    b.edit(When::AtOnce, "item", "other", json!("Offline"));
+    until("the device notices", ms(3000), || b.computer.state() == Some(State::Offline));
+    std::thread::sleep(ms(1500));
+    let calls = b.computer.calls.load(Relaxed);
+    std::thread::sleep(ms(1000));
+    let tries = b.computer.calls.load(Relaxed) - calls;
+    assert!((1..=6).contains(&tries), "{tries} tries in a second");
+    b.computer.offline.store(false, Relaxed);
+    until("both sides meet", ms(2000), || b.has("item", "tab") == Some(json!("Two")) && a.has("item", "other").is_some());
+
+    // Quitting sends the last change, but doesn't wait for a server that hangs. The next start sends it then.
+    b.edit(When::Soon, "visit", "last", json!({}));
+    let db = b.live.take().unwrap().stop(ms(2000));
+    until("the last change was sent", ms(1000), || a.has("visit", "last").is_some());
+    b.run(db);
+    until("it runs again", ms(3000), || b.computer.state() == Some(State::UpToDate));
+    b.computer.hanging.store(true, Relaxed);
+    b.edit(When::AtOnce, "item", "unsent", json!(1));
+    let start = Instant::now();
+    let db = b.live.take().unwrap().stop(ms(300));
+    assert!(start.elapsed() < ms(1000), "quitting took {:?}", start.elapsed());
+    b.computer.hanging.store(false, Relaxed);
+    assert_eq!(a.has("item", "unsent"), None);
+    b.run(db);
+    until("the next start sends it", ms(3000), || a.has("item", "unsent").is_some());
+
+    // Signed out elsewhere: it stops at once, keeps its data, and goes on after signing in.
+    Account::new(&**server).sign_out(Some(&sessions[0]), Who::Only(&[sessions[1].device.id]), EMAIL, &Proofs { password: Some(PASSWORD), ..Default::default() }).unwrap();
+    until("it notices", ms(2000), || b.computer.state() == Some(State::SignedOut));
+    b.edit(When::AtOnce, "item", "while signed out", json!(1));
+    let calls = b.computer.calls.load(Relaxed);
+    std::thread::sleep(ms(800));
+    assert_eq!(b.computer.calls.load(Relaxed), calls);
+    let db = b.live.take().unwrap().stop(ms(300));
+    let account = Account::new(&**server);
+    let (proofs, device) = (Proofs { password: Some(PASSWORD), ..Default::default() }, Device::new("Mac 1"));
+    assert_eq!(account.sign_in(EMAIL, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
+    b.session = account.sign_in(EMAIL, &Proofs { code: Some(&server.code(EMAIL)), ..proofs }, device).unwrap();
+    b.run(db);
+    until("what it changed meanwhile arrives", ms(3000), || a.has("item", "while signed out").is_some());
+}
+
+/// Networks come and go, sockets break, calls get lost and apps quit. Left alone, all devices end up the same.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn devices_left_alone_agree() {
+    let runs = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(5);
+    let first = std::env::var("SEED").ok().and_then(|r| r.parse().ok()).unwrap_or(0);
+    for run in first..first + runs {
+        let mut dice = Dice(run);
+        let server = &Arc::new(Server::start());
+        let mut macs: Vec<Mac> = sessions(server, 3).into_iter().map(|s| Mac::start(server, s)).collect();
+        *server.faults.lock().unwrap() = Some(Dice(run + 1_000_000));
+        for step in 0..150 {
+            let mac = &mut macs[dice.roll(3)];
+            let when = if dice.chance(30.0) { When::Soon } else { When::AtOnce };
+            match dice.roll(20) {
+                0..13 => mac.edit(when, ["item", "visit"][dice.roll(2)], &format!("name {}", dice.roll(6)), json!({"n": step})),
+                13..15 => drop(mac.computer.offline.fetch_not(Relaxed)),
+                15 => mac.computer.cut.store(true, Relaxed),
+                16 => mac.live().wake(),
+                17 => {
+                    let db = mac.live.take().unwrap().stop(ms(dice.roll(50) as u64));
+                    mac.run(db);
+                }
+                _ => std::thread::sleep(ms(dice.roll(120) as u64)),
+            }
+        }
+        *server.faults.lock().unwrap() = None;
+        macs.iter().for_each(|m| m.computer.offline.store(false, Relaxed));
+        let mut lists = Vec::new();
+        until(&format!("run {run}: all the same"), ms(8000), || {
+            lists = macs.iter().map(Mac::all).collect();
+            !lists[0].is_empty() && lists.iter().all(|l| *l == lists[0]) && macs.iter().all(|m| m.ask(|e| e.waiting().unwrap()) == 0)
+        });
+    }
+}

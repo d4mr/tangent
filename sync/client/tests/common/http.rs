@@ -1,0 +1,120 @@
+//! The real server on this computer, and how to call it.
+#![allow(dead_code)]
+
+use std::io::{BufRead, BufReader};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tangent_sync::wire::{Answer, NoAnswer};
+use tangent_sync::{Session, Transport};
+use tungstenite::WebSocket;
+use tungstenite::client::IntoClientRequest;
+
+use super::Dice;
+
+pub struct Server {
+    process: Option<Child>,
+    pub url: String,
+    http: ureq::Agent,
+    ahead: AtomicI64,
+    /// Some calls get lost on the way there or back.
+    pub faults: Mutex<Option<Dice>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(process) = &mut self.process {
+            drop(process.stdin.take());
+            let _ = process.wait();
+        }
+    }
+}
+
+impl Server {
+    /// The server in `sync/server`, or in the folder `SERVER` names.
+    pub fn start() -> Server {
+        let folder = std::env::var("SERVER").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../server").into());
+        // It ends when its input does, so also when this test is stopped.
+        let mut process = Command::new("sh")
+            .args(["-c", "exec 3<&0; node test/local.ts & cat <&3 >/dev/null; kill $!"])
+            .env("PORT", "0")
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("this test needs Node");
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let url = line.split_whitespace().find(|w| w.starts_with("http://")).expect("the server didn't start. Run npm install in sync/server");
+        let mut server = Server::at(url.trim_end_matches('.'));
+        server.process = Some(process);
+        server
+    }
+
+    /// One that's running already.
+    pub fn at(url: &str) -> Server {
+        let http = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(20))).build();
+        Server { process: None, url: url.into(), http: http.into(), ahead: AtomicI64::new(0), faults: Mutex::new(None) }
+    }
+
+    pub fn now(&self) -> i64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + self.ahead.load(Ordering::Relaxed)
+    }
+
+    pub fn hook(&self, name: &str, input: Value) -> Value {
+        let mut answer = self.http.post(format!("{}/test/{name}", self.url)).send(input.to_string()).unwrap();
+        assert_eq!(answer.status(), 200, "{name}");
+        serde_json::from_slice(&answer.body_mut().read_to_vec().unwrap()).unwrap()
+    }
+
+    pub fn wait(&self, time: i64) {
+        let ahead = self.ahead.fetch_add(time, Ordering::Relaxed) + time;
+        self.hook("clock", json!({"ahead": ahead}));
+    }
+
+    /// The last code sent to an address.
+    pub fn code(&self, email: &str) -> String {
+        let mail = self.hook("mail", json!({"to": email}));
+        let texts: Vec<&str> = mail.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
+        let is_code = |l: &&str| l.len() == 6 && l.bytes().all(|b| b.is_ascii_digit());
+        texts.iter().rev().find_map(|t| t.lines().map(str::trim).find(is_code)).expect("no code was sent").into()
+    }
+
+    pub fn socket(&self, session: &Session) -> WebSocket<TcpStream> {
+        self.try_socket(&session.credential(), Duration::from_secs(10)).unwrap()
+    }
+
+    pub fn try_socket(&self, credential: &str, patience: Duration) -> Option<WebSocket<TcpStream>> {
+        let address = self.url.strip_prefix("http://").unwrap();
+        let mut request = format!("ws://{address}/v1/socket").into_client_request().unwrap();
+        let protocols = format!("tangent-sync-1, {credential}");
+        request.headers_mut().insert("Sec-WebSocket-Protocol", protocols.parse().unwrap());
+        let stream = TcpStream::connect(address).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+        let socket = tungstenite::client(request, stream).ok()?.0;
+        socket.get_ref().set_read_timeout(Some(patience)).ok()?;
+        Some(socket)
+    }
+}
+
+impl Transport for Server {
+    fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        let lost = |percent| self.faults.lock().unwrap().as_mut().is_some_and(|d| d.chance(percent));
+        if lost(4.0) {
+            return Err(NoAnswer);
+        }
+        let url = format!("{}{path}", self.url);
+        let auth = credential.map(|c| format!("Bearer {c}"));
+        let sent = match method {
+            "GET" => auth.iter().fold(self.http.get(url), |r, a| r.header("Authorization", a)).call(),
+            _ => auth.iter().fold(self.http.post(url), |r, a| r.header("Authorization", a)).content_type("application/json").send(body.unwrap_or(b"{}")),
+        };
+        let mut answer = sent.map_err(|_| NoAnswer)?;
+        let body = answer.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|_| NoAnswer)?;
+        if lost(4.0) { Err(NoAnswer) } else { Ok(Answer { status: answer.status().as_u16(), body }) }
+    }
+}

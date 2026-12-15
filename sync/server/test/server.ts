@@ -1,0 +1,68 @@
+// Starts the server in Miniflare, or finds the one at SYNC_SERVER.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { build } from "esbuild";
+import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
+
+export interface Answer { status: number; body: any; headers: Headers }
+export interface Hooks { (name: string, input: object): Promise<any> }
+/** `hasClock` is false for a server at SYNC_SERVER that has only the hook for emails. */
+export interface TestServer { url: string; hook: Hooks; hasClock: boolean; miniflare?: Miniflare; logs: string[]; stop(): Promise<void> }
+
+const hooks = (url: string): Hooks => async (name, input) => {
+  const response = await fetch(`${url}/${name}`, { method: "POST", body: JSON.stringify(input) });
+  assert.equal(response.status, 200, `the test hook ${name} failed: ${await response.clone().text()}`);
+  return response.json();
+};
+
+class Collector extends Log {
+  #lines: string[];
+  constructor(lines: string[]) {
+    super(LogLevel.INFO);
+    this.#lines = lines;
+  }
+  override log(message: string) {
+    this.#lines.push(message);
+  }
+}
+
+/** `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
+export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string }
+
+/** The server to test: the one at SYNC_SERVER if that's set. */
+export async function findServer(): Promise<TestServer> {
+  const url = process.env.SYNC_SERVER?.replace(/\/$/, "");
+  if (!url) return startServer();
+  const at = process.env.SYNC_HOOKS ?? `${url}/test`;
+  const { ok: hasClock } = await fetch(`${at}/clock`, { method: "POST", body: JSON.stringify({ ahead: 0 }) });
+  return { url, hook: hooks(at), hasClock, logs: [], stop: async () => {} };
+}
+
+export async function startServer(options: Options = {}): Promise<TestServer> {
+  const result = await build({
+    entryPoints: [options.real ? "src/worker.ts" : "test/worker.ts"], bundle: true, write: false, format: "esm", target: "es2022", platform: "neutral",
+    mainFields: ["module", "main"], conditions: ["workerd", "worker"], external: ["cloudflare:*", "node:*"],
+  });
+  const logs: string[] = [];
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
+    host: "127.0.0.1", port: options.port ?? 0, cf: false,
+    handleStructuredLogs: ({ message }) => void logs.push(message),
+    ...(options.real && { log: new Collector(logs) }),
+    workers: [{
+      name: "server", modules: true, script: result.outputFiles[0]!.text,
+      compatibilityDate: "2026-12-08", compatibilityFlags: ["nodejs_compat"],
+      durableObjects: {
+        ACCOUNTS: { className: "AccountObject", useSQLite: true },
+        ADDRESSES: { className: "AddressObject", useSQLite: true },
+      },
+      ...(options.real && { email: { send_email: [{ name: "EMAIL" }] } }),
+      ratelimits: { NETWORK_LIMIT: { namespace_id: "1", simple: { limit: options.networkLimit ?? 1_000_000, period: 60 } } },
+      bindings: {
+        SERVER_SECRET: options.secret ?? randomBytes(32).toString("hex"), EMAIL_FROM: "sync@example.com",
+        STORE_LIMIT_MB: options.storeLimit ?? 500, EVEN_ANSWER_MS: options.evenAnswer ?? 0,
+      },
+    }],
+  }));
+  const url = (await miniflare.ready).origin;
+  return { url, hook: hooks(`${url}/test`), hasClock: true, miniflare, logs, stop: () => miniflare.dispose() };
+}

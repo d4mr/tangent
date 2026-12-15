@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Breaks one rule at a time in a copy of this crate, and checks that the random tests notice.
+
+    tests/break_rules.py [cookies|random|live]
+
+`sync/check.sh long` runs it. If a rule's code changed, change its line here too.
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+# What breaks, the file, the code, and the broken code.
+COOKIES = [
+    ('joining replaces cookies', 'cookies.rs', '} else if over || (next.sign_in.is_none() && !has_cookies(&site)) {', '} else {'),
+    ('joining ignores the current sign-in', 'cookies.rs', 'match self.current(site, &ended)? {', 'match None::<SignIn> {'),
+    ('joining later follows older sign-ins', 'cookies.rs', 'moved: c.time.max(self.engine.corrected(now)?), ..state', 'moved: 0 * c.time, ..state'),
+    ('a joined sign-in competes with a real one', 'cookies.rs', '[("sign-in", false), ("sign-in-joined", true)]', '[("sign-in-joined", true), ("sign-in", false)]'),
+    ('signing out is not recorded', 'cookies.rs', 'state.sign_in.as_ref().filter(|_| !state.off)', 'state.sign_in.as_ref().filter(|_| false)'),
+    ('quitting halfway is forgotten', 'cookies.rs', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: true, ..next };', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: !has_cookies(&site), ..next };'),
+    ('cookies changed while switching are sent', 'cookies.rs', 'if state.off || state.switching {', 'if state.off {'),
+    ('an older sign-in wins', 'cookies.rs', ' && c.time > next.moved)', ')'),
+    ('own snapshot overrides arrived cookies', 'cookies.rs', '!= Some(&new) && !waiting.contains(&key) {', '!= Some(&new) {'),
+    ('clearing cookies signs out everywhere', 'cookies.rs', 'state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };\n            return self.save(Vec::new(), site, &state, now);', 'return self.signed_out(site, now);'),
+    ('cookies keep one shared ID', 'cookies.rs', 'let id = new_id();', 'let id = String::from("1");'),
+    ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
+]
+ENGINE = [
+    ('equal times: own wins', 'engine.rs', 'Some(m) if m.time > theirs.time => {', 'Some(m) if m.time >= theirs.time && m.sealed != record.sealed.0 => {'),
+    ('missing items are not sent again', 'engine.rs', 'if !whole.records.contains_key(&id) {\n                tx.execute', 'if false {\n                tx.execute'),
+    ('joining stamps before comparing', 'engine.rs', 'let time = if days(&key.kind) == 0 { 0 } else { (*time).max(1) };', 'let time = now;'),
+    ('position saved without its items', 'engine.rs', 'set(&tx, "position", position as i64)?;\n        Ok', 'set(&tx, "position", position as i64 + 1)?;\n        Ok'),
+    ('newer formats are ignored', 'engine.rs', 'tx.execute("INSERT OR IGNORE INTO newer VALUES (?)", [record.id.0])?;', ''),
+    ('newer list kept after a full read', 'engine.rs', 'tx.execute("DELETE FROM newer", [])?;', ''),
+    ('full read never repeated for a new store', 'engine.rs', 'Err(Error::StoreChanged) => self.read_everything().map(|_| Progress::More),', 'Err(Error::StoreChanged) => Ok(Progress::More),'),
+    ('edit time can go back', 'engine.rs', 'let time = now.max(old.as_ref().map_or(1, |c| c.time + 1));', 'let time = now.max(1);'),
+    ('unreadable records are trusted', 'engine.rs', '            tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [record.id.0])?;\n            return Ok(());\n        };', '            return Ok(());\n        };'),
+    ('key change drops unknown kinds', 'engine.rs', 'all.insert(c.key.clone(), c);\n        }\n        for c in self', 'if self.choice.wants(&c.key) { all.insert(c.key.clone(), c); }\n        }\n        for c in self'),
+    ('old local version wins over deletion after joining', 'engine.rs', 'let time = self.now.max(theirs.map_or(1, |t| t.time + 1));', 'let time = self.now.max(1);'),
+]
+
+LIVE = [
+    ("a dead connection isn't noticed", "live.rs", "if open.asked || open.since.is_none() {", "if open.since.is_none() {"),
+    ("a closed socket isn't opened again", "live.rs", "FromSocket::Closed => self.lost_socket(),", "FromSocket::Closed => self.due = None,"),
+    ("what was uploaded while the socket opened is missed", "live.rs", "self.sync_within(Duration::ZERO); // for what", "// for what"),
+    ("a gap in the socket's messages is ignored", "live.rs", "_ => self.sync_within(Duration::ZERO),\n                    },", "_ => {}\n                    },"),
+    ("no wait after a failure", "live.rs", "self.not_before = Some(Instant::now() + wait);\n                return self.sync_within(wait);", "return self.sync_within(Duration::ZERO);"),
+    ("no new try after a failure", "live.rs", "return self.sync_within(wait);", "return;"),
+    ("each change is sent by itself", "live.rs", "if when == When::AtOnce { self.pace.at_once }", "if when == When::AtOnce { Duration::ZERO }"),
+    ("history is sent at once", "live.rs", "else { self.pace.soon }", "else { self.pace.at_once }"),
+    ("something urgent waits with the history", "live.rs", "self.due.map_or(at, |d| d.min(at))", "self.due.unwrap_or(at)"),
+    ("quitting forgets the last change", "live.rs", "while !self.signed_out && self.engine", "while false && self.engine"),
+    ("quitting waits for a server that hangs", "live.rs", ".is_some_and(|end| Instant::now() > end)", ".is_some_and(|_| false)"),
+    ("keeps calling after it was signed out", "live.rs", "(self.signed_out, self.socket) = (true, None);", "self.socket = None;"),
+]
+
+crate = pathlib.Path(__file__).resolve().parent.parent
+copy = crate / "target" / "broken"
+
+
+def verdict(test, file, code, broken):
+    source = (crate / "src" / file).read_text()
+    if source.count(code) != 1:
+        return False, "its code changed, so update this list"
+    shutil.copytree(crate / "src", copy / "src", dirs_exist_ok=True)
+    (copy / "src" / file).write_text(source.replace(code, broken))
+    command = ["cargo", "test", "--release", "--test", test]
+    env = {**os.environ, "RUNS": "3000", "CARGO_TARGET_DIR": str(copy / "target")}
+    if test == "live":
+        command += ["--", "--ignored"]
+        env |= {"RUNS": "3", "SERVER": str(crate.parent / "server")}
+    try:
+        result = subprocess.run(command, cwd=copy, env=env, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return True, "it never finishes"
+    output = (result.stdout + result.stderr).splitlines()
+    if any("could not compile" in line for line in output):
+        return False, "doesn't compile"
+    if result.returncode == 0:
+        return False, "NOBODY NOTICED"
+    reasons = [line for line in output if line[:1].isdigit() and ": " in line] or [line for line in output if "panicked" in line]
+    return True, reasons[0][:90] if reasons else "it failed"
+
+
+shutil.rmtree(copy / "src", ignore_errors=True)
+copy.mkdir(parents=True, exist_ok=True)
+for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests", "examples"]:
+    part = crate / name
+    shutil.copytree(part, copy / name, dirs_exist_ok=True) if part.is_dir() else shutil.copy(part, copy / name)
+bad = 0
+for test, rules in {"cookies": COOKIES, "random": ENGINE, "live": LIVE}.items():
+    if sys.argv[1:] and test not in sys.argv[1:]:
+        continue
+    for name, file, code, broken in rules:
+        good, why = verdict(test, file, code, broken)
+        bad += not good
+        print(f"{'ok ' if good else 'BAD'} {name}: {why}", flush=True)
+shutil.rmtree(copy)
+sys.exit(f"{bad} broken rules weren't noticed" if bad else 0)

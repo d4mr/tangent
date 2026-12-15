@@ -1,0 +1,207 @@
+import { AccountRules } from "./account.ts";
+import type { Claim } from "./address.ts";
+import { credential, respond, socketCredential } from "./http.ts";
+import { SyncObject, report, type Env } from "./object.ts";
+import type { Letter } from "./mail.ts";
+import type { Upload } from "./store.ts";
+import { answer, wrongProof, type Credential, type Reply } from "./wire.ts";
+import { MIB, MINUTE } from "./db.ts";
+
+type Reads = "salts" | "overview" | "download";
+type Changes =
+  | "signIn" | "recover" | "finishRecovery" | "changePassword" | "replaceRecoveryKey" | "keep" | "erase" | "signOut" | "makeStore" | "switchStore";
+type Input<Call extends keyof AccountRules> = AccountRules[Call] extends (input: infer I, now: number) => unknown ? I : never;
+/** The name of a call and what it takes. */
+type Named<Calls extends keyof AccountRules> = { [Call in Calls]: [call: Call, input: Input<Call>] }[Calls];
+
+const SIGNED_OUT = 4001;
+const STORE_CHANGED = 4002;
+const RETRY = 5 * MINUTE;
+
+interface Socket { device: string; store: string }
+
+/**
+ * One account with everything it stores, named by the account ID. The rules decide. This file runs each call in one transaction, and after that
+ * brings sockets, emails and the alarm in line with what's stored.
+ */
+export class AccountObject extends SyncObject {
+  #rules = new AccountRules(this.db, this.secrets, this.env.STORE_LIMIT_MB * MIB);
+  #sending: Promise<void> = Promise.resolve();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  read(...named: Named<Reads>): Reply {
+    return this.#run(() => this.#call(named));
+  }
+
+  async change(...named: Named<Changes>): Promise<Reply> {
+    const { letter, ...reply } = this.#run(() => this.#call(named));
+    await this.#catchUp();
+    if (letter) await this.mailer().send(letter);
+    return reply;
+  }
+
+  async code(input: Input<"code">): Promise<Reply> {
+    const now = this.now();
+    await this.mailer().send(this.transaction(() => this.#rules.code(input, now)));
+    return { status: 200, body: { now } };
+  }
+
+  /** Null if the account doesn't know this device. */
+  async codeForDevice(input: Input<"codeForDevice">): Promise<Reply | null> {
+    const now = this.now();
+    let letter: Letter | null | undefined;
+    const reply = this.#run(() => {
+      letter = this.#rules.codeForDevice(input, now);
+      return { now };
+    });
+    if (letter) await this.mailer().send(letter);
+    return letter === null ? null : reply;
+  }
+
+  async upload(input: Input<"upload">): Promise<Reply> {
+    const now = this.now();
+    let stored: ReturnType<AccountRules["upload"]> | undefined;
+    const reply = this.#run(() => {
+      stored = this.#rules.upload(input, now);
+      return { n: stored.upload.n, now };
+    });
+    if (stored?.current) this.#push(input.who, input.store, stored.upload);
+    if (stored) await this.wakeBy(this.#rules.stores.dueFor(stored.upload));
+    return reply;
+  }
+
+  // Calls that also need an address. The claim of an address for this account is only ever made or dropped here, one at a time, so that a
+  // claim can't be dropped between making it and storing the address. If this stops halfway, the same call can simply be repeated.
+
+  create(input: Input<"create"> & { code: string }): Promise<Reply | Exclude<Claim, string>> {
+    return this.#alone(async () => {
+      if (this.#rules.exists()) return this.#run(() => this.#rules.created(input, this.now()));
+      const claim = await this.#address(input.email).claim(input.email, input.account, "sign-up", input.code);
+      if (claim === "wrong") return wrongProof().reply;
+      return claim === "claimed" ? this.#run(() => this.#rules.create(input, this.now())) : claim;
+    });
+  }
+
+  changeEmail(account: string, code: string, input: Input<"changeEmail">): Promise<Reply | Exclude<Claim, string>> {
+    return this.#alone(async () => {
+      const signedIn = this.#run(() => this.#rules.currentStore(input, this.now()));
+      if (signedIn.status !== 200) return signedIn;
+      const claim = await this.#address(input.email).claim(input.email, account, "new-address", code);
+      if (claim === "wrong") return wrongProof().reply;
+      if (claim !== "claimed") return claim;
+      const reply = this.#run(() => this.#rules.changeEmail(input, this.now()));
+      await this.#catchUp();
+      return reply;
+    });
+  }
+
+  /** Drops the claim of an address that isn't, or is no longer, this account's. Returns false if it is. */
+  letGo(account: string, email: string): Promise<boolean> {
+    return this.#alone(async () => {
+      if (this.transaction(() => this.#rules.owns(email, this.now()))) return false;
+      await this.#address(email).release(account);
+      return true;
+    });
+  }
+
+  /** Opens a socket. */
+  override async fetch(request: Request): Promise<Response> {
+    const { who } = credential(socketCredential(request));
+    const reply = this.#run(() => this.#rules.currentStore({ who }, this.now()));
+    if (reply.status !== 200) return respond(reply);
+    const { 0: client, 1: server } = new WebSocketPair();
+    for (const older of this.ctx.getWebSockets(who.id)) older.close(1000, "replaced");
+    this.ctx.acceptWebSocket(server, [who.id]);
+    server.serializeAttachment({ device: who.id, store: reply.body.store as string } satisfies Socket);
+    return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": "tangent-sync-1" } });
+  }
+
+  override webSocketMessage(socket: WebSocket): void {
+    // Pings are answered without waking the object. Devices send nothing else.
+    socket.close(1008, "unexpected message");
+  }
+
+  override async alarm(): Promise<void> {
+    if (await this.#erase()) return;
+    this.transaction(() => this.#rules.tidy(this.now()));
+    await this.#catchUp();
+  }
+
+  /** For operators: replaces the store with a backup. It isn't reachable over HTTP. */
+  async restoreStore(key: number, uploads: Upload[]): Promise<void> {
+    this.transaction(() => this.#rules.stores.restore(key, uploads, this.now()));
+    await this.#catchUp();
+  }
+
+  #call([call, input]: Named<Reads | Changes>): object {
+    return (this.#rules[call] as (input: unknown, now: number) => object).call(this.#rules, input, this.now());
+  }
+
+  #run(work: () => object): Reply {
+    return this.transaction(() => answer(work));
+  }
+
+  /** Nothing else reaches this object until `work` is done. An exception must not get out of the block, because that would restart the object. */
+  async #alone<T>(work: () => Promise<T>): Promise<T> {
+    const result = await this.ctx.blockConcurrencyWhile(() => work().then((value) => ({ value }), (error: unknown) => ({ error })));
+    if ("error" in result) throw result.error;
+    return result.value;
+  }
+
+  #address(email: string) {
+    return this.env.ADDRESSES.get(this.env.ADDRESSES.idFromName(this.secrets.addressName(email)));
+  }
+
+  async #catchUp(): Promise<void> {
+    const live = this.transaction(() => this.#rules.live(this.now()));
+    for (const socket of this.ctx.getWebSockets()) {
+      const { device, store } = socket.deserializeAttachment() as Socket;
+      if (!live?.devices.has(device)) socket.close(SIGNED_OUT, "signed_out");
+      else if (store !== live.store) socket.close(STORE_CHANGED, "store_changed");
+    }
+    const due = this.#rules.due(this.now());
+    if (due !== null) await this.wakeBy(due);
+    this.#sending = this.#sending.then(() => this.#sendLetters());
+    this.ctx.waitUntil(this.#sending);
+  }
+
+  #push(sender: Credential, store: string, upload: Upload): void {
+    const message = JSON.stringify({ store, upload });
+    for (const socket of this.ctx.getWebSockets())
+      if ((socket.deserializeAttachment() as Socket).device !== sender.id && socket.readyState === WebSocket.OPEN) socket.send(message);
+  }
+
+  /** A letter that isn't accepted stays stored, and the alarm tries again. */
+  async #sendLetters(): Promise<void> {
+    for (const { id, letter } of this.transaction(() => this.#rules.letters(this.now()))) {
+      try {
+        await this.mailer().send(letter);
+        this.#rules.letterSent(id);
+      } catch (error) {
+        report("sending an email", error);
+      }
+    }
+  }
+
+  /** Erases everything once its time has come. Drops the claim first, so that this can be repeated if it fails. */
+  #erase(): Promise<boolean> {
+    return this.#alone(async () => {
+      const account = this.#rules.erasable(this.now());
+      if (!account) return false;
+      try {
+        await this.#address(account.email).release(account.id);
+      } catch (error) {
+        report("erasing an account", error);
+        await this.setAlarm(this.now() + RETRY);
+        return true;
+      }
+      for (const socket of this.ctx.getWebSockets()) socket.close(SIGNED_OUT, "signed_out");
+      await this.ctx.storage.deleteAll();
+      return true;
+    });
+  }
+}
