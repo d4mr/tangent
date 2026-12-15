@@ -104,6 +104,10 @@ run_webkit_link_gate() {
     "$TANGENT_PROJECT_ROOT/scripts/check-webkit-not-linked.sh" "$TANGENT_SNAPSHOT"
 }
 
+run_profile_upgrade() {
+    python3 "$TANGENT_SCRIPT_DIR/profile_upgrade.py" "$TANGENT_UPGRADE_FROM" "$TANGENT_SNAPSHOT"
+}
+
 run_full_pyramid() {
     cd "$TANGENT_PROJECT_ROOT"
 
@@ -132,6 +136,16 @@ run_full_pyramid() {
         tangent_workspace_state_fuzzer \
         tangent_gpui_event_router_fuzzer \
         tangent_image_ingest_fuzzer || return $?
+
+    # Release jobs can supply a retained baseline. Never substitute the new
+    # binary if the baseline is absent or does not contain the seed tests.
+    if [ "${TANGENT_UPGRADE_FROM+x}" = x ]; then
+        if [ -z "$TANGENT_UPGRADE_FROM" ]; then
+            echo "TANGENT_UPGRADE_FROM must name the baseline snapshot" >&2
+            return 1
+        fi
+        run_profile_upgrade || return $?
+    fi
 
     # A build-time source patch removes the Google sign-in and Sync surfaces,
     # so the check reads the built artifact: that proves the code does not ship.
@@ -185,6 +199,7 @@ run_full_pyramid() {
 run_self_test() {
     local -a events=()
     local fail_event=""
+    local TANGENT_UPGRADE_FROM="fixture-baseline"
 
     record_event() {
         local event="$1"
@@ -216,6 +231,9 @@ run_self_test() {
     build_chromium_snapshot() {
         record_event "build-snapshot:$*"
     }
+    run_profile_upgrade() {
+        record_event "profile-upgrade"
+    }
     run_test_binary() {
         local binary="$1" arg serial=""
         shift
@@ -242,6 +260,7 @@ run_self_test() {
         "cdp-protocol-check"
         "agent-fuzz-smoke"
         "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
+        "profile-upgrade"
         "signin-surfaces-gate"
         "webkit-link-gate"
         "run:tangent_sync_unittests"
@@ -268,6 +287,7 @@ run_self_test() {
         "npm:release/crash-worker:test" \
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \
+        "profile-upgrade" \
         "signin-surfaces-gate" \
         "webkit-link-gate" \
         "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
@@ -281,7 +301,20 @@ run_self_test() {
             return 1
         fi
     done
-    echo "PASS: full pyramid includes the release, crash and sync Worker suites, the CDP protocol check, the sign-in and WebKit gates, and all fuzz smokes, and propagates their failures"
+    fail_event=""
+    TANGENT_UPGRADE_FROM=""
+    if run_full_pyramid >/dev/null 2>&1; then
+        echo "FAIL: accepted an empty upgrade baseline" >&2
+        return 1
+    fi
+    unset TANGENT_UPGRADE_FROM
+    events=()
+    run_full_pyramid || return $?
+    if [[ " ${events[*]} " == *" profile-upgrade "* ]]; then
+        echo "FAIL: tried a cross-build upgrade without a baseline" >&2
+        return 1
+    fi
+    echo "PASS: full pyramid propagates failures and runs the profile upgrade when a baseline is supplied"
 }
 
 if [ "${1:-}" = "--self-test" ]; then

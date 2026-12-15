@@ -46,6 +46,8 @@ class SnapshotTest(unittest.TestCase):
         self.lock.touch()
         self.env = {**os.environ, "TANGENT_CHROMIUM_DIR": str(self.chromium),
                     "TANGENT_BUILD_LOCK": str(self.lock)}
+        for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO"):
+            self.env.pop(key, None)
 
     def make_checkout(self, name: str) -> Path:
         checkout = self.root / name
@@ -206,6 +208,19 @@ class SnapshotTest(unittest.TestCase):
                                       protect=frozenset({made[0]}))
         self.assertEqual([path for path, _ in gone], [made[1]])
         self.assertTrue(made[0].exists() and made[2].exists() and theirs.exists())
+
+    def test_gc_protects_both_sides_of_an_upgrade(self) -> None:
+        first = self.create(self.mine)
+        time.sleep(1.1)
+        second = self.create(self.mine)
+        self.env.update(TANGENT_UPGRADE_FROM=first.name, TANGENT_UPGRADE_TO=str(second))
+        self.serve(self.theirs)
+        unrelated = self.create(self.theirs)
+        result = self.run_py("gc", "--checkout", str(self.mine), "--max-age-hours", "0",
+                             "--min-free-gb", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(first.is_dir() and second.is_dir())
+        self.assertFalse(unrelated.exists())
 
     def test_gc_expires_by_age(self) -> None:
         snapshot = self.create(self.mine)

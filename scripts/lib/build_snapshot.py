@@ -318,6 +318,11 @@ def main() -> int:
             if not out.is_dir():
                 return 0
             protect = frozenset(path.resolve() for path in args.protect)
+            # An upgrade needs both builds, including the inactive one.
+            # The baseline must also survive the candidate build's own GC.
+            for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO"):
+                if os.environ.get(key):
+                    protect |= {resolve(args.checkout, os.environ[key])}
             if args.command == "gc":
                 gone = collect(out, args.max_age_hours, args.keep,
                                args.min_free_gb, protect)
