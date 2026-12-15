@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -27,15 +28,14 @@ class TangentBrowserView;
 // (the ReadingListBridge shape: owned unique_ptr, raw_ptr back-reference).
 //
 // Authority: the displayed profile's DownloadManager and its DownloadItems.
-// This controller holds no download facts; it projects them into two pushes
+// This controller holds no download facts; it projects them into three pushes
 // and executes the user's commands against them:
 //  - the in-flight set (set_active_downloads): every in-progress or paused
 //    download, unfiltered. The Library leads with it.
 //  - the Library list (set_downloads): the current query's matches, newest
 //    first, as many pages as the panel asked for, plus the match count.
-// Only the open Library draws either, so item changes re-push only while it
-// is open: a long download behind a closed Library wakes no frames. Opening
-// it pushes both from the live items.
+//  - the tray: the latest completed items, independent of Library visibility.
+// Steady progress behind a closed Library wakes no frames.
 // Each row carries the commands the controller accepts for it right now
 // (ActionsFor); HandleDownloadsCommand is the one gateway that executes them
 // and re-checks the same rule against the live item first.
@@ -78,6 +78,7 @@ class TangentDownloadsController
   void SetPageSizeForTesting(size_t page_size);
 
   // download::AllDownloadItemNotifier::Observer:
+  void OnManagerInitialized(content::DownloadManager* manager) override;
   void OnManagerGoingDown(content::DownloadManager* manager) override;
   void OnDownloadCreated(content::DownloadManager* manager,
                          download::DownloadItem* item) override;
@@ -94,6 +95,8 @@ class TangentDownloadsController
   // Re-pushes the Library list for the retained query and page count.
   void PushLibrary();
   void PushActive();
+  void ScheduleRecentPush();
+  void PushRecent();
 
   // While the Library is open, any item change re-pushes both projections:
   // the in-flight set at the next task (coalescing a burst of synchronous
@@ -105,7 +108,11 @@ class TangentDownloadsController
   void RunLibraryPush();
 
   raw_ptr<TangentBrowserView> view_;
-  std::string profile_key_;
+  // Only a live transfer entering COMPLETE can trigger the arrival effect.
+  // Restored history, opening a file and subsequent updates cannot replay it.
+  std::set<uint32_t> live_ids_;
+  uint32_t completed_id_ = 0;
+  base::OneShotTimer recent_timer_;
   std::unique_ptr<download::AllDownloadItemNotifier> notifier_;
 
   // The Library panel's search text and page count, retained so an item

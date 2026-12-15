@@ -76,6 +76,9 @@ def collect(rows, changed):
                 classified.add(method)
 
         if kind in ("call", "reference") and (owned or added):
+            if (caller.startswith("tangent::TangentDownloadsController::") and
+                    name == "DownloadCoreService::GetDownloadHistory"):
+                failures.append(f"{location}: use InitializeHistory to load deferred downloads")
             if name.startswith("TabStripModel::") and symbol in WRITES:
                 record("writers")
                 if symbol == "AddToNewSplit" and (

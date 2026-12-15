@@ -871,6 +871,14 @@ void tangent_gpui_window_set_downloads(void* window,
                                        size_t count,
                                        size_t total);
 
+/* Newest completed downloads, independent of search and paging. A nonzero
+ * completed_id identifies a live completion, never a history replay. */
+void tangent_gpui_window_set_recent_downloads(
+    void* window,
+    const TangentDownloadRowInfo* rows,
+    size_t count,
+    uint32_t completed_id);
+
 /* Replace ONE window's in-flight downloads: every download of the window's
  * profile that is in progress or paused, newest first, never filtered. */
 void tangent_gpui_window_set_active_downloads(
@@ -1586,6 +1594,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_media_position) \
   X(window_set_history) \
   X(window_set_downloads) \
+  X(window_set_recent_downloads) \
   X(window_set_active_downloads) \
   X(window_set_surfaces) \
   X(agent_start) \

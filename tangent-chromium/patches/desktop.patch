@@ -239,6 +239,22 @@ index 153960c..6a35cc4 100644
    BrowserWindowInterface* const browser = GetBrowser();
    CHECK(browser);
    CHECK(browser->GetType() == BrowserWindowInterface::TYPE_NORMAL);
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -1892,6 +1892,11 @@
+     this.fire('save-initiated-for-testing');
+ 
+-    if (this.pdfGetSaveDataInBlocks_) {
++    // Tangent: save original web PDFs via the plugin's SavePdf / SaveFrame
++    // path so the profile's DownloadManager owns the transfer and history.
++    // Keep local, generated and edited bytes on the viewer's writer.
++    const originalWebPdf = requestType === SaveRequestType.ORIGINAL &&
++        /^https?:/i.test(this.originalUrl);
++    if (this.pdfGetSaveDataInBlocks_ && !originalWebPdf) {
+       this.saveInBlocks_(requestType);
+       return;
+     }
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
 index 4d00217..9aa9703 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc

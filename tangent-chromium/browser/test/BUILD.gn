@@ -58,6 +58,7 @@ source_set("browser_tests") {
     "//chrome/app/vector_icons",
     "//chrome/browser",
     "//chrome/browser/devtools:test_support",
+    "//chrome/browser/download:test_support",
     "//chrome/browser/password_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui:core",

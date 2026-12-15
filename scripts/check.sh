@@ -75,6 +75,10 @@ shellcheck --include=SC2153,SC2154 scripts/*.sh scripts/lib/*.sh
 python3 scripts/check_shellcheck_gate_test.py
 
 git diff --check
+# Exercise the authority fixtures when the optional compiler toolchain is installed.
+if [[ -x "${TANGENT_LLVM:-/opt/homebrew/opt/llvm@23}/bin/llvm-config" ]]; then
+    "$SCRIPT_DIR/check-semantic.sh" --fixtures
+fi
 
 # The ignored shared tree must match a pristine replay, including nested DEPS.
 python3 scripts/check-wiring-complete.py

@@ -260,48 +260,32 @@ TangentDownloadsController::TangentDownloadsController(TangentBrowserView* view)
 TangentDownloadsController::~TangentDownloadsController() = default;
 
 void TangentDownloadsController::RebindProfile(Profile* profile) {
-  const std::string profile_key =
-      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
-  if (profile_key_ == profile_key && notifier_) {
+  auto* manager = profile ? profile->GetDownloadManager() : nullptr;
+  if (manager && manager == download_manager()) {
     return;
   }
   weak_factory_.InvalidateWeakPtrs();
   active_push_pending_ = false;
   library_push_timer_.Stop();
+  recent_timer_.Stop();
+  live_ids_.clear();
+  completed_id_ = 0;
   notifier_.reset();
-  profile_key_ = profile_key;
-  if (profile) {
-    // Observe this profile's DownloadManager and every item in it.
-    if (content::DownloadManager* download_manager =
-            profile->GetDownloadManager()) {
-      notifier_ = std::make_unique<download::AllDownloadItemNotifier>(
-          download_manager, this);
-    }
-    // Warm the persisted download history NOW: GetAllDownloads (the
-    // Downloads library panel's source) only sees items DownloadHistory has
-    // replayed into the manager, and that replay is lazy — stock Chrome
-    // triggers it via chrome://downloads, which Tangent never opens. Without
-    // this poke, past-session downloads silently never appear in the panel.
-    //
-    // Only warm when the profile actually has a HistoryService:
-    // DownloadCoreServiceImpl::GetDownloadManagerDelegate() calls
-    // HistoryService::GetNextDownloadId() without a null check, and some
-    // profiles legitimately have no history backend (e.g. the System
-    // profile, TestingProfile). With no HistoryService there is no persisted
-    // download history to replay anyway. Probe with the same access the
-    // download core service itself uses.
-    if (HistoryServiceFactory::GetForProfile(
+  if (manager) {
+    notifier_ = std::make_unique<download::AllDownloadItemNotifier>(manager, this);
+    // Chromium can defer loading until the first transfer. The history
+    // accessor alone only returns the already constructed service.
+    if (!profile->IsOffTheRecord() && HistoryServiceFactory::GetForProfile(
             profile, ServiceAccessType::EXPLICIT_ACCESS)) {
-      if (DownloadCoreService* download_core_service =
+      if (auto* service =
               DownloadCoreServiceFactory::GetForBrowserContext(profile)) {
-        download_core_service->GetDownloadHistory();
+        service->InitializeHistory(
+            DownloadCoreService::DownloadHistoryLoadTrigger::kDownloadsPage);
       }
-    } else {
-      VLOG(1) << "TangentDownloadsController: profile has no HistoryService; "
-                 "skipping download history warm-up";
     }
   }
-  // Both projections switch to the new profile's truth (or to empty).
+  PushRecent();
+  // Both panel projections switch to the new profile's truth (or to empty).
   PushActive();
   PushLibrary();
 }
@@ -492,24 +476,74 @@ void TangentDownloadsController::HandleDownloadsCommand(uint32_t id,
   // The item's own update notifications re-push both projections.
 }
 
+void TangentDownloadsController::ScheduleRecentPush() {
+  if (!recent_timer_.IsRunning()) {
+    recent_timer_.Start(FROM_HERE, base::TimeDelta(), this,
+                        &TangentDownloadsController::PushRecent);
+  }
+}
+
+void TangentDownloadsController::PushRecent() {
+  if (!view_->gpui_handle()) {
+    return;
+  }
+  content::DownloadManager::DownloadVector items;
+  if (auto* manager = download_manager()) {
+    manager->GetAllDownloads(&items);
+  }
+  std::erase_if(items, [](const auto& item) {
+    return item->GetState() != download::DownloadItem::COMPLETE ||
+           item->IsTransient() || item->IsDangerous() || item->IsInsecure();
+  });
+  constexpr size_t kRecentLimit = 4;
+  const size_t count = std::min(items.size(), kRecentLimit);
+  std::partial_sort(items.begin(), items.begin() + count, items.end(),
+                    [](const auto& a, const auto& b) {
+                      return a->GetEndTime() > b->GetEndTime();
+                    });
+  std::vector<GpuiDownloadRowInfo> rows;
+  for (size_t i = 0; i < count; ++i) {
+    rows.push_back(RowFor(items[i]));
+  }
+  SetRecentDownloadsGpuiMac(view_->gpui_handle(), rows,
+                            std::exchange(completed_id_, 0));
+}
+
+void TangentDownloadsController::OnManagerInitialized(
+    content::DownloadManager* manager) {
+  // The notifier also calls this during construction for an already-ready
+  // manager. RebindProfile publishes that initial snapshot itself.
+  if (manager == download_manager()) {
+    ScheduleRecentPush();
+    ScheduleDownloadsPush(base::TimeDelta());
+  }
+}
+
 void TangentDownloadsController::OnManagerGoingDown(
     content::DownloadManager* manager) {
-  library_push_timer_.Stop();
-  // AllDownloadItemNotifier supports being deleted from this notification.
-  notifier_.reset();
+  RebindProfile(nullptr);
 }
 
 void TangentDownloadsController::OnDownloadCreated(
     content::DownloadManager* manager,
     download::DownloadItem* item) {
-  // A live download OR a history-replay item: both change the Library; only
-  // a live one changes the in-flight set, which re-reads the state anyway.
+  if (item->GetState() == download::DownloadItem::IN_PROGRESS) {
+    live_ids_.insert(item->GetId());
+  } else if (manager->IsManagerInitialized()) {
+    ScheduleRecentPush();
+  }
   ScheduleDownloadsPush(kLibraryPushDebounce);
 }
 
 void TangentDownloadsController::OnDownloadUpdated(
     content::DownloadManager* manager,
     download::DownloadItem* item) {
+  if (item->GetState() != download::DownloadItem::IN_PROGRESS &&
+      live_ids_.erase(item->GetId()) &&
+      item->GetState() == download::DownloadItem::COMPLETE) {
+    completed_id_ = item->GetId();
+    ScheduleRecentPush();
+  }
   ScheduleDownloadsPush(item->GetState() == download::DownloadItem::IN_PROGRESS
                             ? kLibraryPushDebounce
                             : base::TimeDelta());
@@ -518,12 +552,15 @@ void TangentDownloadsController::OnDownloadUpdated(
 void TangentDownloadsController::OnDownloadRemoved(
     content::DownloadManager* manager,
     download::DownloadItem* item) {
+  live_ids_.erase(item->GetId());
+  ScheduleRecentPush();
   ScheduleDownloadsPush(base::TimeDelta());
 }
 
 void TangentDownloadsController::OnDownloadDestroyed(
     content::DownloadManager* manager,
     download::DownloadItem* item) {
+  live_ids_.erase(item->GetId());
   // The pushes are posted, so they enumerate after the item is gone.
   ScheduleDownloadsPush(base::TimeDelta());
 }

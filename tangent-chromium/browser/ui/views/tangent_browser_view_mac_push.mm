@@ -971,6 +971,16 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
                              ffi_rows.size(), total);
 }
 
+void SetRecentDownloadsGpuiMac(uintptr_t handle,
+                               const std::vector<GpuiDownloadRowInfo>& rows,
+                               uint32_t completed_id) {
+  std::vector<std::vector<uint8_t>> icon_pngs;
+  const auto ffi_rows = FfiDownloadRows(rows, icon_pngs);
+  g_api.window_set_recent_downloads(reinterpret_cast<void*>(handle),
+                                    ffi_rows.empty() ? nullptr : ffi_rows.data(),
+                                    ffi_rows.size(), completed_id);
+}
+
 void SetActiveDownloadsGpuiMac(uintptr_t handle,
                                const std::vector<GpuiDownloadRowInfo>& rows) {
   if (!handle) {

@@ -1008,6 +1008,10 @@ void SetHistoryGpuiMac(uintptr_t handle,
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows,
                              size_t total);
+// The tray is unfiltered and stays current while the Library is closed.
+void SetRecentDownloadsGpuiMac(uintptr_t handle,
+                               const std::vector<GpuiDownloadRowInfo>& rows,
+                               uint32_t completed_id);
 // Push every in-flight (in-progress or paused) download of the window's
 // profile, newest first, unfiltered.
 void SetActiveDownloadsGpuiMac(uintptr_t handle,

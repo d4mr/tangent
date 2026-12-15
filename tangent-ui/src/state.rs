@@ -1468,6 +1468,9 @@ pub struct WindowState {
     /// Every in-progress or paused download of this window's profile, newest
     /// first, unfiltered. The Library leads with these.
     pub active_downloads: Vec<DownloadRow>,
+    /// Most recent completed files for the Library button, even with the panel closed.
+    pub recent_downloads: Vec<DownloadRow>,
+    pub download_arrival: Option<(u32, std::time::Instant)>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
     /// The space this window is showing.
@@ -1763,6 +1766,8 @@ impl WindowState {
             downloads_list: Vec::new(),
             downloads_total: 0,
             active_downloads: Vec::new(),
+            recent_downloads: Vec::new(),
+            download_arrival: None,
             library: None,
             active_space_id: None,
             selected_tabs: Default::default(),

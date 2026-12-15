@@ -2152,6 +2152,26 @@ ffi_window_setter! {
     }
 }
 
+ffi_window_setter! {
+    /// Unfiltered tray contents and an optional live completion.
+    fn tangent_gpui_window_set_recent_downloads(
+        rows: *const DownloadRowInfo,
+        count: usize,
+        completed_id: u32,
+    ) => |state| {
+        let Some(list) = download_rows_from_ffi("recent downloads", rows, count) else {
+            return false;
+        };
+        if completed_id != 0 && state.library.is_none() && list.iter().any(|r| r.id == completed_id) {
+            state.download_arrival = Some((completed_id, std::time::Instant::now()));
+        } else if completed_id == 0 {
+            state.download_arrival = None;
+        }
+        state.recent_downloads = list;
+        true
+    }
+}
+
 ffi_window_list_setter! {
     /// Replace ONE window's in-flight downloads (every in-progress or paused
     /// download of its profile, newest first, never filtered by the Library
@@ -4012,8 +4032,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x9671_d71b_dafb_2102,
     0x03f4_a5e3_afec_9a71,
-    0x3ef7_052d_ca00_a8a2,
-    0x70ad_24e7_bf0f_a21d,
+    0x3e92_f9d0_1f29_5fb6,
+    0x7006_298e_c1b1_e73b,
 ];
 
 #[cfg(test)]

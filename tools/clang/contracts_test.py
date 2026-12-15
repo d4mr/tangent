@@ -38,6 +38,19 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_download_history_accessor_does_not_load_history(self):
+        source = """
+            struct DownloadCoreService { void GetDownloadHistory(); void InitializeHistory(); };
+            namespace tangent {
+            struct TangentDownloadsController {
+              void RebindProfile(DownloadCoreService& service) { service.CALL(); }
+            };
+            }
+        """
+        for call, invalid in (("GetDownloadHistory", True), ("InitializeHistory", False)):
+            rows = self.compile("tangent/browser/example.cc", source.replace("CALL", call))
+            self.assertEqual(bool(contracts.collect(rows, {})[-1]), invalid)
+
     def test_implicit_split_partner(self):
         source = """
             struct TabStripModel { void AddToNewSplit(int const (&)[2]);

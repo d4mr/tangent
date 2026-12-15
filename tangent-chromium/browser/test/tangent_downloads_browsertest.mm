@@ -10,7 +10,7 @@
 //   - a command the download does not offer right now is refused;
 //   - a running download cannot be removed out from under its Cancel;
 //   - every in-flight download is pushed, each with its own controls;
-//   - a closed Library receives no download pushes;
+//   - a closed Library receives no full-list or progress pushes;
 //   - the Library reaches every match a page at a time.
 //
 // Downloads come from content::SlowDownloadHttpResponse, which sends a first
@@ -35,13 +35,20 @@
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "chrome/browser/download/download_core_service.h"
+#include "chrome/browser/download/download_core_service_factory.h"
+#include "chrome/browser/download/download_test_file_activity_observer.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/download/public/common/download_features.h"
 #include "components/download/public/common/download_item.h"
 #include "components/download/public/common/download_url_parameters.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/test/slow_download_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
@@ -87,7 +94,14 @@ std::string QueryEvent(std::string query) {
 }
 
 class TangentDownloadsTest : public TangentBrowserTestBase {
+ public:
+  TangentDownloadsTest() {
+    features_.InitAndEnableFeature(download::features::kDeferredDownloadHistoryLoading);
+  }
+
  protected:
+  base::test::ScopedFeatureList features_;
+
   void SetUpOnMainThread() override {
     TangentBrowserTestBase::SetUpOnMainThread();
     embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
@@ -172,6 +186,61 @@ class TangentDownloadsTest : public TangentBrowserTestBase {
 
   raw_ptr<TangentBrowserView> view_ = nullptr;
 };
+
+// The accessor can be null until the first transfer. Opening an empty
+// Library must already have requested and finished the history replay.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, HistoryLoadsBeforeFirstTransfer) {
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  auto* core = DownloadCoreServiceFactory::GetForBrowserContext(
+      view_->DisplayedProfile());
+  ASSERT_NE(core->GetDownloadHistory(), nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return manager()->IsManagerInitialized(); }));
+  EXPECT_TRUE(Downloads().empty());
+}
+
+// Exercise the viewer button itself. A successful file-picker write alone
+// would never create the DownloadItem that a Library row must name.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, OriginalPdfReachesOpenLibrary) {
+  DownloadTestFileActivityObserver chooser(view_->DisplayedProfile());
+  chooser.EnableFileChooser(true);
+  view_->OnGpuiEvent(
+      R"({"type":"navigate","target":"new_tab","input":"about:blank"})");
+  auto* service = TangentWorkspaceService::GetInstance();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return service->DisplayedContents(view_->viewport_id()) != nullptr; }));
+  auto* page = service->DisplayedContents(view_->viewport_id());
+  const GURL url = embedded_test_server()->GetURL("/pdf/test.pdf");
+  ASSERT_TRUE(content::NavigateToURL(page, url));
+  content::RenderFrameHost* viewer = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    viewer = content::ChildFrameAt(page->GetPrimaryMainFrame(), 0);
+    return viewer && viewer->GetLastCommittedURL().SchemeIs("chrome-extension");
+  }));
+  std::vector<GpuiDownloadRowInfo> rows;
+  SetDownloadsListPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& list, size_t) { rows = list; }));
+  view_->OnGpuiEvent(TypedEvent("downloads_opened"));
+  EXPECT_TRUE(rows.empty());
+  ASSERT_TRUE(content::ExecJs(viewer, R"JS(
+    (async () => {
+      await customElements.whenDefined('pdf-viewer');
+      const viewer = document.getElementById('viewer');
+      await viewer.loaded;
+      const toolbar = viewer.shadowRoot.getElementById('toolbar');
+      const downloads = toolbar.shadowRoot.getElementById('downloads');
+      downloads.shadowRoot.getElementById('save').click();
+    })()
+  )JS"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return rows.size() == 1 && rows.front().state == GpuiDownloadState::kComplete;
+  }));
+  EXPECT_TRUE(chooser.TestAndResetDidShowFileChooser());
+  ASSERT_EQ(Downloads().size(), 1u);
+  EXPECT_EQ(rows.front().id, Downloads().front()->GetId());
+  EXPECT_EQ(rows.front().filename, "test.pdf");
+  EXPECT_EQ(Downloads().front()->GetURL(), url);
+  EXPECT_GT(rows.front().received_bytes, 0);
+}
 
 // GPUI can pause, resume and cancel a download.
 IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
