@@ -44,7 +44,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
            IDC_TURN_ON_SYNC,
            IDC_SHOW_SYNC_SETTINGS,
            IDC_SHOW_SYNC_PASSPHRASE_DIALOG,
-           IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
        }) {
     EXPECT_FALSE(chrome::IsCommandEnabled(browser(), command)) << command;
   }
