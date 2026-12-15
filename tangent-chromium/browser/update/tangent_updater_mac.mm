@@ -71,7 +71,6 @@ void PublishNotice() {
 @protocol TangentSUAppcastItem <NSObject>
 @property(nonatomic, readonly) NSString* displayVersionString;
 @property(nonatomic, readonly) NSString* versionString;
-@property(nonatomic, readonly) NSString* itemDescription;
 @end
 
 @protocol TangentSPUUserUpdateState <NSObject>
@@ -122,7 +121,6 @@ void PublishNotice() {
     NSString* running = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
     if ([staged[@"build"] isKindOfClass:NSString.class] &&
         [staged[@"version"] isKindOfClass:NSString.class] &&
-        [staged[@"notes"] isKindOfClass:NSString.class] &&
         tu::InstalledStagedBuild(base::SysNSStringToUTF8(running ?: @""),
                                  base::SysNSStringToUTF8(staged[@"build"]))) {
       _installed = staged;
@@ -168,7 +166,8 @@ void PublishNotice() {
   return {offering ? tu::PhaseName(_phase) : "installed",
           base::SysNSStringToUTF8(item[@"build"]),
           base::SysNSStringToUTF8(item[@"version"]),
-          base::SysNSStringToUTF8(item[@"notes"])};
+          static_cast<bool>(_updater.automaticallyChecksForUpdates),
+          static_cast<bool>(_updater.automaticallyDownloadsUpdates)};
 }
 
 - (void)performNoticeAction:(const std::string&)action {
@@ -176,6 +175,11 @@ void PublishNotice() {
     _installed = nil;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kStagedNotice];
     PublishNotice();
+  } else if (action == "enable-downloads" || action == "disable-downloads") {
+    if (_updater.automaticallyChecksForUpdates &&
+        _updater.automaticallyDownloadsUpdates != (action == "enable-downloads")) {
+      [self tangentToggleAutoDownload:nil];
+    }
   } else if (action == "dismiss") {
     _dismissedBuild = _foundVersion;
     PublishNotice();
@@ -188,7 +192,7 @@ void PublishNotice() {
 - (void)setPhase:(tu::Phase)phase result:(NSString*)result {
   _phase = phase;
   if (tu::OffersRestart(phase) && _release) {
-    // Keep only the signed plain-text notes and target, never an install flag.
+    // Remember the staged target. The next launch must match it exactly.
     [NSUserDefaults.standardUserDefaults setObject:_release forKey:kStagedNotice];
     _installed = nil;
   }
@@ -323,10 +327,12 @@ void PublishNotice() {
 
 - (void)tangentToggleAutoCheck:(id)sender {
   _updater.automaticallyChecksForUpdates = !_updater.automaticallyChecksForUpdates;
+  PublishNotice();
 }
 
 - (void)tangentToggleAutoDownload:(id)sender {
   _updater.automaticallyDownloadsUpdates = !_updater.automaticallyDownloadsUpdates;
+  PublishNotice();
 }
 
 #pragma mark - SPUUserDriver
@@ -351,11 +357,9 @@ void PublishNotice() {
     _restartRequested = NO;
   }
   _foundVersion = [item.versionString copy];
-  NSString* notes = item.itemDescription ?: @"";
   _release = @{
     @"build" : _foundVersion ?: @"",
     @"version" : item.displayVersionString ?: _foundVersion ?: @"",
-    @"notes" : notes.length <= 32000 ? notes : @"",
   };
   tu::FoundStage stage = static_cast<tu::FoundStage>(state.stage);
   tu::Choice choice =

@@ -24,7 +24,8 @@ struct Notice {
   std::string phase;
   std::string build;
   std::string version;
-  std::string notes;
+  bool automatic_checks = false;
+  bool automatic_downloads = false;
 };
 
 // Sends the current snapshot on subscribe, including to late windows.

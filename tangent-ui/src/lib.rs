@@ -2297,7 +2297,8 @@ ffi_window_setter! {
         phase: *const c_char,
         build: *const c_char,
         version: *const c_char,
-        notes: *const c_char,
+        automatic_checks: bool,
+        automatic_downloads: bool,
     ) => |state| {
         use crate::state::{UpdateNotice, UpdatePhase};
         let phase = match c_str_to_string(phase).as_str() {
@@ -2308,7 +2309,8 @@ ffi_window_setter! {
         };
         let build = c_str_to_string(build);
         let notice = (!build.is_empty()).then(|| UpdateNotice {
-            phase, build, version: c_str_to_string(version), notes: c_str_to_string(notes),
+            phase, build, version: c_str_to_string(version),
+            automatic_downloads: automatic_checks.then_some(automatic_downloads),
         });
         let changed = state.update_notice != notice;
         state.update_notice = notice;
@@ -4058,8 +4060,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x9671_d71b_dafb_2102,
     0x03f4_a5e3_afec_9a71,
-    0x5ecd_cf9d_b702_caa8,
-    0x7012_f08b_6ae1_8648,
+    0x791c_bd7b_1fe9_9508,
+    0x6d91_2c1b_4060_9042,
 ];
 
 #[cfg(test)]

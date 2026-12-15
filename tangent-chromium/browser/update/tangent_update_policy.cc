@@ -154,6 +154,10 @@ bool MatchesNoticeAction(std::string_view phase,
   if (phase == "installed") {
     return action == "acknowledge";
   }
+  if (action == "enable-downloads" || action == "disable-downloads") {
+    return phase == PhaseName(Phase::kAvailable) ||
+           phase == PhaseName(Phase::kReadyOnQuit);
+  }
   return (phase == PhaseName(Phase::kAvailable) &&
           (action == "download" || action == "dismiss")) ||
          (phase == PhaseName(Phase::kReadyOnQuit) &&

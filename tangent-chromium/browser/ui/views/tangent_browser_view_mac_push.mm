@@ -499,7 +499,7 @@ void EndSiteControlsGpuiMac(uintptr_t handle) {
 void SetUpdateNoticeGpuiMac(uintptr_t handle, const updater::Notice& notice) {
   CallWindow(handle, &TangentGpuiApi::window_set_update_notice,
              notice.phase.c_str(), notice.build.c_str(), notice.version.c_str(),
-             notice.notes.c_str());
+             notice.automatic_checks, notice.automatic_downloads);
 }
 
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour) {

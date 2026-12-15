@@ -1103,7 +1103,8 @@ void tangent_gpui_window_set_update_notice(void* window,
                                            const char* phase,
                                            const char* build,
                                            const char* version,
-                                           const char* notes);
+                                           bool automatic_checks,
+                                           bool automatic_downloads);
 
 /* Set or clear the latest controllable media session. Identity is the
  * profile_key + 16-byte Tangent UUID pair; NULL tab_id clears the chip.

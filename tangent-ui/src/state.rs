@@ -5635,5 +5635,5 @@ pub struct UpdateNotice {
     pub phase: UpdatePhase,
     pub build: String,
     pub version: String,
-    pub notes: String,
+    pub automatic_downloads: Option<bool>,
 }

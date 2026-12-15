@@ -30,6 +30,8 @@ TEST(TangentUpdatePolicyTest, NoticePressCannotChangeMeaningBetweenWindows) {
   EXPECT_FALSE(MatchesNoticeAction("installed", "12", "12", "restart"));
   EXPECT_FALSE(MatchesNoticeAction("installed", "12", "12", "dismiss"));
   EXPECT_TRUE(MatchesNoticeAction("installed", "12", "12", "acknowledge"));
+  EXPECT_TRUE(MatchesNoticeAction("available", "12", "12", "enable-downloads"));
+  EXPECT_FALSE(MatchesNoticeAction("installed", "12", "12", "enable-downloads"));
   EXPECT_FALSE(MatchesNoticeAction("", "", "", "restart"));
 }
 
