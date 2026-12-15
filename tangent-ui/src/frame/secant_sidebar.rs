@@ -3214,13 +3214,26 @@ mod drag_drop_tests {
             });
         }
         root.layout(paint.clone(), 1028.0, 800.0, 1.48);
+        root.ui().input(Input::Commit { text: "!".to_string() });
+        root.layout(paint.clone(), 1028.0, 800.0, 1.49);
+        // Let the shell settle from two results down to one empty row.
+        root.layout(paint.clone(), 1028.0, 800.0, 2.0);
+        let [px, py, pw, ph] = root.ui().rect_of_key(flyouts::PANEL).unwrap();
+        let [mx, my, mw, mh] = root.ui().rect_of_key("folder-empty-message").unwrap();
+        assert!((mx + mw / 2.0 - (px + pw / 2.0 + 10.5)).abs() < 2.0);
+        assert!((my + mh / 2.0 - (py + ph - 29.5)).abs() < 2.0);
+        assert!(root.ui().rect_of_key("folder-result-0").is_none());
+        root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
+        root.layout(paint.clone(), 1028.0, 800.0, 2.01);
+        assert_eq!(root.ui().focused_key(), Some(flyouts::FIELD));
+        root.ui().input(Input::KeyDown { key: secant::Key::Backspace, modifiers: Modifiers::NONE, repeat: false });
         root.ui().input(Input::Commit { text: "EXAMPLE.COM/4".to_string() });
-        root.layout(paint.clone(), 1028.0, 800.0, 1.5);
+        root.layout(paint.clone(), 1028.0, 800.0, 2.02);
         assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(true))));
         assert!(root.ui().rect_of_key("folder-result-0").is_some());
         assert!(root.ui().rect_of_key("folder-result-1").is_none());
         root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
-        root.layout(paint, 1028.0, 800.0, 1.6);
+        root.layout(paint, 1028.0, 800.0, 2.1);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(false))));
         assert!(test_frame::take_events().iter().any(|e| e.contains("saved_tab_activated") && e.contains("000000000004")));

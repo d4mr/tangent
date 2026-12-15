@@ -342,16 +342,27 @@ fn folder(
     let index = selection.get(cx).min(count.saturating_sub(1));
     let armed = links.get(index).map(|link| link.target());
     let list = if count == 0 {
-        column().grow().child(
-            text(if words.is_empty() {
-                "Empty folder"
-            } else {
-                "No matching tabs"
-            })
-            .font_size(12.0)
-            .ink(Ink::Quiet)
-            .padding(10.0),
-        )
+        // Keep one row so the search field stays put as the last match drops out.
+        row()
+            .fill_width()
+            .grow()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .gap(6.0)
+            .child(
+                icon(&glyph(Glyph::Folder))
+                    .size(15.0, 15.0)
+                    .ink(Ink::Faint)
+                    .decorative(),
+            )
+            .child(
+                text(if words.is_empty() { "Empty folder" } else { "No matching tabs" })
+                    .key("folder-empty-message")
+                    .font_size(12.0)
+                    .weight(500.0)
+                    .ink(Ink::Quiet)
+                    .truncate(),
+            )
     } else {
         // Keep URL parsing, bitmap decoding and handlers to the visible rows.
         virtual_list(
