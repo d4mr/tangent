@@ -3,9 +3,9 @@
 #include "tangent/browser/workspace/workspace_coordinator.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <random>
@@ -242,17 +242,17 @@ public:
     if (result.displayed_tab && !result.displayed_tab->is_favorite) {
       for (const HostSplit &split : host_splits[*target_host]) {
         const TabId &resolved = result.displayed_tab->tab_id;
-        if (resolved != split.tabs[0] && resolved != split.tabs[1]) {
+        const auto active = std::ranges::find(split.tabs, resolved);
+        if (active == split.tabs.end()) {
           continue;
         }
-        const TabId &other =
-            resolved == split.tabs[0] ? split.tabs[1] : split.tabs[0];
-        if (host_eligible(other)) {
-          result.displayed_split =
-              DisplayedSplit{split.split_id,
-                             {DisplayedTab{split.tabs[0], false},
-                              DisplayedTab{split.tabs[1], false}},
-                             /*active_pane=*/resolved == split.tabs[0] ? 0 : 1};
+        if (std::ranges::all_of(split.tabs, host_eligible)) {
+          DisplayedSplit shown{split.split_id, {},
+                               static_cast<int>(active - split.tabs.begin())};
+          for (const auto &id : split.tabs) {
+            shown.panes.push_back({id, false});
+          }
+          result.displayed_split = std::move(shown);
           result.displayed_tab.reset();
         }
         break;
@@ -288,8 +288,8 @@ public:
     // displayed-first order.
     HostSplit split{SplitIdOf(++next_split),
                     other_side == SplitSide::kLeft
-                        ? std::array{other_tab, displayed_tab}
-                        : std::array{displayed_tab, other_tab}};
+                        ? std::vector{other_tab, displayed_tab}
+                        : std::vector{displayed_tab, other_tab}};
     host_splits[host].push_back(split);
     PresentationReplaceResult result =
         Replace(viewport_id, host, host, profile_key, displayed_tab,
@@ -330,7 +330,7 @@ public:
   // model"), never in WorkspaceState.
   struct HostSplit {
     TabId split_id;
-    std::array<TabId, 2> tabs;
+    std::vector<TabId> tabs;
     double ratio = 0.5;
     SplitLayout layout = SplitLayout::kSideBySide;
   };
@@ -338,8 +338,8 @@ public:
   HostSplit *FindHostSplit(HostHandle host, const DisplayedSplit &split) {
     for (HostSplit &candidate : host_splits[host]) {
       if (candidate.split_id == split.split_id &&
-          candidate.tabs[0] == split.panes[0].tab_id &&
-          candidate.tabs[1] == split.panes[1].tab_id) {
+          std::ranges::equal(candidate.tabs, split.panes, {},
+                             std::identity{}, &DisplayedTab::tab_id)) {
         return &candidate;
       }
     }
@@ -400,8 +400,8 @@ public:
     tabs.insert(side == SplitSide::kLeft ? anchor : anchor + 1, opened);
     host_splits[host].push_back(
         HostSplit{SplitIdOf(++next_split),
-                  side == SplitSide::kLeft ? std::array{opened, anchor_tab}
-                                           : std::array{anchor_tab, opened}});
+                  side == SplitSide::kLeft ? std::vector{opened, anchor_tab}
+                                           : std::vector{anchor_tab, opened}});
     // The opened tab's pane is active.
     PresentationReplaceResult result =
         Replace(viewport_id, host, host, profile_key, opened,
@@ -546,26 +546,27 @@ public:
       tabs.push_back(pane.tab_id);
       opened.push_back(pane.tab_id);
     }
-    const std::array<TabId, 2> pair{saved.panes[0].tab_id,
-                                    saved.panes[1].tab_id};
+    std::vector<TabId> ids;
+    for (const auto &pane : saved.panes) {
+      ids.push_back(pane.tab_id);
+    }
     std::optional<TabId> formed;
     const auto existing =
-        std::ranges::find(host_splits[host], pair, &HostSplit::tabs);
+        std::ranges::find(host_splits[host], ids, &HostSplit::tabs);
     if (existing == host_splits[host].end()) {
-      const bool either_split = std::ranges::any_of(
-          host_splits[host], [&](const HostSplit &split) {
-            return std::ranges::contains(split.tabs, pair[0]) ||
-                   std::ranges::contains(split.tabs, pair[1]);
-          });
-      if (either_split) {
-        return unwind(std::nullopt);
+      for (const HostSplit &split : host_splits[host]) {
+        if (std::ranges::any_of(ids, [&](const TabId &id) {
+              return std::ranges::contains(split.tabs, id);
+            })) {
+          return unwind(std::nullopt);
+        }
       }
       formed = SplitIdOf(++next_split);
       host_splits[host].push_back(
-          HostSplit{*formed, pair, saved.ratio, saved.layout});
+          HostSplit{*formed, ids, saved.ratio, saved.layout});
     }
     PresentationReplaceResult result = Replace(
-        viewport_id, host, host, profile_key, pair[saved.active_pane],
+        viewport_id, host, host, profile_key, ids[saved.active_pane],
         /*require_target=*/true, excluded_tabs);
     if (!result.success || !result.displayed_split) {
       return unwind(formed);
@@ -679,9 +680,9 @@ public:
     receipt.carried_tabs = presentation->host_tabs[target_host];
     for (const FakePresentationBackend::HostSplit &split :
          presentation->host_splits[source_host]) {
-      receipt.source_splits.push_back({split.tabs[0], split.tabs[1]});
+      receipt.source_splits.push_back(split.tabs);
       presentation->host_splits[target_host].push_back(split);
-      receipt.carried_splits.push_back({split.tabs[0], split.tabs[1]});
+      receipt.carried_splits.push_back(split.tabs);
     }
     return receipt;
   }
@@ -4070,7 +4071,7 @@ TEST_F(WorkspaceCoordinatorRebindMoveTest,
             (std::vector<TabId>{Tab(1), Tab(2)}));
   ASSERT_EQ(presentation.host_splits[HostHandle(7)].size(), 1u);
   EXPECT_EQ(presentation.host_splits[HostHandle(7)][0].tabs,
-            (std::array<TabId, 2>{Tab(1), Tab(2)}));
+            (std::vector<TabId>{Tab(1), Tab(2)}));
   EXPECT_EQ((favorites.space_folders[{Profile(2), Space(1)}]), 3u);
   EXPECT_FALSE((favorites.space_folders.contains({Profile(1), Space(1)})));
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(6)});
@@ -5195,7 +5196,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitCreateWithSideLeftPutsTheJoiningTabInPaneZ
   EXPECT_EQ(DisplayedIn(Viewport(1)), SplitDisplay(101, 2, 1, /*active_pane=*/1));
   ASSERT_EQ(presentation.host_splits[HostHandle(1)].size(), 1u);
   EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
-            (std::array{Tab(2), Tab(1)}));
+            (std::vector{Tab(2), Tab(1)}));
   EXPECT_TRUE(presentation.split_mutations_were_suppressed);
   ExpectValid();
 }
@@ -5276,7 +5277,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitSwapExchangesThePanesAndSizesFollowTheTabs
   // Tab 1 stays active and moves to pane 1; it keeps its 30% share.
   EXPECT_EQ(DisplayedIn(Viewport(1)), SplitDisplay(101, 2, 1, /*active_pane=*/1));
   EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
-            (std::array{Tab(2), Tab(1)}));
+            (std::vector{Tab(2), Tab(1)}));
   EXPECT_DOUBLE_EQ(presentation.host_splits[HostHandle(1)][0].ratio, 0.7);
   EXPECT_TRUE(presentation.split_mutations_were_suppressed);
   ExpectValid();
@@ -5292,7 +5293,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitAFailedSwapLeavesTheOrderAndTheRecord) {
             TabSelectionOutcome::kPresentationFailed);
   EXPECT_EQ(DisplayedIn(Viewport(1)), std::make_optional<DisplayedPresentation>(split));
   EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
-            (std::array{Tab(1), Tab(2)}));
+            (std::vector{Tab(1), Tab(2)}));
   EXPECT_DOUBLE_EQ(presentation.host_splits[HostHandle(1)][0].ratio, 0.5);
   // A single tab has no split to swap.
   coordinator.CloseSplit(Viewport(1), Target(1));
@@ -5454,7 +5455,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitAFailedOrInvalidReplaceRestoresTheOldPair)
   EXPECT_EQ(DisplayedIn(Viewport(1)),
             std::make_optional<DisplayedPresentation>(split));
   EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
-            (std::array{Tab(1), Tab(2)}));
+            (std::vector{Tab(1), Tab(2)}));
   EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
             (std::vector{Tab(1), Tab(2), Tab(3)}));
   // A pane cannot replace its own split's pane, and another profile's tab
@@ -5556,6 +5557,27 @@ TEST_F(WorkspaceCoordinatorTest, SavedSplitLoadsBothRowsWithTheSavedShape) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, SavedSplitRetriesAfterFourthPaneFails) {
+  ShowFirstOfThreeTabs();
+  auto saved = SavedPair(8, 9);
+  saved.panes.push_back({Tab(10), "https://three.test/"});
+  saved.panes.push_back({Tab(11), "https://four.test/"});
+  saved.active_pane = 3;
+  auto present = [&](WorkspaceCoordinator::TabSelectionCallback done) {
+    coordinator.PresentSavedSplit(Viewport(1), Profile(1), saved, std::move(done));
+  };
+  presentation.fail_materialize = Tab(11);
+  EXPECT_EQ(SplitOutcome(present), TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(DisplayedIn(Viewport(1)), SpaceDisplay(1));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(1)],
+            (std::vector{Tab(1), Tab(2), Tab(3)}));
+  EXPECT_EQ(SplitOutcome(present), TabSelectionOutcome::kSelected);
+  ASSERT_EQ(presentation.host_splits[HostHandle(1)].size(), 1u);
+  EXPECT_EQ(presentation.host_splits[HostHandle(1)][0].tabs,
+            (std::vector{Tab(8), Tab(9), Tab(10), Tab(11)}));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, SavedSplitWhoseRowFailsToLoadLeavesNeitherLoaded) {
   ShowFirstOfThreeTabs();
   presentation.fail_materialize = Tab(9);
@@ -5612,7 +5634,15 @@ TEST_F(WorkspaceCoordinatorTest, SavedSplitRefusesMalformedRequests) {
   bad_pane.active_pane = 2;
   SavedSplitPresentation no_url = SavedPair(8, 9);
   no_url.panes[1].url.clear();
-  for (SavedSplitPresentation request : {same, bad_ratio, bad_pane, no_url}) {
+  auto duplicate_last = SavedPair(8, 9);
+  duplicate_last.panes.push_back({Tab(10), "https://three.test/"});
+  duplicate_last.panes.push_back({Tab(9), "https://four.test/"});
+  auto too_many = duplicate_last;
+  too_many.panes.back().tab_id = Tab(11);
+  too_many.panes.push_back({Tab(12), "https://five.test/"});
+  for (SavedSplitPresentation request : {same, bad_ratio, bad_pane, no_url,
+                                         duplicate_last, too_many,
+                                         SavedSplitPresentation{}}) {
     EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
                 coordinator.PresentSavedSplit(Viewport(1), Profile(1),
                                               std::move(request),

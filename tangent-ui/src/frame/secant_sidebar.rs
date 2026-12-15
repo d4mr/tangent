@@ -1808,8 +1808,6 @@ fn saved_split_folder(
             .enumerate()
             .map(|(i, pane)| {
                 let EntryId::Saved(key) = pane.id.clone() else { return el() };
-                let EntryId::Saved(peer) = split.panes[1 - i].id.clone() else { return el() };
-                let payload = PaneDrag::Saved { folder: folder_key.clone(), pane: key.clone(), peer };
                 let (press, menu) = (host.clone(), host.clone());
                 let (press_id, menu_id) = (pane.id.clone(), pane.id.clone());
                 let folder = folder_key.clone();
@@ -1824,12 +1822,14 @@ fn saved_split_folder(
                     .claims(false)
                     .focus_on_press(false)
                     .press_on(PressOn::Release)
-                    .drag(payload.clone())
                     .on_down(selection_no_drag)
                     .on_press(move |_, modifiers| press.tab_pressed(&press_id, modifiers))
-                    .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, Some(&folder)))
-                    .into();
-                pane_row(cx, row, payload, i == 1, host)
+                    .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, Some(&folder)));
+                // Like Today, only a pair offers a two-way swap gesture.
+                let [_, _] = split.panes.as_slice() else { return row.into() };
+                let EntryId::Saved(peer) = split.panes[1 - i].id.clone() else { return row.into() };
+                let payload = PaneDrag::Saved { folder: folder_key.clone(), pane: key, peer };
+                pane_row(cx, row.drag(payload.clone()).into(), payload, i == 1, host)
             })
             .collect()
     } else {

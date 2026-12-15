@@ -239,6 +239,10 @@ struct DisplayedTab {
 // every pane Chromium considers visible together.
 inline constexpr int kMaxSplitPanes = 4;
 
+inline constexpr bool IsValidSplitPaneCount(size_t count) {
+  return count >= 2 && count <= kMaxSplitPanes;
+}
+
 struct DisplayedSplit {
   // Opaque host-model split identity.
   TabId split_id;

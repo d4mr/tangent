@@ -778,13 +778,12 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabHandle tab) {
 }
 
 void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
-  // A saved split is loaded or unloaded whole: closing either pane unloads both. Its rows stay.
+  // A saved split is loaded or unloaded whole: closing any pane unloads the
+  // group. Its rows stay.
   const std::vector<workspace::TabTarget> panes =
       saved_tabs_->LoadedSavedSplitPanes(command);
   if (!panes.empty()) {
-    for (const workspace::TabTarget& pane : panes) {
-      TangentWorkspaceService::GetInstance()->CloseTab(pane);
-    }
+    TangentWorkspaceService::GetInstance()->CloseSplitTabs(viewport_id_, panes);
     return;
   }
   // A target that no longer resolves is a stale command: nothing to close.

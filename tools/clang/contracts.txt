@@ -332,6 +332,7 @@ tangent::production::ProductionPresentationBackend::MoveSplitMember -> TabStripM
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::ActivateTabAt
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::MoveWebContentsAt
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::RemoveSplit
+tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::RestoreSplit
 tangent::production::ProductionPresentationBackend::ReplaceSplitPane -> TabStripModel::ActivateTabAt
 tangent::production::ProductionPresentationBackend::ReplaceSplitPane -> TabStripModel::UpdateTabInSplit
 tangent::production::ProductionPresentationBackend::SetSplitLayout -> TabStripModel::UpdateSplitLayout

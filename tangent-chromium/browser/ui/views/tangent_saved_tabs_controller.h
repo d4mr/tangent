@@ -83,20 +83,20 @@ class TangentSavedTabsController {
   // folder. Plain tabs return false so Chrome's default close runs.
   bool MaybeUnloadOnClose();
 
-  // Saved splits: a folder holding exactly
-  // its two rows, written through the bridge, presented through the
-  // coordinator's PresentSavedSplit (both rows load, the split forms with
-  // the stored shape, or neither stays loaded).
+  // Saved splits: a folder holding exactly its pane rows, written through the
+  // bridge, presented through the coordinator's PresentSavedSplit (all rows
+  // load, the split forms with the stored shape, or newly opened tabs are
+  // rolled back).
   //
   // Saves the live split `pane` is a pane of as one saved split in front
   // of `before` (a space-root row) or appended. False when `pane` is in no
   // split, so the caller saves it as a single tab instead.
   bool SaveSplit(workspace::TabTarget pane,
                  std::optional<TangentSavedTabBridge::InsertBefore> before);
-  // Unsave: both rows leave Saved as a live split in Today (loaded first
+  // Unsave: all rows leave Saved as a live split in Today (loaded first
   // when unloaded) and the folder goes.
   void UnsaveSplit(workspace::SavedTarget folder);
-  // Separate: both rows stay, as sibling saved rows in the folder's place,
+  // Separate: all rows stay, as sibling saved rows in the folder's place,
   // the folder goes, and a loaded split dissolves with it, keeping `shown`
   // (a pane; pane 0 when absent) shown.
   void SeparateSplit(workspace::SavedTarget folder,
@@ -110,7 +110,7 @@ class TangentSavedTabsController {
   void CreateSplitFromRow(workspace::SavedTarget row,
                           workspace::TabTarget tab,
                           workspace::SplitSide side);
-  // The end control of an unloaded saved split: the folder and both rows go.
+  // The end control of an unloaded saved split: the folder and all rows go.
   void RemoveSplit(workspace::SavedTarget folder);
   // The layout of an unloaded saved split (its menu); a loaded one changes
   // through the live split, and its shape is written back from there.
@@ -124,7 +124,7 @@ class TangentSavedTabsController {
   std::optional<workspace::SavedTarget> SavedSplitFolderOf(
       const workspace::TabTarget& pane) const;
   // Both live panes of the saved split `pane` is a row of (closing either
-  // unloads both), or empty when `pane` is not a saved split's row.
+  // unloads all panes), or empty when `pane` is not a saved split's row.
   std::vector<workspace::TabTarget> LoadedSavedSplitPanes(
       const workspace::TabTarget& pane) const;
   // The persistence copy: after a committed ratio, layout or swap of the

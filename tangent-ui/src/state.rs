@@ -581,7 +581,7 @@ pub struct PeekSnapshot {
 /// [`WindowState::visible_saved_rows`] — the ONE place the flat depth-first
 /// projection is turned into the on-screen row list, so the sidebar's rows
 /// and drag.rs's slot math can never disagree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisibleSavedRow {
     /// Index into `WindowState::saved_tabs`.
     pub index: usize,
@@ -592,18 +592,18 @@ pub struct VisibleSavedRow {
     /// Folder rows only: descendant URL-row count (the count badge).
     pub child_count: usize,
     /// A well-formed saved split: a folder
-    /// the host tagged with a layout that holds exactly its two URL rows.
+    /// the host tagged with a layout that holds two to four URL rows.
     /// Its rows are the tile's panes, never rows of their own, so they are
     /// not in the visible list. Anything else tagged is an ordinary folder.
     pub split: Option<SavedSplitRows>,
 }
 
-/// A saved split's two rows, in pane order (indices into
+/// A saved split's rows, in pane order (indices into
 /// `WindowState::saved_tabs`), and its stored layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSplitRows {
     pub layout: SplitLayout,
-    pub panes: [usize; 2],
+    pub panes: Vec<usize>,
 }
 
 /// Where a Saved-section drop lands: a BookmarkModel parent (None = the space
@@ -2149,7 +2149,7 @@ impl WindowState {
         rows[at + 1..]
             .iter()
             .take_while(|row| row.depth > rows[at].depth)
-            .copied()
+            .cloned()
             .collect()
     }
 
@@ -2247,7 +2247,7 @@ impl WindowState {
             // A saved split's tile stands for its two rows, in pane order.
             visible.extend(self.visible_saved_rows(id).into_iter().flat_map(|row| {
                 let rows = match (row.split, row.is_folder) {
-                    (Some(split), _) => split.panes.to_vec(),
+                    (Some(split), _) => split.panes,
                     (None, true) => Vec::new(),
                     (None, false) => vec![row.index],
                 };
@@ -2270,7 +2270,7 @@ impl WindowState {
             for row in self.visible_saved_rows(space) {
                 if let Some(split) = row.split {
                     if !row.collapsed {
-                        rows.extend(split.panes.map(|index| VisibleTab::Saved(self.saved_tabs[index].key())));
+                        rows.extend(split.panes.into_iter().map(|index| VisibleTab::Saved(self.saved_tabs[index].key())));
                     }
                 } else if !row.is_folder {
                     rows.push(VisibleTab::Saved(self.saved_tabs[row.index].key()));
@@ -3633,17 +3633,19 @@ fn visible_saved_rows(
     rows
 }
 
-/// The saved split the folder at `flat[at]` is, when it is one: the host
-/// tags only a folder holding exactly two URL rows, and this checks the
-/// pushed rows again (a push is never trusted to be well formed), so a
-/// tagged folder whose children say otherwise shows as an ordinary folder.
+/// Only direct URL children of a tagged folder form a split. Fall back to
+/// a normal folder if the projection is incomplete or has extra children.
 fn saved_split_rows(flat: &[(usize, &SavedTab)], at: usize) -> Option<SavedSplitRows> {
     let (_, folder) = flat[at];
     let layout = folder.split_layout.filter(|_| folder.is_folder)?;
-    let children: Vec<usize> =
-        flat[at + 1..].iter().take_while(|(_, row)| row.depth > folder.depth).map(|(index, row)| (row.depth == folder.depth + 1 && !row.is_folder).then_some(*index)).collect::<Option<_>>()?;
-    let [first, second] = children[..] else { return None };
-    Some(SavedSplitRows { layout, panes: [first, second] })
+    let mut panes = Vec::new();
+    for &(index, row) in flat[at + 1..].iter().take_while(|(_, row)| row.depth > folder.depth) {
+        if panes.len() == 4 || row.depth != folder.depth + 1 || row.is_folder || row.url.is_empty() {
+            return None;
+        }
+        panes.push(index);
+    }
+    (panes.len() >= 2).then_some(SavedSplitRows { layout, panes })
 }
 
 /// Every space-tree row's BookmarkModel position, in flat order:

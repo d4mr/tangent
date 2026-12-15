@@ -1162,153 +1162,161 @@ public:
     TangentBrowserView *view = ResolveViewportView(viewport_id.value());
     TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
-    if (!browser || !transplant ||
-        (saved.active_pane != 0 && saved.active_pane != 1) ||
-        std::ranges::contains(excluded_tabs, saved.panes[0].tab_id) ||
-        std::ranges::contains(excluded_tabs, saved.panes[1].tab_id)) {
+    if (!browser || !transplant || !saved.IsValid()) {
       return {};
     }
     TabStripModel *model = browser->tab_strip_model();
-    std::array<content::WebContents *, 2> contents{
-        ResolveTabInHost(browser, saved.panes[0].tab_id),
-        ResolveTabInHost(browser, saved.panes[1].tab_id)};
-    // A row live anywhere else in the profile (another space, the favorites
-    // host) is never born twice: refused before anything opens.
-    for (int i = 0; i < 2; ++i) {
-      const GURL url(saved.panes[i].url);
-      if (!contents[i] &&
-          (!url.is_valid() ||
-           TangentTabId::FindLive(
-               profile_key.value(),
-               base::Uuid::ParseLowercase(saved.panes[i].tab_id.value())))) {
+    std::vector<TransplantPane> panes;
+    std::vector<DisplayedTab> displayed;
+    std::optional<split_tabs::SplitTabId> existing;
+    int first_live = TabStripModel::kNoTab;
+    for (const auto &row : saved.panes) {
+      const auto uuid = base::Uuid::ParseLowercase(row.tab_id.value());
+      if (!uuid.is_valid() ||
+          std::ranges::contains(excluded_tabs, row.tab_id)) {
         return {};
       }
+      auto *contents = ResolveTabInHost(browser, row.tab_id);
+      if (contents) {
+        const int index = model->GetIndexOfWebContents(contents);
+        if (!model->ContainsIndex(index)) {
+          return {};
+        }
+        if (first_live == TabStripModel::kNoTab) {
+          first_live = index;
+        }
+        if (model->IsTabPinned(index) != model->IsTabPinned(first_live) ||
+            model->GetTabGroupForTab(index) !=
+                model->GetTabGroupForTab(first_live)) {
+          return {};
+        }
+        if (auto id = model->GetSplitForTab(index)) {
+          existing = id;
+        }
+      } else if (!GURL(row.url).is_valid() ||
+                 TangentTabId::FindLive(profile_key.value(), uuid)) {
+        // Never materialize a second instance of a row live in another host.
+        return {};
+      }
+      panes.push_back({contents, browser});
+      displayed.push_back({row.tab_id, /*is_favorite=*/false});
     }
-    const auto split_of =
-        [&](content::WebContents *candidate)
-        -> std::optional<split_tabs::SplitTabId> {
-      const int index = candidate ? model->GetIndexOfWebContents(candidate)
-                                  : TabStripModel::kNoTab;
-      return index == TabStripModel::kNoTab ? std::nullopt
-                                            : model->GetSplitForTab(index);
+    const auto matches = [&](split_tabs::SplitTabData *data) {
+      return data &&
+             std::ranges::equal(data->ListTabs(), panes,
+                                [](auto *tab, const auto &pane) {
+                                  return tab->GetContents() == pane.contents;
+                                });
     };
-    const std::optional<split_tabs::SplitTabId> split0 = split_of(contents[0]);
-    const std::optional<split_tabs::SplitTabId> split1 = split_of(contents[1]);
-    if (contents[0] && contents[1] && split0 && split0 == split1) {
-      // Already formed (both rows loaded): show it, in its model order.
+    if (existing) {
+      // Refuse partial overlap, including a saved subset of a larger split.
+      if (!matches(model->GetSplitData(*existing))) {
+        return {};
+      }
       return Replace(viewport_id, host, host, profile_key,
                      saved.panes[saved.active_pane].tab_id,
                      /*require_target=*/true, excluded_tabs);
     }
-    // A row already in some other split would have to leave it; refused.
-    if (split0 || split1 || std::exchange(fail_next_replace_for_testing_, false)) {
+    if (std::exchange(fail_next_replace_for_testing_, false)) {
       return {};
     }
-    if (contents[0] && contents[1] &&
-        model->IsTabPinned(model->GetIndexOfWebContents(contents[0])) !=
-            model->IsTabPinned(model->GetIndexOfWebContents(contents[1]))) {
+    // New rows are unpinned and ungrouped. Never cross either boundary.
+    if (first_live != TabStripModel::kNoTab &&
+        (model->IsTabPinned(first_live) ||
+         model->GetTabGroupForTab(first_live)) &&
+        std::ranges::any_of(panes,
+                            [](const auto &pane) { return !pane.contents; })) {
       return {};
     }
 
-    // Prepare: load the missing rows in the background, each placed so the
-    // pair is adjacent in pane order and AddToNewSplit moves nothing.
+    const auto selection = CaptureSelection(model);
     std::vector<TabId> opened;
+    std::vector<std::pair<size_t, int>> moves;
     const auto unwind = [&](PresentationReplaceResult failed) {
-      for (const TabId &tab : opened) {
-        if (!CloseOpenedTab(browser, tab)) {
-          LOG(ERROR) << "tangent-diag: saved-split could not close a row it "
-                        "loaded";
+      while (!moves.empty()) {
+        const auto [pane, original] = moves.back();
+        moves.pop_back();
+        const int from = model->GetIndexOfWebContents(panes[pane].contents);
+        if (!model->ContainsIndex(from) ||
+            model->MoveWebContentsAt(from, original, false) != original) {
           failed.previous_restored = false;
         }
       }
+      for (const TabId &tab : opened) {
+        if (!CloseOpenedTab(browser, tab)) {
+          failed.previous_restored = false;
+        }
+      }
+      if (CaptureSelection(model) != selection &&
+          !RestoreSelection(model, selection)) {
+        failed.previous_restored = false;
+      }
       return failed;
     };
-    for (int i = 0; i < 2; ++i) {
-      if (contents[i]) {
-        continue;
+
+    // Load before moving anything so the inverse moves use stable indices.
+    for (size_t i = 0; i < panes.size(); ++i) {
+      if (!panes[i].contents) {
+        const auto &row = saved.panes[i];
+        const int at = i == 0 && first_live != TabStripModel::kNoTab
+                           ? first_live
+                           : model->count();
+        panes[i].contents =
+            MaterializeSavedRow(browser, row.tab_id, GURL(row.url), at);
+        if (!panes[i].contents) {
+          return unwind({});
+        }
+        opened.push_back(row.tab_id);
       }
-      content::WebContents *other = contents[1 - i];
-      const int other_index =
-          other ? model->GetIndexOfWebContents(other) : TabStripModel::kNoTab;
-      const int index = other_index == TabStripModel::kNoTab
-                            ? model->count()
-                            : (i == 0 ? other_index : other_index + 1);
-      contents[i] = MaterializeSavedRow(browser, saved.panes[i].tab_id,
-                                        GURL(saved.panes[i].url), index);
-      if (!contents[i]) {
+    }
+    for (size_t i = 1; i < panes.size(); ++i) {
+      const int prev = model->GetIndexOfWebContents(panes[i - 1].contents);
+      const int from = model->GetIndexOfWebContents(panes[i].contents);
+      if (!model->ContainsIndex(prev) || !model->ContainsIndex(from)) {
         return unwind({});
       }
-      opened.push_back(saved.panes[i].tab_id);
-    }
-    // Two live rows that sit apart: pane 1 moves next to pane 0 (and back on
-    // failure).
-    const int moved_from = model->GetIndexOfWebContents(contents[1]);
-    bool moved = false;
-    {
-      const int first_index = model->GetIndexOfWebContents(contents[0]);
-      if (moved_from != first_index + 1) {
-        model->MoveWebContentsAt(
-            moved_from, moved_from < first_index ? first_index : first_index + 1,
-            /*select_after_move=*/false);
-        moved = true;
+      if (from != prev + 1) {
+        moves.emplace_back(i, from);
+        model->MoveWebContentsAt(from, from < prev ? prev : prev + 1, false);
       }
     }
-    const int index0 = model->GetIndexOfWebContents(contents[0]);
-    const int index1 = model->GetIndexOfWebContents(contents[1]);
-    const auto put_back = [&]() {
-      if (moved) {
-        model->MoveWebContentsAt(model->GetIndexOfWebContents(contents[1]),
-                                 moved_from, /*select_after_move=*/false);
+    std::vector<int> indices;
+    for (const auto &pane : panes) {
+      const int index = model->GetIndexOfWebContents(pane.contents);
+      if (!model->ContainsIndex(index) || model->GetSplitForTab(index) ||
+          (!indices.empty() && index != indices.back() + 1)) {
+        return unwind({});
       }
-    };
-    if (index1 != index0 + 1) {
-      put_back();
-      return unwind({});
+      indices.push_back(index);
     }
-    // Native first: both panes attach in pane order and read back.
-    const std::vector<TransplantPane> panes{
-        TransplantPane{contents[0], browser},
-        TransplantPane{contents[1], browser}};
-    bool previous_restored = true;
-    if (!transplant->ReplaceAttachedSplit(panes, saved.active_pane,
-                                          saved.ratio, &previous_restored)) {
-      put_back();
-      PresentationReplaceResult failed;
-      failed.previous_restored = previous_restored;
-      return unwind(failed);
+    PresentationReplaceResult result;
+    if (!transplant->ReplaceAttachedSplit(panes, saved.active_pane, saved.ratio,
+                                          &result.previous_restored)) {
+      return unwind(result);
     }
-    // The model commit: the active pane becomes the host's active tab, the
-    // split forms with the saved shape, and the whole of it reads back.
-    model->ActivateTabAt(saved.active_pane == 0 ? index0 : index1);
-    const split_tabs::SplitTabId split_id = SplitParticipants(*contents[0], *contents[1]).Commit(
-        *model,
-        split_tabs::SplitTabVisualData(ModelLayout(saved.layout), saved.ratio),
-        split_tabs::SplitTabCreatedSource::kTabContextMenu);
-    split_tabs::SplitTabData *data = model->GetSplitData(split_id);
-    const std::vector<tabs::TabInterface *> order =
-        data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
-    if (order.size() != 2 || order[0]->GetContents() != contents[0] ||
-        order[1]->GetContents() != contents[1] ||
+    model->ActivateTabAt(indices[saved.active_pane]);
+    const split_tabs::SplitTabVisualData visual(ModelLayout(saved.layout),
+                                                saved.ratio);
+    const auto split_id = split_tabs::SplitTabId::GenerateNew();
+    model->RestoreSplit(split_id, indices, visual);
+    auto *data = model->ContainsSplit(split_id) ? model->GetSplitData(split_id)
+                                                : nullptr;
+    if (!matches(data) ||
+        model->GetActiveWebContents() != panes[saved.active_pane].contents ||
         data->visual_data()->split_ratio() != saved.ratio ||
         data->visual_data()->split_layout() != ModelLayout(saved.layout)) {
       LOG(ERROR) << "tangent-diag: saved split did not read back as formed";
       if (data) {
         model->RemoveSplit(split_id);
       }
-      put_back();
-      PresentationReplaceResult failed;
-      failed.previous_restored = false;
-      return unwind(failed);
+      result.previous_restored = false;
+      return unwind(result);
     }
-    PresentationReplaceResult result;
     result.success = true;
     result.formed_split = true;
-    result.opened_tabs = opened;
+    result.opened_tabs = std::move(opened);
     result.displayed_split = DisplayedSplit{
-        TabId(split_id.ToString()),
-        {DisplayedTab{saved.panes[0].tab_id, /*is_favorite=*/false},
-         DisplayedTab{saved.panes[1].tab_id, /*is_favorite=*/false}},
-        saved.active_pane};
+        TabId(split_id.ToString()), std::move(displayed), saved.active_pane};
     return result;
   }
 

@@ -4,7 +4,6 @@
 #ifndef TANGENT_BROWSER_SAVED_TABS_TANGENT_SAVED_TAB_BRIDGE_H_
 #define TANGENT_BROWSER_SAVED_TABS_TANGENT_SAVED_TAB_BRIDGE_H_
 
-#include <array>
 #include <map>
 #include <optional>
 #include <string>
@@ -104,9 +103,8 @@ class TangentSavedTabBridge final
     // `tangent.icon` for saved rows. Same grammar as spaces: emoji or a
     // namespaced vector id such as `phosphor:folder`.
     std::string icon;
-    // Folder rows only: the folder is a well-formed SAVED SPLIT
-    // — it carries a known
-    // `tangent.split.layout` and holds exactly two URL rows and nothing
+    // Folder rows only: the folder is a well-formed SAVED SPLIT — it carries a
+    // known `tangent.split.layout` and holds two to four URL rows and nothing
     // else. A folder that carries the entries but holds anything else is
     // malformed: it projects as an ordinary folder (unset here) and nothing
     // rewrites it.
@@ -123,7 +121,7 @@ class TangentSavedTabBridge final
     base::Uuid tab_id;
   };
 
-  // A well-formed saved split, read from the model: its folder and its two
+  // A well-formed saved split, read from the model: its folder and its
   // rows in pane order.
   struct SavedSplit {
     base::Uuid folder_id;
@@ -132,7 +130,9 @@ class TangentSavedTabBridge final
     std::string icon;
     SavedSplitLayout layout = SavedSplitLayout::kSideBySide;
     double ratio = 0.5;
-    std::array<Row, 2> panes;
+    std::vector<Row> panes;
+
+    std::vector<base::Uuid> TabIds() const;
   };
 
   // Where a row lands among its destination parent's children: in front of the
@@ -366,12 +366,11 @@ class TangentSavedTabBridge final
                            const base::Uuid& target_space_id,
                            const std::string& target_space_name);
 
-  // Saved splits. The BookmarkModel is their
-  // one authority: a saved split IS a folder of the space tree holding
-  // exactly two URL rows, pane 0 first, tagged with `tangent.split.layout`
-  // and `tangent.split.ratio`. Every mutator below is one grouped
-  // BookmarkModel change whose node structure is read back before it
-  // reports success; a failed read-back undoes what the call wrote.
+  // Saved splits. The BookmarkModel is their one authority: a saved split IS a
+  // folder of the space tree holding two to four URL rows, pane 0 first, tagged
+  // with `tangent.split.layout` and `tangent.split.ratio`. Every mutator below
+  // is one grouped BookmarkModel change whose node structure is read back
+  // before it reports success; a failed read-back undoes what the call wrote.
   //
   // The well-formed saved split `folder_id` names, nullopt for anything
   // else (an ordinary or malformed folder included).
@@ -380,15 +379,15 @@ class TangentSavedTabBridge final
   // The well-formed saved split whose row binds `tab_id`, if any.
   std::optional<SavedSplit> SavedSplitForTabId(const base::Uuid& space_id,
                                                const base::Uuid& tab_id) const;
-  // Saves two live tabs as one new saved split at the space folder's root,
-  // in front of `before` (a direct child) or appended. Refused when either
+  // Saves two to four live tabs as one new saved split at the space folder's root,
+  // in front of `before` (a direct child) or appended. Refused when any
   // tab is already bound to a row anywhere in the profile's Tangent tree
-  // (identity is never rewritten) or the two are the same tab. Returns the
+  // (identity is never rewritten) or a tab is repeated. Returns the
   // folder's uuid.
   std::optional<base::Uuid> CreateSavedSplit(
       const base::Uuid& space_id,
       const std::string& space_name,
-      const std::array<SavedSplitPane, 2>& panes,
+      const std::vector<SavedSplitPane>& panes,
       SavedSplitLayout layout,
       double ratio,
       std::optional<InsertBefore> before);
@@ -403,18 +402,18 @@ class TangentSavedTabBridge final
       SavedSplitLayout layout,
       double ratio);
   // The persistence copy of a loaded split's shape: writes the layout and
-  // ratio, and reorders the two rows so `pane_tabs[0]`'s row is first. A
-  // no-op success when nothing differs.
+  // ratio, and orders the rows by `pane_tabs`. Succeeds without a write
+  // when nothing differs.
   bool SetSavedSplitShape(const base::Uuid& space_id,
                           const base::Uuid& folder_id,
                           SavedSplitLayout layout,
                           double ratio,
-                          const std::array<base::Uuid, 2>& pane_tabs);
-  // Separate: both rows move to the folder's place in its parent, in pane
+                          const std::vector<base::Uuid>& pane_tabs);
+  // Separate: all rows move to the folder's place in its parent, in pane
   // order, and the folder is removed.
   bool DissolveSavedSplit(const base::Uuid& space_id,
                           const base::Uuid& folder_id);
-  // Unsave: the folder and both rows are removed (live tabs stay live and
+  // Unsave: the folder and all rows are removed (live tabs stay live and
   // fall back into Today, as any removed row's tab does).
   bool RemoveSavedSplit(const base::Uuid& space_id,
                         const base::Uuid& folder_id);
@@ -648,7 +647,7 @@ class TangentSavedTabBridge final
   // split of the space whose rows bind `pane_tabs`, in that order.
   bool SavedSplitReadsBack(const base::Uuid& space_id,
                            const base::Uuid& folder_id,
-                           const std::array<base::Uuid, 2>& pane_tabs,
+                           const std::vector<base::Uuid>& pane_tabs,
                            SavedSplitLayout layout,
                            double ratio) const;
   // `emit_folders`: the space walk emits folder rows (with `depth`); the

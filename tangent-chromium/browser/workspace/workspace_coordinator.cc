@@ -3102,6 +3102,22 @@ void WorkspaceCoordinator::ReduceOpenUrlReplacingOtherPane(
                 : TabSelectionOutcome::kPresentationFailed);
 }
 
+bool SavedSplitPresentation::IsValid() const {
+  if (!IsValidSplitPaneCount(panes.size()) || active_pane < 0 ||
+      static_cast<size_t>(active_pane) >= panes.size() ||
+      !std::isfinite(ratio) || ratio <= 0.0 || ratio >= 1.0) {
+    return false;
+  }
+  std::set<TabId> seen;
+  for (const Pane &pane : panes) {
+    if (pane.tab_id.value().empty() || pane.url.empty() ||
+        !seen.insert(pane.tab_id).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void WorkspaceCoordinator::ReducePresentSavedSplit(
     ViewportId viewport_id, ProfileKey profile_key,
     SavedSplitPresentation saved, TabSelectionCallback callback) {
@@ -3112,18 +3128,8 @@ void WorkspaceCoordinator::ReducePresentSavedSplit(
   };
   const ViewportRecord *viewport = state_.FindViewport(viewport_id);
   const SpaceRecord *space = state_.CommittedSpace(viewport_id);
-  const bool shape_valid =
-      std::isfinite(saved.ratio) && saved.ratio > 0.0 && saved.ratio < 1.0 &&
-      (saved.active_pane == 0 || saved.active_pane == 1);
-  const bool panes_valid =
-      std::ranges::all_of(saved.panes,
-                          [](const SavedSplitPresentation::Pane &pane) {
-                            return !pane.tab_id.value().empty() &&
-                                   !pane.url.empty();
-                          }) &&
-      saved.panes[0].tab_id != saved.panes[1].tab_id;
   if (!viewport || viewport->pending || !space || !space->host ||
-      space->profile_key != profile_key || !shape_valid || !panes_valid) {
+      space->profile_key != profile_key || !saved.IsValid()) {
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }

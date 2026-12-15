@@ -880,24 +880,28 @@ fn saved_events<'a>(events: &'a [String], kind: &str) -> Vec<&'a String> {
     events.iter().filter(|json| json.contains(&format!(r#""type":"{kind}""#))).collect()
 }
 
-/// A folder is a saved split only with the split entry AND exactly two URL
-/// rows directly inside it; a malformed one stays an ordinary folder and
-/// its rows stay visible.
 #[test]
-fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
+fn saved_split_accepts_two_to_four_direct_url_rows() {
     let space = super::super::test_frame::SPACE;
     let mut state = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
     state.saved_tabs = vec![split_folder(1, SplitLayout::Stacked), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1)];
     let key = state.saved_tabs[0].key();
     let split = state.saved_split(space, &key).expect("two rows: a saved split");
-    assert_eq!((split.layout, split.panes), (SplitLayout::Stacked, [1, 2]));
+    assert_eq!(split.layout, SplitLayout::Stacked);
+    assert_eq!(split.panes, [1, 2]);
     assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Docs · Mail");
     state.saved_tabs[0].title = "Research".into();
     assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Research");
 
+    for n in 4..=5 {
+        state.saved_tabs.push(saved_row(n, "News", 1));
+        assert_eq!(state.saved_split(space, &key).unwrap().panes, (1..n as usize).collect::<Vec<_>>());
+        assert_eq!(state.visible_saved_rows(space).len(), 1);
+    }
+    state.saved_tabs.push(saved_row(6, "Extra", 1));
     let malformed: [Vec<SavedTab>; 4] = [
         vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1)],
-        vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1), saved_row(4, "Notes", 1)],
+        state.saved_tabs.clone(),
         vec![
             split_folder(1, SplitLayout::SideBySide),
             saved_row(2, "Docs", 1),
@@ -910,6 +914,28 @@ fn only_a_folder_of_exactly_two_rows_is_a_saved_split() {
         state.saved_tabs = rows;
         let key = state.saved_tabs[0].key();
         assert_eq!(state.saved_split(space, &key), None, "{:?}", state.saved_tabs.iter().map(|row| &row.title).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn four_saved_panes_are_addressable_and_leave_the_next_row_alone() {
+    let mut cx = SecantDriver::mount_product(|state| {
+        saved_split(state);
+        state.saved_tabs.insert(3, saved_row(5, "Calendar", 1));
+        state.saved_tabs.insert(4, saved_row(6, "Issues", 1));
+    });
+    let header = bounds(&mut cx, Role::Tab, "Docs · Mail +2");
+    let third = bounds(&mut cx, Role::Tab, "Calendar");
+    let fourth = bounds(&mut cx, Role::Tab, "Issues");
+    let next = bounds(&mut cx, Role::Tab, "Notes");
+    assert!(header[3] <= third[1] && third[3] <= fourth[1] && fourth[3] <= next[1]);
+    for (pane, id) in [(third, 5), (fourth, 6)] {
+        take_events();
+        press(&mut cx, pane);
+        let events = take_events();
+        let activated = saved_events(&events, "saved_tab_activated");
+        assert_eq!(activated.len(), 1, "{events:#?}");
+        assert!(activated[0].contains(&saved_uuid(id)));
     }
 }
 

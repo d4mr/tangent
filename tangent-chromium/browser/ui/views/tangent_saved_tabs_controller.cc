@@ -3,7 +3,7 @@
 
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 
-#include <array>
+#include <algorithm>
 
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
@@ -84,19 +84,22 @@ void TangentSavedTabsController::Activate(workspace::SavedTarget target) {
   std::optional<TangentSavedTabBridge::Row> row =
       resolved.bridge->RowForSavedId(space_id, guid);
   // A saved split is shown whole: its tile (the folder) shows the split as
-  // it stands, or with pane 0 active when unloaded; a half (a row of it)
+  // it stands, or with pane 0 active when unloaded; a row
   // shows it with that pane active.
   if (row && row->is_folder) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
             resolved.bridge->GetSavedSplit(space_id, guid)) {
-      int active_pane = 0;
       content::WebContents* shown =
           service->DisplayedContents(view_->viewport_id());
       const base::Uuid* shown_id = shown ? TangentTabId::Get(shown) : nullptr;
-      if (shown_id && split->panes[1].tab_id == *shown_id) {
-        active_pane = 1;
-      }
-      PresentSplit(target, *split, active_pane);
+      const auto active =
+          shown_id ? std::ranges::find(split->panes, *shown_id,
+                                       &TangentSavedTabBridge::Row::tab_id)
+                   : split->panes.end();
+      PresentSplit(target, *split,
+                   active == split->panes.end()
+                       ? 0
+                       : static_cast<int>(active - split->panes.begin()));
     }
     return;
   }
@@ -106,8 +109,12 @@ void TangentSavedTabsController::Activate(workspace::SavedTarget target) {
       const workspace::SavedTarget folder{
           target.profile_key, target.space_id,
           workspace::SavedId(split->folder_id.AsLowercaseString())};
-      PresentSplit(folder, *split,
-                   split->panes[1].saved_id == row->saved_id ? 1 : 0);
+      const auto active = std::ranges::find(
+          split->panes, guid, &TangentSavedTabBridge::Row::saved_id);
+      if (active != split->panes.end()) {
+        PresentSplit(folder, *split,
+                     static_cast<int>(active - split->panes.begin()));
+      }
       return;
     }
   }
@@ -264,7 +271,7 @@ void TangentSavedTabsController::Remove(workspace::SavedTarget target) {
       base::Uuid::ParseLowercase(target.space_id.value());
   const std::optional<TangentSavedTabBridge::Row> row =
       resolved.bridge->RowForSavedId(space_id, saved_guid);
-  // A saved split's tile removes the split: its folder and both rows.
+  // A saved split's tile removes the split: its folder and all rows.
   if (row && row->is_folder) {
     RemoveSplit(std::move(target));
     return;
@@ -290,7 +297,7 @@ void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
       base::Uuid::ParseLowercase(target.space_id.value());
   std::optional<TangentSavedTabBridge::Row> row =
       resolved.bridge->RowForSavedId(space_id, guid);
-  // A saved split's tile unloads both panes; HandleTabClosed closes a saved
+  // A saved split's tile unloads all panes; HandleTabClosed closes a saved
   // split's panes together, so the first loaded pane is enough.
   if (row && row->is_folder) {
     if (const std::optional<TangentSavedTabBridge::SavedSplit> split =
@@ -586,7 +593,9 @@ split_tabs::SplitTabData* LiveSplitOf(Browser* host,
       tab ? tab->GetSplit() : std::nullopt;
   split_tabs::SplitTabData* data =
       split && host ? host->tab_strip_model()->GetSplitData(*split) : nullptr;
-  return data && data->ListTabs().size() == 2 ? data : nullptr;
+  return data && workspace::IsValidSplitPaneCount(data->ListTabs().size())
+             ? data
+             : nullptr;
 }
 
 // A pane's row: what it is called and where it points, as SaveTab names a
@@ -613,10 +622,9 @@ void TangentSavedTabsController::PresentSplit(
     return;
   }
   workspace::SavedSplitPresentation presentation;
-  for (size_t pane = 0; pane < 2; ++pane) {
-    presentation.panes[pane].tab_id =
-        workspace::TabId(split.panes[pane].tab_id.AsLowercaseString());
-    presentation.panes[pane].url = split.panes[pane].url.spec();
+  for (const auto& row : split.panes) {
+    presentation.panes.push_back(
+        {workspace::TabId(row.tab_id.AsLowercaseString()), row.url.spec()});
   }
   presentation.layout = split.layout == SavedSplitLayout::kStacked
                             ? workspace::SplitLayout::kStacked
@@ -666,9 +674,10 @@ bool TangentSavedTabsController::SaveSplit(
       !bridge->ready() || !space_uuid.is_valid()) {
     return true;
   }
-  const std::vector<tabs::TabInterface*> tabs = split->ListTabs();
-  const std::array<TangentSavedTabBridge::SavedSplitPane, 2> rows = {
-      PaneRow(tabs[0]->GetContents()), PaneRow(tabs[1]->GetContents())};
+  std::vector<TangentSavedTabBridge::SavedSplitPane> rows;
+  for (auto* tab : split->ListTabs()) {
+    rows.push_back(PaneRow(tab->GetContents()));
+  }
   const split_tabs::SplitTabVisualData* shape = split->visual_data();
   if (!bridge->CreateSavedSplit(space_uuid, space->name, rows,
                                 BridgeLayout(shape->split_layout()),
@@ -706,7 +715,7 @@ void TangentSavedTabsController::UnsaveSplit(workspace::SavedTarget folder) {
   if (LoadedSavedSplitPanes(workspace::TabTarget{
           folder.profile_key,
           workspace::TabId(split->panes[0].tab_id.AsLowercaseString())})
-          .size() == 2) {
+          .size() == split->panes.size()) {
     std::move(remove).Run();
     return;
   }
@@ -724,7 +733,7 @@ void TangentSavedTabsController::SeparateSplit(
       !scope.bridge->DissolveSavedSplit(scope.space_id, scope.saved_id)) {
     return;
   }
-  // A loaded split dissolves with its folder: both stay loaded, as sibling
+  // A loaded split dissolves with its folder: all panes stay loaded, as sibling
   // saved rows, and the gateway keeps the shown pane shown.
   const workspace::TabTarget first{
       folder.profile_key,
@@ -746,7 +755,7 @@ void TangentSavedTabsController::DropSplitPane(
   const auto split = scope ? scope.bridge->GetSavedSplit(scope.space_id,
                                                         scope.saved_id)
                            : std::nullopt;
-  if (!split || pane == peer ||
+  if (!split || split->panes.size() != 2 || pane == peer ||
       !((split->panes[0].saved_id == pane && split->panes[1].saved_id == peer) ||
         (split->panes[1].saved_id == pane && split->panes[0].saved_id == peer))) {
     return;
@@ -764,7 +773,8 @@ void TangentSavedTabsController::DropSplitPane(
     const auto current = scope ? scope.bridge->GetSavedSplit(scope.space_id,
                                                               scope.saved_id)
                                : std::nullopt;
-    if (!current || current->panes[0].saved_id != original.panes[0].saved_id ||
+    if (!current || current->panes.size() != 2 ||
+        current->panes[0].saved_id != original.panes[0].saved_id ||
         current->panes[1].saved_id != original.panes[1].saved_id) {
       return;
     }
@@ -864,7 +874,7 @@ void TangentSavedTabsController::SetSplitLayout(
           layout == workspace::SplitLayout::kStacked
               ? SavedSplitLayout::kStacked
               : SavedSplitLayout::kSideBySide,
-          split->ratio, {split->panes[0].tab_id, split->panes[1].tab_id})) {
+          split->ratio, split->TabIds())) {
     view_->SyncSavedTabsToAllWindows();
   }
 }
@@ -944,14 +954,18 @@ void TangentSavedTabsController::PersistSplitShape(
   if (!split) {
     return;
   }
-  const std::vector<tabs::TabInterface*> tabs = split->ListTabs();
-  const base::Uuid* first = TangentTabId::Get(tabs[0]->GetContents());
-  const base::Uuid* second = TangentTabId::Get(tabs[1]->GetContents());
-  const split_tabs::SplitTabVisualData* shape = split->visual_data();
-  if (!first || !second ||
-      !scope.bridge->SetSavedSplitShape(
+  std::vector<base::Uuid> ids;
+  for (auto* tab : split->ListTabs()) {
+    const auto* id = TangentTabId::Get(tab->GetContents());
+    if (!id) {
+      return;
+    }
+    ids.push_back(*id);
+  }
+  const auto* shape = split->visual_data();
+  if (!scope.bridge->SetSavedSplitShape(
           scope.space_id, scope.saved_id, BridgeLayout(shape->split_layout()),
-          shape->split_ratio(), {*first, *second})) {
+          shape->split_ratio(), ids)) {
     VLOG(1) << "Tangent: saved split shape not written";
     return;
   }

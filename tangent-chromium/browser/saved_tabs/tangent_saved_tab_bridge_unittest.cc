@@ -1535,9 +1535,8 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
   EXPECT_EQ(target_model()->other_node()->children().size(), target_nodes);
 }
 
-// Saved splits: a folder of exactly two URL
-// rows tagged with the split entries. Each test reads the BookmarkModel
-// itself, never only the bridge's projection.
+// Saved splits: a folder of two to four URL rows tagged with the split entries.
+// Each test reads the BookmarkModel itself, never only the bridge's projection.
 TangentSavedTabBridge::SavedSplitPane SplitPane(const std::string& url,
                                                 const base::Uuid& tab_id) {
   return {GURL(url), u"pane", tab_id};
@@ -1625,22 +1624,63 @@ TEST_F(TangentSavedTabBridgeTest, SaveSplitRefusesABoundTabAndABadShape) {
   EXPECT_EQ(FindSpaceFolder(space_id_)->children().size(), before);
 }
 
-TEST_F(TangentSavedTabBridgeTest, MalformedSplitFoldersProjectAsFoldersUntouched) {
+TEST_F(TangentSavedTabBridgeTest, SavedSplitValidatesEveryMemberAndItsOrder) {
+  WaitForModelLoad();
+  for (size_t count : {3u, 4u}) {
+    std::vector<TangentSavedTabBridge::SavedSplitPane> panes;
+    std::vector<base::Uuid> ids;
+    for (size_t i = 0; i < count; ++i) {
+      ids.push_back(NewUuid());
+      panes.push_back(SplitPane("https://same.test/", ids.back()));
+    }
+    auto duplicate = panes;
+    duplicate.back().tab_id = ids.front();
+    EXPECT_FALSE(bridge()->CreateSavedSplit(space_id_, "Work", duplicate,
+                                            SavedSplitLayout::kStacked, 0.5,
+                                            std::nullopt));
+    const auto folder = bridge()->CreateSavedSplit(space_id_, "Work", panes,
+                                                   SavedSplitLayout::kStacked,
+                                                   0.5, std::nullopt);
+    ASSERT_TRUE(folder);
+    auto split = bridge()->GetSavedSplit(space_id_, *folder);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->TabIds(), ids);
+    auto missing = ids;
+    missing.pop_back();
+    EXPECT_FALSE(bridge()->SetSavedSplitShape(
+        space_id_, *folder, SavedSplitLayout::kStacked, 0.5, missing));
+    std::ranges::reverse(ids);
+    ASSERT_TRUE(bridge()->SetSavedSplitShape(
+        space_id_, *folder, SavedSplitLayout::kSideBySide, 0.5, ids));
+    split = bridge()->GetSavedSplit(space_id_, *folder);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->TabIds(), ids);
+    ASSERT_TRUE(bridge()->DissolveSavedSplit(space_id_, *folder));
+    const auto rows = bridge()->RowsForSpace(space_id_);
+    ASSERT_GE(rows.size(), count);
+    for (size_t i = 0; i < count; ++i) {
+      EXPECT_EQ(rows[rows.size() - count + i].tab_id, ids[i]);
+    }
+  }
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       MalformedSplitFoldersProjectAsFoldersUntouched) {
   WaitForModelLoad();
   ASSERT_TRUE(AddRow(NewUuid(), "https://seed.test/"));
   const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
   bookmarks::BookmarkNode::MetaInfoMap meta;
   meta[kSavedSplitLayoutKey] = "side_by_side";
   meta[kSavedSplitRatioKey] = "0.5";
-  // One row (a sync merge lost the other), three rows, and two rows of
+  // One row (a sync merge lost the other), five rows, and two rows of
   // which one is a folder: all carry the entries, none is a split.
   const bookmarks::BookmarkNode* one = model()->AddFolder(
       space_folder, space_folder->children().size(), u"one", &meta);
   model()->AddURL(one, 0, u"a", GURL("https://one.test/"));
-  const bookmarks::BookmarkNode* three = model()->AddFolder(
-      space_folder, space_folder->children().size(), u"three", &meta);
-  for (size_t i = 0; i < 3; ++i) {
-    model()->AddURL(three, i, u"r", GURL("https://three.test/"));
+  const bookmarks::BookmarkNode* five = model()->AddFolder(
+      space_folder, space_folder->children().size(), u"five", &meta);
+  for (size_t i = 0; i < 5; ++i) {
+    model()->AddURL(five, i, u"r", GURL("https://five.test/"));
   }
   const bookmarks::BookmarkNode* nested = model()->AddFolder(
       space_folder, space_folder->children().size(), u"nested", &meta);
@@ -1658,7 +1698,7 @@ TEST_F(TangentSavedTabBridgeTest, MalformedSplitFoldersProjectAsFoldersUntouched
        bridge()->RowsForSpace(space_id_)) {
     EXPECT_FALSE(row.split_layout) << base::UTF16ToUTF8(row.title);
   }
-  for (const bookmarks::BookmarkNode* folder : {one, three, nested, unknown}) {
+  for (const bookmarks::BookmarkNode* folder : {one, five, nested, unknown}) {
     EXPECT_FALSE(bridge()->GetSavedSplit(space_id_, folder->uuid()));
     // Nothing a split mutator does touches a malformed folder.
     EXPECT_FALSE(bridge()->DissolveSavedSplit(space_id_, folder->uuid()));
@@ -1670,11 +1710,11 @@ TEST_F(TangentSavedTabBridgeTest, MalformedSplitFoldersProjectAsFoldersUntouched
         {NewUuid(), NewUuid()}));
   }
   EXPECT_EQ(one->children().size(), 1u);
-  EXPECT_EQ(three->children().size(), 3u);
+  EXPECT_EQ(five->children().size(), 5u);
   EXPECT_EQ(nested->children().size(), 2u);
   EXPECT_EQ(one->GetTitle(), u"one");
   std::string layout;
-  ASSERT_TRUE(three->GetMetaInfo(kSavedSplitLayoutKey, &layout));
+  ASSERT_TRUE(five->GetMetaInfo(kSavedSplitLayoutKey, &layout));
   EXPECT_EQ(layout, "side_by_side");
 }
 

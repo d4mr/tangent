@@ -72,6 +72,8 @@
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -1127,6 +1129,94 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   }
   EXPECT_TRUE(journal->entries().empty());
   ExpectCleanInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       SavedSplitsRestoreEveryPaneInOrder) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  auto* host = service_->SpaceHostBrowser(kFirstSpaceId);
+  ASSERT_TRUE(host);
+  auto* model = host->tab_strip_model();
+  auto* native = view_->transplant_controller();
+  TangentSavedTabsController controller(*view_);
+  const auto space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const workspace::ProfileKey profile(profile_key_);
+  const auto kept = AddTab(host, embedded_test_server()->GetURL("/kept"), true);
+  SelectTab(kept);
+  for (int count : {2, 3, 4}) {
+    SCOPED_TRACE(count);
+    const int start = model->count();
+    std::vector<int> indices;
+    std::vector<workspace::TabTarget> targets;
+    std::vector<base::Uuid> ids;
+    for (int i = 0; i < count; ++i) {
+      const auto id = AddTab(
+          host, embedded_test_server()->GetURL("/saved/" + std::to_string(i)),
+          false);
+      targets.push_back({profile, workspace::TabId(id)});
+      ids.push_back(base::Uuid::ParseLowercase(id));
+      indices.push_back(start + i);
+    }
+    const auto split_id = split_tabs::SplitTabId::GenerateNew();
+    model->RestoreSplit(split_id, indices, split_tabs::SplitTabVisualData());
+    ASSERT_TRUE(model->ContainsSplit(split_id));
+    SelectTab(targets.back().tab_id.value());
+    ASSERT_TRUE(controller.SaveSplit(targets.back(), std::nullopt));
+    const auto split = saved_->SavedSplitForTabId(space, ids.back());
+    ASSERT_TRUE(split);
+    ASSERT_EQ(split->TabIds(), ids);
+    const workspace::SavedTarget folder{
+        profile, workspace::SpaceId(kFirstSpaceId),
+        workspace::SavedId(split->folder_id.AsLowercaseString())};
+    auto last = folder;
+    last.saved_id =
+        workspace::SavedId(split->panes.back().saved_id.AsLowercaseString());
+    controller.Unload(folder);
+    ASSERT_TRUE(base::test::RunUntil([&] { return model->count() == start; }));
+    SelectTab(kept);
+    controller.SetSplitLayout(folder, workspace::SplitLayout::kStacked);
+    native->FailNextAttachmentReadBackForTesting();
+    controller.Activate(last);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(model->count(), start);
+    EXPECT_EQ(native->pane_count(), 1u);
+    EXPECT_TRUE(saved_->GetSavedSplit(space, split->folder_id));
+
+    controller.Activate(last);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return model->count() == start + count; }));
+    ASSERT_EQ(native->pane_count(), ids.size());
+    const auto restored = model->GetSplitForTab(start);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(model->GetSplitData(*restored)->visual_data()->split_layout(),
+              split_tabs::SplitTabLayout::kStacked);
+    for (int i = 0; i < count; ++i) {
+      EXPECT_EQ(model->GetSplitForTab(start + i), restored);
+      EXPECT_EQ(native->pane_contents(i), model->GetWebContentsAt(start + i));
+      EXPECT_EQ(TangentTabId::GetOrCreate(native->pane_contents(i)), ids[i]);
+    }
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
+              native->pane_contents(count - 1));
+    controller.Activate(folder);
+    EXPECT_EQ(model->count(), start + count);
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
+              native->pane_contents(count - 1));
+    controller.UnsaveSplit(folder);
+    EXPECT_FALSE(saved_->GetSavedSplit(space, split->folder_id));
+    EXPECT_TRUE(model->ContainsSplit(*restored));
+    ASSERT_TRUE(controller.SaveSplit(targets.front(), std::nullopt));
+    const auto again = controller.SavedSplitFolderOf(targets.back());
+    ASSERT_TRUE(again);
+    controller.SeparateSplit(*again, targets.back());
+    base::RunLoop().RunUntilIdle();
+    EXPECT_FALSE(model->ContainsSplit(*restored));
+    for (const auto& id : ids) {
+      EXPECT_TRUE(saved_->RowForTabId(space, id));
+      EXPECT_FALSE(saved_->SavedSplitForTabId(space, id));
+    }
+    ExpectCleanInvariants();
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,

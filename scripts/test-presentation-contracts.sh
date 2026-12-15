@@ -26,6 +26,7 @@ tests=(
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio
     TangentWorkspacePresentationTest.AWindowThatLostItsTabClearsItsUrlBar
     TangentRestoreBrowserTest.RestoresFourPanesWithoutDividingAnotherSplit
+    TangentRestoreBrowserTest.SavedSplitsRestoreEveryPaneInOrder
     TangentRestoreBrowserTest.FourPaneHistorySurvivesRestart
     TangentWorkspacePresentationTest.SplitEdgeDropsKeepFourLivePanes
     TangentWorkspacePresentationTest.SplitCreateRejectsPaneClaimedBySecondViewport

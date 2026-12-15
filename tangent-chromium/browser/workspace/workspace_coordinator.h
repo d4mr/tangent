@@ -439,7 +439,9 @@ struct SavedSplitPresentation {
     TabId tab_id;
     std::string url;
   };
-  std::array<Pane, 2> panes;
+  bool IsValid() const;
+
+  std::vector<Pane> panes;
   SplitLayout layout = SplitLayout::kSideBySide;
   double ratio = 0.5;
   int active_pane = 0;
@@ -605,7 +607,7 @@ public:
                        const std::vector<TabId> &excluded_tabs) = 0;
   // Presents a saved split: materializes each pane whose tab is not live
   // (restored with its saved TangentTabId), forms the host split with the
-  // saved layout and ratio unless the two tabs already form one, and
+  // saved layout and ratio unless all tabs already form one, and
   // attaches it. Reports the tabs it opened and whether it formed the
   // split. On failure every tab it opened is closed, any split it formed is
   // gone, and the previous presentation is restored (read back).
@@ -1096,9 +1098,9 @@ public:
   void OpenUrlReplacingOtherPane(ViewportId viewport_id, TabTarget source,
                                  std::string url,
                                  TabSelectionCallback callback = {});
-  // Saved split activation: one transaction loads both rows, forms
-  // the split with the saved shape and shows it. Refused while another
-  // viewport shows either pane.
+  // Saved split activation: one transaction loads all rows, forms the split
+  // with the saved shape and shows it. Refused while another viewport shows any
+  // pane.
   void PresentSavedSplit(ViewportId viewport_id, ProfileKey profile_key,
                          SavedSplitPresentation saved,
                          TabSelectionCallback callback = {});

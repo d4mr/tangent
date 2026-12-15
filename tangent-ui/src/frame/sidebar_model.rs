@@ -57,8 +57,8 @@ pub(crate) struct SavedEntry {
 /// A saved split's panes and how its tile reads.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SavedSplitEntry {
-    /// Its two rows, in pane order.
-    pub panes: [Entry; 2],
+    /// All saved rows in pane order.
+    pub panes: Vec<Entry>,
     pub stacked: bool,
     /// The folder's own icon (the space icon grammar), empty for none.
     pub icon: String,
@@ -208,7 +208,7 @@ impl SidebarModel {
                 .map(|row| match row.split {
                     Some(split) => {
                         let folder = &state.saved_tabs[row.index];
-                        let panes = split.panes.map(saved);
+                        let panes: Vec<_> = split.panes.iter().copied().map(saved).collect();
                         let entry = Entry {
                             title: state.saved_split_title(folder, &split),
                             active: panes.iter().any(|pane| pane.active),

@@ -177,12 +177,11 @@ void PresentSplitCopies(const std::string& viewport_id,
                         const GURL& first,
                         const GURL& second) {
   workspace::SavedSplitPresentation split;
-  split.panes[0] = {
-      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
-      first.spec()};
-  split.panes[1] = {
-      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
-      second.spec()};
+  for (const GURL* url : {&first, &second}) {
+    split.panes.push_back(
+        {workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+         url->spec()});
+  }
   split.active_pane = 1;
   TangentWorkspaceService::GetInstance()->PresentSavedSplit(
       viewport_id, profile, std::move(split));
@@ -1229,7 +1228,7 @@ bool TangentContextMenus::ShowSplitContextMenu(
     menu->AddSeparator(ui::NORMAL_SEPARATOR);
     menu->AddItem(kSplitMenuUnsave, u"Unsave Split");
     AddSavedSplitItems(*menu, *menu_target_split_folder_);
-  } else if (pair) {
+  } else {
     menu->AddSeparator(ui::NORMAL_SEPARATOR);
     menu->AddItem(kSplitMenuSave, u"Save Split");
   }
@@ -1301,7 +1300,9 @@ void TangentContextMenus::ShowSavedSplitContextMenu(
   menu->AddItem(kSplitMenuUnsave, u"Unsave Split");
   AddSavedSplitItems(*menu, folder);
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
-  menu->AddItem(kSplitMenuCopyBothLinks, u"Copy Both Links");
+  menu->AddItem(kSplitMenuCopyBothLinks, split->panes.size() == 2
+                                             ? u"Copy Both Links"
+                                             : u"Copy All Links");
   menu->AddSeparator(ui::NORMAL_SEPARATOR);
   menu->AddItem(kSplitMenuRemove, u"Remove Split");
   RunContextMenu(std::move(menu));
