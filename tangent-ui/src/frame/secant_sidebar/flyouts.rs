@@ -25,7 +25,7 @@ struct Hover {
 
 #[derive(Clone, Default, PartialEq)]
 struct Anchors {
-    cover: f32,
+    cover: Option<f32>,
     trigger: Option<[f32; 4]>,
     tray: Option<[f32; 4]>,
     link: Option<[f32; 4]>,
@@ -107,9 +107,11 @@ pub(crate) fn follow_layout(ui: &mut Ui) {
         .flatten();
     let cover = match (tray, ui.rect_of_key("space-sheet")) {
         (Some([_, bottom, _, _]), Some([_, y, _, h])) if count > 0 => {
-            (y + h - (bottom - recent_height(count, bottom))).max(0.0)
+            // A tall media or update card can occupy the entire covered area.
+            // Keep fading that slot even when no tab is underneath the files.
+            Some((y + h - (bottom - recent_height(count, bottom))).max(0.0))
         }
-        _ => 0.0,
+        _ => None,
     };
     let anchors = Anchors {
         cover,
@@ -202,13 +204,13 @@ fn recent_height(count: usize, bottom: f32) -> f32 {
 /// grain, and the footer remain in place throughout the transition.
 pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Option<El>) {
     let anchors = cx.read::<Anchors>();
-    if anchors.cover <= 0.0 {
+    let Some(covered) = anchors.cover else {
         return (sheet, media);
-    }
+    };
     let hover = cx.read::<Hover>();
     let showing = hover.open && hover.target == Some(Trigger::Downloads);
     let strength = if showing { 1.0 } else { 0.0 };
-    let mask = OpacityMask::bottom(anchors.cover, 104.0).strength(strength);
+    let mask = OpacityMask::bottom(covered, 104.0).strength(strength);
     // Let the departing files clear the tab titles before the titles return.
     let fade = if showing || cx.reduced_motion() {
         Spring::new(0.15, 0.0)
