@@ -192,10 +192,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OpenLinkInProfileContextMenuIsUnreachable) {
   base::RunLoop().RunUntilIdle();
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Context Menu Target",
-                                          /*icon_index=*/0,
-                                          /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Context Menu Target", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *secondary = profile_created.Get();
   ASSERT_NE(secondary, nullptr);
   ProfileAttributesEntry *entry =

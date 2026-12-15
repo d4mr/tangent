@@ -342,10 +342,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // the original two-window test would miss. Bind both host kinds for a
   // second loaded durable profile and require the same owning-view route.
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Host Observation Scope",
-                                          /*icon_index=*/0,
-                                          /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Host Observation Scope", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *secondary_profile = profile_created.Get();
   ASSERT_NE(secondary_profile, nullptr);
   const std::string secondary_profile_key =
@@ -547,10 +546,9 @@ IN_PROC_BROWSER_TEST_F(
   SelectSpace(primary_space_id);
 
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Saved Projection Scope",
-                                          /*icon_index=*/0,
-                                          /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Saved Projection Scope", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *secondary_profile = profile_created.Get();
   ASSERT_NE(secondary_profile, nullptr);
   const std::string secondary_profile_key =

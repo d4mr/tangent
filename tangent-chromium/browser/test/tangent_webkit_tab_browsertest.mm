@@ -29,6 +29,7 @@
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -226,9 +227,9 @@ class TangentWebKitTabTest : public TangentBrowserTestBase {
 
   Profile* CreateProfile(const std::u16string& name) {
     base::test::TestFuture<Profile*> created;
-    ProfileManager::CreateMultiProfileAsync(name, /*icon_index=*/0,
-                                            /*is_hidden=*/false,
-                                            created.GetCallback());
+    ProfileManager::CreateMultiProfileAsync(
+        name, profiles::GetPlaceholderAvatarIndex(),
+        /*is_hidden=*/false, created.GetCallback());
     return created.Get();
   }
 

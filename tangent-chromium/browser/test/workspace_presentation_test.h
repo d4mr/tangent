@@ -68,6 +68,7 @@
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
@@ -353,9 +354,9 @@ protected:
 
   Profile *CreateProfile(const std::u16string &name) {
     base::test::TestFuture<Profile *> created;
-    ProfileManager::CreateMultiProfileAsync(name, /*icon_index=*/0,
-                                            /*is_hidden=*/false,
-                                            created.GetCallback());
+    ProfileManager::CreateMultiProfileAsync(
+        name, profiles::GetPlaceholderAvatarIndex(),
+        /*is_hidden=*/false, created.GetCallback());
     return created.Get();
   }
 

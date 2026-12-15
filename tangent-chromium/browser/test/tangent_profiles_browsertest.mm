@@ -103,9 +103,9 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_EQ(second_view->transplant_controller()->pane_count(), 0u);
 
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Rebind Receipts", /*icon_index=*/0,
-                                          /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Rebind Receipts", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *new_profile = profile_created.Get();
   ASSERT_NE(new_profile, nullptr);
   const std::string new_profile_key = new_profile->GetBaseName().AsUTF8Unsafe();
@@ -187,9 +187,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectSpace(space_id);
 
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Rebind Move", /*icon_index=*/0,
-                                          /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Rebind Move", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *new_profile = profile_created.Get();
   ASSERT_NE(new_profile, nullptr);
 
@@ -442,9 +442,9 @@ IN_PROC_BROWSER_TEST_F(
   ExpectLanding(space_id, old_host);
 
   base::test::TestFuture<Profile *> profile_created;
-  ProfileManager::CreateMultiProfileAsync(u"Rebind Unverified",
-                                          /*icon_index=*/0, /*is_hidden=*/false,
-                                          profile_created.GetCallback());
+  ProfileManager::CreateMultiProfileAsync(
+      u"Rebind Unverified", profiles::GetPlaceholderAvatarIndex(),
+      /*is_hidden=*/false, profile_created.GetCallback());
   Profile *new_profile = profile_created.Get();
   ASSERT_NE(new_profile, nullptr);
 
