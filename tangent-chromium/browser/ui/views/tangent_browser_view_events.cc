@@ -211,10 +211,20 @@ void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
-  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
-  const std::string* space_id = event.FindString("space_id");
-  if (target && space_id) {
-    HandleTabMovedToSpace(std::move(*target), *space_id);
+  const auto* source = event.FindString("source_space_id");
+  const auto* destination = event.FindString("space_id");
+  const auto* profile = event.FindString("destination_profile");
+  const auto* row = event.FindDict("row");
+  if (!source || !destination || !profile || !row) {
+    return;
+  }
+  base::ListValue rows;
+  rows.Append(row->Clone());
+  auto targets = ParseSidebarTargets(*source, rows);
+  if (targets.size() == 1) {
+    TangentWorkspaceService::GetInstance()->MoveTabSelection(
+        viewport_id_, *source, *destination, std::move(targets),
+        workspace::ProfileKey(*profile));
   }
 }
 
@@ -1181,6 +1191,15 @@ content::WebContents* TangentBrowserView::NavTargetContents(
     }
   }
   return nullptr;
+}
+
+void TangentBrowserView::OnEventNavHistory(const base::DictValue& event) {
+  // Native tracking runs a nested loop. Enter it after Secant dispatch.
+  if (ParseTabTarget(event) && NavTargetContents(event)) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&TangentContextMenus::ShowBackHistory,
+                                  context_menus_->GetWeakPtr(), event.Clone()));
+  }
 }
 
 void TangentBrowserView::OnEventNavBack(const base::DictValue& event) {

@@ -3,7 +3,147 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+
 namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OverviewMovesPinnedAndOpenTabsByProfile) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const auto src = base::Uuid::GenerateRandomV4();
+  const auto dst = base::Uuid::GenerateRandomV4();
+  const auto here = src.AsLowercaseString();
+  const auto there = dst.AsLowercaseString();
+  auto* source = AddBoundSpace(here);
+  auto* profile = CreateProfile(u"Drop destination");
+  ASSERT_TRUE(source && profile);
+  const auto key = profile->GetBaseName().AsUTF8Unsafe();
+  base::test::TestFuture<Status> created;
+  service_->CreateDetachedSpace(there, key, "Empty", "", created.GetCallback());
+  ASSERT_EQ(created.Get(), Status::kOk);
+  auto* old_bridge = TangentSavedTabBridge::GetForProfile(source->GetProfile());
+  auto* new_bridge = TangentSavedTabBridge::GetForProfile(profile);
+  ASSERT_TRUE(old_bridge && new_bridge);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return old_bridge->ready() && new_bridge->ready();
+  }));
+
+  const auto url = embedded_test_server()->GetURL("/title1.html");
+  const auto tab = AddTab(source, true, embedded_test_server()->GetURL("/title2.html"));
+  auto* page = source->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::NavigateToURL(page, url));
+  ASSERT_TRUE(content::ExecJs(page, "sessionStorage.setItem('private', 'old')"));
+  const auto other = AddTab(source, false);
+  SelectSpace(here);
+  SelectTab(tab);
+  const auto pinned = old_bridge->AddRow(src, "Source", url, u"Pinned",
+      std::nullopt, base::Uuid::GenerateRandomV4());
+  ASSERT_TRUE(pinned);
+
+  auto drop = [&](std::string kind, base::DictValue target,
+                  std::string destination_profile) {
+    base::DictValue event;
+    event.Set("type", "tab_moved_to_space");
+    event.Set("source_space_id", here);
+    event.Set("space_id", there);
+    event.Set("destination_profile", destination_profile);
+    base::DictValue row;
+    row.Set("kind", kind);
+    row.Set("target", std::move(target));
+    event.Set("row", std::move(row));
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+  drop("live", TabTargetJson(tab), profile_key_);
+  EXPECT_EQ(service_->Resolve(TabTarget(tab)).contents, page);
+  EXPECT_FALSE(service_->SpaceHostBrowser(there));
+
+  drop("live", TabTargetJson(tab), key);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* host = service_->SpaceHostBrowser(there);
+    return host && host->tab_strip_model()->count() == 1 &&
+           !service_->Resolve(TabTarget(tab));
+  }));
+  auto* target = service_->SpaceHostBrowser(there);
+  auto* reopened = target->tab_strip_model()->GetWebContentsAt(0);
+  ASSERT_TRUE(content::WaitForLoadStop(reopened));
+  EXPECT_EQ(reopened->GetBrowserContext(), profile);
+  EXPECT_EQ(reopened->GetLastCommittedURL(), url);
+  EXPECT_FALSE(reopened->GetController().CanGoBack());
+  EXPECT_EQ(true, content::EvalJs(reopened, "sessionStorage.getItem('private') === null"));
+  EXPECT_EQ(service_->Resolve(TabTarget(other)).host, source);
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), here);
+
+  drop("saved", SavedTargetJson(here, pinned->AsLowercaseString()), key);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !old_bridge->RowForSavedId(src, *pinned) &&
+           new_bridge->RowsForSpace(dst).size() == 1;
+  }));
+  EXPECT_EQ(new_bridge->RowsForSpace(dst).front().url, url);
+  EXPECT_EQ(target->tab_strip_model()->count(), 1);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OverviewMovesSingleDisplayedTabToEmptySpace) {
+  const auto source = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto destination = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(source);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true);
+  const auto sibling = AddTab(host, false);
+  SelectSpace(source);
+  SelectTab(tab);
+  auto* original = service_->Resolve(TabTarget(tab)).contents.get();
+  base::test::TestFuture<Status> created;
+  service_->CreateDetachedSpace(destination, profile_key_, "Empty", "",
+                                created.GetCallback());
+  ASSERT_EQ(created.Get(), Status::kOk);
+  service_->MoveTabSelection(view_->viewport_id(), source, destination,
+                             {TabTarget(tab)}, workspace::ProfileKey(profile_key_));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->Resolve(TabTarget(tab)).space_id == workspace::SpaceId(destination);
+  }));
+  EXPECT_EQ(service_->Resolve(TabTarget(tab)).contents, original);
+  EXPECT_EQ(service_->Resolve(TabTarget(sibling)).host, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       BackHistoryChoosesExactEntryAndRejectsStaleMenu) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const GURL first("data:text/html,<title>First</title>");
+  const auto tab = AddTab(host, true, first);
+  auto* page = host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::NavigateToURL(page, GURL("data:text/html,second")));
+  ASSERT_TRUE(content::NavigateToURL(page, GURL("data:text/html,third")));
+  const auto other = AddTab(host, false);
+  SelectSpace(space);
+  SelectTab(tab);
+  TangentContextMenus menus(*view_);
+  base::DictValue event;
+  event.Set("target", TabTargetJson(tab));
+  auto menu = menus.BuildBackHistory(event);
+  ASSERT_TRUE(menu);
+  ASSERT_EQ(menu->GetItemCount(), 2u);
+  EXPECT_EQ(menu->GetLabelAt(1), u"First");
+  SelectTab(other);
+  menu->ActivatedAt(1);
+  EXPECT_EQ(page->GetController().GetLastCommittedEntryIndex(), 2);
+  EXPECT_FALSE(menus.BuildBackHistory(event));
+  SelectTab(tab);
+  menu = menus.BuildBackHistory(event);
+  ASSERT_TRUE(menu);
+  menu->ActivatedAt(1);
+  ASSERT_TRUE(base::test::RunUntil([&] { return page->GetLastCommittedURL() == first; }));
+  EXPECT_EQ(page->GetController().GetLastCommittedEntryIndex(), 0);
+  EXPECT_TRUE(service_->Resolve(TabTarget(other)));
+  ExpectSystemInvariants();
+}
+
 
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,

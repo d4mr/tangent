@@ -1039,6 +1039,8 @@ pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
 #[derive(Clone, Debug)]
 pub struct LibraryState {
     pub section: LibrarySection,
+    /// Section under the full-window Spaces overview.
+    pub return_section: LibrarySection,
     open: bool,
     clock: crate::frame::anim::AnimClock,
     from_width: f32,
@@ -1052,6 +1054,11 @@ impl LibraryState {
         clock.start();
         Self {
             section,
+            return_section: match previous.filter(|lib| lib.is_open()) {
+                Some(lib) if lib.section == LibrarySection::Spaces => lib.return_section,
+                Some(lib) => lib.section,
+                None => LibrarySection::Downloads,
+            },
             open: true,
             clock,
             from_width: width,

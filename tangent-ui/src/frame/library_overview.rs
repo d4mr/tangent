@@ -11,14 +11,14 @@
 //!
 //! Columns show what the sidebar shows for that space — favourites, saved
 //! rows, open tabs — in the space's colours. Pressing a row goes to it;
-//! pressing a column's header goes to the space. A tab dragged onto another
-//! column of its profile moves there; any other column simply doesn't light
-//! (a page cannot change profiles).
+//! pressing a column's header goes to the space. A drag carries the exact
+//! saved or live target. Across profiles only the URL reopens.
 //!
 //! Keyboard: ←→ pick a column, ↑↓ a row in it, Enter goes, ⎋ closes.
 
 use super::anim::{LAYOUT_SPRING, Spring, SpringConfig};
 use super::*;
+use crate::host_event::TabMenuTarget;
 use crate::state::{LibrarySection, SavedTarget, Space, TabTarget};
 use uuid::Uuid;
 
@@ -27,8 +27,7 @@ use uuid::Uuid;
 pub(crate) enum OverviewEvent {
     /// Go to `space` and show `item` there, then close the Library.
     Go { space: Uuid, item: Option<OverviewItem> },
-    /// Move a live tab to another space of its profile.
-    MoveTab { target: TabTarget, space: Uuid },
+    MoveTab { source: Uuid, row: TabMenuTarget, space: Uuid, profile: String },
     /// Start the create-space draft (the bottom bar's + path).
     NewSpace,
 }
@@ -76,6 +75,7 @@ struct Entry {
     title: String,
     favicon: Option<crate::state::Png>,
     item: Option<OverviewItem>,
+    movable: bool,
     folder: bool,
     active: bool,
 }
@@ -113,6 +113,7 @@ pub(crate) struct OverviewRowProjection {
     pub title: String,
     pub favicon: Option<crate::state::Png>,
     pub item: Option<OverviewItem>,
+    pub movable: bool,
     pub folder: bool,
     pub active: bool,
 }
@@ -154,7 +155,7 @@ impl SpacesOverviewState {
                     rows: column
                         .rows
                         .into_iter()
-                        .map(|row| OverviewRowProjection { title: row.title, favicon: row.favicon, item: row.item, folder: row.folder, active: row.active })
+                        .map(|row| OverviewRowProjection { title: row.title, favicon: row.favicon, item: row.item, movable: row.movable, folder: row.folder, active: row.active })
                         .collect(),
                 }
             })
@@ -232,6 +233,7 @@ impl SpacesOverviewState {
             title: saved.title.clone(),
             favicon: saved.favicon_png.clone(),
             item: (!folder).then(|| OverviewItem::Saved(saved.target())),
+            movable: !folder && !saved.is_favorite,
             folder,
             active: crate::state::saved_row_is_active(saved, active_tab),
         };
@@ -257,6 +259,7 @@ impl SpacesOverviewState {
                                 // row, which the host opens as the split.
                                 Some(split) => Entry {
                                     title: state.saved_split_title(&state.saved_tabs[row.index], &split),
+                                    movable: false,
                                     ..saved_entry(&state.saved_tabs[split.panes[0]], false)
                                 },
                                 None => saved_entry(&state.saved_tabs[row.index], row.is_folder),
@@ -268,6 +271,7 @@ impl SpacesOverviewState {
                     title: if tab.title.is_empty() { tab.url.clone() } else { tab.title.clone() },
                     favicon: tab.favicon_png.clone(),
                     item: Some(OverviewItem::Tab(tab.key.clone())),
+                    movable: tab.split_group == 0 && !tab.in_other_window,
                     folder: false,
                     active: active_tab == Some(&tab.key),
                 }));

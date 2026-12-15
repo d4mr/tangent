@@ -699,14 +699,15 @@ void WorkspaceCoordinator::ReconcileExternalSavedRowMove(
 void WorkspaceCoordinator::MoveTabSelection(ViewportId viewport_id,
                                             SpaceId source,
                                             SpaceId destination,
-                                            std::vector<SidebarTabTarget> rows) {
+                                            std::vector<SidebarTabTarget> rows,
+                                            std::optional<ProfileKey> overview_profile) {
   const ViewportId viewport_scope = viewport_id;
   const SpaceId source_scope = source;
   const SpaceId destination_scope = destination;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceMoveTabSelection,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(source), std::move(destination),
-                         std::move(rows)),
+                         std::move(rows), overview_profile),
           source_scope, viewport_scope, /*serialize_rebind=*/false,
           destination_scope);
 }
@@ -3338,7 +3339,7 @@ bool WorkspaceCoordinator::RunPresentationTransaction(
     const ViewportId &viewport_id,
     base::OnceCallback<PresentationReplaceResult()> effect,
     StagePresentationCallback stage, UndoPresentationCallback undo,
-    const char *reason) {
+    const char *reason, base::OnceCallback<bool()> before_commit) {
   const SpaceRecord *prior_space = state_.CommittedSpace(viewport_id);
   const std::optional<HostHandle> prior_host =
       prior_space ? prior_space->host : std::nullopt;
@@ -3376,13 +3377,15 @@ bool WorkspaceCoordinator::RunPresentationTransaction(
   const Status staged =
       stage ? std::move(stage).Run(candidate, presentation)
             : candidate.SetDisplayedPresentation(viewport_id, presentation);
-  if (staged != Status::kOk ||
-      (replaced.displayed_split && replaced.displayed_tab) ||
-      !AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
+  const bool attached = staged == Status::kOk &&
+      !(replaced.displayed_split && replaced.displayed_tab) &&
+      AttachPeekOverlaysForCandidate(candidate, {viewport_id});
+  if (!attached || (before_commit && !std::move(before_commit).Run())) {
     LOG(ERROR) << "tangent-diag: " << reason << " failed for viewport "
                << viewport_id.value() << ": "
                << (staged != Status::kOk
                        ? "the authority refused the attached presentation"
+                   : attached ? "the final durable mutation failed"
                    : replaced.displayed_split && replaced.displayed_tab
                        ? "the backend reported both a split and a tab"
                        : "its Peeks could not be re-attached")
@@ -3866,20 +3869,25 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
     ViewportId viewport_id,
     SpaceId source_id,
     SpaceId destination_id,
-    std::vector<SidebarTabTarget> rows) {
+    std::vector<SidebarTabTarget> rows,
+    std::optional<ProfileKey> overview_profile) {
   const auto* viewport = state_.FindViewport(viewport_id);
-  const auto* source = state_.CommittedSpace(viewport_id);
+  const auto* source = state_.FindSpace(source_id);
   const auto* destination = state_.FindSpace(destination_id);
-  if (!viewport || viewport->pending || !source || source->id != source_id ||
-      !source->host || !destination || !destination->host ||
+  if (!viewport || viewport->pending || viewport->sealed_ephemeral || !source ||
+      !destination || !destination->host || rows.empty() ||
       destination->id == source_id || source->ephemeral_owner ||
       destination->ephemeral_owner ||
-      source->profile_key != destination->profile_key || rows.size() < 2) {
+      (overview_profile ? (rows.size() != 1 ||
+                           *overview_profile != destination->profile_key)
+                        : (source != state_.CommittedSpace(viewport_id) ||
+                           source->profile_key != destination->profile_key))) {
     return;
   }
 
   const ProfileKey profile = source->profile_key;
-  const HostHandle host = *source->host;
+  const ProfileKey target_profile = destination->profile_key;
+  const bool reopen = profile != target_profile;
   const auto prior = viewport->displayed;
   std::vector<SelectionTabMoveResolution> plan;
   std::set<TabId> seen;
@@ -3891,7 +3899,8 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
       return;
     }
     const auto* claimant = state_.DisplayingViewport(profile, tab->tab_id);
-    if (claimant && claimant->id != viewport_id) {
+    if (claimant && (claimant->id != viewport_id || !source->host ||
+                     source != state_.CommittedSpace(viewport_id))) {
       return;
     }
     replace_displayed |= claimant != nullptr;
@@ -3901,11 +3910,20 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
     return;
   }
 
+  if (reopen && !favorite_backend_->BeginProjectionSuppression(target_profile)) {
+    favorite_backend_->EndProjectionSuppression(profile);
+    return;
+  }
+  std::optional<ProfileTabMoveReceipt> transfer;
+  const auto finish = [&]() {
+    return !transfer || !transfer->remove_original_row ||
+           std::move(transfer->remove_original_row).Run();
+  };
   using MoveReceipt =
       std::variant<SavedRowSpaceMoveReceipt, SavedSpaceLiveMoveReceipt>;
   std::vector<MoveReceipt> receipts;
   const auto replay = [&]() {
-    bool restored = true;
+    bool restored = !transfer || std::move(transfer->undo).Run();
     for (const auto& receipt : base::Reversed(receipts)) {
       if (const auto* saved = std::get_if<SavedRowSpaceMoveReceipt>(&receipt)) {
         restored = favorite_backend_->UndoSavedRowMove(*saved) && restored;
@@ -3921,6 +3939,11 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
     return restored;
   };
   const auto move = [&]() {
+    if (reopen) {
+      transfer = favorite_backend_->ReopenInProfile(*source, *destination,
+                                                    plan.front());
+      return transfer.has_value();
+    }
     for (const auto& tab : plan) {
       if (tab.saved_id) {
         auto durable = favorite_backend_->MoveSavedRowBetweenSpaces(
@@ -3943,6 +3966,7 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
     return true;
   };
   if (replace_displayed) {
+    const HostHandle host = *source->host;
     const auto restore = [&]() {
       const bool restored = replay();
       return RestorePresentationReceipt(viewport_id, host, profile, prior) &&
@@ -3972,10 +3996,17 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
               return (*run)();
             },
             base::Unretained(&restore)),
-        "move tab selection");
+        "move tab selection",
+        base::BindOnce([](const decltype(finish)* run) { return (*run)(); },
+                       base::Unretained(&finish)));
     PublishIfChanged();
-  } else if (!move()) {
+  } else if (!move() || !finish()) {
     replay();
+  }
+  // Destroy the retired source under the same observation barrier.
+  transfer.reset();
+  if (reopen) {
+    favorite_backend_->EndProjectionSuppression(target_profile);
   }
   favorite_backend_->EndProjectionSuppression(profile);
   favorite_backend_->SyncSavedTabs(profile);

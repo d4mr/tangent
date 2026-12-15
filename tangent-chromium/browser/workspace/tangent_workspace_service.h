@@ -390,7 +390,9 @@ public:
   void MoveTabSelection(const std::string& viewport_id,
                         const std::string& source_space_id,
                         const std::string& destination_space_id,
-                        std::vector<workspace::SidebarTabTarget> rows);
+                        std::vector<workspace::SidebarTabTarget> rows,
+                        std::optional<workspace::ProfileKey> overview_profile =
+                            std::nullopt);
   std::optional<workspace::ExternalSavedRowMoveOutcome>
   TryMoveTabBetweenSpacesSynchronously(const std::string &source_space_id,
                                        const std::string &target_space_id,

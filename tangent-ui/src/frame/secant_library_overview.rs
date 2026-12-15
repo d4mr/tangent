@@ -9,6 +9,7 @@ use secant::prelude::*;
 use secant::theme::Theme;
 use secant_kit::chrome::{OverviewPick, overview_column, overview_row, spaces_overview};
 
+use crate::host_event::TabMenuTarget;
 use super::library::LibraryPress;
 use super::library_overview::{OverviewColumnProjection, OverviewEvent, OverviewItem, OverviewProjection};
 use super::secant_sidebar::{Host, RootRequest};
@@ -28,8 +29,7 @@ fn picked(column: &OverviewColumnProjection, pick: Option<OverviewPick>) -> Opti
 /// The overview at `width` by `height` (the window's), from the rail's edge.
 pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, width: f32, height: f32) -> El {
     let stage = Theme::resolve(model.stage);
-    let columns = Rc::new(model.columns.clone());
-    let refined = super::secant_feedback::is_after();
+    let columns = &model.columns;
     let mut overview = spaces_overview(&stage, "spaces-overview")
         .open(model.wanted)
         .refined(true)
@@ -37,7 +37,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         .from_width(model.panel_width.max(0.0));
     for spec in columns.iter() {
         let theme = Theme::resolve(spec.theme);
-        let mut column = overview_column(&theme, spec.name.clone()).profile(spec.profile.clone()).current(spec.current);
+        let mut column = overview_column(&theme, spec.name.clone()).space_id(spec.id.to_string()).profile(spec.profile.clone()).current(spec.current);
         if let Some(icon) = &spec.icon {
             column = column.icon(icon.clone());
         }
@@ -46,13 +46,29 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
             if let Some(bitmap) = entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
                 row = row.favicon(&bitmap);
             }
+            if entry.movable {
+                let source = spec.id;
+                let target = match &entry.item {
+                    Some(OverviewItem::Tab(tab)) => TabMenuTarget::Live { target: tab.clone() },
+                    Some(OverviewItem::Saved(saved)) => TabMenuTarget::Saved { target: saved.clone() },
+                    None => continue,
+                };
+                let moved = host.clone();
+                row = row.on_move_to(move |_, id, profile| {
+                    if let Ok(space) = uuid::Uuid::parse_str(id) {
+                        moved.request(RootRequest::Overview(OverviewEvent::MoveTab {
+                            source, row: target.clone(), space, profile: profile.into(),
+                        }));
+                    }
+                });
+            }
             column = if index < spec.saved_count { column.saved(row) } else { column.tab(row) };
         }
         overview = overview.column(column);
     }
     let ask = |event: OverviewEvent, host: &Rc<Host>| host.request(RootRequest::Overview(event));
     let (go, go_columns) = (host.clone(), columns.clone());
-    let (moved, moved_columns) = (host.clone(), columns);
+    let back = host.clone();
     let (new_space, close) = (host.clone(), host.clone());
     overview
         .on_go(move |_, index, pick| {
@@ -60,14 +76,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
                 ask(OverviewEvent::Go { space: column.id, item: picked(column, pick) }, &go);
             }
         })
-        .on_move(move |_, from, tab, to| {
-            let (Some(column), Some(target)) = (moved_columns.get(from), moved_columns.get(to)) else {
-                return;
-            };
-            if let Some(OverviewItem::Tab(tab)) = picked(column, Some(OverviewPick::Tab(tab))) {
-                ask(OverviewEvent::MoveTab { target: tab, space: target.id }, &moved);
-            }
-        })
+        .on_back(move |_| back.request(RootRequest::Library(LibraryPress::BackFromSpaces)))
         .on_new_space(move |_| ask(OverviewEvent::NewSpace, &new_space))
         .on_close(move |_| close.request(RootRequest::Library(LibraryPress::Key("escape".to_string(), false))))
         .build(cx)
@@ -75,4 +84,65 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         .top(0.0)
         // A press on the stage leaves the keyboard where it is.
         .press_keeps_focus()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{HostBridge, behaviour_gate::sidebar_seed, test_frame};
+    use crate::state::LibrarySection;
+    use secant::Input;
+
+    #[test]
+    fn overview_waits_for_release_and_routes_pins_and_tabs_between_profiles() {
+        let (mut frame, state) = test_frame::mount(sidebar_seed);
+        frame.open_library(LibrarySection::Media);
+        frame.sidebar.set_library_section(LibrarySection::Spaces);
+        let mut model = frame.spaces_overview.projection(true).unwrap();
+        let home = model.columns[1].id;
+        model.columns[1].profile = "Profile 1".into();
+        let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
+        let panel = host.clone();
+        let mut ui = Ui::new(model.stage, move |cx| element(cx, &model, &panel, 1100., 780.));
+        ui.set_reduced_motion(true);
+        ui.frame(1100., 780., 0.);
+        let send = |ui: &mut Ui, input| {
+            ui.input(input);
+            ui.frame(1100., 780., 0.016);
+        };
+        let [left, top, w, h] = ui.rect_of_key("column-1").unwrap();
+        let (tx, ty) = (left + w / 2., top + h * 0.75);
+        for (name, saved) in [("Notes", true), ("Alpha", false)] {
+            let (x, y) = ui.find_label(name).unwrap();
+            send(&mut ui, Input::PointerDown { x, y });
+            assert!(host.take_requests().is_empty(), "opened {name} on down");
+            send(&mut ui, Input::PointerMove { x: x + 18., y });
+            send(&mut ui, Input::PointerMove { x: tx, y: ty });
+            assert!(host.take_requests().is_empty());
+            send(&mut ui, Input::PointerUp { x: tx, y: ty });
+            let requests = host.take_requests();
+            let [RootRequest::Overview(OverviewEvent::MoveTab { source, row, space, profile })] = &requests[..] else {
+                panic!("unexpected drop for {name}: {requests:?}");
+            };
+            assert_eq!((*source, *space, profile.as_str()), (test_frame::SPACE, home, "Profile 1"));
+            assert_eq!(matches!(row, TabMenuTarget::Saved { .. }), saved);
+            send(&mut ui, Input::PointerDown { x, y });
+            send(&mut ui, Input::PointerMove { x: tx, y: ty });
+            send(&mut ui, Input::PointerUp { x, y });
+            assert!(host.take_requests().is_empty(), "cancel opened {name}");
+            send(&mut ui, Input::PointerDown { x, y });
+            assert!(host.take_requests().is_empty());
+            send(&mut ui, Input::PointerUp { x, y });
+            assert!(matches!(host.take_requests()[..], [RootRequest::Overview(OverviewEvent::Go { .. })]));
+        }
+        let (x, y) = ui.find_label("Back").unwrap();
+        send(&mut ui, Input::PointerDown { x, y });
+        send(&mut ui, Input::PointerUp { x, y });
+        frame.run_root_requests(host.take_requests());
+        let state = state.borrow();
+        let lib = state.library.as_ref().unwrap();
+        assert!(lib.is_open());
+        assert_eq!(lib.section, LibrarySection::Media);
+        assert!(!test_frame::take_events().iter().any(|e| e.contains("downloads_closed")));
+    }
 }

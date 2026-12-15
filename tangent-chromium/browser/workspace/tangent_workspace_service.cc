@@ -1491,28 +1491,33 @@ void TangentWorkspaceService::MoveTabSelection(
     const std::string& viewport_id,
     const std::string& source_space_id,
     const std::string& destination_space_id,
-    std::vector<workspace::SidebarTabTarget> rows) {
+    std::vector<workspace::SidebarTabTarget> rows,
+    std::optional<ProfileKey> overview_profile) {
   const auto source = FindSpace(source_space_id);
   const auto destination = FindSpace(destination_space_id);
   if (!source || !destination || source->ephemeral_owner ||
       destination->ephemeral_owner ||
-      source->profile_key != destination->profile_key ||
-      CommittedSpaceId(viewport_id) != source_space_id) {
+      source->id == destination->id || rows.empty() ||
+      (overview_profile ? (rows.size() != 1 ||
+                           *overview_profile != destination->profile_key)
+                        : (source->profile_key != destination->profile_key ||
+                           CommittedSpaceId(viewport_id) != source_space_id))) {
     return;
   }
   EnsureSpaceHost(
       destination_space_id,
       base::BindOnce(
           [](ViewportId viewport, SpaceId source, SpaceId destination,
-             std::vector<workspace::SidebarTabTarget> rows, Status status) {
+             std::vector<workspace::SidebarTabTarget> rows,
+             std::optional<ProfileKey> overview_profile, Status status) {
             if (status == Status::kOk) {
               GetInstance()->coordinator_->MoveTabSelection(
                   std::move(viewport), std::move(source),
-                  std::move(destination), std::move(rows));
+                  std::move(destination), std::move(rows), overview_profile);
             }
           },
           ViewportId(viewport_id), SpaceId(source_space_id),
-          SpaceId(destination_space_id), std::move(rows)));
+          SpaceId(destination_space_id), std::move(rows), overview_profile));
 }
 
 std::optional<workspace::ExternalSavedRowMoveOutcome>

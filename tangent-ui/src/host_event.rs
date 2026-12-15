@@ -338,6 +338,10 @@ pub enum HostEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<TabTarget>,
     },
+    NavHistory {
+        target: TabTarget,
+        sidebar: bool,
+    },
     NavForward {
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<TabTarget>,
@@ -825,11 +829,11 @@ pub enum HostEvent {
     TabSelected {
         target: TabTarget,
     },
-    /// Move the live tab into space `space_id` (the Library's Spaces
-    /// overview: a tab dropped on another space's column). The host's
-    /// cross-space move gateway decides; a space of another profile refuses.
+    /// An overview drop pins both space bindings through host preparation.
     TabMovedToSpace {
-        target: TabTarget,
+        source_space_id: String,
+        row: TabMenuTarget,
+        destination_profile: String,
         space_id: String,
     },
     /// Mutate one Chromium-backed setting for the displayed space's profile
@@ -957,12 +961,14 @@ mod tests {
         );
         assert_eq!(
             HostEvent::TabMovedToSpace {
-                target: tab_target(),
+                source_space_id: "33333333-3333-4333-8333-333333333333".into(),
+                row: TabMenuTarget::Live { target: tab_target() },
+                destination_profile: "Default".into(),
                 space_id: "22222222-2222-4222-8222-222222222222".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"tab_moved_to_space","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"space_id":"22222222-2222-4222-8222-222222222222"}"#
+            r#"{"type":"tab_moved_to_space","source_space_id":"33333333-3333-4333-8333-333333333333","row":{"kind":"live","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}},"destination_profile":"Default","space_id":"22222222-2222-4222-8222-222222222222"}"#
         );
         // Insertion points are anchors: the sibling's UUID, or an explicit null
         // for an append. The host refuses a missing field.

@@ -257,9 +257,11 @@ impl BrowserFrame {
                 }
                 self.sidebar.close_downloads_panel();
             }
-            OverviewEvent::MoveTab { target, space } => {
+            OverviewEvent::MoveTab { source, row, space, profile } => {
                 self.emit(HostEvent::TabMovedToSpace {
-                    target: target.clone(),
+                    source_space_id: source.to_string(),
+                    row: row.clone(),
+                    destination_profile: profile.clone(),
                     space_id: space.to_string(),
                 });
             }

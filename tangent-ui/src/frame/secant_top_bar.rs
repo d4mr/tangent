@@ -740,6 +740,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     }
     if model.back {
         bar = bar.on_back(nav(host, NavVerb::Back));
+        if let Some(target) = model.active_tab.clone().filter(|_| !model.webkit) {
+            bar = bar.on_back_hold(emit(host, HostEvent::NavHistory { target, sidebar: false }));
+        }
     }
     if model.forward {
         bar = bar.on_forward(nav(host, NavVerb::Forward));
@@ -920,7 +923,8 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         bar = bar.strip_theme(strip_theme, strip_l);
     }
     if model.back {
-        bar = bar.on_back(pane_nav(NavVerb::Back));
+        bar = bar.on_back(pane_nav(NavVerb::Back))
+            .on_back_hold(emit(host, HostEvent::NavHistory { target: model.target.clone(), sidebar: false }));
     }
     if model.forward {
         bar = bar.on_forward(pane_nav(NavVerb::Forward));
@@ -1197,6 +1201,40 @@ mod tests {
         ui.frame_at(100.0, 32.0, 6.0);
         assert_eq!(*observed.borrow(), Some(crimson), "tab switch must cut immediately");
         assert!(!ui.animating(), "tab switch must NOT animate");
+    }
+
+    #[test]
+    fn back_hold_suppresses_the_click_in_both_layouts() {
+        fn page(state: &mut WindowState) {
+            let mut active = tab(1);
+            state.can_go_back = true;
+            state.url_text = active.url.clone();
+            active.can_go_back = true;
+            state.tabs = vec![active];
+            state.active_tab_id = Some(key(1));
+        }
+        fn sidebar(state: &mut WindowState) {
+            page(state);
+            state.sidebar_url_bar = true;
+            state.sidebar_width = 320.0.into();
+        }
+        for (seed, name) in [(page as fn(&mut WindowState), "back"), (sidebar, "sidebar-back")] {
+            let mut cx = SecantDriver::mount_product(seed);
+            let [x, y, w, h] = cx.rect_of_key(name).unwrap();
+            let (x, y) = (x + w / 2., y + h / 2.);
+            cx.mouse(2, x, y, u32::MAX, 0, 0);
+            take_events();
+            cx.mouse(0, x, y, 0, 0, 1);
+            assert!(take_events().iter().all(|e| !e.contains("nav_")));
+            cx.mouse(1, x, y, 0, 0, 1);
+            assert_eq!(take_events().iter().filter(|e| e.contains("nav_back")).count(), 1);
+            cx.mouse(0, x, y, 0, 0, 1);
+            cx.dwell(400);
+            cx.mouse(1, x, y, 0, 0, 1);
+            let events = take_events();
+            assert!(!events.iter().any(|e| e.contains("nav_back")), "{events:?}");
+            assert_eq!(events.iter().filter(|e| e.contains("nav_history") && e.contains(&key(1).uuid().to_string())).count(), 1, "{name}: {events:?}");
+        }
     }
 
     #[test]

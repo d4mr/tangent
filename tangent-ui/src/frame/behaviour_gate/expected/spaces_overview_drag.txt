@@ -45,4 +45,4 @@ step 1: click Tab "Spaces"
   focus Window
 step 2: drag Button "Alpha" to Group "Home"
   took down true, drag false false false false false false false false, up false
-  event {"type":"tab_moved_to_space","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"},"space_id":"00000000-0000-0000-0000-00000000040e"}
+  event {"type":"tab_moved_to_space","source_space_id":"00000000-0000-0000-0000-000000005ace","row":{"kind":"live","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}},"destination_profile":"Default","space_id":"00000000-0000-0000-0000-00000000040e"}

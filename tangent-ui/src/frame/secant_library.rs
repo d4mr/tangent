@@ -746,7 +746,7 @@ fn kind_badge(kind: DownloadKind, size: f32, dark: bool) -> El {
         .child(ico(icon_name, Glyph::File, size * 0.54, Ink::Quiet))
 }
 
-fn after_empty_state(cx: &Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze, dark: bool) -> El {
+fn empty_state(cx: &mut Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze, dark: bool) -> El {
     match empty {
         LibraryEmpty::NoMatch(words) => column()
             .fill_width()
@@ -758,7 +758,11 @@ fn after_empty_state(cx: &Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Gla
         LibraryEmpty::Nothing { kinds, title, body } => {
             const PLATE: f32 = 50.0;
             let hue = cx.theme().seed().h_deg;
-            let mut fan = stack().size(132.0, 96.0);
+            const FAN: &str = "library-file-fan";
+            let hover = cx.state(FAN, || false);
+            let spread = hover.get(cx) && !cx.reduced_motion();
+            let mut fan = stack().key(FAN).size(132.0, 96.0)
+                .on_hover(move |act, inside| hover.set(act, inside));
             let slots = [(-26.0, 12.0, -7.0, false), (26.0, 12.0, 7.0, false), (0.0, 2.0, 0.0, true)];
             for (kind, (dx, dy, angle, front)) in kinds.iter().zip(slots) {
                 let bg = match (dark, front) {
@@ -786,8 +790,14 @@ fn after_empty_state(cx: &Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Gla
                 if front {
                     plate = plate.shadow(Shadow::drop(4.0, 12.0).paint(g.contact));
                 }
-                if angle != 0.0 {
-                    plate = plate.rotate(angle);
+                // Keep the hit region fixed and spring toward both poses.
+                plate = plate.rotate(angle).animate_look(secant::motion::SNAPPY);
+                if spread {
+                    plate = if front {
+                        plate.translate(0.0, -6.0)
+                    } else {
+                        plate.translate(angle, -1.0).rotate(angle * 2.0)
+                    };
                 }
                 fan = fan.child(plate);
             }
@@ -1429,6 +1439,32 @@ mod tests {
             let expected = if label.starts_with("Remove") { LibraryPress::Remove(14) } else { LibraryPress::Open(14) };
             assert!(matches!(&host.take_requests()[..], [RootRequest::Library(press)] if *press == expected));
         }
+    }
+
+    #[test]
+    fn library_file_fan_spreads_and_returns_without_moving_the_text() {
+        let (mut frame, state) = test_frame::mount(|_| {});
+        frame.open_library(LibrarySection::Downloads);
+        let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), 382., 382., 600.);
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &host));
+        ui.frame_at(382., 600., 0.);
+        let [x, y, w, h] = ui.rect_of_key("library-file-fan").unwrap();
+        let title = ui.find_label("No downloads yet").unwrap();
+        let rest = ui.scene().clone();
+        let over = Input::PointerMove { x: x + w / 2., y: y + h / 2. };
+        ui.input(over.clone());
+        ui.frame_at(382., 600., 0.02);
+        ui.frame_at(382., 600., 0.08);
+        assert!(ui.scene() != &rest && ui.animating());
+        assert_eq!(ui.find_label("No downloads yet"), Some(title));
+        ui.input(Input::PointerLeave);
+        ui.settle(382., 600., 0.016, 90);
+        assert!(ui.scene() == &rest);
+        ui.set_reduced_motion(true);
+        ui.input(over);
+        ui.frame(382., 600., 0.016);
+        assert!(ui.scene() == &rest && !ui.animating());
     }
 
     #[test]

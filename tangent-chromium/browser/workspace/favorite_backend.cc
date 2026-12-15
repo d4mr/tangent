@@ -10,6 +10,11 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/logging.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "content/public/browser/render_frame_host.h"
 #include "base/memory/raw_ptr.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
@@ -410,14 +415,16 @@ public:
     if (!live.success || !live.has_live_instance || live.live_in_target) {
       return {};
     }
-    Profile *profile = LoadedProfileForKey(profile_key.value());
-    if (!profile) {
-      return {};
-    }
-    TangentSavedTabBridge *bridge =
-        TangentSavedTabBridge::GetForProfile(profile);
+    return ResolveMoveBinding(source_space_id, profile_key, tab_id);
+  }
+
+  ExtensionTabMoveResolution ResolveMoveBinding(
+      const SpaceId& source_space_id, const ProfileKey& profile_key,
+      const TabId& tab_id) {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    auto* bridge = profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
     const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id.value());
-    if (!bridge || !tab_uuid.is_valid()) {
+    if (!bridge || !bridge->ready() || !tab_uuid.is_valid()) {
       return {};
     }
 
@@ -497,7 +504,7 @@ public:
 
   std::optional<workspace::SelectionTabMoveResolution> ResolveSelectionTabMove(
       const SpaceId& source,
-      const SpaceId& destination,
+      const SpaceId& /*destination*/,
       const ProfileKey& profile,
       const workspace::SidebarTabTarget& row) override {
     auto* service = TangentWorkspaceService::GetInstance();
@@ -529,26 +536,169 @@ public:
       tab_id = live.tab_id;
     }
 
-    const auto live =
-        ResolveSavedSpaceLiveInstance(source, destination, profile, tab_id);
-    if (!live.success || live.live_in_target ||
-        (!saved_id && !live.has_live_instance)) {
+    // The destination may be empty or in another profile. Only the
+    // source authority can say whether this row currently owns a live tab.
+    const auto live = service->Resolve(TabTarget{profile, tab_id});
+    if (!live && !saved_id) {
       return std::nullopt;
     }
-    if (live.has_live_instance) {
-      const auto resolved =
-          ResolveExtensionTabMove(source, destination, profile, tab_id);
-      Browser* host = service->SpaceHostBrowser(source.value());
-      TabStripModel* model = host->tab_strip_model();
-      const int index =
-          model->GetIndexOfWebContents(ResolveTabInHost(host, tab_id));
-      if (!resolved.success || resolved.saved_id != saved_id ||
+    if (live) {
+      if (live.is_favorite || live.space_id != source) {
+        return std::nullopt;
+      }
+      TabStripModel* model = live.host->tab_strip_model();
+      const int index = model->GetIndexOfWebContents(live.contents);
+      const auto binding = ResolveMoveBinding(source, profile, tab_id);
+      if (!binding.success || binding.saved_id != saved_id ||
           index == TabStripModel::kNoTab || model->GetSplitForTab(index)) {
         return std::nullopt;
       }
     }
     return workspace::SelectionTabMoveResolution{tab_id, std::move(saved_id),
-                                                 live.has_live_instance};
+                                                 static_cast<bool>(live)};
+  }
+
+  std::optional<workspace::ProfileTabMoveReceipt> ReopenInProfile(
+      const SpaceRecord& source, const SpaceRecord& destination,
+      const workspace::SelectionTabMoveResolution& tab) override {
+    auto* service = TangentWorkspaceService::GetInstance();
+    auto* from = service->SpaceHostBrowser(source.id.value());
+    auto* to = service->SpaceHostBrowser(destination.id.value());
+    Profile* profile = LoadedProfileForKey(source.profile_key.value());
+    if (!profile || !to || profile == to->GetProfile() ||
+        ProfileRuntimeKey(to->GetProfile()) != destination.profile_key.value() ||
+        (tab.live && (!from || from->GetProfile() != profile))) {
+      return std::nullopt;
+    }
+    auto* old_bridge = TangentSavedTabBridge::GetForProfile(profile);
+    auto* new_bridge = TangentSavedTabBridge::GetForProfile(to->GetProfile());
+    const auto src = base::Uuid::ParseLowercase(source.id.value());
+    const auto dst = base::Uuid::ParseLowercase(destination.id.value());
+    const auto saved = tab.saved_id ? old_bridge->RowForSavedIdForMutation(
+        src, base::Uuid::ParseLowercase(*tab.saved_id)) : std::nullopt;
+    if (tab.saved_id && (!saved || saved->is_favorite || saved->is_folder ||
+                         saved->tab_id.AsLowercaseString() != tab.tab_id.value())) {
+      return std::nullopt;
+    }
+
+    // Only a URL crosses the profile boundary. No history, form data,
+    // referrer, opener or session storage. Never discard an editing prompt.
+    const auto portable = [](const GURL& url) {
+      return url.is_valid() && (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile()) &&
+             !url.has_username() && !url.has_password();
+    };
+    auto* original = tab.live ? ResolveTabInHost(from, tab.tab_id) : nullptr;
+    if ((saved && !portable(saved->url)) ||
+        (tab.live && (!original || TangentContentEngine::IsCarrier(original) ||
+                      !portable(original->GetLastCommittedURL()) ||
+                      original->GetPrimaryMainFrame()->CouldDisplayBeforeUnloadDialog()))) {
+      return std::nullopt;
+    }
+    auto* target = to->tab_strip_model();
+    const auto selection = CaptureSelection(target);
+    const int count = target->count();
+    base::Uuid id;
+    if (original) {
+      const GURL url = original->GetLastCommittedURL();
+      auto* opened = chrome::AddAndReturnTabAt(to, url, -1, /*foreground=*/false);
+      if (!opened) {
+        return std::nullopt;
+      }
+      id = TangentTabId::GetOrCreate(opened);
+      const TabId new_id(id.AsLowercaseString());
+      if (ResolveTabInHost(to, new_id) != opened ||
+          opened->GetBrowserContext() != to->GetProfile() ||
+          target->count() != count + 1 ||
+          (count && CaptureSelection(target) != selection) ||
+          ResolveTabInHost(from, tab.tab_id) != original ||
+          original->GetLastCommittedURL() != url) {
+        DiscardTabFromHost(to, new_id);
+        RestoreSelection(target, selection);
+        return std::nullopt;
+      }
+    } else {
+      id = base::Uuid::GenerateRandomV4();
+    }
+
+    // Preserve pinning independently of whether the saved tab was loaded.
+    const bool had_folder = new_bridge->SpaceFolderUuid(dst).has_value();
+    std::optional<base::Uuid> added;
+    const auto remove_copy = [=]() {
+      bool ok = true;
+      if (tab.live) {
+        ok = DiscardTabFromHost(to, TabId(id.AsLowercaseString()));
+        ok = RestoreSelection(target, selection) && ok;
+      }
+      return ok;
+    };
+    const auto rollback = [=](std::optional<base::Uuid> row) {
+      bool ok = remove_copy();
+      if (row) {
+        ok = new_bridge->RemoveRow(dst, *row) && ok;
+      }
+      if (saved && !had_folder && new_bridge->RowsForSpace(dst).empty()) {
+        ok = new_bridge->RemoveSpaceFolder(dst) && ok;
+      }
+      return ok;
+    };
+    workspace::ProfileTabMoveReceipt receipt;
+    if (saved) {
+      added = new_bridge->AddRow(dst, destination.name, saved->url,
+                                 saved->title, std::nullopt, id);
+      const auto copy = added ? new_bridge->RowForSavedIdForMutation(dst, *added)
+                              : std::nullopt;
+      if (!copy || copy->tab_id != id || copy->url != saved->url ||
+          (!saved->icon.empty() &&
+           !new_bridge->SetNodeIcon(dst, *added, saved->icon))) {
+        rollback(added);
+        return std::nullopt;
+      }
+      receipt.remove_original_row = base::BindOnce(
+          [](TangentSavedTabBridge* old_bridge, base::Uuid src,
+             std::optional<TangentSavedTabBridge::Row> saved) {
+            const auto now = old_bridge->RowForSavedIdForMutation(src, saved->saved_id);
+            return now && !now->is_favorite && now->tab_id == saved->tab_id &&
+                   now->url == saved->url &&
+                   old_bridge->RemoveRow(src, saved->saved_id);
+          }, base::Unretained(old_bridge), src, saved);
+    }
+    if (!original) {
+      receipt.undo = base::BindOnce(
+          [](decltype(rollback) undo, std::optional<base::Uuid> row) {
+            return undo(row);
+          }, rollback, added);
+      return receipt;
+    }
+
+    auto* model = from->tab_strip_model();
+    const auto prior = CaptureSelection(model);
+    const int index = model->GetIndexOfWebContents(original);
+    if (!model->ContainsIndex(index) || model->GetSplitForTab(index) ||
+        model->GetTabGroupForTab(index) || model->IsTabPinned(index)) {
+      rollback(added);
+      return std::nullopt;
+    }
+    auto detached = model->DetachTabAtForInsertion(index);
+    if (!detached) {
+      rollback(added);
+      return std::nullopt;
+    }
+    receipt.undo = base::BindOnce(
+        [](decltype(rollback) undo, std::optional<base::Uuid> added,
+           TabStripModel* model, int index, FavoriteHostSelectionReceipt prior,
+           std::unique_ptr<tabs::TabModel> held) {
+          auto* original = held->GetContents();
+          const bool removed = undo(added);
+          model->InsertDetachedTabAt(index, std::move(held), AddTabTypes::ADD_NONE);
+          return RestoreSelection(model, prior) && removed &&
+                 model->GetWebContentsAt(index) == original;
+        }, rollback, added, base::Unretained(model), index, prior, std::move(detached));
+    if (ResolveTabInHost(from, tab.tab_id) ||
+        !ResolveTabInHost(to, TabId(id.AsLowercaseString()))) {
+      std::move(receipt.undo).Run();
+      return std::nullopt;
+    }
+    return receipt;
   }
 
   bool UndoSavedSpaceLiveMove(

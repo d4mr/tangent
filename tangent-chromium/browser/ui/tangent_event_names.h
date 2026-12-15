@@ -59,6 +59,7 @@ inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kMultiTabContextRequested = "multi_tab_context_requested";
 inline constexpr std::string_view kNavBack = "nav_back";
 inline constexpr std::string_view kNavForward = "nav_forward";
+inline constexpr std::string_view kNavHistory = "nav_history";
 inline constexpr std::string_view kNavReload = "nav_reload";
 inline constexpr std::string_view kNavStop = "nav_stop";
 inline constexpr std::string_view kNavigate = "navigate";
@@ -150,7 +151,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 133> kAll = {
+inline constexpr std::array<std::string_view, 134> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -194,6 +195,7 @@ inline constexpr std::array<std::string_view, 133> kAll = {
     kMultiTabContextRequested,
     kNavBack,
     kNavForward,
+    kNavHistory,
     kNavReload,
     kNavStop,
     kNavigate,

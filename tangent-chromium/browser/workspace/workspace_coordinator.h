@@ -155,6 +155,13 @@ struct SelectionTabMoveResolution {
   bool live = false;
 };
 
+// A synchronous cross-profile move holds the original detached tab until
+// the replacement presentation commits. Undo puts it back at its old index.
+struct ProfileTabMoveReceipt {
+  base::OnceCallback<bool()> undo;
+  base::OnceCallback<bool()> remove_original_row;
+};
+
 struct SavedRowSpaceMoveReceipt {
   SpaceId source_space_id;
   SpaceId target_space_id;
@@ -305,6 +312,9 @@ public:
       const SpaceId& destination,
       const ProfileKey& profile,
       const SidebarTabTarget& row);
+  virtual std::optional<ProfileTabMoveReceipt> ReopenInProfile(
+      const SpaceRecord& source, const SpaceRecord& destination,
+      const SelectionTabMoveResolution& tab) { return std::nullopt; }
   virtual bool UndoSavedSpaceLiveMove(const SavedSpaceLiveMoveReceipt& receipt);
   virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt &receipt);
   // External BookmarkModel deletion has already removed the row, so this
@@ -1144,12 +1154,13 @@ public:
   ReconcileExternalSavedRowMove(SpaceId source_space_id,
                                 SpaceId target_space_id, TabId tab_id,
                                 ExternalSavedRowMoveCallback callback = {});
-  // Moves every selected row within one profile, replaying exact effects if
-  // any row or the source viewport's replacement fails.
+  // An overview drop can originate in a background space and names its
+  // destination profile explicitly. Sidebar selections stay in one profile.
   void MoveTabSelection(ViewportId viewport_id,
                         SpaceId source,
                         SpaceId destination,
-                        std::vector<SidebarTabTarget> rows);
+                        std::vector<SidebarTabTarget> rows,
+                        std::optional<ProfileKey> overview_profile);
   // Tangent-authored extension intent: move any bound BookmarkModel row first,
   // then the unclaimed live instance under one projection barrier. This is
   // deliberately separate from reconciliation, whose durable writer already
@@ -1375,7 +1386,8 @@ private:
   void ReduceMoveTabSelection(ViewportId viewport_id,
                               SpaceId source,
                               SpaceId destination,
-                              std::vector<SidebarTabTarget> rows);
+                              std::vector<SidebarTabTarget> rows,
+                              std::optional<ProfileKey> overview_profile);
   void ReduceMoveTabBetweenSpaces(SpaceId source_space_id,
                                   SpaceId target_space_id, TabId tab_id,
                                   std::optional<size_t> target_index,
@@ -1480,7 +1492,7 @@ private:
       const ViewportId &viewport_id,
       base::OnceCallback<PresentationReplaceResult()> effect,
       StagePresentationCallback stage, UndoPresentationCallback undo,
-      const char *reason);
+      const char *reason, base::OnceCallback<bool()> before_commit = {});
   // Replays parked Peek receipts after a rejected transaction; a failed
   // replay degrades the viewports that held them (never a CHECK).
   void RestoreParkedPeeksOrDegrade(

@@ -2785,6 +2785,10 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             let mut b = toolbar_button(cx, Glyph::Back, "Back").shortcut(&["⌘", "←"]).compact(true).enabled(bar.back).focus_stop(false);
             if bar.back {
                 b = b.on_press(nav_emit(NavVerb::Back));
+                if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
+                    let history = host.clone();
+                    b = b.on_hold(move |_| history.emit(HostEvent::NavHistory { target: target.clone(), sidebar: true }));
+                }
             }
             El::from(b).key("sidebar-back")
         };

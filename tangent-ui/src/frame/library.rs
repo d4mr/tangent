@@ -84,6 +84,9 @@ impl SidebarState {
             let mut s = self.state.borrow_mut();
             match s.library.as_mut() {
                 Some(lib) if lib.section != section => {
+                    if section == LibrarySection::Spaces {
+                        lib.return_section = lib.section;
+                    }
                     lib.section = section;
                     true
                 }
@@ -316,7 +319,9 @@ pub(crate) enum LibraryEmpty {
 pub(crate) enum LibraryPress {
     /// Back to tabs.
     Close,
-    /// A rail section, by pointer.
+    /// Leave the full-window overview without closing the panel.
+    BackFromSpaces,
+    /// A section, by pointer.
     Section(LibrarySection),
     /// The search field holds this now.
     Search(String),
@@ -463,6 +468,14 @@ impl SidebarState {
     pub(crate) fn library_from_chrome(&mut self, press: LibraryPress) {
         match press {
             LibraryPress::Close => self.close_downloads_panel(),
+            LibraryPress::BackFromSpaces => {
+                let section = self.state.borrow().library.as_ref()
+                    .filter(|lib| lib.is_open() && lib.section == LibrarySection::Spaces)
+                    .map(|lib| lib.return_section);
+                if let Some(section) = section {
+                    self.set_library_section(section);
+                }
+            }
             LibraryPress::Section(section) => self.set_library_section(section),
             LibraryPress::Search(query) => self.downloads_search_changed(query),
             LibraryPress::OpenArmed => self.open_armed_download(),
