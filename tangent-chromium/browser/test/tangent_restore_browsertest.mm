@@ -1016,6 +1016,71 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ExpectCleanInvariants();
 }
 
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_FourPaneHistorySurvivesRestart) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  auto* host = service_->SpaceHostBrowser(kFirstSpaceId);
+  ASSERT_TRUE(host);
+  std::vector<workspace::TabTarget> targets;
+  for (int i = 0; i < 4; ++i) {
+    auto id = AddTab(host, embedded_test_server()->GetURL(
+                               "/history/" + std::to_string(i)), i == 0);
+    targets.push_back({workspace::ProfileKey(profile_key_), workspace::TabId(id)});
+  }
+  AddTab(host, embedded_test_server()->GetURL("/kept"), false);
+  SelectTab(targets[0].tab_id.value());
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), targets[1], created.GetCallback());
+  ASSERT_EQ(created.Get(), TabSelectionOutcome::kSelected);
+  for (size_t i = 2; i < targets.size(); ++i) {
+    base::test::TestFuture<TabSelectionOutcome> inserted;
+    service_->ReplaceSplitPane(view_->viewport_id(), targets[i - 1], targets[i],
+                               true, inserted.GetCallback(),
+                               workspace::SplitSide::kRight);
+    ASSERT_EQ(inserted.Get(), TabSelectionOutcome::kSelected);
+  }
+  auto* journal = TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(journal);
+  journal->LoadTabsFromLastSession();
+  ASSERT_TRUE(base::test::RunUntil([&] { return journal->IsLoaded(); }));
+  journal->ClearEntries();
+  ASSERT_TRUE(service_->CloseSplitTabs(view_->viewport_id(), targets));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(journal->entries().size(), 1u);
+  ASSERT_EQ(journal->entries().front()->type, sessions::tab_restore::Type::SPLIT);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       FourPaneHistorySurvivesRestart) {
+  SelectSpace(kFirstSpaceId);
+  auto* host = service_->SpaceHostBrowser(kFirstSpaceId);
+  ASSERT_TRUE(host);
+  auto* journal = TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(journal);
+  journal->LoadTabsFromLastSession();
+  ASSERT_TRUE(base::test::RunUntil([&] { return journal->IsLoaded(); }));
+  const auto& entries = journal->entries();
+  const auto it = std::ranges::find_if(entries, [](const auto& entry) {
+    return entry->type == sessions::tab_restore::Type::SPLIT;
+  });
+  ASSERT_NE(it, entries.end());
+  const auto& split = static_cast<const sessions::tab_restore::Split&>(**it);
+  ASSERT_EQ(split.tabs.size(), 4u);
+  const auto id = split.split_id;
+  ASSERT_TRUE(id);
+  app_controller_mac::TabRestorer::RestoreByID(browser()->GetProfile(), split.id);
+  auto* model = host->tab_strip_model();
+  ASSERT_TRUE(base::test::RunUntil([&] { return model->ContainsSplit(*id); }));
+  const auto members = model->GetSplitData(*id)->ListTabs();
+  ASSERT_EQ(members.size(), 4u);
+  for (size_t i = 0; i < members.size(); ++i) {
+    EXPECT_EQ(members[i]->GetContents()->GetVisibleURL().path(),
+              "/history/" + std::to_string(i));
+  }
+  ExpectCleanInvariants();
+}
+
 // A favorite's identity belongs to its Favorites row. Closed-tab and crash
 // restore both admit identities through chrome::AddRestoredTab, which refuses a
 // favorite's identity in a space host and mints the tab afresh. Otherwise the

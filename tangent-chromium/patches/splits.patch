@@ -318,10 +318,36 @@ diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/t
    // Reverses the order of tabs with `split_id`.
    void ReverseTabsInSplit(split_tabs::SplitTabId split_id);
  
+diff --git a/components/sessions/core/live_tab.cc b/components/sessions/core/live_tab.cc
+--- a/components/sessions/core/live_tab.cc
++++ b/components/sessions/core/live_tab.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "components/sessions/core/live_tab.h"
++
++#include "components/sessions/core/live_tab_context.h"
+ 
+ namespace sessions {
+ 
+@@ -13,4 +15,13 @@
+   return nullptr;
+ }
+ 
++void LiveTabContext::ReconstructSplitTabs(
++    const std::vector<LiveTab*>& tabs,
++    split_tabs::SplitTabId split_id,
++    const split_tabs::SplitTabVisualData& visual_data) {
++  if (tabs.size() == 2) {
++    ReconstructSplit(tabs.front(), tabs.back(), split_id, visual_data);
++  }
++}
++
+ }  // namespace sessions
 diff --git a/components/sessions/core/live_tab_context.h b/components/sessions/core/live_tab_context.h
 --- a/components/sessions/core/live_tab_context.h
 +++ b/components/sessions/core/live_tab_context.h
-@@ -104,6 +104,16 @@
+@@ -104,6 +104,12 @@
    // platform-specific data).
    virtual LiveTab* ReplaceRestoredTab(const tab_restore::Tab& tab) = 0;
  
@@ -329,11 +355,7 @@ diff --git a/components/sessions/core/live_tab_context.h b/components/sessions/c
 +  virtual void ReconstructSplitTabs(
 +      const std::vector<LiveTab*>& tabs,
 +      split_tabs::SplitTabId split_id,
-+      const split_tabs::SplitTabVisualData& visual_data) {
-+    if (tabs.size() == 2) {
-+      ReconstructSplit(tabs.front(), tabs.back(), split_id, visual_data);
-+    }
-+  }
++      const split_tabs::SplitTabVisualData& visual_data);
 +
    // Reconstructs a split view by merging |leading_tab| and |trailing_tab|
    // back into a coupled state defined by |split_id|.
@@ -560,6 +582,15 @@ diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components
        } else {
          std::unique_ptr<Tab> remaining_tab = RestoreOneTabFromSplit(
              split, id, &context, disposition, entry.type, live_tabs);
+@@ -1728,7 +1738,7 @@
+     std::vector<base::WeakPtr<LiveTab>>& live_tabs) {
+   for (size_t i = 0; i < split.tabs.size(); i++) {
+     const Tab& tab = *split.tabs[i];
+-    if (tab.id == id) {
++    if (tab.id == id || tab.original_id == id) {
+       LiveTab* restored_tab = nullptr;
+       *context =
+           RestoreTab(tab, *context, disposition, session_restore_type,
 @@ -1737,11 +1747,11 @@
          live_tabs.push_back(restored_tab->GetWeakPtr());
        }
@@ -611,7 +642,23 @@ diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components
 diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/sessions/core/tab_restore_service_impl.cc
 --- a/components/sessions/core/tab_restore_service_impl.cc
 +++ b/components/sessions/core/tab_restore_service_impl.cc
-@@ -529,7 +529,8 @@
+@@ -182,8 +182,14 @@
+       for (auto it = split.tabs.begin(); it != split.tabs.end(); ++it) {
+         const tab_restore::Tab& tab = **it;
+         // Erase it if it's our target.
+-        if (tab.id == id) {
++        if (tab.id == id || tab.original_id == id) {
+           split.tabs.erase(it);
++          if (split.tabs.size() == 1) {
++            auto survivor = std::move(split.tabs.front());
++            survivor->split_id.reset();
++            survivor->split_visual_data.reset();
++            *entry_it = std::move(survivor);
++          }
+           return;
+         }
+       }
+@@ -529,7 +535,8 @@
  
  std::unique_ptr<sessions::tab_restore::Split> CreateSplitEntryFromCommand(
      const SessionCommand* command,
@@ -621,7 +668,7 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
    base::PickleIterator it = command->ContentsAsPickle();
    std::optional<base::Token> split_token = ReadTokenFromPickle(&it);
    if (!split_token.has_value()) {
-@@ -547,7 +548,16 @@
+@@ -547,7 +554,16 @@
        base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(timestamp));
    *session_id = SessionID::FromSerializedValue(session_id_val);
  
@@ -639,7 +686,7 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
  
    return split;
  }
-@@ -665,7 +675,8 @@
+@@ -665,7 +681,8 @@
        SessionID session_id,
        split_tabs::SplitTabId split_id,
        const split_tabs::SplitTabVisualData& visual_data,
@@ -649,7 +696,7 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
  
    // Creates a tab close command.
    static std::unique_ptr<SessionCommand> CreateSelectedNavigationInTabCommand(
-@@ -975,7 +986,8 @@
+@@ -975,7 +992,8 @@
  
  void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForSplit(
      const tab_restore::Split& split) {
@@ -659,7 +706,7 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
  
    // Count how many tabs in the split are valid to persist.
    std::vector<std::pair<const tab_restore::Tab*, int>> valid_tabs;
-@@ -986,11 +998,11 @@
+@@ -986,11 +1004,12 @@
      }
    }
  
@@ -669,11 +716,12 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
          split.id,
          split.split_id.value_or(split_tabs::SplitTabId::CreateEmpty()),
 -        split.visual_data, split.timestamp));
-+        split.visual_data, split.timestamp, static_cast<int>(valid_tabs.size())));
++        split.visual_data, split.timestamp,
++        static_cast<int>(valid_tabs.size())));
      for (const auto& [tab, index] : valid_tabs) {
        ScheduleCommandsForTab(*tab, index);
      }
-@@ -1180,13 +1192,17 @@
+@@ -1180,13 +1199,17 @@
      SessionID session_id,
      split_tabs::SplitTabId split_id,
      const split_tabs::SplitTabVisualData& visual_data,
@@ -692,7 +740,7 @@ diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/s
  
    std::unique_ptr<SessionCommand> command =
        std::make_unique<SessionCommand>(kCommandCreateSplit, pickle);
-@@ -1366,15 +1382,16 @@
+@@ -1366,15 +1389,16 @@
          }
  
          SessionID split_id = SessionID::InvalidValue();
