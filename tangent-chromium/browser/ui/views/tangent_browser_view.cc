@@ -144,6 +144,9 @@ void TangentBrowserView::Layout(PassKey key) {
   // Bypass BrowserView's layout, which assumes its toolbar/tabstrip geometry;
   // our TangentBrowserViewLayout positions everything instead.
   LayoutSuperclass<views::View>(this);
+  if (headless_home_browser_) {
+    return;
+  }
   // Post-layout is the single point where the captured pane's bounds are
   // settled: a capture that could not start against an unsized page starts now,
   // and a live one re-pins its buffer so a window/sidebar resize while an

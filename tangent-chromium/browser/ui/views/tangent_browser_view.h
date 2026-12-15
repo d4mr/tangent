@@ -300,6 +300,12 @@ class TangentBrowserView : public BrowserView,
   // Purely project THIS viewport's committed DisplayedPresentation plus its
   // checked native receipt; host occupancy is never an input.
   void UpdateSpaceEmptyState();
+  // Records that ProjectionSink::Publish already ran the displayed-presentation
+  // projections (empty state, tabs, extension actions) for this viewport so
+  // OnPresentationRefreshed skips the duplicate pass when state changed.
+  void NoteDisplayedPresentationProjected() {
+    ++displayed_projection_generation_;
+  }
   // Keep Chromium's views compositor layer hidden during a Space draft,
   // pending cross-space switch, or cold-tab/compositor transition so the
   // outgoing page never lingers over the incoming space's chrome.
@@ -670,7 +676,8 @@ class TangentBrowserView : public BrowserView,
   // the coordinator's transfer transaction.
   void OnTabSelectionFinished(const std::string& tab_id,
                               workspace::TabSelectionOutcome outcome);
-  void OnPresentationRefreshed(workspace::RefreshOutcome outcome);
+  void OnPresentationRefreshed(uint64_t projection_generation_before,
+                               workspace::RefreshOutcome outcome);
 
   // GPUI event handlers.
   void HandleTabSelected(workspace::TabTarget target);
@@ -1134,6 +1141,9 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<PageSecurityObserver> peek_page_security_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
+  // Incremented each time ProjectionSink::Publish projects a displayed or
+  // committed presentation change for this viewport.
+  uint64_t displayed_projection_generation_ = 0;
   // The extension action strip and its popup. Its ToolbarActionsModel
   // observation is released here; the popup closes in the destructor.
   std::unique_ptr<TangentExtensionsController> extensions_;

@@ -571,7 +571,9 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   //    top-left corner. Recursively zeroing collapses every descendant layer to
   //    0x0 as well.
   std::function<void(views::View*)> zero_subtree = [&](views::View* view) {
-    view->SetBounds(0, 0, 0, 0);
+    if (view->bounds() != gfx::Rect(0, 0, 0, 0)) {
+      view->SetBounds(0, 0, 0, 0);
+    }
     for (views::View* child : view->children()) {
       zero_subtree(child);
     }

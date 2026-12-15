@@ -327,15 +327,19 @@ void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
   if (!gpui_handle_ || !transplant_controller_ || viewport_id_.empty()) {
     return;
   }
+  const uint64_t projection_generation_before =
+      displayed_projection_generation_;
   // The coordinator queue serializes this against in-flight selections; a
   // pending selection reports kSkippedPendingSelection and its own commit
   // performs the correct attachment.
   TangentWorkspaceService::GetInstance()->RefreshPresentation(
       viewport_id_, base::BindOnce(&TangentBrowserView::OnPresentationRefreshed,
-                                   weak_factory_.GetWeakPtr()));
+                                   weak_factory_.GetWeakPtr(),
+                                   projection_generation_before));
 }
 
 void TangentBrowserView::OnPresentationRefreshed(
+    uint64_t projection_generation_before,
     workspace::RefreshOutcome outcome) {
   if (browser()->IsDeleteScheduled() ||
       browser()->capabilities()->IsAttemptingToCloseBrowser() ||
@@ -350,15 +354,16 @@ void TangentBrowserView::OnPresentationRefreshed(
     LOG(ERROR) << "Tangent: presentation refresh failed for viewport "
                << viewport_id_;
   }
-  // A refresh that changed the displayed presentation already published it;
-  // one that only re-asserted the native attachment changed no logical state
-  // and published nothing. Either way, re-run this viewport's projections
-  // against the (possibly re-attached) committed presentation. The display
-  // context needs no push: it derives commitment and attachment agreement on
-  // every query (plan 3.1).
-  UpdateSpaceEmptyState();
-  RebindExtensionActionsToDisplayedProfile();
-  tabs_projection_->SyncTabs();
+  // A refresh that changed the displayed presentation already published and
+  // projected this viewport synchronously in ProjectionSink::Publish; skip
+  // duplicating those projections and only refresh Peeks. One that only
+  // re-asserted the native attachment changed no logical state and published
+  // nothing, so re-run the full projection pass against the attachment.
+  if (displayed_projection_generation_ == projection_generation_before) {
+    UpdateSpaceEmptyState();
+    RebindExtensionActionsToDisplayedProfile();
+    tabs_projection_->SyncTabs();
+  }
   tabs_projection_->SyncPeeks();
 }
 

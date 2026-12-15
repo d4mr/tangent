@@ -197,21 +197,23 @@ void ProjectionSink::Publish(const WorkspaceSnapshot &snapshot) {
       const std::optional<DisplayedTab> new_remote = remote_of(snapshot);
       any_viewport_display_changed = true;
       tabs_synced_viewports.insert(viewport.id.value());
-      // Displayed-tab-only revision (multi-window same-space): the
-      // committed space is unchanged, but WHAT this viewport presents
-      // moved. Re-run the per-viewport projections that depend on the
-      // displayed tab: empty state, display context, GPUI active row/URL strip (both
-      // inside SyncTabsToGpui, which also re-runs the extension Present
-      // diff for window.active), and saved-row active highlight.
+      // Displayed-tab-only revision (multi-window same-space): the committed
+      // space is unchanged, but WHAT this viewport presents moved. Re-run the
+      // per-viewport projections that depend on the displayed tab: empty state
+      // (a favorite displayed on an EMPTY space's Landing — and back — flips
+      // it), display context, and GPUI active row/URL strip (both inside
+      // SyncTabs, which also re-runs the extension Present diff for
+      // window.active). Saved-row live/active state is derived in Rust from
+      // SyncTabs + active tab id, so SyncSavedTabs is unchanged here.
       if (TangentBrowserView *view =
               ResolveViewportView(viewport.id.value())) {
         view->SyncRemoteActiveOverlay();
         view->UpdateSpaceEmptyState();
         view->tabs_projection().SyncTabs();
-        view->tabs_projection().SyncSavedTabs();
         // Action badges and contextual side panels follow the displayed tab
         // even when the committed space and profile remain unchanged.
         view->RebindExtensionActionsToDisplayedProfile();
+        view->NoteDisplayedPresentationProjected();
       }
       // When the other window that held our remembered tab releases it
       // (by switching tabs, swiping to another space, or closing), auto-
@@ -354,6 +356,7 @@ void ProjectionSink::ProjectCommittedChange(const ViewportRecord &viewport) {
   view->tabs_projection().SyncTabs();
   view->tabs_projection().SyncSavedTabs();
   view->RebindExtensionActionsToDisplayedProfile();
+  view->NoteDisplayedPresentationProjected();
 
   // The window's session SpaceId follows its committed space: the one writer,
   // at the one seam that observes the commit. An ephemeral space is not durable

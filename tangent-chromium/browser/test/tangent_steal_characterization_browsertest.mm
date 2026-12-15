@@ -19,6 +19,7 @@
 #include <optional>
 
 #include "base/run_loop.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/devtools/devtools_window_testing.h"
@@ -27,6 +28,10 @@
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -105,6 +110,34 @@ IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
 
   // The previously active tab remains unbound (it never was).
   EXPECT_EQ([ContentsNSView(model->GetWebContentsAt(0)) window], nil);
+
+  // Hidden hosts never present Chromium's native toolbar; UpdateToolbar and
+  // UpdateUIForContents short-circuit without laying out ToolbarView.
+  BrowserView* host_view = BrowserView::GetBrowserViewForBrowser(host);
+  ASSERT_NE(host_view, nullptr);
+  if (ToolbarView* toolbar = host_view->toolbar()) {
+    EXPECT_TRUE(toolbar->bounds().IsEmpty());
+  }
+}
+
+class TangentNoHoverThumbnailsTest : public TangentStealCharacterizationTest {
+ public:
+  TangentNoHoverThumbnailsTest() {
+    feature_list_.InitAndEnableFeature(features::kTabHoverCardImages);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentNoHoverThumbnailsTest,
+                       SkipsThumbnailTabHelperEvenWhenFeatureEnabled) {
+  Browser* host = CreateHiddenHostWithTwoTabs();
+  ASSERT_NE(host, nullptr);
+  TabStripModel* model = host->tab_strip_model();
+  for (int i = 0; i < model->count(); ++i) {
+    EXPECT_EQ(ThumbnailTabHelper::From(model->GetTabAtIndex(i)), nullptr);
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
