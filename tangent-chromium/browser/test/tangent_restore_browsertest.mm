@@ -1208,6 +1208,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     ASSERT_TRUE(controller.SaveSplit(targets.front(), std::nullopt));
     const auto again = controller.SavedSplitFolderOf(targets.back());
     ASSERT_TRUE(again);
+    SelectTab(kept);
     controller.SeparateSplit(*again, targets.back());
     base::RunLoop().RunUntilIdle();
     EXPECT_FALSE(model->ContainsSplit(*restored));

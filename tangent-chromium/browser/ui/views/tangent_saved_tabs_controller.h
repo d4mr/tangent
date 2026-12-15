@@ -123,7 +123,7 @@ class TangentSavedTabsController {
   // The saved split folder the live tab `pane` is a row of, if any.
   std::optional<workspace::SavedTarget> SavedSplitFolderOf(
       const workspace::TabTarget& pane) const;
-  // Both live panes of the saved split `pane` is a row of (closing either
+  // All live panes of the saved split containing `pane` (closing one
   // unloads all panes), or empty when `pane` is not a saved split's row.
   std::vector<workspace::TabTarget> LoadedSavedSplitPanes(
       const workspace::TabTarget& pane) const;

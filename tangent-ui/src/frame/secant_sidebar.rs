@@ -486,7 +486,7 @@ impl Host {
                     (folder_id, anchor, split)
                 };
                 let before_saved_id = InsertBefore::saved(anchor.as_ref());
-                // A pane of a split saves the split, both tabs as one item.
+                // A pane of a split saves the whole split as one item.
                 self.emit(if split {
                     HostEvent::SplitSave { target: key.clone(), before_saved_id }
                 } else {

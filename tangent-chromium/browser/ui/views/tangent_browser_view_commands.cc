@@ -1088,7 +1088,7 @@ void TangentBrowserView::HandleSplitOpenUrl(workspace::TabTarget anchor,
 }
 
 void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
-  // Separating a saved split separates its folder too (both rows stay, as
+  // Separating a saved split separates its folder too (all rows stay, as
   // sibling saved rows), so a saved split never sits loaded but unsplit.
   // The folder is gone before SeparateSplit closes the live split here.
   if (const std::optional<workspace::SavedTarget> folder =

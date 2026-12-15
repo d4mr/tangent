@@ -756,7 +756,7 @@ pub enum HostEvent {
         target: TabTarget,
         before_saved_id: InsertBefore,
     },
-    /// Unsave the saved split `target` (its folder): both rows become a
+    /// Unsave the saved split `target` (its folder): all rows become a
     /// live split in Today and the folder goes.
     SavedSplitUnsaved {
         target: SavedTarget,

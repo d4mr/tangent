@@ -1242,6 +1242,7 @@ public:
           failed.previous_restored = false;
         }
       }
+      panes.clear();
       for (const TabId &tab : opened) {
         if (!CloseOpenedTab(browser, tab)) {
           failed.previous_restored = false;

@@ -698,24 +698,34 @@ void TangentSavedTabsController::UnsaveSplit(workspace::SavedTarget folder) {
   if (!split) {
     return;
   }
-  // The rows' tabs fall back into Today when the folder goes, still split:
-  // an unloaded split is loaded first, so the unsave never drops a page.
-  base::OnceClosure remove = base::BindOnce(
-      [](base::WeakPtr<TangentBrowserView> view,
-         workspace::SavedTarget folder) {
-        const SplitScope scope = ScopeOf(folder);
-        if (!view || !scope ||
-            !scope.bridge->RemoveSavedSplit(scope.space_id, scope.saved_id)) {
+  // Resolve the whole group before deleting its bookmarks. A stale folder
+  // must not delete rows added while presentation was pending.
+  auto remove = base::BindOnce(
+      [](base::WeakPtr<TangentBrowserView> view, workspace::SavedTarget folder,
+         std::vector<base::Uuid> expected) {
+        if (!view) {
           return;
         }
-        view->SyncTabsToAllWindows();
-        view->SyncSavedTabsToAllWindows();
+        const auto current = view->saved_tabs_->SavedSplitOf(folder);
+        const SplitScope scope = ScopeOf(folder);
+        if (scope && current && current->TabIds() == expected &&
+            scope.bridge->RemoveSavedSplit(scope.space_id, scope.saved_id)) {
+          view->SyncTabsToAllWindows();
+          view->SyncSavedTabsToAllWindows();
+        }
       },
-      view_->weak_factory_.GetWeakPtr(), folder);
-  if (LoadedSavedSplitPanes(workspace::TabTarget{
-          folder.profile_key,
-          workspace::TabId(split->panes[0].tab_id.AsLowercaseString())})
-          .size() == split->panes.size()) {
+      view_->weak_factory_.GetWeakPtr(), folder, split->TabIds());
+  const workspace::TabTarget first{
+      folder.profile_key,
+      workspace::TabId(split->panes.front().tab_id.AsLowercaseString())};
+  const auto live = TangentWorkspaceService::GetInstance()->Resolve(first);
+  const auto* data = live ? LiveSplitOf(live.host, live.contents) : nullptr;
+  if (data && live.space_id == folder.space_id &&
+      std::ranges::equal(data->ListTabs(), split->panes,
+                         [](auto* tab, const auto& row) {
+                           const auto* id = TangentTabId::Get(tab->GetContents());
+                           return id && *id == row.tab_id;
+                         })) {
     std::move(remove).Run();
     return;
   }
@@ -725,26 +735,45 @@ void TangentSavedTabsController::UnsaveSplit(workspace::SavedTarget folder) {
 void TangentSavedTabsController::SeparateSplit(
     workspace::SavedTarget folder,
     std::optional<workspace::TabTarget> shown) {
-  const SplitScope scope = ScopeOf(folder);
-  const std::optional<TangentSavedTabBridge::SavedSplit> split =
-      scope ? scope.bridge->GetSavedSplit(scope.space_id, scope.saved_id)
-            : std::nullopt;
-  if (!split ||
-      !scope.bridge->DissolveSavedSplit(scope.space_id, scope.saved_id)) {
+  const auto split = SavedSplitOf(folder);
+  if (!split) {
     return;
   }
-  // A loaded split dissolves with its folder: all panes stay loaded, as sibling
-  // saved rows, and the gateway keeps the shown pane shown.
+  auto dissolve = base::BindOnce(
+      [](base::WeakPtr<TangentBrowserView> view, workspace::SavedTarget folder,
+         std::vector<base::Uuid> expected, workspace::TabSelectionOutcome result) {
+        if (!view || result != workspace::TabSelectionOutcome::kSelected) {
+          return;
+        }
+        const auto current = view->saved_tabs_->SavedSplitOf(folder);
+        const SplitScope scope = ScopeOf(folder);
+        if (scope && current && current->TabIds() == expected &&
+            scope.bridge->DissolveSavedSplit(scope.space_id, scope.saved_id)) {
+          view->SyncTabsToAllWindows();
+          view->SyncSavedTabsToAllWindows();
+        }
+      },
+      view_->weak_factory_.GetWeakPtr(), folder, split->TabIds());
   const workspace::TabTarget first{
       folder.profile_key,
-      workspace::TabId(split->panes[0].tab_id.AsLowercaseString())};
-  const workspace::TabTarget kept = shown.value_or(first);
-  const auto live = TangentWorkspaceService::GetInstance()->Resolve(kept);
-  if (live && LiveSplitOf(live.host, live.contents)) {
-    view_->HandleSplitClose(kept);
+      workspace::TabId(split->panes.front().tab_id.AsLowercaseString())};
+  if (LoadedSavedSplitPanes(first).empty()) {
+    std::move(dissolve).Run(workspace::TabSelectionOutcome::kSelected);
+    return;
   }
-  view_->SyncTabsToAllWindows();
-  view_->SyncSavedTabsToAllWindows();
+  // A background split has to be presented before the coordinator can
+  // separate it. Keep the saved folder intact on either refusal.
+  const auto kept = shown.value_or(first);
+  const auto ids = split->TabIds();
+  const auto active = std::ranges::find(
+      ids, base::Uuid::ParseLowercase(kept.tab_id.value()));
+  if (kept.profile_key != folder.profile_key || active == ids.end()) {
+    return;
+  }
+  PresentSplit(folder, *split, static_cast<int>(active - ids.begin()),
+               base::BindOnce(&TangentWorkspaceService::CloseSplit,
+                              base::Unretained(TangentWorkspaceService::GetInstance()),
+                              view_->viewport_id_, kept, std::move(dissolve)));
 }
 
 void TangentSavedTabsController::DropSplitPane(

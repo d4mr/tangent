@@ -2244,7 +2244,7 @@ impl WindowState {
             .map(VisibleTab::from)
             .collect();
         if !self.seal.refuses_durable() {
-            // A saved split's tile stands for its two rows, in pane order.
+            // A saved split's tile stands for all its rows, in pane order.
             visible.extend(self.visible_saved_rows(id).into_iter().flat_map(|row| {
                 let rows = match (row.split, row.is_folder) {
                     (Some(split), _) => split.panes,
