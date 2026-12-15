@@ -11,6 +11,7 @@ use secant_kit::chrome::{Glyph, glyph, phosphor};
 use std::rc::Rc;
 
 use super::anim::eased_out_cubic;
+use super::brand;
 use super::secant_host::paint;
 use crate::onboarding::{OnboardingBeat as Beat, OnboardingController};
 use crate::theme::PRESETS;
@@ -210,17 +211,13 @@ fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
 }
 
 fn heading(label: &str, size: f32) -> El {
-    text(label)
-        .font_size(size)
-        .letter_spacing(-0.035 * size)
-        .weight(590.)
-        .line_height(1.14)
+    brand::display(label, size)
         .text_align(TextAlign::Center)
         .ink(WHITE)
 }
 
 fn caption(label: &str) -> El {
-    text(label)
+    brand::copy(label)
         .font_size(15.)
         .line_height(1.4)
         .text_align(TextAlign::Center)
@@ -287,7 +284,7 @@ fn arrival(w: f32, h: f32, t: f32, film: Option<ExternalTexture>, sink: &ActionS
             .align(Align::Center)
             .gap(28.)
             .child(
-                heading("Welcome to Tangent", title_size)
+                brand::welcome(title_size)
                     .opacity(title)
                     .translate(0., 16. * (1. - title)),
             );
@@ -362,7 +359,7 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
         .hover(|s| s.fill(Paint::white(0.055))).pressed(|s| s.fill(Paint::white(0.09)))
         .child(column().grow().min_width(0.).gap(5.)
             .child(text("Search suggestions").font_size(14.).weight(560.).ink(WHITE))
-            .child(text(detail).font_size(if compact { 12. } else { 13. }).line_height(1.35).wrap().ink(Paint::white(0.72))))
+            .child(brand::copy(&detail).font_size(if compact { 12. } else { 13. }).line_height(1.35).wrap().ink(Paint::white(0.72))))
         .child(row().size(38., 23.).shrink(0.).radius(12.).padding(3.)
             .justify(if enabled { Justify::End } else { Justify::Start })
             .fill(if enabled { Paint::rgb8(103, 92, 213) } else { Paint::white(0.23) })
@@ -395,7 +392,7 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
             .fill(Paint::white(0.12)).decorative())
         .child(column().shrink(0.).padding_sides([inset, 6., inset, inset]).child(toggle));
 
-    let note = text("You can add a custom search engine later in Settings.")
+    let note = brand::copy("You can add a custom search engine later in Settings.")
         .key("search-custom-note")
         .width(width).wrap().text_align(TextAlign::Center)
         .font_size(12.).line_height(1.35).ink(Paint::white(0.68));
@@ -645,7 +642,7 @@ mod tests {
             transfer: Default::default(),
             muted: false,
         };
-        Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+        brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
             element(cx, &model, &sink, w, h)
         })
     }
@@ -655,6 +652,10 @@ mod tests {
     fn search_setup_pngs() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
+            let mut welcome = screen(w, h, Beat::Arrival, Rc::new(|_| {}));
+            welcome.set_reduced_motion(true);
+            welcome.frame_at(w, h, 0.);
+            super::super::secant_about::tests::snapshot(&mut gpu, &welcome, (w,h), &format!("welcome-{w}"));
             let mut ui = screen(w, h, Beat::Search, Rc::new(|_| {}));
             ui.set_reduced_motion(true);
             ui.frame_at(w, h, 0.);
@@ -692,6 +693,37 @@ mod tests {
             ui.frame_at(w, h, 3.);
             assert_eq!(*sent.borrow(), [OnboardingAction::SelectEngine(1), OnboardingAction::ToggleSuggestions]);
         }
+    }
+
+    #[test]
+    fn welcome_fits_and_retains_its_accessible_name() {
+        for (w, h) in [(360., 640.), (480., 360.), (1040., 660.)] {
+            let mut ui = screen(w, h, Beat::Arrival, Rc::new(|_| {}));
+            ui.set_reduced_motion(true);
+            ui.frame_at(w, h, 0.);
+            let [x, y, width, height] = ui.rect_of_key("welcome-title").unwrap();
+            assert!(x > 0. && x + width < w);
+            assert!(y + height < ui.rect_of_key("onboarding-next").unwrap()[1]);
+            let [x, _, width, _] = ui.rect_of_key("welcome-wordmark").unwrap();
+            assert!(x > 0. && x + width < w);
+            assert!(ui.find_label("Welcome to Tangent").is_some());
+        }
+    }
+
+    #[test]
+    fn onboarding_uses_bundled_faces_and_keeps_system_controls() {
+        let mut ui = screen(1040., 660., Beat::Search, Rc::new(|_| {}));
+        ui.set_reduced_motion(true);
+        ui.settle(1040., 660., 1. / 60., 120);
+        let face = |label: &str| {
+            let run = ui.scene().texts().find(|t| t.shaped.shown == label).unwrap_or_else(|| panic!("missing {label}"));
+            run.shaped.runs[0].font.data.data()
+        };
+        let display = include_bytes!("../../assets/brand/fraunces.ttf").as_slice();
+        let copy = include_bytes!("../../assets/brand/instrument-sans.ttf").as_slice();
+        assert!(face("Choose your search engine") == display);
+        assert!(face("You can add a custom search engine later in Settings.") == copy);
+        assert!(![display, copy].contains(&face("Continue")));
     }
 
     #[test]
@@ -897,7 +929,7 @@ mod tests {
             let record = sent.clone();
             let sink: ActionSink = Rc::new(move |action| record.borrow_mut().push(action));
             let view = model.clone();
-            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
                 element(cx, &view, &sink, w, h)
             });
             ui.set_reduced_motion(reduced);
@@ -994,7 +1026,7 @@ mod tests {
         let (w, h) = (1040., 660.);
         let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
         let sink: ActionSink = Rc::new(|_| {});
-        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+        let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
             let view = cx.read::<Option<OnboardingViewModel>>();
             element(cx, view.as_ref().as_ref().unwrap(), &sink, w, h)
         });
@@ -1110,7 +1142,7 @@ mod tests {
     #[ignore = "offscreen review of imported space icons"]
     fn arc_icon_review() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
-        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |_| {
+        let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |_| {
             let mut list = column().padding(16.).fill(INK);
             for group in super::super::spaces::ARC_PICKS.chunks(8) {
                 let mut strip = row();
@@ -1156,7 +1188,7 @@ mod tests {
         {
             let view = model.clone();
             let sink: ActionSink = Rc::new(|_| {});
-            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
                 element(cx, &view, &sink, w, h)
             });
             ui.set_reduced_motion(true);
@@ -1199,7 +1231,7 @@ mod tests {
             let mut view = model.clone();
             view.transfer.keychain_prompt = Some(browser.into());
             let sink: ActionSink = Rc::new(|_| {});
-            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
                 let (width, height) = cx.size().unwrap_or((w, h));
                 element(cx, &view, &sink, width, height)
             });

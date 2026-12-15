@@ -727,7 +727,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
 }
 
 pub(crate) fn new_ui(scale: f32) -> Ui {
-    let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
+    let mut ui = super::brand::ui(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
         let paint = cx.read::<OverlayPaint>();
         element(cx, &paint)
     });

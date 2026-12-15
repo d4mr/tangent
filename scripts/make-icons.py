@@ -7,8 +7,8 @@
 Chromium keys every branded asset off `branding_path_component` and expects the
 files to already exist on disk -- nothing in the build generates them, and a
 missing file is a grit build failure rather than a fallback. This script is the
-single gateway that produces the set, so it can never be partially regenerated
-by hand.
+gateway for app icons. The separate brand_type.py owns the wordmark and its
+light and dark variants. Regenerating icons leaves that typography intact.
 
 The manifest below is exactly the set that
 `chrome/app/theme/theme_resources.grd`, `chrome_unscaled_resources.grd`, and
@@ -28,6 +28,7 @@ iconutil, actool and sips ship with macOS/Xcode.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -60,12 +61,11 @@ SCALED_SQUARE = [
     ("favicon_password_manager", 16),
 ]
 
-# The wordmark is a logotype, not the icon -- it cannot be derived from a square
-# source. Chromium's is 97x22 at 1x. Supplied separately via --wordmark.
-WORDMARK = [
-    ("product_logo_name_22", 97, 22),
-    ("product_logo_name_22_white", 97, 22),
-]
+# These 97x22 logotypes have an independent source and a release receipt.
+def wordmarks():
+    for scale in ("default_100_percent", "default_200_percent"):
+        for suffix in ("", "_white"):
+            yield THEME / scale / "tangent" / f"product_logo_name_22{suffix}.png"
 
 
 def expected_files() -> list[Path]:
@@ -84,8 +84,7 @@ def expected_files() -> list[Path]:
     for scale in ("default_100_percent", "default_200_percent"):
         for base, _ in SCALED_SQUARE:
             out.append(THEME / scale / "tangent" / f"{base}.png")
-        for base, _, _ in WORDMARK:
-            out.append(THEME / scale / "tangent" / f"{base}.png")
+    out.extend(wordmarks())
     return out
 
 
@@ -319,26 +318,6 @@ def build_logos(r: Rasterizer, root: Path) -> None:
     print(f"  default_{{100,200}}_percent squares ({count} files)")
 
 
-def build_wordmark(source: Path | None, placeholder: bool) -> None:
-    count = 0
-    for scale, factor in (("default_100_percent", 1), ("default_200_percent", 2)):
-        for base, w, h in WORDMARK:
-            dest = THEME / scale / "tangent" / f"{base}.png"
-            width, height = w * factor, h * factor
-            if source is not None:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, dest)
-                # -z is height-then-width, and resamples to fit rather than
-                # distort; the wordmark art must already carry the right aspect.
-                run(["sips", "-z", str(height), str(width), str(dest)])
-            else:
-                write_png(dest, width, height,
-                          hazard_pixels(width, height, light="white" in base))
-            count += 1
-    kind = "from source" if source else "PLACEHOLDER"
-    print(f"  wordmark product_logo_name_22* ({count} files, {kind})")
-
-
 def verify() -> int:
     missing = [p for p in expected_files() if not p.exists()]
     for p in expected_files():
@@ -347,6 +326,11 @@ def verify() -> int:
     if missing:
         print(f"\n{len(missing)} missing.", file=sys.stderr)
         return 1
+    # The app icon's placeholder flag says nothing about the other artwork.
+    stamp = BRANDING / "wordmarks.sha256"
+    actual = hashlib.sha256(b"".join(p.read_bytes() for p in wordmarks())).hexdigest()
+    if not stamp.is_file() or actual != stamp.read_text().strip():
+        fail("wordmark mismatch. Regenerate with uv run scripts/brand_type.py")
     print(f"\nAll {len(expected_files())} branding files present.")
     return 0
 
@@ -356,8 +340,6 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source", nargs="?", type=Path,
                     help="source .svg or >=1024px .png for the app icon")
-    ap.add_argument("--wordmark", type=Path,
-                    help="separate logotype art for product_logo_name_22 (97x22 aspect)")
     ap.add_argument("--placeholder", action="store_true",
                     help="synthesize obviously-fake sources and build from them")
     ap.add_argument("--verify", action="store_true",
@@ -392,8 +374,6 @@ def main() -> int:
     r = Rasterizer(source)
     build_mac_icon(root / "mac", work)
     build_logos(r, root)
-    build_wordmark(args.wordmark.resolve() if args.wordmark else None,
-                   args.placeholder)
 
     # IDR_PRODUCT_LOGO_SVG / _ANIMATION_SVG are BINDATA includes: the files must
     # exist even though nothing on macOS renders them prominently.

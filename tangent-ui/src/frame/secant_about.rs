@@ -555,8 +555,8 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
     let identity = column()
         .align(Align::Center)
         .child(emblem(cx, 72.0))
-        .child(text("Tangent").font_size(21.0).weight(650.0).letter_spacing(-0.2).ink(Ink::Primary).margin_sides([0.0, 15.0, 0.0, 0.0]))
-        .child(text(TAGLINE).font_size(12.5).ink(Ink::Faint).margin_sides([0.0, 3.0, 0.0, 0.0]))
+        .child(super::brand::wordmark(25.).margin_sides([0.0, 15.0, 0.0, 0.0]))
+        .child(super::brand::copy(TAGLINE).font_size(12.5).ink(Ink::Faint).margin_sides([0.0, 3.0, 0.0, 0.0]))
         .child(version_pill(cx, model, "about-version-pill").margin_sides([0.0, 13.0, 0.0, 0.0]));
 
     let open_settings = host.clone();
@@ -638,7 +638,7 @@ pub(super) mod tests {
         let host = host();
         let (model, view_host) = (model(webkit_active), host.clone());
         let dark = spec.appearance == Appearance::Dark;
-        let mut ui = Ui::new(spec, move |cx| over_wallpaper(dark, element(cx, &model, &view_host)));
+        let mut ui = super::super::brand::ui(spec, move |cx| over_wallpaper(dark, element(cx, &model, &view_host)));
         ui.frame_at(900.0, 640.0, 10.0);
         (ui, host)
     }
@@ -666,6 +666,7 @@ pub(super) mod tests {
             for label in ["About Tangent", "Tangent", "Copy version", "Open Settings", "Copy Diagnostics", "Close About Tangent", "WebKit FairPlay is ready"] {
                 assert!(ui.find_label(label).is_some(), "{name}: nothing labelled {label:?}");
             }
+            assert!(ui.rect_of_key("brand-wordmark").is_some());
             let [_, _, width, height] = ui.rect_of_key(PANEL).expect("the sheet");
             assert_eq!(width, SHEET_WIDTH);
             assert!((380.0..=470.0).contains(&height), "{name}: a compact sheet, not {height} tall");

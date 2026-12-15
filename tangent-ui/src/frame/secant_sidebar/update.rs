@@ -350,7 +350,13 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                 .grow()
                 .min_width(0.)
                 .gap(1.)
-                .child(text(title).font_size(12.25).weight(650.).ink(Ink::Primary).truncate())
+                .child(if installed {
+                    row().align(Align::Center).gap(4.)
+                        .child(crate::frame::brand::wordmark(13.).translate(0., 1.5))
+                        .child(text("updated").font_size(12.25).weight(650.).ink(Ink::Primary).decorative())
+                } else {
+                    text(title).font_size(12.25).weight(650.).ink(Ink::Primary).truncate()
+                })
                 .child(caption),
         );
     if installed {
@@ -853,6 +859,8 @@ mod tests {
             }
             if phase == UpdatePhase::Installed {
                 assert!(ui.rect_of_key("update-action").is_none());
+                assert!(ui.rect_of_key("brand-wordmark").is_some());
+                assert!(ui.find_label("Tangent updated. Release notes").is_some());
                 click(&mut ui, "update-heading");
             } else {
                 click(&mut ui, "update-notes");

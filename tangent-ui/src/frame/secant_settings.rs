@@ -2532,8 +2532,8 @@ fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) 
         .grow()
         .min_width(0.0)
         .gap(if roomy { 5.0 } else { 3.0 })
-        .child(text("Tangent").font_size(if roomy { 30.0 } else { 22.0 }).weight(680.0).letter_spacing(-0.5).ink(Ink::Primary))
-        .child(text(TAGLINE).font_size(if roomy { 13.5 } else { 12.5 }).ink(Ink::Faint).truncate());
+        .child(super::brand::wordmark(if roomy { 34. } else { 24. }))
+        .child(super::brand::copy(TAGLINE).font_size(if roomy { 13.5 } else { 12.5 }).ink(Ink::Faint).truncate());
     let identity = row()
         .fill_width()
         .padding(if roomy { 24.0 } else { 16.0 })
@@ -2894,7 +2894,7 @@ mod tests {
         let host = host();
         let view_host = host.clone();
         let dark = spec.appearance == Appearance::Dark;
-        let mut ui = Ui::new(spec, move |cx| {
+        let mut ui = crate::frame::brand::ui(spec, move |cx| {
             // The frame and the plate are the window's, not things to press.
             let frame = el().inset(0.0).fill(frame_gradient(&*cx, if dark { 0.82 } else { 0.72 })).pass_through();
             let [x, y, width, height] = Plan::of(model.island, window.0, window.1).rect;
@@ -3314,6 +3314,7 @@ mod tests {
             let (mut ui, _) = page(spec, SettingsModel { update, ..model() });
             open(&mut ui, SettingsSection::About);
             assert!(ui.rect_of_key("settings-update-status").is_some());
+            assert!(ui.rect_of_key("brand-wordmark").is_some());
             assert!(ui.find_label("Release notes").is_some());
             assert_eq!(ui.rect_of_key("settings-update-progress").is_some(), matches!(phase, Some(Downloading(_) | Preparing)));
             assert_eq!(ui.rect_of_key("settings-update-action").is_some(), matches!(phase, Some(Idle | Error | UpToDate | Available | Ready | Installed)));

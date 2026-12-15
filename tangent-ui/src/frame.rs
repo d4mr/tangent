@@ -46,6 +46,7 @@ mod a11y_tests;
 pub(crate) mod agent_overlay;
 mod agent_pairing;
 pub(crate) mod anim;
+mod brand;
 #[cfg(test)]
 mod anim_tests;
 #[cfg(test)]
