@@ -10,6 +10,7 @@
 //! the gate's driver).
 
 pub(crate) mod flyouts;
+mod update;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1163,6 +1164,7 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
 pub(crate) struct SidebarExtras {
     /// The media chip over the rail.
     pub media: Option<MediaChipModel>,
+    pub update: Option<crate::state::UpdateNotice>,
     /// A split pair's plate and rail.
     pub split: Option<SplitLook>,
     /// The open inline rename.
@@ -1890,10 +1892,15 @@ impl Reveal {
 /// The media chip's place in the footer, held while no session plays so the
 /// rail never moves in the tree.
 fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) -> El {
-    match &extras.media {
-        Some(media) => super::secant_media_chip::element(cx, media, (width - 2.0 * SIDEBAR_INSET).max(120.0), host),
-        None => el().key(super::secant_media_chip::CHIP).decorative(),
-    }
+    let width = (width - 2.0 * SIDEBAR_INSET).max(120.0);
+    let player = extras.media.as_ref().map(|m| super::secant_media_chip::element(cx, m, width, host));
+    let Some(notice) = &extras.update else {
+        return player.unwrap_or_else(|| el().key(super::secant_media_chip::CHIP).decorative());
+    };
+    // Both cards yield to the recent downloads overlay as one footer.
+    column().fill_width().gap(FOOTER_GAP)
+        .child(update::element(cx, notice, host))
+        .children(player)
 }
 
 /// Fixed height of the dismissible "Drag to add Favorites" empty-state card.
@@ -2710,7 +2717,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, assistive_navigation: extras.assistive_navigation, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None, window_fullscreen: extras.window_fullscreen, favorites_hint_dismissed: extras.favorites_hint_dismissed };
+    let quiet = SidebarExtras { media: None, update: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, assistive_navigation: extras.assistive_navigation, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None, window_fullscreen: extras.window_fullscreen, favorites_hint_dismissed: extras.favorites_hint_dismissed };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
@@ -2917,7 +2924,8 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             lane.drag_lane::<EntryId>(f32::INFINITY)
         });
         let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
-        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media);
+        let notice = if extras.update.is_some() { update::COMPACT + FOOTER_GAP } else { 0.0 };
+        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media - notice);
         let ghost_w = if page_droppable && cx.drag_off_lane() { f32::INFINITY } else { width - 2.0 * SIDEBAR_INSET };
         let ghost_top = extras.sheet_top();
         secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, ghost_top, ghost_w, (footer_top - ghost_top).max(ROW_HEIGHT)]));

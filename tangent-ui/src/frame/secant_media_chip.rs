@@ -38,7 +38,7 @@ const HOVER_OUT_GRACE: f64 = 0.05;
 const CARD_RADIUS: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ExpandAnim {
+pub(super) struct ExpandAnim {
     from: f32,
     target: f32,
     started_at: f64,
@@ -46,11 +46,11 @@ struct ExpandAnim {
 }
 
 impl ExpandAnim {
-    fn at(value: f32, now: f64) -> Self {
+    pub(super) fn at(value: f32, now: f64) -> Self {
         Self { from: value, target: value, started_at: now, eased: value }
     }
 
-    fn advance(&mut self, want_target: f32, now: f64, still: bool) -> (f32, bool) {
+    pub(super) fn advance(&mut self, want_target: f32, now: f64, still: bool) -> (f32, bool) {
         if still {
             *self = Self::at(want_target, now);
             return (want_target, false);

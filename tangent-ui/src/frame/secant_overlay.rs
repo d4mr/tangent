@@ -293,6 +293,7 @@ impl OverlayPaint {
         let page_drop = super::secant_page_drop::capture(state, theme);
         let edge = (!state.fullscreen).then(|| super::secant_sidebar_edge::EdgeModel::capture(state));
         let sidebar_extras = secant_sidebar::SidebarExtras {
+            update: state.update_notice.clone(),
             media: state.media.as_ref().map(|media| super::secant_media_chip::MediaChipModel::capture(media, state, theme)),
             split: Some(secant_sidebar::SplitLook::capture(theme)),
             rename: state.rename().cloned().map(|rename| super::secant_rename::RenameModel::capture(rename, theme)),
