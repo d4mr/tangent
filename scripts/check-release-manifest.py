@@ -1,27 +1,8 @@
 #!/usr/bin/env python3
-"""Validate a Tangent release manifest (docs/production-build.md W7).
+"""Validate the offline package-release.sh candidate.
 
-The manifest is the authority for what a channel is serving; every update
-mechanism projects from it. So the gate that decides whether a manifest may be
-published has to check more than JSON Schema can express -- schema validation
-proves the shape, and every interesting way to break a release is well-shaped.
-
-The cross-field rules below are the ones that turn into a silent, fleet-wide
-failure rather than an error anyone sees:
-
-  * `minimum` above `current` strands every install: they are told they are
-    unsupported and simultaneously offered nothing newer to move to.
-  * A `current` that is not ahead of what shipped makes the updater refuse the
-    update on every machine, with no error surfaced anywhere.
-  * A halted manifest with no reason is a 3am mystery.
-  * A rollout of 0 is almost always a mistake for a published manifest -- it
-    reads as "released" while reaching nobody.
-  * A duplicate arch means which build a client gets depends on list order.
-
-Deliberately NOT checked here: that the artifact URLs resolve and their hashes
-match. This script gates a LOCAL CANDIDATE'S shape and internal consistency so
-it can run offline in CI. A successful result is not publication evidence; the
-repository has no artifact uploader or manifest-KV writer.
+The signed R2 channel record has a separate schema and publication check in
+release/publisher.mjs. This receipt alone does not authorize publication.
 
 Usage:
   check-release-manifest.py release/manifest.stable.json --shipped 0.1.0
@@ -37,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_PATH = REPO_ROOT / "release" / "manifest.schema.json"
+SCHEMA_PATH = REPO_ROOT / "release" / "candidate.schema.json"
 SCHEMA_VALIDATOR = (
     REPO_ROOT / "scripts" / "validate-release-manifest-schema.mjs"
 )

@@ -372,7 +372,8 @@ public:
                                 const GURL &url);
 
   void SetFavorite(workspace::SavedTarget target, const std::string &tab_id,
-                   bool favorite, FavoriteMutationCallback callback = {});
+                   bool favorite, FavoriteMutationCallback callback = {},
+                   std::optional<workspace::SavedId> before = std::nullopt);
   void MoveFavoriteToFolder(workspace::SavedTarget target,
                             const std::string &tab_id,
                             workspace::SavedRowPlacement placement,

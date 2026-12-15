@@ -3346,6 +3346,16 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
+/// Identifies the build's pinned account service. Never take a URL from UI events.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_account_service() -> u8 {
+    match commands::ServicePage::Account.url().as_deref() {
+        Some("https://account.tangent.place/") => 1,
+        Some("http://127.0.0.1:53613/") => 2,
+        _ => 0,
+    }
+}
+
 /// The command table's length: how many bindings the host installs.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_command_binding_count() -> u32 {

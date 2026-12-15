@@ -209,6 +209,9 @@ void ProjectionSink::Publish(const WorkspaceSnapshot &snapshot) {
         view->UpdateSpaceEmptyState();
         view->tabs_projection().SyncTabs();
         view->tabs_projection().SyncSavedTabs();
+        // Action badges and contextual side panels follow the displayed tab
+        // even when the committed space and profile remain unchanged.
+        view->RebindExtensionActionsToDisplayedProfile();
       }
       // When the other window that held our remembered tab releases it
       // (by switching tabs, swiping to another space, or closing), auto-

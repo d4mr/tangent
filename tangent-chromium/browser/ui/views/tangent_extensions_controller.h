@@ -90,7 +90,7 @@ class TangentExtensionsController
   void CloseSidePanel();
   void RequestCloseSidePanel();
   void ResizeSidePanel(float width);
-  bool has_side_panel() const { return side_panel_host_ != nullptr; }
+  bool has_side_panel() const { return side_panel_host_ && !side_panel_hidden_; }
   bool is_side_panel_closing() const { return side_panel_closing_; }
   bool ConsumeSidePanelClosePreWiden();
   int side_panel_width() const { return side_panel_width_; }
@@ -99,6 +99,7 @@ class TangentExtensionsController
                        float corner_radius);
 
  private:
+  void SyncSidePanelVisibility();
   void OpenSidePanel(const extensions::Extension& extension,
                      const std::string& path,
                      Browser* action_browser,
@@ -146,6 +147,8 @@ class TangentExtensionsController
   std::string side_panel_title_;
   std::vector<uint8_t> side_panel_icon_png_;
   raw_ptr<Profile> side_panel_profile_ = nullptr;
+  // Retain the contextual panel's document while its owner is backgrounded.
+  bool side_panel_hidden_ = false;
   int side_panel_width_ = 360;
   bool side_panel_closing_ = false;
   bool side_panel_close_widened_ = false;

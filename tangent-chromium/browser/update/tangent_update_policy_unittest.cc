@@ -1,0 +1,131 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/update/tangent_update_policy.h"
+
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace tangent::updater {
+namespace {
+
+LaunchFacts Eligible() {
+  LaunchFacts facts;
+  facts.bundle_id = "place.tangent.browser.nightly";
+  facts.framework_present = true;
+  facts.framework_version = kSparkleVersion;
+  facts.feed_url = "https://updates.tangent.place/macos/nightly/arm64/appcast.xml";
+  facts.public_ed_key = "pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ=";
+  facts.verify_before_extraction = true;
+  facts.require_signed_feed = true;
+  facts.require_feed_bundle_id = true;
+  return facts;
+}
+
+TEST(TangentUpdatePolicyTest, FullyConfiguredBrowserIsEligible) {
+  EXPECT_EQ(Refusal::kNone, EvaluateLaunch(Eligible()));
+}
+
+// A helper inherits the same bundle, plist and framework as the browser. The
+// process type alone must keep it away from Sparkle.
+TEST(TangentUpdatePolicyTest, HelperWithConfiguredBundleIsRefused) {
+  LaunchFacts facts = Eligible();
+  facts.has_process_type = true;
+  EXPECT_EQ(Refusal::kNotBrowserProcess, EvaluateLaunch(facts));
+}
+
+// run-tangent.sh and browser tests launch the same signed bundle with dev
+// switches; the bundle facts are fine but the launch is not.
+TEST(TangentUpdatePolicyTest, DevLaunchOfConfiguredBundleIsRefused) {
+  LaunchFacts facts = Eligible();
+  facts.test_or_dev_launch = true;
+  EXPECT_EQ(Refusal::kTestOrDevLaunch, EvaluateLaunch(facts));
+}
+
+TEST(TangentUpdatePolicyTest, DevBundleIdentityIsRefused) {
+  LaunchFacts facts = Eligible();
+  facts.bundle_id = "place.tangent.browser.dev";
+  EXPECT_EQ(Refusal::kDevBundle, EvaluateLaunch(facts));
+  facts.bundle_id.clear();
+  EXPECT_EQ(Refusal::kDevBundle, EvaluateLaunch(facts));
+}
+
+// The default (unopted) package carries neither framework nor keys.
+TEST(TangentUpdatePolicyTest, UnoptedPackageIsInert) {
+  LaunchFacts facts = Eligible();
+  facts.framework_present = false;
+  EXPECT_EQ(Refusal::kNoFramework, EvaluateLaunch(facts));
+}
+
+// Framework present but plist unstamped, and the converse.
+TEST(TangentUpdatePolicyTest, FrameworkAndPlistMustAgree) {
+  LaunchFacts facts = Eligible();
+  facts.feed_url.clear();
+  EXPECT_EQ(Refusal::kNoFeed, EvaluateLaunch(facts));
+  facts = Eligible();
+  facts.public_ed_key.clear();
+  EXPECT_EQ(Refusal::kNoPublicKey, EvaluateLaunch(facts));
+}
+
+TEST(TangentUpdatePolicyTest, UnreviewedSparkleVersionIsRefused) {
+  LaunchFacts facts = Eligible();
+  facts.framework_version = "2.10.0";
+  EXPECT_EQ(Refusal::kWrongFrameworkVersion, EvaluateLaunch(facts));
+}
+
+TEST(TangentUpdatePolicyTest, InsecureFeedIsRefused) {
+  LaunchFacts facts = Eligible();
+  facts.feed_url = "http://updates.tangent.place/appcast.xml";
+  EXPECT_EQ(Refusal::kInsecureFeed, EvaluateLaunch(facts));
+  facts.feed_url = "https://updates.tangent.place/macos/stable/arm64/appcast.xml";
+  EXPECT_EQ(Refusal::kInsecureFeed, EvaluateLaunch(facts));
+  facts.bundle_id = "place.tangent.browser";
+  EXPECT_EQ(Refusal::kNone, EvaluateLaunch(facts));
+  facts.feed_url = "https://";
+  EXPECT_EQ(Refusal::kInsecureFeed, EvaluateLaunch(facts));
+}
+
+TEST(TangentUpdatePolicyTest, EveryVerificationKeyIsRequired) {
+  for (int missing = 0; missing < 3; ++missing) {
+    LaunchFacts facts = Eligible();
+    if (missing == 0) facts.verify_before_extraction = false;
+    if (missing == 1) facts.require_signed_feed = false;
+    if (missing == 2) facts.require_feed_bundle_id = false;
+    EXPECT_EQ(Refusal::kWeakVerificationPolicy, EvaluateLaunch(facts))
+        << missing;
+  }
+}
+
+TEST(TangentUpdatePolicyTest, ScheduledFindNeverDownloadsOrSkips) {
+  EXPECT_EQ(Choice::kDismiss,
+            ChoiceForFoundUpdate(FoundStage::kNotDownloaded, false, false));
+  EXPECT_EQ(Choice::kDismiss,
+            ChoiceForFoundUpdate(FoundStage::kDownloaded, false, false));
+  EXPECT_EQ(Choice::kInstall,
+            ChoiceForFoundUpdate(FoundStage::kNotDownloaded, true, false));
+}
+
+// A staged update is resumed by a manual check; it relaunches only when the
+// person asked for Restart to Update, never because the check was manual.
+TEST(TangentUpdatePolicyTest, StagedUpdateRelaunchesOnlyOnRestartRequest) {
+  EXPECT_EQ(Choice::kDismiss,
+            ChoiceForFoundUpdate(FoundStage::kInstalling, true, false));
+  EXPECT_EQ(Choice::kInstall,
+            ChoiceForFoundUpdate(FoundStage::kInstalling, false, true));
+  EXPECT_EQ(Choice::kDismiss, ChoiceForReadyToInstall(false));
+  EXPECT_EQ(Choice::kInstall, ChoiceForReadyToInstall(true));
+}
+
+TEST(TangentUpdatePolicyTest, MenuOffersFollowOnePhase) {
+  EXPECT_TRUE(OffersRestart(Phase::kReadyOnQuit));
+  EXPECT_FALSE(OffersRestart(Phase::kRestarting));
+  EXPECT_FALSE(OffersRestart(Phase::kAvailable));
+  EXPECT_TRUE(OffersCheck(Phase::kIdle, true));
+  EXPECT_TRUE(OffersCheck(Phase::kAvailable, true));
+  EXPECT_TRUE(OffersCheck(Phase::kError, true));
+  EXPECT_FALSE(OffersCheck(Phase::kIdle, false));
+  EXPECT_FALSE(OffersCheck(Phase::kDownloading, true));
+  EXPECT_FALSE(OffersCheck(Phase::kReadyOnQuit, true));
+}
+
+}  // namespace
+}  // namespace tangent::updater

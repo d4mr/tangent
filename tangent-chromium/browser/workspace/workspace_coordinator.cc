@@ -626,14 +626,20 @@ void WorkspaceCoordinator::SwitchContentEngine(ViewportId viewport_id,
 // demotion target is the space of whichever viewport displays the instance
 // (DemotionTargetSpace), which may be a same-profile space mid-rebind whose
 // host is about to retire.
-void WorkspaceCoordinator::SetFavorite(SavedTarget target, TabId tab_id,
-                                       bool favorite,
-                                       FavoriteMutationCallback callback) {
+void WorkspaceCoordinator::SetFavorite(
+    SavedTarget target, TabId tab_id, bool favorite,
+    FavoriteMutationCallback callback, std::optional<SavedId> before) {
+  // Keep the sibling identity through queuing and live-host movement. Only
+  // the bookmark model can resolve its index when the move commits.
+  std::optional<SavedRowPlacement> placement;
+  if (before) {
+    placement.emplace().before_saved_id = before->value();
+  }
   const SpaceId scope = target.space_id;
   const ProfileKey profile_scope = target.profile_key;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
                          weak_factory_.GetWeakPtr(), std::move(target),
-                         std::move(tab_id), favorite, std::nullopt,
+                         std::move(tab_id), favorite, std::move(placement),
                          std::move(callback)),
           scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
           profile_scope);
@@ -3437,7 +3443,8 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   const bool live_needs_move =
       resolved.live_is_favorite && *resolved.live_is_favorite != favorite;
   const bool placement_requested = placement.has_value();
-  if (placement_requested && favorite) {
+  if (placement && favorite &&
+      (resolved.is_favorite || !placement->folder_id.empty())) {
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;

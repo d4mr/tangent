@@ -263,6 +263,14 @@ public:
     }
     const std::optional<SpaceRecord> space =
         TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
+    std::optional<TangentSavedTabBridge::InsertBefore> before;
+    if (placement && placement->before_saved_id) {
+      const auto parsed = base::Uuid::ParseLowercase(*placement->before_saved_id);
+      if (!parsed.is_valid()) {
+        return false;
+      }
+      before.emplace(parsed);
+    }
     bool moved = false;
     if (placement && !favorite) {
       std::optional<base::Uuid> folder_uuid;
@@ -273,21 +281,11 @@ public:
         }
         folder_uuid = parsed;
       }
-      std::optional<TangentSavedTabBridge::InsertBefore> before;
-      if (placement->before_saved_id) {
-        base::Uuid parsed =
-            base::Uuid::ParseLowercase(*placement->before_saved_id);
-        if (!parsed.is_valid()) {
-          return false;
-        }
-        before = TangentSavedTabBridge::InsertBefore(parsed);
-      }
       moved = bridge->MoveFavoriteToFolder(space_uuid, saved_uuid, folder_uuid,
                                            before);
     } else {
-      moved =
-          bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
-                              saved_uuid, favorite);
+      moved = bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
+                                  saved_uuid, favorite, before);
     }
     // The bridge verifies its own effect against the model and replays it
     // when a synchronous observer disturbed it; `moved` is that receipt.

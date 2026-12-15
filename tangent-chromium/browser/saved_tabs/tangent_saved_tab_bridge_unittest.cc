@@ -378,6 +378,35 @@ TEST_F(TangentSavedTabBridgeTest,
   bridge()->RemoveObserver(&observer);
 }
 
+TEST_F(TangentSavedTabBridgeTest, PromotionInsertsBeforeTheNamedFavorite) {
+  WaitForModelLoad();
+  const auto a = AddRow(NewUuid(), "https://a.example/");
+  const auto b = AddRow(NewUuid(), "https://b.example/");
+  const auto incoming = AddRow(NewUuid(), "https://incoming.example/");
+  const auto other = AddRow(NewUuid(), "https://other.example/");
+  ASSERT_TRUE(a && b && incoming && other);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *a, true));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *b, true));
+
+  // A sibling that isn't a favorite cannot silently mean append.
+  using Before = TangentSavedTabBridge::InsertBefore;
+  EXPECT_FALSE(bridge()->SetFavorite(space_id_, "Work", *incoming, true,
+                                     Before(*other)));
+  ASSERT_EQ(2u, bridge()->FavoriteRows().size());
+  ASSERT_TRUE(bridge()->RowForSavedId(space_id_, *incoming));
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *incoming)->is_favorite);
+
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *incoming, true,
+                                    Before(*b)));
+  const auto favorites = bridge()->FavoriteRows();
+  ASSERT_EQ(3u, favorites.size());
+  EXPECT_EQ(*a, favorites[0].saved_id);
+  EXPECT_EQ(*incoming, favorites[1].saved_id);
+  EXPECT_EQ(*b, favorites[2].saved_id);
+  ASSERT_TRUE(bridge()->RowForSavedId(space_id_, *other));
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *other)->is_favorite);
+}
+
 TEST_F(TangentSavedTabBridgeTest, FavoritesOrderIsChildOrder) {
   WaitForModelLoad();
   std::optional<base::Uuid> a = AddRow(NewUuid(), "https://a.example/");

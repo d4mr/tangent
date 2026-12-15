@@ -11,5 +11,6 @@
   "navigation.patch": "Carry navigation and window creation facts across content embedders.",
   "build.patch": "Register the browser, bridge and test targets.",
   "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
-  "desktop.patch": "Integrate desktop startup, browser views and native chrome services."
+  "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",
+  "sync.patch": "Connect opted-in Tangent accounts to encrypted Chromium sync."
 }

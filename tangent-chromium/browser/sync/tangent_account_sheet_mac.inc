@@ -1,0 +1,595 @@
+// Copyright 2026 The Tangent Authors
+// Native account presentation, shared by the account coordinator and the
+// offscreen interaction tests. No network, browser state or Keychain access.
+#import <AppKit/AppKit.h>
+
+@protocol TangentAccountActions <NSObject>
+- (void)sendCode:(NSString*)email;
+- (void)enableSync:(NSString*)email
+              code:(NSString*)code
+        passphrase:(NSString*)secret;
+- (void)signOut;
+@end
+
+namespace {
+constexpr CGFloat kSheetWidth = 444;
+constexpr CGFloat kInset = 30;
+constexpr CGFloat kColumn = kSheetWidth - 2 * kInset;
+
+// The shared Secant controls are exported at 2x by secant_account.rs.
+// No credential or user-visible string is part of this artwork.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+constexpr unsigned char kAccountLight[] = {
+#embed "account-light.png"
+};
+constexpr unsigned char kAccountDark[] = {
+#embed "account-dark.png"
+};
+#pragma clang diagnostic pop
+
+constexpr CGFloat kPanelHeight = 212;
+constexpr CGFloat kRowHeight = 52;
+enum class AccountPart {
+  Field = 0,
+  Focus = 1,
+  Primary = 2,
+  Danger = 5,
+  Back = 8,
+  Close = 11
+};
+
+bool AccountDark(NSAppearance* appearance) {
+  return [[appearance bestMatchFromAppearancesWithNames:@[
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+  ]] isEqual:NSAppearanceNameDarkAqua];
+}
+
+NSColor* AccountColor(unsigned light, unsigned dark) {
+  return [NSColor colorWithName:nil
+                dynamicProvider:^NSColor*(NSAppearance* appearance) {
+                  unsigned rgb = AccountDark(appearance) ? dark : light;
+                  return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.
+                                             green:((rgb >> 8) & 255) / 255.
+                                              blue:(rgb & 255) / 255.
+                                             alpha:1];
+                }];
+}
+
+NSImage* LoadAccountArt(const unsigned char* bytes, NSUInteger length) {
+  NSImage* image = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes
+                                                                length:length]];
+  image.size = NSMakeSize(kSheetWidth, kPanelHeight + 14 * kRowHeight);
+  return image;
+}
+
+NSImage* AccountArt(NSView* view) {
+  if (AccountDark(view.effectiveAppearance)) {
+    static NSImage* dark = LoadAccountArt(kAccountDark, sizeof(kAccountDark));
+    return dark;
+  }
+  static NSImage* light = LoadAccountArt(kAccountLight, sizeof(kAccountLight));
+  return light;
+}
+
+// Artwork coordinates start at the top. NSImage source rects start at the
+// bottom.
+void DrawAccountArt(NSView* view,
+                    CGFloat top,
+                    CGFloat height,
+                    NSRect target,
+                    CGFloat opacity = 1) {
+  NSImage* image = AccountArt(view);
+  NSRect source =
+      NSMakeRect((kSheetWidth - NSWidth(target)) / 2,
+                 image.size.height - top - height, NSWidth(target), height);
+  [image drawInRect:target
+            fromRect:source
+           operation:NSCompositingOperationSourceOver
+            fraction:opacity
+      respectFlipped:YES
+               hints:nil];
+}
+
+void DrawControl(NSView* view,
+                 AccountPart part,
+                 int state,
+                 CGFloat opacity = 1) {
+  CGFloat height = NSHeight(view.bounds);
+  CGFloat top = kPanelHeight + (static_cast<int>(part) + state) * kRowHeight;
+  DrawAccountArt(view, top + (kRowHeight - height) / 2, height, view.bounds,
+                 opacity);
+}
+}  // namespace
+
+@interface TangentAccountCanvas : NSView
+@end
+
+@implementation TangentAccountCanvas
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+  // Keep the sky and both pairs of squircle corners at native size.
+  CGFloat middle = NSHeight(self.bounds) - 150 - 42;
+  DrawAccountArt(self, 0, 150, NSMakeRect(0, 0, kSheetWidth, 150));
+  DrawAccountArt(self, 150, kPanelHeight - 150 - 42,
+                 NSMakeRect(0, 150, kSheetWidth, middle));
+  DrawAccountArt(self, kPanelHeight - 42, 42,
+                 NSMakeRect(0, 150 + middle, kSheetWidth, 42));
+  [@"Tangent" drawAtPoint:NSMakePoint(kInset + 29, 24)
+           withAttributes:@{
+             NSFontAttributeName :
+                 [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold],
+             NSForegroundColorAttributeName : NSColor.whiteColor,
+             NSKernAttributeName : @(-.55)
+           }];
+}
+@end
+
+@interface TangentAccountWell : NSView
+@property(nonatomic) BOOL focused;
+@end
+
+@implementation TangentAccountWell
+@synthesize focused = _focused;
+- (void)drawRect:(NSRect)dirty {
+  DrawControl(self, self.focused ? AccountPart::Focus : AccountPart::Field, 0);
+}
+- (void)mouseDown:(NSEvent*)event {
+  [self.window makeFirstResponder:self.subviews.firstObject];
+}
+@end
+
+@interface TangentAccountButton : NSButton
+@end
+
+@implementation TangentAccountButton {
+  BOOL _hover;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+  self = [super initWithFrame:frame];
+  if (self) {
+    [self addTrackingArea:[[NSTrackingArea alloc]
+                              initWithRect:NSZeroRect
+                                   options:NSTrackingMouseEnteredAndExited |
+                                           NSTrackingActiveInKeyWindow |
+                                           NSTrackingInVisibleRect
+                                     owner:self
+                                  userInfo:nil]];
+  }
+  return self;
+}
+- (void)mouseEntered:(NSEvent*)event {
+  _hover = YES;
+  self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent*)event {
+  _hover = NO;
+  self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+  BOOL close = self.action == @selector(cancelOperation:);
+  BOOL link = self.action == @selector(goBack:);
+  BOOL destructive = self.action == @selector(signOut:) ||
+                     self.action == @selector(confirmSignOut:);
+  AccountPart part = close         ? AccountPart::Close
+                     : link        ? AccountPart::Back
+                     : destructive ? AccountPart::Danger
+                                   : AccountPart::Primary;
+  BOOL pressed = self.enabled && self.cell.isHighlighted;
+  DrawControl(self, part, pressed ? 2 : (self.enabled && _hover ? 1 : 0),
+              self.enabled ? 1 : .6);
+  if (close)
+    return;
+  NSColor* ink = AccountColor(0xffffff, 0x1a1b23);
+  if (link)
+    ink = AccountColor(0x484eac, 0xb8beff);
+  if (destructive)
+    ink = AccountColor(0xb12a37, 0xffaaaa);
+  if (!self.enabled)
+    ink = [ink colorWithAlphaComponent:.75];
+  NSDictionary* attrs = @{
+    NSFontAttributeName : [NSFont
+        systemFontOfSize:link ? 13 : 14
+                  weight:link ? NSFontWeightMedium : NSFontWeightSemibold],
+    NSForegroundColorAttributeName : ink
+  };
+  NSSize size = [self.title sizeWithAttributes:attrs];
+  [self.title drawAtPoint:NSMakePoint(
+                              round((NSWidth(self.bounds) - size.width) / 2),
+                              round((NSHeight(self.bounds) - size.height) / 2))
+           withAttributes:attrs];
+}
+@end
+
+// The panel owns only the draft. The coordinator owns the one in-flight
+// activation, including the grant and the checked Keychain write.
+@interface TangentAccountSheet : NSPanel <NSTextFieldDelegate>
+- (instancetype)initWithActions:(id<TangentAccountActions>)actions
+                            lab:(BOOL)lab;
+- (void)showEmail;
+- (void)showCode:(NSString*)preview;
+- (void)showError:(NSString*)error;
+- (void)showMessage:(NSString*)title
+             detail:(NSString*)detail
+       allowSignOut:(BOOL)allow;
+- (void)clearDraft;
+@end
+
+@implementation TangentAccountSheet {
+  __weak id<TangentAccountActions> _actions;
+  BOOL _lab;
+  BOOL _committing;
+  CGFloat _y;
+  NSString* _email;
+  NSString* _code;
+  NSString* _preview;
+  NSTextField* _first;
+  NSTextField* _confirm;
+  NSTextField* _error;
+  NSButton* _primary;
+  NSButton* _closeButton;
+  NSButton* _back;
+}
+
+- (instancetype)initWithActions:(id<TangentAccountActions>)actions
+                            lab:(BOOL)lab {
+  self = [super initWithContentRect:NSMakeRect(0, 0, kSheetWidth, 420)
+                          styleMask:NSWindowStyleMaskBorderless
+                            backing:NSBackingStoreBuffered
+                              defer:NO];
+  if (self) {
+    _actions = actions;
+    _lab = lab;
+    _email = lab ? @"demo@example.test" : @"";
+    self.releasedWhenClosed = NO;
+    self.hidesOnDeactivate = NO;
+    self.opaque = NO;
+    self.backgroundColor = NSColor.clearColor;
+    self.hasShadow = YES;
+    self.contentView =
+        [[TangentAccountCanvas alloc] initWithFrame:self.contentView.bounds];
+  }
+  return self;
+}
+- (BOOL)canBecomeKeyWindow {
+  return YES;
+}
+
+- (void)clearDraft {
+  [self makeFirstResponder:nil];
+  _first.stringValue = @"";
+  _confirm.stringValue = @"";
+  _code = nil;
+  _preview = nil;
+}
+
+- (void)cancelOperation:(id)sender {
+  if (_committing)
+    return;
+  [self clearDraft];
+  [self.sheetParent endSheet:self];
+}
+
+- (NSTextField*)text:(NSString*)text
+                size:(CGFloat)size
+              weight:(CGFloat)weight
+               muted:(BOOL)muted {
+  NSTextField* label = [NSTextField wrappingLabelWithString:text];
+  label.font = [NSFont systemFontOfSize:size weight:weight];
+  label.textColor =
+      muted ? AccountColor(0x595b6c, 0xbfc1ce) : NSColor.labelColor;
+  label.preferredMaxLayoutWidth = kColumn;
+  label.lineBreakMode = NSLineBreakByWordWrapping;
+  [label setFrameSize:NSMakeSize(kColumn, 1000)];
+  CGFloat height = ceil([label sizeThatFits:label.frame.size].height);
+  label.frame = NSMakeRect(kInset - 2, _y, kColumn, height);
+  [self.contentView addSubview:label];
+  _y += height;
+  return label;
+}
+
+- (NSButton*)button:(NSString*)title action:(SEL)action rect:(NSRect)rect {
+  NSButton* button = [[TangentAccountButton alloc] initWithFrame:rect];
+  button.bordered = NO;
+  button.title = title;
+  button.target = self;
+  button.action = action;
+  [self.contentView addSubview:button];
+  return button;
+}
+
+- (void)start:(NSString*)title detail:(NSString*)detail {
+  [self makeFirstResponder:nil];
+  _first.stringValue = @"";
+  _confirm.stringValue = @"";
+  _committing = NO;
+  self.defaultButtonCell = nil;
+  self.initialFirstResponder = nil;
+  self.contentView.subviews = @[];
+  _first = _confirm = _error = nil;
+  _back = nil;
+  self.title = title;
+  _closeButton = [self button:@"Close"
+                       action:@selector(cancelOperation:)
+                         rect:NSMakeRect(kSheetWidth - 50, 19, 30, 30)];
+  _closeButton.keyEquivalent = @"\e";
+  _y = 104;
+  [self text:title size:25 weight:NSFontWeightSemibold muted:NO];
+  _y += 7;
+  [self text:detail size:14 weight:NSFontWeightRegular muted:YES];
+  _y += 21;
+}
+
+- (NSTextField*)field:(NSString*)name
+          placeholder:(NSString*)placeholder
+               secure:(BOOL)secure {
+  [self text:name size:13 weight:NSFontWeightMedium muted:NO];
+  _y += 7;
+  TangentAccountWell* box = [[TangentAccountWell alloc]
+      initWithFrame:NSMakeRect(kInset, _y, kColumn, 42)];
+  [self.contentView addSubview:box];
+  NSTextField* field = secure ? [NSSecureTextField new] : [NSTextField new];
+  field.bordered = NO;
+  field.drawsBackground = NO;
+  field.focusRingType = NSFocusRingTypeNone;
+  field.placeholderString = placeholder;
+  field.accessibilityLabel = name;
+  field.font = [NSFont systemFontOfSize:15];
+  field.delegate = self;
+  field.cell.scrollable = YES;
+  field.cell.wraps = NO;
+  field.frame = NSMakeRect(11, 10, kColumn - 24, 20);
+  [box addSubview:field];
+  _y += 42;
+  return field;
+}
+
+- (void)updateFocus {
+  for (NSTextField* field in _confirm ? @[ _first, _confirm ]
+                                      : (_first ? @[ _first ] : @[])) {
+    TangentAccountWell* box = (TangentAccountWell*)field.superview;
+    box.focused = field.currentEditor != nil;
+    box.needsDisplay = YES;
+  }
+}
+
+- (void)controlTextDidChange:(NSNotification*)notification {
+  _error.stringValue = @"";
+}
+
+// The field editor handles Tab, paste and system input methods. Return
+// advances the form, except in the first of the two passphrase fields.
+- (BOOL)control:(NSControl*)control
+               textView:(NSTextView*)editor
+    doCommandBySelector:(SEL)command {
+  if (command == @selector(cancelOperation:)) {
+    [self cancelOperation:control];
+    return YES;
+  }
+  if (command != @selector(insertNewline:))
+    return NO;
+  if (_confirm && control == _first)
+    [self makeFirstResponder:_confirm];
+  else if (_primary.enabled)
+    [_primary performClick:control];
+  return YES;
+}
+
+- (BOOL)makeFirstResponder:(NSResponder*)responder {
+  BOOL changed = [super makeFirstResponder:responder];
+  [self updateFocus];
+  return changed;
+}
+
+- (void)finish:(NSString*)title action:(SEL)action back:(NSString*)back {
+  if (_first) {
+    NSInteger step =
+        action == @selector(send:) ? 1 : (action == @selector(next:) ? 2 : 3);
+    NSTextField* progress = [NSTextField
+        labelWithString:[NSString stringWithFormat:@"%ld of 3", (long)step]];
+    progress.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    progress.alignment = NSTextAlignmentRight;
+    progress.textColor = NSColor.whiteColor;
+    progress.frame = NSMakeRect(kSheetWidth - 119, 26, 59, 18);
+    [self.contentView addSubview:progress];
+    _y += 5;
+    _error = [self text:@"" size:12 weight:NSFontWeightMedium muted:NO];
+    _error.frame = NSMakeRect(kInset - 2, NSMinY(_error.frame), kColumn, 18);
+    _error.textColor = AccountColor(0xb12a37, 0xffabab);
+    _y = NSMaxY(_error.frame) + 3;
+  }
+  _primary = [self button:title
+                   action:action
+                     rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
+  _primary.keyEquivalent = @"\r";
+  self.defaultButtonCell = _primary.cell;
+  _y += 44;
+  if (back) {
+    _y += 8;
+    _back = [self button:back
+                  action:@selector(goBack:)
+                    rect:NSMakeRect(kInset, _y, kColumn, 30)];
+    _y += 30;
+  }
+  [self setContentSize:NSMakeSize(kSheetWidth, _y + (back ? 17 : 28))];
+  self.initialFirstResponder = _first ?: (NSView*)_primary;
+  [self recalculateKeyViewLoop];
+  [self makeFirstResponder:self.initialFirstResponder];
+}
+
+- (void)showEmail {
+  [self clearDraft];
+  [self start:@"Sign in to Tangent"
+       detail:@"Sync bookmarks, settings and autofill from your main profile. "
+              @"Passwords and passkeys stay on this Mac."];
+  _first = [self field:@"Email address"
+           placeholder:@"you@example.com"
+                secure:NO];
+  if (@available(macOS 14.0, *))
+    _first.contentType = NSTextContentTypeEmailAddress;
+  _first.stringValue = _email;
+  _y += 12;
+  [self text:_lab
+                 ? @"Local test only. Use a disposable profile and sample data."
+                 : @"Sync is optional. macOS Keychain saves your session and "
+                   @"sync passphrase."
+        size:13
+      weight:NSFontWeightRegular
+       muted:YES];
+  [self finish:@"Send email code" action:@selector(send:) back:nil];
+}
+
+- (void)showCode:(NSString*)preview {
+  _code = nil;
+  _preview = _lab ? [preview copy] : nil;
+  [self start:_preview ? @"Enter the test code" : @"Check your email"
+       detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
+                       : [NSString stringWithFormat:
+                                       @"We sent a code to %@. Enter it within "
+                                       @"five minutes.",
+                                       _email]];
+  _first = [self field:@"Sign-in code" placeholder:@"8 digits" secure:YES];
+  _first.contentType = NSTextContentTypeOneTimeCode;
+  _first.alignment = NSTextAlignmentCenter;
+  _first.font = [NSFont monospacedDigitSystemFontOfSize:16
+                                                 weight:NSFontWeightMedium];
+  [self finish:@"Continue"
+        action:@selector(next:)
+          back:@"Change email or resend"];
+}
+
+- (void)showPassphrase {
+  [self start:@"Protect your data"
+       detail:@"Use the same passphrase on every Mac. New to sync? Choose at "
+              @"least 16 characters."];
+  _first = [self field:@"Sync passphrase"
+           placeholder:@"At least 16 characters"
+                secure:YES];
+  _y += 13;
+  _confirm = [self field:@"Confirm passphrase"
+             placeholder:@"Enter it again"
+                  secure:YES];
+  _y += 14;
+  [self text:@"Keep a copy. You can’t reset this passphrase by email."
+        size:13
+      weight:NSFontWeightMedium
+       muted:NO];
+  [self finish:@"Turn on sync" action:@selector(enable:) back:@"Back to code"];
+}
+
+- (void)showMessage:(NSString*)title
+             detail:(NSString*)detail
+       allowSignOut:(BOOL)allow {
+  [self clearDraft];
+  [self start:title detail:detail];
+  if (allow) {
+    [self button:@"Sign out of this Mac"
+          action:@selector(signOut:)
+            rect:NSMakeRect(kInset, _y, kColumn, 40)];
+    _y += 50;
+  }
+  [self finish:@"Done" action:@selector(done:) back:nil];
+}
+- (void)done:(id)sender {
+  [self cancelOperation:sender];
+}
+
+- (void)goBack:(id)sender {
+  if (_confirm)
+    [self showCode:_preview];
+  else
+    [self showEmail];
+}
+
+- (void)showError:(NSString*)message {
+  if (_primary.action == @selector(send:)) {
+    _primary.enabled = YES;
+    _primary.title = @"Send email code";
+    _first.enabled = YES;
+  }
+  _error.stringValue = message;
+  [self makeFirstResponder:_first];
+  NSAccessibilityPostNotification(_error,
+                                  NSAccessibilityValueChangedNotification);
+}
+
+- (void)send:(id)sender {
+  _email = [_first.stringValue
+      stringByTrimmingCharactersInSet:NSCharacterSet
+                                          .whitespaceAndNewlineCharacterSet];
+  NSArray* parts = [_email componentsSeparatedByString:@"@"];
+  if (parts.count != 2 || ![parts.firstObject length] ||
+      ![parts.lastObject length] ||
+      [_email rangeOfCharacterFromSet:NSCharacterSet
+                                          .whitespaceAndNewlineCharacterSet]
+              .location != NSNotFound) {
+    [self showError:@"Enter a valid email address."];
+    return;
+  }
+  _error.stringValue = @"";
+  _first.enabled = NO;
+  _primary.enabled = NO;
+  _primary.title = @"Sending…";
+  [_actions sendCode:_email];
+}
+
+- (void)next:(id)sender {
+  NSString* code = [_first.stringValue
+      stringByTrimmingCharactersInSet:NSCharacterSet
+                                          .whitespaceAndNewlineCharacterSet];
+  if (code.length != 8 ||
+      [code
+          rangeOfCharacterFromSet:
+              [NSCharacterSet characterSetWithCharactersInString:@"0123456789"]
+                  .invertedSet]
+              .location != NSNotFound) {
+    [self showError:@"Enter all eight digits."];
+    return;
+  }
+  _code = [code copy];
+  [self showPassphrase];
+}
+
+- (void)enable:(id)sender {
+  NSString* secret = [_first.stringValue copy];
+  if (secret.length < 16 || secret.length > 1024) {
+    [self showError:@"Use between 16 and 1,024 characters."];
+    return;
+  }
+  if (![secret isEqual:_confirm.stringValue]) {
+    [self showError:@"The passphrases don’t match. Try again."];
+    [self makeFirstResponder:_confirm];
+    return;
+  }
+  _committing = YES;
+  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
+  _primary.title = @"Turning on sync…";
+  NSString* code = _code;
+  [self clearDraft];
+  _first.enabled = _confirm.enabled = NO;
+  [_actions enableSync:_email code:code passphrase:secret];
+}
+
+- (void)signOut:(id)sender {
+  [self start:@"Sign out of this Mac?"
+       detail:@"Sync will stop. Your local data will stay on this Mac. Restart "
+              @"Tangent before signing in again."];
+  [self button:@"Sign out"
+        action:@selector(confirmSignOut:)
+          rect:NSMakeRect(kInset, _y, kColumn, 40)];
+  _y += 50;
+  [self finish:@"Cancel" action:@selector(done:) back:nil];
+}
+
+- (void)confirmSignOut:(id)sender {
+  [self showMessage:@"Signing out…"
+             detail:@"Your local data will stay on this Mac."
+       allowSignOut:NO];
+  _committing = YES;
+  _primary.enabled = _closeButton.enabled = NO;
+  _primary.title = @"Signing out…";
+  [_actions signOut];
+}
+@end

@@ -128,10 +128,11 @@ index ead883e..0b51e59 100644
 -#import "chrome/browser/ui/cocoa/profiles/profile_menu_controller.h"
  #import "chrome/browser/ui/cocoa/share_menu_controller.h"
  #import "chrome/browser/ui/cocoa/tab_menu_bridge.h"
-@@ -140,4 +146,5 @@
+@@ -140,4 +146,6 @@
  #include "net/base/apple/url_conversions.h"
  #include "net/base/filename_util.h"
 +#include "tangent/browser/ui/tangent_commands.h"
++#include "tangent/browser/update/tangent_updater_mac.h"
  #include "ui/base/base_window.h"
  #import "ui/base/cocoa/nsmenu_additions.h"
 @@ -213,35 +220,4 @@ void BeginHandlingWebAuthenticationSessionRequestWithProfile(
@@ -280,7 +281,7 @@ index ead883e..0b51e59 100644
 +      ProfilePicker::Hide();
      }
    }
-@@ -1883,53 +1821,23 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1883,53 +1821,25 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
    DCHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath());
  
 -  // If launched as a hidden login item (due to installation of a persistent app
@@ -346,6 +347,8 @@ index ead883e..0b51e59 100644
 +      [](Profile* profile) {
 +        [AppController.sharedController setLastProfile:profile];
 +      }));
++  // Tangent: the one browser-process updater gateway (docs/releases.md).
++  tangent::updater::StartBrowserUpdater();
    _menuState = std::make_unique<CommandUpdaterImpl>(nullptr);
    _menuState->UpdateCommandEnabled(IDC_NEW_TAB, true);
 @@ -1942,7 +1850,7 @@ - (void)initMenuState {

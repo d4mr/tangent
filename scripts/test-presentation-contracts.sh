@@ -8,6 +8,10 @@ python3 scripts/fuzz_tangent_test.py
 
 tests=(
     TangentOwnedSurfacesTest.BrowserWindowsRespectDisplayMode
+    TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
+    TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned
+    TangentOwnedSurfacesTest.ExtensionSidePanelDefaultSurvivesInvokerClose
+    TangentOwnedSurfacesTest.ExtensionSidePanelRespectsTabScope
     TangentOwnedSurfacesTest.EveryBrowserTestRunsWithStrictSurfaces
     TangentOwnedSurfacesTest.UnownedSurfacesShowOnThePresentingViewport
     TangentWorkspacePresentationTest.PasskeyQrDialogUsesPresentingPaneWithOwnerDelegate
@@ -25,6 +29,7 @@ tests=(
     TangentWorkspacePresentationTest.FailedSplitCreateLeavesProductionSelectionAndOrderUntouched
     TangentWorkspacePresentationTest.SplitTheIslandDoesNotShowIsNeverCreated
     TangentWorkspacePresentationTest.SplitMenuEligibilityMatchesTheGateway
+    TangentWorkspacePresentationTest.SavedAndFavoritePairsOpenWithoutMovingEitherSource
     TangentWorkspacePresentationTest.RebindMovesTheSpacesTabsAndSavedFolder
     TangentWorkspacePresentationTest.WebRequestIdsRoundTripAcrossSpaces
     TangentWorkspacePresentationTest.NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab

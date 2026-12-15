@@ -28,7 +28,7 @@ use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjectio
 use super::sidebar_model::{Entry, EntryId, SavedEntry, SidebarModel};
 use super::top_bar::{NavVerb, pane_nav_event};
 use crate::commands::Command;
-use super::drag::{favorite_reorder_anchor, today_reorder_anchor};
+use super::drag::{favorite_drop_anchor, today_reorder_anchor};
 use crate::host_event::{HostEvent, InsertBefore};
 use crate::state::{SavedKey, SavedTarget, TabKey, WindowState};
 
@@ -424,39 +424,26 @@ impl Host {
         }
     }
 
-    /// A Today tab dropped onto the Today tab `onto` (its middle band): the
-    /// two split. The dragged tab activates
-    /// on drop so the host can pair it with `onto`. Refused unless both are
-    /// distinct Today tabs of the active space in no split, as the zone was
-    /// offered.
-    /// `side` is the half of the target row the slot held: where the
-    /// dragged (shown) tab lands, so the target takes the other side.
-    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey, side: secant_kit::chrome::OntoSide) {
-        let joins = match side {
-            secant_kit::chrome::OntoSide::Leading => crate::host_event::SplitSide::Right,
-            secant_kit::chrome::OntoSide::Trailing => crate::host_event::SplitSide::Left,
+    /// A pair involving durable rows opens as a unit. Never remove a source
+    /// or change the displayed tab in anticipation of a successful split.
+    pub(super) fn split_pair(&self, dragged: &EntryId, onto: &EntryId, side: crate::host_event::SplitSide) {
+        let (left, right) = match side {
+            crate::host_event::SplitSide::Left => (dragged, onto),
+            crate::host_event::SplitSide::Right => (onto, dragged),
         };
-        let key = match dragged {
-            EntryId::Live(key) => key,
-            // A loaded Saved row is demoted to Today first, as a drop on
-            // Today does, then shown and split with `onto`.
-            EntryId::Saved(saved) => {
-                let found = {
-                    let state = self.state.borrow();
-                    let single = state.active_space_id.is_some_and(|space| state.today_tabs(space).any(|tab| &tab.key == onto && tab.split_group == 0));
-                    state
-                        .active_space_id
-                        .and_then(|space| state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == saved && !row.is_folder && !row.is_favorite))
-                        .filter(|row| single && state.saved_is_loaded(row) && row.tab_key.as_ref() != Some(onto))
-                        .map(|row| row.target())
-                };
-                if let Some(target) = found {
-                    self.emit(HostEvent::SavedTabActivated { target: target.clone() });
-                    self.emit(HostEvent::SavedTabRemoved { target });
-                    self.emit(HostEvent::SplitCreate { target: onto.clone(), side: Some(joins), place_at_target: true });
-                }
-                return;
-            }
+        let event = self.state.borrow().sidebar_split_event(left, right);
+        if let Some(event) = event {
+            self.emit(event);
+        }
+    }
+
+    /// The dragged entry takes the indicated side. For two Today tabs the
+    /// destination joins the shown source, so its side is the opposite.
+    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey, side: secant_kit::chrome::OntoSide) {
+        let joins = drop_side(side).opposite();
+        let EntryId::Live(key) = dragged else {
+            self.split_pair(dragged, &EntryId::Live(onto.clone()), drop_side(side));
+            return;
         };
         let eligible = {
             let state = self.state.borrow();
@@ -532,17 +519,17 @@ impl Host {
     /// `onto`: the two become a saved split in the row's place and the
     /// tab on the half the slot held.
     fn saved_split_dropped(&self, dragged: &EntryId, onto: &SavedKey, side: secant_kit::chrome::OntoSide) {
-        let EntryId::Live(key) = dragged else { return };
+        let EntryId::Live(key) = dragged else {
+            self.split_pair(dragged, &EntryId::Saved(onto.clone()), drop_side(side));
+            return;
+        };
         let target = {
             let state = self.state.borrow();
             let single = state.active_space_id.is_some_and(|space| state.today_tabs(space).any(|tab| &tab.key == key && tab.split_group == 0));
             single.then(|| self.saved_target_in(&state, onto)).flatten()
         };
         if let Some(target) = target {
-            let side = match side {
-                secant_kit::chrome::OntoSide::Leading => crate::host_event::SplitSide::Left,
-                secant_kit::chrome::OntoSide::Trailing => crate::host_event::SplitSide::Right,
-            };
+            let side = drop_side(side);
             self.emit(HostEvent::SavedSplitCreated { target, tab: key.clone(), side });
         }
     }
@@ -591,20 +578,28 @@ impl Host {
     /// saved row becomes a favourite, a favourite moves within the grid (a
     /// slot past the last tile appends).
     fn favorite_dropped(&self, dragged: &EntryId, slot: usize) {
-        let event = match dragged {
-            EntryId::Live(key) => Some(HostEvent::TabFavoriteSet { target: key.clone(), favorite: true }),
-            EntryId::Saved(key) => {
-                let state = self.state.borrow();
-                state.active_space_id.and_then(|space| {
-                    let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder)?;
-                    let target = row.target();
-                    if !row.is_favorite {
-                        return Some(HostEvent::SavedTabFavoriteChanged { target, favorite: true });
+        let event = {
+            let state = self.state.borrow();
+            state.active_space_id.and_then(|space| {
+                let tiles = state.favorite_tiles(space);
+                match dragged {
+                    EntryId::Live(key) => Some(HostEvent::TabFavoriteSet {
+                        target: key.clone(),
+                        favorite: true,
+                        before_saved_id: favorite_drop_anchor(&tiles, None, slot)?,
+                    }),
+                    EntryId::Saved(key) => {
+                        let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder)?;
+                        let target = row.target();
+                        let before_saved_id = favorite_drop_anchor(&tiles, row.is_favorite.then_some(key), slot)?;
+                        Some(if row.is_favorite {
+                            HostEvent::FavoriteReordered { target, before_saved_id }
+                        } else {
+                            HostEvent::SavedTabFavoriteChanged { target, favorite: true, before_saved_id }
+                        })
                     }
-                    let before_saved_id = favorite_reorder_anchor(&state.favorite_tiles(space), key, slot)?;
-                    Some(HostEvent::FavoriteReordered { target, before_saved_id })
-                })
-            }
+                }
+            })
         };
         if let Some(event) = event {
             self.emit(event);
@@ -803,6 +798,13 @@ fn today_says(entry: &Entry) -> Vec<&'static str> {
     [entry.loading.then_some("Loading"), sound].into_iter().flatten().collect()
 }
 
+fn drop_side(side: secant_kit::chrome::OntoSide) -> crate::host_event::SplitSide {
+    match side {
+        secant_kit::chrome::OntoSide::Leading => crate::host_event::SplitSide::Left,
+        secant_kit::chrome::OntoSide::Trailing => crate::host_event::SplitSide::Right,
+    }
+}
+
 fn selection_modifier(modifiers: Modifiers) -> bool {
     modifiers.cmd || modifiers.shift || modifiers.alt
 }
@@ -881,8 +883,8 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
 /// (a saved favourite) or selects its tab; Command on a loaded saved
 /// favourite demotes its instance to an ordinary tab.
 fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chrome::FavoriteTile {
-    let (press, menu, down, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
-    let (id, down_id) = (entry.id.clone(), entry.id.clone());
+    let (press, menu, mute) = (host.clone(), host.clone(), host.clone());
+    let id = entry.id.clone();
     let menu_id = entry.id.clone();
     let mute_id = entry.id.clone();
     let tile = favorite(cx, entry.title.clone());
@@ -895,7 +897,7 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
     };
     tile
         .key(row_key(&entry.id))
-        .selected(entry.active)
+        .selected(entry.active || entry.multi_selected)
         .loading(entry.loading)
         .in_other_window(entry.in_other_window)
         .audio(audio(entry))
@@ -909,44 +911,20 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
         })
         .claims(false)
         .drag(entry.id.clone())
-        // A Command press on a loaded saved favourite demotes it and never
-        // arms its drag (GPUI's); any other press may drag.
-        .on_down(move |act, modifiers| {
-            if let EntryId::Saved(key) = &down_id
-                && modifiers.cmd
-                && down.bound_tab(key).is_some()
-            {
-                act.no_drag();
-            }
-        })
+        .on_down(selection_no_drag)
         .on_press(move |_, modifiers| {
-            if !selection_modifier(modifiers) {
-                press.clear_tab_selection();
+            // Preserve Cmd-click to detach a loaded favorite. Shift/Option
+            // can start a selection on any tile, then Cmd toggles membership.
+            if modifiers.cmd && !press.state.borrow().has_tab_selection()
+                && let EntryId::Saved(key) = &id
+                && let Some(target) = press.bound_tab(key)
+            {
+                press.emit(HostEvent::FavoriteDemoted { target });
+                return;
             }
-            match &id {
-                EntryId::Live(target) => press.emit(HostEvent::TabSelected { target: target.clone() }),
-                EntryId::Saved(key) => {
-                    if modifiers.cmd
-                        && let Some(target) = press.bound_tab(key)
-                    {
-                        press.emit(HostEvent::FavoriteDemoted { target });
-                    } else if let Some(target) = press.saved_target(key) {
-                        press.emit(HostEvent::SavedTabActivated { target });
-                    }
-                }
-            }
+            press.tab_pressed(&id, modifiers);
         })
-        .on_context_menu(move |_, _| {
-            menu.clear_tab_selection();
-            match &menu_id {
-                EntryId::Live(target) => menu.emit(HostEvent::TabContextRequested { target: target.clone() }),
-                EntryId::Saved(key) => {
-                    if let Some(target) = menu.saved_target(key) {
-                        menu.emit(HostEvent::SavedTabContextRequested { target });
-                    }
-                }
-            }
-        })
+        .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, None))
 }
 
 /// A Saved row: the press arms a drag as the button goes down
@@ -1204,9 +1182,9 @@ pub(crate) struct SidebarExtras {
     /// A sealed (Incognito) window: its header neither folds, saves nor
     /// opens the space menu.
     pub sealed: bool,
-    /// The Today tabs that the page's drop targets can accept (the only
+    /// The sidebar entries that the page's drop targets can accept (the only
     /// drags allowed to leave the sidebar lane onto the page).
-    pub page_takes: Vec<crate::state::TabKey>,
+    pub page_takes: Vec<EntryId>,
     /// Today split groups currently collapsed into their minimal folder header.
     pub collapsed_today_splits: std::collections::HashSet<u32>,
     /// Custom user-renamed titles for Today split groups.
@@ -2286,8 +2264,8 @@ impl<'a> SavedTree<'a> {
 ///
 /// While a drag is on, the live column puts in `catchers` (in the strip's
 /// coordinates) the parts that hold the drag's aim still as its rows move:
-/// everything above the header's rest place aims into the favourites, the
-/// header's rest place at the top of Saved.
+/// the whole destination grid aims into favourites, and the header below
+/// it aims at the top of Saved.
 fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, catchers: &mut Vec<El>) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
@@ -2321,18 +2299,16 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             grid = grid.motion(cx);
         }
         if drag_on {
-            // Measured against the column at rest, so a well opening under the
-            // pointer never moves the aim. With no favourites yet, extend the
-            // favourites zone into the top slice of the space header so pushing
-            // a dragged row to its ceiling under the traffic lights opens the
-            // first favourite well while the header's middle still saves.
-            let rest = grid.rest_height();
+            // Share one boundary. A new row belongs to the expanded
+            // grid immediately, even while the header is sliding down.
+            let height = grid.drop_height();
+            let empty_reach = if height == 0.0 { ROW_HEIGHT * 0.45 } else { 0.0 };
             let top = extras.sheet_top() + SECTION_GAP;
-            let empty_reach = if rest == 0.0 { ROW_HEIGHT * 0.45 } else { 0.0 };
-            catchers.push(grid.drop_zone(top, top + rest + empty_reach).left(SIDEBAR_INSET).top(0.0));
+            let boundary = top + height + empty_reach;
+            catchers.push(grid.drop_zone(top, boundary).left(SIDEBAR_INSET).top(0.0));
             if model.spaces.iter().any(|space| Some(space.id) == model.space) {
                 let drop = host.clone();
-                let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top + rest + empty_reach).width(inner).height(ROW_HEIGHT - empty_reach);
+                let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(boundary).width(inner).height(ROW_HEIGHT - empty_reach);
                 catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
             }
         }
@@ -2370,22 +2346,30 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         steady,
     };
     let mut starts: Vec<usize> = Vec::new();
-    // A Today tab in no split, dragged: the plain Saved rows at the
-    // space's root take it onto them, to become a saved split.
-    let lone_today = cx
-        .dragging::<EntryId>()
-        .filter(|id| model.today.iter().any(|entry| &entry.id == id && matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0))
-        .is_some();
+    let dragging = cx.dragging::<EntryId>();
+    let single = |entry: &Entry| matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0;
+    let dragged = dragging.as_ref().and_then(|id| model.today.iter().position(|entry| &entry.id == id && single(entry)));
+    let saved_source = dragging.as_ref().and_then(|id| {
+        model.saved.iter().position(|row| &row.entry.id == id && row.folder.is_none() && row.split.is_none())
+    });
+    let from_grid = dragging.as_ref().is_some_and(|id| model.favorites.iter().any(|entry| &entry.id == id));
+    let saved_dragged = from_grid || saved_source.is_some();
     let mut saved_onto: Vec<(usize, secant_kit::chrome::OntoSide, SavedKey)> = Vec::new();
     while let Some((at, row)) = tree.rows.next() {
         starts.push(at);
-        if lone_today
+        if (dragged.is_some() || saved_dragged)
+            && dragging.as_ref() != Some(&row.entry.id)
             && row.depth == 0
             && row.folder.is_none()
             && row.split.is_none()
             && let EntryId::Saved(key) = &row.entry.id
         {
-            saved_onto.push((starts.len() - 1, secant_kit::chrome::OntoSide::Trailing, key.clone()));
+            let side = if from_grid || saved_source.is_some_and(|from| from < at) {
+                secant_kit::chrome::OntoSide::Leading
+            } else {
+                secant_kit::chrome::OntoSide::Trailing
+            };
+            saved_onto.push((starts.len() - 1, side, key.clone()));
         }
         let (element, height) = tree.render(cx, row, top);
         top += height + ROW_GAP;
@@ -2458,16 +2442,6 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // tabs.
     let mut today: Vec<(El, f32)> = Vec::with_capacity(model.today.len());
     let mut today_starts: Vec<usize> = Vec::with_capacity(model.today.len() + 1);
-    // A Today tab in no split, dragged: the other such rows take it onto
-    // them, to split with it. A tile, a
-    // favorite or a Saved row only reorders.
-    let single = |entry: &Entry| matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0;
-    let dragging = cx.dragging::<EntryId>();
-    let dragged = dragging.as_ref().and_then(|id| model.today.iter().position(|entry| &entry.id == id && single(entry)));
-    // A loaded plain Saved row, dragged: it may split with a Today tab too.
-    let saved_dragged = dragging
-        .as_ref()
-        .is_some_and(|id| model.saved.iter().any(|row| &row.entry.id == id && row.folder.is_none() && row.split.is_none() && row.entry.loaded));
     let mut onto: Vec<(usize, secant_kit::chrome::OntoSide, crate::state::TabKey)> = Vec::new();
     let mut at = 0;
     while let Some(entry) = model.today.get(at) {
@@ -2922,7 +2896,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     // A pane released over the page cancels instead of hitting a list slot.
     let mut catchers = catchers.into_inner();
     if !extras.sealed && !live_is_draft && cx.drag_source().is_some() {
-        let page_droppable = matches!(cx.dragging::<EntryId>(), Some(EntryId::Live(tab)) if extras.page_takes.contains(&tab));
+        let page_droppable = cx.dragging::<EntryId>().is_some_and(|id| extras.page_takes.contains(&id));
         let lane = el().key("drag-lane").left(SIDEBAR_INSET).top(0.).width(width - 2. * SIDEBAR_INSET).height(1.).pass_through().decorative();
         catchers.push(if page_droppable {
             lane.drag_lane::<EntryId>(SIDEBAR_INSET + 12.).lane_breakout(36., 14.)

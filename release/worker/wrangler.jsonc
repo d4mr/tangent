@@ -1,29 +1,29 @@
 {
-  // Serves Tangent's release manifests. See release/worker/src/index.ts for
-  // why the manifest lives in KV rather than as a cached static object. KV is
-  // eventually consistent, so this is a best-effort kill switch with no strict
-  // sub-minute global-visibility guarantee.
+  // Serves Tangent's Sparkle appcasts and channel records as a read-only
+  // projection of the private R2 control bucket. See release/APPCAST.md.
+  // No KV: the channel record in R2 is the only pointer.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "tangent-updates",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-29",
   "observability": {
-    // On by default rather than added after the first incident. This Worker is
-    // the thing every installed copy talks to, so its error rate is the
+    // Every installed copy talks to this Worker, so its error rate is the
     // earliest signal that a release went wrong.
     "enabled": true
   },
-  "kv_namespaces": [
+  "r2_buckets": [
     {
-      "binding": "MANIFESTS",
-      // Filled in by `wrangler kv namespace create MANIFESTS`; left empty so a
-      // deploy cannot silently target someone else's namespace.
-      "id": ""
+      "binding": "CONTROL",
+      // PRIVATE bucket holding channels/, feeds/ and history/. It must have no
+      // public r2.dev URL or custom domain; only this Worker (read) and the
+      // publisher's channel-scoped token (write) reach it. Create it with the
+      // cf CLI before the first deploy.
+      "bucket_name": "tangent-release-control"
     }
   ],
   "routes": [
     {
-      "pattern": "tangent.place/updates/*",
+      "pattern": "updates.tangent.place/macos/*",
       "zone_name": "tangent.place"
     }
   ]

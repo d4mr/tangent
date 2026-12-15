@@ -2193,7 +2193,8 @@ impl WindowState {
 
     /// Selectable rows, in sidebar order. Split headers and folders are controls;
     /// only their visible tab rows participate in a range.
-    fn selectable_tabs(&self, space: Uuid) -> Vec<VisibleTab> {
+    fn selection_sections(&self, space: Uuid) -> [Vec<VisibleTab>; 3] {
+        let favorites = self.favorite_tiles(space).into_iter().map(VisibleTab::from).collect();
         let mut rows = Vec::new();
         if !self.seal.refuses_durable() && !self.saved_section_collapsed {
             for row in self.visible_saved_rows(space) {
@@ -2206,10 +2207,14 @@ impl WindowState {
                 }
             }
         }
-        rows.extend(self.today_tabs(space).filter(|tab| {
+        let today = self.today_tabs(space).filter(|tab| {
             tab.split_group == 0 || !self.collapsed_today_splits.contains(&tab.split_group)
-        }).map(|tab| VisibleTab::Live(tab.key.clone())));
-        rows
+        }).map(|tab| VisibleTab::Live(tab.key.clone())).collect();
+        [favorites, rows, today]
+    }
+
+    fn selectable_tabs(&self, space: Uuid) -> impl Iterator<Item = VisibleTab> {
+        self.selection_sections(space).into_iter().flatten()
     }
 
     pub(crate) fn tab_is_multi_selected(&self, tab: &VisibleTab) -> bool {
@@ -2233,7 +2238,7 @@ impl WindowState {
             self.clear_tab_selection();
             return;
         };
-        let rows: std::collections::HashSet<_> = self.selectable_tabs(space).into_iter().collect();
+        let rows: std::collections::HashSet<_> = self.selectable_tabs(space).collect();
         self.selected_tabs.retain(|tab| rows.contains(tab));
         if self.selection_anchor.as_ref().is_some_and(|tab| !rows.contains(tab))
             || self.selected_tabs.is_empty()
@@ -2245,10 +2250,11 @@ impl WindowState {
     pub(crate) fn change_tab_selection(&mut self, clicked: &VisibleTab, toggle: bool) {
         self.prune_tab_selection();
         let Some(space) = self.active_space_id else { return };
-        let section: Vec<_> = self.selectable_tabs(space).into_iter().filter(|row| {
-            matches!((row, clicked), (VisibleTab::Live(_), VisibleTab::Live(_)) | (VisibleTab::Saved(_), VisibleTab::Saved(_)))
-        }).collect();
-        let Some(index) = section.iter().position(|row| row == clicked) else { return };
+        // Favorites and Saved share a target type, but each has its own range.
+        let Some((section, index)) = self.selection_sections(space).into_iter().find_map(|section| {
+            let index = section.iter().position(|row| row == clicked)?;
+            Some((section, index))
+        }) else { return };
         let active = self.active_tab_id.as_ref().and_then(|active| match clicked {
             VisibleTab::Live(_) => Some(VisibleTab::Live(active.clone())),
             VisibleTab::Saved(_) => self.saved_tabs.iter()
@@ -2277,6 +2283,17 @@ impl WindowState {
         }
     }
 
+    pub(crate) fn sidebar_target(&self, row: &VisibleTab) -> Option<crate::host_event::TabMenuTarget> {
+        use crate::host_event::TabMenuTarget;
+        let space = self.active_space_id?;
+        match row {
+            VisibleTab::Live(target) => Some(TabMenuTarget::Live { target: target.clone() }),
+            VisibleTab::Saved(key) => self.saved_tabs.iter()
+                .find(|row| row.space_id() == space && row.key() == *key && !row.is_folder)
+                .map(|row| TabMenuTarget::Saved { target: row.target() }),
+        }
+    }
+
     pub(crate) fn tab_selection_context(&mut self, clicked: &VisibleTab) -> Option<crate::host_event::HostEvent> {
         use crate::host_event::{HostEvent, TabMenuTarget};
 
@@ -2288,14 +2305,9 @@ impl WindowState {
             return None;
         }
         let space = self.active_space_id?;
-        let targets: Vec<_> = self.selectable_tabs(space).into_iter()
+        let targets: Vec<_> = self.selectable_tabs(space)
             .filter(|row| self.selected_tabs.contains(row))
-            .filter_map(|row| match row {
-                VisibleTab::Live(target) => Some(TabMenuTarget::Live { target }),
-                VisibleTab::Saved(key) => self.saved_tabs.iter()
-                    .find(|row| row.space_id() == space && row.key() == key)
-                    .map(|row| TabMenuTarget::Saved { target: row.target() }),
-            })
+            .filter_map(|row| self.sidebar_target(&row))
             .collect();
         let today: Vec<_> = self.today_tabs(space).map(|tab| tab.key.clone()).collect();
         let below = today.iter().rposition(|key| self.selected_tabs.contains(&VisibleTab::Live(key.clone())))
@@ -2336,19 +2348,60 @@ impl WindowState {
         })
     }
 
-    /// The shown tab, when a split can start from it: a Today tab of the active space in no split. A
-    /// favorite or a Saved row is never a pane.
+    /// The displayed single page can be the source of a pair even if its
+    /// live instance is owned by the profile's Favorites host.
     pub fn split_anchor(&self) -> Option<&Tab> {
         let (space, active) = (self.active_space_id?, self.active_tab_id.as_ref()?);
-        self.today_tabs(space).find(|tab| &tab.key == active && tab.split_group == 0)
+        let tab = self.tabs.iter().find(|tab| &tab.key == active && tab.split_group == 0)?;
+        (tab.space_id == space || self.saved_tabs.iter().any(|row| {
+            row.space_id() == space && row.tab_key.as_ref() == Some(active)
+        })).then_some(tab)
     }
 
-    /// The Today tabs of the active space the shown tab can split with: in
-    /// no split and not the shown tab, in list order. Empty when the shown
-    /// tab cannot start a split ([`Self::split_anchor`]).
+    pub(crate) fn split_anchor_entry(&self) -> Option<VisibleTab> {
+        let tab = self.split_anchor()?;
+        let space = self.active_space_id?;
+        let saved = self.saved_tabs.iter().find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(&tab.key));
+        Some(match saved {
+            Some(row) => VisibleTab::Saved(row.key()),
+            None => VisibleTab::Live(tab.key.clone()),
+        })
+    }
+
+    /// Folders and panes of existing splits are never standalone partners.
+    pub(crate) fn saved_split_partners(&self) -> Vec<&SavedTab> {
+        let Some(space) = self.active_space_id else { return Vec::new() };
+        if self.seal.refuses_durable() || self.split_anchor().is_none() {
+            return Vec::new();
+        }
+        let mut rows: Vec<_> = self.saved_tabs.iter()
+            .filter(|row| row.space_id() == space && row.is_favorite)
+            .collect();
+        rows.sort_by_key(|row| row.favorite_index);
+        rows.extend(self.visible_saved_rows(space).into_iter()
+            .filter(|row| !row.is_folder && row.split.is_none())
+            .map(|row| &self.saved_tabs[row.index]));
+        rows.retain(|row| !self.saved_is_active(row));
+        rows
+    }
+
     pub fn split_partners(&self) -> Vec<&Tab> {
-        let Some(anchor) = self.split_anchor() else { return Vec::new() };
-        self.today_tabs(anchor.space_id).filter(|tab| tab.key != anchor.key && tab.split_group == 0).collect()
+        let (Some(space), Some(anchor)) = (self.active_space_id, self.split_anchor()) else { return Vec::new() };
+        self.today_tabs(space).filter(|tab| tab.key != anchor.key && tab.split_group == 0).collect()
+    }
+
+    pub(crate) fn can_add_split(&self) -> bool {
+        !self.split_partners().is_empty() || !self.saved_split_partners().is_empty()
+    }
+
+    pub(crate) fn sidebar_split_event(&self, left: &VisibleTab, right: &VisibleTab) -> Option<crate::host_event::HostEvent> {
+        if left == right {
+            return None;
+        }
+        Some(crate::host_event::HostEvent::SidebarSplitRequested {
+            space_id: self.active_space_id?.to_string(),
+            targets: [self.sidebar_target(left)?, self.sidebar_target(right)?],
+        })
     }
 
     /// The shown tab, when it is a pane of a split.

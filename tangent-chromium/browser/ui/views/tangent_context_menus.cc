@@ -168,6 +168,25 @@ GURL SavedPageUrl(const workspace::SavedTarget& target,
   return resolved.node->url();
 }
 
+// A saved row can be unloaded, in a folder, or owned by the profile-wide
+// Favorites host. Leave both sources and their display claims untouched.
+// The presentation transaction owns creation and rollback of both Today tabs.
+void PresentSplitCopies(const std::string& viewport_id,
+                        const workspace::ProfileKey& profile,
+                        const GURL& first,
+                        const GURL& second) {
+  workspace::SavedSplitPresentation split;
+  split.panes[0] = {
+      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+      first.spec()};
+  split.panes[1] = {
+      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+      second.spec()};
+  split.active_pane = 1;
+  TangentWorkspaceService::GetInstance()->PresentSavedSplit(
+      viewport_id, profile, std::move(split));
+}
+
 }  // namespace
 
 struct TangentContextMenus::MultiTabMenu {
@@ -187,15 +206,16 @@ struct TangentContextMenus::MultiTabItem {
   GURL url;
   std::u16string title;
   int model_index = TabStripModel::kNoTab;
+  bool favorite = false;
   bool in_split = false;
   bool audible = false;
   bool muted = false;
 };
 
 std::optional<TangentContextMenus::MultiTabItem>
-TangentContextMenus::ResolveMultiTabItem(const TabMenuTarget& target) const {
+TangentContextMenus::ResolveMultiTabItem(const std::string& space,
+                                         const TabMenuTarget& target) const {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const std::string& space = multi_tab_menu_->space_id;
   const base::Uuid space_id = base::Uuid::ParseLowercase(space);
   const auto space_record = service->FindSpace(space);
   if (!space_record) {
@@ -214,9 +234,10 @@ TangentContextMenus::ResolveMultiTabItem(const TabMenuTarget& target) const {
     }
     const auto row = resolved.bridge->RowForSavedId(
         space_id, base::Uuid::ParseLowercase(saved.saved_id.value()));
-    if (!row || row->is_favorite || !row->tab_id.is_valid()) {
+    if (!row || !row->tab_id.is_valid()) {
       return std::nullopt;
     }
+    item.favorite = row->is_favorite;
     item.saved = saved;
     item.url = resolved.node->url();
     item.in_split =
@@ -229,7 +250,8 @@ TangentContextMenus::ResolveMultiTabItem(const TabMenuTarget& target) const {
   }
   if (item.live) {
     const auto live = service->Resolve(*item.live);
-    if (!live || live.is_favorite || live.space_id != space_record->id ||
+    if (!live || live.is_favorite != item.favorite ||
+        (!item.favorite && live.space_id != space_record->id) ||
         item.live->profile_key != space_record->profile_key) {
       return std::nullopt;
     }
@@ -259,20 +281,68 @@ TangentContextMenus::ResolveMultiTabItem(const TabMenuTarget& target) const {
 
 std::vector<TangentContextMenus::MultiTabItem>
 TangentContextMenus::ResolveMultiTabItems(
+    const std::string& space,
     const std::vector<TabMenuTarget>& targets) const {
   std::vector<MultiTabItem> items;
   std::set<TabMenuTarget> seen;
-  if (view_->ActiveSpaceIdString() != multi_tab_menu_->space_id) {
+  if (view_->ActiveSpaceIdString() != space) {
     return items;
   }
   for (const auto& target : targets) {
-    auto item = ResolveMultiTabItem(target);
+    auto item = ResolveMultiTabItem(space, target);
     if (!item || !seen.insert(target).second) {
       return {};
     }
     items.push_back(std::move(*item));
   }
   return items;
+}
+
+bool TangentContextMenus::CanOpenSelectedSplit(
+    const std::vector<MultiTabItem>& items) const {
+  if (items.size() != 2 || items[0].in_split || items[1].in_split) {
+    return false;
+  }
+  if (items[0].saved || items[1].saved) {
+    return items[0].url.SchemeIsHTTPOrHTTPS() &&
+           items[1].url.SchemeIsHTTPOrHTTPS();
+  }
+  return TangentWorkspaceService::GetInstance()->CanCreateSplitWithTabs(
+      view_->viewport_id(), *items[0].live, *items[1].live);
+}
+
+void TangentContextMenus::OpenSidebarSplit(
+    const std::string& space_id,
+    const std::vector<TabMenuTarget>& targets) {
+  const auto items = ResolveMultiTabItems(space_id, targets);
+  if (!CanOpenSelectedSplit(items)) {
+    return;
+  }
+  auto* service = TangentWorkspaceService::GetInstance();
+  if (!items[0].saved && !items[1].saved) {
+    service->CreateSplitWithTabs(view_->viewport_id(), *items[0].live,
+                                 *items[1].live);
+    return;
+  }
+
+  // Capture the gesture, independent of any subsequent menu or selection.
+  service->EnsureSpaceHost(
+      space_id,
+      base::BindOnce(
+          [](base::WeakPtr<TangentContextMenus> menu, std::string space,
+             std::vector<TabMenuTarget> targets, workspace::ProfileKey profile,
+             workspace::Status status) {
+            if (!menu || status != workspace::Status::kOk) {
+              return;
+            }
+            const auto pair = menu->ResolveMultiTabItems(space, targets);
+            if (menu->CanOpenSelectedSplit(pair)) {
+              PresentSplitCopies(menu->view_->viewport_id(), profile,
+                                 pair[0].url, pair[1].url);
+            }
+          },
+          GetWeakPtr(), space_id, targets,
+          (items[0].saved ? items[0].saved : items[1].saved)->profile_key));
 }
 
 void TangentContextMenus::ShowMultiTabContextMenu(
@@ -284,20 +354,30 @@ void TangentContextMenus::ShowMultiTabContextMenu(
   }
   space_menu_runner_.reset();
   space_menu_model_.reset();
+  if (auto model = BuildMultiTabMenu(std::move(space_id), std::move(targets),
+                                     std::move(below))) {
+    RunContextMenu(std::move(model), /*multi_tab=*/true);
+  }
+}
+
+std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildMultiTabMenu(
+    std::string space_id,
+    std::vector<TabMenuTarget> targets,
+    std::vector<workspace::TabTarget> below) {
   multi_tab_menu_ = std::make_unique<MultiTabMenu>();
   auto& selection = *multi_tab_menu_;
   selection.space_id = std::move(space_id);
   selection.targets = std::move(targets);
   selection.below = std::move(below);
-  const auto items = ResolveMultiTabItems(selection.targets);
+  const auto items = ResolveMultiTabItems(selection.space_id, selection.targets);
   if (items.size() < 2) {
-    return;
+    return nullptr;
   }
 
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const auto space = service->FindSpace(selection.space_id);
   if (!space) {
-    return;
+    return nullptr;
   }
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   const std::u16string count = base::NumberToString16(items.size());
@@ -332,6 +412,12 @@ void TangentContextMenus::ShowMultiTabContextMenu(
       std::ranges::any_of(
           items, [](const auto& item) { return IsShareable(item.url); }));
   model->AddSeparator(ui::NORMAL_SEPARATOR);
+  // Space-local archive, folder and move commands cannot operate on the
+  // Favorites host. Offer only operations that leave the sources untouched.
+  if (std::ranges::any_of(items, &MultiTabItem::favorite)) {
+    add(kMultiTabSplit, u"Open in Split View", CanOpenSelectedSplit(items));
+    return model;
+  }
   // Custom icons belong to folders and splits, not individual URL rows.
   add(kMultiTabIcon, u"Change Icon…", false);
   const bool has_audio = std::ranges::any_of(
@@ -340,10 +426,7 @@ void TangentContextMenus::ShowMultiTabContextMenu(
       items, [](const auto& item) { return !item.live || item.muted; });
   add(kMultiTabMute, selection.mute ? u"Mute" : u"Unmute", has_audio);
   model->AddSeparator(ui::NORMAL_SEPARATOR);
-  add(kMultiTabSplit, u"Open in Split View",
-      items.size() == 2 && all_single && !items[0].saved && !items[1].saved &&
-          service->CanCreateSplitWithTabs(view_->viewport_id(), *items[0].live,
-                                          *items[1].live));
+  add(kMultiTabSplit, u"Open in Split View", CanOpenSelectedSplit(items));
   add(kMultiTabDuplicate, u"Duplicate", any_live);
 
   selection.move_menu = std::make_unique<ui::SimpleMenuModel>(this);
@@ -379,9 +462,9 @@ void TangentContextMenus::ShowMultiTabContextMenu(
       true);
   add(kMultiTabArchiveBelow, u"Archive Tabs Below",
       std::ranges::any_of(selection.below, [&](const auto& target) {
-        return ResolveMultiTabItem(target).has_value();
+        return ResolveMultiTabItem(selection.space_id, target).has_value();
       }));
-  RunContextMenu(std::move(model), /*multi_tab=*/true);
+  return model;
 }
 
 void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
@@ -389,11 +472,16 @@ void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
   if (selection.disabled.contains(command_id)) {
     return;
   }
-  const auto items = ResolveMultiTabItems(selection.targets);
+  const auto items = ResolveMultiTabItems(selection.space_id, selection.targets);
   if (items.size() < 2) {
     return;
   }
 
+  if (std::ranges::any_of(items, &MultiTabItem::favorite) &&
+      command_id != kMultiTabCopy && command_id != kMultiTabShare &&
+      command_id != kMultiTabSplit) {
+    return;
+  }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   switch (command_id) {
     case kMultiTabCopy: {
@@ -447,11 +535,7 @@ void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
       view_->SyncTabsToAllWindows();
       return;
     case kMultiTabSplit:
-      if (items.size() == 2 && !items[0].saved && !items[1].saved &&
-          !items[0].in_split && !items[1].in_split) {
-        service->CreateSplitWithTabs(view_->viewport_id(), *items[0].live,
-                                     *items[1].live);
-      }
+      OpenSidebarSplit(selection.space_id, selection.targets);
       return;
     case kMultiTabDuplicate:
       for (const auto& item : items) {
@@ -517,7 +601,7 @@ void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
       }
       std::vector<workspace::TabTarget> targets;
       for (const auto& target : selection.below) {
-        const auto item = ResolveMultiTabItem(target);
+        const auto item = ResolveMultiTabItem(selection.space_id, target);
         if (item && item->model_index > bottom) {
           targets.push_back(target);
         }
@@ -840,10 +924,9 @@ std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildSavedTabMenu(
       live_contents && (TangentContentEngine::IsAudible(live_contents) ||
                         live_contents->IsAudioMuted());
   const bool is_muted = live_contents && live_contents->IsAudioMuted();
-  const bool can_split = row->is_favorite
-      ? active_url.SchemeIsHTTPOrHTTPS()
-      : menu_target_saved_live_ &&
-            service->CanCreateSplit(view_->viewport_id(), *menu_target_saved_live_);
+  const auto source = ResolveMultiTabItem(target.space_id.value(), target);
+  const bool can_split = source && !source->in_split &&
+                         source->url.SchemeIsHTTPOrHTTPS();
 
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kSavedMenuCopyLink, u"Copy Link");
@@ -1384,7 +1467,7 @@ void TangentContextMenus::EditSavedPage(int command_id) {
             if (field == SavedPageField::kSplitPartner) {
               const auto partner = menu->view_->ResolveTypedInput(input);
               if (partner.SchemeIsHTTPOrHTTPS()) {
-                menu->OpenFavoriteSplit(target, live, partner);
+                menu->OpenSavedPageSplit(target, live, partner);
               }
               return;
             }
@@ -1413,12 +1496,12 @@ void TangentContextMenus::EditSavedPage(int command_id) {
           weak_factory_.GetWeakPtr(), target, live, field));
 }
 
-void TangentContextMenus::OpenFavoriteSplit(
+void TangentContextMenus::OpenSavedPageSplit(
     workspace::SavedTarget target, std::optional<workspace::TabTarget> live,
     const GURL& partner) {
-  // Favorites live in a different host. Materialize two fresh Today identities
-  // through the existing checked two-pane transaction. Cancellation creates
-  // nothing and a failed attachment unwinds both provisional tabs.
+  if (!partner.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
   TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
       target.space_id.value(),
       base::BindOnce(
@@ -1429,23 +1512,13 @@ void TangentContextMenus::OpenFavoriteSplit(
                 menu->view_->ActiveSpaceIdString() != target.space_id.value()) {
               return;
             }
-            auto* service = TangentWorkspaceService::GetInstance();
-            const auto resolved = service->Resolve(target);
-            const auto row = resolved ? resolved.bridge->RowForSavedId(
-                base::Uuid::ParseLowercase(target.space_id.value()),
-                base::Uuid::ParseLowercase(target.saved_id.value())) : std::nullopt;
-            const auto url = SavedPageUrl(target, live);
-            if (!row || !row->is_favorite || !url.SchemeIsHTTPOrHTTPS()) {
+            const auto page = menu->ResolveMultiTabItem(target.space_id.value(), target);
+            if (!page || page->in_split || (live && live != page->live) ||
+                !page->url.SchemeIsHTTPOrHTTPS()) {
               return;
             }
-            workspace::SavedSplitPresentation split;
-            split.panes[0] = {workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
-                              url.spec()};
-            split.panes[1] = {workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
-                              partner.spec()};
-            split.active_pane = 1;
-            service->PresentSavedSplit(menu->view_->viewport_id(), target.profile_key,
-                                       std::move(split), {});
+            PresentSplitCopies(menu->view_->viewport_id(), target.profile_key,
+                               page->url, partner);
           },
           weak_factory_.GetWeakPtr(), target, live, partner));
 }
@@ -1860,10 +1933,20 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       return;
     }
     case kSavedMenuOpenInSplit: {
-      if (menu_saved_is_favorite_) {
+      if (!menu_target_saved_) {
+        return;
+      }
+      auto* service = TangentWorkspaceService::GetInstance();
+      const auto& saved = *menu_target_saved_;
+      const workspace::TabTarget shown{
+          saved.profile_key, workspace::TabId(service->DisplayedTabId(view_->viewport_id()))};
+      // A standalone Today page can partner an unloaded Saved row, too.
+      // Otherwise ask for a URL, as the single Favorite menu does.
+      if (!menu_saved_is_favorite_ &&
+          ResolveMultiTabItem(saved.space_id.value(), shown)) {
+        OpenSidebarSplit(saved.space_id.value(), {shown, saved});
+      } else {
         EditSavedPage(command_id);
-      } else if (menu_target_saved_live_) {
-        view_->HandleSplitCreate(*menu_target_saved_live_);
       }
       return;
     }

@@ -1,4 +1,4 @@
-//! Page-edge drop targets: a Today tab
+//! Page-edge drop targets: a tab
 //! dragged from the sidebar over the page card. Over a single page, a
 //! half-card target on the left or right edge forms a split with the tab
 //! landing on that side; over a split, the pane under the pointer lights
@@ -25,7 +25,7 @@ pub(crate) const PAGE_DROP: &str = "page-drop";
 pub(crate) enum PageDropAction {
     /// The shown single tab and the dragged one split, the dragged tab on
     /// this side.
-    Create(SplitSide),
+    Create(SplitSide, EntryId),
     /// The dragged tab replaces this pane's tab.
     Replace(TabKey),
 }
@@ -42,29 +42,26 @@ pub(crate) struct PageDropZone {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PageDropModel {
     pub zones: Vec<PageDropZone>,
-    /// The Today tabs in no split that are not shown: the only ones the
-    /// page takes.
-    pub takes: Vec<TabKey>,
+    /// Only Today tabs can replace a pane. A single page also accepts
+    /// standalone Saved rows and Favorites, even when unloaded.
+    pub takes: Vec<EntryId>,
     pub accent: Hsla,
     pub radius: f32,
 }
 
 /// The page's targets for `state`, `None` when it offers none (no shown
-/// Today tab, a Peek or a surface over the page, fullscreen).
+/// page, a Peek or a surface over the page, fullscreen).
 pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Option<PageDropModel> {
     if state.fullscreen || state.peek.is_some() {
         return None;
     }
     let space = state.active_space_id?;
     let shown = state.active_tab_id.as_ref()?;
-    let takes: Vec<TabKey> = state
+    let mut takes: Vec<EntryId> = state
         .today_tabs(space)
         .filter(|tab| tab.split_group == 0 && &tab.key != shown)
-        .map(|tab| tab.key.clone())
+        .map(|tab| EntryId::Live(tab.key.clone()))
         .collect();
-    if takes.is_empty() {
-        return None;
-    }
     let island = state.page_rect();
     let zones = if let Some(panes) = state.split_panes() {
         let ratio = state.shown_split_ratio()?;
@@ -86,7 +83,8 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
             })
             .collect()
     } else {
-        state.split_anchor()?;
+        let anchor = state.split_anchor_entry()?;
+        takes.extend(state.saved_split_partners().into_iter().map(|row| EntryId::Saved(row.key())));
         let (x, y, w, h) = island;
         let bar = if state.has_top_bar() {
             crate::state::TOP_BAR_HEIGHT
@@ -98,16 +96,19 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
         vec![
             PageDropZone {
                 rect: (x as f32, y, half, h),
-                action: PageDropAction::Create(SplitSide::Left),
+                action: PageDropAction::Create(SplitSide::Left, anchor.clone()),
                 label: "Split to the left",
             },
             PageDropZone {
                 rect: (x as f32 + half, y, w as f32 - half, h),
-                action: PageDropAction::Create(SplitSide::Right),
+                action: PageDropAction::Create(SplitSide::Right, anchor),
                 label: "Split to the right",
             },
         ]
     };
+    if takes.is_empty() {
+        return None;
+    }
     Some(PageDropModel {
         zones,
         takes,
@@ -123,7 +124,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
     let model = overlay.page_drop.as_ref().filter(|m| {
         m.zones
             .first()
-            .is_some_and(|zone| matches!(zone.action, PageDropAction::Create(_)))
+            .is_some_and(|zone| matches!(zone.action, PageDropAction::Create(..)))
             && !overlay.webkit_active
             && overlay.onboarding.is_none()
             && overlay.settings.is_none()
@@ -143,7 +144,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
         return 0;
     };
     let aim = match (cx.dragging::<EntryId>(), secant_kit::chrome::drop_aim(cx)) {
-        (Some(EntryId::Live(tab)), Some(secant_kit::chrome::DropAim::Page { zone }))
+        (Some(tab), Some(secant_kit::chrome::DropAim::Page { zone }))
             if model.takes.contains(&tab) =>
         {
             model.zones.get(zone)
@@ -152,7 +153,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
     };
     let target = aim.map_or(0., |zone| {
         let width = zone.rect.2 + 4.;
-        if zone.action == PageDropAction::Create(SplitSide::Left) {
+        if matches!(zone.action, PageDropAction::Create(SplitSide::Left, _)) {
             width
         } else {
             -width
@@ -179,7 +180,7 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
 /// The targets while a tab the page takes is dragged; nothing otherwise.
 pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, preview: i32) -> El {
     let layer = stack().key(PAGE_DROP).fill_width().fill_height();
-    let Some(EntryId::Live(dragged)) = cx.dragging::<EntryId>() else {
+    let Some(dragged) = cx.dragging::<EntryId>() else {
         return layer;
     };
     if !model.takes.contains(&dragged) {
@@ -199,7 +200,7 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
         let on = shown == Some(at);
         // Over a single page, the target is the half card at that edge;
         // over a split, the whole pane.
-        let opening = preview != 0 && matches!(zone.action, PageDropAction::Create(_));
+        let opening = preview != 0 && matches!(zone.action, PageDropAction::Create(..));
         let visible = if opening {
             if at == 0 {
                 preview.max(0)
@@ -276,7 +277,7 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
             })
             .on_drop::<EntryId>(move |act, payload, _| {
                 secant_kit::chrome::retarget(act, None);
-                if payload == EntryId::Live(key.clone()) {
+                if payload == key {
                     drop.page_dropped(&key, &action);
                 }
             })
@@ -286,15 +287,16 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
 }
 
 impl Host {
-    /// A Today tab dropped on a page target.
-    pub(crate) fn page_dropped(&self, dragged: &TabKey, action: &PageDropAction) {
-        let event = match action {
-            PageDropAction::Create(side) => HostEvent::SplitCreate {
+    fn page_dropped(&self, dragged: &EntryId, action: &PageDropAction) {
+        let event = match (action, dragged) {
+            (PageDropAction::Create(side, EntryId::Live(_)), EntryId::Live(dragged)) => HostEvent::SplitCreate {
                 target: dragged.clone(),
                 side: Some(*side),
                 place_at_target: false,
             },
-            PageDropAction::Replace(pane) => HostEvent::SplitReplacePane {
+            (PageDropAction::Create(side, anchor), _) => return self.split_pair(dragged, anchor, *side),
+            (PageDropAction::Replace(_), EntryId::Saved(_)) => return,
+            (PageDropAction::Replace(pane), EntryId::Live(dragged)) => HostEvent::SplitReplacePane {
                 target: pane.clone(),
                 replacement: dragged.clone(),
             },

@@ -1,0 +1,146 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/update/tangent_update_policy.h"
+
+#include <string_view>
+
+namespace tangent::updater {
+
+namespace {
+
+bool EndsWith(std::string_view text, std::string_view suffix) {
+  return text.size() >= suffix.size() &&
+         text.substr(text.size() - suffix.size()) == suffix;
+}
+
+}  // namespace
+
+Refusal EvaluateLaunch(const LaunchFacts& facts) {
+  // Order matters: a helper or dev launch is refused before any bundle fact is
+  // consulted, so neither can reach dlopen even in a fully configured bundle.
+  if (facts.has_process_type) {
+    return Refusal::kNotBrowserProcess;
+  }
+  if (facts.test_or_dev_launch) {
+    return Refusal::kTestOrDevLaunch;
+  }
+  if (facts.bundle_id.empty() || EndsWith(facts.bundle_id, ".dev")) {
+    return Refusal::kDevBundle;
+  }
+  if (!facts.framework_present) {
+    return Refusal::kNoFramework;
+  }
+  if (facts.framework_version != kSparkleVersion) {
+    return Refusal::kWrongFrameworkVersion;
+  }
+  if (facts.feed_url.empty()) {
+    return Refusal::kNoFeed;
+  }
+  const bool nightly = facts.bundle_id == "place.tangent.browser.nightly" &&
+      facts.feed_url == "https://updates.tangent.place/macos/nightly/arm64/appcast.xml";
+  const bool stable = facts.bundle_id == "place.tangent.browser" &&
+      facts.feed_url == "https://updates.tangent.place/macos/stable/arm64/appcast.xml";
+  if (!nightly && !stable) {
+    return Refusal::kInsecureFeed;
+  }
+  if (facts.public_ed_key.empty()) {
+    return Refusal::kNoPublicKey;
+  }
+  if (!facts.verify_before_extraction || !facts.require_signed_feed ||
+      !facts.require_feed_bundle_id) {
+    return Refusal::kWeakVerificationPolicy;
+  }
+  return Refusal::kNone;
+}
+
+const char* RefusalName(Refusal refusal) {
+  switch (refusal) {
+    case Refusal::kNone:
+      return "none";
+    case Refusal::kNotBrowserProcess:
+      return "not-browser-process";
+    case Refusal::kTestOrDevLaunch:
+      return "test-or-dev-launch";
+    case Refusal::kDevBundle:
+      return "dev-bundle";
+    case Refusal::kNoFramework:
+      return "no-framework";
+    case Refusal::kWrongFrameworkVersion:
+      return "wrong-framework-version";
+    case Refusal::kNoFeed:
+      return "no-feed";
+    case Refusal::kInsecureFeed:
+      return "insecure-feed";
+    case Refusal::kNoPublicKey:
+      return "no-public-key";
+    case Refusal::kWeakVerificationPolicy:
+      return "weak-verification-policy";
+  }
+  return "unknown";
+}
+
+Choice ChoiceForFoundUpdate(FoundStage stage,
+                            bool user_initiated,
+                            bool restart_requested) {
+  switch (stage) {
+    case FoundStage::kNotDownloaded:
+    case FoundStage::kDownloaded:
+      // A person asked: download and stage. A scheduled check with automatic
+      // downloads off only records availability.
+      return user_initiated ? Choice::kInstall : Choice::kDismiss;
+    case FoundStage::kInstalling:
+      // Already staged: relaunch now only on an explicit restart request;
+      // otherwise keep it staged for normal quit.
+      return restart_requested ? Choice::kInstall : Choice::kDismiss;
+  }
+  return Choice::kDismiss;
+}
+
+Choice ChoiceForReadyToInstall(bool restart_requested) {
+  return restart_requested ? Choice::kInstall : Choice::kDismiss;
+}
+
+const char* PhaseName(Phase phase) {
+  switch (phase) {
+    case Phase::kIdle:
+      return "idle";
+    case Phase::kChecking:
+      return "checking";
+    case Phase::kAvailable:
+      return "available";
+    case Phase::kDownloading:
+      return "downloading";
+    case Phase::kReadyOnQuit:
+      return "ready-on-quit";
+    case Phase::kRestarting:
+      return "restarting";
+    case Phase::kError:
+      return "error";
+  }
+  return "unknown";
+}
+
+bool OffersRestart(Phase phase) {
+  return phase == Phase::kReadyOnQuit;
+}
+
+bool OffersCheck(Phase phase, bool sparkle_can_check) {
+  if (!sparkle_can_check) {
+    return false;
+  }
+  switch (phase) {
+    case Phase::kChecking:
+    case Phase::kDownloading:
+    case Phase::kRestarting:
+    case Phase::kReadyOnQuit:
+      return false;
+    case Phase::kIdle:
+    case Phase::kAvailable:
+    case Phase::kError:
+      return true;
+  }
+  return false;
+}
+
+}  // namespace tangent::updater

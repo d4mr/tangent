@@ -1,0 +1,514 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// Tangent's Sparkle 2 bridge (docs/releases.md).
+//
+// Authorities:
+//   * feed URL, public EdDSA key, verification policy: the signed outer
+//     Info.plist (stamped once by tangent-chromium/packaging/stage-sparkle.py);
+//   * automatic check / download preferences, last check date, staged update:
+//     Sparkle's own SPUUpdater (its user defaults and installer);
+//   * the visible phase: TangentUpdaterController, the one user driver.
+// The menu is a projection computed from those on every validation.
+//
+// Sparkle is NEVER a load command. The browser process alone dlopens it from
+// the outer app's Frameworks directory and reaches every class by name, as
+// tangent_webkit_loader.mm does for WebKit. scripts/check-webkit-not-linked.sh
+// and stage-sparkle.py verify keep it that way.
+
+#include "tangent/browser/update/tangent_updater_mac.h"
+
+#import <AppKit/AppKit.h>
+#include <dlfcn.h>
+#import <objc/runtime.h>
+
+#include <string>
+
+#include "base/command_line.h"
+#include "base/logging.h"
+#include "base/strings/sys_string_conversions.h"
+#include "tangent/browser/tangent_switches.h"
+#include "tangent/browser/update/tangent_update_policy.h"
+
+namespace tu = tangent::updater;
+
+// Sparkle 2.11.0 API, declared locally so no Sparkle symbol is linked.
+@protocol TangentSPUUpdater <NSObject>
+- (instancetype)initWithHostBundle:(NSBundle*)hostBundle
+                 applicationBundle:(NSBundle*)applicationBundle
+                        userDriver:(id)userDriver
+                          delegate:(id)delegate;
+- (BOOL)startUpdater:(NSError**)error;
+- (void)checkForUpdates;
+@property(nonatomic, readonly) BOOL canCheckForUpdates;
+@property(nonatomic) BOOL automaticallyChecksForUpdates;
+@property(nonatomic) BOOL automaticallyDownloadsUpdates;
+@property(nonatomic, readonly) NSDate* lastUpdateCheckDate;
+@end
+
+@protocol TangentSUAppcastItem <NSObject>
+@property(nonatomic, readonly) NSString* displayVersionString;
+@property(nonatomic, readonly) NSString* versionString;
+@end
+
+@protocol TangentSPUUserUpdateState <NSObject>
+@property(nonatomic, readonly) NSInteger stage;
+@property(nonatomic, readonly) BOOL userInitiated;
+@end
+
+@protocol TangentSUUpdatePermissionResponse <NSObject>
+- (instancetype)initWithAutomaticUpdateChecks:(BOOL)automaticUpdateChecks
+                            sendSystemProfile:(BOOL)sendSystemProfile;
+@end
+
+@interface TangentUpdaterController : NSObject <NSMenuItemValidation>
+- (instancetype)initWithUpdaterClass:(Class)updaterClass;
+- (BOOL)start;
+@end
+
+@implementation TangentUpdaterController {
+  id<TangentSPUUpdater> _updater;
+  Class _updaterClass;
+  tu::Phase _phase;
+  BOOL _restartRequested;
+  void (^_retryQuit)(void);
+  NSString* _lastResult;
+  NSString* _foundVersion;
+  uint64_t _expectedLength;
+  uint64_t _receivedLength;
+  NSMenuItem* _actionItem;
+  NSMenuItem* _statusItem;
+  NSMenuItem* _settingsItem;
+  NSMenuItem* _autoCheckItem;
+  NSMenuItem* _autoDownloadItem;
+  NSMenuItem* _separatorItem;
+}
+
+- (instancetype)initWithUpdaterClass:(Class)updaterClass {
+  if ((self = [super init])) {
+    _updaterClass = updaterClass;
+    _phase = tu::Phase::kIdle;
+    _lastResult = @"Not checked yet";
+  }
+  return self;
+}
+
+- (BOOL)start {
+  // Sparkle validates that the driver/delegate conform to its protocols in
+  // debug builds; adopt them by name now that the framework is loaded.
+  if (Protocol* driver = objc_getProtocol("SPUUserDriver")) {
+    class_addProtocol([self class], driver);
+  }
+  if (Protocol* delegate = objc_getProtocol("SPUUpdaterDelegate")) {
+    class_addProtocol([self class], delegate);
+  }
+  NSBundle* bundle = [NSBundle mainBundle];
+  _updater = [(id<TangentSPUUpdater>)[_updaterClass alloc]
+      initWithHostBundle:bundle
+       applicationBundle:bundle
+              userDriver:self
+                delegate:self];
+  NSError* error = nil;
+  if (!_updater || ![_updater startUpdater:&error]) {
+    LOG(ERROR) << "tangent: Sparkle updater did not start: "
+               << base::SysNSStringToUTF8(error.localizedDescription ?: @"?");
+    _updater = nil;
+    return NO;
+  }
+  [self installMenu];
+  return YES;
+}
+
+#pragma mark - Phase (the one visible state)
+
+- (void)setPhase:(tu::Phase)phase result:(NSString*)result {
+  _phase = phase;
+  if (result) {
+    _lastResult = [result copy];
+  }
+  [self refreshMenu];
+}
+
+#pragma mark - Menu projection
+
+- (void)installMenu {
+  NSMenu* appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
+  if (!appMenu || _actionItem) {
+    return;
+  }
+  NSInteger aboutIndex = -1;
+  for (NSInteger i = 0; i < appMenu.numberOfItems; ++i) {
+    if ([appMenu itemAtIndex:i].action ==
+        @selector(orderFrontStandardAboutPanel:)) {
+      aboutIndex = i;
+      break;
+    }
+  }
+  NSInteger index = aboutIndex >= 0 ? aboutIndex + 1 : 0;
+
+  _actionItem = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…"
+                                           action:@selector(tangentUpdateAction:)
+                                    keyEquivalent:@""];
+  _actionItem.target = self;
+  _statusItem = [[NSMenuItem alloc] initWithTitle:@""
+                                           action:nil
+                                    keyEquivalent:@""];
+  _statusItem.enabled = NO;
+  _autoCheckItem =
+      [[NSMenuItem alloc] initWithTitle:@"Automatically Check for Updates"
+                                 action:@selector(tangentToggleAutoCheck:)
+                          keyEquivalent:@""];
+  _autoCheckItem.target = self;
+  _autoDownloadItem =
+      [[NSMenuItem alloc] initWithTitle:@"Automatically Download Updates"
+                                 action:@selector(tangentToggleAutoDownload:)
+                          keyEquivalent:@""];
+  _autoDownloadItem.target = self;
+  NSMenu* settings = [[NSMenu alloc] initWithTitle:@"Update Settings"];
+  [settings addItem:_autoCheckItem];
+  [settings addItem:_autoDownloadItem];
+  _settingsItem = [[NSMenuItem alloc] initWithTitle:@"Update Settings"
+                                             action:nil
+                                      keyEquivalent:@""];
+  _settingsItem.submenu = settings;
+  _separatorItem = [NSMenuItem separatorItem];
+
+  [appMenu insertItem:_actionItem atIndex:index];
+  [appMenu insertItem:_statusItem atIndex:index + 1];
+  [appMenu insertItem:_settingsItem atIndex:index + 2];
+  [appMenu insertItem:_separatorItem atIndex:index + 3];
+  [self refreshMenu];
+}
+
+- (NSString*)statusText {
+  NSDictionary* info = [NSBundle mainBundle].infoDictionary;
+  NSString* channel = info[@"TangentUpdateChannel"] ?: @"unknown";
+  NSString* version = [NSString
+      stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"] ?: @"?",
+                       info[@"CFBundleVersion"] ?: @"?"];
+  NSString* detail = _lastResult;
+  if (_phase == tu::Phase::kDownloading && _expectedLength > 0) {
+    detail = [NSString
+        stringWithFormat:@"Downloading %llu%%",
+                         _receivedLength * 100 / _expectedLength];
+  }
+  return [NSString stringWithFormat:@"Tangent %@ · %@ · %@", version, channel,
+                                    detail];
+}
+
+- (void)refreshMenu {
+  if (!_actionItem) {
+    return;
+  }
+  _actionItem.title = tu::OffersRestart(_phase) ? @"Restart to Update"
+                                                 : @"Check for Updates…";
+  _statusItem.title = [self statusText];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+  if (item == _actionItem) {
+    [self refreshMenu];
+    return (tu::OffersRestart(_phase) && (_retryQuit || _updater.canCheckForUpdates)) ||
+           tu::OffersCheck(_phase, _updater.canCheckForUpdates);
+  }
+  if (item == _autoCheckItem) {
+    item.state = _updater.automaticallyChecksForUpdates
+                     ? NSControlStateValueOn
+                     : NSControlStateValueOff;
+    return YES;
+  }
+  if (item == _autoDownloadItem) {
+    item.state = _updater.automaticallyDownloadsUpdates
+                     ? NSControlStateValueOn
+                     : NSControlStateValueOff;
+    return _updater.automaticallyChecksForUpdates;
+  }
+  return YES;
+}
+
+- (void)tangentUpdateAction:(id)sender {
+  if (tu::OffersRestart(_phase)) {
+    if (_retryQuit) {
+      // Sparkle still owns this install. Reuse its retry instead of starting
+      // a second update cycle while the first is waiting for application exit.
+      void (^retry)(void) = _retryQuit;
+      retry();
+      return;
+    }
+    if (!_updater.canCheckForUpdates) {
+      return;
+    }
+    // Resume the staged session; showUpdateFound... (stage Installing) then
+    // answers Install, and Sparkle asks AppKit to terminate. Chromium's quit
+    // flow may cancel; showInstallingUpdate... reports that below.
+    _restartRequested = YES;
+    [self setPhase:tu::Phase::kRestarting result:@"Restarting to update"];
+    [_updater checkForUpdates];
+    return;
+  }
+  if (tu::OffersCheck(_phase, _updater.canCheckForUpdates)) {
+    [_updater checkForUpdates];
+  }
+}
+
+- (void)tangentToggleAutoCheck:(id)sender {
+  _updater.automaticallyChecksForUpdates = !_updater.automaticallyChecksForUpdates;
+}
+
+- (void)tangentToggleAutoDownload:(id)sender {
+  _updater.automaticallyDownloadsUpdates = !_updater.automaticallyDownloadsUpdates;
+}
+
+#pragma mark - SPUUserDriver
+
+- (void)showUpdatePermissionRequest:(id)request
+                              reply:(void (^)(id))reply {
+  // Packaging sets SUEnableAutomaticChecks, so this is a fallback only.
+  Class responseClass = NSClassFromString(@"SUUpdatePermissionResponse");
+  reply([(id<TangentSUUpdatePermissionResponse>)[responseClass alloc]
+      initWithAutomaticUpdateChecks:YES
+                  sendSystemProfile:NO]);
+}
+
+- (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancellation {
+  [self setPhase:tu::Phase::kChecking result:@"Checking…"];
+}
+
+- (void)showUpdateFoundWithAppcastItem:(id<TangentSUAppcastItem>)item
+                                 state:(id<TangentSPUUserUpdateState>)state
+                                 reply:(void (^)(NSInteger))reply {
+  if (_restartRequested && ![_foundVersion isEqualToString:item.versionString]) {
+    _restartRequested = NO;
+  }
+  _foundVersion = [item.versionString copy];
+  tu::FoundStage stage = static_cast<tu::FoundStage>(state.stage);
+  tu::Choice choice =
+      tu::ChoiceForFoundUpdate(stage, state.userInitiated, _restartRequested);
+  if (choice == tu::Choice::kInstall) {
+    if (stage != tu::FoundStage::kInstalling) {
+      [self setPhase:tu::Phase::kDownloading
+              result:[NSString stringWithFormat:@"Downloading %@",
+                                                _foundVersion]];
+    }
+  } else if (stage == tu::FoundStage::kInstalling) {
+    [self setPhase:tu::Phase::kReadyOnQuit
+            result:[NSString stringWithFormat:@"%@ installs on quit",
+                                              _foundVersion]];
+  } else {
+    [self setPhase:tu::Phase::kAvailable
+            result:[NSString stringWithFormat:@"%@ available", _foundVersion]];
+  }
+  reply(static_cast<NSInteger>(choice));
+}
+
+- (void)showUpdateReleaseNotesWithDownloadData:(id)downloadData {
+}
+
+- (void)showUpdateReleaseNotesFailedToDownloadWithError:(NSError*)error {
+}
+
+- (void)showUpdateNotFoundWithError:(NSError*)error
+                    acknowledgement:(void (^)(void))acknowledgement {
+  _restartRequested = NO;
+  [self setPhase:tu::Phase::kIdle result:@"Up to date"];
+  acknowledgement();
+}
+
+- (void)showUpdaterError:(NSError*)error
+         acknowledgement:(void (^)(void))acknowledgement {
+  LOG(WARNING) << "tangent: update failed: "
+               << base::SysNSStringToUTF8(error.localizedDescription ?: @"?");
+  _restartRequested = NO;
+  [self setPhase:tu::Phase::kError
+          result:error.localizedDescription ?: @"Update failed"];
+  acknowledgement();
+}
+
+- (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation {
+  _expectedLength = 0;
+  _receivedLength = 0;
+  [self setPhase:tu::Phase::kDownloading result:nil];
+}
+
+- (void)showDownloadDidReceiveExpectedContentLength:(uint64_t)length {
+  _expectedLength = length;
+}
+
+- (void)showDownloadDidReceiveDataOfLength:(uint64_t)length {
+  _receivedLength += length;
+}
+
+- (void)showDownloadDidStartExtractingUpdate {
+}
+
+- (void)showExtractionReceivedProgress:(double)progress {
+}
+
+- (void)showReadyToInstallAndRelaunch:(void (^)(NSInteger))reply {
+  tu::Choice choice = tu::ChoiceForReadyToInstall(_restartRequested);
+  if (choice == tu::Choice::kDismiss) {
+    [self setPhase:tu::Phase::kReadyOnQuit
+            result:[NSString stringWithFormat:@"%@ installs on quit",
+                                              _foundVersion ?: @"Update"]];
+  }
+  reply(static_cast<NSInteger>(choice));
+}
+
+- (void)showInstallingUpdateWithApplicationTerminated:(BOOL)terminated
+                          retryTerminatingApplication:
+                              (void (^)(void))retryTerminatingApplication {
+  _retryQuit = nil;
+  _restartRequested = NO;
+  if (!terminated) {
+    // A pending quit and a cancelled quit both report "still running".
+    // Only another explicit menu action may send a second quit request.
+    _retryQuit = [retryTerminatingApplication copy];
+    [self setPhase:tu::Phase::kReadyOnQuit
+            result:@"Waiting for Tangent to quit"];
+  }
+}
+
+- (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched
+                         acknowledgement:(void (^)(void))acknowledgement {
+  [self setPhase:tu::Phase::kIdle result:@"Updated"];
+  acknowledgement();
+}
+
+- (void)showUpdateInFocus {
+}
+
+- (void)dismissUpdateInstallation {
+  _retryQuit = nil;
+  _restartRequested = NO;
+  // Sparkle ends every session here, including one that staged an update for
+  // quit. Only transient phases return to idle.
+  if (_phase == tu::Phase::kChecking || _phase == tu::Phase::kDownloading) {
+    [self setPhase:tu::Phase::kIdle result:nil];
+  }
+}
+
+#pragma mark - SPUUpdaterDelegate
+
+- (void)updater:(id)updater
+    didFinishUpdateCycleForUpdateCheck:(NSInteger)updateCheck
+                                 error:(NSError*)error {
+  [self refreshMenu];
+}
+
+@end
+
+namespace tangent::updater {
+
+namespace {
+
+TangentUpdaterController* g_controller = nil;
+
+bool IsTestOrDevLaunch(const base::CommandLine& command_line) {
+  // run-tangent.sh, snapshots and browser tests all pass at least one.
+  static const char* const kDevSwitches[] = {
+      "test-type",
+      "user-data-dir",
+      "use-mock-keychain",
+      "remote-debugging-port",
+      tangent::switches::kTangentDylib,
+      tangent::switches::kTangentTestInput,
+      tangent::switches::kTangentStrictSurfaces,
+  };
+  for (const char* name : kDevSwitches) {
+    if (command_line.HasSwitch(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PlistBool(NSDictionary* info, NSString* key) {
+  id value = info[key];
+  return [value isKindOfClass:[NSNumber class]] && [value boolValue];
+}
+
+std::string PlistString(NSDictionary* info, NSString* key) {
+  id value = info[key];
+  return [value isKindOfClass:[NSString class]]
+             ? base::SysNSStringToUTF8(value)
+             : std::string();
+}
+
+NSString* FrameworkPath() {
+  return [[NSBundle mainBundle].privateFrameworksPath
+      stringByAppendingPathComponent:@"Sparkle.framework"];
+}
+
+void StartOnce() {
+  const base::CommandLine& command_line =
+      *base::CommandLine::ForCurrentProcess();
+  NSDictionary* info = [NSBundle mainBundle].infoDictionary;
+  NSBundle* framework = [NSBundle bundleWithPath:FrameworkPath()];
+
+  LaunchFacts facts;
+  facts.has_process_type = command_line.HasSwitch("type");
+  facts.test_or_dev_launch = IsTestOrDevLaunch(command_line);
+  facts.bundle_id = base::SysNSStringToUTF8([NSBundle mainBundle].bundleIdentifier ?: @"");
+  facts.framework_present = framework != nil;
+  facts.framework_version =
+      PlistString(framework.infoDictionary, @"CFBundleShortVersionString");
+  facts.feed_url = PlistString(info, @"SUFeedURL");
+  facts.public_ed_key = PlistString(info, @"SUPublicEDKey");
+  facts.verify_before_extraction =
+      PlistBool(info, @"SUVerifyUpdateBeforeExtraction");
+  facts.require_signed_feed = PlistBool(info, @"SURequireSignedFeed");
+  facts.require_feed_bundle_id =
+      PlistBool(info, @"SURequireFeedBundleIdentifier");
+
+  Refusal refusal = EvaluateLaunch(facts);
+  if (refusal != Refusal::kNone) {
+    // An unopted package or dev build is the normal case: no log noise
+    // unless the bundle was half configured.
+    if (facts.framework_present || !facts.feed_url.empty()) {
+      LOG(WARNING) << "tangent: updater disabled: " << RefusalName(refusal);
+    }
+    return;
+  }
+
+  NSString* binary = framework.executablePath;
+  if (!binary || !dlopen(binary.fileSystemRepresentation,
+                         RTLD_LAZY | RTLD_LOCAL)) {
+    const char* reason = binary ? dlerror() : nullptr;
+    LOG(ERROR) << "tangent: could not load Sparkle: "
+               << (reason ? reason : "no executable");
+    return;
+  }
+  Class updater_class = NSClassFromString(@"SPUUpdater");
+  if (!updater_class || !NSClassFromString(@"SUUpdatePermissionResponse")) {
+    LOG(ERROR) << "tangent: this Sparkle lacks SPUUpdater";
+    return;
+  }
+  TangentUpdaterController* controller =
+      [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class];
+  if ([controller start]) {
+    g_controller = controller;
+  }
+}
+
+}  // namespace
+
+void StartBrowserUpdater() {
+  static bool requested = false;
+  if (requested) {
+    return;
+  }
+  requested = true;
+  // -initMenuState runs inside AppKit's launch sequence, before the main menu
+  // is final.
+  // The main queue drains only after AppKit's launch sequence returns, on
+  // this same (browser main) thread, so the app menu is final by then.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    StartOnce();
+  });
+}
+
+bool IsBrowserUpdaterActive() {
+  return g_controller != nil;
+}
+
+}  // namespace tangent::updater

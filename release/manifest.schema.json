@@ -1,91 +1,128 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://tangent.place/updates/manifest.schema.json",
-  "title": "Tangent release manifest",
-  "description": "THE authority for what the current release is. Every update mechanism (Sparkle, Chromium Updater, or a manual download page) is a PROJECTION of this document -- which is why the schema is settled even though D4, the choice of mechanism, is not. Serving a manifest is the act of releasing; nothing else is.",
+  "$id": "https://updates.tangent.place/schema/channel-record.schema.json",
+  "title": "Tangent channel record",
+  "description": "THE authority for what one channel/architecture is offering. Exactly one record per channel and arch lives in the PRIVATE control bucket at channels/<channel>/<arch>.json. The Sparkle appcast and the website/JSON endpoint are projections of this one record; nothing else (no KV pointer, no static feed file) says what is released. Only release/publisher.mjs writes it, and only by an R2 conditional write against the ETag it last read. Cross-field rules JSON Schema cannot express live in release/channel-record.mjs, which the Worker and the publisher both run. See release/APPCAST.md.",
   "type": "object",
-  "required": ["channel", "generated_at", "current", "artifacts"],
+  "required": [
+    "schema_version",
+    "channel",
+    "arch",
+    "revision",
+    "updated_at",
+    "state",
+    "highest_issued_build",
+    "feed"
+  ],
   "additionalProperties": false,
   "properties": {
+    "schema_version": { "const": 1 },
     "channel": {
-      "enum": ["stable", "beta", "dev"],
-      "description": "Channels are separate bundle IDs and separate manifests, never a field a single install switches on at runtime. A build reads the manifest for the channel it IS."
+      "enum": ["nightly", "stable"],
+      "description": "Channels are separate bundle IDs, separate Ed25519 keys and separate records. Beta and Intel are deferred until they have an audience and test coverage."
     },
-    "generated_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "When this manifest was produced. Clients use it to detect a stale or replayed manifest; it is not a release date."
+    "arch": { "enum": ["arm64"] },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increases by exactly one per publication. Every revision is also kept, create-only, under history/<channel>/<arch>/."
     },
-    "current": {
-      "type": "string",
-      "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "description": "The version this channel is currently serving. Matches TANGENT_VERSION (scripts/tangent-version.py)."
+    "updated_at": { "type": "string", "format": "date-time" },
+    "state": {
+      "enum": ["empty", "active", "halted"],
+      "description": "empty: bootstrapped, nothing offered. active: `release` is offered and is the highest issued build. halted: `halt.build` is withheld; `release`, if present, is an older fallback for the website only."
     },
-    "minimum": {
-      "type": "string",
-      "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "description": "Below this, an install MUST update before it is considered supported -- the lever for forcing off a build with a security hole or a sync-corrupting bug. Omit when there is no floor. Never set it above `current`."
+    "highest_issued_build": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Never decreases, including across a halt. A new release must exceed it, so a retry or a halt can never reissue a build number to different bytes."
     },
-    "halted": {
-      "type": "boolean",
-      "default": false,
-      "description": "THE KILL SWITCH. True means clients must not install `current`, even if they already downloaded it. Deliberately a flag rather than deleting the artifact: pulling the file breaks in-flight downloads and destroys the evidence needed to diagnose why the release was bad. Halting is reversible; deletion is not."
-    },
-    "halted_reason": {
-      "type": "string",
-      "description": "Why it is halted. Written for the person who finds this at 3am, not for a changelog."
-    },
-    "rollout": {
+    "feed": {
       "type": "object",
-      "description": "Staged rollout. Absent means 100%.",
-      "required": ["fraction", "salt"],
+      "description": "Reference to the immutable, Sparkle-signed appcast bytes the Worker serves verbatim.",
+      "required": ["key", "sha256", "length"],
       "additionalProperties": false,
       "properties": {
-        "fraction": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Share of installs eligible for `current`."
-        },
-        "salt": {
+        "key": {
           "type": "string",
-          "minLength": 8,
-          "description": "Per-release salt. The client decides eligibility as hash(install_id + salt) < fraction -- DETERMINISTIC per install, never a coin flip. A random draw would let an install win the lottery, update, then lose it on the next poll and be offered a downgrade; determinism also means a widened rollout is strictly additive, so nobody is ever pulled back out of it."
-        }
+          "pattern": "^feeds/[a-z]+/[a-z0-9_]+/[a-f0-9]{64}\\.xml$",
+          "description": "Content addressed: feeds/<channel>/<arch>/<sha256>.xml."
+        },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "length": { "type": "integer", "minimum": 1 }
       }
     },
-    "artifacts": {
-      "type": "array",
-      "minItems": 1,
-      "description": "One entry per architecture. A client picks the entry matching its own arch and must refuse if none matches, rather than falling back to a build it cannot run.",
-      "items": {
-        "type": "object",
-        "required": ["arch", "url", "size", "sha256"],
-        "additionalProperties": false,
-        "properties": {
-          "arch": { "enum": ["arm64", "x86_64", "universal"] },
-          "url": {
-            "type": "string",
-            "format": "uri",
-            "description": "Immutable per release. Never overwrite a published URL: caches and in-flight downloads would then disagree about what the bytes are."
-          },
-          "size": { "type": "integer", "minimum": 1 },
-          "sha256": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "Verified after download and BEFORE install. This is the integrity check that does not depend on TLS having been honest."
-          },
-          "signature": {
-            "type": "string",
-            "description": "Detached signature over the artifact, for mechanisms that verify independently of Apple's notarisation (Sparkle EdDSA). Distinct from `sha256`: the hash proves the bytes match the manifest, the signature proves the manifest's author is us."
+    "release": { "$ref": "#/$defs/release" },
+    "halt": {
+      "type": "object",
+      "required": ["build", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "build": { "type": "integer", "minimum": 1 },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Written for the person who finds this at 3am. A halt only stops new offers; a staged or offline update can still install."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "release": {
+      "type": "object",
+      "description": "One release manifest. Its build is the CFBundleVersion and sparkle:version; display_version is TANGENT_VERSION.",
+      "required": [
+        "channel",
+        "arch",
+        "bundle_id",
+        "display_version",
+        "build",
+        "minimum_os",
+        "created_at",
+        "source",
+        "artifact"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "channel": { "enum": ["nightly", "stable"] },
+        "arch": { "enum": ["arm64"] },
+        "bundle_id": {
+          "enum": ["place.tangent.browser.nightly", "place.tangent.browser"]
+        },
+        "display_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+        "build": { "type": "integer", "minimum": 1 },
+        "minimum_os": { "type": "string", "pattern": "^\\d+\\.\\d+(\\.\\d+)?$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "source": {
+          "type": "object",
+          "required": ["tangent", "secant", "chromium"],
+          "additionalProperties": false,
+          "properties": {
+            "tangent": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+            "secant": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+            "chromium": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+\\.\\d+$" }
+          }
+        },
+        "artifact": {
+          "type": "object",
+          "required": ["url", "length", "sha256", "ed_signature"],
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "description": "Immutable: https://downloads.tangent.place/releases/<channel>/<build>/<arch>/<name>-<build>.dmg. Never overwritten."
+            },
+            "length": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "ed_signature": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9+/]{86}==$",
+              "description": "Sparkle Ed25519 signature over the final stapled DMG bytes (base64 of 64 bytes)."
+            }
           }
         }
       }
-    },
-    "notes_url": {
-      "type": "string",
-      "format": "uri",
-      "description": "Release notes shown before installing."
     }
   }
 }

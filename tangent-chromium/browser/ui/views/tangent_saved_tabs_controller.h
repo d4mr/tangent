@@ -52,7 +52,9 @@ class TangentSavedTabsController {
   void Activate(workspace::SavedTarget target);
   void Unload(workspace::SavedTarget target);
   void Remove(workspace::SavedTarget target);
-  void SetFavorite(workspace::SavedTarget target, bool favorite);
+  void SetFavorite(
+      workspace::SavedTarget target, bool favorite,
+      std::optional<workspace::SavedId> before = std::nullopt);
   // Saved-tab folders. CreateFolder mints a "New Folder" at the end of the
   // space's folder and immediately opens the GPUI inline rename for it (when
   // the space is this window's active space). Rename commits the inline

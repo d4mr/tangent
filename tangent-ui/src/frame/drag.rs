@@ -17,37 +17,35 @@ pub(super) fn today_reorder_anchor(
     Some(InsertBefore::tab(rows.get(slot)))
 }
 
-/// The favourites-grid reorder a drop on cell `slot` asks for. The slot is a
-/// place-at index into the tiles without the dragged one, so the row lands in
-/// front of the tile there. A slot past the end (the kit's append) lands last.
-/// `None` when it lands where it was.
-pub(super) fn favorite_reorder_anchor(
+/// An incoming row occupies a new cell. An existing favourite first leaves
+/// its old cell, so a forward move skips it when looking up the next tile.
+pub(super) fn favorite_drop_anchor(
     tiles: &[crate::state::FavoriteTile],
-    dragged: &crate::state::SavedKey,
+    lifted: Option<&crate::state::SavedKey>,
     slot: usize,
 ) -> Option<InsertBefore> {
-    let cur = tiles.iter().position(
-        |tile| matches!(tile, crate::state::FavoriteTile::Saved(key) if key == dragged),
-    )?;
-    let slot = slot.min(tiles.len() - 1);
-    if slot == cur {
-        return None;
+    use crate::state::FavoriteTile;
+
+    let index = if let Some(key) = lifted {
+        let from = tiles.iter().position(|tile| matches!(tile, FavoriteTile::Saved(id) if id == key))?;
+        let to = slot.min(tiles.len() - 1);
+        if from == to {
+            return None;
+        }
+        to + usize::from(from < to)
+    } else {
+        slot
+    };
+    match tiles.get(index) {
+        Some(FavoriteTile::Saved(key)) => Some(InsertBefore::saved(Some(key))),
+        Some(FavoriteTile::Live(_)) => None,
+        None => Some(InsertBefore::APPEND),
     }
-    let anchor = tiles
-        .iter()
-        .enumerate()
-        .filter(|(ix, _)| *ix != cur)
-        .skip(slot)
-        .find_map(|(_, tile)| match tile {
-            crate::state::FavoriteTile::Saved(anchor) => Some(anchor),
-            crate::state::FavoriteTile::Live(_) => None,
-        });
-    Some(InsertBefore::saved(anchor))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{favorite_reorder_anchor, today_reorder_anchor};
+    use super::{favorite_drop_anchor, today_reorder_anchor};
     use crate::host_event::InsertBefore;
     use crate::state::{ProfileKey, TabKey};
 
@@ -62,10 +60,12 @@ mod tests {
         use crate::state::{FavoriteTile, SavedTarget};
         let key = |id| SavedTarget::new(ProfileKey::new("Profile 1"), uuid::Uuid::from_u128(9), uuid::Uuid::from_u128(id)).key();
         let tiles: Vec<_> = (1..=3).map(|id| FavoriteTile::Saved(key(id))).collect();
-        assert_eq!(favorite_reorder_anchor(&tiles, &key(1), 3), Some(InsertBefore::APPEND));
-        assert_eq!(favorite_reorder_anchor(&tiles, &key(3), 3), None);
-        assert_eq!(favorite_reorder_anchor(&tiles, &key(3), 0), Some(InsertBefore::saved(Some(&key(1)))));
-        assert_eq!(favorite_reorder_anchor(&tiles, &key(2), 1), None);
+        assert_eq!(favorite_drop_anchor(&tiles, None, 1), Some(InsertBefore::saved(Some(&key(2)))));
+        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(1)), 1), Some(InsertBefore::saved(Some(&key(3)))));
+        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(1)), 3), Some(InsertBefore::APPEND));
+        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(3)), 3), None);
+        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(3)), 0), Some(InsertBefore::saved(Some(&key(1)))));
+        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(2)), 1), None);
     }
 
     // A drop names the row it lands in front of, never the host model index of

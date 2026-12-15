@@ -498,6 +498,7 @@ pub enum HostEvent {
     SavedTabFavoriteChanged {
         target: SavedTarget,
         favorite: bool,
+        before_saved_id: InsertBefore,
     },
     /// Move a saved row within the space's tree: into folder `folder_id`
     /// (`""` = the space folder root), in front of its child
@@ -768,6 +769,11 @@ pub enum HostEvent {
     TabContextRequested {
         target: TabTarget,
     },
+    /// An ordered pair from a row or page drop, including a durable source.
+    SidebarSplitRequested {
+        space_id: String,
+        targets: [TabMenuTarget; 2],
+    },
     MultiTabContextRequested {
         space_id: String,
         targets: Vec<TabMenuTarget>,
@@ -781,6 +787,7 @@ pub enum HostEvent {
     TabFavoriteSet {
         target: TabTarget,
         favorite: bool,
+        before_saved_id: InsertBefore,
     },
     TabRenamed {
         target: TabTarget,

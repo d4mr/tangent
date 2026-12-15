@@ -1,0 +1,1654 @@
+diff --git a/chrome/browser/sync/BUILD.gn b/chrome/browser/sync/BUILD.gn
+index 28605d54c3..7bcab3b69c 100644
+--- a/chrome/browser/sync/BUILD.gn
++++ b/chrome/browser/sync/BUILD.gn
+@@ -58,4 +58,11 @@ source_set("sync") {
+     "user_event_service_factory.h",
+   ]
++  if (is_mac) {
++    sources += [
++      "//tangent/browser/sync/tangent_account_mac.h",
++      "//tangent/browser/sync/tangent_account_mac.mm",
++    ]
++    frameworks = [ "Security.framework" ]
++  }
+   public_deps = [
+     ":factories",
+diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
+index 64323bef78..2145cd22d0 100644
+--- a/chrome/browser/sync/sync_service_factory.cc
++++ b/chrome/browser/sync/sync_service_factory.cc
+@@ -134,4 +134,9 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_MAC)
++#include "components/sync/engine/engine_components_factory_impl.h"
++#include "tangent/browser/sync/tangent_account_mac.h"
++#endif
++
+ namespace {
+ 
+@@ -422,4 +427,8 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   CHECK(profiles::IsRegularUserProfile(profile));
+ 
++  bool tangent_sync = false;
++#if BUILDFLAG(IS_MAC)
++  tangent_sync = tangent::account::Configure(profile, init_params);
++#endif
+   init_params.sync_client = BuildSyncClient(profile);
+   init_params.url_loader_factory = profile->GetDefaultStoragePartition()
+@@ -449,5 +458,5 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   base::UmaHistogramBoolean("Sync.Local.Enabled2", local_sync_backend_enabled);
+ 
+-  if (local_sync_backend_enabled) {
++  if (!tangent_sync && local_sync_backend_enabled) {
+     base::FilePath local_sync_backend_folder =
+         init_params.sync_client->GetLocalSyncBackendFolder();
+@@ -463,5 +472,5 @@ std::unique_ptr<KeyedService> BuildSyncService(
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ 
+-  if (!local_sync_backend_enabled) {
++  if (!tangent_sync && !local_sync_backend_enabled) {
+     // Always create the GCMProfileService instance such that we can listen to
+     // the profile notifications and purge the GCM store when the profile is
+@@ -474,5 +483,13 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   auto sync_service =
+       std::make_unique<syncer::SyncServiceImpl>(std::move(init_params));
+-  sync_service->Initialize(CreateControllers(profile, sync_service.get()));
++  auto controllers = CreateControllers(profile, sync_service.get());
++  if (tangent_sync) {
++    // Only types which Chromium encrypts under a custom passphrase AND
++    // which the account service accepts. Never register credential types.
++    std::erase_if(controllers, [](const auto& controller) {
++      return !syncer::kTangentSyncTypes.Has(controller->type());
++    });
++  }
++  sync_service->Initialize(std::move(controllers));
+ 
+   // Notify the PasswordStore of complete initialisation to resolve a circular
+@@ -530,5 +547,11 @@ SyncServiceFactory* SyncServiceFactory::GetInstance() {
+ syncer::SyncService* SyncServiceFactory::GetForProfile(Profile* profile) {
+   if (!syncer::IsSyncAllowedByFlag()) {
++#if BUILDFLAG(IS_MAC)
++    if (!tangent::account::Admitted(profile) && !HasSyncService(profile)) {
++      return nullptr;
++    }
++#else
+     return nullptr;
++#endif
+   }
+ 
+diff --git a/components/sync/BUILD.gn b/components/sync/BUILD.gn
+index 5903df9f42..45fc8fc8f2 100644
+--- a/components/sync/BUILD.gn
++++ b/components/sync/BUILD.gn
+@@ -363,2 +363,31 @@ if (!is_android && !is_ios && !is_fuchsia) {
+   }
+ }
++
++if (is_mac) {
++  # Run the encrypted transport and bootstrap tests without linking Chrome.
++  test("tangent_sync_unittests") {
++    defines = [ "TANGENT_SYNC_WIRE_TEST" ]
++    sources = [
++      "//tangent/browser/sync/sync_test_main.cc",
++      "engine/net/sync_server_connection_manager_unittest.cc",
++      "nigori/nigori_sync_bridge_impl_unittest.cc",
++      "service/sync_prefs_unittest.cc",
++      "service/sync_service_impl_unittest.cc",
++    ]
++    deps = [
++      ":sync",
++      ":test_support",
++      "//base",
++      "//mojo/core/embedder",
++      "//base/test:test_support",
++      "//components/os_crypt/browser:test_support",
++      "//components/prefs:test_support",
++      "//components/signin/public/identity_manager:test_support",
++      "//components/trusted_vault:test_support",
++      "//net:test_support",
++      "//services/network:test_support",
++      "//testing/gmock",
++      "//testing/gtest",
++    ]
++  }
++}
+diff --git a/components/sync/engine/engine_components_factory_impl.cc b/components/sync/engine/engine_components_factory_impl.cc
+index 5d5f661406..8fff48deb2 100644
+--- a/components/sync/engine/engine_components_factory_impl.cc
++++ b/components/sync/engine/engine_components_factory_impl.cc
+@@ -19,4 +19,6 @@
+ #include "components/sync/engine/sync_scheduler_impl.h"
+ #include "components/sync/engine/syncer.h"
++#include "net/base/ip_address.h"
++#include "url/url_constants.h"
+ 
+ namespace syncer {
+@@ -47,4 +49,47 @@ GURL MakeConnectionURL(const GURL& sync_server, const std::string& client_id) {
+ }  // namespace
+ 
++// static
++bool EngineComponentsFactoryImpl::IsAllowedTangentServerUrl(const GURL& url) {
++  if (!url.is_valid() || url.has_username() || url.has_password() ||
++      url.has_query() || url.has_ref() || !url.has_host()) {
++    return false;
++  }
++  if (url.SchemeIs(url::kHttpsScheme)) {
++    return true;
++  }
++  if (!url.SchemeIs(url::kHttpScheme) || !url.HostIsIPAddress()) {
++    return false;
++  }
++  // Plain HTTP only to a numeric loopback literal ("localhost" is a name and
++  // can be resolved elsewhere, so it is rejected).
++  net::IPAddress address;
++  return address.AssignFromIPLiteral(url.HostNoBracketsPiece()) &&
++         address.IsLoopback();
++}
++
++// static
++GURL EngineComponentsFactoryImpl::MakeConnectionURLForTesting(
++    const GURL& service_url,
++    const std::string& cache_guid) {
++  return MakeConnectionURL(service_url, cache_guid);
++}
++
++// static
++std::unique_ptr<EngineComponentsFactoryImpl>
++EngineComponentsFactoryImpl::CreateForTangentSync(
++    const Switches& switches,
++    const GURL& service_url,
++    HttpPostProviderFactoryGetter http_factory_getter,
++    TangentTokenGetter token_getter) {
++  // Both are validated at the SyncServiceImpl gateway; reaching here with
++  // either violated is a programmer error.
++  CHECK(IsAllowedTangentServerUrl(service_url));
++  CHECK(http_factory_getter);
++  CHECK(token_getter);
++  return base::WrapUnique(new EngineComponentsFactoryImpl(
++      switches, service_url, std::move(http_factory_getter),
++      /*local_sync_backend_folder=*/std::nullopt, std::move(token_getter)));
++}
++
+ // static
+ std::unique_ptr<EngineComponentsFactoryImpl>
+@@ -74,15 +119,23 @@ EngineComponentsFactoryImpl::EngineComponentsFactoryImpl(
+     const GURL& service_url,
+     HttpPostProviderFactoryGetter http_factory_getter,
+-    const std::optional<base::FilePath>& local_sync_backend_folder)
++    const std::optional<base::FilePath>& local_sync_backend_folder,
++    TangentTokenGetter tangent_token_getter)
+     : switches_(switches),
+       service_url_(service_url),
+       http_factory_getter_(std::move(http_factory_getter)),
+-      local_sync_backend_folder_(local_sync_backend_folder) {
++      local_sync_backend_folder_(local_sync_backend_folder),
++      tangent_token_getter_(std::move(tangent_token_getter)) {
+   CHECK_NE(!http_factory_getter_.is_null(),
+            local_sync_backend_folder_.has_value());
++  CHECK(!tangent_token_getter_ || !local_sync_backend_folder_.has_value());
+ }
+ 
+ EngineComponentsFactoryImpl::~EngineComponentsFactoryImpl() = default;
+ 
++bool EngineComponentsFactoryImpl::IgnoresAuthCredentials() const {
++  return local_sync_backend_folder_.has_value() ||
++         !tangent_token_getter_.is_null();
++}
++
+ std::unique_ptr<SyncScheduler> EngineComponentsFactoryImpl::BuildScheduler(
+     const std::string& name,
+@@ -98,5 +151,5 @@ std::unique_ptr<SyncScheduler> EngineComponentsFactoryImpl::BuildScheduler(
+           name, std::move(delay), context,
+           std::make_unique<Syncer>(cancelation_signal),
+-          /*ignore_auth_credentials=*/local_sync_backend_folder_.has_value());
++          /*ignore_auth_credentials=*/IgnoresAuthCredentials());
+   if (switches_.force_short_nudge_delay_for_test) {
+     scheduler->ForceShortNudgeDelayForTest();
+@@ -117,5 +170,5 @@ std::unique_ptr<SyncCycleContext> EngineComponentsFactoryImpl::BuildContext(
+     const std::string& account_email,
+     SyncAccessTokenFetcher* sync_access_token_fetcher) {
+-  CHECK(!local_sync_backend_folder_.has_value() || !sync_access_token_fetcher);
++  CHECK(!IgnoresAuthCredentials() || !sync_access_token_fetcher);
+   return std::make_unique<SyncCycleContext>(
+       connection_manager, extensions_activity, listeners, debug_info_getter,
+@@ -134,4 +187,10 @@ EngineComponentsFactoryImpl::BuildConnectionManager(
+ 
+   CHECK(http_factory_getter_);
++  if (tangent_token_getter_) {
++    return std::make_unique<SyncServerConnectionManager>(
++        MakeConnectionURL(service_url_, cache_guid),
++        std::move(http_factory_getter_).Run(), cancelation_signal,
++        tangent_token_getter_);
++  }
+   return std::make_unique<SyncServerConnectionManager>(
+       MakeConnectionURL(service_url_, cache_guid),
+diff --git a/components/sync/engine/engine_components_factory_impl.h b/components/sync/engine/engine_components_factory_impl.h
+index cc593828fb..a8ec8fa3c1 100644
+--- a/components/sync/engine/engine_components_factory_impl.h
++++ b/components/sync/engine/engine_components_factory_impl.h
+@@ -13,4 +13,5 @@
+ #include "base/files/file_path.h"
+ #include "base/functional/callback.h"
++#include "components/sync/base/data_type.h"
+ #include "components/sync/engine/engine_components_factory.h"
+ #include "url/gurl.h"
+@@ -20,4 +21,10 @@ namespace syncer {
+ class HttpPostProviderFactory;
+ 
++inline constexpr DataTypeSet kTangentSyncTypes = {
++    BOOKMARKS,      PREFERENCES,        AUTOFILL,     AUTOFILL_PROFILE,
++    THEMES,         EXTENSIONS,         APPS,         SESSIONS,
++    SEARCH_ENGINES, EXTENSION_SETTINGS, APP_SETTINGS, DICTIONARY,
++    READING_LIST,   SEND_TAB_TO_SELF,   WEB_APPS,     SAVED_TAB_GROUP};
++
+ // An EngineComponentsFactory implementation designed for real production /
+ // normal use.
+@@ -38,4 +45,31 @@ class EngineComponentsFactoryImpl : public EngineComponentsFactory {
+       const base::FilePath& local_sync_backend_folder);
+ 
++  // Tangent: returns a bearer token for one POST. Invoked on the sync sequence
++  // (a background thread) once per request, so it must be thread-safe. An
++  // empty result fails the request closed (no network traffic).
++  using TangentTokenGetter = base::RepeatingCallback<std::string()>;
++
++  // Tangent: true iff `url` may be used as a Tangent sync server prefix:
++  // valid, no userinfo/query/fragment, and either https or http to a numeric
++  // loopback IP literal.
++  static bool IsAllowedTangentServerUrl(const GURL& url);
++
++  // Tangent: the full request URL for `service_url` (a profile prefix), i.e.
++  // "<prefix>/command/?client=...&client_id=<cache_guid>", exactly as
++  // server sync derives it from the GAIA sync URL.
++  static GURL MakeConnectionURLForTesting(const GURL& service_url,
++                                          const std::string& cache_guid);
++
++  // Tangent: HTTP-based communication with a non-GAIA Tangent sync server.
++  // Like local sync, there is no account and no access-token gating in the
++  // scheduler; every POST carries a bearer token from `token_getter`.
++  // `service_url` must satisfy IsAllowedTangentServerUrl() and `token_getter`
++  // must be non-null (validated by the caller; programmer error otherwise).
++  static std::unique_ptr<EngineComponentsFactoryImpl> CreateForTangentSync(
++      const Switches& switches,
++      const GURL& service_url,
++      HttpPostProviderFactoryGetter http_factory_getter,
++      TangentTokenGetter token_getter);
++
+   EngineComponentsFactoryImpl(const EngineComponentsFactoryImpl&) = delete;
+   EngineComponentsFactoryImpl& operator=(const EngineComponentsFactoryImpl&) =
+@@ -70,5 +104,10 @@ class EngineComponentsFactoryImpl : public EngineComponentsFactory {
+       const GURL& service_url,
+       HttpPostProviderFactoryGetter http_factory_getter,
+-      const std::optional<base::FilePath>& local_sync_backend_folder);
++      const std::optional<base::FilePath>& local_sync_backend_folder,
++      TangentTokenGetter tangent_token_getter = TangentTokenGetter());
++
++  // True for loopback (local) sync and Tangent sync: neither has a GAIA
++  // account, so the scheduler must not wait for an OAuth access token.
++  bool IgnoresAuthCredentials() const;
+ 
+   const Switches switches_;
+@@ -76,4 +115,6 @@ class EngineComponentsFactoryImpl : public EngineComponentsFactory {
+   HttpPostProviderFactoryGetter http_factory_getter_;
+   const std::optional<base::FilePath> local_sync_backend_folder_;
++  // Non-null iff this factory was created by CreateForTangentSync().
++  const TangentTokenGetter tangent_token_getter_;
+ };
+ 
+diff --git a/components/sync/engine/net/http_bridge.cc b/components/sync/engine/net/http_bridge.cc
+index 8134044631..a3030ca3cf 100644
+--- a/components/sync/engine/net/http_bridge.cc
++++ b/components/sync/engine/net/http_bridge.cc
+@@ -50,6 +50,7 @@ HttpBridgeFactory::HttpBridgeFactory(
+     const std::string& user_agent,
+     std::unique_ptr<network::PendingSharedURLLoaderFactory>
+-        pending_url_loader_factory)
+-    : user_agent_(user_agent) {
++        pending_url_loader_factory,
++    bool reject_redirects)
++    : user_agent_(user_agent), reject_redirects_(reject_redirects) {
+   // Some tests pass null'ed out pending_url_loader_factory instances.
+   if (pending_url_loader_factory) {
+@@ -67,5 +68,5 @@ scoped_refptr<HttpPostProvider> HttpBridgeFactory::Create() {
+       user_agent_,
+       base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}),
+-      url_loader_factory_->Clone());
++      url_loader_factory_->Clone(), reject_redirects_);
+   return http;
+ }
+@@ -78,6 +79,8 @@ HttpBridge::HttpBridge(
+     scoped_refptr<base::SequencedTaskRunner> network_task_runner,
+     std::unique_ptr<network::PendingSharedURLLoaderFactory>
+-        pending_url_loader_factory)
++        pending_url_loader_factory,
++    bool reject_redirects)
+     : user_agent_(user_agent),
++      reject_redirects_(reject_redirects),
+       http_post_completed_(base::WaitableEvent::ResetPolicy::AUTOMATIC,
+                            base::WaitableEvent::InitialState::NOT_SIGNALED),
+@@ -239,4 +242,9 @@ void HttpBridge::MakeAsynchronousPost() {
+   resource_request->credentials_mode =
+       google_apis::GetOmitCredentialsModeForGaiaRequests();
++  if (reject_redirects_) {
++    // Tangent: a redirect must never carry the bearer token or payload to a
++    // different origin. The network service fails the load instead.
++    resource_request->redirect_mode = network::mojom::RedirectMode::kError;
++  }
+ 
+   resource_request->headers.MergeFrom(extra_headers_);
+diff --git a/components/sync/engine/net/http_bridge.h b/components/sync/engine/net/http_bridge.h
+index f40d1a52f1..4f99a2acd5 100644
+--- a/components/sync/engine/net/http_bridge.h
++++ b/components/sync/engine/net/http_bridge.h
+@@ -42,8 +42,11 @@ namespace syncer {
+ class HttpBridge : public HttpPostProvider {
+  public:
++  // Tangent: `reject_redirects` makes any redirect fail the POST (net error)
++  // instead of following it. Upstream default is false (follow).
+   HttpBridge(const std::string& user_agent,
+              scoped_refptr<base::SequencedTaskRunner> network_task_runner,
+              std::unique_ptr<network::PendingSharedURLLoaderFactory>
+-                 pending_url_loader_factory);
++                 pending_url_loader_factory,
++             bool reject_redirects = false);
+ 
+   HttpBridge(const HttpBridge&) = delete;
+@@ -106,4 +109,7 @@ class HttpBridge : public HttpPostProvider {
+   const std::string user_agent_;
+ 
++  // Tangent: fail instead of following redirects.
++  const bool reject_redirects_;
++
+   // The URL to POST to.
+   GURL url_for_request_;
+@@ -171,5 +177,6 @@ class HttpBridgeFactory : public HttpPostProviderFactory {
+   HttpBridgeFactory(const std::string& user_agent,
+                     std::unique_ptr<network::PendingSharedURLLoaderFactory>
+-                        pending_url_loader_factory);
++                        pending_url_loader_factory,
++                    bool reject_redirects = false);
+ 
+   HttpBridgeFactory(const HttpBridgeFactory&) = delete;
+@@ -185,4 +192,7 @@ class HttpBridgeFactory : public HttpPostProviderFactory {
+   const std::string user_agent_;
+ 
++  // Tangent: passed to every HttpBridge.
++  const bool reject_redirects_;
++
+   // The URL loader factory used for making all requests.
+   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
+diff --git a/components/sync/engine/net/sync_server_connection_manager.cc b/components/sync/engine/net/sync_server_connection_manager.cc
+index 489f277843..349922f9f7 100644
+--- a/components/sync/engine/net/sync_server_connection_manager.cc
++++ b/components/sync/engine/net/sync_server_connection_manager.cc
+@@ -14,6 +14,8 @@
+ #include "components/sync/base/features.h"
+ #include "components/sync/engine/cancelation_signal.h"
++#include "components/sync/engine/engine_components_factory_impl.h"
+ #include "components/sync/engine/net/http_post_provider.h"
+ #include "components/sync/engine/net/http_post_provider_factory.h"
++#include "components/sync/protocol/sync.pb.h"
+ #include "net/base/net_errors.h"
+ #include "net/http/http_status_code.h"
+@@ -23,4 +25,53 @@ namespace syncer {
+ namespace {
+ 
++// Validate the serialized payload before handing any bytes to the network.
++// Even a first-run controller racing key setup must never transmit plaintext.
++bool SafeTangentRequest(const std::string& payload) {
++  sync_pb::ClientToServerMessage request;
++  if (!request.ParseFromString(payload) || !request.share().empty()) {
++    return false;
++  }
++  if (request.message_contents() ==
++      sync_pb::ClientToServerMessage::GET_UPDATES) {
++    return !request.has_commit();
++  }
++  if (request.message_contents() != sync_pb::ClientToServerMessage::COMMIT) {
++    return false;
++  }
++  for (const auto& entity : request.commit().entries()) {
++    const auto& specifics = entity.specifics();
++    DataType type = GetDataTypeFromSpecifics(specifics);
++    if (type == NIGORI) {
++      const auto& vault = specifics.nigori();
++      if (request.commit().entries_size() != 1 || entity.deleted() ||
++          vault.passphrase_type() !=
++              sync_pb::NigoriSpecifics::CUSTOM_PASSPHRASE ||
++          !vault.encrypt_everything() || !vault.has_encryption_keybag() ||
++          vault.has_keystore_decryptor_token()) {
++        return false;
++      }
++      continue;
++    }
++    if (!kTangentSyncTypes.Has(type) ||
++        (!entity.name().empty() && entity.name() != "encrypted")) {
++      return false;
++    }
++    sync_pb::EntitySpecifics expected;
++    AddDefaultFieldValue(type, &expected);
++    if (!entity.deleted()) {
++      if (specifics.encrypted().key_name().empty() ||
++          (specifics.encrypted().blob().empty() &&
++           specifics.encrypted().blob_v2().empty())) {
++        return false;
++      }
++      *expected.mutable_encrypted() = specifics.encrypted();
++    }
++    if (specifics.SerializeAsString() != expected.SerializeAsString()) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ // This provides HTTP Post functionality through the interface provided
+ // by the application hosting the syncer backend.
+@@ -131,4 +182,18 @@ SyncServerConnectionManager::SyncServerConnectionManager(
+ }
+ 
++SyncServerConnectionManager::SyncServerConnectionManager(
++    const GURL& sync_request_url,
++    std::unique_ptr<HttpPostProviderFactory> factory,
++    CancelationSignal* cancelation_signal,
++    base::RepeatingCallback<std::string()> tangent_token_getter)
++    : sync_request_url_(sync_request_url),
++      post_provider_factory_(std::move(factory)),
++      cancelation_signal_(cancelation_signal),
++      tangent_token_getter_(std::move(tangent_token_getter)) {
++  DCHECK(post_provider_factory_);
++  DCHECK(cancelation_signal_);
++  CHECK(tangent_token_getter_);
++}
++
+ SyncServerConnectionManager::~SyncServerConnectionManager() = default;
+ 
+@@ -137,4 +202,21 @@ HttpResponse SyncServerConnectionManager::PostBuffer(
+     std::string* buffer_out,
+     const signin::AccessTokenInfo& access_token_info) {
++  if (tangent_token_getter_) {
++    // Tangent: there is no OAuth token; ask the owner for the current bearer
++    // token for THIS request. Empty (e.g. after logout) fails closed without
++    // any network traffic.
++    if (cancelation_signal_->IsSignalled() || !SafeTangentRequest(buffer_in)) {
++      return HttpResponse::ForUnspecifiedError();
++    }
++    const std::string token = tangent_token_getter_.Run();
++    if (token.empty()) {
++      return HttpResponse::ForHttpStatusCode(net::HTTP_UNAUTHORIZED);
++    }
++    auto connection = std::make_unique<Connection>(post_provider_factory_.get(),
++                                                   cancelation_signal_);
++    return connection->PostRequestAndDownloadResponse(sync_request_url_, token,
++                                                      buffer_in, buffer_out);
++  }
++
+   const bool is_access_token_valid = IsAccessTokenInfoValid(access_token_info);
+   base::UmaHistogramBoolean("Sync.URLFetchAccessToken", is_access_token_valid);
+diff --git a/components/sync/engine/net/sync_server_connection_manager.h b/components/sync/engine/net/sync_server_connection_manager.h
+index 32affcbd2f..2d24d02894 100644
+--- a/components/sync/engine/net/sync_server_connection_manager.h
++++ b/components/sync/engine/net/sync_server_connection_manager.h
+@@ -10,4 +10,5 @@
+ 
+ #include "base/compiler_specific.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "components/sync/engine/net/server_connection_manager.h"
+@@ -29,4 +30,15 @@ class SyncServerConnectionManager : public ServerConnectionManager {
+                               CancelationSignal* cancelation_signal);
+ 
++  // Tangent: like above, but every POST takes its bearer token from
++  // `tangent_token_getter` (invoked on the sync sequence, once per POST)
++  // instead of the OAuth `access_token_info`. An empty token fails the POST
++  // closed with HTTP 401 and never touches the network. `tangent_token_getter`
++  // must not be null.
++  SyncServerConnectionManager(
++      const GURL& sync_request_url,
++      std::unique_ptr<HttpPostProviderFactory> factory,
++      CancelationSignal* cancelation_signal,
++      base::RepeatingCallback<std::string()> tangent_token_getter);
++
+   SyncServerConnectionManager(const SyncServerConnectionManager&) = delete;
+   SyncServerConnectionManager& operator=(const SyncServerConnectionManager&) =
+@@ -52,4 +64,7 @@ class SyncServerConnectionManager : public ServerConnectionManager {
+   // operation should be aborted.
+   const raw_ptr<CancelationSignal> cancelation_signal_;
++
++  // Tangent: non-null iff this connects to a Tangent (non-GAIA) server.
++  const base::RepeatingCallback<std::string()> tangent_token_getter_;
+ };
+ 
+diff --git a/components/sync/engine/net/sync_server_connection_manager_unittest.cc b/components/sync/engine/net/sync_server_connection_manager_unittest.cc
+index 376ef6e8dc..c952db2ef1 100644
+--- a/components/sync/engine/net/sync_server_connection_manager_unittest.cc
++++ b/components/sync/engine/net/sync_server_connection_manager_unittest.cc
+@@ -7,6 +7,9 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/memory/raw_ptr.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/synchronization/waitable_event.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_timeouts.h"
+@@ -15,6 +18,8 @@
+ #include "components/sync/base/features.h"
+ #include "components/sync/engine/cancelation_signal.h"
++#include "components/sync/engine/engine_components_factory_impl.h"
+ #include "components/sync/engine/net/http_post_provider.h"
+ #include "components/sync/engine/net/http_post_provider_factory.h"
++#include "components/sync/protocol/sync.pb.h"
+ #include "net/base/net_errors.h"
+ #include "net/http/http_request_headers.h"
+@@ -309,4 +314,230 @@ TEST_F(SyncServerConnectionManagerWithPropagatedTokenTest,
+ }
+ 
++// ---------------------------------------------------------------------------
++// Tangent: opt-in non-GAIA transport.
++
++struct PostRecord {
++  int creates = 0;
++  std::vector<GURL> urls;
++  std::vector<std::string> authorizations;
++};
++
++class RecordingHttpPost : public HttpPostProvider {
++ public:
++  explicit RecordingHttpPost(PostRecord* record) : record_(record) {}
++
++  void SetExtraRequestHeaders(const net::HttpRequestHeaders& headers) override {
++    record_->authorizations.push_back(
++        headers.GetHeader("Authorization").value_or(std::string()));
++  }
++  void SetURL(const GURL& url) override { record_->urls.push_back(url); }
++  void SetPostPayload(const char* content_type,
++                      int content_length,
++                      const char* content) override {}
++  bool MakeSynchronousPost(int* net_error_code,
++                           int* http_status_code) override {
++    *net_error_code = net::OK;
++    *http_status_code = 200;
++    return true;
++  }
++  int GetResponseContentLength() const override { return 2; }
++  const char* GetResponseContent() const override { return "ok"; }
++  const std::string GetResponseHeaderValue(
++      const std::string& name) const override {
++    return std::string();
++  }
++  void Abort() override {}
++
++ private:
++  ~RecordingHttpPost() override = default;
++  const raw_ptr<PostRecord> record_;
++};
++
++class RecordingHttpPostFactory : public HttpPostProviderFactory {
++ public:
++  explicit RecordingHttpPostFactory(PostRecord* record) : record_(record) {}
++  scoped_refptr<HttpPostProvider> Create() override {
++    ++record_->creates;
++    return new RecordingHttpPost(record_);
++  }
++
++ private:
++  const raw_ptr<PostRecord> record_;
++};
++
++class TangentSyncServerConnectionManagerTest
++    : public testing::TestWithParam<bool> {
++ public:
++  TangentSyncServerConnectionManagerTest() {
++    // Exercise both token models: the Tangent path must ignore both.
++    if (GetParam()) {
++      feature_list_.InitAndEnableFeature(kSyncUsePropagatedAccessToken);
++    } else {
++      feature_list_.InitAndDisableFeature(kSyncUsePropagatedAccessToken);
++    }
++  }
++
++  // Posts through whichever entry point the syncer uses in this mode, with
++  // NO OAuth token (as in the account-less lifecycle).
++  HttpResponse Post(SyncServerConnectionManager& server,
++                    std::string payload = {}) {
++    if (payload.empty()) {
++      sync_pb::ClientToServerMessage request;
++      request.set_share("");
++      request.set_message_contents(sync_pb::ClientToServerMessage::GET_UPDATES);
++      request.mutable_get_updates();
++      payload = request.SerializeAsString();
++    }
++    std::string buffer_out;
++    return GetParam() ? server.PostBufferWithAccessToken(
++                            payload, &buffer_out, signin::AccessTokenInfo())
++                      : server.PostBufferWithCachedAuth(payload, &buffer_out);
++  }
++
++ private:
++  base::test::ScopedFeatureList feature_list_;
++};
++
++// The token is fetched per POST (not cached), and the OAuth token absence does
++// not block the request.
++TEST_P(TangentSyncServerConnectionManagerTest, UsesFreshTokenPerPost) {
++  PostRecord record;
++  int calls = 0;
++  CancelationSignal signal;
++  const GURL url("https://tangent.example/p/abc/command/?client=x");
++  SyncServerConnectionManager server(
++      url, std::make_unique<RecordingHttpPostFactory>(&record), &signal,
++      base::BindLambdaForTesting(
++          [&calls] { return "tok" + base::NumberToString(++calls); }));
++
++  EXPECT_EQ(HttpResponse::SERVER_CONNECTION_OK, Post(server).server_status);
++  EXPECT_EQ(HttpResponse::SERVER_CONNECTION_OK, Post(server).server_status);
++
++  EXPECT_EQ(2, calls);
++  ASSERT_EQ(2u, record.authorizations.size());
++  EXPECT_EQ("Bearer tok1", record.authorizations[0]);
++  EXPECT_EQ("Bearer tok2", record.authorizations[1]);
++  EXPECT_EQ(url, record.urls[0]);
++}
++
++// After logout the getter returns empty: the POST fails closed as an auth
++// error and no HttpPostProvider is ever created (no network traffic).
++TEST_P(TangentSyncServerConnectionManagerTest, EmptyTokenFailsClosed) {
++  PostRecord record;
++  std::string token = "tok";
++  CancelationSignal signal;
++  SyncServerConnectionManager server(
++      GURL("https://tangent.example/p/abc/command/"),
++      std::make_unique<RecordingHttpPostFactory>(&record), &signal,
++      base::BindLambdaForTesting([&token] { return token; }));
++
++  EXPECT_EQ(HttpResponse::SERVER_CONNECTION_OK, Post(server).server_status);
++  token.clear();
++  EXPECT_EQ(HttpResponse::SYNC_AUTH_ERROR, Post(server).server_status);
++  EXPECT_EQ(1, record.creates);
++}
++
++TEST_P(TangentSyncServerConnectionManagerTest, RejectsPlaintextBeforeNetwork) {
++  PostRecord record;
++  CancelationSignal signal;
++  SyncServerConnectionManager server(
++      GURL("https://tangent.example/p/abc/command/"),
++      std::make_unique<RecordingHttpPostFactory>(&record), &signal,
++      base::BindRepeating([] { return std::string("tok"); }));
++  sync_pb::ClientToServerMessage request;
++  request.set_share("");
++  request.set_message_contents(sync_pb::ClientToServerMessage::COMMIT);
++  auto* specifics =
++      request.mutable_commit()->add_entries()->mutable_specifics();
++  specifics->mutable_preference()->set_value("private");
++  EXPECT_NE(HttpResponse::SERVER_CONNECTION_OK,
++            Post(server, request.SerializeAsString()).server_status);
++  specifics->mutable_encrypted()->set_key_name("k");
++  specifics->mutable_encrypted()->set_blob("ciphertext");
++  EXPECT_NE(HttpResponse::SERVER_CONNECTION_OK,
++            Post(server, request.SerializeAsString()).server_status);
++  EXPECT_EQ(0, record.creates);
++  specifics->mutable_preference()->Clear();
++  EXPECT_EQ(HttpResponse::SERVER_CONNECTION_OK,
++            Post(server, request.SerializeAsString()).server_status);
++  EXPECT_EQ(1, record.creates);
++}
++
++TEST_P(TangentSyncServerConnectionManagerTest, CanceledDoesNotFetchToken) {
++  PostRecord record;
++  int calls = 0;
++  CancelationSignal signal;
++  signal.Signal();
++  SyncServerConnectionManager server(
++      GURL("https://tangent.example/p/abc/command/"),
++      std::make_unique<RecordingHttpPostFactory>(&record), &signal,
++      base::BindLambdaForTesting([&calls] {
++        ++calls;
++        return std::string("tok");
++      }));
++  EXPECT_EQ(HttpResponse::CONNECTION_UNAVAILABLE, Post(server).server_status);
++  EXPECT_EQ(0, calls);
++  EXPECT_EQ(0, record.creates);
++}
++
++INSTANTIATE_TEST_SUITE_P(All,
++                         TangentSyncServerConnectionManagerTest,
++                         testing::Bool());
++
++// Untouched participant: without a Tangent getter, the upstream path still
++// sends the OAuth token and still rejects a missing one without network.
++TEST_F(SyncServerConnectionManagerWithPropagatedTokenTest,
++       UpstreamPathUnchangedByTangent) {
++  PostRecord record;
++  CancelationSignal signal;
++  SyncServerConnectionManager server(
++      GURL("https://server"),
++      std::make_unique<RecordingHttpPostFactory>(&record), &signal);
++  std::string buffer_out;
++  EXPECT_EQ(HttpResponse::SERVER_CONNECTION_OK,
++            server
++                .PostBufferWithAccessToken("", &buffer_out,
++                                           CreateValidAccessTokenInfo())
++                .server_status);
++  EXPECT_EQ(
++      HttpResponse::SYNC_AUTH_ERROR,
++      server
++          .PostBufferWithAccessToken("", &buffer_out, signin::AccessTokenInfo())
++          .server_status);
++  ASSERT_EQ(1u, record.authorizations.size());
++  EXPECT_EQ("Bearer access_token", record.authorizations[0]);
++}
++
++TEST(TangentEngineComponentsFactoryTest, AllowedServerUrls) {
++  using F = EngineComponentsFactoryImpl;
++  EXPECT_TRUE(F::IsAllowedTangentServerUrl(GURL("https://sync.example/p/1")));
++  EXPECT_TRUE(F::IsAllowedTangentServerUrl(GURL("http://127.0.0.1:8080/p/1")));
++  EXPECT_TRUE(F::IsAllowedTangentServerUrl(GURL("http://127.9.9.9/p")));
++  EXPECT_TRUE(F::IsAllowedTangentServerUrl(GURL("http://[::1]:9/p")));
++
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL()));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("http://localhost/p")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("http://sync.example/p")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("http://10.0.0.1/p")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("ftp://127.0.0.1/p")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("file:///tmp/p")));
++  EXPECT_FALSE(
++      F::IsAllowedTangentServerUrl(GURL("https://u:pw@sync.example/p")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("https://sync.example/p?q")));
++  EXPECT_FALSE(F::IsAllowedTangentServerUrl(GURL("https://sync.example/p#f")));
++}
++
++TEST(TangentEngineComponentsFactoryTest, CommandSuffixLikeUpstream) {
++  using F = EngineComponentsFactoryImpl;
++  const GURL a =
++      F::MakeConnectionURLForTesting(GURL("https://s.example/p/abc"), "guid");
++  const GURL b =
++      F::MakeConnectionURLForTesting(GURL("https://s.example/p/abc/"), "guid");
++  EXPECT_EQ("/p/abc/command/", a.GetPath());
++  EXPECT_EQ(a, b);
++  EXPECT_NE(std::string::npos, a.GetQuery().find("client_id=guid"));
++  EXPECT_EQ("s.example", a.GetHost());
++}
++
+ }  // namespace
+ }  // namespace syncer
+diff --git a/components/sync/engine/sync_engine.h b/components/sync/engine/sync_engine.h
+index 2d55b60e93..ce17f0e417 100644
+--- a/components/sync/engine/sync_engine.h
++++ b/components/sync/engine/sync_engine.h
+@@ -57,4 +57,10 @@ class SyncEngine : public DataTypeConfigurer {
+     std::unique_ptr<EngineComponentsFactory> engine_components_factory;
+     scoped_refptr<os_crypt_async::Encryptor> encryptor;
++    // Tangent: set ONLY for opted-in Tangent sync. Non-empty switches the
++    // Nigori bridge to custom-passphrase-only mode (no keystore keys; first
++    // sync initializes CUSTOM_PASSPHRASE + encrypt_everything; an existing
++    // vault is unlocked with this value). Empty = upstream behavior.
++    // Secret: never log it.
++    std::string tangent_passphrase;
+   };
+ 
+diff --git a/components/sync/nigori/nigori_sync_bridge_impl.cc b/components/sync/nigori/nigori_sync_bridge_impl.cc
+index 25a4f85d72..93c2afa214 100644
+--- a/components/sync/nigori/nigori_sync_bridge_impl.cc
++++ b/components/sync/nigori/nigori_sync_bridge_impl.cc
+@@ -285,8 +285,20 @@ std::optional<CrossUserSharingPublicKey> PublicKeyFromProto(
+ NigoriSyncBridgeImpl::NigoriSyncBridgeImpl(
+     std::unique_ptr<NigoriLocalChangeProcessor> processor,
+-    std::unique_ptr<NigoriStorage> storage)
+-    : processor_(std::move(processor)), storage_(std::move(storage)) {
++    std::unique_ptr<NigoriStorage> storage,
++    std::string tangent_passphrase)
++    : processor_(std::move(processor)),
++      storage_(std::move(storage)),
++      tangent_passphrase_(std::move(tangent_passphrase)) {
+   std::optional<sync_pb::NigoriLocalData> deserialized_data =
+       storage_->RestoreData();
++  if (deserialized_data && IsTangentCustomOnly() &&
++      deserialized_data->nigori_model().passphrase_type() !=
++          NigoriSpecifics::CUSTOM_PASSPHRASE) {
++    // Tangent: local state from a non-custom (e.g. upstream keystore) account
++    // is not a Tangent vault. Drop it and start from a full initial sync
++    // rather than reusing keystore state or keystore initialization.
++    storage_->ClearData();
++    deserialized_data.reset();
++  }
+   if (!deserialized_data || !IsValidLocalData(*deserialized_data)) {
+     // We either have no Nigori node stored locally or it was corrupted.
+@@ -311,4 +323,22 @@ NigoriSyncBridgeImpl::NigoriSyncBridgeImpl(
+       deserialized_data->nigori_model());
+ 
++  if (IsTangentCustomOnly()) {
++    DCHECK_EQ(state_.passphrase_type, NigoriSpecifics::CUSTOM_PASSPHRASE);
++    if (state_.pending_keys.has_value()) {
++      // Tangent: restored vault still locked (e.g. an earlier wrong
++      // passphrase). Unlock with the provided passphrase; a wrong one leaves
++      // the keys pending (fail closed, nothing is committed).
++      std::optional<ModelError> error =
++          TryDecryptPendingKeysWith(BuildTangentPassphraseKeyBag());
++      if (error.has_value()) {
++        processor_->ReportError(*error);
++        return;
++      }
++      if (!state_.pending_keys.has_value()) {
++        storage_->StoreData(SerializeAsNigoriLocalData());
++      }
++    }
++  }
++
+   if (state_.passphrase_type == NigoriSpecifics::UNKNOWN) {
+     // Commit with keystore initialization wasn't successfully completed before
+@@ -324,5 +354,7 @@ NigoriSyncBridgeImpl::NigoriSyncBridgeImpl(
+   }
+ 
+-  if (state_.NeedsGenerateCrossUserSharingKeyPair()) {
++  // This transport has no cross-user sharing types. A restart must not
++  // rewrite the vault to add a sharing key.
++  if (!IsTangentCustomOnly() && state_.NeedsGenerateCrossUserSharingKeyPair()) {
+     QueuePendingLocalCommit(
+         PendingLocalNigoriCommit::
+@@ -533,4 +565,8 @@ bool NigoriSyncBridgeImpl::NeedKeystoreKey() const {
+   // to be non-empty before MergeFullSyncData() call, regardless of passphrase
+   // type.
++  if (IsTangentCustomOnly()) {
++    // Tangent: custom-passphrase-only; keystore keys are never used.
++    return false;
++  }
+   return state_.keystore_keys_cryptographer->IsEmpty() ||
+          (state_.pending_keystore_decryptor_token.has_value() &&
+@@ -541,4 +577,8 @@ bool NigoriSyncBridgeImpl::SetKeystoreKeys(
+     const std::vector<std::vector<uint8_t>>& keys) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (IsTangentCustomOnly()) {
++    // Tangent: never requested (NeedKeystoreKey() is false); ignore.
++    return false;
++  }
+   if (keys.empty() || keys.back().empty()) {
+     return false;
+@@ -589,4 +629,21 @@ std::optional<ModelError> NigoriSyncBridgeImpl::MergeFullSyncData(
+ 
+   const NigoriSpecifics& specifics = data->specifics.nigori();
++  if (IsTangentCustomOnly()) {
++    if (specifics.passphrase_type() == NigoriSpecifics::IMPLICIT_PASSPHRASE &&
++        specifics.encryption_keybag().blob().empty()) {
++      // Tangent: the server's default, never-initialized permanent root.
++      // Initialize it directly as CUSTOM_PASSPHRASE; no keystore keys.
++      QueuePendingLocalCommit(
++          PendingLocalNigoriCommit::ForTangentCustomPassphraseInitialization(
++              tangent_passphrase_));
++      return std::nullopt;
++    }
++    if (specifics.passphrase_type() != NigoriSpecifics::CUSTOM_PASSPHRASE) {
++      // Tangent: only custom-passphrase vaults are accepted.
++      return ModelError(FROM_HERE, ModelError::Type::kNigoriInvalidSpecifics);
++    }
++    // Existing CUSTOM vault: UpdateLocalState() unlocks it with the passphrase.
++    return UpdateLocalState(specifics);
++  }
+   if (specifics.passphrase_type() != NigoriSpecifics::IMPLICIT_PASSPHRASE ||
+       !specifics.encryption_keybag().blob().empty()) {
+@@ -623,4 +680,9 @@ std::optional<ModelError> NigoriSyncBridgeImpl::ApplyIncrementalSyncChanges(
+   if (data) {
+     DCHECK(data->specifics.has_nigori());
++    if (IsTangentCustomOnly() && data->specifics.nigori().passphrase_type() !=
++                                     NigoriSpecifics::CUSTOM_PASSPHRASE) {
++      // Tangent: reject any non-custom remote Nigori (downgrade guard).
++      return ModelError(FROM_HERE, ModelError::Type::kNigoriInvalidSpecifics);
++    }
+     return UpdateLocalState(data->specifics.nigori());
+   }
+@@ -697,4 +759,8 @@ std::optional<ModelError> NigoriSyncBridgeImpl::UpdateLocalState(
+   }
+ 
++  // Tangent: whether the local cryptographer could already encrypt, so that a
++  // vault unlocked by the provided passphrase can be reported as accepted.
++  const bool could_encrypt_before_update = state_.cryptographer->CanEncrypt();
++
+   const NigoriKeyBag decryption_key_bag_for_remote_update =
+       BuildDecryptionKeyBagForRemoteKeybag();
+@@ -739,5 +805,13 @@ std::optional<ModelError> NigoriSyncBridgeImpl::UpdateLocalState(
+       state_.cryptographer.get(), state_.pending_keys.has_value());
+ 
+-  if (!state_.pending_keys.has_value() && had_pending_keys_before_update) {
++  if (IsTangentCustomOnly()) {
++    if (!state_.pending_keys.has_value() && !could_encrypt_before_update) {
++      // Tangent: the provided passphrase unlocked an existing vault.
++      observer_list_.NotifyPassphraseAccepted(
++          CustomPassphraseBootstrapToken::FromProto(
++              state_.cryptographer->ExportDefaultKey()));
++    }
++  } else if (!state_.pending_keys.has_value() &&
++             had_pending_keys_before_update) {
+     // Guaranteed by BuildDecryptionKeyBagForRemoteKeybag() logic.
+     DCHECK_EQ(state_.passphrase_type, NigoriSpecifics::KEYSTORE_PASSPHRASE);
+@@ -789,7 +863,27 @@ NigoriKeyBag NigoriSyncBridgeImpl::BuildDecryptionKeyBagForRemoteKeybag()
+   }
+ 
++  // Tangent: allow unlocking (and following key rotations of) a CUSTOM vault
++  // with the provided passphrase. Empty outside Tangent mode.
++  decryption_key_bag.AddAllUnknownKeysFrom(BuildTangentPassphraseKeyBag());
++
+   return decryption_key_bag;
+ }
+ 
++bool NigoriSyncBridgeImpl::IsTangentCustomOnly() const {
++  return !tangent_passphrase_.empty();
++}
++
++NigoriKeyBag NigoriSyncBridgeImpl::BuildTangentPassphraseKeyBag() const {
++  NigoriKeyBag key_bag = NigoriKeyBag::CreateEmpty();
++  if (!IsTangentCustomOnly() ||
++      state_.passphrase_type != NigoriSpecifics::CUSTOM_PASSPHRASE ||
++      !state_.custom_passphrase_key_derivation_params.has_value()) {
++    return key_bag;
++  }
++  key_bag.AddKey(*state_.custom_passphrase_key_derivation_params,
++                 tangent_passphrase_);
++  return key_bag;
++}
++
+ std::optional<ModelError> NigoriSyncBridgeImpl::TryDecryptPendingKeysWith(
+     const NigoriKeyBag& key_bag) {
+diff --git a/components/sync/nigori/nigori_sync_bridge_impl.h b/components/sync/nigori/nigori_sync_bridge_impl.h
+index d2fca0c56b..ee91f31e24 100644
+--- a/components/sync/nigori/nigori_sync_bridge_impl.h
++++ b/components/sync/nigori/nigori_sync_bridge_impl.h
+@@ -46,6 +46,13 @@ class NigoriSyncBridgeImpl : public KeystoreKeysHandler,
+                              public SyncEncryptionHandler {
+  public:
++  // Tangent: a non-empty `tangent_passphrase` puts the bridge in
++  // custom-passphrase-only mode (see docs/sync-conformance.md): keystore
++  // keys are never requested, an uninitialized server Nigori is initialized
++  // directly as CUSTOM_PASSPHRASE + encrypt_everything, an existing CUSTOM
++  // Nigori is unlocked with this passphrase, and any non-CUSTOM remote or
++  // restored Nigori is rejected. Empty means upstream behavior, unchanged.
+   NigoriSyncBridgeImpl(std::unique_ptr<NigoriLocalChangeProcessor> processor,
+-                       std::unique_ptr<NigoriStorage> storage);
++                       std::unique_ptr<NigoriStorage> storage,
++                       std::string tangent_passphrase = std::string());
+ 
+   NigoriSyncBridgeImpl(const NigoriSyncBridgeImpl&) = delete;
+@@ -90,4 +97,12 @@ class NigoriSyncBridgeImpl : public KeystoreKeysHandler,
+ 
+  private:
++  // Tangent custom-passphrase-only mode (non-empty `tangent_passphrase_`).
++  bool IsTangentCustomOnly() const;
++
++  // Tangent: key bag holding the key derived from `tangent_passphrase_` with
++  // the current CUSTOM key derivation params. Empty unless in Tangent mode with
++  // known CUSTOM params.
++  NigoriKeyBag BuildTangentPassphraseKeyBag() const;
++
+   std::optional<ModelError> UpdateLocalState(
+       const sync_pb::NigoriSpecifics& specifics);
+@@ -149,4 +164,6 @@ class NigoriSyncBridgeImpl : public KeystoreKeysHandler,
+   const std::unique_ptr<NigoriLocalChangeProcessor> processor_;
+   const std::unique_ptr<NigoriStorage> storage_;
++  // Tangent: secret. Never log, serialize or persist this value.
++  const std::string tangent_passphrase_;
+ 
+   syncer::NigoriState state_;
+diff --git a/components/sync/nigori/nigori_sync_bridge_impl_unittest.cc b/components/sync/nigori/nigori_sync_bridge_impl_unittest.cc
+index de570daa7e..4b7966163b 100644
+--- a/components/sync/nigori/nigori_sync_bridge_impl_unittest.cc
++++ b/components/sync/nigori/nigori_sync_bridge_impl_unittest.cc
+@@ -8,4 +8,9 @@
+ 
+ #include "base/base64.h"
++#if defined(TANGENT_SYNC_WIRE_TEST)
++#include "base/command_line.h"
++#include "base/files/file_util.h"
++#include "components/sync/protocol/sync.pb.h"
++#endif
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+@@ -412,8 +417,15 @@ class NigoriSyncBridgeImplTest : public testing::Test {
+     bridge_ = std::make_unique<NigoriSyncBridgeImpl>(
+         std::make_unique<ForwardingNigoriLocalChangeProcessor>(processor()),
+-        std::move(storage));
++        std::move(storage), tangent_passphrase_);
+     bridge_->AddObserver(&observer_);
+   }
+ 
++  // Tangent: re-initializes the bridge in custom-passphrase-only mode (empty
++  // `passphrase` restores upstream mode). Keeps persisted local data.
++  void InitializeBridgeWithTangentPassphrase(const std::string& passphrase) {
++    tangent_passphrase_ = passphrase;
++    InitializeBridge();
++  }
++
+   NigoriSyncBridgeImpl* bridge() { return bridge_.get(); }
+   MockNigoriLocalChangeProcessor* processor() { return &processor_; }
+@@ -432,4 +444,6 @@ class NigoriSyncBridgeImplTest : public testing::Test {
+   // to the disk.
+   sync_pb::NigoriLocalData nigori_local_data_;
++  // Tangent: empty = upstream mode.
++  std::string tangent_passphrase_;
+   testing::NiceMock<MockNigoriLocalChangeProcessor> processor_;
+   std::unique_ptr<NigoriSyncBridgeImpl> bridge_;
+@@ -2326,4 +2340,186 @@ TEST_F(NigoriSyncBridgeImplTest,
+ }
+ 
++// ---------------------------------------------------------------------------
++// Tangent custom-passphrase-only mode. See docs/sync-conformance.md.
++// ---------------------------------------------------------------------------
++
++const char kTangentPassphrase[] = "tangent-vault-passphrase";
++const char kTangentWrongPassphrase[] = "not-the-vault-passphrase";
++
++sync_pb::NigoriSpecifics BuildTangentVaultSpecifics() {
++  return BuildCustomPassphraseNigoriSpecifics(
++      ScryptPassphraseKeyParamsForTesting(kTangentPassphrase));
++}
++
++#if defined(TANGENT_SYNC_WIRE_TEST)
++#include "tangent/browser/sync/worker_roundtrip_test.inc"
++#endif
++
++// First sync against the server's default (uninitialized) permanent root
++// commits CUSTOM_PASSPHRASE + encrypt_everything directly, with no keystore
++// keys requested, set, or committed.
++TEST_F(NigoriSyncBridgeImplTest,
++       TangentShouldInitializeCustomPassphraseWithoutKeystoreKeys) {
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  EXPECT_FALSE(bridge()->NeedKeystoreKey());
++  // Keystore keys are ignored even if a server sent them.
++  EXPECT_FALSE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
++
++  EntityData default_entity_data;
++  *default_entity_data.specifics.mutable_nigori() =
++      sync_pb::NigoriSpecifics::default_instance();
++
++  EXPECT_CALL(*processor(), Put(HasCustomPassphraseNigori()));
++  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(default_entity_data)),
++              Eq(std::nullopt));
++  EXPECT_THAT(bridge()->GetDataForCommit(), HasCustomPassphraseNigori());
++  // Not exposed before the server acks the commit.
++  EXPECT_NE(PassphraseType::kCustomPassphrase, bridge()->GetPassphraseType());
++
++  EXPECT_CALL(*observer(),
++              OnPassphraseAccepted(IsValidCustomPassphraseBootstrapToken()));
++  EXPECT_CALL(*observer(), OnKeystoreKeysRequired).Times(0);
++  // Mimic commit completion.
++  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
++              Eq(std::nullopt));
++
++  EXPECT_EQ(PassphraseType::kCustomPassphrase, bridge()->GetPassphraseType());
++  EXPECT_THAT(bridge()->GetDataForDebugging(), HasCustomPassphraseNigori());
++  const KeyParamsForTesting key_params = {
++      bridge()->GetCustomPassphraseKeyDerivationParamsForTesting(),
++      kTangentPassphrase};
++  EXPECT_EQ(KeyDerivationMethod::SCRYPT_8192_8_11,
++            key_params.derivation_params.method());
++  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(key_params));
++  EXPECT_FALSE(bridge()->NeedKeystoreKey());
++  EXPECT_EQ(sync_pb::NigoriSpecifics::CUSTOM_PASSPHRASE,
++            nigori_local_data().nigori_model().passphrase_type());
++  EXPECT_EQ(0, nigori_local_data().nigori_model().keystore_key_size());
++}
++
++// Upstream contrast: the same default Nigori without the Tangent passphrase
++// still requires keystore keys (normal upstream behavior is preserved).
++TEST_F(NigoriSyncBridgeImplTest,
++       TangentModeOffShouldKeepRequiringKeystoreKeysForDefaultNigori) {
++  EXPECT_TRUE(bridge()->NeedKeystoreKey());
++  EntityData default_entity_data;
++  *default_entity_data.specifics.mutable_nigori() =
++      sync_pb::NigoriSpecifics::default_instance();
++  EXPECT_CALL(*processor(), Put).Times(0);
++  EXPECT_THAT(bridge()->MergeFullSyncData(std::move(default_entity_data)),
++              Ne(std::nullopt));
++}
++
++// An existing CUSTOM vault is unlocked with the provided passphrase; nothing is
++// committed (the remote vault is never overwritten).
++TEST_F(NigoriSyncBridgeImplTest, TangentShouldUnlockExistingCustomVault) {
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  const KeyParamsForTesting key_params =
++      ScryptPassphraseKeyParamsForTesting(kTangentPassphrase);
++
++  EntityData entity_data;
++  *entity_data.specifics.mutable_nigori() = BuildTangentVaultSpecifics();
++
++  EXPECT_CALL(*processor(), Put).Times(0);
++  EXPECT_CALL(*observer(), OnPassphraseRequired).Times(0);
++  EXPECT_CALL(*observer(), OnPassphraseAccepted(
++                               HasBootstrapTokenKeyDerivedFrom(key_params)));
++  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
++              Eq(std::nullopt));
++
++  EXPECT_FALSE(bridge()->HasPendingKeysForTesting());
++  EXPECT_EQ(PassphraseType::kCustomPassphrase, bridge()->GetPassphraseType());
++  EXPECT_THAT(*cryptographer(), CanDecryptWith(key_params));
++  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(key_params));
++}
++
++// A wrong passphrase fails closed: keys stay pending, nothing is committed (no
++// fresh vault, no keystore fallback), and the cryptographer cannot encrypt.
++// A restart with the right passphrase then unlocks the persisted vault.
++TEST_F(NigoriSyncBridgeImplTest,
++       TangentShouldFailClosedWithWrongPassphraseAndUnlockAfterRestart) {
++  InitializeBridgeWithTangentPassphrase(kTangentWrongPassphrase);
++
++  EntityData entity_data;
++  *entity_data.specifics.mutable_nigori() = BuildTangentVaultSpecifics();
++
++  EXPECT_CALL(*processor(), Put).Times(0);
++  EXPECT_CALL(*observer(), OnPassphraseAccepted).Times(0);
++  EXPECT_CALL(*observer(), OnPassphraseRequired);
++  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
++              Eq(std::nullopt));
++  EXPECT_TRUE(bridge()->HasPendingKeysForTesting());
++  EXPECT_FALSE(cryptographer()->CanEncrypt());
++  EXPECT_FALSE(bridge()->NeedKeystoreKey());
++  // A metadata-only cycle must not trigger any commit either.
++  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
++              Eq(std::nullopt));
++  EXPECT_TRUE(bridge()->HasPendingKeysForTesting());
++  testing::Mock::VerifyAndClearExpectations(processor());
++  testing::Mock::VerifyAndClearExpectations(observer());
++
++  // Restart with the correct passphrase unlocks the persisted pending keys.
++  EXPECT_CALL(*processor(), Put).Times(0);
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  EXPECT_FALSE(bridge()->HasPendingKeysForTesting());
++  EXPECT_THAT(
++      *cryptographer(),
++      CanDecryptWith(ScryptPassphraseKeyParamsForTesting(kTangentPassphrase)));
++}
++
++// Non-custom remote Nigori is rejected, both at initial sync and as an
++// incremental downgrade of an unlocked vault (which must stay untouched).
++TEST_F(NigoriSyncBridgeImplTest, TangentShouldRejectNonCustomRemoteNigori) {
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  const KeyParamsForTesting keystore_params =
++      KeystoreKeyParamsForTesting(kRawKeystoreKey);
++
++  EntityData keystore_entity_data;
++  *keystore_entity_data.specifics.mutable_nigori() =
++      BuildKeystoreNigoriSpecifics({keystore_params}, keystore_params,
++                                   keystore_params);
++  EXPECT_CALL(*processor(), Put).Times(0);
++  EXPECT_THAT(bridge()->MergeFullSyncData(std::move(keystore_entity_data)),
++              Ne(std::nullopt));
++  EXPECT_FALSE(cryptographer()->CanEncrypt());
++
++  // Fresh bridge: unlock a vault, then receive a keystore downgrade.
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  EntityData vault_entity_data;
++  *vault_entity_data.specifics.mutable_nigori() = BuildTangentVaultSpecifics();
++  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(vault_entity_data)),
++              Eq(std::nullopt));
++  ASSERT_TRUE(cryptographer()->CanEncrypt());
++
++  EntityData downgrade_entity_data;
++  *downgrade_entity_data.specifics.mutable_nigori() =
++      BuildKeystoreNigoriSpecifics({keystore_params}, keystore_params,
++                                   keystore_params);
++  EXPECT_THAT(
++      bridge()->ApplyIncrementalSyncChanges(std::move(downgrade_entity_data)),
++      Ne(std::nullopt));
++  EXPECT_EQ(PassphraseType::kCustomPassphrase, bridge()->GetPassphraseType());
++  EXPECT_THAT(*cryptographer(),
++              HasDefaultKeyDerivedFrom(
++                  ScryptPassphraseKeyParamsForTesting(kTangentPassphrase)));
++}
++
++// Local state persisted by a non-custom (upstream keystore) account is not a
++// Tangent vault: it is dropped and keystore initialization is NOT resumed.
++TEST_F(NigoriSyncBridgeImplTest,
++       TangentShouldDropNonCustomLocalStateOnStartup) {
++  ASSERT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
++  ASSERT_EQ(sync_pb::NigoriSpecifics::KEYSTORE_PASSPHRASE,
++            nigori_local_data().nigori_model().passphrase_type());
++
++  EXPECT_CALL(*processor(), Put).Times(0);
++  EXPECT_CALL(*processor(),
++              ModelReadyToSync(NotNull(), IsEmptyMetadataBatch()));
++  InitializeBridgeWithTangentPassphrase(kTangentPassphrase);
++  EXPECT_FALSE(cryptographer()->CanEncrypt());
++  EXPECT_FALSE(bridge()->NeedKeystoreKey());
++  EXPECT_NE(PassphraseType::kKeystorePassphrase, bridge()->GetPassphraseType());
++}
++
+ }  // namespace
+ 
+diff --git a/components/sync/nigori/pending_local_nigori_commit.cc b/components/sync/nigori/pending_local_nigori_commit.cc
+index f5b41b3fd3..29ca362c7f 100644
+--- a/components/sync/nigori/pending_local_nigori_commit.cc
++++ b/components/sync/nigori/pending_local_nigori_commit.cc
+@@ -126,4 +126,66 @@ class CustomPassphraseSetter : public PendingLocalNigoriCommit {
+ };
+ 
++// Tangent: initializes a never-initialized Nigori (state UNKNOWN, as produced
++// by the server's default permanent root) directly as CUSTOM_PASSPHRASE with
++// encrypt_everything. Unlike CustomPassphraseSetter it never transitions an
++// existing passphrase type and never needs keystore keys. It applies ONLY to
++// the uninitialized state; once any remote Nigori was accepted it fails, so a
++// remote vault can never be overwritten by a fresh local one.
++class TangentCustomPassphraseInitializer : public PendingLocalNigoriCommit {
++ public:
++  explicit TangentCustomPassphraseInitializer(const std::string& passphrase)
++      : passphrase_(passphrase),
++        key_derivation_params_(KeyDerivationParams::CreateForScrypt(
++            Nigori::GenerateScryptSalt())) {}
++
++  TangentCustomPassphraseInitializer(
++      const TangentCustomPassphraseInitializer&) = delete;
++  TangentCustomPassphraseInitializer& operator=(
++      const TangentCustomPassphraseInitializer&) = delete;
++
++  ~TangentCustomPassphraseInitializer() override = default;
++
++  bool TryApply(NigoriState& state) const override {
++    if (passphrase_.empty() || state.pending_keys.has_value() ||
++        state.passphrase_type != NigoriSpecifics::UNKNOWN) {
++      return false;
++    }
++
++    const std::string default_key_name =
++        state.cryptographer->EmplaceKey(passphrase_, key_derivation_params_);
++    if (default_key_name.empty()) {
++      return false;
++    }
++
++    state.cryptographer->SelectDefaultEncryptionKey(default_key_name);
++    state.pending_keystore_decryptor_token.reset();
++    state.passphrase_type = NigoriSpecifics::CUSTOM_PASSPHRASE;
++    state.custom_passphrase_key_derivation_params = key_derivation_params_;
++    state.encrypt_everything = true;
++    state.custom_passphrase_time = base::Time::Now();
++    return true;
++  }
++
++  void OnSuccess(const NigoriState& state,
++                 SyncEncryptionHandlerObserverList& observer_list) override {
++    DCHECK(!state.pending_keys.has_value());
++    observer_list.NotifyPassphraseTypeChanged(PassphraseType::kCustomPassphrase,
++                                              state.custom_passphrase_time);
++    observer_list.NotifyCryptographerStateChanged(state.cryptographer.get(),
++                                                  /*has_pending_keys=*/false);
++    observer_list.NotifyEncryptedTypesChanged(state.GetEncryptedTypes(),
++                                              /*encrypt_everything=*/true);
++    observer_list.NotifyPassphraseAccepted(
++        CustomPassphraseBootstrapToken::FromProto(
++            state.cryptographer->ExportDefaultKey()));
++  }
++
++  void OnFailure(SyncEncryptionHandlerObserverList& observer_list) override {}
++
++ private:
++  const std::string passphrase_;
++  const KeyDerivationParams key_derivation_params_;
++};
++
+ class KeystoreInitializer : public PendingLocalNigoriCommit {
+  public:
+@@ -290,4 +352,11 @@ PendingLocalNigoriCommit::ForSetCustomPassphrase(
+ }
+ 
++// static
++std::unique_ptr<PendingLocalNigoriCommit>
++PendingLocalNigoriCommit::ForTangentCustomPassphraseInitialization(
++    const std::string& passphrase) {
++  return std::make_unique<TangentCustomPassphraseInitializer>(passphrase);
++}
++
+ // static
+ std::unique_ptr<PendingLocalNigoriCommit>
+diff --git a/components/sync/nigori/pending_local_nigori_commit.h b/components/sync/nigori/pending_local_nigori_commit.h
+index 9369dea65e..cf42b26785 100644
+--- a/components/sync/nigori/pending_local_nigori_commit.h
++++ b/components/sync/nigori/pending_local_nigori_commit.h
+@@ -23,4 +23,7 @@ class PendingLocalNigoriCommit {
+       const std::string& passphrase);
+   static std::unique_ptr<PendingLocalNigoriCommit> ForKeystoreInitialization();
++  // Tangent: UNKNOWN (uninitialized) -> CUSTOM_PASSPHRASE + encrypt_everything.
++  static std::unique_ptr<PendingLocalNigoriCommit>
++  ForTangentCustomPassphraseInitialization(const std::string& passphrase);
+ 
+   static std::unique_ptr<PendingLocalNigoriCommit>
+diff --git a/components/sync/service/glue/sync_engine_backend.cc b/components/sync/service/glue/sync_engine_backend.cc
+index b0d44ca358..d90c3ff080 100644
+--- a/components/sync/service/glue/sync_engine_backend.cc
++++ b/components/sync/service/glue/sync_engine_backend.cc
+@@ -302,5 +302,7 @@ void SyncEngineBackend::DoInitialize(
+       std::make_unique<NigoriStorageImpl>(
+           sync_data_folder_.Append(kNigoriStorageFilename),
+-          std::move(params.encryptor)));
++          std::move(params.encryptor)),
++      // Tangent: empty unless opted-in Tangent sync (upstream behavior).
++      std::move(params.tangent_passphrase));
+ 
+   sync_manager_ = params.sync_manager_factory->CreateSyncManager(name_);
+diff --git a/components/sync/service/sync_prefs.cc b/components/sync/service/sync_prefs.cc
+index 0e1bcc28ca..7bfc8b20c1 100644
+--- a/components/sync/service/sync_prefs.cc
++++ b/components/sync/service/sync_prefs.cc
+@@ -115,6 +115,10 @@ SyncPrefObserver::~SyncPrefObserver() = default;
+ 
+ SyncPrefs::SyncPrefs(PrefService* pref_service)
++    : SyncPrefs(pref_service, /*force_local_sync_enabled=*/false) {}
++
++SyncPrefs::SyncPrefs(PrefService* pref_service, bool force_local_sync_enabled)
+     : pref_service_(pref_service),
+       local_sync_enabled_(
++          force_local_sync_enabled ||
+           pref_service_->GetBoolean(prefs::kEnableLocalSyncBackend)) {
+   DCHECK(pref_service);
+@@ -165,4 +169,5 @@ SyncPrefs::~SyncPrefs() {
+ // static
+ void SyncPrefs::RegisterProfilePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterStringPref("tangent.sync.partition", "");
+   // Actual user-controlled preferences.
+   registry->RegisterBooleanPref(prefs::internal::kSyncKeepEverythingSynced,
+diff --git a/components/sync/service/sync_prefs.h b/components/sync/service/sync_prefs.h
+index 24528e2130..36823898ca 100644
+--- a/components/sync/service/sync_prefs.h
++++ b/components/sync/service/sync_prefs.h
+@@ -66,4 +66,11 @@ class SyncPrefs {
+   explicit SyncPrefs(PrefService* pref_service);
+ 
++  // Tangent: when `force_local_sync_enabled` is true, IsLocalSyncEnabled()
++  // returns true for this object's lifetime without reading or writing
++  // kEnableLocalSyncBackend (in-memory only; nothing is persisted). Used for
++  // opted-in Tangent sync, which reuses the account-less local-sync
++  // lifecycle. False behaves exactly like the one-argument constructor.
++  SyncPrefs(PrefService* pref_service, bool force_local_sync_enabled);
++
+   SyncPrefs(const SyncPrefs&) = delete;
+   SyncPrefs& operator=(const SyncPrefs&) = delete;
+diff --git a/components/sync/service/sync_prefs_unittest.cc b/components/sync/service/sync_prefs_unittest.cc
+index e0846eef87..2e708443e2 100644
+--- a/components/sync/service/sync_prefs_unittest.cc
++++ b/components/sync/service/sync_prefs_unittest.cc
+@@ -71,4 +71,24 @@ class SyncPrefsTest : public testing::Test {
+ };
+ 
++// Tangent: the local-sync override is in-memory only. It never writes the
++// pref, and a sibling SyncPrefs on the same PrefService is unaffected.
++TEST_F(SyncPrefsTest, TangentForceLocalSyncIsInMemoryOnly) {
++  ASSERT_FALSE(pref_service_.GetBoolean(prefs::kEnableLocalSyncBackend));
++  SyncPrefs forced(&pref_service_, /*force_local_sync_enabled=*/true);
++  EXPECT_TRUE(forced.IsLocalSyncEnabled());
++  EXPECT_FALSE(pref_service_.GetBoolean(prefs::kEnableLocalSyncBackend));
++  EXPECT_FALSE(pref_service_.HasPrefPath(prefs::kEnableLocalSyncBackend));
++  EXPECT_FALSE(sync_prefs_->IsLocalSyncEnabled());
++  EXPECT_FALSE(SyncPrefs(&pref_service_, /*force_local_sync_enabled=*/false)
++                   .IsLocalSyncEnabled());
++}
++
++TEST_F(SyncPrefsTest, TangentNoOverridePreservesUpstreamPref) {
++  pref_service_.SetBoolean(prefs::kEnableLocalSyncBackend, true);
++  EXPECT_TRUE(SyncPrefs(&pref_service_, /*force_local_sync_enabled=*/false)
++                  .IsLocalSyncEnabled());
++  EXPECT_TRUE(SyncPrefs(&pref_service_).IsLocalSyncEnabled());
++}
++
+ TEST_F(SyncPrefsTest, EncryptionBootstrapTokenPerAccountSignedOut) {
+   scoped_refptr<os_crypt_async::Encryptor> encryptor =
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index d37ce22f7d..72caa6f901 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -48,4 +48,5 @@
+ #include "components/sync/engine/configure_reason.h"
+ #include "components/sync/engine/engine_components_factory_impl.h"
++#include "components/sync/engine/net/http_bridge.h"
+ #include "components/sync/engine/net/http_post_provider_factory.h"
+ #include "components/sync/engine/shutdown_reason.h"
+@@ -227,5 +228,14 @@ SyncServiceImpl::SyncServiceImpl(InitParams init_params)
+           std::move(init_params.create_http_post_provider_factory)),
+       os_crypt_async_(init_params.os_crypt_async),
+-      sync_prefs_(sync_client_->GetPrefService()),
++      tangent_sync_requested_(!init_params.tangent_url.is_empty()),
++      tangent_sync_url_(EngineComponentsFactoryImpl::IsAllowedTangentServerUrl(
++                            init_params.tangent_url)
++                            ? init_params.tangent_url
++                            : GURL()),
++      tangent_passphrase_(std::move(init_params.tangent_passphrase)),
++      tangent_token_(std::move(init_params.tangent_token)),
++      // Tangent: in-memory only; kEnableLocalSyncBackend is never written.
++      sync_prefs_(sync_client_->GetPrefService(),
++                  /*force_local_sync_enabled=*/tangent_sync_requested_),
+       identity_manager_(sync_prefs_.IsLocalSyncEnabled()
+                             ? nullptr
+@@ -250,5 +260,12 @@ SyncServiceImpl::SyncServiceImpl(InitParams init_params)
+   // If Sync is disabled via command line flag, then SyncServiceImpl
+   // shouldn't be instantiated.
+-  DCHECK(IsSyncAllowedByFlag());
++  DCHECK(tangent_sync_requested_ || IsSyncAllowedByFlag());
++
++  if (tangent_sync_requested_ && !IsTangentSyncUsable()) {
++    // External input (URL/token from the embedder), not a programmer
++    // invariant: fail closed by never starting the engine.
++    LOG(ERROR) << "Tangent sync requested with a disallowed server URL or no "
++                  "token callback; sync engine will not start.";
++  }
+ 
+   sync_stopped_reporter_ = std::make_unique<SyncStoppedReporter>(
+@@ -528,7 +545,15 @@ bool SyncServiceImpl::ShouldClearTransportDataForAccount(
+ 
+ bool SyncServiceImpl::IsEngineAllowedToRun() const {
++  if (tangent_sync_requested_ && !IsTangentSyncUsable()) {
++    return false;
++  }
+   return GetDisableReasons().empty() && !auth_manager_->IsSyncPaused();
+ }
+ 
++bool SyncServiceImpl::IsTangentSyncUsable() const {
++  return tangent_sync_requested_ && !tangent_passphrase_.empty() &&
++         tangent_sync_url_.is_valid() && !tangent_token_.is_null();
++}
++
+ void SyncServiceImpl::OnProtocolEvent(const ProtocolEvent& event) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -641,5 +666,30 @@ void SyncServiceImpl::TryStartImpl(
+   params.sync_manager_factory =
+       std::make_unique<SyncManagerFactory>(network_connection_tracker_);
+-  if (sync_prefs_.IsLocalSyncEnabled()) {
++  if (tangent_sync_requested_) {
++    // IsEngineAllowedToRun() already rejected unusable configurations.
++    CHECK(IsTangentSyncUsable());
++    // Production: an HttpBridgeFactory that refuses redirects. The upstream
++    // `create_http_post_provider_factory_` is deliberately NOT used here
++    // because it follows redirects.
++    CreateHttpPostProviderFactory create_tangent_http_factory =
++        create_http_post_provider_factory_override_for_test_.value_or(
++            base::BindRepeating(
++                [](const std::string& user_agent,
++                   std::unique_ptr<network::PendingSharedURLLoaderFactory>
++                       pending_factory)
++                    -> std::unique_ptr<HttpPostProviderFactory> {
++                  return std::make_unique<HttpBridgeFactory>(
++                      user_agent, std::move(pending_factory),
++                      /*reject_redirects=*/true);
++                }));
++    params.engine_components_factory =
++        EngineComponentsFactoryImpl::CreateForTangentSync(
++            EngineSwitchesFromCommandLine(), tangent_sync_url_,
++            base::BindOnce(create_tangent_http_factory,
++                           MakeUserAgentForSync(channel_),
++                           url_loader_factory_->Clone()),
++            tangent_token_);
++    params.tangent_passphrase = tangent_passphrase_;
++  } else if (sync_prefs_.IsLocalSyncEnabled()) {
+     params.engine_components_factory =
+         EngineComponentsFactoryImpl::CreateForLocalSync(
+@@ -827,7 +877,12 @@ SyncService::DisableReasonSet SyncServiceImpl::GetDisableReasons() const {
+   // If Sync is disabled via command line flag, then SyncServiceImpl
+   // shouldn't even be instantiated.
+-  DCHECK(IsSyncAllowedByFlag());
++  DCHECK(tangent_sync_requested_ || IsSyncAllowedByFlag());
+   DisableReasonSet result;
+ 
++  if (tangent_sync_requested_ &&
++      user_settings_->IsSyncClientDisabledByPolicy()) {
++    result.Put(DISABLE_REASON_ENTERPRISE_POLICY);
++  }
++
+   // If local sync is enabled, most disable reasons don't apply.
+   if (!IsLocalSyncEnabled()) {
+@@ -841,5 +896,6 @@ SyncService::DisableReasonSet SyncServiceImpl::GetDisableReasons() const {
+   }
+ 
+-  if (unrecoverable_error_reason_) {
++  if (unrecoverable_error_reason_ ||
++      (tangent_sync_requested_ && !IsTangentSyncUsable())) {
+     result.Put(DISABLE_REASON_UNRECOVERABLE_ERROR);
+   }
+@@ -1956,5 +2012,5 @@ void SyncServiceImpl::OnSyncClientDisabledByPolicyChanged() {
+   // Local sync is not controlled by the "sync managed" policy, so these pref
+   // changes make no difference to the service state.
+-  if (IsLocalSyncEnabled()) {
++  if (IsLocalSyncEnabled() && !tangent_sync_requested_) {
+     return;
+   }
+@@ -2420,4 +2476,7 @@ void SyncServiceImpl::RecordHistoryOptInStateOnSigninHistograms(
+ const GURL& SyncServiceImpl::GetSyncServiceUrlForDebugging() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (tangent_sync_requested_) {
++    return tangent_sync_url_;
++  }
+   return sync_service_url_;
+ }
+diff --git a/components/sync/service/sync_service_impl.h b/components/sync/service/sync_service_impl.h
+index ba56598bb0..f6de9874df 100644
+--- a/components/sync/service/sync_service_impl.h
++++ b/components/sync/service/sync_service_impl.h
+@@ -105,4 +105,20 @@ class SyncServiceImpl : public SyncService,
+     raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_async = nullptr;
+     base::TimeDelta account_managed_status_finder_timeout = base::Seconds(5);
++
++    // Tangent: opt-in non-GAIA HTTP sync. Populated ONLY for an opted-in
++    // Tangent sync profile; leave all three empty for upstream behavior.
++    // A non-empty `tangent_url` (a per-profile server prefix; "/command/" is
++    // appended as for GAIA sync) puts this service in the account-less
++    // local-sync lifecycle (no GAIA, no GCM, no IdentityManager) via an
++    // in-memory SyncPrefs override, but over real HTTP instead of the
++    // loopback file. The URL must be https, or http to a numeric loopback
++    // IP; otherwise the engine never starts (fail closed).
++    GURL tangent_url;
++    // Forwarded to SyncEngine::InitParams::tangent_passphrase on every
++    // engine start.
++    std::string tangent_passphrase;
++    // Run on the sync (background) sequence once per POST; must be
++    // thread-safe. Empty result (e.g. after logout) fails that POST closed.
++    base::RepeatingCallback<std::string()> tangent_token;
+   };
+ 
+@@ -344,4 +360,7 @@ class SyncServiceImpl : public SyncService,
+   bool IsEngineAllowedToRun() const;
+ 
++  // Tangent: true iff Tangent sync was requested and its URL/token are valid.
++  bool IsTangentSyncUsable() const;
++
+   // Configures the data type manager with the latest enabled types.
+   // Note: Does not initialize the engine if it is not already initialized.
+@@ -446,4 +465,14 @@ class SyncServiceImpl : public SyncService,
+   raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_async_;
+ 
++  // Tangent: true iff InitParams::tangent_url was non-empty. Fixed for the
++  // service lifetime (like local_sync_enabled_). Declared before
++  // `sync_prefs_`, which is initialized from it.
++  const bool tangent_sync_requested_;
++  // Tangent: the validated server prefix; empty if not requested OR if the
++  // requested URL was rejected (then the engine is never allowed to run).
++  const GURL tangent_sync_url_;
++  const std::string tangent_passphrase_;
++  const base::RepeatingCallback<std::string()> tangent_token_;
++
+   // The class that handles getting, setting, and persisting sync preferences.
+   SyncPrefs sync_prefs_;
+diff --git a/components/sync/service/sync_service_impl_unittest.cc b/components/sync/service/sync_service_impl_unittest.cc
+index 78d104372f..8a935a8c02 100644
+--- a/components/sync/service/sync_service_impl_unittest.cc
++++ b/components/sync/service/sync_service_impl_unittest.cc
+@@ -238,4 +238,30 @@ class SyncServiceImplTest : public ::testing::Test {
+   }
+ 
++  // Tangent: opted-in non-GAIA sync. Does NOT touch kEnableLocalSyncBackend.
++  void InitializeServiceWithTangentSync(
++      const GURL& url,
++      base::RepeatingCallback<std::string()> token,
++      std::string passphrase = "passphrase") {
++    DCHECK(!service_);
++    std::vector<FakeControllerInitParams> params;
++    params.emplace_back(BOOKMARKS, /*enable_transport_mode=*/false);
++    params.emplace_back(DEVICE_INFO, /*enable_transport_mode=*/true);
++
++    std::unique_ptr<SyncClientMock> sync_client =
++        sync_service_impl_bundle_.CreateSyncClientMock();
++    sync_client_ = sync_client.get();
++    ON_CALL(*sync_client, GetIdentityManager)
++        .WillByDefault(Return(identity_manager()));
++
++    SyncServiceImpl::InitParams init_params =
++        sync_service_impl_bundle_.CreateBasicInitParams(std::move(sync_client));
++    init_params.tangent_url = url;
++    init_params.tangent_passphrase = std::move(passphrase);
++    init_params.tangent_token = std::move(token);
++
++    service_ = std::make_unique<SyncServiceImpl>(std::move(init_params));
++    service_->Initialize(CreateAndRegisterFakeControllers(std::move(params)));
++  }
++
+   std::unique_ptr<SyncServiceImpl> ShutdownAndReleaseService() {
+     if (service_) {
+@@ -368,4 +394,55 @@ TEST_F(SyncServiceImplTest, SuccessfulInitialization) {
+ }
+ 
++// Tangent: a valid opt-in runs the account-less local lifecycle (no GAIA
++// sign-in, no GCM invalidations) without persisting the local-sync pref, and
++// reports the Tangent server rather than the GAIA one.
++TEST_F(SyncServiceImplTest, TangentSyncStartsWithoutGaiaOrGcm) {
++  EXPECT_CALL(*sync_invalidations_service(), StartListening).Times(0);
++  const GURL url("https://sync.tangent.example/p/profile-1");
++  InitializeServiceWithTangentSync(
++      url, base::BindRepeating([] { return std::string("tok"); }));
++  base::RunLoop().RunUntilIdle();
++
++  EXPECT_TRUE(service()->IsLocalSyncEnabled());
++  EXPECT_FALSE(prefs()->GetBoolean(prefs::kEnableLocalSyncBackend));
++  EXPECT_FALSE(prefs()->HasPrefPath(prefs::kEnableLocalSyncBackend));
++  EXPECT_TRUE(service()->GetDisableReasons().empty());
++  ASSERT_NE(nullptr, engine());
++  EXPECT_TRUE(engine()->authenticated_account_id().empty());
++  EXPECT_EQ(SyncService::TransportState::ACTIVE,
++            service()->GetTransportState());
++  EXPECT_EQ(url, service()->GetSyncServiceUrlForDebugging());
++}
++
++// Tangent: hostile/invalid embedder input fails closed. The engine never
++// starts, and in particular it never falls back to GAIA server sync.
++TEST_F(SyncServiceImplTest, TangentSyncRejectsPlainHttpNonLoopback) {
++  SignInWithSyncConsent();
++  InitializeServiceWithTangentSync(
++      GURL("http://sync.tangent.example/p/profile-1"),
++      base::BindRepeating([] { return std::string("tok"); }));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(nullptr, engine());
++  EXPECT_NE(SyncService::TransportState::ACTIVE,
++            service()->GetTransportState());
++}
++
++TEST_F(SyncServiceImplTest, TangentSyncRejectsMissingTokenCallback) {
++  InitializeServiceWithTangentSync(GURL("http://127.0.0.1:8080/p/profile-1"),
++                                   base::RepeatingCallback<std::string()>());
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(nullptr, engine());
++}
++
++TEST_F(SyncServiceImplTest, TangentSyncRejectsMissingPassphrase) {
++  InitializeServiceWithTangentSync(
++      GURL("https://sync.example/test"),
++      base::BindRepeating([] { return std::string("tok"); }), "");
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(nullptr, engine());
++  EXPECT_EQ(SyncService::TransportState::DISABLED,
++            service()->GetTransportState());
++}
++
+ TEST_F(SyncServiceImplTest, SuccessfulLocalBackendInitialization) {
+   InitializeServiceWithLocalSyncBackend();

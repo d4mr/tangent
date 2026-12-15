@@ -71,6 +71,8 @@ mod page_identity;
 mod palette;
 mod pasteboard;
 pub(crate) mod secant_about;
+#[cfg(test)]
+mod secant_account;
 pub(crate) mod secant_command_bar;
 pub(crate) mod secant_dev;
 pub(crate) mod secant_devtools_divider;
@@ -1287,7 +1289,7 @@ impl BrowserFrame {
             // The host's one split event each. "Split with…" lists the tabs the
             // shown one can pair with; choosing one sends split_create.
             WindowCommand::AddSplitView => {
-                let ready = !self.state.borrow().split_partners().is_empty();
+                let ready = self.state.borrow().can_add_split();
                 if ready {
                     self.open_palette(PaletteMode::SplitWith);
                 }
@@ -1323,6 +1325,22 @@ impl BrowserFrame {
             }
             WindowCommand::Settings => {
                 self.open_settings_tab();
+            }
+            WindowCommand::Service(crate::commands::ServicePage::Account) => {
+                self.close_transient_ui();
+                self.emit(HostEvent::BrowserSettingAction {
+                    key: "tangent_account".into(),
+                    value: String::new(),
+                });
+            }
+            WindowCommand::Service(page) => {
+                if let Some(input) = page.url() {
+                    self.close_transient_ui();
+                    self.emit(HostEvent::Navigate {
+                        target: "new_tab",
+                        input,
+                    });
+                }
             }
             WindowCommand::About => {
                 self.close_transient_ui();

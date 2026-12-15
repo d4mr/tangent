@@ -193,6 +193,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_tabs_projection.h",
   "//tangent/browser/ui/views/tangent_test_input.cc",
   "//tangent/browser/ui/views/tangent_test_input.h",
+  "//tangent/browser/update/tangent_updater_mac.h",
+  "//tangent/browser/update/tangent_updater_mac.mm",
   "//tangent/browser/webkit/tangent_content_engine.cc",
   "//tangent/browser/webkit/tangent_content_engine.h",
   "//tangent/browser/webkit/tangent_webkit_data_stores.h",
@@ -228,6 +230,7 @@ tangent_ui_deps = [
   "//tangent/browser/import:onboarding",
   "//tangent/browser/import",
   "//components/password_manager/core/browser/import:importer",
+  "//tangent/browser/update:policy",
   "//tangent/browser/webkit:content_engine_core",
   "//tangent/browser/workspace:workspace_core",
 ]

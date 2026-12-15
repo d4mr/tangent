@@ -678,7 +678,9 @@ class TangentBrowserView : public BrowserView,
   // cross-space gateway (the Library's Spaces overview drop).
   void HandleTabMovedToSpace(workspace::TabTarget target,
                              const std::string& space_id);
-  void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
+  void HandleTabFavoriteSet(
+      workspace::TabTarget target, bool favorite,
+      std::optional<workspace::SavedId> before = std::nullopt);
   // Moves the tab in front of `before` (a tab of the same host), or to the
   // end of the host's model when `before` is nullopt.
   void HandleTabReordered(workspace::TabTarget target,
@@ -869,6 +871,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabReordered(const base::DictValue& event);
   void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
+  void OnEventSidebarSplitRequested(const base::DictValue& event);
   void OnEventMultiTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);

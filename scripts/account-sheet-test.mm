@@ -1,0 +1,228 @@
+// Copyright 2026 The Tangent Authors
+// Run scripts/test-account-sheet.sh [optional PNG directory]. This uses the
+// product panel offscreen, with no Chromium, Keychain or service connection.
+#import "../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc"
+
+#include <cassert>
+
+@interface TestAccountActions : NSObject <TangentAccountActions>
+@property(nonatomic) int sends;
+@property(nonatomic) int enables;
+@property(nonatomic) int stops;
+@end
+
+@implementation TestAccountActions
+- (void)sendCode:(NSString*)email {
+  assert([email isEqual:@"demo@example.test"]);
+  self.sends++;
+}
+- (void)enableSync:(NSString*)email
+              code:(NSString*)code
+        passphrase:(NSString*)secret {
+  assert([email isEqual:@"demo@example.test"]);
+  assert([code isEqual:@"01234567"]);
+  assert([secret isEqual:@"sample passphrase only"]);
+  self.enables++;
+}
+- (void)signOut {
+  self.stops++;
+}
+@end
+
+static void Capture(TangentAccountSheet* panel,
+                    NSString* directory,
+                    NSString* name) {
+  NSView* view = panel.contentView;
+  [view layoutSubtreeIfNeeded];
+  NSRect bounds = view.bounds;
+  for (NSView* child in view.subviews) {
+    assert(NSContainsRect(bounds, child.frame));
+  }
+  NSImageRep* art = AccountArt(view).representations.firstObject;
+  assert(art.pixelsWide == kSheetWidth * 2);
+  assert(art.pixelsHigh == (kPanelHeight + 14 * kRowHeight) * 2);
+  if (!directory)
+    return;
+  NSString* mode = AccountDark(view.effectiveAppearance) ? @"dark" : @"light";
+  NSString* file = [NSString stringWithFormat:@"%@-%@.png", mode, name];
+  NSBitmapImageRep* bitmap =
+      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                              pixelsWide:NSWidth(bounds) * 2
+                                              pixelsHigh:NSHeight(bounds) * 2
+                                           bitsPerSample:8
+                                         samplesPerPixel:4
+                                                hasAlpha:YES
+                                                isPlanar:NO
+                                          colorSpaceName:NSDeviceRGBColorSpace
+                                             bytesPerRow:0
+                                            bitsPerPixel:0];
+  bitmap.size = bounds.size;
+  [view cacheDisplayInRect:bounds toBitmapImageRep:bitmap];
+  NSData* png = [bitmap representationUsingType:NSBitmapImageFileTypePNG
+                                     properties:@{}];
+  assert([png writeToFile:[directory stringByAppendingPathComponent:file]
+               atomically:YES]);
+}
+
+static void Exercise(NSString* directory, BOOL lab) {
+  TestAccountActions* host = [TestAccountActions new];
+  TangentAccountSheet* panel =
+      [[TangentAccountSheet alloc] initWithActions:host lab:lab];
+  panel.appearance = NSApp.appearance;
+  [panel becomeKeyWindow];
+  [panel showEmail];
+  auto field = ^NSTextField*(NSString* key) {
+    return [panel valueForKey:key];
+  };
+  auto press = ^(NSString* key) {
+    NSButton* button = [panel valueForKey:key];
+    assert(button.enabled);
+    [button sendAction:button.action to:button.target];
+  };
+  assert(
+      [field(@"first").stringValue isEqual:lab ? @"demo@example.test" : @""]);
+  Capture(panel, directory, lab ? @"lab" : @"email");
+  TangentAccountWell* well = (TangentAccountWell*)field(@"first").superview;
+  assert(well.focused);
+  if (!lab) {
+    TangentAccountButton* close = [panel valueForKey:@"closeButton"];
+    assert([close.keyEquivalent isEqual:@"\e"]);
+    auto tracking = ^NSEvent*(NSEventType type) {
+      return [NSEvent enterExitEventWithType:type
+                                    location:NSZeroPoint
+                               modifierFlags:0
+                                   timestamp:0
+                                windowNumber:panel.windowNumber
+                                     context:nil
+                                 eventNumber:0
+                              trackingNumber:0
+                                    userData:nullptr];
+    };
+    [close mouseEntered:tracking(NSEventTypeMouseEntered)];
+    Capture(panel, directory, @"hover");
+    [close highlight:YES];
+    Capture(panel, directory, @"pressed");
+    [close highlight:NO];
+    [close mouseExited:tracking(NSEventTypeMouseExited)];
+  }
+  field(@"first").stringValue = @"invalid";
+  press(@"primary");
+  assert(!host.sends && field(@"error").stringValue.length);
+  field(@"first").stringValue = @" demo@example.test ";
+  press(@"primary");
+  assert(host.sends == 1 && !panel.defaultButtonCell.enabled);
+  [panel showError:@"Wait a minute before requesting another code."];
+  assert(field(@"first").enabled &&
+         [field(@"first").stringValue containsString:@"demo@"]);
+  press(@"primary");
+  [panel showCode:@"01234567"];
+  assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
+  assert(([panel valueForKey:@"preview"] != nil) == lab);
+  Capture(panel, directory, lab ? @"labcode" : @"code");
+  press(@"back");
+  assert([field(@"first").stringValue isEqual:@"demo@example.test"]);
+  press(@"primary");
+  [panel showCode:@"01234567"];
+  field(@"first").stringValue = @"1234567a";
+  press(@"primary");
+  assert(field(@"error").stringValue.length && !host.enables);
+  field(@"first").stringValue = @"01234567";
+  press(@"primary");
+  assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
+  assert([field(@"confirm") isKindOfClass:NSSecureTextField.class]);
+  Capture(panel, directory, @"passphrase");
+  field(@"first").stringValue = @"short";
+  press(@"primary");
+  assert(!host.enables && field(@"error").stringValue.length);
+  assert([panel control:field(@"first")
+                 textView:(NSTextView*)field(@"first").currentEditor
+      doCommandBySelector:@selector(insertNewline:)]);
+  assert(field(@"confirm").currentEditor);
+  assert(!((TangentAccountWell*)field(@"first").superview).focused);
+  assert(((TangentAccountWell*)field(@"confirm").superview).focused);
+  field(@"first").stringValue = @"sample passphrase only";
+  field(@"confirm").stringValue = @"a different test value";
+  press(@"primary");
+  assert(!host.enables && field(@"error").stringValue.length);
+  Capture(panel, directory, @"mismatch");
+  NSTextField* old = field(@"first");
+  press(@"back");
+  assert(!old.stringValue.length && ![panel valueForKey:@"code"]);
+  field(@"first").stringValue = @"01234567";
+  press(@"primary");
+  field(@"first").stringValue = @"sample passphrase only";
+  field(@"confirm").stringValue = @"sample passphrase only";
+  press(@"primary");
+  assert(host.enables == 1 && !field(@"first").stringValue.length &&
+         !field(@"confirm").stringValue.length);
+  assert(!panel.defaultButtonCell.enabled && ![panel valueForKey:@"code"]);
+  [panel cancelOperation:nil];
+  assert(!panel.defaultButtonCell.enabled);
+  [panel showCode:nil];
+  [panel
+      showError:@"Code incorrect or expired. Try again or request a new one."];
+  assert(panel.defaultButtonCell.enabled &&
+         [panel.defaultButtonCell.title isEqual:@"Continue"]);
+  Capture(panel, directory, @"expired");
+  [panel showMessage:@"You’re signed in"
+              detail:@"Tangent is connecting your main profile. Open Tangent "
+                     @"Account to check sync or unlock your data."
+        allowSignOut:NO];
+  Capture(panel, directory, @"success");
+  auto status = ^(NSString* name, NSString* title, NSString* detail) {
+    [panel showMessage:title
+                detail:[NSString stringWithFormat:
+                                     @"demo@example.test\n\n%@ Open Manage "
+                                     @"Tangent Devices from the command "
+                                     @"palette to review other sessions.",
+                                     detail]
+          allowSignOut:YES];
+    Capture(panel, directory, name);
+  };
+  status(@"connecting", @"Connecting to sync…",
+         @"Tangent is connecting your main profile.");
+  status(@"locked", @"Your data is locked",
+         @"Sign out and try again with the original sync passphrase.");
+  status(@"paused", @"Sync is paused",
+         @"Check your account and browser policy.");
+  status(@"active", @"Sync is active",
+         @"Your main profile is syncing on this Mac.");
+  press(@"primary");
+  assert(!host.stops);
+  [panel signOut:nil];
+  Capture(panel, directory, @"signout");
+  assert(!host.stops);
+  [panel confirmSignOut:nil];
+  assert(host.stops == 1);
+  [panel showMessage:@"Tangent Sync"
+              detail:@"Signed out. Local data stays on this Mac. Restart "
+                     @"Tangent before signing in again."
+        allowSignOut:NO];
+  Capture(panel, directory, @"signedout");
+  [panel showEmail];
+  [panel showCode:nil];
+  field(@"first").stringValue = @"01234567";
+  press(@"primary");
+  field(@"first").stringValue = @"never submit this draft";
+  assert([panel control:field(@"first")
+                 textView:(NSTextView*)field(@"first").currentEditor
+      doCommandBySelector:@selector(cancelOperation:)]);
+  assert(![panel valueForKey:@"code"] && !field(@"first").stringValue.length);
+  assert(host.enables == 1);
+  [panel resignKeyWindow];
+}
+
+int main(int argc, char** argv) {
+  @autoreleasepool {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    for (NSString* appearance in
+         @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
+      NSApp.appearance = [NSAppearance appearanceNamed:appearance];
+      [NSApp.appearance performAsCurrentDrawingAppearance:^{
+        Exercise(argc > 1 ? @(argv[1]) : nil, NO);
+        Exercise(argc > 1 ? @(argv[1]) : nil, YES);
+      }];
+    }
+  }
+}

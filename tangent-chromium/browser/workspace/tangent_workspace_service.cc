@@ -1457,13 +1457,12 @@ void TangentWorkspaceService::RefreshPresentation(
                                     std::move(callback));
 }
 
-void TangentWorkspaceService::SetFavorite(SavedTarget target,
-                                          const std::string &tab_id,
-                                          bool favorite,
-                                          FavoriteMutationCallback callback) {
+void TangentWorkspaceService::SetFavorite(
+    SavedTarget target, const std::string &tab_id, bool favorite,
+    FavoriteMutationCallback callback, std::optional<workspace::SavedId> before) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SetFavorite(std::move(target), TabId(tab_id), favorite,
-                            std::move(callback));
+                            std::move(callback), std::move(before));
 }
 
 void TangentWorkspaceService::MoveFavoriteToFolder(

@@ -1,93 +1,105 @@
 /**
- * Serves Tangent's release manifests.
+ * Serves Tangent's Sparkle appcasts and channel records from R2.
  *
- * A manifest is the authority for what a channel is currently shipping, so the
- * A halt must be an edge-visible write rather than a static-object purge, but
- * Workers KV is eventually consistent: global visibility can take 60 seconds
- * or more and has no strict upper bound. This Worker adds no HTTP cache window;
- * a stronger emergency-stop guarantee requires a strongly consistent serving
- * authority, not a promise on top of KV.
+ * Authority: the channel record channels/<channel>/<arch>.json in the PRIVATE
+ * control bucket (binding CONTROL). This Worker is a read-only projection of
+ * it; it holds no pointer of its own (the old KV pointer is gone) and computes
+ * nothing. R2 is strongly consistent at origin, so a conditional write by the
+ * publisher is visible to the next request. Responses are no-store and
+ * no-transform: the CDN must neither cache the pointer nor rewrite the
+ * signed feed bytes.
  *
- * Everything else here is deliberately boring. The Worker computes nothing —
- * notably NOT rollout eligibility, which the client derives from
- * hash(install_id + salt) so that widening a rollout is strictly additive and
- * no install is ever pulled back out of one. A server that decided eligibility
- * per request could hand the same machine different answers on consecutive
- * polls, and the machine would have no way to tell that from a new release.
+ *   GET /macos/<channel>/<arch>/appcast.xml  exact signed XML the record names
+ *   GET /macos/<channel>/<arch>/release.json the record itself (website reads it)
+ *
+ * Anything malformed fails closed with 5xx so Sparkle keeps the current build
+ * instead of acting on half-valid data.
  */
 
-import manifestSchema from "../../manifest.schema.json";
-import { validateSchema } from "../../manifest-schema-validator.mjs";
+import recordSchema from "../../manifest.schema.json";
+import {
+  isArch,
+  isChannel,
+  recordKey,
+  sha256Hex,
+  validateChannelRecord,
+  type ChannelRecord,
+} from "../../channel-record.mjs";
 
-interface Env {
-  /** channel name -> manifest JSON. Written by the external publication step. */
-  MANIFESTS: KVNamespace;
+export interface Env {
+  /** Private control bucket. Written only by release/publisher.mjs. */
+  CONTROL: R2Bucket;
 }
 
-const CHANNELS = new Set(["stable", "beta", "dev"]);
+const BASE_HEADERS = {
+  "cache-control": "no-store, no-transform",
+  "access-control-allow-origin": "*",
+  "x-content-type-options": "nosniff",
+};
 
-function json(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
+function json(
+  body: unknown,
+  status: number,
+  head: boolean,
+  extra: Record<string, string> = {},
+): Response {
+  return new Response(head ? null : JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      // The manifest is public, immutable-per-release data; there is nothing
-      // to protect with CORS, and an updater may fetch from a null origin.
-      "access-control-allow-origin": "*",
-    },
+    headers: { ...BASE_HEADERS, "content-type": "application/json; charset=utf-8", ...extra },
   });
 }
 
+const ROUTE = /^\/macos\/([a-z]+)\/([a-z0-9_]+)\/(appcast\.xml|release\.json)$/;
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return json({ error: "method not allowed" }, 405);
+    const head = request.method === "HEAD";
+    if (request.method !== "GET" && !head) {
+      return json({ error: "method not allowed" }, 405, head, { allow: "GET, HEAD" });
     }
-
-    // /updates/<channel>.json
-    const name = new URL(request.url).pathname
-      .replace(/^\/+/, "")
-      .replace(/^updates\//, "")
-      .replace(/\.json$/, "");
-
-    if (!CHANNELS.has(name)) {
-      // Not cached: an unknown channel is a client bug or a probe, and caching
-      // it would let a typo pin a 404 at the edge for the whole TTL.
-      return json({ error: "unknown channel" }, 404);
+    const match = ROUTE.exec(new URL(request.url).pathname);
+    if (match === null || !isChannel(match[1]) || !isArch(match[2])) {
+      return json({ error: "unknown feed" }, 404, head);
     }
+    const [, channel, arch, resource] = match;
 
-    const stored = await env.MANIFESTS.get(name);
+    const stored = await env.CONTROL.get(recordKey(channel, arch));
     if (stored === null) {
-      return json({ error: "no manifest published for this channel" }, 404);
+      return json({ error: "channel not bootstrapped" }, 404, head);
     }
-
-    // Parse before serving. A malformed manifest must fail as a server error
-    // rather than reach an updater: a client that receives half-valid update
-    // instructions is exactly the case worth avoiding, and 5xx makes clients
-    // retry and keep their current build instead of acting on garbage.
-    let manifest: unknown;
+    let record: ChannelRecord;
     try {
-      manifest = JSON.parse(stored);
+      record = JSON.parse(await stored.text()) as ChannelRecord;
     } catch {
-      return json({ error: "stored manifest is not valid JSON" }, 500);
+      return json({ error: "stored channel record is not valid JSON" }, 500, head);
     }
-
-    if (validateSchema(manifest, manifestSchema).length !== 0) {
-      return json({ error: "stored manifest violates release policy" }, 500);
+    if (validateChannelRecord(record, recordSchema).length !== 0) {
+      return json({ error: "stored channel record violates release policy" }, 500, head);
     }
-
-    if (
-      typeof manifest !== "object" ||
-      manifest === null ||
-      !("channel" in manifest) ||
-      manifest.channel !== name
-    ) {
-      return json({
-        error: "stored manifest channel does not match requested channel",
-      }, 500);
+    if (record.channel !== channel || record.arch !== arch) {
+      return json({ error: "stored channel record names another feed" }, 500, head);
     }
+    const revision = { "x-tangent-channel-revision": String(record.revision) };
 
-    return json(manifest, 200);
+    if (resource === "release.json") return json(record, 200, head, revision);
+
+    const feed = await env.CONTROL.get(record.feed.key);
+    if (feed === null) {
+      return json({ error: "channel record references a missing feed" }, 500, head);
+    }
+    const bytes = new Uint8Array(await feed.arrayBuffer());
+    if (bytes.byteLength !== record.feed.length || (await sha256Hex(bytes)) !== record.feed.sha256) {
+      return json({ error: "stored feed does not match the channel record" }, 500, head);
+    }
+    return new Response(head ? null : bytes, {
+      status: 200,
+      headers: {
+        ...BASE_HEADERS,
+        ...revision,
+        "content-type": "application/xml; charset=utf-8",
+        "content-length": String(bytes.byteLength),
+        "x-tangent-feed-sha256": record.feed.sha256,
+      },
+    });
   },
 };

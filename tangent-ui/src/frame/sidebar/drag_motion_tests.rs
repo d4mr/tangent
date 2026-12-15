@@ -173,7 +173,7 @@ fn saved_rows_make_room_where_a_today_tab_will_land() {
 }
 
 #[test]
-fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
+fn the_active_favorite_and_active_today_tab_cannot_split_with_themselves() {
     fn seeded(state: &mut WindowState) {
         seed(state);
         state.saved_tabs = (0..3)
@@ -185,9 +185,13 @@ fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
             .collect();
     }
     let mut cx = SecantDriver::mount_product(seeded);
+    cx.host(|state| {
+        state.saved_tabs[0].tab_key = Some(key(1));
+        state.active_tab_id = Some(key(1));
+    });
     let sidebar_w = cx.read(|state| f32::from(state.sidebar_width));
     let [_, fx, fy, _] = row(&mut cx, "Saved 400");
-    // Drag a favourite tile far onto the webpage: its ghost stays inside the sidebar.
+    // Only a different Favorite can leave the lane to split with this page.
     carry(&mut cx, (fx, fy), (sidebar_w + 300.0, fy));
     let ghost = cx.rect_of_key("tile-face").expect("favourite tile ghost");
     assert!(ghost[0] >= 0.0 && ghost[0] + ghost[2] <= sidebar_w, "tile ghost stayed in sidebar [0..{sidebar_w}]: {ghost:?}");
@@ -197,6 +201,7 @@ fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
     assert!(ghost[0] >= 0.0 && ghost[0] + ghost[2] <= sidebar_w, "tile ghost stayed inside left edge: {ghost:?}");
     cx.key(&Keystroke::parse("escape"));
 
+    cx.host(|state| state.active_tab_id = Some(key(0)));
     // Drag the active Today tab (which cannot drop on the page) far onto the webpage:
     // its ghost stays inside the sidebar and no page split target opens.
     let [_, tx, ty, _] = row(&mut cx, "Tab 0");
@@ -205,6 +210,55 @@ fn favorites_and_active_tab_ghosts_never_leave_the_sidebar_horizontally() {
     assert!(preview[0] >= 0.0 && preview[0] + preview[2] <= sidebar_w, "active tab ghost stayed in sidebar [0..{sidebar_w}]: {preview:?}");
     assert!(!cx.tree().nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Split to"))), "no page split target for active tab");
     cx.key(&Keystroke::parse("escape"));
+}
+
+#[test]
+fn expanded_favorites_bottom_row_keeps_the_drop_and_its_anchor() {
+    // Ten tiles fill two rows of five. A new tile makes rows of 4, 4, 3.
+    for (source, event) in [("Tab 1", "tab_favorite_set"), ("Saved 410", "saved_tab_favorite_changed")] {
+        for column in 0..3 {
+            let mut cx = SecantDriver::mount_product(|state| {
+                seed(state);
+                state.sidebar_width = crate::ui_types::px(322.0);
+                state.saved_tabs = (0..=10).map(|i| {
+                    let mut tile = super::folder_motion_tests::saved(400 + i, false, 0);
+                    tile.is_favorite = i < 10;
+                    tile.favorite_index = i as u32;
+                    tile
+                }).collect();
+            });
+            let [_, x, y, _] = row(&mut cx, source);
+            let [_, _, first, _] = row(&mut cx, "Saved 400");
+            let [_, middle, second, _] = row(&mut cx, "Saved 407");
+            let third = second + (second - first);
+            carry(&mut cx, (x, y), (middle, second));
+            let [left, _, width, _] = cx.rect_of_key("favorites-drop-zone").expect("grid takes drops");
+            let tx = left + (column as f32 + 0.5) * width / 3.0;
+            // Cross the old header and move within the new row before release.
+            for dx in [0.0, 2.0, 0.0] {
+                cx.mouse(2, tx + dx, third, 0, 0, 1);
+                let [left, top, width, height] = cx.rect_of_key("favorites-well")
+                    .unwrap_or_else(|| panic!("lost row three dragging {source} to column {column}"));
+                assert!((left..left + width).contains(&tx) && (top..top + height).contains(&third),
+                    "well at {left}, {top} missed {tx}, {third}");
+            }
+            take_events();
+            cx.mouse(1, tx, third, 0, 0, 1);
+            let events = take_events();
+            let before = match column {
+                0 | 1 => serde_json::Value::String(uuid::Uuid::from_u128(408 + column).to_string()),
+                _ => serde_json::Value::Null,
+            };
+            let drops: Vec<_> = events.iter()
+                .map(|e| serde_json::from_str::<serde_json::Value>(e).unwrap())
+                .filter(|e| e["type"] != "window_drag_zones")
+                .collect();
+            assert_eq!(drops.len(), 1, "{events:?}");
+            assert_eq!(drops[0]["type"], event);
+            assert_eq!(drops[0]["favorite"], true);
+            assert_eq!(drops[0].get("before_saved_id"), Some(&before), "{events:?}");
+        }
+    }
 }
 
 #[test]

@@ -52,6 +52,9 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   void ShowExtensionContextMenu(const std::string& extension_id);
   void ShowTabContextMenu(workspace::TabTarget target);
   using TabMenuTarget = workspace::SidebarTabTarget;
+  // Ordered sidebar targets from either a drop or the selection menu.
+  void OpenSidebarSplit(const std::string& space_id,
+                        const std::vector<TabMenuTarget>& targets);
   void ShowMultiTabContextMenu(std::string space_id,
                                std::vector<TabMenuTarget> targets,
                                std::vector<workspace::TabTarget> below);
@@ -77,11 +80,17 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::unique_ptr<ui::SimpleMenuModel> BuildSavedTabMenu(
       const workspace::SavedTarget& target);
 
+  std::unique_ptr<ui::SimpleMenuModel> BuildMultiTabMenu(
+      std::string space_id,
+      std::vector<TabMenuTarget> targets,
+      std::vector<workspace::TabTarget> below);
+
+  void OpenSavedPageSplit(workspace::SavedTarget target,
+                          std::optional<workspace::TabTarget> live,
+                          const GURL& partner);
+
  private:
   void EditSavedPage(int command_id);
-  void OpenFavoriteSplit(workspace::SavedTarget target,
-                         std::optional<workspace::TabTarget> live,
-                         const GURL& partner);
 
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
   void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model,
@@ -107,9 +116,12 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   struct MultiTabMenu;
   struct MultiTabItem;
   std::optional<MultiTabItem> ResolveMultiTabItem(
+      const std::string& space,
       const TabMenuTarget& target) const;
   std::vector<MultiTabItem> ResolveMultiTabItems(
+      const std::string& space,
       const std::vector<TabMenuTarget>& targets) const;
+  bool CanOpenSelectedSplit(const std::vector<MultiTabItem>& items) const;
   void ExecuteMultiTabCommand(int command_id);
 
   const raw_ref<TangentBrowserView> view_;

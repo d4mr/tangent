@@ -250,6 +250,7 @@ class Fuzzer:
                     "target": {"profile_key": active_space["profile_key"],
                                "space_id": active_space_id,
                                "saved_id": row["saved_id"]},
+                    "before_saved_id": None,
                     "favorite": favorite,
                 })]
 
@@ -351,6 +352,7 @@ class Fuzzer:
                 if tabs:
                     actions.append(ev({"type": "tab_favorite_set",
                                        "target": rng.choice(tabs),
+                                       "before_saved_id": None,
                                        "favorite": rng.random() < 0.5}))
         return actions
 

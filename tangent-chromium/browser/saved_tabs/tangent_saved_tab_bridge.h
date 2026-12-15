@@ -244,7 +244,8 @@ class TangentSavedTabBridge final
   bool SetFavorite(const base::Uuid& space_id,
                    const std::string& space_name,
                    const base::Uuid& saved_id,
-                   bool favorite);
+                   bool favorite,
+                   std::optional<InsertBefore> before = std::nullopt);
 
   // Both mutators return true only when the model shows their effect; a
   // disturbed SetFavorite move is replayed before reporting failure.

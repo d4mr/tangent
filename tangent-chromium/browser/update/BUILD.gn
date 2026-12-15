@@ -1,0 +1,22 @@
+# Copyright 2026 The Tangent Authors
+#
+# Pure Sparkle updater policy (docs/releases.md). The AppKit bridge,
+# tangent_updater_mac.mm, compiles into //chrome/browser/ui via sources.gni and
+# depends on this target. Nothing here links Sparkle: the browser process
+# reaches it only through dlopen.
+
+source_set("policy") {
+  sources = [
+    "tangent_update_policy.cc",
+    "tangent_update_policy.h",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "tangent_update_policy_unittest.cc" ]
+  deps = [
+    ":policy",
+    "//testing/gtest",
+  ]
+}

@@ -1048,6 +1048,96 @@ fn carry_to(cx: &mut SecantDriver, from: &str, to: (f32, f32)) {
     }
 }
 
+fn durable_sources(state: &mut WindowState) {
+    seed(state);
+    let mut docs = saved_row(1, "Docs", 0);
+    docs.is_favorite = true;
+    let mut mail = saved_row(2, "Mail", 0);
+    mail.is_favorite = true;
+    mail.favorite_index = 1;
+    mail.tab_key = Some(key(1));
+    let mut notes = saved_row(3, "Notes", 0);
+    notes.tab_key = Some(key(2));
+    state.saved_tabs = vec![docs, mail, notes, saved_row(4, "Paper", 0)];
+}
+
+fn assert_sidebar_pair(events: &[String], left: &str, right: &str) {
+    let drops = saved_events(events, "sidebar_split_requested");
+    assert_eq!(drops.len(), 1, "{events:#?}");
+    let event: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
+    assert_eq!(event["space_id"], super::super::test_frame::SPACE.to_string());
+    for (index, id) in [left, right].iter().enumerate() {
+        let row = &event["targets"][index];
+        let field = if row["kind"] == "saved" { "saved_id" } else { "tab_id" };
+        assert_eq!(row["target"][field], *id, "{event}");
+    }
+    for kind in ["saved_tab_activated", "saved_tab_removed", "favorite_demoted", "saved_tab_moved_to_folder", "tab_selected"] {
+        assert!(saved_events(events, kind).is_empty(), "{events:#?}");
+    }
+}
+
+#[test]
+fn a_held_saved_or_favorite_row_splits_without_unsaving() {
+    for (from, onto, left, right) in [
+        ("Notes", "Paper", saved_uuid(3), saved_uuid(4)),
+        ("Paper", "Notes", saved_uuid(3), saved_uuid(4)),
+        ("Docs", "Notes", saved_uuid(1), saved_uuid(3)),
+        ("Notes", "Tab 3", saved_uuid(3), key(3).uuid().to_string()),
+    ] {
+        let mut cx = SecantDriver::mount_product(durable_sources);
+        let rest = bounds(&mut cx, Role::Tab, onto);
+        let at = carry_onto(&mut cx, from, onto);
+        cx.dwell(200);
+        let fraction = if from == "Paper" { 0.8 } else { 0.2 };
+        let x = rest[0] + (rest[2] - rest[0]) * fraction;
+        for _ in 0..3 {
+            cx.mouse(2, x, at.1, 0, 0, 1);
+        }
+        take_events();
+        cx.mouse(1, x, at.1, 0, 0, 1);
+        assert_sidebar_pair(&take_events(), &left, &right);
+    }
+}
+
+#[test]
+fn split_picker_pairs_a_favorite_with_an_unloaded_saved_row_without_any_today_tabs() {
+    fn only_saved(state: &mut WindowState) {
+        durable_sources(state);
+        state.tabs.retain(|tab| tab.key == key(1) || tab.key == key(2));
+        state.active_tab_id = Some(key(1));
+    }
+    let mut cx = SecantDriver::mount_product(only_saved);
+    cx.command(Command::AddSplitView);
+    let rows = labels(&mut cx, Role::ListItem);
+    assert_eq!(rows, ["Docs", "Notes", "Paper"]);
+    type_text(&mut cx, "paper");
+    take_events();
+    cx.key(&Keystroke::parse("enter"));
+    assert_sidebar_pair(&take_events(), &saved_uuid(2), &saved_uuid(4));
+}
+
+#[test]
+fn a_page_edge_drop_accepts_saved_tabs_and_favorites_on_either_side() {
+    for (from, active, fraction, left, right) in [
+        ("Docs", 1, 0.2, saved_uuid(1), saved_uuid(2)),
+        ("Paper", 2, 0.8, saved_uuid(3), saved_uuid(4)),
+        ("Docs", 0, 0.8, key(0).uuid().to_string(), saved_uuid(1)),
+    ] {
+        let mut cx = SecantDriver::mount_product(durable_sources);
+        match active {
+            1 => cx.host(|state| state.active_tab_id = Some(key(1))),
+            2 => cx.host(|state| state.active_tab_id = Some(key(2))),
+            _ => {}
+        }
+        let (x, y, w, h) = cx.read(|state| state.page_rect());
+        let at = (x as f32 + w as f32 * fraction, y as f32 + h as f32 / 2.);
+        carry_to(&mut cx, from, at);
+        take_events();
+        cx.mouse(1, at.0, at.1, 0, 0, 1);
+        assert_sidebar_pair(&take_events(), &left, &right);
+    }
+}
+
 #[test]
 fn a_split_preview_follows_the_pointer_then_retracts_without_a_drop() {
     let mut cx = SecantDriver::mount_product(seed);

@@ -23,7 +23,7 @@ const INK: Paint = Paint::Rgba([0.055, 0.067, 0.13, 1.0]);
 
 thread_local! {
     static SKY: Option<Bitmap> = Bitmap::from_png(include_bytes!("../../assets/onboarding/night-sky.png")).ok();
-    static MARK: Icon = Icon::from_svg(include_str!("../../assets/onboarding/mark.svg")).expect("Tangent mark");
+    pub(super) static MARK: Icon = Icon::from_svg(include_str!("../../assets/onboarding/mark.svg")).expect("Tangent mark");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,7 +136,7 @@ fn quiet_button(control: El, radius: f32) -> El {
         .pressed(|s| s.fill(Paint::white(0.07)))
 }
 
-fn ghost_button(control: El, radius: f32) -> El {
+pub(super) fn ghost_button(control: El, radius: f32) -> El {
     control
         .radius(radius)
         .squircle()

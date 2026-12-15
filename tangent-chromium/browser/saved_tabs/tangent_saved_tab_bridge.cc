@@ -523,10 +523,12 @@ bool TangentSavedTabBridge::DemoteFavoriteInstance(const base::Uuid& tab_id) {
   return true;
 }
 
-bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
-                                        const std::string& space_name,
-                                        const base::Uuid& saved_id,
-                                        bool favorite) {
+bool TangentSavedTabBridge::SetFavorite(
+    const base::Uuid& space_id,
+    const std::string& space_name,
+    const base::Uuid& saved_id,
+    bool favorite,
+    std::optional<InsertBefore> before) {
   bool is_favorite = false;
   const bookmarks::BookmarkNode* node =
       NodeForSavedId(space_id, saved_id, &is_favorite);
@@ -534,12 +536,26 @@ bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
     return false;
   }
   if (is_favorite == favorite) {
-    return true;
+    return !before;
   }
-  const bookmarks::BookmarkNode* target =
-      favorite ? EnsureFavoritesFolder()
-               : EnsureSpaceFolder(space_id, space_name);
-  if (!target) {
+  // A named sibling must already exist in Favorites. Refuse a stale drop
+  // without creating a folder or silently changing it to an append.
+  if (before && !favorite) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* target = nullptr;
+  if (before) {
+    const FolderLookup favorites = LookupFavoritesFolder();
+    if (favorites.state != LookupState::kFound) {
+      return false;
+    }
+    target = favorites.node;
+  } else {
+    target = favorite ? EnsureFavoritesFolder()
+                      : EnsureSpaceFolder(space_id, space_name);
+  }
+  const auto insertion = target ? InsertionIndex(target, before) : std::nullopt;
+  if (!insertion) {
     return false;
   }
   const bookmarks::BookmarkNode* source_parent = node->parent();
@@ -551,11 +567,11 @@ bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
   // One atomic, observed, synced move. Membership is the only favorite
   // authority; destination child order is the only favorite order.
   base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
-  model_->Move(node, target, target->children().size());
+  model_->Move(node, target, *insertion);
   // The receipt is the node's own placement, read from the model. It must
   // not go through the published projection (RowForSavedId), which is
   // withheld while any external bookmark transaction is pending.
-  if (node->parent() == target) {
+  if (node->parent() == target && target->GetIndexOf(node) == insertion) {
     return true;
   }
   // A synchronous BookmarkModel observer disturbed the placement: replay the

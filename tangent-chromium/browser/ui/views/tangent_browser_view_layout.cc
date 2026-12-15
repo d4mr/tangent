@@ -235,13 +235,15 @@ void TangentBrowserViewLayout::PlacePanes() {
     side_panel_sliding = remaining > 0 && shown_panel_w < target_panel_w;
   }
 
-  // On the first frame of a side-panel close slide, pre-widen a single-pane
-  // webpage once so Blink starts reflowing back to full width immediately while
-  // `SetIslandClipGpuiMac` reveals it smoothly at 120fps.
+  // One outer clip can reveal a single page without resizing Blink each
+  // frame. Internal edges (split panes or docked DevTools) must follow the
+  // same frame as their Secant borders and divider hit targets.
+  const bool single_page = placed.panes[1].page.IsEmpty() &&
+                           placed.panes[0].devtools.IsEmpty();
+  const bool clip_only_slide = single_page && side_panel_sliding;
   const bool pre_widen_single_pane =
-      side_panel_sliding && extensions->ConsumeSidePanelClosePreWiden() &&
-      placed.panes[1].page.IsEmpty() && placed.panes[0].devtools.IsEmpty();
-  const bool skip_pane_bounds = side_panel_sliding && !pre_widen_single_pane;
+      clip_only_slide && extensions->ConsumeSidePanelClosePreWiden();
+  const bool skip_pane_bounds = clip_only_slide && !pre_widen_single_pane;
 
   for (int pane = 0; pane < 2; ++pane) {
     if (skip_pane_bounds) {
@@ -342,8 +344,7 @@ void TangentBrowserViewLayout::PlacePanes() {
     }
     page_clip_ = page_clip;
     page_radius_ = placed.corner_radius;
-    single_page_ = placed.panes[1].page.IsEmpty() &&
-                   placed.panes[0].devtools.IsEmpty();
+    single_page_ = single_page;
     if (!single_page_) {
       preview_offset_ = 0;
     }

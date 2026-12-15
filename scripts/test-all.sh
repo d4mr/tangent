@@ -127,6 +127,7 @@ run_full_pyramid() {
     build_chromium_snapshot \
         chrome \
         unit_tests \
+        tangent_sync_unittests \
         tangent_browser_tests \
         tangent_workspace_state_fuzzer \
         tangent_gpui_event_router_fuzzer \
@@ -137,6 +138,10 @@ run_full_pyramid() {
     run_signin_surfaces_gate || return $?
     run_webkit_link_gate || return $?
 
+    run_test_binary tangent_sync_unittests --gtest_filter='*Tangent*' || return $?
+    PROTOC="$TANGENT_SNAPSHOT/protoc" run_npm "sync/service" run test:chromium || return $?
+    PROTOC="$TANGENT_SNAPSHOT/protoc" TANGENT_SYNC_TESTS="$TANGENT_SNAPSHOT/tangent_sync_unittests" \
+        run_npm "sync/service" run test:crypto || return $?
     run_semantic_checks || return $?
 
     local unit_filter parallel_filter serial_filter
@@ -236,9 +241,12 @@ run_self_test() {
         "rust-tests"
         "cdp-protocol-check"
         "agent-fuzz-smoke"
-        "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
+        "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
         "signin-surfaces-gate"
         "webkit-link-gate"
+        "run:tangent_sync_unittests"
+        "npm:sync/service:run test:chromium"
+        "npm:sync/service:run test:crypto"
         "semantic-checks"
         "run:unit_tests"
         "run:tangent_browser_tests"
@@ -256,12 +264,13 @@ run_self_test() {
 
     local mutation
     for mutation in \
+        "npm:sync/service:test" \
         "npm:release/crash-worker:test" \
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \
         "signin-surfaces-gate" \
         "webkit-link-gate" \
-        "build-snapshot:chrome unit_tests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
+        "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
         "semantic-checks" \
         "run:tangent_browser_tests:serial" \
         "run:tangent_gpui_event_router_fuzzer"; do
@@ -272,7 +281,7 @@ run_self_test() {
             return 1
         fi
     done
-    echo "PASS: full pyramid includes both Worker suites, the CDP protocol check, the sign-in and WebKit gates, and all fuzz smokes, and propagates their failures"
+    echo "PASS: full pyramid includes the release, crash and sync Worker suites, the CDP protocol check, the sign-in and WebKit gates, and all fuzz smokes, and propagates their failures"
 }
 
 if [ "${1:-}" = "--self-test" ]; then

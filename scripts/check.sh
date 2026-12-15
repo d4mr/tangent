@@ -21,6 +21,8 @@ python3 scripts/patch_series_test.py
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/point_chromium_tree_test.py
 python3 scripts/check_test_filter_test.py
+python3 -I tangent-chromium/packaging/stage_sparkle_test.py
+python3 scripts/check-release-manifest.py --self-test
 "$SCRIPT_DIR/test-all.sh" --self-test
 if [ "${1:-}" = --tools ]; then
     exit 0
@@ -84,6 +86,9 @@ python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/reset_tangent_state_test.py
 python3 scripts/run_tangent_test.py
 python3 scripts/check_signin_surfaces_absent_test.py
+if [[ "$(uname -s)" == Darwin ]]; then
+    "$SCRIPT_DIR/test-account-sheet.sh"
+fi
 # WebKit is reached by dlopen in the browser process only. This proves the
 # scanner can fail; test-all.sh runs it on the built binaries.
 "$SCRIPT_DIR/check-webkit-not-linked.sh" --self-test

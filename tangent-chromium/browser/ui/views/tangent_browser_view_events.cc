@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "base/task/bind_post_task.h"
@@ -36,6 +37,42 @@ using browser_view_internal::VisibleProfiles;
 using browser_view_internal::kDevToolsDockSides;
 
 namespace {
+
+std::vector<TangentContextMenus::TabMenuTarget> ParseSidebarTargets(
+    const std::string& space_id,
+    const base::ListValue& rows) {
+  std::vector<TangentContextMenus::TabMenuTarget> targets;
+  for (const base::Value& value : rows) {
+    const base::DictValue* row = value.GetIfDict();
+    const std::string* kind = row ? row->FindString("kind") : nullptr;
+    if (!kind) {
+      return {};
+    }
+    if (*kind == "live") {
+      auto target = ParseTabTarget(*row);
+      if (!target) {
+        return {};
+      }
+      targets.emplace_back(std::move(*target));
+    } else if (*kind == "saved") {
+      auto target = ParseSavedTarget(*row);
+      if (!target || target->space_id.value() != space_id) {
+        return {};
+      }
+      targets.emplace_back(std::move(*target));
+    } else {
+      return {};
+    }
+  }
+  return targets;
+}
+
+std::optional<workspace::SavedId> FavoriteAnchor(const InsertAnchor& anchor) {
+  if (!anchor.before) {
+    return std::nullopt;
+  }
+  return workspace::SavedId(anchor.before->AsLowercaseString());
+}
 
 base::RepeatingCallback<void(std::string_view)>& GpuiEventObserver() {
   static base::NoDestructor<base::RepeatingCallback<void(std::string_view)>>
@@ -534,8 +571,10 @@ void TangentBrowserView::OnEventSavedTabFavoriteChanged(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<bool> favorite = event.FindBool("favorite");
-  if (target && favorite.has_value()) {
-    saved_tabs_->SetFavorite(std::move(*target), *favorite);
+  const auto anchor = ParseInsertAnchor(event, "before_saved_id");
+  if (target && favorite && anchor && (*favorite || !anchor->before)) {
+    saved_tabs_->SetFavorite(std::move(*target), *favorite,
+                             FavoriteAnchor(*anchor));
   }
 }
 
@@ -1283,8 +1322,10 @@ void TangentBrowserView::OnEventTabReordered(const base::DictValue& event) {
 void TangentBrowserView::OnEventTabFavoriteSet(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   const std::optional<bool> favorite = event.FindBool("favorite");
-  if (target && favorite) {
-    HandleTabFavoriteSet(std::move(*target), *favorite);
+  const auto anchor = ParseInsertAnchor(event, "before_saved_id");
+  if (target && favorite && anchor && (*favorite || !anchor->before)) {
+    HandleTabFavoriteSet(std::move(*target), *favorite,
+                         FavoriteAnchor(*anchor));
   }
 }
 
@@ -1300,6 +1341,20 @@ void TangentBrowserView::OnEventTabContextRequested(
   }
 }
 
+void TangentBrowserView::OnEventSidebarSplitRequested(
+    const base::DictValue& event) {
+  const auto* space = event.FindString("space_id");
+  const auto* rows = event.FindList("targets");
+  if (!space || !base::Uuid::ParseLowercase(*space).is_valid() || !rows ||
+      rows->size() != 2) {
+    return;
+  }
+  const auto targets = ParseSidebarTargets(*space, *rows);
+  if (targets.size() == 2) {
+    context_menus_->OpenSidebarSplit(*space, targets);
+  }
+}
+
 void TangentBrowserView::OnEventMultiTabContextRequested(
     const base::DictValue& event) {
   const std::string* space_id = event.FindString("space_id");
@@ -1310,28 +1365,9 @@ void TangentBrowserView::OnEventMultiTabContextRequested(
     return;
   }
 
-  std::vector<TangentContextMenus::TabMenuTarget> targets;
-  for (const base::Value& value : *rows) {
-    const base::DictValue* row = value.GetIfDict();
-    const std::string* kind = row ? row->FindString("kind") : nullptr;
-    if (!kind) {
-      return;
-    }
-    if (*kind == "live") {
-      auto target = ParseTabTarget(*row);
-      if (!target) {
-        return;
-      }
-      targets.emplace_back(std::move(*target));
-    } else if (*kind == "saved") {
-      auto target = ParseSavedTarget(*row);
-      if (!target || target->space_id.value() != *space_id) {
-        return;
-      }
-      targets.emplace_back(std::move(*target));
-    } else {
-      return;
-    }
+  auto targets = ParseSidebarTargets(*space_id, *rows);
+  if (targets.empty()) {
+    return;
   }
   std::vector<workspace::TabTarget> below;
   for (const base::Value& value : *lower_rows) {
@@ -1511,6 +1547,26 @@ void TangentBrowserView::OnEventSplitOpenUrl(const base::DictValue& event) {
     LOG(ERROR) << "split_open_url: malformed event";
     return;
   }
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto live = service->Resolve(*target);
+  if (!live || service->DisplayedTabId(viewport_id()) != target->tab_id.value()) {
+    return;
+  }
+  const std::string space = ActiveSpaceIdString();
+  auto* bridge = TangentSavedTabBridge::GetForProfile(live.host->GetProfile());
+  const auto row = bridge ? bridge->RowForTabId(
+      base::Uuid::ParseLowercase(space),
+      base::Uuid::ParseLowercase(target->tab_id.value())) : std::nullopt;
+  if (row) {
+    // The palette always appends a typed partner on the right.
+    if (*side == workspace::SplitSide::kRight) {
+      context_menus_->OpenSavedPageSplit(
+          {target->profile_key, workspace::SpaceId(space),
+           workspace::SavedId(row->saved_id.AsLowercaseString())},
+          *target, ResolveTypedInput(*input));
+    }
+    return;
+  }
   HandleSplitOpenUrl(std::move(*target), *input, *side);
 }
 
@@ -1682,7 +1738,11 @@ void TangentBrowserView::OnEventExtensionPopupDismissed(
 
 void TangentBrowserView::OnEventExtensionSidePanelClosed(
     const base::DictValue&) {
-  extensions_->CloseSidePanel();
+  // Hiding a contextual panel also finishes a slide. Its document stays
+  // with the owning tab until that tab closes or another panel replaces it.
+  if (extensions_->has_side_panel()) {
+    extensions_->CloseSidePanel();
+  }
 }
 
 void TangentBrowserView::OnEventExtensionSidePanelResized(
@@ -1786,6 +1846,10 @@ void TangentBrowserView::OnEventBrowserSettingAction(
   const std::string* key = event.FindString("key");
   const std::string* value = event.FindString("value");
   if (!key || !settings_controller_) {
+    return;
+  }
+  if (*key == "tangent_account") {
+    account::Present();
     return;
   }
   settings_controller_->HandleSettingAction(*key, value ? *value : std::string());

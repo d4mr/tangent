@@ -1112,7 +1112,8 @@ public:
   // displayed-host-kind re-record -> one final publish. Failure leaves both
   // authorities unchanged and re-syncs the saved-row projection.
   void SetFavorite(SavedTarget target, TabId tab_id, bool favorite,
-                   FavoriteMutationCallback callback = {});
+                   FavoriteMutationCallback callback = {},
+                   std::optional<SavedId> before = std::nullopt);
   // Favorite → saved folder is one serialized intent. It shares SetFavorite's
   // live-host receipt but commits the durable row directly at the requested
   // placement rather than emitting a second command.

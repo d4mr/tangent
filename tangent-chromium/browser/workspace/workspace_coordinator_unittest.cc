@@ -2248,13 +2248,16 @@ TEST_F(WorkspaceCoordinatorTest,
       Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
                         FavoriteMutationOutcome value) { *out = value; },
-                     &outcome));
+                     &outcome),
+      SavedId("sibling"));
 
   EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
   EXPECT_EQ(favorites.calls, (std::vector<std::string>{
                                  "resolve", "prepare_favorites",
                                  "begin_suppression", "move_live_to_favorites",
                                  "move_row_to_favorites", "end_suppression"}));
+  ASSERT_TRUE(favorites.last_target_placement);
+  EXPECT_EQ(favorites.last_target_placement->before_saved_id, "sibling");
   EXPECT_TRUE(favorites.row_favorite);
   EXPECT_TRUE(favorites.live_favorite);
   EXPECT_TRUE(favorites.last_move_activated);

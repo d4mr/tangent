@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 
 #import <Carbon/Carbon.h>
@@ -1140,6 +1141,7 @@ bool LoadGpuiBridgeDylib() {
   // posted, so a window's creation never runs it re-entrantly.
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce([] {
+        tangent::account::Start(g_api.account_service());
         if (!TangentAgentSessions::GetInstance()->Start()) {
           LOG(ERROR) << "Tangent agent endpoint is not running";
         }

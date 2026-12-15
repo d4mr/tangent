@@ -83,7 +83,7 @@ index c71ffc1..4d0bf8c 100644
 +
  if (!is_android) {
    test("browser_tests") {
-@@ -4920,4 +4937,13 @@ test("unit_tests") {
+@@ -4920,4 +4937,14 @@ test("unit_tests") {
      "//chrome/browser/devtools:unit_tests",
      "//chrome/browser/diagnostics:unit_tests",
 +    "//components/saved_tab_groups:unit_tests",
@@ -93,6 +93,7 @@ index c71ffc1..4d0bf8c 100644
 +    "//tangent/browser/spaces:unit_tests",
 +    "//tangent/browser/surfaces:unit_tests",
 +    "//tangent/browser/ui/views:unit_tests",
++    "//tangent/browser/update:unit_tests",
 +    "//tangent/browser/workspace:unit_tests",
 +    "//tangent/browser/safe_browsing:unit_tests",
      "//chrome/browser/digital_credentials:unit_tests",

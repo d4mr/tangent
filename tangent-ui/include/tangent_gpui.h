@@ -1272,6 +1272,7 @@ typedef struct {
 /* The table's bindings: one per id it claims. Static data; no window needed.
  * Install each: strip its key from every other main-menu item, then give it
  * to the menu's own item for `command` or, failing that, a new item. */
+uint8_t tangent_gpui_account_service(void);
 uint32_t tangent_gpui_command_binding_count(void);
 bool tangent_gpui_command_binding_at(uint32_t index,
                                      TangentCommandBindingInfo* out);
@@ -1553,6 +1554,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_begin_saved_tab_rename) \
   X(window_open_palette) \
   X(window_close_palette) \
+  X(account_service) \
   X(command_binding_count) \
   X(command_binding_at) \
   X(window_onboarding_update) \

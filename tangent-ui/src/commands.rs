@@ -100,6 +100,33 @@ const VKEY_OEM_PLUS: u16 = 0xBB;
 /// The `-`/`_` key.
 const VKEY_OEM_MINUS: u16 = 0xBD;
 
+/// Only explicit builds offer the account service. A web page, extension
+/// or profile preference cannot redirect a sign-in to another operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServicePage {
+    Account,
+    Feedback,
+    Bug,
+    Feature,
+}
+
+impl ServicePage {
+    pub fn url(self) -> Option<String> {
+        let base = match option_env!("TANGENT_SERVICE_ORIGIN") {
+            Some("https://account.tangent.place") => "https://account.tangent.place",
+            Some("http://127.0.0.1:53613") if cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some() => "http://127.0.0.1:53613",
+            _ => return None,
+        };
+        let path = match self {
+            Self::Account | Self::Devices => "/",
+            Self::Feedback => "/feedback",
+            Self::Bug => "/bug",
+            Self::Feature => "/feature",
+        };
+        Some(format!("{base}{path}"))
+    }
+}
+
 /// Every Tangent command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -131,6 +158,7 @@ pub enum Command {
     // Sent to the host as an event.
     PictureInPicture,
     Settings,
+    Service(ServicePage),
     About,
     SurfaceGallery,
     DevLab,
@@ -228,6 +256,7 @@ pub enum WindowCommand {
     FocusOtherPane,
     ResetSplitRatio,
     Settings,
+    Service(ServicePage),
     About,
     SurfaceGallery,
     DevLab,
@@ -544,6 +573,30 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["settings"],
                 crate::icons::SETTINGS,
             ),
+        CommandRow::new(C::Service(ServicePage::Account)).palette(
+            c"Tangent Account",
+            "tangent account sign in sync devices",
+            &["tangent account", "sign in to tangent"],
+            crate::icons::USER_ROUND,
+        ),
+        CommandRow::new(C::Service(ServicePage::Feedback)).palette(
+            c"Send Feedback",
+            "feedback suggestions contact tangent",
+            &["send feedback", "feedback"],
+            crate::icons::CLIPBOARD,
+        ),
+        CommandRow::new(C::Service(ServicePage::Bug)).palette(
+            c"Report a Bug",
+            "report bug issue broken problem",
+            &["report a bug", "report bug", "bug report"],
+            crate::icons::SHIELD,
+        ),
+        CommandRow::new(C::Service(ServicePage::Feature)).palette(
+            c"Request a Feature",
+            "request a feature feature request idea suggestion",
+            &["request a feature", "feature request"],
+            crate::icons::PLUS,
+        ),
         CommandRow::new(C::About)
             .claims(&[COMMAND_IDC_ABOUT])
             .palette(
@@ -682,6 +735,7 @@ pub fn palette_commands(refuses_durable: bool) -> Vec<Command> {
     rows()
         .iter()
         .filter(|row| row.palette.is_some())
+        .filter(|row| !matches!(row.command, Command::Service(page) if page.url().is_none()))
         .filter(|row| !(refuses_durable && row.writes_durable))
         .map(|row| row.command)
         .collect()
@@ -714,6 +768,7 @@ impl Command {
             C::ResetSplitRatio => Route::Window(W::ResetSplitRatio),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             C::Settings => Route::Window(W::Settings),
+            C::Service(page) => Route::Window(W::Service(page)),
             C::About => Route::Window(W::About),
             C::SurfaceGallery => Route::Window(W::SurfaceGallery),
             C::DevLab => Route::Window(W::DevLab),
@@ -1097,6 +1152,33 @@ mod tests {
         for letter in 'a'..='z' {
             let typed = letter.to_string();
             assert_eq!(strong(&typed), None, "{typed:?} must navigate or search");
+        }
+    }
+
+    #[test]
+    fn service_pages_use_only_the_configured_origin_and_static_path() {
+        for (name, page, path) in [
+            ("tangent account", ServicePage::Account, "/"),
+            ("manage tangent devices", ServicePage::Devices, "/"),
+            ("feedback", ServicePage::Feedback, "/feedback"),
+            ("report a bug", ServicePage::Bug, "/bug"),
+            ("feature request", ServicePage::Feature, "/feature"),
+        ] {
+            let cmd = Command::Service(page);
+            assert!(cmd.strongly_matches(name) && cmd.matches(name));
+            assert!(
+                matches!(cmd.route(), Route::Window(WindowCommand::Service(target)) if target == page)
+            );
+            assert_eq!(palette_commands(false).contains(&cmd), page.url().is_some());
+            if let Some(url) = page.url() {
+                assert_eq!(
+                    url,
+                    format!(
+                        "{}{path}",
+                        option_env!("TANGENT_SERVICE_ORIGIN").unwrap_or_default()
+                    )
+                );
+            }
         }
     }
 

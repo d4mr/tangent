@@ -254,7 +254,7 @@ pub(crate) enum SplitButton {
 
 impl SplitButton {
     fn of(state: &WindowState) -> Self {
-        if state.split_shown().is_some() { Self::Menu } else { Self::Add { enabled: !state.split_partners().is_empty() } }
+        if state.split_shown().is_some() { Self::Menu } else { Self::Add { enabled: state.can_add_split() } }
     }
 
     fn label(self) -> &'static str {

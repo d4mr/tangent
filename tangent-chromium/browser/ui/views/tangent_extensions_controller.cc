@@ -17,6 +17,7 @@
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_system.h"
@@ -36,11 +37,18 @@
 namespace tangent {
 
 class TangentExtensionsController::SidePanelExtensionView
-    : public extensions::ExtensionView {
+    : public extensions::ExtensionView,
+      public content::WebContentsObserver {
  public:
-  SidePanelExtensionView(extensions::ExtensionViewHost* host,
-                         views::Widget* widget)
-      : host_(host), widget_(widget) {}
+  SidePanelExtensionView(TangentExtensionsController& controller,
+                         extensions::ExtensionViewHost* host,
+                         views::Widget* widget,
+                         content::WebContents* owner)
+      : controller_(controller), host_(host), widget_(widget) {
+    // Only contextual hosts have an owning page. Tear down the host before
+    // its Chromium tab delegate can outlive that page, even while hidden.
+    Observe(owner);
+  }
   ~SidePanelExtensionView() override = default;
 
   gfx::NativeView GetNativeView() override {
@@ -63,6 +71,9 @@ class TangentExtensionsController::SidePanelExtensionView
   void OnLoaded() override {}
 
  private:
+  void WebContentsDestroyed() override { controller_->CloseSidePanel(); }
+
+  const raw_ref<TangentExtensionsController> controller_;
   raw_ptr<extensions::ExtensionViewHost> host_;
   raw_ptr<views::Widget> widget_;
   views::UnhandledKeyboardEventHandler unhandled_keyboard_;
@@ -166,6 +177,7 @@ void TangentExtensionsController::CloseSidePanel() {
   side_panel_title_.clear();
   side_panel_icon_png_.clear();
   side_panel_profile_ = nullptr;
+  side_panel_hidden_ = false;
   side_panel_closing_ = false;
   side_panel_close_widened_ = false;
   if (was_open) {
@@ -237,6 +249,9 @@ void TangentExtensionsController::OpenSidePanel(
       tab_specific && active_contents
           ? tabs::TabInterface::MaybeGetFromContents(active_contents)
           : nullptr;
+  if (tab_specific && !tab_interface) {
+    return;
+  }
   std::unique_ptr<extensions::ExtensionViewHost> host =
       tab_interface
           ? extensions::ExtensionViewHostFactory::CreateSidePanelHost(
@@ -267,7 +282,8 @@ void TangentExtensionsController::OpenSidePanel(
   // Register our `ExtensionView` adapter before creating the renderer so
   // `ExtensionViewHost::LoadInitialURL` always has a valid native view.
   side_panel_ext_view_ = std::make_unique<SidePanelExtensionView>(
-      side_panel_host_.get(), view_->GetWidget());
+      *this, side_panel_host_.get(), view_->GetWidget(),
+      tab_specific ? active_contents : nullptr);
   side_panel_host_->set_view(side_panel_ext_view_.get());
   if (view_->gpui_handle_ && view_->GetWidget() &&
       side_panel_host_->host_contents()) {
@@ -311,6 +327,34 @@ void TangentExtensionsController::OpenSidePanel(
   view_->InvalidateLayout();
 }
 
+void TangentExtensionsController::SyncSidePanelVisibility() {
+  if (!side_panel_host_ || !side_panel_ext_view_ ||
+      !side_panel_ext_view_->web_contents() || side_panel_closing_) {
+    return;
+  }
+  // Match the committed page that received the action, independent of Peek
+  // and the hidden host browser's selection.
+  const DisplayContext display = CommittedDisplayContext(
+      BrowserForInterface(view_->browser()), view_->viewport_id_,
+      view_->ActiveSpaceIdString());
+  const bool hide = display.contents != side_panel_ext_view_->web_contents();
+  if (side_panel_hidden_ == hide) {
+    return;
+  }
+  side_panel_hidden_ = hide;
+  if (hide) {
+    RemoveExtensionSidePanelLayerGpuiMac(view_->gpui_handle_);
+    side_panel_host_->host_contents()->WasHidden();
+    WindowSetExtensionSidePanelGpuiMac(view_->gpui_handle_, {}, {}, {}, 0.0f);
+  } else {
+    side_panel_host_->host_contents()->WasShown();
+    WindowSetExtensionSidePanelGpuiMac(
+        view_->gpui_handle_, side_panel_extension_id_, side_panel_title_,
+        side_panel_icon_png_, static_cast<float>(side_panel_width_));
+  }
+  view_->InvalidateLayout();
+}
+
 void TangentExtensionsController::SyncActions() {
   if (!view_->gpui_handle_) {
     return;
@@ -321,6 +365,7 @@ void TangentExtensionsController::SyncActions() {
   // is null while the foreign profile is unloaded, and the window's own profile
   // for same-profile spaces.
   Profile* profile = view_->DisplayedProfile();
+  SyncSidePanelVisibility();
   ToolbarActionsModel* model =
       profile ? ToolbarActionsModel::Get(profile) : nullptr;
   if (!model) {
@@ -627,17 +672,16 @@ void TangentExtensionsController::RunAction(const base::DictValue& event) {
           extensions::SidePanelService::Get(profile)) {
     const extensions::api::side_panel::PanelOptions options =
         sp_service->GetOptions(*extension, tab_id);
-    const bool has_side_panel = options.enabled.value_or(false) &&
-                                options.path.has_value() &&
-                                !options.path->empty();
+    const bool available = options.enabled.value_or(false) &&
+                           options.path.has_value() && !options.path->empty();
     const bool wants_side_panel =
-        has_side_panel &&
+        available &&
         (show_action ==
              extensions::ExtensionAction::ShowAction::kToggleSidePanel ||
          sp_service->OpenSidePanelOnIconClick(extension->id()) || !wants_popup);
     if (wants_side_panel) {
       finish_without_popup();
-      if (side_panel_host_ && side_panel_extension_id_ == extension->id()) {
+      if (has_side_panel() && side_panel_extension_id_ == extension->id()) {
         if (side_panel_closing_ && view_->gpui_handle_) {
           side_panel_closing_ = false;
           WindowSetExtensionSidePanelGpuiMac(

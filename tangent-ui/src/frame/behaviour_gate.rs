@@ -1464,7 +1464,7 @@ fn selection_click(driver: &mut SecantDriver, name: &'static str, button: u32, b
 
 fn selected_rows(driver: &mut SecantDriver) -> Vec<String> {
     let model = driver.model();
-    model.saved.iter().map(|row| &row.entry).chain(&model.today)
+    model.favorites.iter().chain(model.saved.iter().map(|row| &row.entry)).chain(&model.today)
         .filter(|entry| entry.multi_selected)
         .map(|entry| entry.title.clone())
         .collect()
@@ -1538,6 +1538,32 @@ fn sidebar_selection_context_uses_visible_order_and_clears_outside() {
     selection_click(&mut driver, "Essay", 1, 0);
     assert!(selected_rows(&mut driver).is_empty());
     assert!(selection_events().iter().any(|event| event["type"] == "saved_tab_context_requested"));
+}
+
+#[test]
+fn sidebar_favorite_selection_uses_grid_order_and_stays_out_of_saved_ranges() {
+    let mut driver = SecantDriver::mount_product(sidebar_seed);
+    selection_events();
+    selection_click(&mut driver, "Mail", 0, 2);
+    selection_click(&mut driver, "Docs", 0, 8);
+    assert_eq!(selected_rows(&mut driver), ["Docs", "Mail"]);
+    assert!(selection_events().is_empty());
+    selection_click(&mut driver, "Mail", 1, 0);
+    let events = selection_events();
+    let menu = events.iter().find(|event| event["type"] == "multi_tab_context_requested").unwrap();
+    assert_eq!(menu["targets"].as_array().unwrap().len(), 2);
+    for (index, target) in menu["targets"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(target["kind"], "saved");
+        assert_eq!(target["target"]["saved_id"], Uuid::from_u128(0x1001 + index as u128).to_string());
+    }
+    selection_click(&mut driver, "Paper", 0, 2);
+    assert_eq!(selected_rows(&mut driver), ["Paper"]);
+    selection_click(&mut driver, "Docs", 0, 2);
+    selection_click(&mut driver, "Mail", 0, 8);
+    assert_eq!(selected_rows(&mut driver), ["Docs", "Mail"]);
+    assert!(!selection_events().iter().any(|event| event["type"] == "favorite_demoted"));
+    assert!(driver.key(&Keystroke::parse("escape")));
+    assert!(selected_rows(&mut driver).is_empty());
 }
 
 #[test]

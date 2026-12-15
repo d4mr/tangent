@@ -796,8 +796,9 @@ void TangentBrowserView::HandleTabMovedToSpace(workspace::TabTarget command,
   }
 }
 
-void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
-                                              bool favorite) {
+void TangentBrowserView::HandleTabFavoriteSet(
+    workspace::TabTarget command, bool favorite,
+    std::optional<workspace::SavedId> before) {
   const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
   if (!target || target.host->tab_strip_model()->GetIndexOfWebContents(
                      target.contents) == TabStripModel::kNoTab) {
@@ -861,7 +862,7 @@ void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
   }
   TangentWorkspaceService::GetInstance()->SetFavorite(
       std::move(saved), tab_uuid.AsLowercaseString(), favorite,
-      std::move(compensation));
+      std::move(compensation), std::move(before));
 }
 
 void TangentBrowserView::HandleTabReordered(

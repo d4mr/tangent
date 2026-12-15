@@ -6,6 +6,181 @@
 namespace tangent::presentation_test {
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedAndFavoritePairsOpenWithoutMovingEitherSource) {
+  for (bool favorite : {false, true}) {
+    SCOPED_TRACE(favorite);
+    const base::Uuid space = base::Uuid::GenerateRandomV4();
+    const auto id = space.AsLowercaseString();
+    Browser *host = AddBoundSpace(id);
+    ASSERT_TRUE(host);
+    const auto anchor = AddTab(host, true);
+    SelectSpace(id);
+    SelectTab(anchor);
+    const GURL first("https://first.example/");
+    const GURL second("https://second.example/");
+    const auto loaded = AddTab(host, false, first);
+    const auto unloaded = base::Uuid::GenerateRandomV4();
+    auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+    ASSERT_TRUE(bridge && bridge->ready());
+    const auto a = bridge->AddRow(space, "Test", first, u"One", std::nullopt,
+                                  base::Uuid::ParseLowercase(loaded));
+    const auto b = bridge->AddRow(space, "Test", second, u"Two", std::nullopt,
+                                  unloaded);
+    ASSERT_TRUE(a && b);
+    const auto left = SavedTarget(id, a->AsLowercaseString());
+    const auto right = SavedTarget(id, b->AsLowercaseString());
+    if (favorite) {
+      base::test::TestFuture<workspace::FavoriteMutationOutcome> moved;
+      service_->SetFavorite(left, loaded, true, moved.GetCallback());
+      ASSERT_EQ(moved.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+      ASSERT_TRUE(bridge->SetFavorite(space, "Test", *b, true));
+    }
+    const auto original = service_->Resolve(TabTarget(loaded));
+    ASSERT_TRUE(original);
+    const int before = host->tab_strip_model()->count();
+    TangentContextMenus menus(*view_);
+    ASSERT_FALSE(menus.BuildMultiTabMenu(id, {left, left}, {}));
+    auto menu = menus.BuildMultiTabMenu(id, {left, right}, {});
+    ASSERT_TRUE(menu);
+    size_t split = 0;
+    while (split < menu->GetItemCount() &&
+           menu->GetLabelAt(split) != u"Open in Split View") {
+      ++split;
+    }
+    ASSERT_LT(split, menu->GetItemCount());
+    ASSERT_TRUE(menu->IsEnabledAt(split));
+    service_->FailNextReplaceForTesting();
+    menu->ActivatedAt(split);
+    base::RunLoop().RunUntilIdle();
+    ExpectSingle(id, anchor, host);
+    EXPECT_EQ(host->tab_strip_model()->count(), before);
+
+    if (favorite) {
+      base::ListValue rows;
+      for (const auto& saved : {*a, *b}) {
+        base::DictValue row;
+        row.Set("kind", "saved");
+        row.Set("target", SavedTargetJson(id, saved.AsLowercaseString()));
+        rows.Append(std::move(row));
+      }
+      base::DictValue drop;
+      drop.Set("type", "sidebar_split_requested");
+      drop.Set("targets", std::move(rows));
+      drop.Set("space_id", base::Uuid::GenerateRandomV4().AsLowercaseString());
+      view_->OnGpuiEvent(EventJson(drop.Clone()));
+      base::RunLoop().RunUntilIdle();
+      EXPECT_EQ(host->tab_strip_model()->count(), before);
+      drop.Set("space_id", id);
+      view_->OnGpuiEvent(EventJson(std::move(drop)));
+    } else {
+      menu->ActivatedAt(split);
+    }
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(Record() && Record()->displayed);
+    const auto *shown = std::get_if<DisplayedSplit>(&*Record()->displayed);
+    ASSERT_TRUE(shown);
+    const auto one = shown->panes[0].tab_id.value();
+    const auto two = shown->panes[1].tab_id.value();
+    ASSERT_TRUE(ExpectSplit(id, one, two, two, host));
+    ASSERT_EQ(host->tab_strip_model()->count(), before + 2);
+    const auto pane_a = service_->Resolve(TabTarget(one));
+    const auto pane_b = service_->Resolve(TabTarget(two));
+    ASSERT_TRUE(pane_a && pane_b);
+    EXPECT_EQ(pane_a.contents->GetVisibleURL(), first);
+    EXPECT_EQ(pane_b.contents->GetVisibleURL(), second);
+    EXPECT_EQ(service_->Resolve(TabTarget(loaded)).contents, original.contents);
+    EXPECT_EQ(service_->Resolve(TabTarget(loaded)).host, original.host);
+    EXPECT_FALSE(service_->Resolve(TabTarget(unloaded.AsLowercaseString())));
+    const auto row_a = bridge->RowForSavedId(space, *a);
+    const auto row_b = bridge->RowForSavedId(space, *b);
+    ASSERT_TRUE(row_a && row_b);
+    EXPECT_EQ(row_a->is_favorite, favorite);
+    EXPECT_EQ(row_b->is_favorite, favorite);
+    EXPECT_EQ(row_a->tab_id.AsLowercaseString(), loaded);
+    EXPECT_EQ(row_b->tab_id, unloaded);
+    ExpectSystemInvariants();
+
+    // A delayed command cannot open a pair after a source disappears.
+    ASSERT_TRUE(bridge->RemoveRow(space, *b));
+    menu->ActivatedAt(split);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(host->tab_strip_model()->count(), before + 2);
+    ASSERT_TRUE(ExpectSplit(id, one, two, two, host));
+
+    // Typing a URL in “Split with…” on the loaded source follows the same
+    // copy policy, even when that page is owned by the Favorites host.
+    SelectTab(loaded);
+    base::DictValue typed;
+    typed.Set("type", "split_open_url");
+    typed.Set("target", TabTargetJson(loaded));
+    typed.Set("input", second.spec());
+    typed.Set("side", "right");
+    view_->OnGpuiEvent(EventJson(std::move(typed)));
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(Record() && Record()->displayed);
+    const auto *result = std::get_if<DisplayedSplit>(&*Record()->displayed);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(host->tab_strip_model()->count(), before + 4);
+    EXPECT_EQ(service_->Resolve(TabTarget(loaded)).contents, original.contents);
+    EXPECT_EQ(service_->Resolve(TabTarget(loaded)).host, original.host);
+    ExpectSystemInvariants();
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FavoriteDropsHonorTheChosenSibling) {
+  const base::Uuid space = base::Uuid::GenerateRandomV4();
+  const std::string space_id = space.AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const auto displayed = AddTab(host, true);
+  const auto incoming = AddTab(host, false);
+  SelectSpace(space_id);
+  SelectTab(displayed);
+  auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge && bridge->ready());
+  const auto anchor = bridge->AddRow(
+      space, "Test", GURL("https://anchor.example/"), u"Anchor", std::nullopt,
+      base::Uuid::GenerateRandomV4());
+  const auto saved = bridge->AddRow(
+      space, "Test", GURL("https://saved.example/"), u"Saved", std::nullopt,
+      base::Uuid::GenerateRandomV4());
+  ASSERT_TRUE(anchor && saved);
+  ASSERT_TRUE(bridge->SetFavorite(space, "Test", *anchor, true));
+
+  auto drop = [&](std::string type, base::DictValue target,
+                  const base::Uuid &before) {
+    base::DictValue event;
+    event.Set("type", std::move(type));
+    event.Set("target", std::move(target));
+    event.Set("favorite", true);
+    event.Set("before_saved_id", before.AsLowercaseString());
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+    base::RunLoop().RunUntilIdle();
+  };
+
+  // A stale target must leave the Today tab in its host with no saved row.
+  const auto tab = base::Uuid::ParseLowercase(incoming);
+  drop("tab_favorite_set", TabTargetJson(incoming), *saved);
+  EXPECT_FALSE(bridge->RowForTabId(space, tab));
+  ASSERT_NE(TangentTabId::FindInModel(host->tab_strip_model(), tab), nullptr);
+  ASSERT_EQ(1u, bridge->FavoriteRows().size());
+
+  drop("tab_favorite_set", TabTargetJson(incoming), *anchor);
+  const auto promoted = bridge->RowForTabId(space, tab);
+  ASSERT_TRUE(promoted && promoted->is_favorite);
+  drop("saved_tab_favorite_changed",
+       SavedTargetJson(space_id, saved->AsLowercaseString()),
+       promoted->saved_id);
+  const auto rows = bridge->FavoriteRows();
+  ASSERT_EQ(3u, rows.size());
+  EXPECT_EQ(*saved, rows[0].saved_id);
+  EXPECT_EQ(tab, rows[1].tab_id);
+  EXPECT_EQ(*anchor, rows[2].saved_id);
+  ExpectSingle(space_id, displayed, host);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        ExternalBookmarkFavoriteMoveRehomesSingleLiveInstance) {
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();

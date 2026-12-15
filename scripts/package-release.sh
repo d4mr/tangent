@@ -32,6 +32,13 @@ Required signing environment (checked at the signing transition, not before):
   TANGENT_SIGNING_IDENTITY          Developer ID Application identity
   TANGENT_NOTARY_KEYCHAIN_PROFILE  notarytool keychain profile
 
+Optional Sparkle 2 updater (docs/releases.md). All four or none; checked
+before the build:
+  TANGENT_SPARKLE_FRAMEWORK         operator-built Sparkle.framework (2.11.0)
+  TANGENT_SPARKLE_FRAMEWORK_SHA256  its verified tree digest (stage-sparkle.py digest)
+  TANGENT_SPARKLE_FEED_URL          HTTPS appcast URL for this channel
+  TANGENT_SPARKLE_PUBLIC_ED_KEY     base64 Ed25519 public key for this channel
+
 The architecture and channel are required because D5 and D6 are open
 decisions. The gateway never guesses them. Universal packaging and
 channel-customized bundle IDs are not enabled by an invocation flag; they need
@@ -164,6 +171,9 @@ required = {
 }
 
 for path in sorted(app.rglob("Info.plist")):
+    # Third-party bundles keep their own versions (docs/releases.md).
+    if "Sparkle.framework" in path.parts:
+        continue
     raw = path.read_bytes()
     data = plistlib.loads(raw)
     touched = False
@@ -211,6 +221,8 @@ app = Path(sys.argv[1])
 version, bundle_version = sys.argv[2:]
 checked = 0
 for path in sorted(app.rglob("Info.plist")):
+    if "Sparkle.framework" in path.parts:
+        continue
     data = plistlib.loads(path.read_bytes())
     for key, expected in (
         ("CFBundleShortVersionString", version),
@@ -279,19 +291,18 @@ from pathlib import Path
 
 path = Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
-old = (
-    "from signing.chromium_config import ChromiumCodeSignConfig\n"
-    "    config_class = ChromiumCodeSignConfig"
+import re
+
+anchor = re.compile(
+    r"(?m)^([ ]*)from signing\.chromium_config import ChromiumCodeSignConfig[ \t]*\n"
+    r"(?:[ \t]*\n)*\1config_class = ChromiumCodeSignConfig[ \t]*$"
 )
-new = (
-    "from signing.tangent_config import TangentCodeSignConfig\n"
-    "    config_class = TangentCodeSignConfig"
-)
-if old not in text:
-    raise SystemExit(
-        f"ERROR: {path} no longer has Chromium's expected config-factory anchor"
-    )
-path.write_text(text.replace(old, new, 1), encoding="utf-8")
+updated, count = anchor.subn(
+    r"\1from signing.tangent_config import TangentCodeSignConfig\n\1config_class = TangentCodeSignConfig", text)
+if count != 1:
+    raise SystemExit(f"ERROR: {path} expected one Chromium config anchor, found {count}")
+compile(updated, str(path), "exec")
+path.write_text(updated, encoding="utf-8")
 print("Installed TangentCodeSignConfig into the transaction-local signer")
 PY
 }
@@ -452,17 +463,13 @@ write_publication_notice() {
     cat >"$candidate_dir/PUBLICATION_REQUIRED.txt" <<'EOF'
 NOT PUBLISHED.
 
-This directory is a locally verified release candidate. This repository has
-not uploaded the DMG and has not written the manifest to the Worker's
-MANIFESTS KV.
-
-Publication requires a separately authorized operator transition:
-1. Upload the DMG to the exact immutable HTTPS URL in the candidate manifest.
-2. Resolve that URL and verify the remote byte count and SHA-256 receipt.
-3. Write the exact manifest to the matching MANIFESTS channel key.
-4. Fetch /updates/<channel>.json and verify channel, version, URL, size, and hash.
-
-Until all four external effects have receipts, no release has been published.
+The local candidate receipt is not a channel record. Before publication,
+verify the mounted app identity and increasing build, sign the final DMG
+and the XML with the channel key and prepare release.json per release/APPCAST.md.
+Upload the DMG only through node release/publisher.mjs publish. It must
+verify channel, version, URL, size, and hash, conditionally advance the
+private R2 channel record, and check the publicly served signed XML.
+Keep the previous channel unchanged if preflight fails.
 EOF
 }
 
@@ -475,8 +482,8 @@ verify_publication_notice() {
         || { fail "candidate notice does not say NOT PUBLISHED"; return 1; }
     grep -F "Upload the DMG" "$notice" >/dev/null \
         || { fail "candidate notice omits artifact upload"; return 1; }
-    grep -F "MANIFESTS channel key" "$notice" >/dev/null \
-        || { fail "candidate notice omits the manifest KV write"; return 1; }
+    grep -F "release/publisher.mjs publish" "$notice" >/dev/null \
+        || { fail "candidate notice omits the R2 publisher"; return 1; }
     grep -F "verify channel, version, URL, size, and hash" "$notice" >/dev/null \
         || { fail "candidate notice omits end-to-end publication verification"; return 1; }
 }
@@ -884,8 +891,11 @@ PY
     local fake_packaging="$test_root/packaging"
     mkdir -p "$fake_packaging/signing"
     cat >"$fake_packaging/signing/config_factory.py" <<'PY'
-from signing.chromium_config import ChromiumCodeSignConfig
+def get_class():
+    from signing.chromium_config import ChromiumCodeSignConfig
+
     config_class = ChromiumCodeSignConfig
+    return config_class
 PY
     install_signing_config "$fake_packaging" "$fake_source"
     grep -F "SELF_TEST_SOURCE_ROOT_SIGNING_CONFIG" \
@@ -1032,6 +1042,24 @@ esac
 
 check_gateway_preconditions "$SOURCE_ROOT"
 
+# Sparkle is opt-in and all-or-nothing; a half-configured updater never ships.
+STAGE_SPARKLE="$SOURCE_ROOT/tangent-chromium/packaging/stage-sparkle.py"
+SPARKLE_ENABLED=0
+if [ -n "${TANGENT_SPARKLE_FRAMEWORK:-}${TANGENT_SPARKLE_FRAMEWORK_SHA256:-}${TANGENT_SPARKLE_FEED_URL:-}${TANGENT_SPARKLE_PUBLIC_ED_KEY:-}" ]; then
+    for sparkle_var in TANGENT_SPARKLE_FRAMEWORK TANGENT_SPARKLE_FRAMEWORK_SHA256 \
+        TANGENT_SPARKLE_FEED_URL TANGENT_SPARKLE_PUBLIC_ED_KEY; do
+        if [ -z "${!sparkle_var:-}" ]; then
+            fail "Sparkle is all-or-nothing: $sparkle_var is unset (docs/releases.md)"
+            exit 2
+        fi
+    done
+    echo "==> Gate: operator-supplied Sparkle framework (before the build)"
+    python3 "$STAGE_SPARKLE" check-framework \
+        --framework "$TANGENT_SPARKLE_FRAMEWORK" \
+        --sha256 "$TANGENT_SPARKLE_FRAMEWORK_SHA256" --arch "$ARCH"
+    SPARKLE_ENABLED=1
+fi
+
 echo "==> Gate: built-tree branding and version authorities"
 run_source_authority_gates "$SOURCE_ROOT" "$SHIPPED_VERSION"
 VERSION="$(python3 "$SOURCE_ROOT/scripts/tangent-version.py")"
@@ -1151,7 +1179,22 @@ SIGNED_DIR="$TRANSACTION_DIR"
 ditto "$OUT_DIR/$APP_NAME" "$INPUT_DIR/$APP_NAME"
 ditto "$OUT_DIR/$PACKAGING_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 rm -f -- "$INPUT_DIR/$APP_NAME/Contents/Resources/THIS_IS_NOT_A_RELEASE.txt"
+if [ "$SPARKLE_ENABLED" -eq 1 ]; then
+    python3 "$STAGE_SPARKLE" stage \
+        --framework "$TANGENT_SPARKLE_FRAMEWORK" \
+        --sha256 "$TANGENT_SPARKLE_FRAMEWORK_SHA256" --arch "$ARCH" \
+        --app "$INPUT_DIR/$APP_NAME" \
+        --feed-url "$TANGENT_SPARKLE_FEED_URL" \
+        --public-ed-key "$TANGENT_SPARKLE_PUBLIC_ED_KEY" \
+        --channel "$CHANNEL"
+fi
 stamp_bundle_versions "$INPUT_DIR/$APP_NAME" "$VERSION" "$BUNDLE_VERSION"
+if [ "$SPARKLE_ENABLED" -eq 1 ]; then
+    # Receipt that the stamper left Sparkle's own version intact.
+    python3 "$STAGE_SPARKLE" verify --app "$INPUT_DIR/$APP_NAME" --arch "$ARCH"
+else
+    python3 "$STAGE_SPARKLE" verify --app "$INPUT_DIR/$APP_NAME" --expect-absent
+fi
 install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 verify_w6_layout "$INPUT_DIR/$APP_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 
@@ -1159,6 +1202,12 @@ echo "==> Sign: Developer ID (D1 gate)"
 require_signing_authority "$SOURCE_ROOT"
 export TANGENT_RELEASE_VERSION="$VERSION"
 export TANGENT_RELEASE_BUNDLE_VERSION="$BUNDLE_VERSION"
+if [ "$SPARKLE_ENABLED" -eq 1 ]; then
+    # Inside out: Sparkle's nested code is sealed before Chromium's signer
+    # signs the outer app, which seals the framework as-is.
+    python3 "$STAGE_SPARKLE" sign --app "$INPUT_DIR/$APP_NAME" \
+        --identity "$TANGENT_SIGNING_IDENTITY"
+fi
 "$INPUT_DIR/$PACKAGING_NAME/sign_chrome.py" \
     --input "$INPUT_DIR" \
     --output "$SIGNED_DIR" \
@@ -1212,6 +1261,11 @@ done < <(find "$OUTER_APP" -type f -name 'libtangent_ui.dylib' -print0)
 [ "${#SIGNED_DYLIBS[@]}" -eq 1 ] \
     || { fail "signed app must contain exactly one libtangent_ui.dylib"; exit 1; }
 codesign --verify --strict --verbose=2 "${SIGNED_DYLIBS[0]}"
+if [ "$SPARKLE_ENABLED" -eq 1 ]; then
+    python3 "$STAGE_SPARKLE" verify --app "$OUTER_APP" --signed --arch "$ARCH"
+else
+    python3 "$STAGE_SPARKLE" verify --app "$OUTER_APP" --expect-absent
+fi
 
 cleanup_dmg_mount
 
@@ -1224,7 +1278,7 @@ validate_candidate_manifest \
 
 python3 - "$SIGNED_DIR/RELEASE_RECEIPT.json" "$VERSION" "$BUNDLE_VERSION" \
     "$ARCH" "$CHANNEL" "$SHIPPED_VERSION" "$SOURCE_ROOT" \
-    "$PIPELINE_ROOT" <<'PY'
+    "$PIPELINE_ROOT" "$SPARKLE_ENABLED" <<'PY'
 import json
 import subprocess
 import sys
@@ -1239,6 +1293,7 @@ path = Path(sys.argv[1])
     shipped_version,
     source_root,
     pipeline_root,
+    sparkle_enabled,
 ) = sys.argv[2:]
 def commit(root):
     return subprocess.run(
@@ -1255,6 +1310,7 @@ path.write_text(json.dumps({
     "test_receipt": "scripts/test-all.sh passed",
     "source_commit": commit(source_root),
     "pipeline_commit": commit(pipeline_root),
+    "sparkle_enabled": sparkle_enabled == "1",
 }, indent=2) + "\n")
 PY
 
@@ -1272,6 +1328,6 @@ TRANSACTION_DIR=""
 trap - EXIT INT TERM
 
 echo "CANDIDATE READY: Tangent $VERSION (CFBundleVersion $BUNDLE_VERSION)"
-echo "NOT PUBLISHED: no artifact upload or MANIFESTS KV write was performed."
+echo "NOT PUBLISHED: no artifact upload or R2 channel write was performed."
 echo "Candidate directory: $CANDIDATE_DIR"
 echo "Required external transition: $CANDIDATE_DIR/PUBLICATION_REQUIRED.txt"

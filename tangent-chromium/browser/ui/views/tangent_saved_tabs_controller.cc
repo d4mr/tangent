@@ -349,8 +349,9 @@ void TangentSavedTabsController::Unload(workspace::SavedTarget target) {
       target.profile_key, workspace::TabId(tab_id.AsLowercaseString())});
 }
 
-void TangentSavedTabsController::SetFavorite(workspace::SavedTarget target,
-                                             bool favorite) {
+void TangentSavedTabsController::SetFavorite(
+    workspace::SavedTarget target, bool favorite,
+    std::optional<workspace::SavedId> before) {
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
   if (!resolved) {
     return;
@@ -367,7 +368,8 @@ void TangentSavedTabsController::SetFavorite(workspace::SavedTarget target,
     return;
   }
   TangentWorkspaceService::GetInstance()->SetFavorite(
-      std::move(target), row->tab_id.AsLowercaseString(), favorite);
+      std::move(target), row->tab_id.AsLowercaseString(), favorite,
+      /*callback=*/{}, std::move(before));
 }
 
 void TangentSavedTabsController::CreateFolder(workspace::ProfileKey profile_key,

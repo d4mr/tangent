@@ -11,6 +11,16 @@ use super::*;
 use crate::commands::Command;
 use crate::host_event::{HostEvent, SplitSide};
 
+use crate::state::VisibleTab;
+
+/// A saved suggestion may have no live tab. Keep its durable identity
+/// through filtering, keyboard arming, and activation.
+#[derive(Clone)]
+enum TabSuggestion {
+    Open(crate::state::Tab),
+    Saved(crate::state::SavedTab),
+}
+
 /// What the palette asks of the root, drained by
 /// [`BrowserFrame::run_palette_events`].
 pub(super) enum PaletteEvent {
@@ -169,43 +179,56 @@ impl PaletteState {
     /// Open tabs matching the palette input, best-first. Prefix matches beat
     /// substring matches; title matches beat URL matches. Pure — recomputed at
     /// render and at submit.
-    fn palette_tab_suggestions(&self, input: &str) -> Vec<crate::state::Tab> {
+    fn palette_tab_suggestions(&self, input: &str) -> Vec<TabSuggestion> {
         const MAX_SUGGESTIONS: usize = 5;
         let query = input.trim().to_lowercase();
         let state = self.state.borrow();
-        // "Split with…": every tab the shown one can pair with, in list
-        // order, narrowed by what is typed.
-        if self.mode == PaletteMode::SplitWith {
-            return state
-                .split_partners()
-                .into_iter()
-                .filter(|tab| query.is_empty() || tab.title.to_lowercase().contains(&query) || tab.url.to_lowercase().contains(&query))
-                .cloned()
-                .collect();
-        }
         let Some(active_space_id) = state.active_space_id else {
             return Vec::new();
         };
-        // Nothing typed yet (⌘L still holds the page's own address): the
-        // window's other spaces' open tabs, each row saying which space.
-        if query.is_empty() || (self.mode == PaletteMode::Navigate && input == state.url_text) {
-            return state.other_spaces_tabs(MAX_SUGGESTIONS);
+        if self.mode == PaletteMode::SplitWith {
+            let matches = |title: &str, url: &str| {
+                query.is_empty() || title.to_lowercase().contains(&query) || url.to_lowercase().contains(&query)
+            };
+            let open = state.split_partners().into_iter()
+                .filter(|tab| matches(&tab.title, &tab.url)).cloned().map(TabSuggestion::Open);
+            let saved = state.saved_split_partners().into_iter()
+                .filter(|row| matches(&row.title, &row.url)).cloned().map(TabSuggestion::Saved);
+            return open.chain(saved).collect();
         }
-        // A typed query searches the active space's tabs.
-        tabs_matching(state.today_tabs(active_space_id), &query, MAX_SUGGESTIONS)
+        let tabs = if query.is_empty() || (self.mode == PaletteMode::Navigate && input == state.url_text) {
+            state.other_spaces_tabs(MAX_SUGGESTIONS)
+        } else {
+            tabs_matching(state.today_tabs(active_space_id), &query, MAX_SUGGESTIONS)
+        };
+        tabs.into_iter().map(TabSuggestion::Open).collect()
     }
 
-    /// Switch to a suggested tab, through the root when it lives in another
-    /// space.
-    fn choose_tab(&mut self, tab: &crate::state::Tab) {
-        let target = tab.key.clone();
+    fn choose_tab(&mut self, tab: &TabSuggestion) {
         if self.mode == PaletteMode::SplitWith {
-            // The chosen tab joins the shown one as the trailing pane.
-            self.bridge.emit(HostEvent::SplitCreate { target, side: Some(SplitSide::Right), place_at_target: false });
-        } else if self.state.borrow().active_space_id == Some(tab.space_id) {
-            self.bridge.emit(HostEvent::TabSelected { target });
-        } else {
-            self.events.push(PaletteEvent::SwitchToTab { space: tab.space_id, target });
+            let partner = match tab {
+                TabSuggestion::Open(tab) => VisibleTab::Live(tab.key.clone()),
+                TabSuggestion::Saved(row) => VisibleTab::Saved(row.key()),
+            };
+            let state = self.state.borrow();
+            if let Some(anchor) = state.split_anchor_entry() {
+                let event = match (&anchor, &partner) {
+                    (VisibleTab::Live(_), VisibleTab::Live(target)) => Some(HostEvent::SplitCreate {
+                        target: target.clone(), side: Some(SplitSide::Right), place_at_target: false,
+                    }),
+                    _ => state.sidebar_split_event(&anchor, &partner),
+                };
+                if let Some(event) = event {
+                    self.bridge.emit(event);
+                }
+            }
+        } else if let TabSuggestion::Open(tab) = tab {
+            let target = tab.key.clone();
+            if self.state.borrow().active_space_id == Some(tab.space_id) {
+                self.bridge.emit(HostEvent::TabSelected { target });
+            } else {
+                self.events.push(PaletteEvent::SwitchToTab { space: tab.space_id, target });
+            }
         }
         self.close();
     }
@@ -286,7 +309,7 @@ impl PaletteState {
         }
         let state = self.state.borrow();
         // A split command is offered only where it would act.
-        let (can_split, in_split) = (!state.split_partners().is_empty(), state.split_shown().is_some());
+        let (can_split, in_split) = (state.can_add_split(), state.split_shown().is_some());
         // Reset only when the panes are not already equal (the host's ratio).
         let uneven = in_split && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
         crate::commands::palette_commands(state.seal.refuses_durable())
@@ -475,6 +498,12 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::DeveloperTools => Glyph::Code,
         Command::PictureInPicture => Glyph::PictureInPicture,
         Command::Settings => Glyph::Cog,
+        Command::Service(page) => match page {
+            crate::commands::ServicePage::Account => Glyph::UserRound,
+            crate::commands::ServicePage::Feedback => Glyph::Clipboard,
+            crate::commands::ServicePage::Bug => Glyph::TriangleAlert,
+            crate::commands::ServicePage::Feature => Glyph::Bolt,
+        },
         Command::About => Glyph::Info,
         Command::SurfaceGallery => Glyph::Grid,
         Command::DevLab => Glyph::Sliders,
@@ -515,8 +544,17 @@ impl PaletteState {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        let mut rows: Vec<PaletteRowFact> =
-            self.palette_tab_suggestions(&input).into_iter().map(|tab| tab_row(tab, &spaces, active_space)).collect();
+        let mut rows: Vec<PaletteRowFact> = self.palette_tab_suggestions(&input).into_iter().map(|tab| match tab {
+            TabSuggestion::Open(tab) => tab_row(tab, &spaces, active_space),
+            TabSuggestion::Saved(row) => PaletteRowFact {
+                kind: PaletteRowKind::Tab,
+                detail: Some(if row.is_favorite { "Favorites" } else { "Saved" }.into()),
+                favicon: self.state.borrow().saved_favicon(&row),
+                title: row.title,
+                shortcut: None,
+                glyph: None,
+            },
+        }).collect();
         rows.extend(self.host_suggestions().iter().map(suggestion_row));
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
         rows.extend(self.filtered_commands(&input).into_iter().map(|command| {

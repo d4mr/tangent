@@ -56,7 +56,9 @@
 #include "base/test/test_future.h"
 #include "base/test/run_until.h"
 #include "base/uuid.h"
+#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
@@ -814,14 +816,14 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
-// The extension popup's page: the open action popup's WebContents, if any.
-content::WebContents* ExtensionPopupPage(Profile* profile,
-                                         const extensions::ExtensionId& id) {
+content::WebContents* ExtensionViewPage(
+    Profile* profile,
+    const extensions::ExtensionId& id,
+    extensions::mojom::ViewType type = extensions::mojom::ViewType::kExtensionPopup) {
   for (content::RenderFrameHost* frame :
        extensions::ProcessManager::Get(profile)
            ->GetRenderFrameHostsForExtension(id)) {
-    if (extensions::GetViewType(frame) ==
-        extensions::mojom::ViewType::kExtensionPopup) {
+    if (extensions::GetViewType(frame) == type) {
       return content::WebContents::FromRenderFrameHost(frame);
     }
   }
@@ -889,7 +891,9 @@ SandwichIndexes SandwichOrder(NSView* content) {
 }
 
 // Extension actions need a committed, displayed tab in the owning profile.
-void ShowExtensionTestPage(TangentBrowserView* view, Profile* profile) {
+void ShowExtensionTestPage(TangentBrowserView* view,
+                           Profile* profile,
+                           std::vector<workspace::TabTarget>* test_tabs = nullptr) {
   view->InitializeWorkspaceViewportForTesting();
   ASSERT_TRUE(view->has_gpui_bridge());
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
@@ -906,6 +910,14 @@ void ShowExtensionTestPage(TangentBrowserView* view, Profile* profile) {
                           opened.GetCallback());
   const std::optional<workspace::TabTarget> tab = opened.Get();
   ASSERT_TRUE(tab);
+  if (test_tabs) {
+    test_tabs->push_back(*tab);
+    base::test::TestFuture<std::optional<workspace::TabTarget>> second;
+    service->OpenTabInSpace(space_id, GURL("data:text/html,<p>other</p>"),
+                            second.GetCallback());
+    ASSERT_TRUE(second.Get());
+    test_tabs->push_back(*second.Get());
+  }
   base::test::TestFuture<workspace::SelectionOutcome> space_selected;
   service->SelectSpace(view->viewport_id(), space_id,
                        space_selected.GetCallback());
@@ -916,14 +928,9 @@ void ShowExtensionTestPage(TangentBrowserView* view, Profile* profile) {
   ASSERT_TRUE(content::WaitForLoadStop(service->Resolve(*tab).contents));
 }
 
-IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
-                       ExtensionSidePanelDividerFollowsNativeDrag) {
-  auto* view = views::AsViewClass<TangentBrowserView>(
-      BrowserView::GetBrowserViewForBrowser(browser()));
-  ASSERT_TRUE(view);
-  Profile* profile = browser()->GetProfile();
-  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile));
-  extensions::TestExtensionDir dir;
+scoped_refptr<const extensions::Extension> LoadTestDrawer(
+    Profile* profile,
+    extensions::TestExtensionDir& dir) {
   dir.WriteManifest(R"({
     "name": "Test drawer",
     "version": "1",
@@ -933,12 +940,26 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     "side_panel": {"default_path": "drawer.html"}
   })");
   dir.WriteFile(FILE_PATH_LITERAL("drawer.html"), "<p>Panel</p>");
-  auto extension = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+  return extensions::ChromeTestExtensionLoader(profile).LoadExtension(
       dir.UnpackedPath());
+}
+
+std::string DrawerClick(const extensions::Extension& extension) {
+  return base::StrCat({R"({"type":"extension_action_clicked","id":")",
+                       extension.id(), R"("})"});
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionSidePanelDividerFollowsNativeDrag) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  Profile* profile = browser()->GetProfile();
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile));
+  extensions::TestExtensionDir dir;
+  auto extension = LoadTestDrawer(profile, dir);
   ASSERT_TRUE(extension);
-  const std::string click = base::StrCat(
-      {R"({"type":"extension_action_clicked","id":")", extension->id(),
-       R"("})"});
+  const std::string click = DrawerClick(*extension);
   view->OnGpuiEvent(click);
   auto* panels = view->extensions_controller();
   ASSERT_TRUE(panels->has_side_panel());
@@ -999,6 +1020,127 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   }));
 }
 
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionSidePanelSlideKeepsSplitPagesAligned) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  Profile* profile = browser()->GetProfile();
+  std::vector<workspace::TabTarget> tabs;
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile, &tabs));
+  auto* service = TangentWorkspaceService::GetInstance();
+  base::test::TestFuture<workspace::TabSelectionOutcome> split;
+  service->CreateSplit(view->viewport_id(), tabs[1], split.GetCallback());
+  ASSERT_EQ(split.Get(), workspace::TabSelectionOutcome::kSelected);
+  extensions::TestExtensionDir dir;
+  auto extension = LoadTestDrawer(profile, dir);
+  ASSERT_TRUE(extension);
+  auto* layout = view->GetTangentLayout();
+  auto* transplant = view->transplant_controller();
+  ASSERT_TRUE(transplant->pane_host_view(0));
+  ASSERT_TRUE(transplant->pane_host_view(1));
+  GpuiPageLayout frame;
+  frame.island = view->GetGpuiContentBounds();
+  ASSERT_GT(frame.island.width(), 320);
+  // Supply exact intermediate frames in both directions, independent of
+  // the display refresh rate or the test machine's animation settings.
+  for (bool closing : {false, true}) {
+    view->OnGpuiEvent(DrawerClick(*extension));
+    ASSERT_TRUE(view->extensions_controller()->has_side_panel());
+    ASSERT_EQ(view->extensions_controller()->is_side_panel_closing(), closing);
+    for (int step : {80, 160, 240}) {
+      const int shown = closing ? 320 - step : step;
+      const int width = (frame.island.width() - shown - 16) / 2;
+      for (int pane : {0, 1}) {
+        frame.panes[pane].page =
+            gfx::Rect(frame.island.x() + pane * (width + 8), frame.island.y(),
+                      width, frame.island.height());
+      }
+      layout->SetPageLayout(frame);
+      layout->PlacePanes();
+      for (int pane : {0, 1}) {
+        EXPECT_EQ(transplant->pane_host_view(pane)->bounds(),
+                  frame.panes[pane].page);
+      }
+    }
+  }
+  view->extensions_controller()->CloseSidePanel();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionSidePanelDefaultSurvivesInvokerClose) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  Profile* profile = browser()->GetProfile();
+  std::vector<workspace::TabTarget> tabs;
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile, &tabs));
+  auto* service = TangentWorkspaceService::GetInstance();
+  extensions::TestExtensionDir dir;
+  auto extension = LoadTestDrawer(profile, dir);
+  ASSERT_TRUE(extension);
+  auto* panels = view->extensions_controller();
+  const std::string click = DrawerClick(*extension);
+  view->OnGpuiEvent(click);
+  ASSERT_TRUE(panels->has_side_panel());
+  ASSERT_TRUE(service->CloseTab(tabs[0]));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service->DisplayedContents(view->viewport_id()) ==
+           service->Resolve(tabs[1]).contents;
+  }));
+  EXPECT_TRUE(panels->has_side_panel());
+  panels->CloseSidePanel();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       ExtensionSidePanelRespectsTabScope) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  Profile* profile = browser()->GetProfile();
+  std::vector<workspace::TabTarget> tabs;
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile, &tabs));
+  auto* service = TangentWorkspaceService::GetInstance();
+  extensions::TestExtensionDir dir;
+  auto extension = LoadTestDrawer(profile, dir);
+  ASSERT_TRUE(extension);
+  auto* panels = view->extensions_controller();
+  const std::string click = DrawerClick(*extension);
+  auto select = [&](int index) {
+    base::test::TestFuture<workspace::TabSelectionOutcome> selected;
+    service->SelectTab(view->viewport_id(), tabs[index], selected.GetCallback());
+    ASSERT_EQ(selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  };
+  ASSERT_NO_FATAL_FAILURE(select(1));
+
+  // A per-tab override can use the same path as the global panel.
+  extensions::api::side_panel::PanelOptions options;
+  options.tab_id = extensions::ExtensionTabUtil::GetTabId(
+      service->DisplayedContents(view->viewport_id()));
+  options.path = "drawer.html";
+  options.enabled = true;
+  extensions::SidePanelService::Get(profile)->SetOptions(*extension,
+                                                        std::move(options));
+  view->OnGpuiEvent(click);
+  ASSERT_TRUE(panels->has_side_panel());
+  auto panel_page = [&] {
+    return ExtensionViewPage(profile, extension->id(),
+                             extensions::mojom::ViewType::kExtensionSidePanel);
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return panel_page() != nullptr; }));
+  auto document = panel_page()->GetWeakPtr();
+  ASSERT_NO_FATAL_FAILURE(select(0));
+  EXPECT_FALSE(panels->has_side_panel());
+  view->OnGpuiEvent(R"({"type":"extension_side_panel_closed"})");
+  ASSERT_NO_FATAL_FAILURE(select(1));
+  ASSERT_TRUE(panels->has_side_panel());
+  ASSERT_TRUE(document);
+  EXPECT_EQ(document.get(), panel_page());
+  ASSERT_TRUE(service->CloseTab(tabs[1]));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !document; }));
+  EXPECT_FALSE(panels->has_side_panel());
+}
+
 // An extension action's popup is Tangent's floating panel: GPUI draws the glass
 // and places it, and the page shows in a layer above the GPUI chrome at that
 // place, in the window: never a Views bubble (which the strict audit refuses).
@@ -1041,7 +1183,7 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   view->OnGpuiEvent(click);
   content::WebContents* page = nullptr;
   ASSERT_TRUE(base::test::RunUntil([&] {
-    page = ExtensionPopupPage(profile, extension->id());
+    page = ExtensionViewPage(profile, extension->id());
     return page && FrameAboveTheChrome(page, window).size() ==
                        gfx::Size(240, 120);
   }));
@@ -1136,12 +1278,12 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     content::ExecuteScriptAsync(page, "window.close()");
     closed.Wait();
   }
-  EXPECT_EQ(ExtensionPopupPage(profile, extension->id()), nullptr);
+  EXPECT_EQ(ExtensionViewPage(profile, extension->id()), nullptr);
 
   // Opened again, GPUI's dismissal (a click outside it) closes it.
   view->OnGpuiEvent(click);
   ASSERT_TRUE(base::test::RunUntil([&] {
-    page = ExtensionPopupPage(profile, extension->id());
+    page = ExtensionViewPage(profile, extension->id());
     return page && !FrameAboveTheChrome(page, window).IsEmpty();
   }));
   {

@@ -1,10 +1,4 @@
-/**
- * Validate the JSON-Schema subset used by release/manifest.schema.json.
- *
- * This module is the shared validity gateway for both the offline publication
- * gate and the serving Worker. Rules required for a manifest to be safe to
- * serve belong here; publication-only policy remains in the offline gate.
- */
+/** Offline package receipt only. See candidate.schema.json. */
 export function validateSchema(value, schema, path = "$") {
   const problems = [];
   const problem = (message) => problems.push(`${path}: ${message}`);
