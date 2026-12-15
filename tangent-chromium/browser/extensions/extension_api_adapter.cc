@@ -12,6 +12,7 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
@@ -36,6 +37,7 @@
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/common/constants.h"
+#include "extensions/common/event_args.h"
 #include "tangent/browser/extensions/extension_refusal.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/extensions/space_proxy_metadata_cache.h"
@@ -105,8 +107,9 @@ void Broadcast(Profile* profile,
   if (!router) {
     return;
   }
-  auto event = std::make_unique<extensions::Event>(histogram, name,
-                                                   std::move(args), profile);
+  auto event = std::make_unique<extensions::Event>(
+      histogram, name, base::MakeRefCounted<extensions::EventArgs>(std::move(args)),
+      profile);
   event->user_gesture = extensions::EventRouter::UserGestureState::kNotEnabled;
   event->will_dispatch_callback = std::move(will_dispatch);
   router->BroadcastEvent(std::move(event));
@@ -510,14 +513,13 @@ class CommittedHostObserver final : public TabStripModelObserver {
       const TabStripSelectionChange& selection) override {
     ExtensionTopology::GetInstance()->EmitDiffs();
   }
-  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override {
+  void OnTabPinnedStateChanged(tabs::TabHandle tab) override {
     ExtensionTopology::GetInstance()->EmitDiffs();
   }
   void TabGroupedStateChanged(TabStripModel* tab_strip_model,
                               std::optional<tab_groups::TabGroupId> old_group,
                               std::optional<tab_groups::TabGroupId> new_group,
-                              tabs::TabInterface* tab,
-                              int index) override {
+                              tabs::TabHandle tab) override {
     ExtensionTopology::GetInstance()->EmitDiffs();
   }
   void OnSplitTabChanged(const SplitTabChange& change) override {

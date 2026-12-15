@@ -1,44 +1,50 @@
 diff --git a/android_webview/browser/aw_content_browser_client.cc b/android_webview/browser/aw_content_browser_client.cc
-index 13adf90..00a4579 100644
+index c3da103..641b7ba 100644
 --- a/android_webview/browser/aw_content_browser_client.cc
 +++ b/android_webview/browser/aw_content_browser_client.cc
-@@ -625,4 +625,6 @@ bool AwContentBrowserClient::CanCreateWindow(
+@@ -626,6 +626,8 @@ bool AwContentBrowserClient::CanCreateWindow(
+     const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
 +    bool is_form_submission,
 +    bool was_initiated_by_link_click,
      bool* no_javascript_access) {
    // We unconditionally allow popup windows at this stage and will give
+   // the embedder the opporunity to handle displaying of the popup in
 diff --git a/android_webview/browser/aw_content_browser_client.h b/android_webview/browser/aw_content_browser_client.h
-index 60e0e0b..36cfed3 100644
+index c165f33..b18c0a5 100644
 --- a/android_webview/browser/aw_content_browser_client.h
 +++ b/android_webview/browser/aw_content_browser_client.h
-@@ -131,4 +131,6 @@ class AwContentBrowserClient : public content::ContentBrowserClient {
+@@ -134,6 +134,8 @@ class AwContentBrowserClient : public content::ContentBrowserClient {
+                        const blink::mojom::WindowFeatures& features,
                         bool user_gesture,
                         bool opener_suppressed,
 +                       bool is_form_submission,
 +                       bool was_initiated_by_link_click,
                         bool* no_javascript_access) override;
    base::FilePath GetDefaultDownloadDirectory() override;
+   std::string GetDefaultDownloadName() override;
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index aa8b16f..55c67e8 100644
+index 3e90c02..d22dd56 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -368,4 +368,5 @@
+@@ -382,6 +382,7 @@
+ #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/network_service_instance.h"
  #include "content/public/browser/permission_controller.h"
 +#include "tangent/browser/tabs/peek_navigation.h"
  #include "content/public/browser/permission_descriptor_util.h"
  #include "content/public/browser/render_frame_host.h"
-@@ -914,34 +915,5 @@ bool IsIsolatedWebAppUrl(const GURL& url) {
+ #include "content/public/browser/render_process_host.h"
+@@ -962,35 +963,7 @@ bool IsIsolatedWebAppUrl(const GURL& url) {
+ }
  #endif
  
 -// Handles the rewriting of the new tab page URL based on group policy.
 -bool HandleNewTabPageLocationOverride(
 -    GURL* url,
 -    content::BrowserContext* browser_context) {
--  if (!url->SchemeIs(content::kChromeUIScheme) ||
--      url->host() != chrome::kChromeUINewTabHost) {
+-  if (!search::IsNewTabOrigin(*url)) {
 -    return false;
 -  }
 -
@@ -66,14 +72,18 @@ index aa8b16f..55c67e8 100644
 +// Tangent has no new tab page location override.
  
  #if !BUILDFLAG(IS_ANDROID)
-@@ -4446,4 +4418,6 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+ bool IsFileOrDirectoryPickerWithoutGestureAllowed(
+@@ -4603,6 +4576,8 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+     const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
 +    bool is_form_submission,
 +    bool was_initiated_by_link_click,
      bool* no_javascript_access) {
-   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-@@ -4466,4 +4440,10 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+   CHECK(opener, base::NotFatalUntil::M163);
+@@ -4628,6 +4603,12 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+     return false;
    }
  
 +  if (tangent::MaybeOpenPeekForNewWindow(
@@ -84,7 +94,9 @@ index aa8b16f..55c67e8 100644
 +
    // This block gives the Contextual Tasks feature the opportunity to intercept
    // tab creation in the event it doesn't go directly through the feature's
-@@ -5132,10 +5112,6 @@ bool ChromeContentBrowserClient::
+   // navigation throttle. When a new tab/window is created, it is done before
+@@ -5352,12 +5333,8 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
+ 
  void ChromeContentBrowserClient::BrowserURLHandlerCreated(
      BrowserURLHandler* handler) {
 -  // The group policy NTP URL handler must be registered before the other NTP
@@ -97,8 +109,10 @@ index aa8b16f..55c67e8 100644
 +  // removed origin and cannot be redirected to another surface.
    for (auto& part : extra_parts_) {
      part->BrowserURLHandlerCreated(handler);
-@@ -5151,7 +5127,5 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
-                           BrowserURLHandler::null_handler());
+   }
+@@ -5371,9 +5348,7 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
+   handler->AddHandlerPair(&chrome::android::HandleAndroidNativePageURL,
+                           &chrome::android::HandleAndroidNativePageURLReverse);
  #else   // BUILDFLAG(IS_ANDROID)
 -  // Handler to rewrite chrome://newtab for InstantExtended.
 -  handler->AddHandlerPair(&search::HandleNewTabURLRewrite,
@@ -106,83 +120,99 @@ index aa8b16f..55c67e8 100644
 +  // Tangent leaves chrome://newtab unresolved; no Chromium NTP exists.
  #endif  // BUILDFLAG(IS_ANDROID)
  
-@@ -5673,4 +5647,5 @@ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+   // chrome: & friends.
+@@ -5911,6 +5886,7 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
 +  tangent::MaybeAddPeekNavigationThrottle(registry);
  }
  
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
 diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h
-index 1c972e4..9dbdbb3 100644
+index 0c6a70d..984aa30 100644
 --- a/chrome/browser/chrome_content_browser_client.h
 +++ b/chrome/browser/chrome_content_browser_client.h
-@@ -506,4 +506,6 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+@@ -528,6 +528,8 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+                        const blink::mojom::WindowFeatures& features,
                         bool user_gesture,
                         bool opener_suppressed,
 +                       bool is_form_submission,
 +                       bool was_initiated_by_link_click,
                         bool* no_javascript_access) override;
    content::SpeechRecognitionManagerDelegate*
+   CreateSpeechRecognitionManagerDelegate() override;
 diff --git a/chromecast/browser/cast_content_browser_client.cc b/chromecast/browser/cast_content_browser_client.cc
-index f524682..4c72326 100644
+index 4e8775c..d47292a 100644
 --- a/chromecast/browser/cast_content_browser_client.cc
 +++ b/chromecast/browser/cast_content_browser_client.cc
-@@ -624,4 +624,6 @@ bool CastContentBrowserClient::CanCreateWindow(
+@@ -651,6 +651,8 @@ bool CastContentBrowserClient::CanCreateWindow(
+     const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
 +    bool is_form_submission,
 +    bool was_initiated_by_link_click,
      bool* no_javascript_access) {
    *no_javascript_access = true;
+ 
 diff --git a/chromecast/browser/cast_content_browser_client.h b/chromecast/browser/cast_content_browser_client.h
-index cecc449..4655ff1 100644
+index 7ebeb89..38a7b77 100644
 --- a/chromecast/browser/cast_content_browser_client.h
 +++ b/chromecast/browser/cast_content_browser_client.h
-@@ -204,4 +204,6 @@ class CastContentBrowserClient
+@@ -200,6 +200,8 @@ class CastContentBrowserClient
+                        const blink::mojom::WindowFeatures& features,
                         bool user_gesture,
                         bool opener_suppressed,
 +                       bool is_form_submission,
 +                       bool was_initiated_by_link_click,
                         bool* no_javascript_access) override;
    // New Mojo bindings should be added to
+   // cast_content_browser_client_receiver_bindings.cc, so that they go through
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 4109489..71052f4 100644
+index 9789fd0..4e0faa9 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10656,4 +10656,6 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11011,6 +11011,8 @@ void RenderFrameHostImpl::CreateNewWindow(
+           params->target_url, params->referrer.To<Referrer>(),
            params->frame_name, params->disposition, *params->features,
            effective_transient_activation_state, params->opener_suppressed,
 +          params->is_form_submission,
 +          params->was_initiated_by_link_click,
            &no_javascript_access);
  
+   // If this frame isn't allowed to create a window, return early (before we
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 9fdb8a4..deab8b7 100644
+index bf665ab..9270fc5 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -823,4 +823,6 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -837,6 +837,8 @@ bool ContentBrowserClient::CanCreateWindow(
+     const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
 +    bool is_form_submission,
 +    bool was_initiated_by_link_click,
      bool* no_javascript_access) {
    *no_javascript_access = false;
+   return true;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 6e73045..bf8d4c2 100644
+index de8fddb..b6272a3 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1285,4 +1285,6 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1308,6 +1308,8 @@ class CONTENT_EXPORT ContentBrowserClient {
+       const blink::mojom::WindowFeatures& features,
        bool user_gesture,
        bool opener_suppressed,
 +      bool is_form_submission,
 +      bool was_initiated_by_link_click,
        bool* no_javascript_access);
  
+   // Allows the embedder to return a delegate for the SpeechRecognitionManager.
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 8d7c579..b13cf5a 100644
+index 05d01ed..9bf0d3b 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -7120,4 +7120,7 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6677,6 +6677,9 @@ WebView* RenderFrameImpl::CreateNewWindow(
+   params->features = ConvertWebWindowFeaturesToMojoWindowFeatures(features);
  
    params->is_form_submission = request.IsFormSubmission();
 +  params->was_initiated_by_link_click =
@@ -190,25 +220,30 @@ index 8d7c579..b13cf5a 100644
 +      blink::mojom::RequestContextType::HYPERLINK;
    params->consumes_user_activation =
        GetWebFrame()->HasTransientUserActivation();
+   params->form_submission_post_data =
 diff --git a/content/web_test/browser/web_test_content_browser_client.cc b/content/web_test/browser/web_test_content_browser_client.cc
-index baf364d..9ea2e9a 100644
+index 7bcc5ab..6e5f968 100644
 --- a/content/web_test/browser/web_test_content_browser_client.cc
 +++ b/content/web_test/browser/web_test_content_browser_client.cc
-@@ -562,4 +562,6 @@ bool WebTestContentBrowserClient::CanCreateWindow(
+@@ -568,6 +568,8 @@ bool WebTestContentBrowserClient::CanCreateWindow(
+     const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
 +    bool is_form_submission,
 +    bool was_initiated_by_link_click,
      bool* no_javascript_access) {
    *no_javascript_access = false;
+ 
 diff --git a/content/web_test/browser/web_test_content_browser_client.h b/content/web_test/browser/web_test_content_browser_client.h
-index f50ea9f..64b6b50 100644
+index 7b1fc31..817ce6b 100644
 --- a/content/web_test/browser/web_test_content_browser_client.h
 +++ b/content/web_test/browser/web_test_content_browser_client.h
-@@ -103,4 +103,6 @@ class WebTestContentBrowserClient : public ShellContentBrowserClient {
+@@ -105,6 +105,8 @@ class WebTestContentBrowserClient : public ShellContentBrowserClient {
+                        const blink::mojom::WindowFeatures& features,
                         bool user_gesture,
                         bool opener_suppressed,
 +                       bool is_form_submission,
 +                       bool was_initiated_by_link_click,
                         bool* no_javascript_access) override;
    void RegisterBrowserInterfaceBindersForFrame(
+       RenderFrameHost* render_frame_host,

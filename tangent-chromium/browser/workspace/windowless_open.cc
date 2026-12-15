@@ -91,12 +91,12 @@ Browser* LiveHostFor(const OpenTarget& target) {
 
 bool IsTabDisposition(WindowOpenDisposition disposition) {
   switch (disposition) {
-    case WindowOpenDisposition::CURRENT_TAB:
-    case WindowOpenDisposition::SINGLETON_TAB:
-    case WindowOpenDisposition::SWITCH_TO_TAB:
-    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
-    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-    case WindowOpenDisposition::NEW_SPLIT_VIEW:
+    case ui::mojom::WindowOpenDisposition::kCurrentTab:
+    case ui::mojom::WindowOpenDisposition::kSingletonTab:
+    case ui::mojom::WindowOpenDisposition::kSwitchToTab:
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewSplitView:
       return true;
     default:
       return false;
@@ -175,17 +175,17 @@ base::WeakPtr<content::NavigationHandle> OpenInHost(NavigateParams* params,
                                                     const OpenTarget& target,
                                                     Browser* host) {
   const bool foreground =
-      params->disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+      params->disposition != ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
   const bool show_window =
       params->window_action == NavigateParams::WindowAction::kShowWindow;
   params->browser = host;
   params->initiating_profile = host->GetProfile();
-  if (params->disposition == WindowOpenDisposition::SWITCH_TO_TAB) {
-    params->disposition = WindowOpenDisposition::SINGLETON_TAB;
+  if (params->disposition == ui::mojom::WindowOpenDisposition::kSwitchToTab) {
+    params->disposition = ui::mojom::WindowOpenDisposition::kSingletonTab;
   }
-  if (params->disposition != WindowOpenDisposition::SINGLETON_TAB) {
+  if (params->disposition != ui::mojom::WindowOpenDisposition::kSingletonTab) {
     // A new tab, whatever was asked (a split is opened from the window).
-    params->disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    params->disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     params->tabstrip_add_types &= ~AddTabTypes::ADD_ACTIVE;
   }
   // The host's window is never shown; the viewport is, below.
@@ -445,7 +445,7 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
     NavigateParams* params) {
   CHECK(params);
   const bool new_window =
-      params->disposition == WindowOpenDisposition::NEW_WINDOW;
+      params->disposition == ui::mojom::WindowOpenDisposition::kNewWindow;
   CHECK(new_window || IsTabDisposition(params->disposition));
   Profile* profile = params->initiating_profile;
   const BrowserWindowInterface* named = params->browser;
@@ -469,7 +469,7 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
 
 bool IsWindowlessTabOpen(const NavigateParams& params,
                          bool window_can_open_tabs) {
-  if (params.disposition == WindowOpenDisposition::NEW_WINDOW) {
+  if (params.disposition == ui::mojom::WindowOpenDisposition::kNewWindow) {
     return params.initiating_profile &&
            !params.initiating_profile->IsOffTheRecord();
   }
@@ -481,8 +481,8 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
   }
   // Stock navigates the named Browser's own tab for these, even in a window
   // that holds no tab strip (a popup); only a new tab needs a tabbed window.
-  return params.disposition != WindowOpenDisposition::CURRENT_TAB &&
-         params.disposition != WindowOpenDisposition::SWITCH_TO_TAB &&
+  return params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab &&
+         params.disposition != ui::mojom::WindowOpenDisposition::kSwitchToTab &&
          !window_can_open_tabs;
 }
 

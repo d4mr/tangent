@@ -110,7 +110,7 @@ std::string CuratedIdFor(const char* slug) {
 }
 
 std::string CustomIdFor(TemplateURLID id) {
-  return "turl:" + base::NumberToString(id);
+  return "turl:" + base::NumberToString(id.value());
 }
 
 std::string EngineId(const TemplateURL& engine, TemplateURLService& service) {
@@ -440,9 +440,10 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
         service && base::StartsWith(value, "turl:")) {
       int64_t raw_id = 0;
       if (base::StringToInt64(value.substr(5), &raw_id)) {
+        const TemplateURLID id(raw_id);
         const TemplateURL* def = service->GetDefaultSearchProvider();
         for (TemplateURL* turl : service->GetTemplateURLs()) {
-          if (turl && turl->id() == raw_id && (!def || def->id() != raw_id)) {
+          if (turl && turl->id() == id && (!def || def->id() != id)) {
             service->Remove(turl);
             break;
           }

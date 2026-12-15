@@ -74,7 +74,7 @@ class ChipSettingsOpener : public ContentSettingBubbleModelDelegate {
     contents_->OpenURL(
         content::OpenURLParams(chrome::GetSettingsUrl(sub_page),
                                content::Referrer(),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                               ui::mojom::WindowOpenDisposition::kNewForegroundTab,
                                ui::PAGE_TRANSITION_LINK,
                                /*is_renderer_initiated=*/false),
         /*navigation_handle_callback=*/{});

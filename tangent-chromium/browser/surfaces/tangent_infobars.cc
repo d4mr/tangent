@@ -96,7 +96,7 @@ class InfoBarSurface : public SurfaceClient {
         }
         // A click with no modifiers: the stock link's disposition.
         Finish(self,
-               delegate.LinkClicked(WindowOpenDisposition::NEW_FOREGROUND_TAB));
+               delegate.LinkClicked(ui::mojom::WindowOpenDisposition::kNewForegroundTab));
         return true;
       case SurfaceAction::kDismiss:
         if (!facts.closeable) {

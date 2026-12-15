@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/memory/self_deleting.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -195,8 +196,9 @@ class ProtectedMediaReporter final
  public:
   ProtectedMediaReporter(
       content::RenderFrameHost& frame,
-      mojo::PendingReceiver<mojom::ProtectedMediaReporter> receiver)
-      : DocumentService(frame, std::move(receiver)) {}
+      mojo::PendingReceiver<mojom::ProtectedMediaReporter> receiver,
+      base::SelfDeletingPassKey key)
+      : DocumentService(frame, std::move(receiver), key) {}
 
   void KeySystemRefused(const std::string& key_system) override {
     content::RenderFrameHost& frame = render_frame_host();
@@ -210,13 +212,16 @@ class ProtectedMediaReporter final
     }
     ReportKeySystemRefused(contents, origin(), key_system);
   }
+
+ private:
+  ~ProtectedMediaReporter() override = default;
 };
 
 void BindReporter(
     content::RenderFrameHost* frame,
     mojo::PendingReceiver<mojom::ProtectedMediaReporter> receiver) {
   // Owns itself: DocumentService deletes it with the document or the pipe.
-  new ProtectedMediaReporter(*frame, std::move(receiver));
+  base::MakeSelfDeleting<ProtectedMediaReporter>(*frame, std::move(receiver));
 }
 
 }  // namespace

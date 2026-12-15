@@ -195,7 +195,6 @@ PermissionKind PermissionKindOf(permissions::RequestType type) {
     case RequestType::kMidiSysex:
       return PermissionKind::kMidiSysex;
     case RequestType::kStorageAccess:
-    case RequestType::kTopLevelStorageAccess:
       return PermissionKind::kStorageAccess;
     case RequestType::kWindowManagement:
       return PermissionKind::kWindowManagement;

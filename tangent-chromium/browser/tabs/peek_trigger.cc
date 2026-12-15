@@ -22,8 +22,8 @@ std::optional<std::string> PeekSiteKey(const GURL &url) {
 
 PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
   const bool supported_disposition =
-      evidence.disposition == WindowOpenDisposition::CURRENT_TAB ||
-      (evidence.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB &&
+      evidence.disposition == ui::mojom::WindowOpenDisposition::kCurrentTab ||
+      (evidence.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
        evidence.declarative_target_blank && !evidence.script_created_popup);
   if (!evidence.source_is_primary_main_frame ||
       !evidence.source_is_exact_displayed_favorite ||
@@ -47,7 +47,7 @@ PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
   // A foreground hyperlink asking for a separate context already expresses
   // the boundary. Keep even same-host links and redirect wrappers in Peek.
   // Only in-place navigation depends on the favorite's original site.
-  if (evidence.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB) {
+  if (evidence.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab) {
     return PeekTriggerDecision::kOpenPeek;
   }
   if (*row_site != *source_site) {

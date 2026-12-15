@@ -467,7 +467,7 @@ void TangentBrowserView::HandleSearchClipboardImage(const std::string& target) {
   }
 
   NavigateParams params(owner, search_url, ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.tabstrip_index = -1;
   params.tabstrip_add_types = AddTabTypes::ADD_ACTIVE;
   if (!post_data.empty()) {
@@ -750,9 +750,8 @@ void TangentBrowserView::OnTabChangedAt(tabs::TabInterface* tab,
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
-                                                 int index) {
-  BrowserView::OnTabPinnedStateChanged(tab, index);
+void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabHandle tab) {
+  BrowserView::OnTabPinnedStateChanged(tab);
   // Repopulate the pinned favicon grid the instant a tab's pin state flips,
   // even when pinning does not move it (which would not fire
   // OnTabStripModelChanged).

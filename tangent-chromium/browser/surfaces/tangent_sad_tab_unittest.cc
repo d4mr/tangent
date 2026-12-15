@@ -45,7 +45,7 @@ class OpenedURLs : public content::WebContentsDelegate {
   }
 
   GURL url;
-  WindowOpenDisposition disposition = WindowOpenDisposition::UNKNOWN;
+  WindowOpenDisposition disposition = ui::mojom::WindowOpenDisposition::kUnknown;
 };
 
 // SadTab words a crash as repeated when the previous sad tab was made less
@@ -172,7 +172,7 @@ TEST_F(TangentSadTabTest, TheLinkOpensChromiumsHelpPageInTheTab) {
   std::unique_ptr<SadTab> sad_tab = FirstCrash();
   EXPECT_TRUE(Answer(SurfaceAction::kFollowLink));
   EXPECT_EQ(opened.url, GURL(chrome::kCrashReasonURL));
-  EXPECT_EQ(opened.disposition, WindowOpenDisposition::CURRENT_TAB);
+  EXPECT_EQ(opened.disposition, ui::mojom::WindowOpenDisposition::kCurrentTab);
   sad_tab.reset();
   web_contents()->SetDelegate(nullptr);
 }

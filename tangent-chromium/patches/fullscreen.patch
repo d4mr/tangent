@@ -1,21 +1,26 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index 3bc40bc..8fc0646 100644
+index 5b0f5bb..3673979 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -38,4 +38,5 @@
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
  #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 +#include "tangent/browser/tabs/fullscreen_routing.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_tab_params.h"
-@@ -47,4 +48,6 @@
+ #include "chrome/browser/ui/exclusive_access/keyboard_lock_controller.h"
+@@ -48,6 +49,8 @@
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
  #include "chrome/browser/ui/tab_dialogs.h"
  #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
 +#include "tangent/browser/surfaces/tangent_repost_form.h"
 +#include "tangent/browser/tabs/split_link_routing.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -316,5 +319,9 @@ BrowserWebContentsDelegate::PreHandleKeyboardEvent(
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+@@ -389,7 +392,11 @@ BrowserWebContentsDelegate::PreHandleKeyboardEvent(
+   // Forward keyboard events to the manager for fullscreen / mouse lock. This
    // may consume the event (e.g., Esc exits fullscreen mode).
    // TODO(koz): Write a test for this http://crbug.com/40647724.
 -  if (exclusive_access_manager_->HandleUserKeyEvent(event)) {
@@ -26,32 +31,40 @@ index 3bc40bc..8fc0646 100644
 +       exclusive_access_manager_->HandleUserKeyEvent(event))) {
      return content::KeyboardEventProcessingResult::HANDLED;
    }
-@@ -549,4 +556,8 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+ 
+@@ -628,6 +635,10 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     return nullptr;
    }
  
 +  if (tangent::MaybeOpenLinkInSplit(source, params)) {
 +    return source;
 +  }
 +
-   // If the source is already split, navigate the other pane instead of
-   // creating a new tab. Return |source| so that WebContentsImpl::OpenURL()
-@@ -674,5 +685,6 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
-     bool* was_blocked) {
+   const bool is_popup =
+       source && blocked_content::ConsiderForPopupBlocking(
+                     popup_delegate->nav_params()->disposition);
+@@ -741,7 +752,8 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   }
+ 
    FullscreenController* fullscreen_controller =
 -      exclusive_access_manager_->fullscreen_controller();
 +      tangent::FullscreenAccessForPage(&*browser_, source, &*exclusive_access_manager_)
 +          ->fullscreen_controller();
  #if BUILDFLAG(IS_MAC)
    // On the Mac, the convention is to turn popups into new tabs when in browser
-@@ -924,4 +936,7 @@ bool BrowserWebContentsDelegate::ShouldFocusPageAfterCrash(
- void BrowserWebContentsDelegate::ShowRepostFormWarningDialog(
+   // fullscreen mode. Only worry about user-initiated fullscreen as showing a
+@@ -992,6 +1004,9 @@ bool BrowserWebContentsDelegate::ShouldFocusPageAfterCrash(
+ 
+ bool BrowserWebContentsDelegate::ShowRepostFormWarningDialog(
      content::WebContents* source) {
 +  if (tangent::surfaces::ShowRepostFormWarning(source)) {
-+    return;
++    return true;
 +  }
    TabModalConfirmDialog::Create(
        std::make_unique<RepostFormWarningController>(source), source);
-@@ -1192,5 +1207,8 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+   return true;
+@@ -1265,21 +1280,30 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+     return false;
    }
  
 -  return exclusive_access_manager_->fullscreen_controller()
@@ -61,7 +74,8 @@ index 3bc40bc..8fc0646 100644
 +      ->fullscreen_controller()
        ->CanEnterFullscreenModeForTab(requesting_frame);
  }
-@@ -1199,12 +1217,18 @@ void BrowserWebContentsDelegate::EnterFullscreenModeForTab(
+ 
+ void BrowserWebContentsDelegate::EnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame,
      const blink::mojom::FullscreenOptions& options) {
 -  exclusive_access_manager_->fullscreen_controller()->EnterFullscreenModeForTab(
@@ -84,7 +98,9 @@ index 3bc40bc..8fc0646 100644
 +      ->ExitFullscreenModeForTab(web_contents);
  }
  
-@@ -1218,11 +1242,13 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+@@ -1291,13 +1315,15 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+ 
  content::FullscreenState BrowserWebContentsDelegate::GetFullscreenState(
      const content::WebContents* web_contents) const {
 -  return exclusive_access_manager_->fullscreen_controller()->GetFullscreenState(
@@ -101,17 +117,43 @@ index 3bc40bc..8fc0646 100644
 +  if (tangent::IsFullscreenForPage(&*browser_, web_contents, *window_)) {
      return blink::mojom::DisplayMode::kFullscreen;
    }
+ 
+diff --git a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc b/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
+index e61cc60..289c863 100644
+--- a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
++++ b/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
+@@ -13,6 +13,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
++#include "tangent/browser/tabs/fullscreen_routing.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/views/exclusive_access/exclusive_access_bubble_views.h"
+@@ -201,7 +202,8 @@ void BrowserViewExclusiveAccessContext::OnExclusiveAccessUserInput() {
+ 
+ content::WebContents*
+ BrowserViewExclusiveAccessContext::GetWebContentsForExclusiveAccess() {
+-  return browser_view_->GetActiveWebContents();
++  return tangent::FullscreenPageForWindow(
++      browser_view_->browser(), browser_view_->GetActiveWebContents());
+ }
+ 
+ bool BrowserViewExclusiveAccessContext::CanUserEnterFullscreen() const {
 diff --git a/components/fullscreen_control/subtle_notification_view.cc b/components/fullscreen_control/subtle_notification_view.cc
 index 6bfda02..36fef3b 100644
 --- a/components/fullscreen_control/subtle_notification_view.cc
 +++ b/components/fullscreen_control/subtle_notification_view.cc
-@@ -22,4 +22,5 @@
+@@ -21,6 +21,7 @@
+ #include "ui/gfx/font_list.h"
  #include "ui/gfx/geometry/insets.h"
  #include "ui/views/accessibility/view_accessibility.h"
 +#include "ui/views/background.h"
  #include "ui/views/border.h"
  #include "ui/views/bubble/bubble_border.h"
-@@ -34,19 +35,14 @@ namespace {
+ #include "ui/views/controls/label.h"
+@@ -33,21 +34,16 @@ namespace {
+ // Space between the site info label.
  const int kMiddlePaddingPx = 30;
  
 -const int kOuterPaddingHorizPx = 40;
@@ -141,7 +183,9 @@ index 6bfda02..36fef3b 100644
 +constexpr SkColor kNoticeRim = SkColorSetARGB(0x33, 255, 255, 255);
  
  // Delimiter indicating there should be a segment displayed as a keyboard key.
-@@ -165,5 +161,11 @@ void SubtleNotificationView::InstructionView::AddTextSegment(
+ constexpr char16_t kKeyNameDelimiter[] = u"|";
+@@ -164,7 +160,13 @@ void SubtleNotificationView::InstructionView::AddTextSegment(
+     std::unique_ptr<views::View> key_image) {
    constexpr SkColor kForegroundColor = SK_ColorWHITE;
  
 +  if (!format_as_key && text.empty()) {
@@ -153,14 +197,17 @@ index 6bfda02..36fef3b 100644
 +  label->SetSubpixelRenderingEnabled(false);
    label->SetEnabledColor(kForegroundColor);
    label->SetBackgroundColor(GetSubtleNotificationBackgroundColor());
-@@ -180,5 +182,5 @@ void SubtleNotificationView::InstructionView::AddTextSegment(
+ 
+@@ -179,14 +181,16 @@ void SubtleNotificationView::InstructionView::AddTextSegment(
+       views::BoxLayout::Orientation::kHorizontal,
        gfx::Insets::VH(0, kKeyNamePaddingPx), kKeyNameImageSpacingPx);
    key_name_layout->set_minimum_cross_axis_size(
 -      label->GetPreferredSize({}).height() + kKeyNamePaddingPx * 2);
 +      label->GetPreferredSize({}).height() + 6);
    key->SetLayoutManager(std::move(key_name_layout));
    if (key_image)
-@@ -187,5 +189,7 @@ void SubtleNotificationView::InstructionView::AddTextSegment(
+     key->AddChildView(std::move(key_image));
+   key->AddChildViewRaw(label);
    // The key name has a border around it.
    std::unique_ptr<views::Border> border(views::CreateRoundedRectBorder(
 -      kKeyNameBorderPx, kKeyNameCornerRadius, kForegroundColor));
@@ -169,7 +216,9 @@ index 6bfda02..36fef3b 100644
 +      SkColorSetARGB(0x20, 255, 255, 255), kKeyNameCornerRadius));
    key->SetBorder(std::move(border));
    AddChildViewRaw(key);
-@@ -203,9 +207,7 @@ END_METADATA
+ }
+@@ -202,11 +206,9 @@ ADD_PROPERTY_METADATA(std::u16string, Text)
+ END_METADATA
  
  SubtleNotificationView::SubtleNotificationView() : instruction_view_(nullptr) {
 -  auto bubble_border = std::make_unique<views::BubbleBorder>(
@@ -182,3 +231,4 @@ index 6bfda02..36fef3b 100644
 +  SetBorder(views::CreateRoundedRectBorder(1, kNoticeRadius, kNoticeRim));
  
    instruction_view_ = new InstructionView(std::u16string());
+ 

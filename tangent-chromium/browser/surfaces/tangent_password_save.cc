@@ -23,6 +23,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/common/password_manager_ui.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/elide_url.h"
@@ -47,7 +48,7 @@ enum class Answer : uint64_t {
   kNever = 2,          // OnNeverForThisSiteClicked
   kNotNow = 3,         // OnNotNowClicked
   kNoThanks = 4,       // OnNoThanksClicked (an update's cancel)
-  kTrustedVault = 5,   // OnTrustedVaultUnlockClicked
+  kResolveError = 5,   // OnErrorResolutionClicked
 };
 
 bool OwnedState(State state) {
@@ -141,8 +142,8 @@ class PasswordSaveSurface : public SurfaceClient {
         case Answer::kNoThanks:
           controller_->OnNoThanksClicked();
           break;
-        case Answer::kTrustedVault:
-          controller_->OnTrustedVaultUnlockClicked();
+        case Answer::kResolveError:
+          controller_->OnErrorResolutionClicked();
           break;
       }
     }
@@ -187,11 +188,11 @@ class PasswordSaveSurface : public SurfaceClient {
                                std::move(label), prominent});
     };
 
-    if (base::FeatureList::IsEnabled(
-            password_manager::features::
-                kPasswordSaveInContextErrorResolution) &&
-        controller_->IsSavingBlockedByTrustedVaultError()) {
-      add(Answer::kTrustedVault, Label(IDS_CONTINUE), true);
+    const auto error = controller_->GetRecoverableErrorBlockingSaving();
+    if (error == password_manager::ActionableError::kTrustedVaultKeyNeeded &&
+        base::FeatureList::IsEnabled(
+            password_manager::features::kPasswordSaveInContextErrorResolution)) {
+      add(Answer::kResolveError, Label(IDS_CONTINUE), true);
     } else if (controller_->IsCurrentStateUpdate()) {
       add(Answer::kSave,
           Label(short_labels ? IDS_PASSWORD_MANAGER_SHORT_UPDATE_BUTTON

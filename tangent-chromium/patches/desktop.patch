@@ -1,25 +1,30 @@
 diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
-index 455cbfb..ffb4e40 100644
+index 9ed7c7c..e686c4c 100644
 --- a/chrome/browser/chrome_browser_interface_binders.cc
 +++ b/chrome/browser/chrome_browser_interface_binders.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/chrome_browser_interface_binders.h"
  
 +#include "tangent/browser/surfaces/tangent_protected_media.h"
 +
  #include <utility>
  
-@@ -453,4 +455,5 @@ void PopulateChromeFrameBinders(
+ #include "base/feature_list.h"
+@@ -526,6 +528,7 @@ void BindCredentialManager(
+ void PopulateChromeFrameBinders(
      mojo::BinderMapWithContext<content::RenderFrameHost*>* map,
      content::RenderFrameHost* render_frame_host) {
 +  tangent::surfaces::AddProtectedMediaBinder(map);
    map->Add<glic::mojom::WebClientHandler>(&glic::BindGlicWebClientHandler);
    // Defense in depth: privileged capability interfaces are not even registered
+   // for a frame outside a privileged process, so a non-PWC frame cannot
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index b2619ba..d8c249f 100644
+index 4c1f156..23dbe98 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -1329,10 +1329,5 @@ int ChromeBrowserMainParts::PreCreateThreadsImpl() {
+@@ -1375,12 +1375,7 @@ int ChromeBrowserMainParts::PreCreateThreadsImpl() {
+ // Android does first run in Java instead of native.
  // Chrome OS has its own out-of-box-experience code.
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 -  if (first_run::IsChromeFirstRun()) {
@@ -31,28 +36,34 @@ index b2619ba..d8c249f 100644
 +  // Tangent owns first-run presentation; never inject Chromium first-run tabs.
  #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
  
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) &&                                   \
 diff --git a/chrome/browser/download/download_core_service_impl.cc b/chrome/browser/download/download_core_service_impl.cc
-index 0ef340a..51fb254 100644
+index a3c5651..dab9fb8 100644
 --- a/chrome/browser/download/download_core_service_impl.cc
 +++ b/chrome/browser/download/download_core_service_impl.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/download/download_core_service_impl.h"
  
 +#include "tangent/browser/surfaces/tangent_download_warning.h"
 +
  #include <memory>
  
-@@ -85,4 +87,5 @@ DownloadCoreServiceImpl::GetDownloadManagerDelegate() {
+ #include "base/feature_list.h"
+@@ -84,6 +86,7 @@ DownloadCoreServiceImpl::GetDownloadManagerDelegate() {
+   // default delegate does all the notifications we need.
    download_ui_ = std::make_unique<DownloadUIController>(
        manager, std::unique_ptr<DownloadUIController::Delegate>());
 +  tangent::surfaces::WatchDownloadWarnings(manager);
  
    // Include this download manager in the set monitored by the
+   // global status updater.
 diff --git a/chrome/browser/global_features.cc b/chrome/browser/global_features.cc
-index 4835b33..3ae9758 100644
+index aad0337..f1c82aa 100644
 --- a/chrome/browser/global_features.cc
 +++ b/chrome/browser/global_features.cc
-@@ -152,8 +152,5 @@ void GlobalFeatures::PostBrowserProcessInit() {
+@@ -156,10 +156,7 @@ void GlobalFeatures::PostBrowserProcessInit() {
+   }
  
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 -  if (base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhere)) {
@@ -62,42 +73,52 @@ index 4835b33..3ae9758 100644
 +  // Tangent disables Chromium's Omnibox Everywhere tray icon and popup.
  #endif
  
+ #if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 35b0268..7f12446 100644
+index 9a3e612..3468133 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -4,4 +4,6 @@
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
  
  #include "chrome/browser/prefs/browser_prefs.h"
 +#include "tangent/browser/webkit/tangent_content_engine_core.h"
 +#include "tangent/browser/import/tangent_onboarding_service.h"
  
  #include <array>
-@@ -1522,4 +1524,6 @@ std::string GetCountry() {
+ #include <optional>
+@@ -1825,6 +1827,8 @@ std::string GetCountry() {
+ }
  
  void RegisterLocalState(PrefRegistrySimple* registry) {
 +  tangent::webkit::RegisterWebKitLocalStatePrefs(registry);
 +  tangent::RegisterOnboardingLocalStatePrefs(registry);
    // Call outs to individual subsystems that register Local State (browser-wide)
    // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
-@@ -1855,4 +1859,5 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   // keep this list alphabetized.
+@@ -2151,6 +2155,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
                            const std::string& locale) {
    TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
 +  tangent::webkit::RegisterWebKitProfilePrefs(registry);
    // User prefs. Please keep this list alphabetized.
    AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index abdfdad..62186e1 100644
+index 153960c..6a35cc4 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -298,4 +298,6 @@
+@@ -314,6 +314,8 @@
+ #include "url/origin.h"
  #include "url/url_constants.h"
  
 +#include "tangent/browser/tabs/split_link_routing.h"
 +
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
      BUILDFLAG(IS_CHROMEOS)
-@@ -823,21 +825,4 @@ content::WebContents* GetWebContentsToUse(
+ #include "components/webapps/isolated_web_apps/scheme.h"
+@@ -872,23 +874,6 @@ content::WebContents* GetWebContentsToUse(
+ 
  bool g_custom_id_ranges_initialized = false;
  
 -#if !BUILDFLAG(IS_CHROMEOS)
@@ -119,7 +140,9 @@ index abdfdad..62186e1 100644
 -
  void OnBrowserCreated(const GURL& link_url,
                        url::Origin initiator_origin,
-@@ -2080,84 +2065,4 @@ void RenderViewContextMenu::AppendLinkItems() {
+                       BrowserWindowInterface* browser) {
+@@ -2146,86 +2131,6 @@ void RenderViewContextMenu::AppendLinkItems() {
+     AppendOpenInWebAppLinkItems();
      AppendOpenWithLinkItems();
  
 -    // ChromeOS supports multiple profiles, but only one can be open at a time.
@@ -154,7 +177,7 @@ index abdfdad..62186e1 100644
 -      }
 -
 -      if (multiple_profiles_open_ || has_active_profiles) {
--        DCHECK(!target_profiles_entries.empty());
+-        CHECK(!target_profiles_entries.empty(), base::NotFatalUntil::M163);
 -        profiles::PlaceholderAvatarIconParams icon_params =
 -            GetPlaceholderAvatarIconParamsVisibleAgainstColor(
 -                GetWebContents()->GetColorProvider().GetColor(
@@ -204,39 +227,47 @@ index abdfdad..62186e1 100644
 -
      menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
  
-@@ -5996,4 +5901,8 @@ void RenderViewContextMenu::ShowClipboardHistoryMenu(int event_flags) {
- void RenderViewContextMenu::OpenLinkInSplitView(
-     split_tabs::SplitTabLayout layout) {
+     // For links (without a text selection or valid image), the Glic smart
+@@ -6314,6 +6219,10 @@ void RenderViewContextMenu::ShowClipboardHistoryMenu(int event_flags) {
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ void RenderViewContextMenu::OpenLinkInSplitView() {
 +  if (tangent::MaybeOpenContextMenuLinkInSplit(source_web_contents_,
 +                                               params_.link_url)) {
 +    return;
 +  }
    BrowserWindowInterface* const browser = GetBrowser();
    CHECK(browser);
+   CHECK(browser->GetType() == BrowserWindowInterface::TYPE_NORMAL);
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index d2264ce..51c6375 100644
+index 4d00217..9aa9703 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -146,5 +146,5 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -143,7 +143,7 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
    registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
    registry->RegisterBooleanPref(
 -      translate::prefs::kOfferTranslateEnabled, true,
 +      translate::prefs::kOfferTranslateEnabled, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterDictionaryPref(prefs::kBrowserWindowPlacement);
+   registry->RegisterDictionaryPref(prefs::kBrowserWindowPlacementPopup);
 diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
-index f51b071..bdb79ee 100644
+index b6230cf..f50eb7b 100644
 --- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 +++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
-@@ -111,4 +111,7 @@
+@@ -120,6 +120,9 @@
+ #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
  #include "chrome/browser/ui/tabs/vertical_tab_iph_controller.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h"
 +#include "tangent/browser/session/tangent_window_tag_controller.h"
 +#include "tangent/browser/extensions/tangent_tab_list_gateway.h"
 +#include "tangent/browser/tangent_headless_registry.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
  #include "chrome/browser/ui/toasts/toast_features.h"
  #include "chrome/browser/ui/toasts/toast_service.h"
-@@ -530,6 +533,13 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+@@ -529,8 +532,15 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+ 
    // Must be after session_service_browser_helper_:
    //   tab_list_bridge_ depends on initialized session tab/window state.
 -  tab_list_bridge_ = std::make_unique<TabListBridge>(
@@ -252,7 +283,9 @@ index f51b071..bdb79ee 100644
 +  }
  
    signin_view_controller_ =
-@@ -656,4 +666,16 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+       GetUserDataFactory().CreateInstance<SigninViewController>(
+@@ -664,6 +674,18 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+                 browser_->GetSessionID(), restored_state_collapsed,
                  restored_state_uncollapsed_width);
  
 +    // Tangent: space and favorites hosts stamp their session-window
@@ -269,7 +302,9 @@ index f51b071..bdb79ee 100644
 +
      // This relies on the vertical tab strip state controller.
      if (organizer_panel::IsOrganizerPanelFeatureEnabled()) {
-@@ -830,11 +852,8 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+       organizer_panel_controller_ =
+@@ -847,13 +869,10 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+   }
  #endif
  
 -  // Focus manager can be null in tests.
@@ -285,7 +320,9 @@ index f51b071..bdb79ee 100644
 +  RebindExtensionKeybindingRegistry(profile);
  
    if (browser_view) {
-@@ -1135,4 +1154,19 @@ void BrowserWindowFeatures::InitPostBrowserViewConstruction(
+     extension_side_panel_manager_ =
+@@ -1212,6 +1231,21 @@ void BrowserWindowFeatures::InitPostBrowserViewConstruction(
+       browser_view);
  }
  
 +void BrowserWindowFeatures::RebindExtensionKeybindingRegistry(
@@ -305,17 +342,21 @@ index f51b071..bdb79ee 100644
 +
  void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
    // Tear down in reverse order of construction: embedder first, then
-@@ -1207,4 +1241,5 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
+   // InitPostWindowConstruction, then Init. Within each section, members are
+@@ -1300,6 +1334,7 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
+   extension_window_controller_.reset();
    extension_side_panel_manager_.reset();
    extension_keybinding_registry_.reset();
 +  extension_keybinding_focus_manager_ = nullptr;
    // Must be before exclusive_access_manager_.
  #if !BUILDFLAG(IS_CHROMEOS)
+   if (download_toolbar_ui_controller_) {
 diff --git a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
-index 3b394ef..e4d1d5c 100644
+index cdb3626..c5b7e33 100644
 --- a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
 +++ b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
-@@ -44,4 +44,8 @@ BrowserWindowCreateParams BrowserWindowCreateParams::Clone() const {
+@@ -44,6 +44,10 @@ BrowserWindowCreateParams BrowserWindowCreateParams::Clone() const {
+   clone.vertical_tab_strip_uncollapsed_width =
        vertical_tab_strip_uncollapsed_width;
    clone.focused_tab_group_id = focused_tab_group_id;
 +  clone.tangent_internal_browser_role = tangent_internal_browser_role;
@@ -324,23 +365,29 @@ index 3b394ef..e4d1d5c 100644
 +  clone.tangent_peek_generation = tangent_peek_generation;
  #if BUILDFLAG(IS_CHROMEOS)
    clone.display_id = display_id;
+ #endif
 diff --git a/chrome/browser/ui/browser_window/public/browser_window_features.h b/chrome/browser/ui/browser_window/public/browser_window_features.h
-index 91af7d2..a0868c2 100644
+index 89012e5..edc8472 100644
 --- a/chrome/browser/ui/browser_window/public/browser_window_features.h
 +++ b/chrome/browser/ui/browser_window/public/browser_window_features.h
-@@ -89,4 +89,5 @@ class IOSPromoController;
+@@ -94,6 +94,7 @@ class IOSPromoController;
  class LocationBarModel;
  class MemorySaverOptInIPHController;
+ class OmniboxLatencyTracker;
 +class Profile;
  class ProfileMenuCoordinator;
  class OrganizerPanelController;
-@@ -103,4 +104,5 @@ class SplitViewIphController;
+ class ReadingListSidePanelCoordinator;
+@@ -110,6 +111,7 @@ class SplitViewIphController;
  class TabDragServiceFeature;
+ class TabGroupFocusIphController;
  class TabListBridge;
 +class TabListInterface;
+ class TabStripFocusAnnouncer;
  
  namespace send_tab_to_self {
-@@ -263,4 +265,12 @@ class EntrypointController;
+@@ -267,6 +269,14 @@ class AiOverlayDialogController;
+ class EntrypointController;
  }  // namespace ttc
  
 +namespace tangent {
@@ -353,7 +400,9 @@ index 91af7d2..a0868c2 100644
 +
  namespace web_app {
  class AppBrowserController;
-@@ -302,4 +312,14 @@ class BrowserWindowFeatures {
+ #if BUILDFLAG(IS_MAC)
+@@ -309,6 +319,16 @@ class BrowserWindowFeatures {
+   // Called exactly once to tear down state that depends on the window object.
    void TearDownPreBrowserWindowDestruction();
  
 +  // Tangent: rebinds extension-command accelerators to `profile`, the
@@ -368,7 +417,9 @@ index 91af7d2..a0868c2 100644
 +
    static ui::UserDataFactoryWithOwner<BrowserWindowInterface>&
    GetUserDataFactoryForTesting();
-@@ -357,5 +377,8 @@ class BrowserWindowFeatures {
+ 
+@@ -367,7 +387,10 @@ class BrowserWindowFeatures {
+   // Member order dependencies:
    //   glic_nudge_controller_ depends on tab_list_bridge_.
    //   extension_window_controller_ depends on tab_list_bridge_.
 -  std::unique_ptr<TabListBridge> tab_list_bridge_;
@@ -378,7 +429,9 @@ index 91af7d2..a0868c2 100644
 +  std::unique_ptr<TabListInterface> tab_list_bridge_;
  
    std::unique_ptr<contextual_tasks::ContextualTasksBrowserController>
-@@ -381,4 +404,9 @@ class BrowserWindowFeatures {
+       contextual_tasks_browser_controller_;
+@@ -393,6 +416,11 @@ class BrowserWindowFeatures {
+   // and its delegate.
    std::unique_ptr<ExtensionKeybindingRegistryViews>
        extension_keybinding_registry_;
 +  raw_ptr<views::FocusManager> extension_keybinding_focus_manager_ = nullptr;
@@ -388,11 +441,13 @@ index 91af7d2..a0868c2 100644
 +      tangent_window_tag_controller_;
  
    // Member order dependency:
+   //   extension_window_controller_ depends on tab_list_bridge_.
 diff --git a/chrome/browser/ui/browser_window/public/create_browser_window.h b/chrome/browser/ui/browser_window/public/create_browser_window.h
-index 6ecba96..d762cbb 100644
+index 0bf1871..447ca6f 100644
 --- a/chrome/browser/ui/browser_window/public/create_browser_window.h
 +++ b/chrome/browser/ui/browser_window/public/create_browser_window.h
-@@ -128,4 +128,14 @@ struct BrowserWindowCreateParams {
+@@ -129,6 +129,16 @@ struct BrowserWindowCreateParams {
+   // restore the session.
    bool should_trigger_session_restore = true;
  
 +  // Tangent infrastructure role. 0 = user-visible Browser, 1 =
@@ -407,11 +462,13 @@ index 6ecba96..d762cbb 100644
 +
    // Whether `initial_bounds.origin()` was explicitly specified, if known.
    ValueSpecified initial_origin_specified = ValueSpecified::kUnknown;
+ 
 diff --git a/chrome/browser/ui/color/chrome_color_mixer.cc b/chrome/browser/ui/color/chrome_color_mixer.cc
-index 91571ae..3ac7e73 100644
+index f87b5de..446a5f6 100644
 --- a/chrome/browser/ui/color/chrome_color_mixer.cc
 +++ b/chrome/browser/ui/color/chrome_color_mixer.cc
-@@ -652,8 +652,10 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
+@@ -570,16 +570,18 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
+   mixer[kColorPipWindowTopBarBackground] = {gfx::kGoogleGrey900};
    mixer[kColorPipWindowForeground] =
        ui::GetColorWithMaxContrast(kColorPipWindowBackground);
 -  mixer[kColorPipWindowForegroundInactive] = {gfx::kGoogleGrey500};
@@ -425,26 +482,30 @@ index 91571ae..3ac7e73 100644
 +      SkColorSetA(SK_ColorBLACK, 0xA8)};
    mixer[kColorPipWindowScrimTopGradientEnd] = {
        SkColorSetA(SK_ColorBLACK, 0x00)};
-@@ -661,5 +663,5 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
+   mixer[kColorPipWindowScrimBottomGradientStart] = {
        SkColorSetA(SK_ColorBLACK, 0x00)};
    mixer[kColorPipWindowScrimBottomGradientEnd] = {
 -      SkColorSetA(SK_ColorBLACK, 0xCD)};
 +      SkColorSetA(SK_ColorBLACK, 0xC8)};
    mixer[kColorPipWindowSkipAdButtonBackground] = {gfx::kGoogleGrey700};
    mixer[kColorPipWindowSkipAdButtonBorder] = {kColorPipWindowForeground};
+   mixer[kColorProfileMenuBackground] = {ui::kColorDialogBackground};
 diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
-index b95a279..72607f1 100644
+index a0b70b9..e98ca18 100644
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -51,4 +51,5 @@
+@@ -53,6 +53,7 @@
+ #include "chrome/browser/ui/web_applications/web_app_launch_navigation_handle_user_data.h"
  #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
  #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
 +#include "tangent/browser/workspace/windowless_open.h"
  #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
  #include "chrome/browser/web_applications/web_app_helpers.h"
-@@ -216,6 +217,8 @@ bool AdjustNavigateParamsForURL(NavigateParams* params) {
+ #include "chrome/browser/web_applications/web_app_tab_helper.h"
+@@ -239,8 +240,10 @@ bool AdjustNavigateParamsForURL(NavigateParams* params) {
+       return false;
      }
-     params->disposition = WindowOpenDisposition::SINGLETON_TAB;
+     params->disposition = ui::mojom::WindowOpenDisposition::kSingletonTab;
 -    params->browser = GetOrCreateBrowser(
 -        profile, params->user_gesture, params->should_trigger_session_restore);
 +    // Tangent: the regular profile's open goes through the windowless-open
@@ -453,7 +514,9 @@ index b95a279..72607f1 100644
 +    params->browser = nullptr;
      params->window_action = NavigateParams::WindowAction::kShowWindow;
    }
-@@ -691,4 +694,12 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+ 
+@@ -801,6 +804,14 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+     return nullptr;
    }
  
 +  // Tangent: a tab open whose window stock would choose by profile (no
@@ -466,11 +529,13 @@ index b95a279..72607f1 100644
 +
    // Picture-in-picture browser windows must have a source contents in order for
    // the window to function correctly. If we have no source contents to work
+   // with (e.g. if an extension popup attempts to open a PiP window), we should
 diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.cc b/chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.cc
 index da100c9..63e75b6 100644
 --- a/chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.cc
 +++ b/chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.cc
-@@ -48,9 +48,6 @@ OmniboxEverywhereServiceFactory::BuildServiceInstanceForBrowserContext(
+@@ -47,11 +47,8 @@ std::unique_ptr<KeyedService>
+ OmniboxEverywhereServiceFactory::BuildServiceInstanceForBrowserContext(
      content::BrowserContext* context) const {
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 -  if (!base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhere)) {
@@ -482,7 +547,9 @@ index da100c9..63e75b6 100644
 +  return nullptr;
  #else
    return nullptr;
-@@ -61,5 +58,6 @@ bool OmniboxEverywhereServiceFactory::ServiceIsCreatedWithBrowserContext()
+ #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+@@ -60,7 +57,8 @@ OmniboxEverywhereServiceFactory::BuildServiceInstanceForBrowserContext(
+ bool OmniboxEverywhereServiceFactory::ServiceIsCreatedWithBrowserContext()
      const {
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 -  return base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhere);
@@ -490,11 +557,13 @@ index da100c9..63e75b6 100644
 +  return false;
  #else
    return false;
+ #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 diff --git a/chrome/browser/ui/omnibox/omnibox_next_features.cc b/chrome/browser/ui/omnibox/omnibox_next_features.cc
-index 4472064..3403331 100644
+index 282f1cd..675a0f1 100644
 --- a/chrome/browser/ui/omnibox/omnibox_next_features.cc
 +++ b/chrome/browser/ui/omnibox/omnibox_next_features.cc
-@@ -46,13 +46,8 @@ namespace internal {
+@@ -47,15 +47,10 @@ namespace omnibox {
+ namespace internal {
  
  // If enabled, shows the omnibox suggestions in the popup in WebUI.
 -BASE_FEATURE(kWebUIOmniboxPopup, ENABLED);
@@ -512,7 +581,9 @@ index 4472064..3403331 100644
 +BASE_FEATURE(kWebUIOmniboxSimplification, DISABLED);
  
  // If enabled, then both the input row and suggestions dropdown (in the Omnibox)
-@@ -282,5 +277,6 @@ bool ShouldShowAimContextMenuOption(Profile* profile) {
+ // will be rendered using the WebUI stack (i.e. the cutout for the location bar
+@@ -384,7 +379,8 @@ bool ShouldShowAimContextMenuOption(Profile* profile) {
+ }
  
  bool IsWebUIOmniboxPopupEnabled() {
 -  return base::FeatureList::IsEnabled(internal::kWebUIOmniboxPopup);
@@ -520,7 +591,9 @@ index 4472064..3403331 100644
 +  return false;
  }
  
-@@ -297,5 +293,6 @@ bool IsWebUIOmniboxInBrowserViewEnabled() {
+ bool ShouldUseWebUIOmniboxFullHandler() {
+@@ -411,7 +407,8 @@ bool ShouldHostUnboundedOmniboxInLocationBar() {
+ }
  
  bool IsAimPopupFeatureEnabled() {
 -  return base::FeatureList::IsEnabled(internal::kWebUIOmniboxAimPopup);
@@ -528,33 +601,41 @@ index 4472064..3403331 100644
 +  return false;
  }
  
+ bool IsWebUIOmniboxDynamicAnimationEnabled() {
 diff --git a/chrome/browser/ui/omnibox/omnibox_pedal_implementations.cc b/chrome/browser/ui/omnibox/omnibox_pedal_implementations.cc
-index 2b253bc..3bf0866 100644
+index 534ddef..aa7e503 100644
 --- a/chrome/browser/ui/omnibox/omnibox_pedal_implementations.cc
 +++ b/chrome/browser/ui/omnibox/omnibox_pedal_implementations.cc
-@@ -2110,5 +2110,4 @@ GetPedalImplementations(OmniboxPedalProfileType profile_type,
+@@ -2089,7 +2089,6 @@ GetPedalImplementations(OmniboxPedalProfileType profile_type,
+   add(new OmniboxPedalFindMyPhone());
    add(new OmniboxPedalManageGooglePrivacy());
    add(new OmniboxPedalManageChromeSettings());
 -  add(new OmniboxPedalManageChromeDownloads());
    add(new OmniboxPedalViewChromeHistory());
  #if !BUILDFLAG(IS_CHROMEOS)
-@@ -2123,5 +2122,4 @@ GetPedalImplementations(OmniboxPedalProfileType profile_type,
+   // The sharing hub pedal is intentionally excluded
+@@ -2102,7 +2101,6 @@ GetPedalImplementations(OmniboxPedalProfileType profile_type,
+   add(new OmniboxPedalManageChromeOSAccessibility());
  #endif  // !BUILDFLAG(IS_CHROMEOS)
    add(new OmniboxPedalCustomizeChromeFonts());
 -  add(new OmniboxPedalManageChromeThemes());
    add(new OmniboxPedalCustomizeSearchEngines());
  #endif  // BUILDFLAG(IS_ANDROID)
+ 
 diff --git a/chrome/browser/ui/sad_tab_controller.cc b/chrome/browser/ui/sad_tab_controller.cc
-index 804a89c..200ab87 100644
+index 7a1dfbc..0590379 100644
 --- a/chrome/browser/ui/sad_tab_controller.cc
 +++ b/chrome/browser/ui/sad_tab_controller.cc
-@@ -11,4 +11,5 @@
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/ui/views/sad_tab_view.h"
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/web_contents.h"
 +#include "tangent/browser/surfaces/tangent_sad_tab.h"
  #include "ui/views/view.h"
  #include "ui/views/view_utils.h"
-@@ -127,4 +128,5 @@ void SadTabController::RequestFocus() {
+ 
+@@ -126,5 +127,6 @@ void SadTabController::RequestFocus() {
+ // SadTab::Create implementation moved here.
  std::unique_ptr<SadTab> SadTab::Create(content::WebContents* web_contents,
                                         SadTabKind kind) {
 -  return std::make_unique<SadTabController>(web_contents, kind);
@@ -565,7 +646,8 @@ diff --git a/chrome/browser/ui/startup/default_browser_prompt/default_browser_pr
 index 7f906d9..283e662 100644
 --- a/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.cc
 +++ b/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.cc
-@@ -145,9 +145,7 @@ bool DefaultBrowserPromptManager::ShouldShowAppMenuItem(
+@@ -144,11 +144,9 @@ bool DefaultBrowserPromptManager::ShouldShowAppMenuItem(
+ }
  
  bool DefaultBrowserPromptManager::MaybeShowPrompt() {
 -  SetAppMenuItemVisibility(true);
@@ -578,11 +660,13 @@ index 7f906d9..283e662 100644
 +  return false;
  
  #if BUILDFLAG(IS_WIN)
+   // If the experiment to separate the default browser prompt and the pin to
 diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
-index 598e361..52a829c 100644
+index 94d977b..b55f990 100644
 --- a/chrome/browser/ui/startup/infobar_utils.cc
 +++ b/chrome/browser/ui/startup/infobar_utils.cc
-@@ -5,4 +5,7 @@
+@@ -4,6 +4,9 @@
+ 
  #include "chrome/browser/ui/startup/infobar_utils.h"
  
 +#include "chrome/browser/sessions/session_restore.h"
@@ -590,10 +674,12 @@ index 598e361..52a829c 100644
 +
  #include <memory>
  #include <utility>
-@@ -219,7 +222,15 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+ 
+@@ -218,9 +221,17 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+       !is_web_app && HasPendingUncleanExit(browser->GetProfile());
    base::UmaHistogramBoolean("Startup.CrashBubbleShown", should_display_bubble);
    if (should_display_bubble) {
--    SessionCrashedBubble::ShowIfNotOffTheRecordProfile(
+-    ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
 -        browser,
 -        /*skip_tab_checking=*/false);
 +    if (tangent::ShouldStartWithZeroTabs(browser->GetProfile())) {
@@ -603,13 +689,15 @@ index 598e361..52a829c 100644
 +      // the extra fresh shell once the restored one materializes.
 +      SessionRestore::RestoreSessionAfterCrash(browser);
 +    } else {
-+      SessionCrashedBubble::ShowIfNotOffTheRecordProfile(
++      ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
 +          browser,
 +          /*skip_tab_checking=*/false);
 +    }
    }
  
-@@ -254,17 +265,5 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+   // These info bars are not shown when the browser is being controlled by
+@@ -253,19 +264,7 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+   infobars::ContentInfoBarManager* infobar_manager =
        infobars::ContentInfoBarManager::FromWebContents(web_contents);
  
 -  if (!google_apis::HasAPIKeyConfigured()) {
@@ -628,18 +716,22 @@ index 598e361..52a829c 100644
 +  // Tangent ships no Google API keys on purpose: no warning.
  
    if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
+     PrefService* local_state = g_browser_process->local_state();
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
-index be05049..333b366 100644
+index e9687f7..3b9b44f 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/ui/startup/startup_browser_creator.h"
  
 +#include "tangent/browser/ui/tangent_startup.h"
 +
  #include <stddef.h>
  
-@@ -733,14 +735,6 @@ void StartupBrowserCreator::LaunchBrowser(
+ #include <optional>
+@@ -819,16 +821,8 @@ void StartupBrowserCreator::LaunchBrowser(
+ 
    if (!IsSilentLaunchEnabled(command_line, profile)) {
  #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 -    auto* fre_service = FirstRunServiceFactory::GetForBrowserContext(profile);
@@ -656,7 +748,9 @@ index be05049..333b366 100644
 +    (void)profile;
  #endif
  
-@@ -796,4 +790,14 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+     // `TopChromeWebUIProfile` exists by now, and the startup window does not.
+@@ -916,6 +910,16 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+ #endif  // BUILDFLAG(IS_CHROMEOS)
    }
  
 +  // Tangent: startup opens exactly one visible window — the primary
@@ -671,14 +765,18 @@ index be05049..333b366 100644
 +
    // `last_opened_profiles` will be empty in the following circumstances:
    // - This is the first launch. `profile` is the initial profile.
-@@ -804,5 +808,5 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+   // - The user exited the browser by closing all windows for all profiles.
+@@ -924,7 +928,7 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+   //   `profile` is the last used incognito profile. Restoring it will create a
    //   browser window for the corresponding original profile.
    // - All of the last opened profiles fail to initialize.
 -  if (last_opened_profiles.empty() || was_windows_notification_launch) {
 +  if (tangent_startup_profiles.empty() || was_windows_notification_launch) {
      if (CanOpenProfileOnStartup(profile_info)) {
        Profile* profile_to_open = profile->IsGuestSession()
-@@ -858,5 +862,6 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+                                      ? profile->GetPrimaryOTRProfile(
+@@ -983,7 +987,8 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
+ #endif  // BUILDFLAG(IS_CHROMEOS)
    }
    ProcessLastOpenedProfiles(command_line, cur_dir, process_startup,
 -                            is_first_run, profile, last_opened_profiles);
@@ -686,20 +784,24 @@ index be05049..333b366 100644
 +                            tangent_startup_profiles);
  }
  
+ // static
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index c19d4ba..90dc996 100644
+index 23a5613..40a6f91 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
  
 +#include "tangent/browser/ui/tangent_startup.h"
 +
- #include <stddef.h>
- 
-@@ -300,5 +302,8 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
-     const StartupTabs& tabs,
+ #include <algorithm>
+ #include <memory>
+ #include <string>
+@@ -309,7 +311,10 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
      TabOverWrite is_active_tab_overwrite) {
+   // TODO(crbug.com/577331562): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
 -  DCHECK(!tabs.empty());
 +  // Tangent: an empty `tabs` is legal under the no-NTP startup policy
 +  // (tangent::ShouldStartWithZeroTabs) — the browser opens with zero
@@ -707,14 +809,18 @@ index c19d4ba..90dc996 100644
 +  // non-empty here.
  
    // If we don't yet have a profile, try to use the one we're given from
-@@ -386,5 +391,5 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+   // |browser|. While we may not end up actually using |browser| (since it
+@@ -393,7 +398,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+     // retrieved successfully. This prevents needing to automatically close the
      // tab after opening it in the case where What's New does not load.
      if (tab.url == whats_new::GetWebUIStartupURL()) {
 -      whats_new::StartWhatsNewFetch(browser);
 +      // Tangent does not surface Chromium's What's New page.
        continue;
      }
-@@ -462,5 +467,9 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+@@ -474,7 +479,11 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+       !process_headless_commands) {
      // TODO(sky): this is a work around for 110909. Figure out why it's needed.
      if (!browser->GetTabStripModel()->count()) {
 -      chrome::AddTabAt(browser, GURL(), -1, true);
@@ -725,7 +831,9 @@ index c19d4ba..90dc996 100644
 +      }
      } else {
        browser->GetTabStripModel()->ActivateTabAt(0);
-@@ -621,4 +630,11 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+     }
+@@ -639,6 +648,13 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+   LaunchResult launch_result =
        tabs.empty() ? LaunchResult::kNormally : LaunchResult::kWithGivenUrls;
  
 +  // Tangent: the restored session already contains every persisted tab;
@@ -737,7 +845,9 @@ index c19d4ba..90dc996 100644
 +
    if (whats_new_enabled && (launch_result == LaunchResult::kWithGivenUrls ||
                              is_incognito_or_guest || is_post_crash_launch)) {
-@@ -634,4 +650,12 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+     whats_new::LogStartupType(whats_new::StartupType::kIneligible);
+@@ -652,6 +668,14 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+       return {std::move(tabs), launch_result};
      }
  
 +    // Tangent: no NTP — a POST-CRASH launch with no tabs also opens
@@ -750,7 +860,9 @@ index c19d4ba..90dc996 100644
 +
      return {StartupTabs({StartupTab(chrome::ChromeUINewTabURLAsGURL())}),
              launch_result};
-@@ -702,5 +726,8 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+   }
+@@ -720,7 +744,10 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+     // Potentially add the New Tab Page.
      // Note that URLs from preferences are explicitly meant to override showing
      // the NTP.
 -    if (prefs_tabs_originally_empty) {
@@ -760,7 +872,9 @@ index c19d4ba..90dc996 100644
 +        !tangent::ShouldStartWithZeroTabs(profile_)) {
        AppendTabs(provider.GetNewTabPageTabs(*command_line_, profile_), &tabs);
      }
-@@ -771,9 +798,14 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
+   }
+@@ -803,11 +830,16 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
+   // OpenTabsInBrowser requires at least one tab be passed. As a fallback to
    // prevent a crash, use the NTP if |tabs| is empty. This could happen if
    // we expected a session restore to happen but it did not occur/succeed.
 +  // Tangent: a failed/absent restore must not fall back to the NTP —
@@ -779,17 +893,21 @@ index c19d4ba..90dc996 100644
 +      browser, process_startup, tangent_launch_tabs,
        (behavior == BrowserOpenBehavior::USE_EXISTING_AND_OVERWRITE_ACTIVE_TAB
             ? (TabOverWrite::kYes)
+            : (TabOverWrite::kNo)));
 diff --git a/chrome/browser/ui/sync/browser_synced_window_delegate.cc b/chrome/browser/ui/sync/browser_synced_window_delegate.cc
 index ba60daa..2528d65 100644
 --- a/chrome/browser/ui/sync/browser_synced_window_delegate.cc
 +++ b/chrome/browser/ui/sync/browser_synced_window_delegate.cc
-@@ -14,4 +14,5 @@
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "components/sessions/core/session_id.h"
  #include "components/sync/base/features.h"
 +#include "tangent/browser/tangent_headless_registry.h"
  #include "components/tabs/public/tab_interface.h"
  
-@@ -115,4 +116,7 @@ bool BrowserSyncedWindowDelegate::IsSessionRestoreInProgress() const {
+ namespace {
+@@ -114,6 +115,9 @@ bool BrowserSyncedWindowDelegate::IsSessionRestoreInProgress() const {
+ }
  
  bool BrowserSyncedWindowDelegate::ShouldSync() const {
 +  if (tangent::IsInternalBrowser(&*browser_)) {
@@ -797,17 +915,21 @@ index ba60daa..2528d65 100644
 +  }
    if (!IsTypeNormal() && !IsTypePopup()) {
      return false;
+   }
 diff --git a/chrome/browser/ui/sync/browser_synced_window_delegates_getter.cc b/chrome/browser/ui/sync/browser_synced_window_delegates_getter.cc
 index 8c7b04f..54ea13d 100644
 --- a/chrome/browser/ui/sync/browser_synced_window_delegates_getter.cc
 +++ b/chrome/browser/ui/sync/browser_synced_window_delegates_getter.cc
-@@ -10,4 +10,5 @@
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/ui/sync/browser_synced_window_delegate.h"
  #include "components/sessions/core/session_id.h"
  #include "components/sync_sessions/synced_window_delegate.h"
 +#include "tangent/browser/tangent_headless_registry.h"
  
  namespace browser_sync {
-@@ -25,5 +26,6 @@ BrowserSyncedWindowDelegatesGetter::GetSyncedWindowDelegates() {
+ 
+@@ -24,7 +25,8 @@ BrowserSyncedWindowDelegatesGetter::GetSyncedWindowDelegates() {
+   // Add all the browser windows.
    ForEachCurrentAndNewBrowserWindowInterfaceOrderedByActivation(
        [&](BrowserWindowInterface* browser) {
 -        if (browser->GetProfile() != profile_) {
@@ -815,42 +937,54 @@ index 8c7b04f..54ea13d 100644
 +            tangent::IsInternalBrowser(browser)) {
            return true;  // continue iterating
          }
-diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
-index f7e2862..62232a1 100644
---- a/chrome/browser/ui/tab_helpers.cc
-+++ b/chrome/browser/ui/tab_helpers.cc
-@@ -5,4 +5,7 @@
- #include "chrome/browser/ui/tab_helpers.h"
+         auto* const delegate = BrowserSyncedWindowDelegate::From(browser);
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index bc80913..76dfbdb 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -4,6 +4,9 @@
  
-+#include "tangent/browser/surfaces/tangent_infobars.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ 
 +#include "tangent/browser/extensions/web_store_presentation.h"
++#include "tangent/browser/surfaces/tangent_infobars.h"
 +
- #include <cstdint>
- #include <memory>
-@@ -269,4 +272,5 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
-   // ChromeSubresourceFilterClient has it as a dependency.
-   infobars::ContentInfoBarManager::CreateForWebContents(web_contents);
-+  tangent::surfaces::WatchInfoBars(web_contents);
+ #include <stdint.h>
  
-   Profile* profile =
-@@ -365,4 +369,5 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
-       std::make_unique<PageSpecificContentSettingsDelegate>(web_contents));
-   CoreTabHelper::CreateForWebContents(web_contents);
-+  tangent::WatchWebStorePresentation(web_contents);
-   favicon::CreateContentFaviconDriverForWebContents(web_contents);
-   FileSystemAccessPermissionRequestManager::CreateForWebContents(web_contents);
+ #include <memory>
+@@ -441,6 +444,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   zoom::ZoomController::CreateForWebContents(tab.GetContents());
+ 
+   infobars::ContentInfoBarManager::CreateForWebContents(tab.GetContents());
++  tangent::surfaces::WatchInfoBars(tab.GetContents());
++  tangent::WatchWebStorePresentation(tab.GetContents());
+ 
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
+@@ -1541,6 +1546,8 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   zoom::ZoomController::CreateForWebContents(new_contents);
+ 
+   infobars::ContentInfoBarManager::CreateForWebContents(new_contents);
++  tangent::surfaces::WatchInfoBars(new_contents);
++  tangent::WatchWebStorePresentation(new_contents);
+ 
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
 diff --git a/chrome/browser/ui/toasts/toast_controller.cc b/chrome/browser/ui/toasts/toast_controller.cc
-index 4b17a93..44bdd71 100644
+index 77b520e..a5df8e1 100644
 --- a/chrome/browser/ui/toasts/toast_controller.cc
 +++ b/chrome/browser/ui/toasts/toast_controller.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/ui/toasts/toast_controller.h"
  
 +#include "tangent/browser/ui/tangent_toasts.h"
 +
  #include <memory>
  #include <optional>
-@@ -139,4 +141,10 @@ std::optional<ToastId> ToastController::GetCurrentToastId() const {
+ #include <string>
+@@ -139,6 +141,12 @@ std::optional<ToastId> ToastController::GetCurrentToastId() const {
+ }
  
  bool ToastController::MaybeShowToast(ToastParams params) {
 +  // Tangent: GPUI draws all window chrome; the native top container this
@@ -861,11 +995,13 @@ index 4b17a93..44bdd71 100644
 +  }
    if (!CanShowToast(params.toast_id)) {
      RecordToastFailedToShow(params.toast_id);
+     return false;
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
-index faaded8..1ebc068 100644
+index 5948689..42c4cce 100644
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2155,21 +2155,4 @@ void AppMenuModel::Build() {
+@@ -2234,23 +2234,6 @@ void AppMenuModel::Build() {
+ 
    AddSeparator(ui::NORMAL_SEPARATOR);
  
 -#if !BUILDFLAG(IS_CHROMEOS)
@@ -887,8 +1023,10 @@ index faaded8..1ebc068 100644
 -
    if (!browser_->GetProfile()->IsGuestSession()) {
      sub_menus_.push_back(
-@@ -2200,22 +2183,4 @@ void AppMenuModel::Build() {
-         kHistoryMenuItem);
+         std::make_unique<PasswordsAndAutofillSubMenuModel>(this));
+@@ -2296,24 +2279,6 @@ void AppMenuModel::Build() {
+           kOtherDeviceTabsMenuItem);
+     }
    }
 -  AddItemWithStringIdAndVectorIcon(
 -      this, IDC_SHOW_DOWNLOADS, IDS_SHOW_DOWNLOADS,
@@ -910,20 +1048,13 @@ index faaded8..1ebc068 100644
 -  }
  
    if (browser_->GetProfile()->IsRegularProfile()) {
+     auto saved_tab_groups_model = std::make_unique<ui::SimpleMenuModel>(this);
 diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
-index 562d852..c4a6eda 100644
+index 02afcf2..bf116cc 100644
 --- a/chrome/browser/ui/ui_features.cc
 +++ b/chrome/browser/ui/ui_features.cc
-@@ -22,6 +22,6 @@ namespace {
+@@ -297,7 +297,8 @@ BASE_FEATURE_PARAM(int,
  
- bool IsProcessOverheadExperimentActive() {
--  return base::FeatureList::IsEnabled(
--      features::kWebUIToolbarProcessOverheadExperiment);
-+  // Tangent: Secant owns top chrome; short-circuit every WebUI toolbar check.
-+  return true;
- }
- 
-@@ -203,5 +203,6 @@ BASE_FEATURE_PARAM(int,
  // Preloads a WebContents with a Top Chrome WebUI on BrowserView initialization,
  // so that it can be shown instantly at a later time when necessary.
 -BASE_FEATURE(kPreloadTopChromeWebUI, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -931,11 +1062,13 @@ index 562d852..c4a6eda 100644
 +BASE_FEATURE(kPreloadTopChromeWebUI, base::FEATURE_DISABLED_BY_DEFAULT);
  
  // An experiment to reduce the number of navigations when preloading WebUIs.
+ BASE_FEATURE(kPreloadTopChromeWebUILessNavigations,
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index fb499c2..78c6dab 100644
+index e359e9c..ad506d6 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
-@@ -4,4 +4,7 @@
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
  
  #include "chrome/browser/ui/unload_controller.h"
 +#include "tangent/browser/tangent_browser_for_interface.h"
@@ -943,7 +1076,9 @@ index fb499c2..78c6dab 100644
 +#include "tangent/browser/ui/tangent_commands.h"
  
  #include <algorithm>
-@@ -204,5 +207,7 @@ void UnloadController::OnWindowClosing() {
+ 
+@@ -206,7 +209,9 @@ void UnloadController::OnWindowClosing() {
+       (browser_type == BrowserWindowInterface::Type::TYPE_APP_POPUP);
  #endif
  
 -  if (tab_restore_service && notify_restore_service) {
@@ -952,7 +1087,9 @@ index fb499c2..78c6dab 100644
 +      !tangent::IsEphemeralViewportBrowser(browser_)) {
      tab_restore_service->BrowserClosing(BrowserLiveTabContext::From(browser_));
    }
-@@ -237,4 +242,9 @@ UnloadController::~UnloadController() {
+ 
+@@ -239,12 +244,22 @@ UnloadController::~UnloadController() {
+ 
  bool UnloadController::ShouldRunUnloadListenerBeforeClosing(
      content::WebContents* web_contents) {
 +  // Tangent: hidden internal Browsers skip the beforeunload listener check.
@@ -962,7 +1099,8 @@ index fb499c2..78c6dab 100644
 +  }
    return !force_skip_warning_user_on_close_ &&
           ShouldRunUnloadEventsHelper(web_contents);
-@@ -243,4 +253,9 @@ bool UnloadController::ShouldRunUnloadListenerBeforeClosing(
+ }
+ 
  bool UnloadController::RunUnloadListenerBeforeClosing(
      content::WebContents* web_contents) {
 +  // Tangent: hidden internal Browsers skip firing unload events on close.
@@ -972,7 +1110,9 @@ index fb499c2..78c6dab 100644
 +  }
    return !force_skip_warning_user_on_close_ &&
           RunUnloadEventsHelper(web_contents);
-@@ -510,5 +525,9 @@ bool UnloadController::RunBeforeUnloadForShutdown(
+ }
+@@ -541,7 +556,11 @@ bool UnloadController::RunBeforeUnloadForShutdown(
+     return false;
    }
  
 -  tabs_needing_before_unload_fired_ = GetTabsNeedingBeforeUnloadFired();
@@ -983,7 +1123,9 @@ index fb499c2..78c6dab 100644
 +  }
    if (tabs_needing_before_unload_fired_.empty()) {
      return false;
-@@ -538,4 +557,13 @@ bool UnloadController::TabsNeedBeforeUnloadFired() const {
+   }
+@@ -569,6 +588,15 @@ bool UnloadController::TabsNeedBeforeUnloadFired() const {
+ 
  UnloadController::UnloadListenerSet
  UnloadController::GetTabsNeedingBeforeUnloadFired() const {
 +  // Tangent: a hidden internal Browser must never keep the process alive.
@@ -997,7 +1139,9 @@ index fb499c2..78c6dab 100644
 +  }
    if (!is_attempting_to_close_browser()) {
      CHECK(tabs_needing_unload_fired_.empty());
-@@ -629,4 +657,10 @@ void UnloadController::OnTabStripModelChanged(
+   }
+@@ -686,6 +714,12 @@ void UnloadController::OnTabStripModelChanged(
+ }
  
  void UnloadController::TabStripEmpty() {
 +  // Tangent: a deliberately empty ownership container is not closing.
@@ -1008,11 +1152,13 @@ index fb499c2..78c6dab 100644
 +  }
    // Set state_ here, so that extensions, etc, do not attempt to add tabs to the
    // browser before it closes.
+   if (state_ == State::kIdle) {
 diff --git a/chrome/browser/ui/unload_controller.h b/chrome/browser/ui/unload_controller.h
-index 6d0ba47..e860891 100644
+index 1f1824f..692393e 100644
 --- a/chrome/browser/ui/unload_controller.h
 +++ b/chrome/browser/ui/unload_controller.h
-@@ -127,4 +127,15 @@ class UnloadController : public WebContentsCollection::Observer,
+@@ -138,6 +138,17 @@ class UnloadController : public WebContentsCollection::Observer,
+   // and IsDeleteScheduled().
    bool is_attempting_to_close_browser() const { return state_ != State::kIdle; }
  
 +  bool is_running_shutdown_before_unload() const {
@@ -1028,27 +1174,33 @@ index 6d0ba47..e860891 100644
 +
    // Returns true if the browser window has completed closing and is scheduled
    // for deletion.
+   bool is_delete_scheduled() const { return is_delete_scheduled_; }
 diff --git a/chrome/browser/ui/views/chrome_views_delegate.cc b/chrome/browser/ui/views/chrome_views_delegate.cc
-index 8704f19..e152ef5 100644
+index d5634ac..f204721 100644
 --- a/chrome/browser/ui/views/chrome_views_delegate.cc
 +++ b/chrome/browser/ui/views/chrome_views_delegate.cc
-@@ -21,4 +21,5 @@
+@@ -20,6 +20,7 @@
+ #include "components/prefs/pref_service.h"
  #include "components/prefs/scoped_user_pref_update.h"
  #include "components/version_info/version_info.h"
 +#include "tangent/browser/surfaces/tangent_unowned_presentation.h"
  #include "ui/base/mojom/window_show_state.mojom.h"
  #include "ui/display/display.h"
-@@ -185,4 +186,5 @@ void ChromeViewsDelegate::OnBeforeWidgetInit(
+ #include "ui/display/screen.h"
+@@ -193,6 +194,7 @@ void ChromeViewsDelegate::ReleaseRef() {
+ void ChromeViewsDelegate::OnBeforeWidgetInit(
      views::Widget::InitParams* params,
      views::internal::NativeWidgetDelegate* delegate) {
 +  tangent::surfaces::PresentUnownedSurface(params);
  #if BUILDFLAG(IS_CHROMEOS)
    // Only for dialog widgets, if this is not going to be a transient child,
+   // then we mark it as an OS system app, otherwise its transient root's app
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
-index 8354a91..164a32d 100644
+index 0a99f10..0d31c88 100644
 --- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
-@@ -5,4 +5,7 @@
+@@ -4,6 +4,9 @@
+ 
  #include "chrome/browser/ui/views/frame/browser_frame_view_mac.h"
  
 +#include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -1056,7 +1208,9 @@ index 8354a91..164a32d 100644
 +
  #include <algorithm>
  #include <vector>
-@@ -495,4 +498,9 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ 
+@@ -508,6 +511,11 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ // views::View:
  
  void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
 +  // Tangent: the GPUI frame renders behind the compositor; painting the
@@ -1066,25 +1220,13 @@ index 8354a91..164a32d 100644
 +  }
    if (!GetBrowserView()->GetIsNormalType() &&
        !GetBrowserView()->GetIsWebAppType()) {
+     return;
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index b68f089..fcb5487 100644
+index 12c6d09..4489edb 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -97,4 +97,5 @@
- #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
- #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
-+#include "tangent/browser/tabs/fullscreen_routing.h"
- #include "chrome/browser/ui/exclusive_access/fullscreen_tab_params.h"
- #include "chrome/browser/ui/find_bar/find_bar.h"
-@@ -686,5 +687,6 @@ class BrowserView::ExclusiveAccessContextImpl
- 
-   WebContents* GetWebContentsForExclusiveAccess() override {
--    return browser_view_->GetActiveWebContents();
-+    return tangent::FullscreenPageForWindow(
-+        browser_view_->browser(), browser_view_->GetActiveWebContents());
-   }
- 
-@@ -2039,6 +2041,10 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+@@ -1870,8 +1870,12 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+         bookmark_bar_state(), BookmarkBar::DONT_ANIMATE_STATE_CHANGE);
    }
  
 -  infobar_container_->ChangeInfoBarManager(
@@ -1097,7 +1239,9 @@ index b68f089..fcb5487 100644
 +  }
  
    // When switching tabs within a split, we want to layout to be done
-@@ -2075,5 +2081,9 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   // asynchronously in order to ensure the input events are triggered at the
+@@ -1906,7 +1910,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+ 
      const tabs::TabInterface* active_tab =
          tabs::TabInterface::GetFromContents(new_contents);
 -    if (active_tab->IsSplit()) {
@@ -1108,7 +1252,9 @@ index b68f089..fcb5487 100644
 +    } else if (active_tab->IsSplit()) {
        ShowSplitView(/*focus_active_view=*/false);
      } else {
-@@ -2122,4 +2132,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+       if (multi_contents_view_->IsInSplitView()) {
+@@ -1953,6 +1961,13 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   CHECK_DEREF(TranslateController::From(browser_.get())).CloseBubble();
  }
  
 +bool BrowserView::ShouldBindActiveContentsToBrowserView() {
@@ -1120,7 +1266,9 @@ index b68f089..fcb5487 100644
 +
  void BrowserView::OnTabDetached(content::WebContents* contents,
                                  bool was_active) {
-@@ -3506,5 +3523,7 @@ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
+   CHECK(contents, base::NotFatalUntil::M162);
+@@ -3405,7 +3420,9 @@ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
+       const tabs::TabInterface* active_tab =
            browser_->GetTabStripModel()->GetActiveTab();
  
 -      if (active_tab->GetSplit() == change.split_id) {
@@ -1129,7 +1277,9 @@ index b68f089..fcb5487 100644
 +          active_tab->GetSplit() == change.split_id) {
          multi_contents_view_->SwapContentsInSplitView();
        }
-@@ -4197,6 +4216,10 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+       break;
+@@ -4103,8 +4120,12 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+     }
    }
  
 -  ExtensionKeybindingRegistryViews::From(browser_)->OnHostActivationChanged(
@@ -1142,7 +1292,9 @@ index b68f089..fcb5487 100644
 +  }
  }
  
-@@ -4319,4 +4342,9 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+ void BrowserView::OnWidgetBoundsChanged(views::Widget* widget,
+@@ -4225,6 +4246,11 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+ }
  
  void BrowserView::ShowSplitView(bool focus_active_view) {
 +  if (!ShouldBindActiveContentsToBrowserView()) {
@@ -1152,7 +1304,9 @@ index b68f089..fcb5487 100644
 +  }
    const int active_index = browser_->GetTabStripModel()->active_index();
  
-@@ -4359,4 +4387,7 @@ void BrowserView::HideSplitView() {
+   std::optional<split_tabs::SplitTabId> split_tab_id =
+@@ -4265,6 +4291,9 @@ void BrowserView::HideSplitView() {
+ }
  
  void BrowserView::UpdateActiveTabInSplitView() {
 +  if (!ShouldBindActiveContentsToBrowserView()) {
@@ -1160,7 +1314,9 @@ index b68f089..fcb5487 100644
 +  }
    CHECK(multi_contents_view_->IsInSplitView());
    const int active_index = browser_->GetTabStripModel()->active_index();
-@@ -5407,4 +5438,7 @@ bool BrowserView::MaybeShowInfoBar(WebContents* contents) {
+ 
+@@ -5311,6 +5340,9 @@ bool BrowserView::MaybeShowInfoBar(WebContents* contents) {
+ }
  
  bool BrowserView::MaybeUpdateSplitView(content::WebContents* contents) {
 +  if (!ShouldBindActiveContentsToBrowserView()) {
@@ -1168,11 +1324,13 @@ index b68f089..fcb5487 100644
 +  }
    const bool current_state = multi_contents_view_->IsInSplitView();
    const tabs::TabInterface* const new_tab =
+       contents ? tabs::TabInterface::GetFromContents(contents) : nullptr;
 diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
-index 6c4807b..7abc995 100644
+index 4145694..b7d0c35 100644
 --- a/chrome/browser/ui/views/frame/browser_view.h
 +++ b/chrome/browser/ui/views/frame/browser_view.h
-@@ -200,5 +200,7 @@ class BrowserView : public BrowserWindow,
+@@ -199,7 +199,9 @@ class BrowserView : public BrowserWindow,
+   // box it should be laid out within. The coordinate system of the returned
    // rect is in the coordinate system of the frame, since the FindBar is a child
    // window.
 -  gfx::Rect GetFindBarBoundingBox() const;
@@ -1181,7 +1339,9 @@ index 6c4807b..7abc995 100644
 +  virtual gfx::Rect GetFindBarBoundingBox() const;
  
    // Returns information about elements that want to render in the top window
-@@ -537,4 +539,10 @@ class BrowserView : public BrowserWindow,
+   // frame area.
+@@ -545,6 +547,12 @@ class BrowserView : public BrowserWindow,
+                           int index,
                            int reason) override;
    void OnTabDetached(content::WebContents* contents, bool was_active) override;
 +  // Tangent presentation seam: a window that never presents contents
@@ -1192,7 +1352,9 @@ index 6c4807b..7abc995 100644
 +      content::WebContents* new_contents);
    gfx::Rect GetRestoredBounds() const override;
    ui::mojom::WindowShowState GetRestoredState() const override;
-@@ -1069,5 +1077,6 @@ class BrowserView : public BrowserWindow,
+   gfx::Rect GetBounds() const override;
+@@ -1075,7 +1083,8 @@ class BrowserView : public BrowserWindow,
+   void UserChangedTheme(BrowserThemeChangeType theme_change_type);
  
    // Called by BrowserWindowZoomObserver when zoom changes on the active tab.
 -  void ZoomChangedForActiveTab(bool can_show_bubble);
@@ -1200,17 +1362,20 @@ index 6c4807b..7abc995 100644
 +  virtual void ZoomChangedForActiveTab(bool can_show_bubble);
  
    void UpdateAccessibleNameForAllTabs();
+   void UpdateAccessibleNameForTabAt(int index);
 diff --git a/chrome/browser/ui/views/frame/browser_window_factory.cc b/chrome/browser/ui/views/frame/browser_window_factory.cc
 index ad579aa..4291802 100644
 --- a/chrome/browser/ui/views/frame/browser_window_factory.cc
 +++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
-@@ -10,4 +10,5 @@
+@@ -9,12 +9,17 @@
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
  #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/views/frame/browser_widget.h"
  #include "chrome/browser/ui/webui_browser/webui_browser.h"
-@@ -16,4 +17,8 @@
+ #include "chrome/browser/ui/webui_browser/webui_browser_window.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
  #include "ui/views/widget/widget.h"
  
 +#if BUILDFLAG(IS_MAC)
@@ -1219,7 +1384,9 @@ index ad579aa..4291802 100644
 +
  #if defined(USE_AURA)
  #include "ui/aura/client/aura_constants.h"
-@@ -51,4 +56,14 @@ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+ #include "ui/aura/window.h"
+@@ -50,6 +55,16 @@ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+   BrowserView* view = nullptr;
  #if BUILDFLAG(IS_CHROMEOS)
    view = new BrowserViewAsh(browser);
 +#elif BUILDFLAG(IS_MAC)
@@ -1234,11 +1401,13 @@ index ad579aa..4291802 100644
 +             : new BrowserView(browser);
  #else
    view = new BrowserView(browser);
+ #endif
 diff --git a/chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.cc b/chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.cc
-index 4418e08..709adc5 100644
+index 314c069..cff2860 100644
 --- a/chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.cc
 +++ b/chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.cc
-@@ -21,8 +21,6 @@ bool AvatarToolbarButtonInterface::CanShowForProfile(Profile* profile) {
+@@ -18,10 +18,8 @@ bool AvatarToolbarButtonInterface::CanShowForProfile(Profile* profile) {
+          (profile->IsOffTheRecord() &&
            profile->GetOTRProfileID().IsCaptivePortal());
  #else
 -  // DevTools profiles are OffTheRecord, so hide it there.
@@ -1249,11 +1418,13 @@ index 4418e08..709adc5 100644
 +  return false;
  #endif
  }
+ 
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index 139fece..417d756 100644
+index 85d248f..acd5108 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -318,10 +318,8 @@ void RegisterChromeWebUIConfigs() {
+@@ -319,12 +319,10 @@ void RegisterChromeWebUIConfigs() {
+           security_interstitials::KnownInterceptionDisclosureUIConfig>());
    map.AddWebUIConfig(std::make_unique<SavedTabGroupsUnsupportedUIConfig>());
    map.AddWebUIConfig(std::make_unique<SegmentationInternalsUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<SignInInternalsUIConfig>());
@@ -1264,54 +1435,62 @@ index 139fece..417d756 100644
 -  map.AddWebUIConfig(std::make_unique<SyncInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<TranslateInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<UsbInternalsUIConfig>());
-@@ -331,5 +329,4 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<user_actions_ui::UserActionsUIConfig>());
+@@ -332,8 +330,6 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<WebRtcLogsUIConfig>());
    map.AddWebUIConfig(std::make_unique<RegionalCapabilitiesInternalsUIConfig>());
  #if BUILDFLAG(ENABLE_WEBUI_NTP)
 -  map.AddWebUIConfig(std::make_unique<NewTabPageUIConfig>());
+-  map.AddWebUIConfig(std::make_unique<NewTabPageThirdPartyUIConfig>());
    map.AddWebUIConfig(std::make_unique<CustomizeChromeUIConfig>());
  #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
-@@ -356,6 +353,4 @@ void RegisterChromeWebUIConfigs() {
+ 
+@@ -363,8 +359,6 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<actor::ui::ActorOverlayUIConfig>());
    map.AddWebUIConfig(std::make_unique<AppServiceInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<AutofillMlInternalsUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<BookmarksSidePanelUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<BookmarksUIConfig>());
    map.AddWebUIConfig(std::make_unique<ColorPipelineInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<CommentsSidePanelUIConfig>());
-@@ -365,5 +360,4 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(
+@@ -373,7 +367,6 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<craft::CraftUIConfig>());
    map.AddWebUIConfig(
        std::make_unique<critical_actions::CriticalActionsInternalsUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<DownloadsUIConfig>());
    map.AddWebUIConfig(std::make_unique<DrivePickerHostUIConfig>());
    map.AddWebUIConfig(std::make_unique<FeedbackUIConfig>());
-@@ -383,9 +377,4 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<HistorySidePanelUIConfig>());
+@@ -390,10 +383,6 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(
        std::make_unique<
            multistep_filter_internals::MultistepFilterInternalsUIConfig>());
 -#if BUILDFLAG(ENABLE_WEBUI_NTP)
 -  map.AddWebUIConfig(std::make_unique<NewTabFooterUIConfig>());
--  map.AddWebUIConfig(std::make_unique<NewTabPageThirdPartyUIConfig>());
 -#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
 -  map.AddWebUIConfig(std::make_unique<NewTabUIConfig>());
    map.AddWebUIConfig(std::make_unique<OmniboxEverywhereUIConfig>());
    map.AddWebUIConfig(std::make_unique<OmniboxPopupUIConfig>());
-@@ -395,5 +384,4 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<OrganizerPanelUIConfig>());
+@@ -401,7 +390,6 @@ void RegisterChromeWebUIConfigs() {
+       std::make_unique<on_device_internals::OnDeviceInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<PageActionInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<PasswordManagerUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<ProfileInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<ReadingListUIConfig>());
    map.AddWebUIConfig(std::make_unique<SearchEngineChoiceUIConfig>());
-@@ -401,5 +389,4 @@ void RegisterChromeWebUIConfigs() {
-   map.AddWebUIConfig(std::make_unique<ShoppingInsightsSidePanelUIConfig>());
-   map.AddWebUIConfig(std::make_unique<SupportToolUIConfig>());
--  map.AddWebUIConfig(std::make_unique<SyncConfirmationUIConfig>());
-   map.AddWebUIConfig(std::make_unique<SystemInfoUIConfig>());
-   map.AddWebUIConfig(std::make_unique<tabs::TabGroupHomeUIConfig>());
-@@ -450,5 +437,4 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<settings::SettingsUIConfig>());
+@@ -455,7 +443,6 @@ void RegisterChromeWebUIConfigs() {
+ 
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
    map.AddWebUIConfig(std::make_unique<BrowserSwitchUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<HistorySyncOptinUIConfig>());
-   map.AddWebUIConfig(std::make_unique<OnDeviceTranslationInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<WebAppSettingsUIConfig>());
-@@ -472,12 +458,7 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<WhatsNewUIConfig>());
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+@@ -480,14 +467,9 @@ void RegisterChromeWebUIConfigs() {
+ #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
  
  #if BUILDFLAG(ENABLE_DICE_SUPPORT) || BUILDFLAG(IS_CHROMEOS)
 -  map.AddWebUIConfig(std::make_unique<BatchUploadUIConfig>());
@@ -1324,7 +1503,9 @@ index 139fece..417d756 100644
 -  map.AddWebUIConfig(std::make_unique<SignoutConfirmationUIConfig>());
  #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
  
-@@ -492,10 +473,4 @@ void RegisterChromeWebUIConfigs() {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+@@ -496,12 +478,6 @@ void RegisterChromeWebUIConfigs() {
+ 
  #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
    map.AddWebUIConfig(std::make_unique<DefaultBrowserModalUIConfig>());
 -  map.AddWebUIConfig(std::make_unique<ManagedUserProfileNoticeUIConfig>());
@@ -1335,11 +1516,13 @@ index 139fece..417d756 100644
 -  map.AddWebUIConfig(std::make_unique<SigninEmailConfirmationUIConfig>());
  #endif  //  !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
  
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 diff --git a/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc b/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
-index bdc15de..6ac9502 100644
+index 469713a..0330f9e 100644
 --- a/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
 +++ b/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
-@@ -93,5 +93,6 @@ class FixedCandidateSelector : public webui::PreloadCandidateSelector {
+@@ -98,7 +98,8 @@ class FixedCandidateSelector : public webui::PreloadCandidateSelector {
+ };
  
  bool IsFeatureEnabled() {
 -  return base::FeatureList::IsEnabled(features::kPreloadTopChromeWebUI);
@@ -1347,11 +1530,13 @@ index bdc15de..6ac9502 100644
 +  return false;
  }
  
+ bool IsSmartPreloadEnabled() {
 diff --git a/chrome/browser/ui/window_feature_controller/window_feature_controller.cc b/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
-index ec7bd3e..e65b5ce 100644
+index 4380222..7900034 100644
 --- a/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
 +++ b/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
-@@ -61,4 +61,12 @@ bool WindowFeatureController::IsTrustedSource() const {
+@@ -61,6 +61,14 @@ bool WindowFeatureController::IsTrustedSource() const {
+ 
  #if BUILDFLAG(IS_MAC)
  bool WindowFeatureController::UsesImmersiveFullscreenMode() const {
 +  // Tangent owns all browser chrome inside the main contentView (no stock
@@ -1364,7 +1549,9 @@ index ec7bd3e..e65b5ce 100644
 +  }
    const bool is_pwa = app_controller_ != nullptr;
    const bool is_tabbed_window =
-@@ -68,4 +76,8 @@ bool WindowFeatureController::UsesImmersiveFullscreenMode() const {
+       CanSupportWindowFeature(WindowFeature::kFeatureTabStrip);
+@@ -68,6 +76,10 @@ bool WindowFeatureController::UsesImmersiveFullscreenMode() const {
+ }
  
  bool WindowFeatureController::UsesImmersiveFullscreenTabbedMode() const {
 +  if (browser_type_ == BrowserWindowInterface::TYPE_NORMAL &&
@@ -1373,24 +1560,30 @@ index ec7bd3e..e65b5ce 100644
 +  }
    const bool is_pwa = app_controller_ != nullptr;
    const bool is_tabbed_window =
-@@ -80,5 +92,5 @@ bool WindowFeatureController::NormalBrowserSupportsWindowFeature(
+       CanSupportWindowFeature(WindowFeature::kFeatureTabStrip);
+@@ -80,7 +92,7 @@ bool WindowFeatureController::NormalBrowserSupportsWindowFeature(
+     bool check_can_support) const {
    switch (feature) {
      case WindowFeature::kFeatureBookmarkBar:
 -      return true;
 +      return false;
      case WindowFeature::kFeatureTabStrip:
      case WindowFeature::kFeatureToolbar:
+     case WindowFeature::kFeatureLocationBar:
 diff --git a/chrome/common/webui_url_constants.cc b/chrome/common/webui_url_constants.cc
-index 9ca4091..2c62579 100644
+index 9a196ab..6714004 100644
 --- a/chrome/common/webui_url_constants.cc
 +++ b/chrome/common/webui_url_constants.cc
-@@ -161,5 +161,4 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+@@ -122,7 +122,6 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+       kChromeUIMetricsInternalsHost,
        kChromeUINetExportHost,
        kChromeUINetInternalsHost,
 -      kChromeUINewTabHost,
-       kChromeUIOmniboxHost,
-       kChromeUIOmniboxAimEligibilityPage,
-@@ -173,10 +172,8 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+       kChromeUIOmniboxInternalsHost,
+       kChromeUIOmniboxInternalsAimEligibilityPage,
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -134,19 +133,16 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+       kChromeUIPolicyHost,
        kChromeUIPredictorsHost,
        kChromeUIPrefsInternalsHost,
 -      kChromeUIProfileInternalsHost,
@@ -1401,13 +1594,16 @@ index 9ca4091..2c62579 100644
 -      kChromeUISignInInternalsHost,
        kChromeUISiteEngagementHost,
        kChromeUISkillsHost,
-@@ -185,5 +182,4 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+       kChromeUISubresourceFilterInternalsHost,
+       kChromeUISuggestInternalsHost,
        kChromeUINTPTilesInternalsHost,
        safe_browsing::kChromeUISafeBrowsingHost,
 -      kChromeUISyncInternalsHost,
  #if !BUILDFLAG(IS_ANDROID)
        kChromeUITabSearchHost,
-@@ -222,10 +218,6 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+       kChromeUITabsFromOtherDevicesSidePanelHost,
+@@ -183,12 +179,8 @@ base::span<const base::cstring_view> ChromeURLHosts() {
+ #if !BUILDFLAG(IS_CHROMEOS)
        kChromeUIAppLauncherPageHost,
  #endif
 -      kChromeUIBookmarksHost,
@@ -1418,11 +1614,13 @@ index 9ca4091..2c62579 100644
 -      kChromeUINewTabPageThirdPartyHost,
  #if BUILDFLAG(IS_ANDROID)
        kChromeUINotificationsInternalsHost,
+ #endif
 diff --git a/components/sync/base/command_line_switches.cc b/components/sync/base/command_line_switches.cc
 index 064326e..f9c39f5 100644
 --- a/components/sync/base/command_line_switches.cc
 +++ b/components/sync/base/command_line_switches.cc
-@@ -8,9 +8,22 @@
+@@ -7,11 +7,24 @@
+ #include <string>
  
  #include "base/command_line.h"
 +#include "url/gurl.h"
@@ -1446,11 +1644,13 @@ index 064326e..f9c39f5 100644
 +         !url.DomainIs("googleusercontent.com");
  }
  
+ }  // namespace syncer
 diff --git a/components/sync/base/command_line_switches.h b/components/sync/base/command_line_switches.h
 index 4a6a677..9ba6770 100644
 --- a/components/sync/base/command_line_switches.h
 +++ b/components/sync/base/command_line_switches.h
-@@ -6,4 +6,8 @@
+@@ -5,6 +5,10 @@
+ #ifndef COMPONENTS_SYNC_BASE_COMMAND_LINE_SWITCHES_H_
  #define COMPONENTS_SYNC_BASE_COMMAND_LINE_SWITCHES_H_
  
 +namespace base {
@@ -1459,23 +1659,29 @@ index 4a6a677..9ba6770 100644
 +
  namespace syncer {
  
-@@ -44,4 +48,5 @@ inline constexpr char kSyncShortNudgeDelayForTest[] =
+ // Disables syncing browser data to a Google Account.
+@@ -43,6 +47,7 @@ inline constexpr char kSyncShortNudgeDelayForTest[] =
+ // This function can be called from any thread, and the implementation doesn't
  // assume it's running on the UI thread.
  bool IsSyncAllowedByFlag();
 +bool IsSyncAllowedByFlag(const base::CommandLine& command_line);
  
  }  // namespace syncer
+ 
 diff --git a/components/sync/base/sync_util.cc b/components/sync/base/sync_util.cc
-index 89ffbb6..adabd4f 100644
+index 434a261..d15a019 100644
 --- a/components/sync/base/sync_util.cc
 +++ b/components/sync/base/sync_util.cc
-@@ -14,5 +14,4 @@
+@@ -13,7 +13,6 @@
+ #include "build/build_config.h"
  #include "components/sync/base/command_line_switches.h"
  #include "components/version_info/version_info.h"
 -#include "google_apis/gaia/gaia_config.h"
  #include "ui/base/device_form_factor.h"
  #include "url/gurl.h"
-@@ -88,45 +87,9 @@ std::string FormatUserAgentForSync(const std::string& system,
+ 
+@@ -87,47 +86,11 @@ std::string FormatUserAgentForSync(const std::string& system,
+ }  // namespace internal
  
  GURL GetSyncServiceURL(const base::CommandLine& command_line,
 -                       version_info::Channel channel) {
@@ -1525,11 +1731,13 @@ index 89ffbb6..adabd4f 100644
 +  return GURL(command_line.GetSwitchValueASCII(kSyncServiceURL));
  }
  
+ std::string MakeUserAgentForSync(version_info::Channel channel) {
 diff --git a/components/viz/client/frame_eviction_manager.cc b/components/viz/client/frame_eviction_manager.cc
-index ce86f42..0a64c9f 100644
+index 4033491..a820d01 100644
 --- a/components/viz/client/frame_eviction_manager.cc
 +++ b/components/viz/client/frame_eviction_manager.cc
-@@ -42,6 +42,7 @@ size_t GetBaselineMaxSavedFrames() {
+@@ -41,8 +41,9 @@ size_t GetBaselineMaxSavedFrames() {
+     // frames.
      return base::SysInfo::AmountOfTotalPhysicalMemory().InGiBF() < 3.5f ? 1 : 5;
  #else
 -    return std::min<size_t>(
@@ -1539,7 +1747,9 @@ index ce86f42..0a64c9f 100644
 +    return 4;
  #endif
    }();
-@@ -51,7 +52,5 @@ size_t GetBaselineMaxSavedFrames() {
+   return baseline;
+@@ -50,9 +51,7 @@ size_t GetBaselineMaxSavedFrames() {
+ 
  size_t CalculateTargetMaxSavedFrames(size_t baseline,
                                       base::MemoryLimit memory_limit) {
 -  // Scale the baseline capacity so that 100% memory limit corresponds to
@@ -1548,11 +1758,13 @@ index ce86f42..0a64c9f 100644
 +  return std::max<size_t>(1, memory_limit.Scale(baseline));
  }
  
+ }  // namespace
 diff --git a/components/viz/client/frame_eviction_manager.h b/components/viz/client/frame_eviction_manager.h
 index 1d4a945..2298552 100644
 --- a/components/viz/client/frame_eviction_manager.h
 +++ b/components/viz/client/frame_eviction_manager.h
-@@ -93,5 +93,7 @@ class VIZ_CLIENT_EXPORT FrameEvictionManager
+@@ -92,7 +92,9 @@ class VIZ_CLIENT_EXPORT FrameEvictionManager
+   // in 2023. Should ideally be higher than a common time to switch between
    // tabs. The reasoning is that if a tab isn't switched to in this delay, then
    // it's unlikeky to soon be.
 -  static constexpr base::TimeDelta kPeriodicCullingDelay = base::Minutes(5);
@@ -1561,11 +1773,13 @@ index 1d4a945..2298552 100644
 +  static constexpr base::TimeDelta kPeriodicCullingDelay = base::Seconds(30);
  
   private:
+   friend struct base::DefaultSingletonTraits<FrameEvictionManager>;
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index 572c576..0802b7f 100644
+index e3aa942..10bca4d 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
-@@ -567,4 +567,8 @@ struct CreateNewWindowParams {
+@@ -512,6 +512,10 @@ struct CreateNewWindowParams {
+   // Whether new window is created for a form submission.
    bool is_form_submission;
  
 +  // Whether the renderer request came from an actual hyperlink activation.
@@ -1574,3 +1788,4 @@ index 572c576..0802b7f 100644
 +
    // Whether a user gesture will be consumed by the opener.
    bool consumes_user_activation;
+ 

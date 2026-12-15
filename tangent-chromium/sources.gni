@@ -1,10 +1,9 @@
 # Copyright 2026 The Tangent Authors
 #
-# Tangent sources compiled into Chromium's //chrome/browser/ui:ui target.
+# Tangent sources compiled into Chromium's //chrome/browser/ui:core target.
 #
-# These files call into, and are called from, code inside that target
-# (Browser, BrowserView, the tab strip), so they compile as part of it rather
-# than as a separate library that would form a dependency cycle with it.
+# Tangent hooks share Browser's target. The tab strip and BrowserView now
+# have their own targets in Chromium 160.
 # build.patch carries exactly ONE anchored edit to
 # chrome/browser/ui/BUILD.gn, which imports this file inside the target's
 # is_mac block and appends these lists. Adding, renaming or deleting a Tangent
@@ -220,7 +219,7 @@ tangent_ui_sources = [
 
 tangent_ui_deps = [
   # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
-  # lives in :impl, which //chrome/browser/ui already links.
+  # lives in :impl.
   "//chrome/browser/ui/login",
   "//tangent/browser/surfaces:protected_media_mojom",
   "//tangent/browser/ui/views:backdrop_luminance",

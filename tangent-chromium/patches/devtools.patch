@@ -1,38 +1,47 @@
 diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
-index 15dd8f3..8dba107 100644
+index f1767c7..b4db657 100644
 --- a/chrome/browser/devtools/devtools_ui_bindings.cc
 +++ b/chrome/browser/devtools/devtools_ui_bindings.cc
-@@ -133,4 +133,5 @@
- #include "ui/base/window_open_disposition.h"
+@@ -136,6 +136,7 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/resource/resource_bundle.h"
  #include "ui/shell_dialogs/select_file_dialog.h"
 +#include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
+ #include "url/origin.h"
  
  #if !BUILDFLAG(IS_ANDROID)
-@@ -435,5 +436,5 @@ std::string SanitizeFrontendQueryParam(const std::string& key,
+@@ -478,7 +479,7 @@ std::string SanitizeFrontendQueryParam(const std::string& key,
+   if (key == "can_dock" || key == "debugFrontend" || key == "isSharedWorker" ||
        key == "v8only" || key == "remoteFrontend" || key == "nodeFrontend" ||
        key == "hasOtherClients" || key == "uiDevTools" ||
 -      key == "browserConnection") {
 +      key == "browserConnection" || key == "tangent_split") {
      return "true";
    }
-@@ -1828,4 +1829,6 @@ void DevToolsUIBindings::RegisterPreference(const std::string& name,
+ 
+@@ -1866,6 +1867,8 @@ void DevToolsUIBindings::RegisterPreference(const std::string& name,
+ 
  void DevToolsUIBindings::GetPreferences(DispatchCallback callback) {
    base::Value settings = base::Value(settings_.Get());
 +  tangent::TangentDevToolsDockCoordinator::GetInstance()->ProjectDockSide(
 +      web_contents_, settings.GetDict());
    std::move(callback).Run(&settings);
  }
+ 
 diff --git a/chrome/browser/devtools/devtools_ui_controller.cc b/chrome/browser/devtools/devtools_ui_controller.cc
 index f2a3fe2..9fe2c17 100644
 --- a/chrome/browser/devtools/devtools_ui_controller.cc
 +++ b/chrome/browser/devtools/devtools_ui_controller.cc
-@@ -12,4 +12,5 @@
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
  #include "chrome/browser/ui/views/frame/contents_web_view.h"
  #include "chrome/browser/ui/views/frame/scrim_view.h"
 +#include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
  #include "ui/views/focus/external_focus_tracker.h"
  
-@@ -81,5 +82,8 @@ void DevtoolsUIController::SetDevtoolsScrimVisibility(
+ DEFINE_USER_DATA(DevtoolsUIController);
+@@ -80,7 +81,10 @@ void DevtoolsUIController::SetDevtoolsScrimVisibility(
+   if (it != devtools_web_view_controllers_.end()) {
      ContentsContainerView* container_view = it->first;
      container_view->devtools_scrim_view()->SetVisible(visible);
 +    return;
@@ -41,17 +50,21 @@ index f2a3fe2..9fe2c17 100644
 +      ->SetScrimVisibility(web_contents, visible);
  }
  
+ DevtoolsUIController::DevtoolsWebViewController::DevtoolsWebViewController(
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index 7613579..6c8a6d7 100644
+index e4b424d..f587948 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
-@@ -103,4 +103,5 @@
+@@ -107,6 +107,7 @@
+ #include "services/metrics/public/cpp/ukm_builders.h"
  #include "services/metrics/public/cpp/ukm_recorder.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
 +#include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
  #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
  #include "third_party/blink/public/public_buildflags.h"
-@@ -274,4 +275,9 @@ void DevToolsToolboxDelegate::WebContentsDestroyed() {
+ #include "ui/base/l10n/l10n_util.h"
+@@ -323,6 +324,11 @@ void DevToolsToolboxDelegate::WebContentsDestroyed() {
+ 
  #if !BUILDFLAG(IS_ANDROID)
  BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {
 +  if (const std::optional<BrowserWindow*> tangent_window =
@@ -61,7 +74,9 @@ index 7613579..6c8a6d7 100644
 +  }
    if (!inspected_web_contents_) {
      return nullptr;
-@@ -535,4 +541,11 @@ DevToolsWindow::~DevToolsWindow() {
+   }
+@@ -584,6 +590,13 @@ DevToolsWindow::~DevToolsWindow() {
+ #if BUILDFLAG(IS_MAC)
    // Activate the inspected browser when undocked DevTools closes, so focus
    // returns to the window that opened DevTools (e.g., a PWA window).
 +  if (!is_docked_) {
@@ -73,15 +88,19 @@ index 7613579..6c8a6d7 100644
 +  }
    if (!is_docked_ && inspected_browser_session_id_.is_valid()) {
      BrowserWindowInterface* const browser =
-@@ -571,4 +584,5 @@ DevToolsWindow::~DevToolsWindow() {
+         GlobalBrowserCollection::GetInstance()->FindBrowserWithID(
+@@ -620,6 +633,7 @@ DevToolsWindow::~DevToolsWindow() {
+ // static
  void DevToolsWindow::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
 +  tangent::RegisterDevToolsDockPrefs(registry);
    registry->RegisterDictionaryPref(prefs::kDevToolsEditedFiles);
    registry->RegisterDictionaryPref(prefs::kDevToolsFileSystemPaths);
-@@ -1061,4 +1075,16 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+   registry->RegisterStringPref(prefs::kDevToolsAdbKey, std::string());
+@@ -1136,6 +1150,18 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+         GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
              inspected_web_contents);
-     DCHECK(inspected_browser);
+     CHECK(inspected_browser, base::NotFatalUntil::M161);
 +    // Tangent: model activation stays on the owner (ActivateInspectedTab,
 +    // posted below); modal parenting, show and focus use the viewport
 +    // presenting the tab. A docked frontend no viewport presents stays
@@ -96,7 +115,9 @@ index 7613579..6c8a6d7 100644
 +    }
  
      RegisterModalDialogManager(inspected_browser);
-@@ -1076,8 +1102,6 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+ 
+@@ -1151,10 +1177,8 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+         FROM_HERE, base::BindOnce(&DevToolsWindow::ActivateInspectedTab,
                                    weak_factory_.GetWeakPtr()));
  
 -    if (auto* devtools_ui_controller =
@@ -107,7 +128,9 @@ index 7613579..6c8a6d7 100644
 +        ->RequestRefresh(inspected_web_contents);
      main_web_contents_->SetInitialFocus();
      inspected_window->Show();
-@@ -1406,4 +1430,9 @@ DevToolsWindow* DevToolsWindow::Create(
+     // On Aura, focusing once is not enough. Do it again.
+@@ -1523,12 +1547,24 @@ DevToolsWindow* DevToolsWindow::Create(
+     if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
        can_dock = false;
      }
 +    // Tangent: docking and the window activated on close follow the
@@ -117,7 +140,8 @@ index 7613579..6c8a6d7 100644
 +                              &inspected_browser_session_id);
    }
  #endif  // !BUILDFLAG(IS_ANDROID)
-@@ -1412,4 +1441,11 @@ DevToolsWindow* DevToolsWindow::Create(
+ 
+   // Create WebContents with devtools.
    GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,
                            has_other_clients, browser_connection));
 +  const bool tangent_split =
@@ -129,7 +153,9 @@ index 7613579..6c8a6d7 100644
 +  }
    std::unique_ptr<WebContents> main_web_contents =
        WebContents::Create(WebContents::CreateParams(profile));
-@@ -1426,8 +1462,10 @@ DevToolsWindow* DevToolsWindow::Create(
+   main_web_contents->GetController().LoadURL(
+@@ -1543,10 +1579,12 @@ DevToolsWindow* DevToolsWindow::Create(
+   if (!settings.empty()) {
      SetPreferencesFromJson(profile, settings);
    }
 -  return new DevToolsWindow(frontend_type, profile,
@@ -144,7 +170,9 @@ index 7613579..6c8a6d7 100644
 +  return window;
  }
  
-@@ -1564,5 +1602,9 @@ void DevToolsWindow::ActivateContents(WebContents* contents) {
+ // static
+@@ -1681,7 +1719,11 @@ void DevToolsWindow::ActivateContents(WebContents* contents) {
+   if (is_docked_) {
      WebContents* inspected_tab = GetInspectedWebContents();
      if (inspected_tab) {
 -      inspected_tab->GetDelegate()->ActivateContents(inspected_tab);
@@ -155,7 +183,9 @@ index 7613579..6c8a6d7 100644
 +          ->ActivatePresentingViewport(inspected_tab);
      }
    } else {
-@@ -1776,4 +1818,23 @@ void DevToolsWindow::InspectElementCompleted() {
+ #if BUILDFLAG(IS_ANDROID)
+@@ -1893,6 +1935,25 @@ void DevToolsWindow::InspectElementCompleted() {
+ }
  
  void DevToolsWindow::SetIsDocked(bool dock_requested) {
 +  TangentApplyDocked(
@@ -179,8 +209,10 @@ index 7613579..6c8a6d7 100644
 +void DevToolsWindow::TangentApplyDocked(bool dock_requested) {
    if (life_stage_ == kClosing) {
      return;
-@@ -1997,6 +2058,6 @@ void DevToolsWindow::ShowCertificateViewer(const std::string& cert_chain) {
- #else
+   }
+@@ -2232,8 +2293,8 @@ void DevToolsWindow::ShowCertificateViewer(const std::string& cert_chain) {
+     return;
+   }
    BrowserWindowInterface* browser =
 -      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
 -          inspected_contents);
@@ -188,11 +220,13 @@ index 7613579..6c8a6d7 100644
 +          ->PresentationBrowserForContents(inspected_contents);
    if (!browser) {
      return;
+   }
 diff --git a/chrome/browser/devtools/devtools_window.h b/chrome/browser/devtools/devtools_window.h
-index e44b0c3..6e9a67d 100644
+index c630a63..b8ec339 100644
 --- a/chrome/browser/devtools/devtools_window.h
 +++ b/chrome/browser/devtools/devtools_window.h
-@@ -216,4 +216,13 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+@@ -225,6 +225,15 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+   // closure immediately.
    void SetLoadCompletedCallback(base::OnceClosure closure);
  
 +  // Tangent: see tangent_devtools_dock_coordinator.h.
@@ -206,17 +240,21 @@ index e44b0c3..6e9a67d 100644
 +
    // Forwards an unhandled keyboard event to the DevTools frontend.
    bool ForwardKeyboardEvent(const input::NativeWebKeyboardEvent& event);
-@@ -580,4 +589,5 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+ 
+@@ -594,6 +603,7 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+   std::unique_ptr<OwnedMainWebContents> owned_main_web_contents_;
  
    const bool can_dock_;
 +  bool tangent_split_ = false;
    bool close_on_detach_;
    LifeStage life_stage_;
+   DevToolsToggleAction action_on_load_;
 diff --git a/chrome/browser/devtools/devtools_window_testing.cc b/chrome/browser/devtools/devtools_window_testing.cc
-index 2a6ee91..a6e05d0 100644
+index c3c27e4..60da867 100644
 --- a/chrome/browser/devtools/devtools_window_testing.cc
 +++ b/chrome/browser/devtools/devtools_window_testing.cc
-@@ -96,4 +96,8 @@ void DevToolsWindowTesting::SetInspectedPageBounds(const gfx::Rect& bounds) {
+@@ -96,6 +96,10 @@ void DevToolsWindowTesting::SetInspectedPageBounds(const gfx::Rect& bounds) {
+   devtools_window_->SetInspectedPageBounds(bounds);
  }
  
 +void DevToolsWindowTesting::SetIsDocked(bool is_docked) {
@@ -225,27 +263,33 @@ index 2a6ee91..a6e05d0 100644
 +
  void DevToolsWindowTesting::SetCloseCallback(base::OnceClosure closure) {
    close_callback_ = std::move(closure);
+ }
 diff --git a/chrome/browser/devtools/devtools_window_testing.h b/chrome/browser/devtools/devtools_window_testing.h
-index d0310a4..998addb 100644
+index 957cd1b..8839406 100644
 --- a/chrome/browser/devtools/devtools_window_testing.h
 +++ b/chrome/browser/devtools/devtools_window_testing.h
-@@ -54,4 +54,5 @@ class DevToolsWindowTesting {
+@@ -55,6 +55,7 @@ class DevToolsWindowTesting {
+   content::WebContents* main_web_contents();
    content::WebContents* toolbox_web_contents();
    void SetInspectedPageBounds(const gfx::Rect& bounds);
 +  void SetIsDocked(bool is_docked);
    void SetCloseCallback(base::OnceClosure closure);
    void SetOpenNewWindowForPopups(bool value);
+ 
 diff --git a/chrome/browser/devtools/devtools_window_views.cc b/chrome/browser/devtools/devtools_window_views.cc
-index 9331bad..1c8d377 100644
+index 937debf..0b10622 100644
 --- a/chrome/browser/devtools/devtools_window_views.cc
 +++ b/chrome/browser/devtools/devtools_window_views.cc
-@@ -15,4 +15,5 @@
+@@ -14,6 +14,7 @@
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
  #include "content/public/browser/keyboard_event_processing_result.h"
  #include "content/public/browser/render_process_host.h"
 +#include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
  #include "printing/buildflags/buildflags.h"
  
-@@ -108,4 +109,9 @@ std::unique_ptr<content::EyeDropper> DevToolsWindow::OpenEyeDropper(
+ #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+@@ -109,6 +110,11 @@ std::unique_ptr<content::EyeDropper> DevToolsWindow::OpenEyeDropper(
+ }
  
  BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {
 +  if (const std::optional<BrowserWindow*> tangent_window =
@@ -255,7 +299,9 @@ index 9331bad..1c8d377 100644
 +  }
    content::WebContents* inspected_web_contents = GetInspectedWebContents();
    if (!inspected_web_contents) {
-@@ -126,18 +132,8 @@ void DevToolsWindow::UpdateBrowserToolbar() {
+     return nullptr;
+@@ -127,20 +133,10 @@ void DevToolsWindow::UpdateBrowserToolbar() {
+ }
  
  void DevToolsWindow::UpdateBrowserWindow() {
 -  content::WebContents* inspected_web_contents = GetInspectedWebContents();
@@ -278,49 +324,61 @@ index 9331bad..1c8d377 100644
 +      ->RequestRefresh(GetInspectedWebContents());
  }
  
+ void DevToolsWindow::RegisterModalDialogManager(
 diff --git a/chrome/browser/devtools/protocol/browser_handler.cc b/chrome/browser/devtools/protocol/browser_handler.cc
-index 6af060d..f0a074c 100644
+index d036474..eb6b1ad 100644
 --- a/chrome/browser/devtools/protocol/browser_handler.cc
 +++ b/chrome/browser/devtools/protocol/browser_handler.cc
-@@ -21,4 +21,5 @@
+@@ -23,6 +23,7 @@
  #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "tangent/browser/workspace/windowless_open.h"
- #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
  #include "components/sessions/core/session_id.h"
-@@ -120,4 +121,5 @@ Response BrowserHandler::GetWindowForTarget(
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -121,6 +122,7 @@ Response BrowserHandler::GetWindowForTarget(
+   if (!found_browser) {
      return Response::ServerError("Browser window not found");
    }
 +  found_browser = tangent::VisibleWindowForContents(web_contents, found_browser);
  
    ui::BaseWindow* window = found_browser->GetWindow();
+   *out_window_id = found_browser->GetSessionID().id();
 diff --git a/third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts b/third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts
-index 4ef5dd6..a2fe4d0 100644
+index 9b6cc20..6d430cc 100644
 --- a/third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts
 +++ b/third_party/devtools-frontend/src/front_end/core/host/InspectorFrontendHostAPI.ts
-@@ -44,4 +44,5 @@ export enum Events {
+@@ -44,6 +44,7 @@ export enum Events {
+   SearchCompleted = 'searchCompleted',
    SetInspectedTabId = 'setInspectedTabId',
    SetUseSoftMenu = 'setUseSoftMenu',
 +  SetDockSide = 'setDockSide',
    ShowPanel = 'showPanel',
    /* eslint-enable @typescript-eslint/naming-convention */
-@@ -76,4 +77,5 @@ export const EventDescriptors: ReadonlyArray<readonly[Events, readonly string[],
+ }
+@@ -77,6 +78,7 @@ export const EventDescriptors: ReadonlyArray<readonly[Events, readonly string[],
+   [Events.SearchCompleted, ['requestId', 'fileSystemPath', 'files']],
    [Events.SetInspectedTabId, ['tabId']],
    [Events.SetUseSoftMenu, ['useSoftMenu']],
 +  [Events.SetDockSide, ['dockSide']],
    [Events.ShowPanel, ['panelName']],
  ] as const;
-@@ -269,4 +271,5 @@ export interface EventTypes {
+ 
+@@ -271,6 +273,7 @@ export interface EventTypes {
+   [Events.SearchCompleted]: SearchCompletedEvent;
    [Events.SetInspectedTabId]: string;
    [Events.SetUseSoftMenu]: boolean;
 +  [Events.SetDockSide]: string;
    [Events.ShowPanel]: string;
  }
+ 
 diff --git a/third_party/devtools-frontend/src/front_end/devtools_compatibility.js b/third_party/devtools-frontend/src/front_end/devtools_compatibility.js
-index 600ace2..d8c0047 100644
+index c4dbe15..794efba 100644
 --- a/third_party/devtools-frontend/src/front_end/devtools_compatibility.js
 +++ b/third_party/devtools-frontend/src/front_end/devtools_compatibility.js
-@@ -372,4 +372,12 @@
+@@ -409,6 +409,14 @@
+       this._dispatchOnInspectorFrontendAPI('setUseSoftMenu', [useSoftMenu]);
      }
  
 +    /**
@@ -333,21 +391,25 @@ index 600ace2..d8c0047 100644
 +
      /**
       * @param {string} panelName
+      */
 diff --git a/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts b/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
-index 199ae25..eac4c17 100644
+index 462df8b..dfbef83 100644
 --- a/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
 +++ b/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
-@@ -15,4 +15,7 @@ import {type Bounds, Events, InspectedPagePlaceholder} from './InspectedPagePlac
+@@ -18,6 +18,9 @@ const {widget, widgetRef} = UI.Widget;
+ 
  let appInstance: AdvancedApp|null = null;
  
 +// Tangent draws the split in the browser window.
 +const tangentSplit = new URLSearchParams(window.location.search).has('tangent_split');
 +
- export class AdvancedApp implements UI.App.App {
-   private rootSplitWidget!: UI.SplitWidget.SplitWidget;
-@@ -68,4 +71,10 @@ export class AdvancedApp implements UI.App.App {
-         UI.DockController.Events.AFTER_DOCK_SIDE_CHANGED, this.onAfterDockSideChange, this);
-     this.onDockSideChange();
+ export interface ViewInput {
+   direction: 'row'|'column';
+   sidebarPosition: 'first'|'second';
+@@ -145,6 +148,12 @@ export class AdvancedApp implements UI.App.App {
+     UI.DockController.DockController.instance().addEventListener(UI.DockController.Events.AFTER_DOCK_SIDE_CHANGED,
+                                                                  this.#onAfterDockSideChange, this);
+     this.#onDockSideChange();
 +    if (tangentSplit) {
 +      Host.InspectorFrontendHost.InspectorFrontendHostInstance.events.addEventListener(
 +          Host.InspectorFrontendHostAPI.Events.SetDockSide,
@@ -356,39 +418,50 @@ index 199ae25..eac4c17 100644
 +    }
  
      console.timeStamp('AdvancedApp.attachToBody');
-@@ -76,5 +85,5 @@ export class AdvancedApp implements UI.App.App {
+     this.#rootView.attachToDocument(document);
+@@ -153,7 +162,7 @@ export class AdvancedApp implements UI.App.App {
+   }
  
-   private openToolboxWindow(event: Common.EventTarget.EventTargetEvent<UI.DockController.ChangeEvent>): void {
+   #openToolboxWindow(event: Common.EventTarget.EventTargetEvent<UI.DockController.ChangeEvent>): void {
 -    if (event.data.to !== UI.DockController.DockState.UNDOCKED) {
 +    if (event.data.to !== UI.DockController.DockState.UNDOCKED && !tangentSplit) {
        return;
      }
-@@ -110,5 +119,5 @@ export class AdvancedApp implements UI.App.App {
  
-   private onBeforeDockSideChange(event: Common.EventTarget.EventTargetEvent<UI.DockController.ChangeEvent>): void {
--    if (event.data.to === UI.DockController.DockState.UNDOCKED && this.toolboxRootView) {
-+    if (!tangentSplit && event.data.to === UI.DockController.DockState.UNDOCKED && this.toolboxRootView) {
+@@ -211,7 +220,7 @@ export class AdvancedApp implements UI.App.App {
+   }
+ 
+   #onBeforeDockSideChange(event: Common.EventTarget.EventTargetEvent<UI.DockController.ChangeEvent>): void {
+-    if (event.data.to === UI.DockController.DockState.UNDOCKED && this.#toolboxRootView) {
++    if (!tangentSplit && event.data.to === UI.DockController.DockState.UNDOCKED && this.#toolboxRootView) {
        // Hide inspectorView and force layout to mimic the undocked state.
-       this.rootSplitWidget.hideSidebar();
-@@ -126,5 +135,5 @@ export class AdvancedApp implements UI.App.App {
+       this.#show = 'main';
+       this.#performUpdate();
+@@ -226,7 +235,7 @@ export class AdvancedApp implements UI.App.App {
+     if (toDockSide === undefined) {
        throw new Error('Got onDockSideChange event with unexpected undefined for dockSide()');
      }
 -    if (toDockSide === UI.DockController.DockState.UNDOCKED) {
 +    if (tangentSplit || toDockSide === UI.DockController.DockState.UNDOCKED) {
-       this.updateForUndocked();
-     } else if (this.toolboxRootView && event && event.data.from === UI.DockController.DockState.UNDOCKED) {
-@@ -141,5 +150,5 @@ export class AdvancedApp implements UI.App.App {
+       this.#updateForUndocked();
+     } else if (this.#toolboxRootView && event && event.data.from === UI.DockController.DockState.UNDOCKED) {
+       // Don't update yet for smooth transition.
+@@ -242,7 +251,7 @@ export class AdvancedApp implements UI.App.App {
+     if (!this.#changingDockSide) {
        return;
      }
 -    if (event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED) {
 +    if (!tangentSplit && event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED) {
-       this.updateForDocked(event.data.to);
+       this.#updateForDocked(event.data.to);
+       this.#performUpdate();
      }
-@@ -170,5 +179,6 @@ export class AdvancedApp implements UI.App.App {
+@@ -267,7 +276,8 @@ export class AdvancedApp implements UI.App.App {
+   }
  
-   private isDocked(): boolean {
+   #isDocked(): boolean {
 -    return UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;
 +    return !tangentSplit &&
 +        UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;
    }
  
+   #onSetInspectedPageBounds(event: Common.EventTarget.EventTargetEvent<Bounds>): void {

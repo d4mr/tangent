@@ -14,7 +14,7 @@
 //     creates the DownloadManager) becomes a surface on the tab that started
 //     it; discard removes the download and keep completes it;
 //   - an infobar raised through Chromium's own factory (the tab's watcher,
-//     wired where TabHelpers creates the ContentInfoBarManager) becomes a
+//     wired where TabFeatures creates the ContentInfoBarManager) becomes a
 //     surface, and its close button removes it;
 //   - the questions Chromium asks in a window ask in a native sheet on it,
 //     never Chromium's Views dialog: removing an extension (its menu's

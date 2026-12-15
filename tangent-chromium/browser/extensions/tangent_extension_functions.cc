@@ -11,7 +11,6 @@
 
 #include "base/containers/fixed_flat_map.h"
 #include "base/memory/raw_ref.h"
-#include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
 #include "chrome/browser/extensions/api/tabs/windows_util.h"
 #include "chrome/browser/extensions/chrome_extension_function_details.h"
@@ -38,7 +37,6 @@ using extensions::WindowController;
 using extensions::WindowControllerList;
 namespace tabs = extensions::api::tabs;
 namespace windows = extensions::api::windows;
-namespace tabs_internal = extensions::tabs_internal;
 
 using Answer = ExtensionFunctionPreRun;
 
@@ -70,9 +68,8 @@ struct Call {
 };
 
 template <typename Params>
-WindowController::PopulateTabBehavior PopulateTabs(
-    std::optional<Params>& params) {
-  return tabs_internal::ApiParameterExtractor<Params>(params).populate_tabs()
+WindowController::PopulateTabBehavior PopulateTabs(const Params& params) {
+  return params.query_options && params.query_options->populate.value_or(false)
              ? WindowController::kPopulateTabs
              : WindowController::kDontPopulateTabs;
 }
@@ -105,7 +102,7 @@ Answer CurrentLogicalWindow(Call& call) {
     return Answer::kRun;
   }
   return call.Respond(base::Value(TangentExtensionApi::CreateWindowValue(
-      window_id, call.function->extension(), PopulateTabs(params),
+      window_id, call.function->extension(), PopulateTabs(*params),
       call.function->source_context_type())));
 }
 
@@ -118,10 +115,12 @@ Answer AllWindows(Call& call) {
   if (!params) {
     return Answer::kRun;
   }
-  const WindowController::PopulateTabBehavior populate = PopulateTabs(params);
+  const WindowController::PopulateTabBehavior populate = PopulateTabs(*params);
+  const auto& options = params->query_options;
   const WindowController::TypeFilter filter =
-      tabs_internal::ApiParameterExtractor<windows::GetAll::Params>(params)
-          .type_filters();
+      options && options->window_types
+          ? WindowController::GetFilterFromWindowTypes(*options->window_types)
+          : WindowController::kNoWindowFilter;
   base::ListValue window_list = TangentExtensionApi::CreateAllWindowValues(
       call.profile(), call.include_incognito(), call.function->extension(),
       populate, call.function->source_context_type());
@@ -184,10 +183,12 @@ Answer SelectedTab(Call& call) {
     *call.error = extensions::tabs_constants::kNoSelectedTabError;
     return Answer::kRespondWithError;
   }
-  *call.results = tabs::Get::Results::Create(tabs_internal::CreateTabObjectHelper(
-      logical_tab->contents.get(), call.function->extension(),
-      call.function->source_context_type(), nullptr,
-      static_cast<int>(logical_tab->index)));
+  content::WebContents* contents = logical_tab->contents.get();
+  const auto* extension = call.function->extension();
+  const auto scrub = ExtensionTabUtil::GetScrubTabBehavior(
+      extension, call.function->source_context_type(), contents);
+  *call.results = tabs::Get::Results::Create(ExtensionTabUtil::CreateTabObject(
+      contents, scrub, extension, nullptr, static_cast<int>(logical_tab->index)));
   return Answer::kRespond;
 }
 

@@ -13,6 +13,7 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_function.h"
@@ -300,6 +301,10 @@ std::unique_ptr<content::WebContents> TangentTabListGateway::DetachWebContents(
   return nullptr;
 }
 
+std::vector<tabs::TabInterface*> TangentTabListGateway::GetHighlightedTabs() {
+  return physical_.GetHighlightedTabs();
+}
+
 std::vector<tabs::TabInterface*> TangentTabListGateway::GetAllTabs() {
   return physical_.GetAllTabs();
 }
@@ -326,6 +331,11 @@ std::vector<tab_groups::TabGroupId> TangentTabListGateway::ListTabGroups() {
   return physical_.ListTabGroups();
 }
 
+std::optional<split_tabs::SplitTabVisualData>
+TangentTabListGateway::GetSplitTabVisualData(split_tabs::SplitTabId split_id) {
+  return physical_.GetSplitTabVisualData(split_id);
+}
+
 std::set<split_tabs::SplitTabId> TangentTabListGateway::ListSplits() {
   return physical_.ListSplits();
 }
@@ -350,10 +360,11 @@ std::optional<tab_groups::TabGroupId> TangentTabListGateway::CreateTabGroup(
 }
 
 std::optional<split_tabs::SplitTabId> TangentTabListGateway::CreateSplit(
-    const std::vector<tabs::TabHandle>& tabs) {
+    const std::vector<tabs::TabHandle>& tabs,
+    const split_tabs::SplitTabVisualData& visual_data) {
   if (Classify(TabListMutation::kCreateSplit, nullptr) ==
       TabListDisposition::kDelegate) {
-    return physical_.CreateSplit(tabs);
+    return physical_.CreateSplit(tabs, visual_data);
   }
   return std::nullopt;
 }

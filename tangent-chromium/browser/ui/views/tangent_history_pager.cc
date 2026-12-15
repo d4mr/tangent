@@ -58,7 +58,7 @@ void TangentHistoryPager::AcceptPage(history::QueryResults& results) {
   // A page that did not move the cursor would be asked for again forever.
   const bool advanced =
       oldest_visit_ && (!previous_oldest || *oldest_visit_ < *previous_oldest);
-  has_more_ = !results.reached_beginning() && advanced && rows_.size() < kMaxRows;
+  has_more_ = results.has_more_results() && advanced && rows_.size() < kMaxRows;
 }
 
 }  // namespace tangent

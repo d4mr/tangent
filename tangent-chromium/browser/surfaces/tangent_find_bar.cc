@@ -213,8 +213,7 @@ bool TangentFindBar::OnSurfaceAction(const SurfaceAnswer& answer) {
       // had before (on a Mac, the find pasteboard's when the bar opened).
       Publish();
       find_tab_helper->StartFinding(text_, /*forward_direction=*/true,
-                                    /*case_sensitive=*/false,
-                                    /*find_match=*/true);
+                                    IsMatchCase(), /*find_match=*/true);
       return true;
     case SurfaceAction::kFindNext:
     case SurfaceAction::kFindPrevious:
@@ -225,7 +224,7 @@ bool TangentFindBar::OnSurfaceAction(const SurfaceAnswer& answer) {
       find_tab_helper->StartFinding(
           text_,
           /*forward_direction=*/answer.action == SurfaceAction::kFindNext,
-          /*case_sensitive=*/false, /*find_match=*/true);
+          IsMatchCase(), /*find_match=*/true);
       return true;
     case SurfaceAction::kDismiss:
       // FindBarView's close button and Escape (FindBarHost::

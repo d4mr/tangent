@@ -53,6 +53,8 @@ class TangentFindBar : public FindBar,
                                    const gfx::Range& selected_range) override;
   std::u16string_view GetFindText() const override;
   gfx::Range GetSelectedRange() const override;
+  bool IsMatchCase() const override { return match_case_; }
+  void SetMatchCase(bool match_case) override { match_case_ = match_case; }
   void UpdateUIForFindResult(const find_in_page::FindNotificationDetails& result,
                              const std::u16string& find_text) override;
   void AudibleAlert() override;
@@ -89,6 +91,7 @@ class TangentFindBar : public FindBar,
 
   raw_ptr<FindBarController> controller_ = nullptr;
   bool visible_ = false;
+  bool match_case_ = false;
   // The find field, as the controller and the user last set it.
   std::u16string text_;
   gfx::Range selected_range_;

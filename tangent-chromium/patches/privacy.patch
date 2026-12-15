@@ -1,8 +1,9 @@
 diff --git a/chrome/app/chrome_crash_reporter_client.cc b/chrome/app/chrome_crash_reporter_client.cc
-index fb679c1..b8e5417 100644
+index bbf25ee..fc1d96b 100644
 --- a/chrome/app/chrome_crash_reporter_client.cc
 +++ b/chrome/app/chrome_crash_reporter_client.cc
-@@ -147,5 +147,9 @@ void ChromeCrashReporterClient::GetProductInfo(ProductInfo* product_info) {
+@@ -162,7 +162,11 @@ void ChromeCrashReporterClient::GetProductInfo(ProductInfo* product_info) {
+   product_name = "Chrome_Linux";
  #endif  // defined(ADDRESS_SANITIZER)
  #elif BUILDFLAG(IS_MAC)
 +#if defined(TANGENT_CRASH_REPORT_URL)
@@ -12,14 +13,18 @@ index fb679c1..b8e5417 100644
 +#endif
  #elif BUILDFLAG(IS_WIN)
    product_name = "Chrome";
-@@ -156,4 +160,6 @@ void ChromeCrashReporterClient::GetProductInfo(ProductInfo* product_info) {
+ #else
+@@ -171,6 +175,8 @@ void ChromeCrashReporterClient::GetProductInfo(ProductInfo* product_info) {
+ 
  #if BUILDFLAG(IS_ANDROID)
    std::string_view version = version_info::GetVersionNumber();
 +#elif defined(TANGENT_RELEASE_VERSION)
 +  std::string_view version = TANGENT_RELEASE_VERSION;
  #else
    std::string_view version = UpdaterVersion();
-@@ -180,5 +186,18 @@ bool ChromeCrashReporterClient::IsRunningUnattended() {
+ #endif
+@@ -195,7 +201,20 @@ bool ChromeCrashReporterClient::IsRunningUnattended() {
+   return env->HasVar(env_vars::kHeadless);
  }
  
 +std::string ChromeCrashReporterClient::GetUploadUrl() {
@@ -38,11 +43,13 @@ index fb679c1..b8e5417 100644
 +#endif
  #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
    bool is_official_chrome_build = true;
+ #else
 diff --git a/chrome/app/chrome_crash_reporter_client.h b/chrome/app/chrome_crash_reporter_client.h
-index 7f63905..24c4b92 100644
+index 5949802..5ff6599 100644
 --- a/chrome/app/chrome_crash_reporter_client.h
 +++ b/chrome/app/chrome_crash_reporter_client.h
-@@ -53,4 +53,8 @@ class ChromeCrashReporterClient : public crash_reporter::CrashReporterClient {
+@@ -59,6 +59,10 @@ class ChromeCrashReporterClient : public crash_reporter::CrashReporterClient {
+ 
    bool GetCollectStatsConsent() override;
  
 +  // Tangent: Crashpad upload destination. The independently gated
@@ -51,44 +58,54 @@ index 7f63905..24c4b92 100644
 +
  #if BUILDFLAG(IS_MAC)
    bool ReportingIsEnforcedByPolicy(bool* breakpad_enabled) override;
+ #endif
 diff --git a/chrome/browser/preloading/preloading_prefs.cc b/chrome/browser/preloading/preloading_prefs.cc
-index 69ba78f..12fbe21 100644
+index e798a3b..e0ddc79 100644
 --- a/chrome/browser/preloading/preloading_prefs.cc
 +++ b/chrome/browser/preloading/preloading_prefs.cc
-@@ -17,5 +17,5 @@ void RegisterPredictionOptionsProfilePrefs(
+@@ -16,7 +16,7 @@ void RegisterPredictionOptionsProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterIntegerPref(
        prefs::kNetworkPredictionOptions,
 -      static_cast<int>(NetworkPredictionOptions::kDefault),
 +      static_cast<int>(NetworkPredictionOptions::kDisabled),
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  }
+ 
 diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
-index 091f14e..e7882fe 100644
+index 1105245..dcdfc0c 100644
 --- a/chrome/browser/safe_browsing/BUILD.gn
 +++ b/chrome/browser/safe_browsing/BUILD.gn
-@@ -36,4 +36,5 @@ static_library("safe_browsing") {
+@@ -33,6 +33,7 @@ static_library("safe_browsing") {
+   ]
  
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      "//build:branding_buildflags",
      "//chrome/app:generated_resources",
-@@ -567,4 +568,5 @@ static_library("safe_browsing") {
+     "//chrome/browser:browser_features",
+@@ -560,6 +561,7 @@ static_library("safe_browsing") {
+       deps += [
          ":advanced_protection",
          ":verdict_cache_manager_factory",
 +        "//tangent/browser/safe_browsing:sb_config",
          "//build:branding_buildflags",
          "//build:chromeos_buildflags",
-diff --git a/chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc b/chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc
-index 85d8986..1679957 100644
---- a/chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc
-+++ b/chrome/browser/safe_browsing/chrome_sb_protocol_config_provider.cc
-@@ -11,4 +11,5 @@
+         "//chrome/app/vector_icons",
+diff --git a/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc b/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc
+index 73add26..a1019ba 100644
+--- a/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc
++++ b/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc
+@@ -10,6 +10,7 @@
+ #include "build/branding_buildflags.h"
  #include "chrome/common/chrome_switches.h"
  #include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -46,5 +47,7 @@ SBProtocolConfig GetSBProtocolConfig() {
+ #include "chrome/install_static/install_util.h"
+@@ -45,7 +46,9 @@ SBProtocolConfig GetSBProtocolConfig() {
+   base::CommandLine* cmdline = base::CommandLine::ForCurrentProcess();
    return ::safe_browsing::GetSBProtocolConfig(
        GetProtocolConfigClientName(),
 -      cmdline->HasSwitch(::switches::kDisableBackgroundNetworking));
@@ -97,45 +114,55 @@ index 85d8986..1679957 100644
 +          !tangent::safe_browsing::IsConfigured());
  }
  
+ }  // namespace safe_browsing
 diff --git a/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc b/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
-index e174a58..25e16e9 100644
+index 39a3694..8fe8c31 100644
 --- a/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
 +++ b/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
-@@ -18,4 +18,5 @@
+@@ -17,6 +17,7 @@
+ #include "content/public/browser/download_item_utils.h"
  #include "content/public/browser/file_system_access_write_item.h"
  #include "google_apis/google_api_keys.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/http/http_request_headers.h"
  #include "services/network/public/cpp/resource_request.h"
-@@ -38,5 +39,5 @@ const double kAllowlistDownloadSampleRate = 0.01;
+ 
+@@ -37,7 +38,7 @@ const double kAllowlistDownloadSampleRate = 0.01;
+ // it.
  GURL ConstructDownloadRequestUrl() {
    GURL url(kDownloadRequestUrl);
 -  std::string api_key = google_apis::GetAPIKey();
 +  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      url = url.Resolve("?key=" +
+                       base::EscapeQueryParamValue(api_key, /*use_plus=*/true));
 diff --git a/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc b/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
-index aae06d4..65c045b 100644
+index 8103e4c..62d5c8f 100644
 --- a/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
 +++ b/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
-@@ -17,4 +17,5 @@
+@@ -16,6 +16,7 @@
+ #include "components/safe_browsing/core/common/features.h"
  #include "components/safe_browsing/core/common/proto/csd.pb.h"
  #include "google_apis/google_api_keys.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/base/load_flags.h"
  #include "net/http/http_status_code.h"
-@@ -104,5 +105,5 @@ IncidentReportUploaderImpl::IncidentReportUploaderImpl(
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+@@ -104,7 +105,7 @@ IncidentReportUploaderImpl::IncidentReportUploaderImpl(
+ // static
  GURL IncidentReportUploaderImpl::GetIncidentReportUrl() {
    GURL url(kSbIncidentReportUrl);
 -  std::string api_key(google_apis::GetAPIKey());
 +  std::string api_key(tangent::safe_browsing::ApiKeyForRequest());
    if (api_key.empty())
      return url;
+   return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
 diff --git a/chrome/browser/translate/translate_service.cc b/chrome/browser/translate/translate_service.cc
 index 71995f2..006248b 100644
 --- a/chrome/browser/translate/translate_service.cc
 +++ b/chrome/browser/translate/translate_service.cc
-@@ -67,11 +67,5 @@ void TranslateService::Initialize() {
+@@ -66,13 +66,7 @@ void TranslateService::Initialize() {
+   g_translate_service->OnResourceRequestsAllowed();
    translate::TranslateDownloadManager* download_manager =
        translate::TranslateDownloadManager::GetInstance();
 -  SystemNetworkContextManager* system_network_context_manager =
@@ -148,14 +175,18 @@ index 71995f2..006248b 100644
 +  // Tangent: never wire a network loader for Google Translate.
    download_manager->set_application_locale(
        g_browser_process->GetApplicationLocale());
-@@ -114,5 +108,5 @@ void TranslateService::OnResourceRequestsAllowed() {
+ }
+@@ -113,7 +107,7 @@ void TranslateService::OnResourceRequestsAllowed() {
+   }
  
    language_list->SetResourceRequestsAllowed(
 -      resource_request_allowed_notifier_.ResourceRequestsAllowed());
 +      false);  // Tangent: no remote language list.
  }
  
-@@ -136,21 +130,7 @@ std::string TranslateService::GetTargetLanguage(
+ // static
+@@ -135,23 +129,9 @@ std::string TranslateService::GetTargetLanguage(
+ }
  
  // static
 -bool TranslateService::IsTranslatableURL(const GURL& url) {
@@ -180,11 +211,13 @@ index 71995f2..006248b 100644
 +  return false;
  }
  
+ bool TranslateService::IsAvailable(PrefService* prefs) {
 diff --git a/components/network_time/network_time_tracker.cc b/components/network_time/network_time_tracker.cc
-index 3bb0f02..165c8dc 100644
+index 845c3db..c4ee717 100644
 --- a/components/network_time/network_time_tracker.cc
 +++ b/components/network_time/network_time_tracker.cc
-@@ -75,5 +75,7 @@ namespace network_time {
+@@ -77,7 +77,9 @@ namespace network_time {
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_IOS)
  BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
  #else
 -BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -193,96 +226,120 @@ index 3bb0f02..165c8dc 100644
 +BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
  #endif
  
-diff --git a/components/safe_browsing/core/browser/BUILD.gn b/components/safe_browsing/core/browser/BUILD.gn
-index 4307d75..949f815 100644
---- a/components/safe_browsing/core/browser/BUILD.gn
-+++ b/components/safe_browsing/core/browser/BUILD.gn
-@@ -98,4 +98,5 @@ source_set("client_side_detection_service_base") {
+ namespace {
+diff --git a/components/safe_browsing/core/browser/client_side_detection/BUILD.gn b/components/safe_browsing/core/browser/client_side_detection/BUILD.gn
+index 6fc96ac..595eb40 100644
+--- a/components/safe_browsing/core/browser/client_side_detection/BUILD.gn
++++ b/components/safe_browsing/core/browser/client_side_detection/BUILD.gn
+@@ -51,6 +51,7 @@ source_set("client_side_detection_service_base") {
+   public_deps = [ "//components/safe_browsing/core/common/fbs:client_model" ]
  
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      "//base",
      "//components/keyed_service/core",
-diff --git a/components/safe_browsing/core/browser/client_side_detection_service_base.cc b/components/safe_browsing/core/browser/client_side_detection_service_base.cc
-index 77274df..7255ac9 100644
---- a/components/safe_browsing/core/browser/client_side_detection_service_base.cc
-+++ b/components/safe_browsing/core/browser/client_side_detection_service_base.cc
-@@ -22,4 +22,5 @@
+     "//components/optimization_guide/core",
+diff --git a/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc b/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
+index f78bb40..5a2a96a 100644
+--- a/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
++++ b/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
+@@ -31,6 +31,7 @@
  #include "components/safe_browsing/core/common/features.h"
+ #include "components/safe_browsing/core/common/phishing_classifier/scorer.h"
  #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "components/safe_browsing/core/common/utils.h"
  #include "google_apis/google_api_keys.h"
-@@ -463,5 +464,5 @@ GURL ClientSideDetectionServiceBase::GetClientReportUrl(
+ #include "net/base/ip_address.h"
+@@ -662,7 +663,7 @@ std::optional<double> ClientSideDetectionServiceBase::ComputeCosineSimilarity(
+ GURL ClientSideDetectionServiceBase::GetClientReportUrl(
      const std::string& report_url) {
    GURL url(report_url);
 -  std::string api_key = google_apis::GetAPIKey();
 +  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      url = url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
+   }
 diff --git a/components/safe_browsing/core/browser/db/BUILD.gn b/components/safe_browsing/core/browser/db/BUILD.gn
-index eaeb1ad..d3dbf81 100644
+index c3bda09..844be9f 100644
 --- a/components/safe_browsing/core/browser/db/BUILD.gn
 +++ b/components/safe_browsing/core/browser/db/BUILD.gn
-@@ -159,4 +159,5 @@ source_set("v5_search_hashes_util") {
+@@ -148,6 +148,7 @@ source_set("v5_search_hashes_util") {
+   deps = [
      ":v5_search_hashes_cache",
      "//base",
 +    "//tangent/browser/safe_browsing:sb_config",
      "//components/safe_browsing/core/common",
      "//google_apis",
-@@ -226,4 +227,5 @@ source_set("sb_protocol_config") {
+     "//net",
+@@ -211,6 +212,7 @@ source_set("sb_protocol_config") {
+   ]
  
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      "//components/version_info",
      "//google_apis",
-@@ -241,4 +243,5 @@ source_set("sb_protocol_manager_util") {
+   ]
+@@ -224,6 +226,7 @@ source_set("sb_protocol_manager_util") {
+ 
    public_deps = [ ":safebrowsing_proto" ]
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      ":sb_protocol_config",
      "//base",
-@@ -400,4 +403,5 @@ static_library("sb_update_protocol_manager") {
+     "//components/safe_browsing/core/common:features",
+@@ -373,6 +376,7 @@ static_library("sb_update_protocol_manager") {
+     ":util",
      ":v5_rice",
      "//base",
 +    "//tangent/browser/safe_browsing:sb_config",
      "//components/safe_browsing:buildflags",
      "//components/safe_browsing/core/common",
-@@ -479,4 +483,5 @@ source_set("unit_tests_local_db") {
+     "//components/safe_browsing/core/common:safe_browsing_prefs",
+@@ -450,6 +454,7 @@ source_set("unit_tests_local_db") {
+     "v5_update_protocol_manager_unittest.cc",
    ]
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      ":database_manager",
      ":sb_database",
+     ":sb_local_database_manager",
 diff --git a/components/safe_browsing/core/browser/db/sb_protocol_config.cc b/components/safe_browsing/core/browser/db/sb_protocol_config.cc
 index 4412035..a569450 100644
 --- a/components/safe_browsing/core/browser/db/sb_protocol_config.cc
 +++ b/components/safe_browsing/core/browser/db/sb_protocol_config.cc
-@@ -8,5 +8,5 @@
+@@ -7,7 +7,7 @@
+ #include <string>
  
  #include "components/version_info/version_info.h"
 -#include "google_apis/google_api_keys.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  
  namespace safe_browsing {
-@@ -28,5 +28,5 @@ SBProtocolConfig GetSBProtocolConfig(const std::string& client_name,
+ 
+@@ -27,7 +27,7 @@ SBProtocolConfig::~SBProtocolConfig() = default;
+ SBProtocolConfig GetSBProtocolConfig(const std::string& client_name,
                                       bool disable_auto_update) {
    return SBProtocolConfig(client_name, disable_auto_update,
 -                          google_apis::GetAPIKey(),
 +                          tangent::safe_browsing::ApiKeyForRequest(),
                            std::string(version_info::GetVersionNumber()));
  }
+ 
 diff --git a/components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc b/components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc
-index d40f181..a792544 100644
+index cda7a09..6dc40ff 100644
 --- a/components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc
 +++ b/components/safe_browsing/core/browser/db/sb_protocol_manager_util.cc
-@@ -28,4 +28,5 @@
+@@ -27,6 +27,7 @@
+ #include "crypto/hash.h"
  #include "google_apis/google_api_keys.h"
  #include "net/base/ip_address.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/base/net_errors.h"
  #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
-@@ -177,6 +178,10 @@ void SetSbV5UrlPrefixForTesting(const char* url_prefix) {
+ #include "net/http/http_request_headers.h"
+@@ -185,8 +186,12 @@ void SetSbV5UrlPrefixForTesting(const char* url_prefix) {
+ }
  
  const char* GetSbV5UrlPrefix() {
 -  return g_sbv5_url_prefix_for_testing ? g_sbv5_url_prefix_for_testing
@@ -295,14 +352,18 @@ index d40f181..a792544 100644
 +  return proxy ? proxy : kSbV5UrlPrefix;
  }
  
-@@ -188,5 +193,5 @@ std::string GetReportUrl(const SBProtocolConfig& config,
+ std::string GetReportUrl(const SBProtocolConfig& config,
+@@ -196,7 +201,7 @@ std::string GetReportUrl(const SBProtocolConfig& config,
+   std::string url = base::StringPrintf(
        "%s/%s?client=%s&appver=%s&pver=4.0", kSbReportsURLPrefix, method.c_str(),
        config.client_name.c_str(), config.version.c_str());
 -  std::string api_key = google_apis::GetAPIKey();
 +  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      base::StringAppendF(&url, "&key=%s",
-@@ -586,7 +591,9 @@ void SBProtocolManagerUtil::GetRequestUrlAndHeaders(
+                         base::EscapeQueryParamValue(api_key, true).c_str());
+@@ -588,9 +593,11 @@ void SBProtocolManagerUtil::GetRequestUrlAndHeaders(
+     const SBProtocolConfig& config,
      GURL* gurl,
      net::HttpRequestHeaders* headers) {
 +  // Tangent: V4 is Chromium's default update path, so the proxy covers it.
@@ -313,46 +374,56 @@ index d40f181..a792544 100644
 +                               : (proxy ? proxy : kSbV4UrlPrefix);
    *gurl = GURL(
        ComposeUrl(url_prefix, method_name, request_base64, config.key_param));
+   UpdateHeaders(headers);
 diff --git a/components/safe_browsing/core/browser/db/v5_search_hashes_util.cc b/components/safe_browsing/core/browser/db/v5_search_hashes_util.cc
-index 97ab7e3..1acb770 100644
+index e12dcfe..89033c3 100644
 --- a/components/safe_browsing/core/browser/db/v5_search_hashes_util.cc
 +++ b/components/safe_browsing/core/browser/db/v5_search_hashes_util.cc
-@@ -15,5 +15,5 @@
+@@ -14,7 +14,7 @@
+ #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
  #include "components/safe_browsing/core/browser/db/v5_search_hashes_cache.h"
  #include "components/safe_browsing/core/common/utils.h"
 -#include "google_apis/google_api_keys.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/base/net_errors.h"
  #include "net/http/http_status_code.h"
-@@ -235,5 +235,5 @@ std::string GetResourceUrl(V5::SearchHashesRequest* request) {
+ namespace safe_browsing::v5_search_hashes_util {
+@@ -233,7 +233,7 @@ std::string GetResourceUrl(V5::SearchHashesRequest* request) {
+       "%s/hashes:search"
        "?$req=%s&$ct=application/x-protobuf",
        GetSbV5UrlPrefix(), request_base64.c_str());
 -  auto api_key = google_apis::GetAPIKey();
 +  auto api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      base::StringAppendF(
+         &url, "&key=%s",
 diff --git a/components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc b/components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc
 index ae0bb06..db96415 100644
 --- a/components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc
 +++ b/components/safe_browsing/core/browser/db/v5_search_hashes_util_unittest.cc
-@@ -16,4 +16,5 @@
+@@ -15,6 +15,7 @@
+ #include "net/base/net_errors.h"
  #include "net/http/http_status_code.h"
  #include "testing/gmock/include/gmock/gmock.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "testing/gtest/include/gtest/gtest.h"
  
-@@ -70,5 +71,5 @@ TEST_F(V5SearchHashesUtilTest, GetResourceUrl) {
+ namespace safe_browsing::v5_search_hashes_util {
+@@ -69,7 +70,7 @@ TEST_F(V5SearchHashesUtilTest, GetResourceUrl) {
+   std::string expected_url =
        "https://safebrowsing.googleapis.com/v5/hashes:search"
        "?$req=CgRhYWFh&$ct=application/x-protobuf";
 -  auto api_key = google_apis::GetAPIKey();
 +  auto api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      base::StringAppendF(
+         &expected_url, "&key=%s",
 diff --git a/components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc b/components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc
-index 35095dc..326479b 100644
+index 44ed62f..72540e5 100644
 --- a/components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc
 +++ b/components/safe_browsing/core/browser/db/v5_update_protocol_manager.cc
-@@ -21,5 +21,6 @@
+@@ -20,7 +20,8 @@
+ #include "components/safe_browsing/core/browser/db/v5_rice.h"
  #include "components/safe_browsing/core/common/utils.h"
  #include "crypto/hash.h"
 -#include "google_apis/google_api_keys.h"
@@ -360,26 +431,22 @@ index 35095dc..326479b 100644
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/base/load_flags.h"
  #include "net/http/http_response_headers.h"
-@@ -188,9 +189,10 @@ void V5UpdateProtocolManager::IssueUpdateRequest(
-   std::string request_base64 =
-       GetBase64SerializedUpdateRequestProto(list_identifier_to_version_mapping);
-+  // Tangent: the shared V5 prefix (stock hardcoded Google here), and the
-+  // one key rule.
+ #include "net/http/http_status_code.h"
+@@ -191,7 +192,7 @@ void V5UpdateProtocolManager::IssueUpdateRequest(
    std::string url = base::StringPrintf(
--      "https://safebrowsing.googleapis.com/v5/hashLists:batchGet"
--      "?$req=%s&$ct=application/x-protobuf",
--      request_base64.c_str());
+       "%s/hashLists:batchGet?$req=%s&$ct=application/x-protobuf",
+       GetSbV5UrlPrefix(), request_base64.c_str());
 -  auto api_key = google_apis::GetAPIKey();
-+      "%s/hashLists:batchGet?$req=%s&$ct=application/x-protobuf",
-+      GetSbV5UrlPrefix(), request_base64.c_str());
 +  auto api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      base::StringAppendF(&url, "&key=%s",
+                         base::EscapeQueryParamValue(api_key, true).c_str());
 diff --git a/components/safe_browsing/core/browser/db/v5_update_protocol_manager_unittest.cc b/components/safe_browsing/core/browser/db/v5_update_protocol_manager_unittest.cc
-index 3f31cd8..e4ba88b 100644
+index 86222cf..09aefc9 100644
 --- a/components/safe_browsing/core/browser/db/v5_update_protocol_manager_unittest.cc
 +++ b/components/safe_browsing/core/browser/db/v5_update_protocol_manager_unittest.cc
-@@ -286,4 +286,18 @@ TEST_F(V5UpdateProtocolManagerTest, TestGetUpdatesErrorHandlingTimeout) {
+@@ -285,6 +285,20 @@ TEST_F(V5UpdateProtocolManagerTest, TestGetUpdatesErrorHandlingTimeout) {
+   // Teardown will confirm the callback was not called.
  }
  
 +TEST_F(V5UpdateProtocolManagerTest,
@@ -398,27 +465,33 @@ index 3f31cd8..e4ba88b 100644
 +
  TEST_F(V5UpdateProtocolManagerTest, TestGetUpdatesErrorHandlingResponseCode) {
    base::HistogramTester histogram_tester;
+   const std::vector<ExpectedV5Update> expected_updates;
 diff --git a/components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn b/components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn
-index 0a9ebd1..d65340a 100644
+index b137260..874da2c 100644
 --- a/components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn
 +++ b/components/safe_browsing/core/browser/hashprefix_realtime/BUILD.gn
-@@ -14,4 +14,5 @@ static_library("hash_realtime_service") {
+@@ -11,6 +11,7 @@ static_library("hash_realtime_service") {
+   ]
  
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      "//base",
      "//components/keyed_service/core",
-@@ -35,4 +36,5 @@ source_set("unit_tests") {
+     "//components/prefs",
+@@ -32,6 +33,7 @@ source_set("unit_tests") {
+   testonly = true
    sources = [ "hash_realtime_service_unittest.cc" ]
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      ":hash_realtime_service",
      "//base/test:test_support",
+     "//components/prefs",
 diff --git a/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc b/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc
-index 920c85a..09a1789 100644
+index 5003a62..10d0d09 100644
 --- a/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc
 +++ b/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.cc
-@@ -21,5 +21,6 @@
+@@ -20,7 +20,8 @@
+ #include "components/safe_browsing/core/common/hashprefix_realtime/hash_realtime_utils.h"
  #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
  #include "components/safe_browsing/core/common/utils.h"
 -#include "google_apis/google_api_keys.h"
@@ -426,51 +499,63 @@ index 920c85a..09a1789 100644
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "net/base/net_errors.h"
  #include "net/http/http_request_headers.h"
-@@ -144,5 +145,5 @@ bool IsEnabled(PrefService* pref_service,
+ #include "net/http/http_response_headers.h"
+@@ -125,7 +126,7 @@ constexpr net::NetworkTrafficAnnotationTag kOhttpKeyTrafficAnnotation =
+ 
  GURL GetKeyFetchingUrl() {
    GURL url(safe_browsing::kHashPrefixRealTimeLookupsKeyFetchUrl.Get());
 -  std::string api_key = google_apis::GetAPIKey();
 +  std::string api_key = tangent::safe_browsing::ApiKeyForRequest();
    if (!api_key.empty()) {
      url = url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
+   }
 diff --git a/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc b/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc
-index 383604c..d296a8d 100644
+index 6222583..5f356c0 100644
 --- a/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc
 +++ b/components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service_unittest.cc
-@@ -27,4 +27,5 @@
+@@ -27,6 +27,7 @@
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
  #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
  #include "services/network/test/test_url_loader_factory.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "testing/gtest/include/gtest/gtest.h"
  
-@@ -92,5 +93,5 @@ class OhttpKeyServiceTest : public ::testing::Test {
+ using ::testing::Eq;
+@@ -99,7 +100,7 @@ class OhttpKeyServiceTest : public ::testing::Test {
+         base::BindRepeating(&OhttpKeyServiceTest::GetCountry,
                              base::Unretained(this)),
-         /*are_background_lookups_allowed=*/true);
+         are_background_lookups_allowed_);
 -    std::string key = google_apis::GetAPIKey();
 +    std::string key = tangent::safe_browsing::ApiKeyForRequest();
      key_param_ =
          !key.empty()
+             ? base::StringPrintf("?key=%s",
 diff --git a/components/safe_browsing/core/browser/password_protection/BUILD.gn b/components/safe_browsing/core/browser/password_protection/BUILD.gn
-index ba63bd4..c0a606b 100644
+index e8b17c1..59a982d 100644
 --- a/components/safe_browsing/core/browser/password_protection/BUILD.gn
 +++ b/components/safe_browsing/core/browser/password_protection/BUILD.gn
-@@ -18,4 +18,5 @@ source_set("password_protection") {
+@@ -15,6 +15,7 @@ source_set("password_protection") {
+   deps = [
      ":password_protection_metrics_util",
      "//base",
 +    "//tangent/browser/safe_browsing:sb_config",
      "//components/autofill/core/browser",
      "//components/history/core/browser",
+     "//components/password_manager/core/browser",
 diff --git a/components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc b/components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc
-index 8a8c5b6..e39d5b3 100644
+index 4764e13..91b646d 100644
 --- a/components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc
 +++ b/components/safe_browsing/core/browser/password_protection/password_protection_service_base.cc
-@@ -24,4 +24,5 @@
+@@ -23,6 +23,7 @@
+ #include "components/safe_browsing/core/browser/db/database_manager.h"
  #include "components/safe_browsing/core/browser/password_protection/password_protection_request.h"
  #include "components/safe_browsing/core/browser/sync/sync_utils.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "components/safe_browsing/core/browser/verdict_cache_manager.h"
  #include "components/safe_browsing/core/common/features.h"
-@@ -269,6 +270,8 @@ PasswordProtectionServiceBase::database_manager() {
+ #include "components/safe_browsing/core/common/utils.h"
+@@ -259,8 +260,10 @@ PasswordProtectionServiceBase::database_manager() {
+ // static
  GURL PasswordProtectionServiceBase::GetPasswordProtectionRequestUrl() {
    GURL url(kPasswordProtectionRequestUrl);
 -  std::string api_key = google_apis::GetAPIKey();
@@ -481,27 +566,33 @@ index 8a8c5b6..e39d5b3 100644
 +  }
    return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
  }
+ 
 diff --git a/components/safe_browsing/core/common/BUILD.gn b/components/safe_browsing/core/common/BUILD.gn
-index a6fabf8..7e8abdb 100644
+index feaf042..701d43c 100644
 --- a/components/safe_browsing/core/common/BUILD.gn
 +++ b/components/safe_browsing/core/common/BUILD.gn
-@@ -15,4 +15,5 @@ static_library("safe_browsing_prefs") {
+@@ -12,6 +12,7 @@ static_library("safe_browsing_prefs") {
+   ]
  
    deps = [
 +    "//tangent/browser/safe_browsing:sb_config",
      ":features",
+     ":switches",
      "//components/pref_registry",
 diff --git a/components/safe_browsing/core/common/safe_browsing_prefs.cc b/components/safe_browsing/core/common/safe_browsing_prefs.cc
-index ed4747e..d71ce32 100644
+index 71ef1f8..7a8ffda 100644
 --- a/components/safe_browsing/core/common/safe_browsing_prefs.cc
 +++ b/components/safe_browsing/core/common/safe_browsing_prefs.cc
-@@ -15,4 +15,5 @@
- #include "components/prefs/pref_service.h"
+@@ -17,6 +17,7 @@
+ #include "components/safe_browsing/core/common/features.h"
+ #include "components/safe_browsing/core/common/safebrowsing_switches.h"
  #include "net/base/url_util.h"
 +#include "tangent/browser/safe_browsing/tangent_sb_config.h"
  #include "url/gurl.h"
  #include "url/url_canon.h"
-@@ -276,6 +277,8 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+ 
+@@ -361,8 +362,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+       prefs::kSafeBrowsingEsbProtegoPingWithTokenLastLogTime, base::Time());
    registry->RegisterTimePref(
        prefs::kSafeBrowsingEsbProtegoPingWithoutTokenLastLogTime, base::Time());
 +  // Tangent: never claim protection that cannot work.
@@ -511,11 +602,13 @@ index ed4747e..d71ce32 100644
 +      tangent::safe_browsing::IsConfigured(),
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    if (base::FeatureList::IsEnabled(kEsbAsASyncedSetting)) {
+     registry->RegisterBooleanPref(
 diff --git a/components/translate/core/common/translate_util.cc b/components/translate/core/common/translate_util.cc
 index 7763bae..874e82b 100644
 --- a/components/translate/core/common/translate_util.cc
 +++ b/components/translate/core/common/translate_util.cc
-@@ -42,12 +42,6 @@ GURL GetTranslateSecurityOrigin() {
+@@ -41,14 +41,8 @@ GURL GetTranslateSecurityOrigin() {
+ }
  
  bool IsTFLiteLanguageDetectionEnabled() {
 -// The feature is explicitly disabled on WebView.
@@ -529,11 +622,13 @@ index 7763bae..874e82b 100644
 -#endif
  }
  
+ int GetAutoAlwaysThreshold() {
 diff --git a/third_party/blink/renderer/modules/encryptedmedia/BUILD.gn b/third_party/blink/renderer/modules/encryptedmedia/BUILD.gn
 index 6517e29..17109c5 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/BUILD.gn
 +++ b/third_party/blink/renderer/modules/encryptedmedia/BUILD.gn
-@@ -32,4 +32,7 @@ blink_modules_sources("encryptedmedia") {
+@@ -31,5 +31,8 @@ blink_modules_sources("encryptedmedia") {
+     "navigator_request_media_key_system_access.cc",
      "navigator_request_media_key_system_access.h",
    ]
 -  deps = [ "//services/metrics/public/cpp:ukm_builders" ]
@@ -546,7 +641,8 @@ diff --git a/third_party/blink/renderer/modules/encryptedmedia/navigator_request
 index 1e8d7ec..ad08cc4 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
 +++ b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
-@@ -9,5 +9,9 @@
+@@ -8,7 +8,11 @@
+ #include <vector>
  
  #include "base/memory/ptr_util.h"
 +#include "mojo/public/cpp/bindings/remote.h"
@@ -556,7 +652,9 @@ index 1e8d7ec..ad08cc4 100644
 +#include "third_party/blink/public/platform/task_type.h"
  #include "third_party/blink/public/platform/web_encrypted_media_client.h"
  #include "third_party/blink/public/platform/web_encrypted_media_request.h"
-@@ -102,4 +106,14 @@ void MediaKeySystemAccessInitializer::RequestNotSupported(
+ #include "third_party/blink/public/platform/web_media_key_system_configuration.h"
+@@ -101,6 +105,16 @@ void MediaKeySystemAccessInitializer::RequestNotSupported(
+   if (!IsExecutionContextValid())
      return;
  
 +  // Tangent: the browser cannot otherwise learn a key system was refused.
@@ -571,3 +669,4 @@ index 1e8d7ec..ad08cc4 100644
 +
    resolver_->Reject(MakeGarbageCollected<DOMException>(
        DOMExceptionCode::kNotSupportedError, error_message));
+   resolver_.Clear();

@@ -646,11 +646,10 @@ static_assert(TANGENT_COMMAND_IDC_DEV_TOOLS == IDC_DEV_TOOLS);
 static_assert(TANGENT_COMMAND_IDC_SHOW_HISTORY == IDC_SHOW_HISTORY);
 static_assert(TANGENT_COMMAND_IDC_SHOW_DOWNLOADS == IDC_SHOW_DOWNLOADS);
 // Tangent's own block sits above every bounded Chromium command (the last is
-// IDC_CONTENT_CONTEXT_ASK_GOOGLE_ABOUT_THIS_PAGE) and below the menu
+// IDC_ASK_GOOGLE_ABOUT_THIS_PAGE) and below the menu
 // placeholders, which grow down from 57343.
-static_assert(TANGENT_COMMAND_TANGENT_FIRST >
-              IDC_CONTENT_CONTEXT_ASK_GOOGLE_ABOUT_THIS_PAGE);
-static_assert(TANGENT_COMMAND_TANGENT_LAST < IDC_SKILLS_MENU);
+static_assert(TANGENT_COMMAND_TANGENT_FIRST > IDC_ASK_GOOGLE_ABOUT_THIS_PAGE);
+static_assert(TANGENT_COMMAND_TANGENT_LAST < IDC_OTHER_DEVICE_TABS_MENU);
 static_assert(TANGENT_COMMAND_TANGENT_LAST < IDC_FIRST_UNBOUNDED_MENU);
 
 int AcceleratorFlags(uint8_t modifiers) {

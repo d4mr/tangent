@@ -29,7 +29,7 @@ history::QueryResults Page(std::vector<history::URLResult> visits,
                            bool reached_beginning) {
   history::QueryResults results;
   results.SetURLResults(std::move(visits));
-  results.set_reached_beginning(reached_beginning);
+  results.set_has_more_results(!reached_beginning);
   return results;
 }
 

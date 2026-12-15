@@ -2,7 +2,8 @@ diff --git a/chrome/browser/download/bubble/download_bubble_prefs.cc b/chrome/br
 index e1ad7a5..177c4b9 100644
 --- a/chrome/browser/download/bubble/download_bubble_prefs.cc
 +++ b/chrome/browser/download/bubble/download_bubble_prefs.cc
-@@ -14,14 +14,6 @@ namespace download {
+@@ -13,16 +13,8 @@
+ namespace download {
  
  bool ShouldShowDownloadBubble(Profile* profile) {
 -  // There is no need to display download bubble in headless mode. This prevents
@@ -19,18 +20,22 @@ index e1ad7a5..177c4b9 100644
 +  return false;
  }
  
+ bool IsDownloadBubblePartialViewEnabled(Profile* profile) {
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
-index 18110dc..b30caff 100644
+index b8b3bf7..fa74756 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc
 +++ b/chrome/browser/permissions/chrome_permissions_client.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/permissions/chrome_permissions_client.h"
  
 +#include "tangent/browser/surfaces/tangent_permission_prompt.h"
 +
  #include <algorithm>
+ #include <cstddef>
  #include <optional>
-@@ -1061,5 +1063,7 @@ ChromePermissionsClient::CreatePrompt(
+@@ -1055,7 +1057,9 @@ std::unique_ptr<permissions::PermissionPrompt>
+ ChromePermissionsClient::CreatePrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
 -  return CreatePermissionPrompt(web_contents, delegate);
@@ -39,11 +44,13 @@ index 18110dc..b30caff 100644
 +                                                           delegate);
  }
  
+ std::unique_ptr<
 diff --git a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
-index 2354ca3..8d14838 100644
+index 90fe903..8d5e24d 100644
 --- a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
 +++ b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
-@@ -20,5 +20,11 @@
+@@ -19,12 +19,39 @@
+ #include "components/navigation_metrics/navigation_metrics.h"
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/devtools_agent_host.h"
 +#include "chrome/browser/ui/browser.h"
@@ -55,7 +62,7 @@ index 2354ca3..8d14838 100644
 +#include "ui/views/widget/widget.h"
  #include "content/public/browser/render_frame_host.h"
  #include "services/metrics/public/cpp/ukm_builders.h"
-@@ -26,4 +32,25 @@
+ #include "services/metrics/public/cpp/ukm_recorder.h"
  #include "ui/gfx/text_elider.h"
  
 +namespace {
@@ -79,9 +86,11 @@ index 2354ca3..8d14838 100644
 +
 +}  // namespace
 +
- #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
- #include "chrome/browser/safe_browsing/user_interaction_observer.h"
-@@ -40,4 +67,21 @@ JavaScriptTabModalDialogManagerDelegateDesktop::
+ JavaScriptTabModalDialogManagerDelegateDesktop::
+     JavaScriptTabModalDialogManagerDelegateDesktop(
+         content::WebContents* web_contents)
+@@ -37,6 +64,23 @@ JavaScriptTabModalDialogManagerDelegateDesktop::
+   DCHECK(!tab_strip_model_being_observed_);
  }
  
 +// static
@@ -103,7 +112,9 @@ index 2354ca3..8d14838 100644
 +
  void JavaScriptTabModalDialogManagerDelegateDesktop::WillRunDialog() {
    browser_collection_observer_.Observe(ProfileBrowserCollection::GetForProfile(
-@@ -82,4 +126,20 @@ void JavaScriptTabModalDialogManagerDelegateDesktop::SetTabNeedsAttention(
+       Profile::FromBrowserContext(web_contents_->GetBrowserContext())));
+@@ -66,6 +110,22 @@ void JavaScriptTabModalDialogManagerDelegateDesktop::SetTabNeedsAttention(
+ }
  
  bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {
 +  if (TangentTransplantedContents::FromWebContents(web_contents_)) {
@@ -124,11 +135,13 @@ index 2354ca3..8d14838 100644
 +
    BrowserWindowInterface* browser =
        GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+   if (!browser) {
 diff --git a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
-index f79f821..117a3a8 100644
+index 8c2edc6..261f3d5 100644
 --- a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
 +++ b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
-@@ -33,4 +33,9 @@ class JavaScriptTabModalDialogManagerDelegateDesktop
+@@ -32,6 +32,11 @@ class JavaScriptTabModalDialogManagerDelegateDesktop
+ 
    ~JavaScriptTabModalDialogManagerDelegateDesktop() override;
  
 +  // Tangent: a cross-profile tab transplanted into the active window is
@@ -138,7 +151,9 @@ index f79f821..117a3a8 100644
 +
    // javascript_dialogs::TabModalDialogManagerDelegate
    base::WeakPtr<javascript_dialogs::TabModalDialogView> CreateNewDialog(
-@@ -43,4 +48,7 @@ class JavaScriptTabModalDialogManagerDelegateDesktop
+       content::WebContents* alerting_web_contents,
+@@ -42,6 +47,9 @@ class JavaScriptTabModalDialogManagerDelegateDesktop
+       content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
        base::OnceClosure dialog_closed_callback) override;
    void WillRunDialog() override;
 +  bool HandleBeforeUnloadDialog(
@@ -146,49 +161,61 @@ index f79f821..117a3a8 100644
 +      content::JavaScriptDialogManager::DialogClosedCallback& callback) override;
    void DidCloseDialog() override;
    void SetTabNeedsAttention(bool attention) override;
+   bool IsWebContentsForemost() override;
 diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
-index 4e82fbd..8492b1d 100644
+index 009266b..80898a8 100644
 --- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
 +++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
-@@ -22,4 +22,5 @@
+@@ -20,6 +20,7 @@
+ #include "components/tabs/public/tab_interface.h"
  #include "components/web_modal/modal_dialog_host.h"
  #include "components/web_modal/web_contents_modal_dialog_host.h"
 +#include "tangent/browser/tabs/display_context.h"
  #include "content/public/browser/back_forward_cache.h"
  #include "content/public/browser/navigation_handle.h"
-@@ -101,5 +102,5 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+@@ -102,7 +103,7 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
+                                TabInterface* tab_interface,
                                 const gfx::Size& size) {
    BrowserWindowInterface* const host_browser_window =
 -      tab_interface->GetBrowserWindowInterface();
 +      tangent::PresentationWindowForTab(tab_interface);
    gfx::Point position =
        host_browser_window->GetWebContentsModalDialogHostForTab(tab_interface)
-@@ -254,5 +255,5 @@ class TabDialogManager::WebContentsModalDialogHostObserver
+           ->GetDialogPosition(size);
+@@ -256,7 +257,7 @@ class TabDialogManager::WebContentsModalDialogHostObserver
+   void UpdateModalDialogHost() {
      model_dialog_host_observation_.Reset();
      BrowserWindowInterface* const host_browser_window =
 -        tab_->GetBrowserWindowInterface();
 +        tangent::PresentationWindowForTab(tab_);
      web_modal::WebContentsModalDialogHost* dialog_host =
          host_browser_window->GetWebContentsModalDialogHostForTab(tab_);
-@@ -435,5 +436,5 @@ void TabDialogManager::WidgetDestroyed(views::Widget* widget) {
+     model_dialog_host_observation_.Observe(dialog_host);
+@@ -445,7 +446,7 @@ void TabDialogManager::WidgetDestroyed(views::Widget* widget) {
+ 
  views::Widget* TabDialogManager::GetHostWidget() const {
    auto* const browser_window_interface =
 -      tab_interface_->GetBrowserWindowInterface();
 +      tangent::PresentationWindowForTab(tab_interface_);
    if (!browser_window_interface) {
      return nullptr;
+   }
 diff --git a/chrome/browser/ui/views/external_protocol_dialog.cc b/chrome/browser/ui/views/external_protocol_dialog.cc
-index 6e5a662..9cb9a3c 100644
+index b0d9598..958ca6c 100644
 --- a/chrome/browser/ui/views/external_protocol_dialog.cc
 +++ b/chrome/browser/ui/views/external_protocol_dialog.cc
-@@ -5,4 +5,6 @@
+@@ -4,6 +4,8 @@
+ 
  #include "chrome/browser/ui/views/external_protocol_dialog.h"
  
 +#include "tangent/browser/surfaces/tangent_external_protocol.h"
 +
  #include <utility>
  
-@@ -109,4 +111,10 @@ void ExternalProtocolHandler::RunExternalProtocolDialog(
+ #include "base/strings/string_util.h"
+@@ -108,6 +110,12 @@ void ExternalProtocolHandler::RunExternalProtocolDialog(
+     return;
    }
  
 +  if (tangent::surfaces::ShowExternalProtocolPrompt(
@@ -199,17 +226,21 @@ index 6e5a662..9cb9a3c 100644
 +
    // Windowing system takes ownership.
    new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,
+                              std::move(initiator_document));
 diff --git a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc b/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
 index 7c39cff..01bb9fb 100644
 --- a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
 +++ b/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
-@@ -12,4 +12,5 @@
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/views/title_origin_label.h"
  #include "components/constrained_window/constrained_window_views.h"
  #include "content/public/browser/javascript_dialog_manager.h"
 +#include "tangent/browser/surfaces/tangent_javascript_dialog.h"
  #include "ui/base/l10n/l10n_util.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
-@@ -176,8 +177,28 @@ JavaScriptTabModalDialogManagerDelegateDesktop::CreateNewDialog(
+ #include "ui/base/mojom/dialog_button.mojom.h"
+@@ -175,9 +176,29 @@ JavaScriptTabModalDialogManagerDelegateDesktop::CreateNewDialog(
+     const std::u16string& default_prompt_text,
      content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
      base::OnceClosure dialog_force_closed_callback) {
 -  return (new JavaScriptTabModalDialogViewViews(
@@ -244,16 +275,19 @@ index 7c39cff..01bb9fb 100644
 +      std::move(dialog_callback), std::move(dialog_force_closed_callback));
  }
 diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
-index 14a99f4..db076d3 100644
+index 7a372a0..39a7771 100644
 --- a/chrome/browser/ui/views/login_handler_views.cc
 +++ b/chrome/browser/ui/views/login_handler_views.cc
-@@ -11,4 +11,5 @@
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
  #include "chrome/browser/ui/login/login_handler.h"
  #include "chrome/browser/ui/views/login_view.h"
 +#include "tangent/browser/surfaces/tangent_login_handler.h"
  #include "components/constrained_window/constrained_window_views.h"
  #include "components/password_manager/core/browser/password_manager.h"
-@@ -232,5 +233,14 @@ std::unique_ptr<LoginHandler> LoginHandler::Create(
+ #include "components/strings/grit/components_strings.h"
+@@ -257,6 +258,15 @@ std::unique_ptr<LoginHandler> LoginHandler::Create(
+     const net::AuthChallengeInfo& auth_info,
      content::WebContents* web_contents,
      content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
 -  return std::make_unique<LoginHandlerViews>(auth_info, web_contents,
@@ -271,16 +305,19 @@ index 14a99f4..db076d3 100644
 +      auth_info, web_contents, std::move(auth_required_callback));
  }
 diff --git a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
-index 6f672ac..35226f8 100644
+index d3672a7..cdbaa23 100644
 --- a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
 +++ b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
-@@ -6,4 +6,5 @@
+@@ -5,6 +5,7 @@
+ #include <string>
  
  #include "base/functional/callback_helpers.h"
 +#include "tangent/browser/surfaces/tangent_device_chooser.h"
  #include "base/memory/raw_ptr.h"
  #include "base/memory/weak_ptr.h"
-@@ -327,7 +328,20 @@ base::OnceClosure ShowDeviceChooserDialogForExtension(
+ #include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_tracker.h"
+@@ -352,9 +353,22 @@ base::OnceClosure ShowDeviceChooserDialogForExtension(
+ 
  }  // namespace
  
 +static base::OnceClosure ShowStockDeviceChooserDialog(
@@ -301,40 +338,48 @@ index 6f672ac..35226f8 100644
 +    std::unique_ptr<permissions::ChooserController> controller) {
    content::WeakDocumentPtr weak_document = owner->GetWeakDocumentPtr();
    auto* contents = content::WebContents::FromRenderFrameHost(owner);
+ 
 diff --git a/chrome/browser/ui/views/qrcode_generator/qrcode_generator_bubble.cc b/chrome/browser/ui/views/qrcode_generator/qrcode_generator_bubble.cc
-index ed53524..bd7e8c4 100644
+index fa281b3..4615603 100644
 --- a/chrome/browser/ui/views/qrcode_generator/qrcode_generator_bubble.cc
 +++ b/chrome/browser/ui/views/qrcode_generator/qrcode_generator_bubble.cc
-@@ -80,5 +80,5 @@ QRCodeGeneratorBubble::QRCodeGeneratorBubble(
-     base::OnceClosure on_back_button_pressed,
+@@ -75,7 +75,7 @@ QRCodeGeneratorBubble::QRCodeGeneratorBubble(
+     base::WeakPtr<content::WebContents> web_contents,
+     base::OnceClosure on_closing,
      const GURL& url)
 -    : LocationBarBubbleDelegateView(anchor, nullptr),
 +    : LocationBarBubbleDelegateView(anchor, web_contents.get()),
        url_(url),
        on_closing_(std::move(on_closing)),
+       web_contents_(web_contents) {
 diff --git a/chrome/browser/ui/views/sharing_hub/screenshot/screenshot_captured_bubble.cc b/chrome/browser/ui/views/sharing_hub/screenshot/screenshot_captured_bubble.cc
 index 901c8da..e35cc21 100644
 --- a/chrome/browser/ui/views/sharing_hub/screenshot/screenshot_captured_bubble.cc
 +++ b/chrome/browser/ui/views/sharing_hub/screenshot/screenshot_captured_bubble.cc
-@@ -62,5 +62,5 @@ ScreenshotCapturedBubble::ScreenshotCapturedBubble(
+@@ -61,7 +61,7 @@ ScreenshotCapturedBubble::ScreenshotCapturedBubble(
+     content::WebContents* web_contents,
      const gfx::Image& image,
      Profile* profile)
 -    : LocationBarBubbleDelegateView(anchor, nullptr),
 +    : LocationBarBubbleDelegateView(anchor, web_contents),
        image_(image),
        web_contents_(web_contents->GetWeakPtr()),
+       profile_(profile) {
 diff --git a/chrome/browser/ui/views/tab_dialogs_views.cc b/chrome/browser/ui/views/tab_dialogs_views.cc
-index 03a4778..efb4717 100644
+index f6acba8..96931ac 100644
 --- a/chrome/browser/ui/views/tab_dialogs_views.cc
 +++ b/chrome/browser/ui/views/tab_dialogs_views.cc
-@@ -13,4 +13,6 @@
- #include "chrome/browser/ui/views/site_data/page_specific_site_data_dialog_controller.h"
+@@ -11,6 +11,8 @@
+ #include "chrome/browser/ui/views/hung_renderer_view.h"
+ #include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
  #include "content/public/browser/web_contents.h"
 +#include "tangent/browser/surfaces/tangent_hung_renderer.h"
 +#include "tangent/browser/surfaces/tangent_password_save.h"
  
  #if defined(TOOLKIT_VIEWS) && !BUILDFLAG(IS_CHROMEOS)
-@@ -48,4 +50,8 @@ void TabDialogsViews::ShowHungRendererDialog(
+ #include "chrome/browser/ui/views/web_apps/deprecated_apps_dialog_view.h"
+@@ -40,17 +42,23 @@ gfx::NativeView TabDialogsViews::GetDialogParentView() const {
+ void TabDialogsViews::ShowHungRendererDialog(
      content::RenderWidgetHost* render_widget_host,
      base::RepeatingClosure hang_monitor_restarter) {
 +  if (tangent::surfaces::ShowHungRenderer(web_contents_, render_widget_host,
@@ -343,7 +388,8 @@ index 03a4778..efb4717 100644
 +  }
    HungRendererDialogView::Show(web_contents_, render_widget_host,
                                 std::move(hang_monitor_restarter));
-@@ -54,9 +60,11 @@ void TabDialogsViews::ShowHungRendererDialog(
+ }
+ 
  void TabDialogsViews::HideHungRendererDialog(
      content::RenderWidgetHost* render_widget_host) {
 +  tangent::surfaces::HideHungRenderer(web_contents_, render_widget_host);
@@ -356,7 +402,9 @@ index 03a4778..efb4717 100644
 +         HungRendererDialogView::IsShowingForWebContents(web_contents_);
  }
  
-@@ -67,4 +75,7 @@ void TabDialogsViews::ShowManagePasswordsBubble(bool user_action) {
+ void TabDialogsViews::ShowManagePasswordsBubble(bool user_action) {
+@@ -59,12 +67,16 @@ void TabDialogsViews::ShowManagePasswordsBubble(bool user_action) {
+     // and open for |web_contents_|.
      PasswordBubbleViewBase::CloseCurrentBubble();
    }
 +  if (tangent::surfaces::ShowPasswordSave(web_contents_, user_action)) {
@@ -364,17 +412,20 @@ index 03a4778..efb4717 100644
 +  }
    PasswordBubbleViewBase::ShowBubble(
        web_contents_, user_action ? LocationBarBubbleDelegateView::USER_GESTURE
-@@ -73,4 +84,5 @@ void TabDialogsViews::ShowManagePasswordsBubble(bool user_action) {
+                                  : LocationBarBubbleDelegateView::AUTOMATIC);
+ }
  
  void TabDialogsViews::HideManagePasswordsBubble() {
 +  tangent::surfaces::HidePasswordSave(web_contents_);
    PasswordBubbleViewBase* bubble =
        PasswordBubbleViewBase::manage_password_bubble();
+   if (!bubble) {
 diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/components/javascript_dialogs/tab_modal_dialog_manager.cc
-index bffeb73..95004b7 100644
+index a2a9830..6249b60 100644
 --- a/components/javascript_dialogs/tab_modal_dialog_manager.cc
 +++ b/components/javascript_dialogs/tab_modal_dialog_manager.cc
-@@ -33,4 +33,11 @@ AppModalDialogManager* GetAppModalDialogManager() {
+@@ -32,6 +32,13 @@ AppModalDialogManager* GetAppModalDialogManager() {
+ 
  }  // namespace
  
 +bool TabModalDialogManagerDelegate::HandleBeforeUnloadDialog(
@@ -386,7 +437,9 @@ index bffeb73..95004b7 100644
 +
  TabModalDialogManager::~TabModalDialogManager() {
    CloseDialog(DismissalCause::kTabHelperDestroyed, false, std::u16string());
-@@ -225,4 +232,7 @@ void TabModalDialogManager::RunBeforeUnloadDialog(
+ }
+@@ -228,6 +235,9 @@ void TabModalDialogManager::RunBeforeUnloadDialog(
+   // - they can be requested for many tabs at the same time
    // and therefore auto-dismissal is inappropriate for them.
  
 +  if (delegate_->HandleBeforeUnloadDialog(render_frame_host, is_reload, callback)) {
@@ -394,11 +447,13 @@ index bffeb73..95004b7 100644
 +  }
    return GetAppModalDialogManager()->RunBeforeUnloadDialogWithOptions(
        web_contents, render_frame_host, is_reload, delegate_->IsApp(),
+       std::move(callback));
 diff --git a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
 index 36104a0..6e11a19 100644
 --- a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
 +++ b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
-@@ -35,4 +35,10 @@ class TabModalDialogManagerDelegate {
+@@ -34,6 +34,12 @@ class TabModalDialogManagerDelegate {
+   // Called when a dialog is about to be shown.
    virtual void WillRunDialog() = 0;
  
 +  // A platform with hidden tab hosts may need to present a tab before
@@ -409,11 +464,13 @@ index 36104a0..6e11a19 100644
 +
    // Called when a dialog has been hidden.
    virtual void DidCloseDialog() = 0;
+ 
 diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
-index e74cc69..0fb2eaa 100644
+index 1d66869..5c51242 100644
 --- a/components/permissions/permission_context_base.cc
 +++ b/components/permissions/permission_context_base.cc
-@@ -732,4 +732,14 @@ PermissionContextBase::CreatePermissionResolver(
+@@ -740,6 +740,16 @@ PermissionContextBase::CreatePermissionResolver(
+ 
  void PermissionContextBase::MaybeUpdateCachedHasDevicePermission(
      content::WebContents* web_contents) {
 +  // Tangent: the OS query below is a synchronous XPC (15-17 ms on the UI
@@ -428,22 +485,26 @@ index e74cc69..0fb2eaa 100644
 +  last_device_permission_refresh_ = refresh_now;
    bool has_device_permission;
    if (has_device_permission_for_test_.has_value()) {
+     has_device_permission = has_device_permission_for_test_.value();
 diff --git a/components/permissions/permission_context_base.h b/components/permissions/permission_context_base.h
-index 7bf04a9..6a09565 100644
+index 8e27733..b0a849d 100644
 --- a/components/permissions/permission_context_base.h
 +++ b/components/permissions/permission_context_base.h
-@@ -336,4 +336,6 @@ class PermissionContextBase : public content_settings::Observer {
+@@ -345,6 +345,8 @@ class PermissionContextBase : public content_settings::Observer {
+       pending_requests_;
  
    mutable std::optional<bool> last_has_device_permission_result_ = std::nullopt;
 +  // Tangent: when the cached result above was last refreshed from the OS.
 +  mutable base::TimeTicks last_device_permission_refresh_;
  
    std::optional<bool> has_device_permission_for_test_;
+   std::optional<bool> can_request_device_permission_for_test_;
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 6f02db4..6a56b1e 100644
+index e309a32..d89d122 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-@@ -740,4 +740,14 @@ - (void)sendEvent:(NSEvent*)event {
+@@ -806,6 +806,16 @@ - (void)sendEvent:(NSEvent*)event {
+     }
    }
  
 +  // Tangent: draggable regions must not swallow scroll/swipe phases — the
@@ -458,11 +519,13 @@ index 6f02db4..6a56b1e 100644
 +
    // Draggable regions only respond to left-click dragging, but the system will
    // still suppress right-clicks in a draggable region. Forwarding right-clicks
+   // and ctrl+left-clicks allows the underlying views to respond to right-click
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index 26a877e..694780c 100644
+index e8ae750..cfd7757 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -131,4 +131,40 @@ bool IsBackgroundEffectView(NSView* view) {
+@@ -133,6 +133,42 @@ bool IsBackgroundEffectView(NSView* view) {
+   return false;
  }
  
 +// Tangent: the two NSView ranks around the page (docs/peek.md,
@@ -503,7 +566,9 @@ index 26a877e..694780c 100644
 +
  }  // namespace
  
-@@ -292,4 +328,8 @@ NSComparisonResult SubviewSorter(__kindof NSView* lhs,
+ @class NSWindowRestorationOptions;
+@@ -294,6 +330,10 @@ - (void)setCurrentProgress:(NSAnimationProgress)progress {
+ NSComparisonResult SubviewSorter(__kindof NSView* lhs,
                                   __kindof NSView* rhs,
                                   void* rank_as_void) {
 +  if (NSComparisonResult tangent_order;
@@ -512,11 +577,13 @@ index 26a877e..694780c 100644
 +  }
    DCHECK_NE(lhs, rhs);
  
+   // Put background effect views before `ViewsCompositorSuperview`, otherwise
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 5b05de0..fb76db2 100644
+index 593a58f..6f3d4f8 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -1142,5 +1142,7 @@ - (void)mouseEvent:(NSEvent*)theEvent {
+@@ -1257,7 +1257,9 @@ - (void)mouseEvent:(NSEvent*)theEvent {
+   if (type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDragged ||
        type == NSEventTypeRightMouseDragged ||
        type == NSEventTypeOtherMouseDragged) {
 -    if ([self shouldChangeCurrentCursor] &&
@@ -525,17 +592,21 @@ index 5b05de0..fb76db2 100644
 +        [self shouldChangeCurrentCursor] &&
          [NSCursor currentSystemCursor] != _currentCursor) {
        [_currentCursor set];
+     }
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index f995126..36191d2 100644
+index 71a351a..56ab71e 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
-@@ -557,4 +557,5 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+@@ -562,6 +562,7 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+ 
  void RenderWidgetHostViewMac::Hide() {
    is_visible_ = false;
 +  SetTextInputActive(false);
    ns_view_->SetVisible(is_visible_);
    browser_compositor_->SetViewVisible(is_visible_);
-@@ -817,4 +818,8 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+   WasOccluded();
+@@ -831,6 +832,10 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+     } else {
        [NSApp updateWindows];
      }
 +  } else if (!has_focus || !text_input_manager->GetActiveWidget()) {
@@ -544,32 +615,27 @@ index f995126..36191d2 100644
 +    SetTextInputActive(false);
    }
  }
-@@ -1826,6 +1831,7 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
-     }
-   }
--  if (HasFocus())
-+  if (!active || HasFocus()) {
-     SetTextInputActive(active);
-+  }
-   if (!active)
-     UnlockPointer();
-@@ -2033,4 +2039,5 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+ 
+@@ -2052,12 +2057,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+       SetTextInputActive(true);
      }
    } else {
 +    SetTextInputActive(false);
      bool has_focused_widget =
          host()->delegate() &&
-@@ -2038,5 +2045,4 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+         host()->delegate()->GetRenderWidgetHostWithPageFocus() &&
          host()->delegate()->GetRenderWidgetHostWithPageFocus()->is_focused();
      if (IsHeadless() || has_focused_widget) {
 -      SetTextInputActive(false);
        host()->LostFocus();
      }
+   }
 diff --git a/ui/views/widget/any_widget_observer.h b/ui/views/widget/any_widget_observer.h
 index 6fc0bf6..08885d9 100644
 --- a/ui/views/widget/any_widget_observer.h
 +++ b/ui/views/widget/any_widget_observer.h
-@@ -19,4 +19,8 @@ class ApplicationBreadcrumbsLogger;
+@@ -18,6 +18,10 @@ namespace breadcrumbs {
+ class ApplicationBreadcrumbsLogger;
  }
  
 +namespace tangent::surfaces {
@@ -578,18 +644,22 @@ index 6fc0bf6..08885d9 100644
 +
  namespace views {
  
-@@ -212,4 +216,6 @@ class AnyWidgetPasskey {
+ namespace internal {
+@@ -211,6 +215,8 @@ class AnyWidgetPasskey {
+   // production code.
    friend class NamedWidgetShownWaiter;
    friend class breadcrumbs::ApplicationBreadcrumbsLogger;
 +  // Tangent: the surface audit (docs/surfaces.md).
 +  friend class tangent::surfaces::SurfaceAudit;
  };
  
+ namespace test {
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 35d5b65..5b32b8b 100644
+index 7718d37..c6e829c 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -512,4 +512,20 @@ void Widget::Init(InitParams params) {
+@@ -518,6 +518,22 @@ void Widget::Init(InitParams params) {
+     }
    }
  
 +  params.child |= (params.type == InitParams::TYPE_CONTROL);
@@ -610,7 +680,9 @@ index 35d5b65..5b32b8b 100644
 +  // choose the widget's parent (docs/surfaces.md).
    if (params.parent && GetWidgetForNativeView(params.parent)) {
      parent_ = GetWidgetForNativeView(params.parent)->GetWeakPtr();
-@@ -528,18 +544,4 @@ void Widget::Init(InitParams params) {
+   }
+@@ -534,20 +550,6 @@ void Widget::Init(InitParams params) {
+     }
    }
  
 -  params.child |= (params.type == InitParams::TYPE_CONTROL);
@@ -629,3 +701,4 @@ index 35d5b65..5b32b8b 100644
 -
    if (params.delegate) {
      widget_delegate_ = params.delegate->AttachWidgetAndGetHandle(this);
+   } else {

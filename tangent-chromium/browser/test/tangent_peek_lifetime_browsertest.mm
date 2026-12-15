@@ -388,7 +388,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspaceReplacementDiscardTest,
   intent.trigger.source_last_committed_url =
       anchor_contents->GetLastCommittedURL();
   intent.trigger.destination_url = GURL("http://offsite.example/");
-  intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+  intent.trigger.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   intent.trigger.source_is_primary_main_frame = true;
   intent.trigger.source_is_exact_displayed_favorite = true;
   intent.trigger.renderer_initiated = true;
@@ -489,7 +489,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   intent.trigger.source_last_committed_url =
       anchor_contents->GetLastCommittedURL();
   intent.trigger.destination_url = GURL("http://offsite.example/");
-  intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+  intent.trigger.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   intent.trigger.source_is_primary_main_frame = true;
   intent.trigger.source_is_exact_displayed_favorite = true;
   intent.trigger.renderer_initiated = true;
@@ -604,7 +604,7 @@ IN_PROC_BROWSER_TEST_F(
   intent.trigger.source_last_committed_url =
       anchor_contents->GetLastCommittedURL();
   intent.trigger.destination_url = GURL("http://offsite.example/");
-  intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+  intent.trigger.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   intent.trigger.source_is_primary_main_frame = true;
   intent.trigger.source_is_exact_displayed_favorite = true;
   intent.trigger.renderer_initiated = true;

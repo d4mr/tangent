@@ -33,7 +33,7 @@ struct Record {
   int cancelled = 0;
   int links = 0;
   int dismissed = 0;
-  WindowOpenDisposition link_disposition = WindowOpenDisposition::UNKNOWN;
+  WindowOpenDisposition link_disposition = ui::mojom::WindowOpenDisposition::kUnknown;
 };
 
 class FakeConfirmDelegate : public ConfirmInfoBarDelegate {
@@ -174,7 +174,7 @@ TEST_F(TangentInfoBarsTest, EachAnswerRunsTheStockHandlerAndRemovesTheBar) {
   EXPECT_TRUE(Answer(SurfaceAction::kFollowLink));
   EXPECT_EQ(record_.links, 1);
   EXPECT_EQ(record_.link_disposition,
-            WindowOpenDisposition::NEW_FOREGROUND_TAB);
+            ui::mojom::WindowOpenDisposition::kNewForegroundTab);
   EXPECT_TRUE(Live().empty());
 
   Show();

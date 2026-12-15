@@ -2,7 +2,8 @@ diff --git a/chrome/browser/ui/views/overlay/back_to_tab_button.cc b/chrome/brow
 index 2aad364..9e66359 100644
 --- a/chrome/browser/ui/views/overlay/back_to_tab_button.cc
 +++ b/chrome/browser/ui/views/overlay/back_to_tab_button.cc
-@@ -6,32 +6,20 @@
+@@ -5,34 +5,22 @@
+ #include "chrome/browser/ui/views/overlay/back_to_tab_button.h"
  
  #include "chrome/browser/ui/color/chrome_color_id.h"
 +#include "chrome/browser/ui/views/overlay/constants.h"
@@ -40,7 +41,9 @@ index 2aad364..9e66359 100644
 +                    kPipActionSize - 2 * kPipWindowIconPadding));
  
    // Accessibility.
-@@ -44,6 +32,5 @@ OverlayWindowBackToTabButton::OverlayWindowBackToTabButton(
+   const std::u16string button_label(l10n_util::GetStringUTF16(
+@@ -43,8 +31,7 @@ OverlayWindowBackToTabButton::OverlayWindowBackToTabButton(
+ 
  void OverlayWindowBackToTabButton::SetPosition(const gfx::Size& size) {
    views::ImageButton::SetPosition(gfx::Point(
 -      size.width() - kBackToTabButtonSize - kBackToTabButtonHorizontalMargin,
@@ -48,11 +51,13 @@ index 2aad364..9e66359 100644
 +      size.width() - kPipActionSize - PipActionRightInset(1), kPipVerticalInset));
  }
  
+ BEGIN_METADATA(OverlayWindowBackToTabButton)
 diff --git a/chrome/browser/ui/views/overlay/close_image_button.cc b/chrome/browser/ui/views/overlay/close_image_button.cc
 index ffaf5f5..62afe0a 100644
 --- a/chrome/browser/ui/views/overlay/close_image_button.cc
 +++ b/chrome/browser/ui/views/overlay/close_image_button.cc
-@@ -6,31 +6,19 @@
+@@ -5,33 +5,21 @@
+ #include "chrome/browser/ui/views/overlay/close_image_button.h"
  
  #include "chrome/browser/ui/color/chrome_color_id.h"
 +#include "chrome/browser/ui/views/overlay/constants.h"
@@ -90,7 +95,9 @@ index ffaf5f5..62afe0a 100644
 +                    kPipActionSize - 2 * kPipWindowIconPadding));
  
    // Accessibility.
-@@ -44,7 +32,6 @@ void CloseImageButton::SetPosition(
+   const std::u16string close_button_label(
+@@ -43,9 +31,8 @@ CloseImageButton::CloseImageButton(PressedCallback callback)
+ void CloseImageButton::SetPosition(
      const gfx::Size& size,
      VideoOverlayWindowViews::WindowQuadrant quadrant) {
 -  views::ImageButton::SetPosition(
@@ -100,11 +107,13 @@ index ffaf5f5..62afe0a 100644
 +      size.width() - kPipActionSize - PipActionRightInset(0), kPipVerticalInset));
  }
  
+ BEGIN_METADATA(CloseImageButton)
 diff --git a/chrome/browser/ui/views/overlay/constants.h b/chrome/browser/ui/views/overlay/constants.h
 index cbd3b58..65c2f1e 100644
 --- a/chrome/browser/ui/views/overlay/constants.h
 +++ b/chrome/browser/ui/views/overlay/constants.h
-@@ -6,7 +6,18 @@
+@@ -5,8 +5,19 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_OVERLAY_CONSTANTS_H_
  #define CHROME_BROWSER_UI_VIEWS_OVERLAY_CONSTANTS_H_
  
 -inline constexpr int kPipWindowIconPadding = 4;
@@ -129,7 +138,8 @@ diff --git a/chrome/browser/ui/views/overlay/minimize_button.cc b/chrome/browser
 index 39989a6..4c0e5d6 100644
 --- a/chrome/browser/ui/views/overlay/minimize_button.cc
 +++ b/chrome/browser/ui/views/overlay/minimize_button.cc
-@@ -5,33 +5,21 @@
+@@ -4,35 +4,23 @@
+ 
  #include "chrome/browser/ui/views/overlay/minimize_button.h"
  
 -#include "chrome/app/vector_icons/vector_icons.h"
@@ -169,7 +179,9 @@ index 39989a6..4c0e5d6 100644
 +                    kPipActionSize - 2 * kPipWindowIconPadding));
  
    // Accessibility.
-@@ -44,6 +32,5 @@ OverlayWindowMinimizeButton::OverlayWindowMinimizeButton(
+   const std::u16string button_label(
+@@ -43,8 +31,7 @@ OverlayWindowMinimizeButton::OverlayWindowMinimizeButton(
+ 
  void OverlayWindowMinimizeButton::SetPosition(const gfx::Size& size) {
    views::ImageButton::SetPosition(gfx::Point(
 -      size.width() - kMinimizeButtonSize - kMinimizeButtonHorizontalMargin,
@@ -177,11 +189,13 @@ index 39989a6..4c0e5d6 100644
 +      size.width() - kPipActionSize - PipActionRightInset(2), kPipVerticalInset));
  }
  
+ BEGIN_METADATA(OverlayWindowMinimizeButton)
 diff --git a/chrome/browser/ui/views/overlay/overlay_window_image_button.cc b/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
-index 523d9f8..cb23e4a 100644
+index 0e5147d..25a15e1 100644
 --- a/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
 +++ b/chrome/browser/ui/views/overlay/overlay_window_image_button.cc
-@@ -11,6 +11,60 @@
+@@ -9,8 +9,62 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/views/animation/ink_drop.h"
  #include "ui/views/controls/button/image_button_factory.h"
 +#include "cc/paint/paint_flags.h"
@@ -242,8 +256,10 @@ index 523d9f8..cb23e4a 100644
 +
  OverlayWindowImageButton::OverlayWindowImageButton(PressedCallback callback)
      : ImageButton(std::move(callback)) {
-@@ -20,4 +74,9 @@ OverlayWindowImageButton::OverlayWindowImageButton(PressedCallback callback)
+   SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
+@@ -19,6 +73,11 @@ OverlayWindowImageButton::OverlayWindowImageButton(PressedCallback callback)
    views::ConfigureVectorImageButton(this);
+   views::InkDrop::Get(this)->SetBaseColor(kColorPipWindowForeground);
    views::InstallCircleHighlightPathGenerator(this);
 +  SetBackground(std::make_unique<TangentPipGlassCircleBackground>(
 +      SkColorSetARGB(0x8A, 0x10, 0x11, 0x16),
@@ -252,11 +268,40 @@ index 523d9f8..cb23e4a 100644
 +  views::InkDrop::Get(this)->SetLayerRegion(views::LayerRegion::kAbove);
  
    SetInstallFocusRingOnFocus(true);
+ }
+diff --git a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
+index 18ea309..f5373b8 100644
+--- a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
++++ b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
+@@ -5,10 +5,9 @@
+ #include "chrome/browser/ui/views/overlay/overlay_window_live_caption_button.h"
+ 
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+-#include "ui/base/ui_base_features.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/animation/ink_drop.h"
+ 
+@@ -16,9 +15,7 @@ OverlayWindowLiveCaptionButton::OverlayWindowLiveCaptionButton(
+     PressedCallback callback)
+     : SimpleOverlayWindowImageButton(
+           std::move(callback),
+-          features::IsRoundedIconsEnabled()
+-              ? vector_icons::kSubtitlesIcon
+-              : vector_icons::kLiveCaptionOnOldIcon,
++          tangent::pip_icons::kCaptions,
+           l10n_util::GetStringUTF16(
+               IDS_PICTURE_IN_PICTURE_LIVE_CAPTION_CONTROL_TEXT)) {}
+ 
 diff --git a/chrome/browser/ui/views/overlay/playback_image_button.cc b/chrome/browser/ui/views/overlay/playback_image_button.cc
 index f186183..d000c4d 100644
 --- a/chrome/browser/ui/views/overlay/playback_image_button.cc
 +++ b/chrome/browser/ui/views/overlay/playback_image_button.cc
-@@ -8,18 +8,65 @@
+@@ -7,20 +7,67 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
  #include "chrome/browser/ui/views/overlay/constants.h"
  #include "chrome/grit/generated_resources.h"
 -#include "components/vector_icons/vector_icons.h"
@@ -324,7 +369,9 @@ index f186183..d000c4d 100644
 +
  }  // namespace
  
-@@ -33,16 +80,12 @@ PlaybackImageButton::PlaybackImageButton(PressedCallback callback)
+ PlaybackImageButton::PlaybackImageButton(PressedCallback callback)
+@@ -32,18 +79,14 @@ PlaybackImageButton::PlaybackImageButton(PressedCallback callback)
+   views::InkDrop::Get(this)->SetLayerRegion(views::LayerRegion::kAbove);
  
    play_image_ = ui::ImageModel::FromVectorIcon(
 -      features::IsRoundedIconsEnabled()
@@ -347,7 +394,9 @@ index f186183..d000c4d 100644
 +      kPlaybackButtonIconSize);
  
    UpdateImageAndText();
-@@ -99,11 +142,17 @@ void PlaybackImageButton::UpdateImageAndText() {
+ 
+@@ -98,13 +141,19 @@ void PlaybackImageButton::UpdateImageAndText() {
+   SchedulePaint();
  }
  
 +// TANGENT_PIP_PLAY_BG_GLASS
@@ -368,11 +417,46 @@ index f186183..d000c4d 100644
 +      SkColorSetARGB(0x18, 0xFF, 0xFF, 0xFF)));
  }
  
+ BEGIN_METADATA(PlaybackImageButton)
+diff --git a/chrome/browser/ui/views/overlay/toggle_mute_button.cc b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
+index 9079ca6..81a7d81 100644
+--- a/chrome/browser/ui/views/overlay/toggle_mute_button.cc
++++ b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
+@@ -7,11 +7,10 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/overlay/constants.h"
+ #include "chrome/grit/generated_resources.h"
+-#include "components/vector_icons/vector_icons.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+-#include "ui/base/ui_base_features.h"
+ 
+ ToggleMuteButton::ToggleMuteButton(PressedCallback callback)
+     : OverlayWindowImageButton(std::move(callback)) {
+@@ -36,13 +35,8 @@ void ToggleMuteButton::UpdateImageAndTooltipText() {
+     return;
+   }
+ 
+-  const auto& icon = is_muted_
+-                         ? features::IsRoundedIconsEnabled()
+-                               ? vector_icons::kVolumeOffIcon
+-                               : vector_icons::kVolumeOffChromeRefreshOldIcon
+-                     : features::IsRoundedIconsEnabled()
+-                         ? vector_icons::kVolumeUpIcon
+-                         : vector_icons::kVolumeUpChromeRefreshOldIcon;
++  const auto& icon =
++      is_muted_ ? tangent::pip_icons::kMuted : tangent::pip_icons::kVolume;
+ 
+   auto text = is_muted_ ? IDS_PICTURE_IN_PICTURE_UNMUTE_TEXT
+                         : IDS_PICTURE_IN_PICTURE_MUTE_TEXT;
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
 index 51526b8..ba0ec55 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
-@@ -6,4 +6,9 @@
+@@ -5,6 +5,11 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
  #define CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
  
 +// TANGENT_PIP_NATIVE_WIDGET_MAC_H_INCLUDES
@@ -382,7 +466,9 @@ index 51526b8..ba0ec55 100644
 +#include "base/memory/weak_ptr.h"
  #include "ui/views/widget/native_widget_mac.h"
  
-@@ -22,9 +27,31 @@ class VideoOverlayWindowNativeWidgetMac : public views::NativeWidgetMac {
+ class VideoOverlayWindowViews;
+@@ -21,11 +26,33 @@ class VideoOverlayWindowNativeWidgetMac : public views::NativeWidgetMac {
+ 
    ~VideoOverlayWindowNativeWidgetMac() override;
  
 + protected:
@@ -414,11 +500,13 @@ index 51526b8..ba0ec55 100644
 +  base::WeakPtrFactory<VideoOverlayWindowNativeWidgetMac> weak_factory_{this};
  };
  
+ #endif  // CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
 index ba3d0d2..0cb5a2d 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-@@ -6,14 +6,331 @@
+@@ -5,16 +5,333 @@
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h"
  
  #import <Cocoa/Cocoa.h>
 +#import <QuartzCore/QuartzCore.h>
@@ -753,17 +841,21 @@ index ba3d0d2..0cb5a2d 100644
 +}
  
  void VideoOverlayWindowNativeWidgetMac::PopulateCreateWindowParams(
+     const views::Widget::InitParams& widget_params,
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index 0afdeb6..2594ab1 100644
+index b402f16..38193c1 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-@@ -57,4 +57,5 @@
+@@ -56,6 +56,7 @@
+ #include "media/base/media_switches.h"
  #include "media/base/video_util.h"
  #include "services/media_session/public/cpp/media_image_manager.h"
 +#include "tangent/browser/ui/views/tangent_pip_icons.h"
  #include "third_party/blink/public/mojom/picture_in_picture/picture_in_picture.mojom.h"
  #include "ui/base/hit_test.h"
-@@ -115,5 +116,6 @@ constexpr gfx::Size kOverlayViewPadding(64, 46);
+ #include "ui/base/l10n/l10n_util.h"
+@@ -116,7 +117,8 @@ constexpr int kOverlayBorderThickness = 10;
+ constexpr gfx::Size kOverlayViewPadding(64, 46);
  
  // Size for action buttons.
 -constexpr gfx::Size kActionButtonSize(28, 28);
@@ -771,7 +863,9 @@ index 0afdeb6..2594ab1 100644
 +constexpr gfx::Size kSeekButtonSize(34, 34);
  
  // The amount of time the seek buttons next to the play button seek.
-@@ -206,4 +208,78 @@ class GradientBackground : public views::Background {
+ constexpr base::TimeDelta kSeekTime = base::Seconds(10);
+@@ -215,6 +217,80 @@ class GradientBackground : public views::Background {
+   const SkColor4f bottom_color_;
  };
  
 +// TANGENT_PIP_UI_HELPERS
@@ -850,7 +944,9 @@ index 0afdeb6..2594ab1 100644
 +
  }  // namespace
  
-@@ -354,9 +430,8 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+ // OverlayWindow implementation of FrameView.
+@@ -378,11 +454,10 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+ #endif
  
  #if BUILDFLAG(IS_MAC)
 -  // On Mac, we override the default native widget with our own subclass, which
@@ -862,7 +958,9 @@ index 0afdeb6..2594ab1 100644
 +  params.rounded_corners = gfx::RoundedCornersF(kTangentPipCornerRadius);
  #endif  // BUILDFLAG(IS_MAC)
  
-@@ -700,4 +775,172 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -724,6 +799,174 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+   views::Widget::OnMouseEvent(event);
  }
  
 +// TANGENT_PIP_SCROLL_DRAG
@@ -1035,7 +1133,9 @@ index 0afdeb6..2594ab1 100644
 +
  bool VideoOverlayWindowViews::ShowControlsForGestureIfNecessary(
      ui::GestureEvent* event) {
-@@ -1109,5 +1352,6 @@ void VideoOverlayWindowViews::SetUpViews() {
+   if (event->type() != ui::EventType::kGestureTap) {
+@@ -1136,7 +1379,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+   auto origin = std::make_unique<views::Label>(
        std::u16string(), views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4,
        gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
 -  origin->SetEnabledColor(ui::kColorSysOnSurface);
@@ -1043,7 +1143,9 @@ index 0afdeb6..2594ab1 100644
 +  origin->SetEnabledColor(SkColorSetA(SK_ColorWHITE, 0xEC));
    origin->SetBackgroundColor(SK_ColorTRANSPARENT);
    origin->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-@@ -1140,8 +1384,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+   origin->SetElideBehavior(gfx::ELIDE_HEAD);
+@@ -1167,10 +1411,10 @@ void VideoOverlayWindowViews::SetUpViews() {
+                 overlay->Replay10Seconds();
                },
                base::Unretained(this)),
 -          features::IsRoundedIconsEnabled() ? vector_icons::kReplay10Icon
@@ -1055,7 +1157,9 @@ index 0afdeb6..2594ab1 100644
 +  replay_10_seconds_button->SetSize(kSeekButtonSize);
  
    auto forward_10_seconds_button =
-@@ -1152,8 +1396,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+       std::make_unique<SimpleOverlayWindowImageButton>(
+@@ -1179,10 +1423,9 @@ void VideoOverlayWindowViews::SetUpViews() {
+                 overlay->Forward10Seconds();
                },
                base::Unretained(this)),
 -          features::IsRoundedIconsEnabled() ? vector_icons::kForward10Icon
@@ -1066,7 +1170,9 @@ index 0afdeb6..2594ab1 100644
 +  forward_10_seconds_button->SetSize(kSeekButtonSize);
  
    auto previous_track_controls_view =
-@@ -1168,7 +1411,5 @@ void VideoOverlayWindowViews::SetUpViews() {
+       std::make_unique<SimpleOverlayWindowImageButton>(
+@@ -1195,9 +1438,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+                 }
                },
                base::Unretained(this)),
 -          features::IsRoundedIconsEnabled()
@@ -1075,7 +1181,9 @@ index 0afdeb6..2594ab1 100644
 +          tangent::pip_icons::kPrevious,
            l10n_util::GetStringUTF16(
                IDS_PICTURE_IN_PICTURE_PREVIOUS_TRACK_CONTROL_ACCESSIBLE_TEXT));
-@@ -1186,6 +1427,5 @@ void VideoOverlayWindowViews::SetUpViews() {
+   previous_track_controls_view->SetSize(kActionButtonSize);
+@@ -1213,21 +1454,21 @@ void VideoOverlayWindowViews::SetUpViews() {
+                 }
                },
                base::Unretained(this)),
 -          features::IsRoundedIconsEnabled() ? vector_icons::kSkipNextIcon
@@ -1083,7 +1191,7 @@ index 0afdeb6..2594ab1 100644
 +          tangent::pip_icons::kNext,
            l10n_util::GetStringUTF16(
                IDS_PICTURE_IN_PICTURE_NEXT_TRACK_CONTROL_ACCESSIBLE_TEXT));
-@@ -1193,12 +1433,13 @@ void VideoOverlayWindowViews::SetUpViews() {
+   next_track_controls_view->SetSize(kActionButtonSize);
  
    // `base::Unretained()` is okay here since we own the progress view.
 +  // TANGENT_PIP_PROGRESS_COLORS
@@ -1102,7 +1210,9 @@ index 0afdeb6..2594ab1 100644
 +          /*focus_ring_color_id=*/kColorPipWindowForeground,
            /*drag_state_change_callback=*/
            base::BindRepeating(
-@@ -1221,5 +1462,6 @@ void VideoOverlayWindowViews::SetUpViews() {
+               &VideoOverlayWindowViews::OnProgressDragStateChanged,
+@@ -1248,17 +1489,18 @@ void VideoOverlayWindowViews::SetUpViews() {
+   auto timestamp = std::make_unique<views::Label>(std::u16string(),
                                                    views::style::CONTEXT_LABEL,
                                                    views::style::STYLE_BODY_4);
 -  timestamp->SetEnabledColor(ui::kColorSysOnSurfaceSubtle);
@@ -1110,7 +1220,8 @@ index 0afdeb6..2594ab1 100644
 +  timestamp->SetEnabledColor(SkColorSetA(SK_ColorWHITE, 0xCC));
    timestamp->SetBackgroundColor(SK_ColorTRANSPARENT);
    timestamp->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-@@ -1228,8 +1470,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+ 
+   auto live_status = std::make_unique<views::Label>(
        l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_LIVE_STATUS_TEXT),
        views::style::CONTEXT_LABEL, views::style::STYLE_CAPTION_BOLD);
 -  live_status->SetEnabledColor(ui::kColorSysTonalContainer);
@@ -1123,7 +1234,9 @@ index 0afdeb6..2594ab1 100644
 +      SkColorSetARGB(0xE0, 0xEF, 0x44, 0x44), 6));
    live_status->SetVisible(false);
  
-@@ -1349,9 +1591,13 @@ void VideoOverlayWindowViews::SetUpViews() {
+   auto live_caption_button = std::make_unique<OverlayWindowLiveCaptionButton>(
+@@ -1376,11 +1618,15 @@ void VideoOverlayWindowViews::SetUpViews() {
+   vc_controls_container_view_ = controls_container_view_->AddChildView(
        std::move(vc_controls_container_view));
  
 -  // Initialize the favicon view with the default icon.
@@ -1137,8 +1250,10 @@ index 0afdeb6..2594ab1 100644
 +  border_overlay_view_ = AddChildView(
 +      &view_holder_, std::make_unique<TangentPipBorderOverlayView>());
  
-   minimize_button_ =
-@@ -1412,7 +1658,13 @@ void VideoOverlayWindowViews::OnRootViewReady() {
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (PictureInPicturePinButton::IsEnabled()) {
+@@ -1446,9 +1692,15 @@ void VideoOverlayWindowViews::OnRootViewReady() {
+       std::make_unique<HighlightBorderOverlay>(this, nullptr);
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
 +  // TANGENT_PIP_ROOT_ROUNDING
@@ -1152,7 +1267,9 @@ index 0afdeb6..2594ab1 100644
 +#endif  // BUILDFLAG(IS_MAC)
  
    views::View* const contents_view = GetContentsView();
-@@ -1469,6 +1721,11 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
+   for (std::unique_ptr<views::View>& child : view_holder_) {
+@@ -1503,8 +1755,13 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
+   UpdateControlsBounds();
  
    // Update the surface layer bounds to scale with window size changes.
 +  // TANGENT_PIP_BORDER_BOUNDS
@@ -1164,7 +1281,9 @@ index 0afdeb6..2594ab1 100644
 +  }
    video_view_->SetBoundsRect(video_bounds);
    video_view_->layer()->AsSurface()->SetSurfaceSize(video_bounds.size());
-@@ -1498,21 +1755,20 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ 
+@@ -1532,23 +1789,22 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   UpdateResizeHandleBounds(quadrant);
  #endif
  
 -  constexpr int kTopControlsHeight = 34;
@@ -1198,9 +1317,11 @@ index 0afdeb6..2594ab1 100644
    constexpr int kTimestampHeight = 16;
 +  constexpr int kTimestampVerticalMargin =
 +      kPipVerticalInset + (kPipActionSize - kTimestampHeight) / 2;
- 
-   gfx::Rect bounds = GetBounds();
-@@ -1530,14 +1786,4 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ #if BUILDFLAG(IS_CHROMEOS)
+   // TODO(crbug.com/581276704): Use this as `kOriginRightMargin` on ChromeOS
+   // when `ash::features::kPipAutoLayoutToggle` is removed.
+@@ -1574,23 +1830,13 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+       bounds.x(), bounds.y() + bounds.height() - kBottomControlsHeight,
        bounds.width(), kBottomControlsHeight);
  
 -  // The rest of the vertical space is used for the middle controls area.
@@ -1215,21 +1336,26 @@ index 0afdeb6..2594ab1 100644
 -
    // TODO(crbug.com/433972713): Set to default behavior once fix is confirmed.
    if (base::FeatureList::IsEnabled(
-@@ -1546,5 +1792,5 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+           media::kVideoPipDisplaySmoothnessOptimization)) {
+     title_view_->SetBoundsRect(
          {top_controls_bounds.x(), top_controls_bounds.y(),
-          top_controls_bounds.width() - kOriginRightMargin,
+          top_controls_bounds.width() - origin_right_margin,
 -         kFaviconTopMargin + kFaviconSize.height()});
 +         kPipVerticalInset + kPipActionSize});
    } else {
      title_view_->SetSize(bounds.size());
-@@ -1568,5 +1814,5 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   }
+@@ -1612,7 +1858,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   favicon_view_->SetPosition(favicon_view_bounds.origin());
  
    gfx::Point origin_position(favicon_view_bounds.right() + kFaviconRightMargin,
 -                             kOriginTopMargin);
 +                             kFaviconTopMargin);
    origin_->SetPosition(origin_position);
    origin_->SetSize(
-@@ -1580,22 +1826,23 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+       {top_controls_bounds.width() - origin_position.x() - origin_right_margin,
+@@ -1633,24 +1879,25 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   const bool showing_vc_controls = show_toggle_camera_button_ ||
                                     show_toggle_microphone_button_ ||
                                     show_hang_up_button_;
 -  gfx::Rect effective_middle_controls_bounds =
@@ -1268,7 +1394,9 @@ index 0afdeb6..2594ab1 100644
 +      flank_y);
  
    // If any VC control is visible, then we will hide the playback controls
-@@ -1622,10 +1869,10 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // and just show VC controls.
+@@ -1675,12 +1922,12 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // The previous and next track buttons are placed on the top left/right
    // edges of the bottom controls area.
    previous_track_controls_view_->SetPosition(
 -      {bottom_controls_bounds.x() + kBottomControlsHorizontalMargin,
@@ -1283,7 +1411,9 @@ index 0afdeb6..2594ab1 100644
 +       bottom_controls_bounds.y() + kPipVerticalInset});
  
    // The previous and next track buttons are always both visible if at least
-@@ -1646,14 +1893,14 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // one of them is visible.
+@@ -1699,16 +1946,16 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   // one of those buttons takes up and use that to calculate the width and x
    // position of the progress view.
    constexpr int kPreviousNextTrackWidthPlusHorizontalMargins =
 -      kBottomControlsHorizontalMargin + kActionButtonSize.width();
@@ -1302,7 +1432,9 @@ index 0afdeb6..2594ab1 100644
 +       kPipActionSize});
  
    gfx::Point timestamp_position(
-@@ -1676,7 +1923,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+       bottom_controls_bounds.x() + kTimestampHorizontalMargin,
+@@ -1729,17 +1976,19 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   live_status_->SetVisible(is_live_);
  
    gfx::Rect live_caption_button_bounds(
 -      bottom_controls_bounds.right() - kBottomControlsHorizontalMargin -
@@ -1312,7 +1444,7 @@ index 0afdeb6..2594ab1 100644
 +      bottom_controls_bounds.bottom() - kPipVerticalInset -
            kActionButtonSize.height(),
        live_caption_button_->width(), live_caption_button_->height());
-@@ -1684,7 +1931,9 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+ 
    live_caption_button_->SetPosition(live_caption_button_bounds.origin());
  
 +  // TANGENT_PIP_MUTE_SPACING
@@ -1323,11 +1455,13 @@ index 0afdeb6..2594ab1 100644
 +             kPipActionSpacing,
           live_caption_button_bounds.y()});
    }
+ 
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.h b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
-index 222a516..c01c1b4 100644
+index b3c0a61..5aef6dd 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
-@@ -126,6 +126,14 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -128,8 +128,16 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+   void OnNativeWidgetRemovingFromCompositor() override;
    void OnNativeWidgetSizeChanged(const gfx::Size& new_size) override;
    void OnKeyEvent(ui::KeyEvent* event) override;
 +  // TANGENT_PIP_SCROLL_EVENT_H
@@ -1342,7 +1476,9 @@ index 222a516..c01c1b4 100644
 +  void ApplyPinchResizeDelta(float magnification);
  
    // display::DisplayObserver:
-@@ -502,5 +510,12 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+   void OnDisplayMetricsChanged(const display::Display& display,
+@@ -513,7 +521,14 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+   raw_ptr<OverlayWindowLiveCaptionButton> live_caption_button_ = nullptr;
    raw_ptr<OverlayWindowLiveCaptionDialog> live_caption_dialog_ = nullptr;
    raw_ptr<AutoPipSettingOverlayView> overlay_view_ = nullptr;
 +  // TANGENT_PIP_MEMBERS_H
@@ -1355,17 +1491,21 @@ index 222a516..c01c1b4 100644
 +  float pinch_cumulative_scale_ = 1.0f;
  
  #if BUILDFLAG(IS_CHROMEOS)
+   // Generates a nine patch layer painted with a highlight border for ChromeOS
 diff --git a/content/browser/media/media_web_contents_observer.cc b/content/browser/media/media_web_contents_observer.cc
-index e45e369..2b40438 100644
+index b4916c2..a429b92 100644
 --- a/content/browser/media/media_web_contents_observer.cc
 +++ b/content/browser/media/media_web_contents_observer.cc
-@@ -81,4 +81,5 @@ class MediaWebContentsObserver::PlayerInfo {
+@@ -81,6 +81,7 @@ class MediaWebContentsObserver::PlayerInfo {
+   void set_has_video(bool has_video) { has_video_ = has_video; }
  
    void set_muted(bool muted) { muted_ = muted; }
 +  bool muted() const { return muted_; }
  
    bool is_playing() const { return is_playing_; }
-@@ -372,4 +373,10 @@ int MediaWebContentsObserver::GetCurrentlyPlayingVideoCount() const {
+ 
+@@ -377,6 +378,12 @@ int MediaWebContentsObserver::GetCurrentlyPlayingVideoCount() const {
+       });
  }
  
 +bool MediaWebContentsObserver::IsPlayerMuted(
@@ -1376,7 +1516,9 @@ index e45e369..2b40438 100644
 +
  bool MediaWebContentsObserver::IsPlayerActive(
      const MediaPlayerId& player_id) const {
-@@ -432,4 +439,8 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+   if (const PlayerInfo* player_info = GetPlayerInfo(player_id))
+@@ -437,18 +444,19 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+ 
  void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
      OnMutedStatusChanged(bool muted) {
 +  // Observers may synchronously read the addressed player's mute state.
@@ -1385,7 +1527,8 @@ index e45e369..2b40438 100644
 +  }
    media_web_contents_observer_->web_contents_impl()->MediaMutedStatusChanged(
        media_player_id_, muted);
-@@ -438,10 +449,7 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+ 
+   media_web_contents_observer_->session_controllers_manager()
        ->OnMediaMutedStatusChanged(media_player_id_, muted);
  
 -  PlayerInfo* player_info = GetPlayerInfo();
@@ -1399,56 +1542,25 @@ index e45e369..2b40438 100644
 +  }
  }
  
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
 diff --git a/content/browser/media/media_web_contents_observer.h b/content/browser/media/media_web_contents_observer.h
-index e6395d6..bf89f03 100644
+index afe02d1..f1628e5 100644
 --- a/content/browser/media/media_web_contents_observer.h
 +++ b/content/browser/media/media_web_contents_observer.h
-@@ -155,4 +155,5 @@ class CONTENT_EXPORT MediaWebContentsObserver
+@@ -157,6 +157,7 @@ class CONTENT_EXPORT MediaWebContentsObserver
+ 
    // Returns whether or not the given player id is active.
    bool IsPlayerActive(const MediaPlayerId& player_id) const;
 +  bool IsPlayerMuted(const MediaPlayerId& player_id) const;
  
    bool has_audio_wake_lock_for_testing() const {
-diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
-index 60cf783..376758c 100644
---- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
-+++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
-@@ -474,5 +474,7 @@ void VideoPictureInPictureWindowControllerImpl::RequestMute(bool mute) {
- 
- bool VideoPictureInPictureWindowControllerImpl::GetMuteStatus() {
--  return MediaSessionImpl::Get(web_contents())->GetMuteStatus();
-+  return active_session_ && active_session_->player_id() &&
-+         GetWebContentsImpl()->media_web_contents_observer()->IsPlayerMuted(
-+             *active_session_->player_id());
- }
- 
-diff --git a/content/public/browser/media_session_player_observer.h b/content/public/browser/media_session_player_observer.h
-index 3dfda5d..890a47a 100644
---- a/content/public/browser/media_session_player_observer.h
-+++ b/content/public/browser/media_session_player_observer.h
-@@ -66,4 +66,7 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
-                                 const std::string& raw_device_id) {}
- 
-+  // The mute state of the same player addressed by OnSetMute.
-+  virtual bool IsMuted(int player_id) const;
-+
-   // The given |player_id| has been requested to mute or unmute.
-   virtual void OnSetMute(int player_id, bool mute) {}
-diff --git a/content/browser/media/session/media_session_controller.h b/content/browser/media/session/media_session_controller.h
-index 7c1e9e9..300902c 100644
---- a/content/browser/media/session/media_session_controller.h
-+++ b/content/browser/media/session/media_session_controller.h
-@@ -72,4 +72,5 @@ class CONTENT_EXPORT MediaSessionController
-   void OnSetAudioSinkId(int player_id,
-                         const std::string& raw_device_id) override;
-+  bool IsMuted(int player_id) const override;
-   void OnSetMute(int player_id, bool mute) override;
-   void OnRequestMediaRemoting(int player_id) override;
+     return has_audio_wake_lock_for_testing_;
 diff --git a/content/browser/media/session/media_session_controller.cc b/content/browser/media/session/media_session_controller.cc
-index 6bc8cbb..6ac20d1 100644
+index adbbc03..a294586 100644
 --- a/content/browser/media/session/media_session_controller.cc
 +++ b/content/browser/media/session/media_session_controller.cc
-@@ -147,10 +147,15 @@ void MediaSessionController::OnHashedSinkIdReceived(
+@@ -146,12 +146,17 @@ void MediaSessionController::OnHashedSinkIdReceived(
+       ->SetAudioSinkId(hashed_sink_id);
  }
  
 -void MediaSessionController::OnSetMute(int player_id, bool mute) {
@@ -1468,37 +1580,25 @@ index 6bc8cbb..6ac20d1 100644
 +  }
  }
  
-diff --git a/content/browser/media/session/media_session_impl.h b/content/browser/media/session/media_session_impl.h
-index 41ef57c..2dd1ac0 100644
---- a/content/browser/media/session/media_session_impl.h
-+++ b/content/browser/media/session/media_session_impl.h
-@@ -347,7 +347,4 @@ class MediaSessionImpl : public MediaSession,
-   void OnMediaMutedStatusChanged(bool mute);
- 
--  // Returns the current mute status of the media session.
--  bool GetMuteStatus() const { return is_muted_; }
--
-   void OnPictureInPictureAvailabilityChanged();
- 
-@@ -433,4 +430,6 @@ class MediaSessionImpl : public MediaSession,
-   };
- 
-+  const PlayerIdentifier* GetMuteTarget() const;
-+
-   CONTENT_EXPORT explicit MediaSessionImpl(WebContents* web_contents);
- 
-@@ -665,6 +664,4 @@ class MediaSessionImpl : public MediaSession,
-   bool focused_ = false;
- 
--  bool is_muted_ = false;
--
-   // Used to persist audio device selection between navigations on the same
-   // origin.
+ void MediaSessionController::OnRequestMediaRemoting(int player_id) {
+diff --git a/content/browser/media/session/media_session_controller.h b/content/browser/media/session/media_session_controller.h
+index 74ff50c..9ad6c6b 100644
+--- a/content/browser/media/session/media_session_controller.h
++++ b/content/browser/media/session/media_session_controller.h
+@@ -71,6 +71,7 @@ class CONTENT_EXPORT MediaSessionController
+   void OnSaveVideoFrame(int player_id) override;
+   void OnSetAudioSinkId(int player_id,
+                         const std::string& raw_device_id) override;
++  bool IsMuted(int player_id) const override;
+   void OnSetMute(int player_id, bool mute) override;
+   void OnRequestMediaRemoting(int player_id) override;
+   void OnRequestVisibility(
 diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
-index 2ceba89..ec3230f 100644
+index a7fe21b..da3bcb5 100644
 --- a/content/browser/media/session/media_session_impl.cc
 +++ b/content/browser/media/session/media_session_impl.cc
-@@ -1191,5 +1191,7 @@ MediaSessionImpl::GetMediaSessionInfoSync() {
+@@ -1212,7 +1212,9 @@ MediaSessionImpl::GetMediaSessionInfoSync() {
+     info->camera_state = media_session::mojom::CameraState::kUnknown;
    }
  
 -  info->muted = is_muted_;
@@ -1507,7 +1607,9 @@ index 2ceba89..ec3230f 100644
 +  }
    info->has_presentation = has_presentation_;
  
-@@ -1410,13 +1412,38 @@ void MediaSessionImpl::Raise() {
+   // Disable Remote Playback by passing empty RemotePlaybackMetadata when there
+@@ -1435,15 +1437,40 @@ void MediaSessionImpl::Raise() {
+   delegate->ActivateContents(web_contents());
  }
  
 +const MediaSessionImpl::PlayerIdentifier* MediaSessionImpl::GetMuteTarget()
@@ -1553,13 +1655,17 @@ index 2ceba89..ec3230f 100644
 -      normal_players_.begin()->first.player_id, mute);
  }
  
-@@ -1836,5 +1863,4 @@ RenderFrameHost* MediaSessionImpl::ComputeFrameForRouting(bool ensure_service) {
+ void MediaSessionImpl::RequestMediaRemoting() {
+@@ -1869,7 +1896,6 @@ RenderFrameHost* MediaSessionImpl::ComputeFrameForRouting(bool ensure_service) {
+ }
  
  void MediaSessionImpl::OnMediaMutedStatusChanged(bool mute) {
 -  is_muted_ = mute;
    RebuildAndNotifyMediaSessionInfoChanged();
  }
-@@ -1923,4 +1949,7 @@ void MediaSessionImpl::RebuildAndNotifyActionsChanged() {
+ 
+@@ -1956,6 +1982,9 @@ void MediaSessionImpl::RebuildAndNotifyActionsChanged() {
+     actions.insert(media_session::mojom::MediaSessionAction::kPlay);
      actions.insert(media_session::mojom::MediaSessionAction::kPause);
      actions.insert(media_session::mojom::MediaSessionAction::kStop);
 +    if (GetMuteTarget()) {
@@ -1567,11 +1673,60 @@ index 2ceba89..ec3230f 100644
 +    }
  
      // Support seeking as long as this isn't live media.
+     if (!is_considered_live_) {
+diff --git a/content/browser/media/session/media_session_impl.h b/content/browser/media/session/media_session_impl.h
+index 041a2be..c83d751 100644
+--- a/content/browser/media/session/media_session_impl.h
++++ b/content/browser/media/session/media_session_impl.h
+@@ -348,9 +348,6 @@ class MediaSessionImpl : public MediaSession,
+ 
+   void OnMediaMutedStatusChanged(bool mute);
+ 
+-  // Returns the current mute status of the media session.
+-  bool GetMuteStatus() const { return is_muted_; }
+-
+   void OnPictureInPictureAvailabilityChanged();
+ 
+   // Called when any of the normal players have switched to a different audio
+@@ -434,6 +431,8 @@ class MediaSessionImpl : public MediaSession,
+     int player_id;
+   };
+ 
++  const PlayerIdentifier* GetMuteTarget() const;
++
+   CONTENT_EXPORT explicit MediaSessionImpl(WebContents* web_contents);
+ 
+   void Initialize();
+@@ -663,8 +662,6 @@ class MediaSessionImpl : public MediaSession,
+   // True if the WebContents associated with this MediaSessionImpl is focused.
+   bool focused_ = false;
+ 
+-  bool is_muted_ = false;
+-
+   // Used to persist audio device selection between navigations on the same
+   // origin.
+   url::Origin origin_;
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index 13650fa..726d929 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -529,7 +529,9 @@ void VideoPictureInPictureWindowControllerImpl::RequestMute(bool mute) {
+ }
+ 
+ bool VideoPictureInPictureWindowControllerImpl::GetMuteStatus() {
+-  return MediaSessionImpl::Get(web_contents())->GetMuteStatus();
++  return active_session_ && active_session_->player_id() &&
++         GetWebContentsImpl()->media_web_contents_observer()->IsPlayerMuted(
++             *active_session_->player_id());
+ }
+ 
+ void VideoPictureInPictureWindowControllerImpl::SeekTo(base::TimeDelta time) {
 diff --git a/content/public/browser/media_session_player_observer.cc b/content/public/browser/media_session_player_observer.cc
-index 9e38398..f42b228 100644
+index c4dc1ac..720fa90 100644
 --- a/content/public/browser/media_session_player_observer.cc
 +++ b/content/public/browser/media_session_player_observer.cc
-@@ -45,4 +45,8 @@ bool MediaSessionPlayerObserver::HasVideo(int player_id) const {
+@@ -50,6 +50,10 @@ bool MediaSessionPlayerObserver::HasVideo(int player_id) const {
+   return false;
  }
  
 +bool MediaSessionPlayerObserver::IsMuted(int player_id) const {
@@ -1580,55 +1735,18 @@ index 9e38398..f42b228 100644
 +
  bool MediaSessionPlayerObserver::IsPaused(int player_id) const {
    return false;
-diff --git a/chrome/browser/ui/views/overlay/toggle_mute_button.cc b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
-index 9079ca6..81a7d81 100644
---- a/chrome/browser/ui/views/overlay/toggle_mute_button.cc
-+++ b/chrome/browser/ui/views/overlay/toggle_mute_button.cc
-@@ -8,9 +8,8 @@
- #include "chrome/browser/ui/views/overlay/constants.h"
- #include "chrome/grit/generated_resources.h"
--#include "components/vector_icons/vector_icons.h"
-+#include "tangent/browser/ui/views/tangent_pip_icons.h"
- #include "ui/base/l10n/l10n_util.h"
- #include "ui/base/metadata/metadata_impl_macros.h"
- #include "ui/base/models/image_model.h"
--#include "ui/base/ui_base_features.h"
+ }
+diff --git a/content/public/browser/media_session_player_observer.h b/content/public/browser/media_session_player_observer.h
+index 0623f25..e8de9d5 100644
+--- a/content/public/browser/media_session_player_observer.h
++++ b/content/public/browser/media_session_player_observer.h
+@@ -66,6 +66,9 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+   virtual void OnSetAudioSinkId(int player_id,
+                                 const std::string& raw_device_id) {}
  
- ToggleMuteButton::ToggleMuteButton(PressedCallback callback)
-@@ -37,11 +36,6 @@ void ToggleMuteButton::UpdateImageAndTooltipText() {
-   }
++  // The mute state of the same player addressed by OnSetMute.
++  virtual bool IsMuted(int player_id) const;
++
+   // The given |player_id| has been requested to mute or unmute.
+   virtual void OnSetMute(int player_id, bool mute) {}
  
--  const auto& icon = is_muted_
--                         ? features::IsRoundedIconsEnabled()
--                               ? vector_icons::kVolumeOffIcon
--                               : vector_icons::kVolumeOffChromeRefreshOldIcon
--                     : features::IsRoundedIconsEnabled()
--                         ? vector_icons::kVolumeUpIcon
--                         : vector_icons::kVolumeUpChromeRefreshOldIcon;
-+  const auto& icon =
-+      is_muted_ ? tangent::pip_icons::kMuted : tangent::pip_icons::kVolume;
- 
-   auto text = is_muted_ ? IDS_PICTURE_IN_PICTURE_UNMUTE_TEXT
-diff --git a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
-index 18ea309..f5373b8 100644
---- a/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
-+++ b/chrome/browser/ui/views/overlay/overlay_window_live_caption_button.cc
-@@ -6,8 +6,7 @@
- 
- #include "chrome/grit/generated_resources.h"
--#include "components/vector_icons/vector_icons.h"
-+#include "tangent/browser/ui/views/tangent_pip_icons.h"
- #include "ui/base/l10n/l10n_util.h"
- #include "ui/base/metadata/metadata_impl_macros.h"
--#include "ui/base/ui_base_features.h"
- #include "ui/views/accessibility/view_accessibility.h"
- #include "ui/views/animation/ink_drop.h"
-@@ -17,7 +16,5 @@ OverlayWindowLiveCaptionButton::OverlayWindowLiveCaptionButton(
-     : SimpleOverlayWindowImageButton(
-           std::move(callback),
--          features::IsRoundedIconsEnabled()
--              ? vector_icons::kSubtitlesIcon
--              : vector_icons::kLiveCaptionOnOldIcon,
-+          tangent::pip_icons::kCaptions,
-           l10n_util::GetStringUTF16(
-               IDS_PICTURE_IN_PICTURE_LIVE_CAPTION_CONTROL_TEXT)) {}

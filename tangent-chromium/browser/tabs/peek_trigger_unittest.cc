@@ -13,7 +13,7 @@ PeekTriggerEvidence Eligible(std::string destination) {
   evidence.favorite_row_url = GURL("https://app.example.com/favorite");
   evidence.source_last_committed_url = GURL("http://docs.example.com/current");
   evidence.destination_url = GURL(destination);
-  evidence.disposition = WindowOpenDisposition::CURRENT_TAB;
+  evidence.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   evidence.source_is_primary_main_frame = true;
   evidence.source_is_exact_displayed_favorite = true;
   evidence.renderer_initiated = true;
@@ -38,7 +38,7 @@ TEST(PeekTriggerTest, CrossSiteOpensAndSameSiteInstallsRedirectGuard) {
             PeekTriggerDecision::kNavigateFavoriteWithRedirectGuard);
 
   PeekTriggerEvidence target_blank = Eligible("https://example.net");
-  target_blank.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  target_blank.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   target_blank.declarative_target_blank = true;
   EXPECT_EQ(ClassifyPeekTrigger(target_blank), PeekTriggerDecision::kOpenPeek);
 }
@@ -52,15 +52,15 @@ TEST(PeekTriggerTest, ForegroundBlankLinksPreviewAcrossAndWithinSites) {
     link.favorite_row_url = GURL("https://mail.google.com/");
     link.source_last_committed_url = GURL("https://mail.google.com/inbox");
     link.declarative_target_blank = true;
-    link.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    link.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     EXPECT_EQ(ClassifyPeekTrigger(link), PeekTriggerDecision::kOpenPeek);
-    link.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    link.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     EXPECT_EQ(ClassifyPeekTrigger(link),
               PeekTriggerDecision::kPreserveNormalNavigation);
   }
   auto link = Eligible("https://site.test/article");
   link.source_last_committed_url = GURL("https://site.test/after-login");
-  link.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  link.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   link.declarative_target_blank = true;
   EXPECT_EQ(ClassifyPeekTrigger(link), PeekTriggerDecision::kOpenPeek);
   link.script_created_popup = true;
@@ -105,7 +105,7 @@ TEST(PeekTriggerTest, FullNonTriggerMatrixPreservesChromiumNavigation) {
   evidence.has_input_modifiers = true;
   expect_normal(evidence);
   evidence = Eligible("https://example.net");
-  evidence.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  evidence.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
   expect_normal(evidence);
   evidence = Eligible("data:text/plain,nope");
   expect_normal(evidence);

@@ -69,7 +69,7 @@ protected:
     intent.trigger.source_last_committed_url = anchor->GetLastCommittedURL();
     intent.trigger.destination_url =
         embedded_test_server()->GetURL("peek.test", "/peek");
-    intent.trigger.disposition = WindowOpenDisposition::CURRENT_TAB;
+    intent.trigger.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
     intent.trigger.source_is_primary_main_frame = true;
     intent.trigger.source_is_exact_displayed_favorite = true;
     intent.trigger.renderer_initiated = true;

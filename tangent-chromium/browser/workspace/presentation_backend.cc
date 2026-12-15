@@ -951,11 +951,13 @@ public:
     // pane that should end active is activated first (a pane flip inside
     // the split), then the replaced tab swaps out to the incoming index and
     // stays open.
+    const auto replaced_handle = model->GetTabAtIndex(replaced_index)->GetHandle();
+    const auto incoming_handle = model->GetTabAtIndex(incoming_index)->GetHandle();
     const int restore_active = model->active_index();
     model->ActivateTabAt(replacement_active ? replaced_index
                                             : model->GetIndexOfWebContents(kept));
-    model->UpdateTabInSplit(model->GetTabAtIndex(replaced_index),
-                            incoming_index, TabStripModel::SplitUpdateType::kSwap);
+    model->UpdateTabInSplit(replaced_handle, incoming_handle,
+                            TabStripModel::SplitUpdateType::kSwap);
     split_tabs::SplitTabData *data = model->GetSplitData(split->id);
     const std::vector<tabs::TabInterface *> order =
         data ? data->ListTabs() : std::vector<tabs::TabInterface *>();
@@ -971,10 +973,8 @@ public:
       if (data && order.size() == 2 &&
           (order[0]->GetContents() == incoming ||
            order[1]->GetContents() == incoming)) {
-        model->UpdateTabInSplit(
-            order[0]->GetContents() == incoming ? order[0] : order[1],
-            model->GetIndexOfWebContents(replaced),
-            TabStripModel::SplitUpdateType::kSwap);
+        model->UpdateTabInSplit(incoming_handle, replaced_handle,
+                                TabStripModel::SplitUpdateType::kSwap);
       }
       if (model->ContainsIndex(restore_active)) {
         model->ActivateTabAt(restore_active);

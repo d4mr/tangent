@@ -581,7 +581,7 @@ class TangentBrowserView : public BrowserView,
   // Keep sidebar titles live (BrowserView only syncs on strip mutations).
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
-  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
+  void OnTabPinnedStateChanged(tabs::TabHandle tab) override;
 
  private:
   friend class TangentContextMenus;

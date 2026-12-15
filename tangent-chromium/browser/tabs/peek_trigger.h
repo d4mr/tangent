@@ -26,7 +26,7 @@ struct PeekTriggerEvidence {
   GURL favorite_row_url;
   GURL source_last_committed_url;
   GURL destination_url;
-  WindowOpenDisposition disposition = WindowOpenDisposition::UNKNOWN;
+  WindowOpenDisposition disposition = ui::mojom::WindowOpenDisposition::kUnknown;
   bool source_is_primary_main_frame = false;
   bool source_is_exact_displayed_favorite = false;
   bool anchor_has_live_peek = false;

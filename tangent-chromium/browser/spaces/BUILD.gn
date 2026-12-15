@@ -5,7 +5,7 @@ source_set("unit_tests") {
   sources = [ "space_registry_unittest.cc" ]
   deps = [
     "//base",
-    "//chrome/browser/ui",
+    "//chrome/browser/ui:core",
     "//testing/gtest",
   ]
 }

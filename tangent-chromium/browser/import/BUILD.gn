@@ -45,7 +45,7 @@ source_set("unit_tests") {
     ":import",
     ":onboarding",
     "//base",
-    "//chrome/browser/ui",
+    "//chrome/browser/ui:core",
     "//components/prefs:test_support",
     "//components/user_data_importer/common",
     "//crypto",

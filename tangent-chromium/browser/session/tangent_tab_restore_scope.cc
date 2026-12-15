@@ -302,7 +302,7 @@ void RestoreIntoSpaceHost(ClosedEntrySelection selection,
         OriginalTabstripIndex(service->entries(), id);
     const std::optional<std::vector<sessions::LiveTab*>> restored =
         service->RestoreEntryById(context, id,
-                                  WindowOpenDisposition::NEW_FOREGROUND_TAB);
+                                  ui::mojom::WindowOpenDisposition::kNewForegroundTab);
     if (restored && !restored->empty()) {
       if (target_index.has_value()) {
         RestorePositionInHost(selection.space_id, host, *restored,
@@ -335,7 +335,7 @@ void RestoreSelection(Profile* profile,
     // An app window is a window of its own; Chromium restores it as one.
     TabRestoreServiceFactory::GetForProfile(profile)->RestoreEntryById(
         nullptr, selection.restore_ids.front(),
-        WindowOpenDisposition::UNKNOWN);
+        ui::mojom::WindowOpenDisposition::kUnknown);
     return;
   }
   const std::string space_id = selection.space_id;

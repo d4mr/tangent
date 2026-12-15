@@ -333,7 +333,7 @@ bool HandleNavigationFromPeek(content::WebContents *source,
         request.target.anchor_tab_id = std::move(anchor_tab_id);
         request.destination = destination;
         request.foreground =
-            disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+            disposition != ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
         TangentWorkspaceService::GetInstance()->NavigatePeek(
             std::move(request));
       };
@@ -366,7 +366,7 @@ bool HandleNavigationFromPeek(content::WebContents *source,
       viewport ? service->state().CommittedSpace(placement->viewport_id)
                : nullptr;
   const bool ordinary_primary_target_blank =
-      disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB &&
+      disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
       was_initiated_by_link_click && has_transient_user_activation &&
       !is_form_submission;
   workspace::PeekNavigationRequest request;
@@ -375,7 +375,7 @@ bool HandleNavigationFromPeek(content::WebContents *source,
       record->anchor.anchor_tab_id, record->generation, record->peek_tab_id};
   request.destination = destination;
   request.route_to_committed_space = !ordinary_primary_target_blank;
-  request.foreground = disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  request.foreground = disposition != ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
   // The coordinator resolves (or lazily prepares) the space's host itself;
   // shipping a host snapshot here only recreated the hostless drop.
   if (request.route_to_committed_space && space) {
@@ -479,7 +479,7 @@ public:
     const GURL original_destination = handle->GetURL();
     std::optional<QualifiedAnchor> qualified = QualifyAnchor(
         handle->GetWebContents(), original_destination,
-        WindowOpenDisposition::CURRENT_TAB,
+        ui::mojom::WindowOpenDisposition::kCurrentTab,
         /*primary_main_frame=*/true, handle->IsRendererInitiated(),
         handle->WasInitiatedByLinkClick(),
         handle->StartedWithTransientActivation(),
@@ -532,7 +532,7 @@ private:
   BuildRedirectGuard(content::NavigationHandle *handle) {
     return QualifyAnchor(
         handle->GetWebContents(), handle->GetURL(),
-        WindowOpenDisposition::CURRENT_TAB,
+        ui::mojom::WindowOpenDisposition::kCurrentTab,
         /*primary_main_frame=*/true, handle->IsRendererInitiated(),
         handle->WasInitiatedByLinkClick(),
         handle->StartedWithTransientActivation(),
@@ -629,7 +629,7 @@ bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                  "committed space";
       TangentWorkspaceService::GetInstance()->OpenFavoriteFallthroughTab(
           *viewport, destination,
-          disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB);
+          disposition != ui::mojom::WindowOpenDisposition::kNewBackgroundTab);
       return true;
     }
   }

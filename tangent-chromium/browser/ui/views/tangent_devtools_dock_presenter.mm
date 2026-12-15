@@ -30,9 +30,11 @@ TangentDevToolsDockPresenter::TangentDevToolsDockPresenter(
     TangentBrowserView* browser_view)
     : browser_view_(browser_view) {
   CHECK(browser_view_);
+  // DevTools owns the contents delegate, so accelerators must be enabled
+  // on the hosting views themselves.
   for (PaneEndpoint& pane : panes_) {
     auto web_view = std::make_unique<views::WebView>();
-    web_view->set_allow_accelerators(true);
+    web_view->set_allow_accelerators_deprecated(true);
     pane.web_view = browser_view_->AddChildView(std::move(web_view));
     pane.web_view->SetVisible(false);
 
@@ -41,7 +43,7 @@ TangentDevToolsDockPresenter::TangentDevToolsDockPresenter(
     pane.scrim->SetVisible(false);
 
     auto toolbox_view = std::make_unique<views::WebView>();
-    toolbox_view->set_allow_accelerators(true);
+    toolbox_view->set_allow_accelerators_deprecated(true);
     pane.toolbox_view = browser_view_->AddChildView(std::move(toolbox_view));
     pane.toolbox_view->SetVisible(false);
   }

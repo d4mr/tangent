@@ -156,14 +156,14 @@ void TangentContentFrameCapturer::OnFrameCaptured(
   content::WebContents* contents = target();
   content::RenderWidgetHostView* view =
       contents ? contents->GetRenderWidgetHostView() : nullptr;
-  if (!view || !info->metadata.source_size ||
-      info->metadata.source_size->IsEmpty() || content_rect.IsEmpty()) {
+  const auto& source_size = info->metadata.capture.source_size;
+  if (!view || !source_size || source_size->IsEmpty() || content_rect.IsEmpty()) {
     callbacks_remote->Done();
     return;
   }
   const gfx::RectF page_in_screen(
       gfx::PointF(view->GetViewBounds().origin()),
-      gfx::ScaleSize(gfx::SizeF(*info->metadata.source_size),
+      gfx::ScaleSize(gfx::SizeF(*source_size),
                      1.0f / view->GetDeviceScaleFactor()));
   frame_callback_.Run(io_surface.get(), page_in_screen, content_rect);
 

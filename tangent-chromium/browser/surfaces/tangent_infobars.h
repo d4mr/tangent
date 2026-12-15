@@ -15,7 +15,7 @@ class InfoBarDelegate;
 namespace tangent::surfaces {
 
 // Publishes every infobar of `contents` as an owned surface of the tab, for
-// the tab's life. the Chromium patch calls it in TabHelpers::AttachTabHelpers, right
+// the tab's life. TabFeatures calls it right
 // after the tab's ContentInfoBarManager is created (there is no global
 // infobar observer).
 //

@@ -12,7 +12,7 @@
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/network_time/network_time_tracker.h"
 #include "components/prefs/testing_pref_service.h"
-#include "components/safe_browsing/core/browser/client_side_detection_service_base.h"
+#include "components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.h"
 #include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/browser/password_protection/password_protection_service_base.h"

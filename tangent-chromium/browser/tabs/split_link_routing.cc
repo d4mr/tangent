@@ -122,12 +122,12 @@ bool MaybeOpenLinkInSplit(content::WebContents* source,
   }
   const bool links_in_other =
       OpensLinksInOtherPane(source) && IsSplitPane(source) &&
-      (params.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
-       params.disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB);
+      (params.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
+       params.disposition == ui::mojom::WindowOpenDisposition::kNewBackgroundTab);
   const bool split_open =
       links_in_other ||
-      params.disposition == WindowOpenDisposition::NEW_SPLIT_VIEW ||
-      (params.disposition == WindowOpenDisposition::NEW_WINDOW &&
+      params.disposition == ui::mojom::WindowOpenDisposition::kNewSplitView ||
+      (params.disposition == ui::mojom::WindowOpenDisposition::kNewWindow &&
        TakeOptionShiftClick(source));
   return split_open &&
          TangentBrowserView::OpenLinkInSplitFrom(source, params.url);

@@ -465,7 +465,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                           GURL("about:blank#windowless"),
                           ui::PAGE_TRANSITION_LINK);
     params.browser = named;
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.window_action = NavigateParams::WindowAction::kShowWindow;
     Navigate(&params);
 
@@ -518,7 +518,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const auto open = [&](const GURL &url) -> content::WebContents * {
     NavigateParams params(browser()->GetProfile(), url,
                           ui::PAGE_TRANSITION_LINK);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
     return params.navigated_or_inserted_contents;
   };
@@ -609,7 +609,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const GURL url("about:blank#windowless-hostless");
   NavigateParams params(browser()->GetProfile(), url,
                         ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
 
@@ -709,7 +709,7 @@ IN_PROC_BROWSER_TEST_F(
 
   const GURL url("about:blank#unshown");
   NavigateParams params(unshown, url, ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
   content::WebContents *opened = params.navigated_or_inserted_contents;
@@ -797,7 +797,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   const GURL url("about:blank#incognito");
   NavigateParams params(incognito, url, ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
 
