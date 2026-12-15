@@ -20,6 +20,7 @@ mount
   focus Window
 step 0: command Downloads
   event {"type":"downloads_opened"}
+  event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   focus TextInput "Search"
 step 1: click Tab "Spaces"
@@ -30,6 +31,9 @@ step 1: click Tab "Spaces"
   names - Tab "Work" selected
   names - Tab "Home"
   names + Group "Spaces"
+  names + Button "Back"
+  names + TextInput "Filter spaces and tabs"
+  names + Button "+ New Space" disabled
   names + Group "Work"
   names + Button "Work"
   names + Button "Docs"
@@ -44,6 +48,7 @@ step 1: click Tab "Spaces"
   focus Window
 step 2: right-click Button "Beta"
   took down true, up false
+  focus Button "Beta"
 step 3: click Button "Gamma"
   took down true, up false
   event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
@@ -52,6 +57,9 @@ step 3: click Button "Gamma"
   claims 0
   zones present
   names - Group "Spaces"
+  names - Button "Back"
+  names - TextInput "Filter spaces and tabs"
+  names - Button "+ New Space" disabled
   names - Group "Work"
   names - Button "Work"
   names - Button "Docs"
@@ -66,3 +74,4 @@ step 3: click Button "Gamma"
   names + TabList "Spaces"
   names + Tab "Work" selected
   names + Tab "Home"
+  focus Window

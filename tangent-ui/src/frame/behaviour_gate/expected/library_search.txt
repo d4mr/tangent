@@ -18,10 +18,12 @@ mount
 step 0: click Button "Downloads"
   took down false, up false
   event {"type":"downloads_opened"}
-  event {"type":"keyboard_claim_changed","claimed":true}
+  event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   names + Group "Library"
+  names + Button "Back to tabs"
   names + TabList "Library sections"
+  names + Tab "Downloads" selected
   names + Tab "Media"
   names + Tab "Spaces"
   names + TextInput "Search"
@@ -30,12 +32,16 @@ step 0: click Button "Downloads"
   names + Button "PDFs"
   names + Button "Archives"
   names + Button "receipt.pdf"
+  names + Button "Actions for receipt.pdf"
   names + Button "Remove receipt.pdf"
   names + Button "photo.png"
+  names + Button "Actions for photo.png"
   names + Button "Remove photo.png"
   names + Button "release.zip"
+  names + Button "Actions for release.zip"
   names + Button "Remove release.zip"
   names + Button "render.jpg"
+  names + Button "Actions for render.jpg"
   names + Button "Remove render.jpg"
   focus TextInput "Search"
 step 1: key r
@@ -58,7 +64,9 @@ step 6: key enter
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
   names - Group "Library"
+  names - Button "Back to tabs"
   names - TabList "Library sections"
+  names - Tab "Downloads" selected
   names - Tab "Media"
   names - Tab "Spaces"
   names - TextInput "Search"
@@ -68,11 +76,15 @@ step 6: key enter
   names - Button "PDFs"
   names - Button "Archives"
   names - Button "receipt.pdf"
+  names - Button "Actions for receipt.pdf"
   names - Button "Remove receipt.pdf"
   names - Button "photo.png"
+  names - Button "Actions for photo.png"
   names - Button "Remove photo.png"
   names - Button "release.zip"
+  names - Button "Actions for release.zip"
   names - Button "Remove release.zip"
   names - Button "render.jpg"
+  names - Button "Actions for render.jpg"
   names - Button "Remove render.jpg"
   focus Window

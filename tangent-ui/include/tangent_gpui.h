@@ -27,7 +27,8 @@
  *     {"type":"space_selected","space_id":"<uuid>"}  user clicked a space
  *     {"type":"navigate","target":"active"|"new_tab","input":"<text>"}
  *     {"type":"keyboard_claim_changed","claimed":true|false}
- *                                        start/stop forwarding key events
+ *       Start/stop forwarding key events. Optional "keyboard_only":true
+ *       leaves page pointer events with Chromium during docked search.
  *   Field names are part of the contract; adding a message means adding a
  *   HostEvent variant in Rust and a handler in the C++ dispatch table.
  *

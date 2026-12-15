@@ -20,6 +20,7 @@ mount
   focus Window
 step 0: command Downloads
   event {"type":"downloads_opened"}
+  event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   focus TextInput "Search"
 step 1: click Tab "Spaces"

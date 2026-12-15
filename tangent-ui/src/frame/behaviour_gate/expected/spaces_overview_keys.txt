@@ -20,6 +20,7 @@ mount
   focus Window
 step 0: command Downloads
   event {"type":"downloads_opened"}
+  event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   focus TextInput "Search"
 step 1: click Tab "Spaces"
@@ -30,6 +31,9 @@ step 1: click Tab "Spaces"
   names - Tab "Work" selected
   names - Tab "Home"
   names + Group "Spaces"
+  names + Button "Back"
+  names + TextInput "Filter spaces and tabs"
+  names + Button "+ New Space" disabled
   names + Group "Work"
   names + Button "Work"
   names + Button "Docs"
@@ -46,23 +50,30 @@ step 2: key down
   took key true
   focus Button "Work"
 step 3: key down
-  took key false
+  took key true
+  focus Button "Docs"
 step 4: key right
-  took key false
+  took key true
+  focus Button "Home"
 step 5: key left
-  took key false
+  took key true
+  focus Button "Work"
 step 6: key up
-  took key false
+  took key true
 step 7: key down
-  took key false
+  took key true
+  focus Button "Docs"
 step 8: key enter
-  took key false
+  took key true
   event {"type":"saved_tab_activated","target":{"profile_key":"Default","space_id":"00000000-0000-0000-0000-000000005ace","saved_id":"00000000-0000-0000-0000-000000001001"}}
   event {"type":"downloads_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
   claims 0
   zones present
   names - Group "Spaces"
+  names - Button "Back"
+  names - TextInput "Filter spaces and tabs"
+  names - Button "+ New Space" disabled
   names - Group "Work"
   names - Button "Work"
   names - Button "Docs"
@@ -77,3 +88,4 @@ step 8: key enter
   names + TabList "Spaces"
   names + Tab "Work" selected
   names + Tab "Home"
+  focus Window

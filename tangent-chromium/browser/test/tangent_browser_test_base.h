@@ -23,12 +23,8 @@ namespace tangent {
 // wait runs until the 30s per-test timeout — every test in the binary failing
 // with an unhelpful RunLoop-timeout stack that names none of our code.
 //
-// Both gating features are DISABLED_BY_DEFAULT in Chromium's source
-// (`content::features::kInitialWebUI`,
-// `features::kWebUIToolbarProcessOverheadExperiment`), so this is not
-// something a code reader would predict: browser tests enable them through the
-// field-trial testing config. Pinning them off here is the honest fix — the
-// features describe a toolbar this product does not have.
+// Browser field trials can enable the WebUI toolbar. Chromium 160 gates
+// it on features::kInitialWebUI. Disable it for the test fixture only.
 //
 // Diagnosed 2026-07-29 after 25 of 28 browser tests began timing out. Verified
 // by bisection against a clean tree: the failure predated the changes under

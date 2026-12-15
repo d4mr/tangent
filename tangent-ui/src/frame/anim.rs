@@ -322,6 +322,9 @@ pub(crate) struct AnimClock {
     /// end state and the next advance ends it.
     reduced: bool,
     running: bool,
+    /// Deterministic frame positions for layout contract tests.
+    #[cfg(test)]
+    pub(crate) test_progress: Option<f32>,
 }
 
 impl AnimClock {
@@ -370,6 +373,8 @@ impl AnimClock {
     /// Stamp "now" without marking it live, reading Reduce Motion for this
     /// run as [`AnimClock::start`] does.
     pub(crate) fn stamp(&mut self) {
+        #[cfg(test)]
+        { self.test_progress = None; }
         self.started = Some(Instant::now());
         self.reduced = reduce_motion();
     }
@@ -390,6 +395,10 @@ impl AnimClock {
     /// Raw linear progress `0..=1` against `duration_ms`. An unstamped clock
     /// reads 1.0 ("animation finished") so rest-state reads need no branch.
     pub(crate) fn progress(&self, duration_ms: f32) -> f32 {
+        #[cfg(test)]
+        if let Some(progress) = self.test_progress {
+            return progress;
+        }
         self.started
             .map(|started| motion_progress(started, duration_ms, self.reduced))
             .unwrap_or(1.0)

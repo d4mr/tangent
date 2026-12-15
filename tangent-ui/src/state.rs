@@ -1033,31 +1033,69 @@ pub enum LibrarySection {
 /// sidebar.
 pub const LIBRARY_MIN_WIDTH: f32 = 340.0;
 
+/// The Library replaces the sidebar. Only the frame tick reads its clock.
+/// Both the reveal and the page edge interpolate from the last drawn frame,
+/// including when the user reverses a slide before it finishes.
 #[derive(Clone, Debug)]
 pub struct LibraryState {
     pub section: LibrarySection,
-    pub opened_at: std::time::Instant,
-    pub closing: Option<std::time::Instant>,
-    /// Sampled once per frame for the native page, toolbar and sidebar.
-    pub progress: f32,
-    /// Reduce Motion at the start of this leg.
-    pub reduce_motion: bool,
-    /// The effective sidebar width at the moment the library opened — the
-    /// width ease's starting point ([`WindowState::effective_sidebar_width`]
-    /// animates it toward `max(sidebar_width, LIBRARY_MIN_WIDTH)`). Captured
-    /// mid-animation on a reopen, so the width never snaps.
-    pub from_width: f32,
+    open: bool,
+    clock: crate::frame::anim::AnimClock,
+    from_width: f32,
+    from_reveal: f32,
+    eased: f32,
 }
 
 impl LibraryState {
-    /// Linear progress of the slide leg in flight (opening, or closing once
-    /// armed) against `duration_ms`.
-    pub fn leg_progress(&self, duration_ms: f32) -> f32 {
-        crate::frame::motion_progress(
-            self.closing.unwrap_or(self.opened_at),
-            duration_ms,
-            self.reduce_motion,
-        )
+    pub fn opening(section: LibrarySection, width: f32, previous: Option<&Self>) -> Self {
+        let mut clock = crate::frame::anim::AnimClock::new();
+        clock.start();
+        Self {
+            section,
+            open: true,
+            clock,
+            from_width: width,
+            from_reveal: previous.map_or(0.0, Self::reveal),
+            eased: 0.0,
+        }
+    }
+
+    pub fn close(&mut self, width: f32) {
+        if self.open {
+            self.from_reveal = self.reveal();
+            self.from_width = width;
+            self.open = false;
+            self.eased = 0.0;
+            self.clock.start();
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.clock.is_running()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sample_at(&mut self, progress: f32) {
+        self.clock.test_progress = Some(progress);
+    }
+
+    pub fn reveal(&self) -> f32 {
+        let target = if self.open { 1.0 } else { 0.0 };
+        self.from_reveal + (target - self.from_reveal) * self.eased
+    }
+
+    pub fn advance(&mut self) {
+        if self.is_moving() {
+            let t = self.clock.progress(crate::frame::anim::PANEL_ENTER_MS);
+            self.eased = crate::frame::eased_out_cubic(t);
+            if t >= 1.0 {
+                self.clock.finish();
+            }
+        }
     }
 }
 
@@ -1623,6 +1661,8 @@ pub struct WindowState {
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
+    /// Last actual delivery, never a prediction about a queued host call.
+    delivered_layout: Option<crate::PageLayoutInfo>,
     /// True when the OS / Chromium native theme is in dark appearance (matches
     /// Chromium DevTools' default surface color when following system theme).
     pub system_dark: bool,
@@ -1786,6 +1826,7 @@ impl WindowState {
             split_drag: None,
             split_preview: 0,
             viewport_geometry_queued: false,
+            delivered_layout: None,
             system_dark: true,
             space_theme_preview: None,
         }
@@ -2517,22 +2558,19 @@ impl WindowState {
             return self.sidebar_width;
         }
         if let Some(width) = self.sidebar_transition_width {
-            return width;
+            return px(f32::from(width).max(0.0).floor());
         }
         // The Library panel is at least [`LIBRARY_MIN_WIDTH`] wide but never
         // narrower than the sidebar it replaces. The native page uses whole
         // points. Quantize the shared edge here so the toolbar and handle use
         // exactly its x.
         if let Some(lib) = &self.library {
-            let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
-            let e = crate::frame::eased_out_cubic(lib.progress);
-            let width = match lib.closing {
-                None => lib.from_width + (target - lib.from_width) * e,
-                Some(_) => {
-                    let back = f32::from(self.base_sidebar_width());
-                    target + (back - target) * e
-                }
+            let target = if lib.is_open() {
+                f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH)
+            } else {
+                f32::from(self.base_sidebar_width())
             };
+            let width = lib.from_width + (target - lib.from_width) * lib.eased;
             return px(width.max(0.0).floor());
         }
         self.base_sidebar_width()
@@ -3080,29 +3118,42 @@ impl WindowState {
         }
     }
 
-    fn report_page_layout(state: &Rc<RefCell<Self>>) {
-        let payload = {
-            let state = state.borrow();
-            let Some(callback) = state.page_layout_callback else {
-                return;
-            };
-            let (island_x, island_y, island_w, island_h) = state.full_island_rect();
-            let corner_radius = if state.fullscreen_hides_chrome() {
-                0
-            } else {
-                ISLAND_RADIUS as i32
-            };
-            let layout = crate::PageLayoutInfo {
-                island_x,
-                island_y,
-                island_w,
-                island_h,
-                corner_radius,
-                panes: state.page_layout(),
-            };
-            (callback, state.user_data, layout)
+    fn page_layout_info(&self) -> crate::PageLayoutInfo {
+        let (island_x, island_y, island_w, island_h) = self.full_island_rect();
+        crate::PageLayoutInfo {
+            island_x,
+            island_y,
+            island_w,
+            island_h,
+            corner_radius: if self.fullscreen_hides_chrome() { 0 } else { ISLAND_RADIUS as i32 },
+            panes: self.page_layout(),
+        }
+    }
+
+    /// Frame invariant: the page the host positions matches the chrome about
+    /// to be painted. A queued report reads current state at delivery. Whether
+    /// another frame is needed has no bearing on the current frame's layout.
+    pub(crate) fn sync_frame_layout(state: &Rc<RefCell<Self>>) {
+        let changed = {
+            let s = state.borrow();
+            s.page_layout_callback.is_some()
+                && !s.viewport_geometry_queued
+                && s.delivered_layout != Some(s.page_layout_info())
         };
-        let (callback, user_data, layout) = payload;
+        if changed {
+            Self::report_viewport_geometry(state);
+        }
+    }
+
+    fn report_page_layout(state: &Rc<RefCell<Self>>) {
+        let (callback, user_data, layout) = {
+            let mut s = state.borrow_mut();
+            let Some(callback) = s.page_layout_callback else { return };
+            let layout = s.page_layout_info();
+            // Record before calling out. A reentrant delivery takes precedence.
+            s.delivered_layout = Some(layout);
+            (callback, s.user_data, layout)
+        };
         callback(user_data, &layout);
     }
 
@@ -3373,14 +3424,7 @@ mod sealed_window_tests {
             title: "durable".into(),
             is_read: false,
         });
-        state.library = Some(LibraryState {
-            section: LibrarySection::Spaces,
-            opened_at: std::time::Instant::now(),
-            closing: None,
-            reduce_motion: false,
-            from_width: 200.0,
-            progress: 1.0,
-        });
+        state.library = Some(LibraryState::opening(LibrarySection::Spaces, 200.0, None));
 
         // If these were not seeded, the assertions below would hold for an
         // empty window and prove nothing.

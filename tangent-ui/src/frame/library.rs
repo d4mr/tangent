@@ -63,14 +63,11 @@ impl SidebarState {
             // RIGHT NOW (the sidebar width, 8 when collapsed, or a mid-flight
             // value on a reopen during the close slide), so it never snaps.
             let from_width = f32::from(s.effective_sidebar_width());
-            s.library = Some(crate::state::LibraryState {
+            s.library = Some(crate::state::LibraryState::opening(
                 section,
-                opened_at: std::time::Instant::now(),
-                closing: None,
-                reduce_motion: crate::frame::anim::reduce_motion(),
                 from_width,
-                progress: 0.0,
-            });
+                s.library.as_ref(),
+            ));
         }
         self.downloads_panel = Some(DownloadsPanel::default());
         self.reset_downloads_search();
@@ -113,12 +110,9 @@ impl SidebarState {
     pub(super) fn close_downloads_panel(&mut self) {
         {
             let mut s = self.state.borrow_mut();
-            if let Some(lib) = s.library.as_mut()
-                && lib.closing.is_none()
-            {
-                lib.closing = Some(std::time::Instant::now());
-                lib.progress = 0.0;
-                lib.reduce_motion = crate::frame::anim::reduce_motion();
+            let width = f32::from(s.effective_sidebar_width());
+            if let Some(lib) = s.library.as_mut() {
+                lib.close(width);
             }
         }
         self.downloads_panel = None;
@@ -344,8 +338,7 @@ impl SidebarState {
         let state = self.state.borrow();
         let lib = state.library.clone()?;
         let panel_width = f32::from(state.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
-        let e = eased_out_cubic(lib.progress);
-        let shift = panel_width * if lib.closing.is_some() { 1.0 - e } else { e };
+        let shift = panel_width * lib.reveal();
         let panel = self.downloads_panel.clone().unwrap_or_default();
         // A live download is shown once, above the day groups, and the filter
         // counts only what settled.
@@ -444,7 +437,7 @@ impl SidebarState {
             section: lib.section,
             shift,
             panel_width,
-            interactive: lib.closing.is_none(),
+            interactive: lib.is_open(),
             search_fresh: self.lib_search_fresh,
             input: panel.input,
             kind: panel.kind,
@@ -709,43 +702,3 @@ impl DayGroup {
 #[cfg(test)]
 #[path = "library_tests.rs"]
 mod library_tests;
-
-#[cfg(test)]
-mod edge_tests {
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn library_reports_the_final_open_edge_even_when_the_last_frame_is_late() {
-        thread_local! { static EDGE: Cell<i32> = const { Cell::new(-1) }; }
-        extern "C" fn record(_: *mut std::ffi::c_void, layout: *const crate::PageLayoutInfo) {
-            // The bridge keeps the layout alive for the duration of this call.
-            EDGE.set(unsafe { (*layout).island_x });
-        }
-        let (mut frame, state) = test_frame::mount(|s| {
-            s.sidebar_width = crate::ui_types::px(240.0);
-            s.page_layout_callback = Some(record);
-        });
-        frame.open_library(LibrarySection::Downloads);
-        {
-            let mut s = state.borrow_mut();
-            let lib = s.library.as_mut().unwrap();
-            lib.reduce_motion = false;
-            lib.progress = 0.82;
-            lib.opened_at -= std::time::Duration::from_secs(1);
-            assert_eq!(f32::from(s.effective_sidebar_width()), s.page_rect().0 as f32);
-            assert!(s.page_rect().0 < crate::state::LIBRARY_MIN_WIDTH as i32);
-        }
-        EDGE.set(-1);
-        assert!(frame.drain_library_slide());
-        assert_eq!(EDGE.get(), crate::state::LIBRARY_MIN_WIDTH as i32);
-        assert_eq!(EDGE.get(), state.borrow().page_rect().0);
-        EDGE.set(-1);
-        assert!(frame.drain_library_slide());
-        assert_eq!(EDGE.get(), -1, "settled library must not relayout every tick");
-        frame.sidebar.close_downloads_panel();
-        state.borrow_mut().library.as_mut().unwrap().reduce_motion = true;
-        assert!(!frame.drain_library_slide());
-        assert_eq!(EDGE.get(), 240);
-    }
-}

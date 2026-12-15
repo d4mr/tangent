@@ -42,7 +42,7 @@ mod keyboard_claim_tests {
             assert!(events.iter().any(|line| {
                 let event: serde_json::Value = serde_json::from_str(line).unwrap();
                 event["type"] == "keyboard_claim_changed" &&
-                    event["claimed"] == true && event["keyboard_only"] == allowed
+                    event["claimed"] == true && event["keyboard_only"].as_bool().unwrap_or(false) == allowed
             }), "{section:?}: {events:?}");
         }
     }

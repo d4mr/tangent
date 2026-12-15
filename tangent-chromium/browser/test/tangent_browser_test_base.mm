@@ -7,7 +7,6 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "chrome/common/chrome_features.h"
 #include "content/public/common/content_features.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/offscreen_display.h"
@@ -43,16 +42,7 @@ void TangentBrowserTestBase::SetUp() {
 }
 
 TangentBrowserTestBase::TangentBrowserTestBase() {
-  // Disabling `kInitialWebUI` alone is sufficient for the toolbar itself —
-  // every WebUI toolbar sub-feature ANDs against it
-  // (chrome/browser/ui/ui_features.cc) — but the paint wait ORs in the
-  // process-overhead experiment, which reaches the same never-painting view by
-  // a different route. Both are named so the wait's guard short-circuits on
-  // its FIRST condition and no future sub-feature default can reopen the hang.
-  feature_list_.InitWithFeatures(
-      /*enabled_features=*/{},
-      /*disabled_features=*/{::features::kInitialWebUI,
-                             ::features::kWebUIToolbarProcessOverheadExperiment});
+  feature_list_.InitAndDisableFeature(::features::kInitialWebUI);
 }
 
 TangentBrowserTestBase::~TangentBrowserTestBase() {

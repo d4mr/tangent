@@ -17,7 +17,7 @@ mount
   focus Window
 step 0: command Downloads
   event {"type":"downloads_opened"}
-  event {"type":"keyboard_claim_changed","claimed":true}
+  event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   names + Group "Library"
   names + TabList "Library sections"

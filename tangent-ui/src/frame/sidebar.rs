@@ -171,7 +171,6 @@ impl BrowserFrame {
         let t = self.sidebar_clock.progress(super::anim::LAYOUT_MS);
         let width = from + (to - from) * eased_out_cubic(t);
         self.state.borrow_mut().sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)).into());
-        WindowState::report_viewport_geometry(&self.state);
         if t >= 1.0 {
             self.sidebar_width_ease = None;
             self.sidebar_clock.finish();

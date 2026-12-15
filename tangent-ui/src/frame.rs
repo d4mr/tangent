@@ -866,6 +866,7 @@ impl BrowserFrame {
             self.theme_picker.advance();
             self.sync_icon_picker();
         }
+        WindowState::sync_frame_layout(&self.state);
         transients.join(SurfaceReport {
             next_vsync: self.motion_is_live(),
             ..SurfaceReport::default()
@@ -957,7 +958,7 @@ impl BrowserFrame {
             let library = state
                 .library
                 .as_ref()
-                .is_some_and(|library| library.progress < 1.0);
+                .is_some_and(|library| library.is_moving());
             (library, state.extension_side_panel_anim.is_some())
         };
         library_sliding
@@ -1966,23 +1967,15 @@ impl BrowserFrame {
         }
     }
 
-    /// Sample the slide once. Even a late frame that jumps directly to
-    /// completion must publish the exact final bounds in both directions.
+    /// The final sample is visible to the frame even when no next vsync is due.
     fn drain_library_slide(&self) -> bool {
-        let open = {
-            let mut state = self.state.borrow_mut();
-            let Some(lib) = state.library.as_mut() else { return false };
-            if lib.progress >= 1.0 {
-                return true;
-            }
-            lib.progress = lib.leg_progress(anim::PANEL_ENTER_MS);
-            if lib.closing.is_some() && lib.progress >= 1.0 {
-                state.library = None;
-            }
-            state.library.is_some()
-        };
-        WindowState::report_viewport_geometry(&self.state);
-        open
+        let mut state = self.state.borrow_mut();
+        let Some(lib) = state.library.as_mut() else { return false };
+        lib.advance();
+        if !lib.is_open() && !lib.is_moving() {
+            state.library = None;
+        }
+        state.library.is_some()
     }
 
     /// Drain the space-switch/draft slide. Returns whether it is still live.

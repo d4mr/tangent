@@ -356,6 +356,7 @@ pub enum HostEvent {
     KeyboardClaimChanged {
         claimed: bool,
         /// A docked search field owns typing without capturing page clicks or scrolls.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
         keyboard_only: bool,
     },
 
@@ -1408,7 +1409,7 @@ mod tests {
             HostEvent::KeyboardClaimChanged { claimed: true, keyboard_only: false }
                 .to_json()
                 .unwrap(),
-            r#"{"type":"keyboard_claim_changed","claimed":true,"keyboard_only":false}"#
+            r#"{"type":"keyboard_claim_changed","claimed":true}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

@@ -131,7 +131,7 @@ impl SpacesOverviewState {
     pub(crate) fn projection(&self, keys: bool) -> Option<OverviewProjection> {
         let (wanted, stage, panel_width) = {
             let state = self.state.borrow();
-            let wanted = state.library.as_ref().is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.closing.is_none());
+            let wanted = state.library.as_ref().is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.is_open());
             let active = state.active_space_id.and_then(|id| state.presented_space(id)).map(|space| space.theme).unwrap_or_default();
             (wanted, super::secant_overlay::theme_spec(&opaque(&active)), f32::from(state.effective_sidebar_width()))
         };
@@ -202,7 +202,7 @@ impl SpacesOverviewState {
     /// start each visit from a fresh cursor and scroll.
     pub(super) fn follow(&mut self) {
         let wanted = self.state.borrow().library.as_ref().is_some_and(|lib| {
-            lib.section == LibrarySection::Spaces && lib.closing.is_none()
+            lib.section == LibrarySection::Spaces && lib.is_open()
         });
         let target = if wanted { 1.0 } else { 0.0 };
         if target == self.reveal_target {

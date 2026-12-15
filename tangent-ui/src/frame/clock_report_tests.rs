@@ -78,3 +78,59 @@ fn a_timed_confirmation_wakes_the_host_instead_of_spinning() {
     assert_eq!(frame.advance_unseen(), SurfaceReport::default());
     assert_eq!(frame.top_bar.copied_ago(), None);
 }
+
+#[test]
+fn page_edge_matches_the_frame_across_skips_reversals_and_settlement() {
+    use crate::state::LibrarySection;
+    use std::cell::Cell;
+
+    thread_local! { static SENT: Cell<Option<crate::PageLayoutInfo>> = const { Cell::new(None) }; }
+    extern "C" fn record(_: *mut std::ffi::c_void, layout: *const crate::PageLayoutInfo) {
+        // SAFETY: the bridge passes a live layout for the duration of the callback.
+        SENT.set(Some(unsafe { *layout }));
+    }
+    let (mut frame, state) = mount(|s| {
+        s.sidebar_width = crate::ui_types::px(240.0);
+        s.page_layout_callback = Some(record);
+    });
+    let check = |frame: &mut BrowserFrame, expected: i32| {
+        SENT.set(None);
+        frame.advance_unseen();
+        let layout = SENT.take().expect("changed placement must reach Chromium");
+        let s = state.borrow();
+        assert_eq!(layout.island_x, expected);
+        assert_eq!(layout.island_x as f32, f32::from(s.effective_sidebar_width()));
+        assert_eq!(layout.panes, s.page_layout());
+    };
+    let sample = |t| state.borrow_mut().library.as_mut().unwrap().sample_at(t);
+    let reveal = || state.borrow().library.as_ref().unwrap().reveal();
+    frame.open_library(LibrarySection::Downloads);
+    sample(0.82);
+    check(&mut frame, 339);
+    let before = reveal();
+    frame.sidebar.close_downloads_panel();
+    assert_eq!(reveal(), before);
+    sample(0.5);
+    check(&mut frame, 252);
+    let before = reveal();
+    frame.open_library(LibrarySection::Media);
+    assert_eq!(reveal(), before);
+    sample(1.0);
+    check(&mut frame, 340);
+    frame.advance_unseen();
+    assert_eq!(SENT.take(), None, "idle must not republish geometry");
+    frame.sidebar.close_downloads_panel();
+    sample(1.0);
+    check(&mut frame, 240);
+    assert!(state.borrow().library.is_none());
+
+    frame.toggle_sidebar_animated();
+    frame.sidebar_clock.test_progress = Some(0.5);
+    check(&mut frame, 37);
+    frame.sidebar_clock.test_progress = Some(1.0);
+    check(&mut frame, 8);
+
+    // A new producer that forgets to request layout is covered too.
+    state.borrow_mut().sidebar_collapsed = false;
+    check(&mut frame, 240);
+}
