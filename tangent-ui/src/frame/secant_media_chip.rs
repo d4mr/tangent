@@ -36,6 +36,8 @@ const EXPAND_IN_DURATION: f64 = 0.22;
 const EXPAND_OUT_DURATION: f64 = 0.16;
 const HOVER_OUT_GRACE: f64 = 0.05;
 const CARD_RADIUS: f32 = 10.0;
+const PLAY_PAUSE_SIZE: f32 = 15.0;
+const SPEAKER_SIZE: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ExpandAnim {
@@ -296,7 +298,8 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     // --- Fixed bottom transport row (40pt, never moves on hover) ---
     let art = match bitmap {
         Some(bitmap) => image(&bitmap).size(20.0, 20.0).radius(5.0).squircle().decorative(),
-        None => phosphor("speaker-high")
+        // Keep the artwork placeholder distinct from the mute button opposite it.
+        None => phosphor("music-notes")
             .map_or_else(el, |g| icon(&g).size(14.0, 14.0).ink(Ink::Quiet).decorative()),
     };
     let art_slot = column()
@@ -330,7 +333,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             model,
             "media-play-pause",
             28.0,
-            14.0,
+            PLAY_PAUSE_SIZE,
             phosphor("pause"),
             Ink::Primary,
             MEDIA_PAUSE_LABEL,
@@ -343,7 +346,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             model,
             "media-play-pause",
             28.0,
-            14.0,
+            PLAY_PAUSE_SIZE,
             phosphor("play"),
             Ink::Primary,
             MEDIA_PLAY_LABEL,
@@ -375,8 +378,8 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             model,
             "media-mute",
             26.0,
-            13.5,
-            phosphor(if muted { "speaker-slash" } else { "speaker-high" }),
+            SPEAKER_SIZE,
+            Some(glyph(if muted { Glyph::SpeakerMuted } else { Glyph::Speaker })),
             if muted { Ink::Primary } else { Ink::Quiet },
             if muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
             event(if muted { "unmute" } else { "mute" }),
@@ -388,7 +391,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             btn
         }
     } else {
-        disabled_icon_slot("media-mute", 26.0, 13.5, phosphor("speaker-high"))
+        disabled_icon_slot("media-mute", 26.0, SPEAKER_SIZE, Some(glyph(Glyph::Speaker)))
     };
 
     let transport = row()
@@ -420,8 +423,8 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             model,
             "media-pip",
             24.0,
-            13.5,
-            phosphor("picture-in-picture"),
+            15.0,
+            Some(glyph(Glyph::PictureInPicture)),
             Ink::Quiet,
             MEDIA_PIP_LABEL,
             event("pip"),
@@ -432,7 +435,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             model,
             "media-stop",
             24.0,
-            11.5,
+            14.0,
             Some(glyph(Glyph::Close)),
             Ink::Quiet,
             MEDIA_STOP_LABEL,
