@@ -10,6 +10,8 @@ tests=(
     TangentFrameClockTest.MonitorLeavesAnIdleWindowAsleep
     TangentWorkspacePresentationTest.FrameRateMonitorFollowsOnlyThisWindowsPage
     TangentOwnedSurfacesTest.BrowserWindowsRespectDisplayMode
+    TangentOwnedSurfacesTest.MenuOutranksStaleDragZones
+    TangentOwnedSurfacesTest.DownloadMenuReturnsTheFirstMoveAndClickToThePage
     TangentOwnedSurfacesTest.DownloadsLeavesPageInteractiveAndEdgeResizable
     TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
     TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned

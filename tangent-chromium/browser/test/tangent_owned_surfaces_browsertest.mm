@@ -156,6 +156,9 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+#import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
+#include "ui/base/hit_test.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
@@ -926,6 +929,83 @@ void ShowExtensionTestPage(TangentBrowserView* view,
   service->SelectTab(view->viewport_id(), *tab, tab_selected.GetCallback());
   ASSERT_EQ(tab_selected.Get(), workspace::TabSelectionOutcome::kSelected);
   ASSERT_TRUE(content::WaitForLoadStop(service->Resolve(*tab).contents));
+}
+
+// Supply an old drag zone deliberately. A menu can open before the next
+// frame pushes its empty list. Closing it must restore normal dragging.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest, MenuOutranksStaleDragZones) {
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  ASSERT_TRUE(view);
+  const gfx::Point point(150, 20);
+  view->OnGpuiEvent(
+      R"({"type":"window_drag_zones","zones":[{"x":120,"y":0,"w":100,"h":40}]})");
+  ASSERT_EQ(HTCAPTION, view->NonClientHitTest(point));
+  view->OnGpuiEvent(R"({"type":"transient_ui_opened"})");
+  EXPECT_EQ(HTCLIENT, view->NonClientHitTest(point));
+  view->OnGpuiEvent(R"({"type":"transient_ui_closed"})");
+  EXPECT_EQ(HTCAPTION, view->NonClientHitTest(point));
+}
+
+// Replace only AppKit's nested tracking loop. Begin with real widget capture
+// and deliberately omit the right mouse-up consumed by a native menu.
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DownloadMenuReturnsTheFirstMoveAndClickToThePage) {
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  ASSERT_TRUE(view);
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, browser()->GetProfile()));
+  auto* page = view->EffectiveActiveWebContents();
+  ASSERT_TRUE(page);
+  auto* widget = view->GetWidget();
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  const int index = SandwichOrder(window.contentView).overlay;
+  ASSERT_GE(index, 0);
+  auto* overlay = static_cast<TangentGpuiHostView*>(window.contentView.subviews[index]);
+  base::test::TestFuture<bool> painted;
+  page->GetPrimaryMainFrame()->InsertVisualStateCallback(painted.GetCallback());
+  ASSERT_TRUE(painted.Get());
+  ASSERT_TRUE(content::ExecJs(page, R"(
+    window.seen = [];
+    for (const type of ['mousemove', 'mousedown', 'mouseup', 'click'])
+      document.addEventListener(type, () => seen.push(type));
+  )"));
+  TangentContextMenus menus(*view);
+  widget->SetCapture(view);
+  ASSERT_TRUE(widget->HasCapture());
+  bool tracked = false;
+  menus.SetMenuTrackingForTesting(base::BindLambdaForTesting([&] {
+    tracked = true;
+    EXPECT_TRUE(overlay.trackingContextMenu);
+    EXPECT_FALSE(widget->HasCapture());
+  }));
+  menus.ShowDownloadMenu({});
+  ASSERT_TRUE(tracked);
+  ASSERT_FALSE(overlay.trackingContextMenu);
+  ASSERT_FALSE(widget->HasCapture());
+  NSView* renderer = page->GetContentNativeView().GetNativeNSView();
+  NSPoint point = [renderer convertPoint:NSMakePoint(100, 60) toView:nil];
+  NSView* hit = [window.contentView hitTest:
+      [window.contentView.superview convertPoint:point fromView:nil]];
+  ASSERT_TRUE([hit isDescendantOf:renderer]);
+  auto send = [&](NSEventType type) {
+    [NSApp sendEvent:[NSEvent mouseEventWithType:type
+                                      location:point
+                                 modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                   eventNumber:1
+                                    clickCount:type == NSEventTypeMouseMoved ? 0 : 1
+                                      pressure:1]];
+  };
+  auto* target = page->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  send(NSEventTypeMouseMoved);
+  content::RunUntilInputProcessed(target);
+  EXPECT_EQ(true, content::EvalJs(page, "seen.includes('mousemove')"));
+  send(NSEventTypeLeftMouseDown);
+  send(NSEventTypeLeftMouseUp);
+  content::RunUntilInputProcessed(target);
+  EXPECT_EQ("mousedown,mouseup,click", content::EvalJs(
+      page, "seen.filter(t => t !== 'mousemove').join(',')"));
 }
 
 // AppKit routes clicks and trackpad scrolling to the view returned here.

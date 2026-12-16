@@ -747,7 +747,7 @@ void HostViewForwardMouse(TangentGpuiHostView* view,
                           uint32_t kind,
                           uint32_t button) {
   void* handle = [view tangentHandle];
-  if (!handle) {
+  if (!handle || view.trackingContextMenu) {
     return;
   }
   NSPoint local = [view convertPoint:[event locationInWindow] fromView:nil];
@@ -1815,8 +1815,16 @@ void ObserveWindowVisibilityGpuiMac(
       (ns_window.occlusionState & NSWindowOcclusionStateVisible));
 }
 
+base::OnceClosure PauseContextMenuPointerMac(uintptr_t handle) {
+  TangentGpuiHostView* host = HostViewFor(handle);
+  host.trackingContextMenu = YES;
+  return base::BindOnce([](TangentGpuiHostView* view) {
+    view.trackingContextMenu = NO;
+  }, host);
+}
+
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
-  if (handle == 0) {
+  if (handle == 0 || HostViewFor(handle).trackingContextMenu) {
     return false;
   }
 
@@ -1869,7 +1877,7 @@ bool ForwardScrollEventGpuiMac(uintptr_t handle,
                                float dx,
                                float dy,
                                int event_flags) {
-  if (handle == 0) {
+  if (handle == 0 || HostViewFor(handle).trackingContextMenu) {
     return false;
   }
   // Same marshalling as ForwardMouseEventGpuiMac's wheel case: buttonless

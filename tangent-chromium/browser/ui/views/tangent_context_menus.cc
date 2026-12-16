@@ -6,6 +6,7 @@
 #include <cmath>
 #include <set>
 
+#include "base/check_is_test.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "base/strings/string_util.h"
 #include "components/split_tabs/split_tab_visual_data.h"
@@ -645,33 +646,58 @@ void TangentContextMenus::ExecuteSavedCommand(workspace::SavedTarget target,
   }
 }
 
+void TangentContextMenus::SetMenuTrackingForTesting(base::OnceClosure tracking) {
+  CHECK_IS_TEST();
+  tracking_for_testing_ = std::move(tracking);
+}
+
+void TangentContextMenus::FinishTracking() {
+  if (!resume_pointer_) {
+    return;
+  }
+  resume_pointer_.RunAndReset();
+  view_->OnNativeContextMenuClosed(menu_command_executed_);
+}
+
 void TangentContextMenus::RunContextMenu(
     std::unique_ptr<ui::SimpleMenuModel> model,
     bool multi_tab) {
+  if (resume_pointer_ || !view_->GetWidget()) {
+    return;
+  }
   space_menu_runner_.reset();
   space_menu_model_.reset();
   if (!multi_tab) {
     multi_tab_menu_.reset();
   }
   menu_command_executed_ = false;
-  view_->PrepareForNativeContextMenu();
   space_menu_model_ = std::move(model);
+  auto weak = GetWeakPtr();
   space_menu_runner_ = std::make_unique<views::MenuRunner>(
       space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU,
-      base::BindRepeating(
-          [](base::WeakPtr<TangentContextMenus> self) {
-            if (!self) {
-              return;
-            }
-            const bool executed = self->menu_command_executed_;
-            self->view_->OnNativeContextMenuClosed(executed);
-          },
-          GetWeakPtr()));
-  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  space_menu_runner_->RunMenuAt(view_->GetWidget(), /*button_controller=*/nullptr,
-                                gfx::Rect(cursor, gfx::Size()),
-                                views::MenuAnchorPosition::kTopLeft,
-                                ui::mojom::MenuSourceType::kMouse);
+      base::BindRepeating(&TangentContextMenus::FinishTracking, weak));
+
+  // Capture loss can synchronously send a release and a pointer exit. Keep
+  // the invoking row hovered through both and the nested tracking loop.
+  resume_pointer_.ReplaceClosure(
+      PauseContextMenuPointerMac(view_->gpui_handle()));
+  view_->PrepareForNativeContextMenu();
+  if (!weak) {
+    return;
+  }
+  if (tracking_for_testing_) {
+    std::move(tracking_for_testing_).Run();
+  } else if (auto* widget = view_->GetWidget()) {
+    const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+    space_menu_runner_->RunMenuAt(widget, nullptr, gfx::Rect(cursor, gfx::Size()),
+                                  views::MenuAnchorPosition::kTopLeft,
+                                  ui::mojom::MenuSourceType::kMouse);
+  }
+  // A refused run (e.g. during shutdown) has no close callback. An async
+  // runner keeps the pause until its callback. Destruction drops the scope.
+  if (weak && weak->resume_pointer_ && !weak->space_menu_runner_->IsRunning()) {
+    weak->FinishTracking();
+  }
 }
 
 void TangentContextMenus::ShowDownloadMenu(

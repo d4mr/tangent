@@ -148,6 +148,10 @@ void ObserveWindowVisibilityGpuiMac(
     uintptr_t handle,
     base::RepeatingCallback<void(bool)> on_visibility_changed);
 
+// Pause both Views and AppKit pointer forwarding for this window only.
+// Running the returned closure resumes forwarding.
+[[nodiscard]] base::OnceClosure PauseContextMenuPointerMac(uintptr_t handle);
+
 // Forward input events (view-local logical coordinates). Return true when
 // GPUI consumed the event.
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event);

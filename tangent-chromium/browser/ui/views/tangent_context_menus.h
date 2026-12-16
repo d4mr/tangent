@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
@@ -46,6 +47,9 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   TangentContextMenus(const TangentContextMenus&) = delete;
   TangentContextMenus& operator=(const TangentContextMenus&) = delete;
   ~TangentContextMenus() override;
+
+  // Exercise the real handoff without placing an NSMenu at the user's cursor.
+  void SetMenuTrackingForTesting(base::OnceClosure tracking);
 
   void ShowDownloadMenu(TangentDownloadsController::FileMenu menu);
   void ShowSpaceContextMenu(const std::string& space_id);
@@ -93,6 +97,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
 
  private:
   void EditSavedPage(int command_id);
+  void FinishTracking();
 
   // Runs `model` as a context menu at the cursor; ExecuteCommand answers it.
   void RunContextMenu(std::unique_ptr<ui::SimpleMenuModel> model,
@@ -135,6 +140,8 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
   base::OnceCallback<void(TangentDownloadsController::FileAction)>
       download_action_;
+  base::OnceClosure tracking_for_testing_;
+  base::ScopedClosureRunner resume_pointer_;
   bool menu_command_executed_ = false;
   std::string menu_target_space_id_;
   workspace::ProfileKey menu_target_space_profile_key_;

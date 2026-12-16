@@ -3249,35 +3249,44 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         let [x, y, w, h] = file;
         test_frame::take_events();
-        for down in [true, false] {
-            root.ui().input(Input::PointerButton {
-                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down, clicks: 1, modifiers: Modifiers::NONE,
-            });
-        }
+        // NSMenu can consume the matching up. The native bridge pauses
+        // forwarding during tracking, well past the normal 75 ms exit delay.
+        root.ui().input(Input::PointerButton {
+            x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down: true, clicks: 1, modifiers: Modifiers::NONE,
+        });
         root.layout(paint.clone(), 1028.0, 800.0, 2.655);
         let events = test_frame::take_events();
         assert_eq!(events.iter().filter(|e| e.contains("downloads_context_requested") && e.contains("14")).count(), 1);
         assert!(!events.iter().any(|e| e.contains("downloads_open")));
-        assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
+        root.layout(paint.clone(), 1028.0, 800.0, 3.0);
+        assert!(root.ui().rect_of_key("recent-14").is_some());
+        root.ui().input(Input::PointerUp { x: -1., y: -1. });
+        root.ui().input(Input::PointerLeave);
+        root.layout(paint.clone(), 1028.0, 800.0, 3.01);
+        root.layout(paint.clone(), 1028.0, 800.0, 3.15);
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
+        assert!(!test_frame::take_events().iter().any(|e| e.contains("downloads_open")));
+        hover_at(&mut root, &paint, tray, 3.2);
+        hover_at(&mut root, &paint, file, 3.9);
         for down in [true, false] {
             root.ui().input(Input::PointerButton {
                 x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
             });
         }
-        root.layout(paint.clone(), 1028.0, 800.0, 2.66);
+        root.layout(paint.clone(), 1028.0, 800.0, 4.56);
         assert!(test_frame::take_events().iter().any(|e| e.contains("downloads_open") && e.contains("14")));
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         // With the pointer released, the exiting rows no longer intercept
         // input. Give them a head start before bringing the tabs back.
-        for i in 1..=4 { root.layout(paint.clone(), 1028.0, 800.0, 2.66 + i as f64 / 120.0); }
+        for i in 1..=4 { root.layout(paint.clone(), 1028.0, 800.0, 4.56 + i as f64 / 120.0); }
         assert!(root.ui().scene().prims.iter().any(|p| matches!(p,
             secant::scene::Prim::Layer(layer) if layer.mask.is_some_and(|m| m.strength > 0.90)
         )));
-        hover_at(&mut root, &paint, tray, 2.8);
+        hover_at(&mut root, &paint, tray, 4.8);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
-        hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 3.5);
+        hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 5.5);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
-        for i in 1..=70 { root.layout(paint.clone(), 1028.0, 800.0, 4.15 + i as f64 / 120.0); }
+        for i in 1..=70 { root.layout(paint.clone(), 1028.0, 800.0, 6.15 + i as f64 / 120.0); }
         assert!(!root.ui().scene().prims.iter().any(|p| matches!(p,
             secant::scene::Prim::Layer(layer) if layer.mask.is_some()
         )));

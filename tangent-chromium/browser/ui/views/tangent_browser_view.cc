@@ -709,32 +709,19 @@ void TangentBrowserView::OnMouseCaptureLost() {
 }
 
 void TangentBrowserView::PrepareForNativeContextMenu() {
-  // Native NSMenu runs a modal AppKit tracking loop that swallows mouseUp and
-  // steals mouse tracking. Drop RootView's press capture and Secant's held
-  // press before opening so nothing stays stuck after the menu closes.
+  // OnMouseCaptureLost is a notification, not a release. Only the widget
+  // can remove Cocoa's event monitor. NSMenu can eat the matching mouse-up,
+  // leaving every move and the next click routed away from the page.
+  gpui_mouse_captured_ = false;
+  gpui_pointer_in_frame_ = false;
   if (views::Widget* widget = GetWidget()) {
-    if (views::View* root = widget->GetRootView()) {
-      root->OnMouseCaptureLost();
-    }
-  }
-  if (gpui_mouse_captured_ && gpui_handle_) {
-    gpui_mouse_captured_ = false;
-    const gfx::Point offscreen(-1, -1);
-    ui::MouseEvent released(ui::EventType::kMouseReleased, offscreen, offscreen,
-                            base::TimeTicks::Now(), ui::EF_LEFT_MOUSE_BUTTON,
-                            ui::EF_LEFT_MOUSE_BUTTON);
-    ForwardMouseEventGpuiMac(gpui_handle_, released);
+    widget->ReleaseCapture();
   }
 }
 
 void TangentBrowserView::OnNativeContextMenuClosed(bool command_executed) {
-  if (views::Widget* widget = GetWidget()) {
-    if (views::View* root = widget->GetRootView()) {
-      root->OnMouseCaptureLost();
-    }
-  }
-  gpui_mouse_captured_ = false;
-  gpui_pointer_in_frame_ = false;
+  // End the old press outside any control. The menu may have consumed the
+  // up, and its dismissal must never activate the row or replay a click.
   if (gpui_handle_) {
     const gfx::Point offscreen(-1, -1);
     ui::MouseEvent released(ui::EventType::kMouseReleased, offscreen, offscreen,

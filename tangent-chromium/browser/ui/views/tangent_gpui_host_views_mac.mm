@@ -301,6 +301,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 @synthesize welcomePanel = _welcomePanel;
 @synthesize tangentHandle = _tangentHandle;
 @synthesize interceptEvents = _interceptEvents;
+@synthesize trackingContextMenu = _trackingContextMenu;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
 @synthesize inputClaimsTopDown = _inputClaimsTopDown;

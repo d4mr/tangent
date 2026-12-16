@@ -640,10 +640,8 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
-  // Native context menus pump a modal AppKit loop that swallows mouseUp and
-  // steals first responder from the page. Clear any GPUI mouse capture/hover
-  // before the menu opens, and restore page focus on dismiss when no command
-  // took chrome focus.
+  // Transfer capture to AppKit with Secant's pointer paused. Resume before
+  // cancelling the original press and restoring focus on dismissal.
   void PrepareForNativeContextMenu();
   void OnNativeContextMenuClosed(bool command_executed);
 

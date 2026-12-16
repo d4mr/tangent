@@ -63,6 +63,8 @@ API_AVAILABLE(macos(26.0))
 @property(nonatomic, strong) NSPanel* welcomePanel;
 @property(nonatomic, assign) void* tangentHandle;
 @property(nonatomic, assign) BOOL interceptEvents;
+// The native menu owns pointer tracking, including synthetic capture loss.
+@property(nonatomic, assign) BOOL trackingContextMenu;
 // Sidebar-resize handle zone in TOP-DOWN view coordinates (x, y-from-top,
 // w, h), straddling BOTH sides of the content island's left edge. Unlike the
 // all-or-nothing `interceptEvents`, this rect is claimed by hitTest

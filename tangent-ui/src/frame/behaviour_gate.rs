@@ -1416,6 +1416,49 @@ pub(super) fn held_to(name: &str) -> Option<Vec<String>> {
 
 // ---- the sidebar's scripts -----------------------------------------------------------
 
+#[test]
+fn history_menu_takes_the_sidebar_drag_strip_until_dismissed() {
+    let mut cx = SecantDriver::mount_product(|state| {
+        let mut active = tab(1, "Example");
+        active.can_go_back = true;
+        active.can_go_forward = true;
+        state.can_go_back = true;
+        state.can_go_forward = true;
+        state.url_text = active.url.clone();
+        state.tabs = vec![active];
+        state.active_tab_id = Some(key(1));
+        state.sidebar_url_bar = true;
+        state.sidebar_width = 324.0.into();
+    });
+    let zones = |cx: &SecantDriver| cx.frame.drag_regions.borrow().last_sent.clone().unwrap();
+    let before = zones(&cx);
+    let strip = before.iter().find(|z| z.y == 0.0 && z.x < 324.0).expect("sidebar drag strip");
+    let (px, py) = (strip.x + strip.w / 2.0, strip.y + strip.h / 2.0);
+    for button in ["sidebar-back", "sidebar-forward"] {
+        let [x, y, w, h] = cx.rect_of_key(button).unwrap();
+        for kind in [0, 1] {
+            cx.mouse(kind, x + w / 2.0, y + h / 2.0, 1, 0, 1);
+        }
+        assert!(zones(&cx).is_empty(), "even while waiting for Chromium");
+        cx.host(|state| {
+            let history = &mut state.back_history;
+            let request = history.menu.as_ref().unwrap().request;
+            assert!(history.receive(request, r#"[{"id":50,"title":"Earlier"}]"#));
+        });
+        assert!(cx.rect_of_key("back-history-menu").is_some());
+        assert!(zones(&cx).is_empty());
+        take_events();
+        for kind in [0, 1] {
+            cx.mouse(kind, px, py, 0, 0, 1);
+        }
+        assert!(cx.rect_of_key("back-history-menu").is_none());
+        assert_eq!(zones(&cx), before);
+        let events = take_events();
+        assert_eq!(events.iter().filter(|e| e.contains("transient_ui_closed")).count(), 1);
+        assert!(!events.iter().any(|e| e.contains("nav_")));
+    }
+}
+
 const HOME: Uuid = Uuid::from_u128(0x40e);
 
 fn key(n: u128) -> TabKey {

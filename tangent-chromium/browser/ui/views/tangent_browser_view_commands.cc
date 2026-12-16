@@ -225,10 +225,12 @@ void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {
 
 int TangentBrowserView::NonClientHitTest(const gfx::Point& point) {
   // `point` arrives in BrowserView coordinates (top-down DIP) — the same
-  // space GPUI's zone rects are expressed in (the GPUI layer fills this
-  // view). Interactive-element precedence is guaranteed upstream of here:
-  // GPUI computes the zones as the COMPLEMENT of interactive chrome and
-  // pushes them empty whenever any overlay, gesture, or animation is live.
+  // space GPUI's zone rects are expressed in. A whole-window input claim
+  // outranks even the previous frame's drag zones. HTCAPTION would give
+  // AppKit the press before the menu could see its outside click.
+  if (gpui_transient_ui_open_ || gpui_captures_page_pointer_) {
+    return HTCLIENT;
+  }
   for (const gfx::RectF& zone : window_drag_zones_) {
     if (zone.Contains(gfx::PointF(point))) {
       return HTCAPTION;
