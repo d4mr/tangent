@@ -12,23 +12,29 @@
 @end
 
 @implementation TestAccountActions
-- (void)sendCode:(NSString*)email {
+- (void)sendCode:(NSString*)email recovery:(BOOL)recovery {
   assert([email isEqual:@"demo@example.test"]);
   self.sends++;
 }
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
-        password:(NSString*)secret {
+          password:(NSString*)secret {
   assert([email isEqual:@"demo@example.test"]);
   assert([code isEqual:@"012345"]);
   assert([secret isEqual:@"sample password only"]);
   self.enables++;
 }
-- (void)login:(NSString*)email password:(NSString*)password code:(NSString*)code {
+- (void)login:(NSString*)email
+     password:(NSString*)password
+         code:(NSString*)code {
   assert([email isEqual:@"demo@example.test"]);
   assert([password isEqual:@"sample password only"]);
   assert(!code || [code isEqual:@"012345"]);
   self.enables++;
+}
+- (void)recover:(NSString*)email code:(NSString*)code key:(NSString*)key password:(NSString*)password {
+  assert([key isEqual:@"synthetic recovery key"]);
+  [self enableSync:email code:code password:password];
 }
 - (void)signOut {
   self.stops++;
@@ -170,6 +176,19 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(panel.defaultButtonCell.enabled &&
          [panel.defaultButtonCell.title isEqual:@"Continue"]);
   Capture(panel, directory, @"expired");
+  [panel showEmail];
+  field(@"first").stringValue = @"demo@example.test";
+  press(@"back");
+  press(@"forgot");
+  [panel showCode:nil];
+  field(@"first").stringValue = @"012345";
+  press(@"primary");
+  Capture(panel, directory, @"recovery");
+  field(@"first").stringValue = @"synthetic recovery key";
+  press(@"primary");
+  field(@"first").stringValue = field(@"confirm").stringValue = @"sample password only";
+  press(@"primary");
+  assert(host.enables == 2 && ![panel valueForKey:@"keyDraft"]);
   [panel showMessage:@"You’re signed in"
               detail:@"Tangent is connecting your profiles."
         allowSignOut:NO];
@@ -211,16 +230,16 @@ static void Exercise(NSString* directory, BOOL lab) {
                  textView:(NSTextView*)field(@"first").currentEditor
       doCommandBySelector:@selector(cancelOperation:)]);
   assert(![panel valueForKey:@"code"] && !field(@"first").stringValue.length);
-  assert(host.enables == 1);
+  assert(host.enables == 2);
   [panel showEmail];
   press(@"back");
   field(@"first").stringValue = @"sample password only";
   press(@"primary");
-  assert(host.enables == 2);
+  assert(host.enables == 3);
   [panel showCode:nil];
   field(@"first").stringValue = @"012345";
   press(@"primary");
-  assert(host.enables == 3 && ![panel valueForKey:@"password"]);
+  assert(host.enables == 4 && ![panel valueForKey:@"password"]);
   [panel resignKeyWindow];
 }
 

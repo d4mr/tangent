@@ -11,6 +11,23 @@
 
 namespace tangent::presentation_test {
 
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SettingsOpensNativeAccountSheetInItsOwnWindow) {
+  NSWindow* owner = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(owner && !owner.attachedSheet);
+  constexpr char kOpen[] =
+      R"({"type":"browser_setting_action","key":"tangent_account","value":""})";
+  view_->OnGpuiEvent(kOpen);
+  ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet != nil; }));
+  NSWindow* sheet = owner.attachedSheet;
+  EXPECT_TRUE([sheet isKindOfClass:NSClassFromString(@"TangentAccountSheet")]);
+  EXPECT_EQ(sheet.sheetParent, owner);
+  view_->OnGpuiEvent(kOpen);
+  EXPECT_EQ(owner.attachedSheet, sheet);
+  [sheet cancelOperation:nil];
+  ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet == nil; }));
+}
+
 // Launched twice by scripts/test-sync-pair.py. Both processes use the same
 // in-memory worker but separate test profiles, devices and sync databases.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, DISABLED_SyncPair) {
@@ -62,7 +79,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, DISABLED_SyncPair) {
   }
   ASSERT_EQ(code.size(), 6u);
   auth[@"code"] = base::SysUTF8ToNSString(code);
-  auto* session = call(auth)[@"session"];
+  NSDictionary* session = call(auth)[@"session"];
   ASSERT_TRUE(session);
   ASSERT_TRUE(call(@{
     @"op" : @"start",

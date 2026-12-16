@@ -94,15 +94,32 @@ impl Browser {
         };
         match op {
             "device" => Ok(json!({"device": Device::new("Tangent on Mac")})),
-            "code" => {
-                account.send_code(email, "sign-up", None)?;
+            "code" | "recovery-code" => {
+                account.send_code(
+                    email,
+                    if op == "code" { "sign-up" } else { "recover" },
+                    None,
+                )?;
                 Ok(json!({}))
             }
-            "create" => {
+            "create" | "recover" => {
                 let password = field(&input, "password")?;
                 if check_new_password(password).is_err() {
                     return Ok(
                         json!({"error":"Choose a less predictable password of at least 15 characters."}),
+                    );
+                }
+                if op == "recover" {
+                    let proofs = Proofs {
+                        code: Some(field(&input, "code")?),
+                        recovery: Some(
+                            tangent_sync::crypto::RecoveryKey::read(field(&input, "key")?)
+                                .ok_or(Error::WrongProof)?,
+                        ),
+                        ..Default::default()
+                    };
+                    return Ok(
+                        json!({"session":account.recover(email,&proofs,password,device()?,None)?}),
                     );
                 }
                 let (session, recovery) =
@@ -225,6 +242,7 @@ mod tests {
         output
     }
 
+    #[track_caller]
     fn until(mut condition: impl FnMut() -> bool) {
         let start = Instant::now();
         while !condition() {
@@ -329,8 +347,16 @@ mod tests {
                 && second["prefs"][&local][PREF] == true
                 && second["space"][0][1]["title"] == "School"
         });
-        until(|| settled(&mut b, &second));
+        // The native model read the change back synchronously, then a user
+        // renamed it before the next timer fired.
+        second["bookmarks"][&local]["receipt"] = second["bookmarks"][&local]["rows"].clone();
         second["bookmarks"][&local]["rows"][1][1]["title"] = json!("Documentation");
+        call(&mut b, second.clone());
+        second["bookmarks"][&local]
+            .as_object_mut()
+            .unwrap()
+            .remove("receipt");
+        until(|| settled(&mut b, &second));
         second["space"][0][1]["title"] = json!("Books");
         second["prefs"][&local][PREF] = json!(false);
         call(&mut b, second.clone());
@@ -375,6 +401,16 @@ mod tests {
             Err(Error::SignedOut)
         ));
         call(&mut a, json!({"op":"stop"}));
+        call(&mut b, json!({"op":"recovery-code","email":EMAIL}));
+        let recovered = call(
+            &mut b,
+            json!({"op":"recover","email":EMAIL,"key":created["recovery"],
+            "device":device["device"],"password":"a different long synthetic password","code":server.code(EMAIL)}),
+        );
+        assert_eq!(
+            recovered["session"]["account"],
+            created["session"]["account"]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

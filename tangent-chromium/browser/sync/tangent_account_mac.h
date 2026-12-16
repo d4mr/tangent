@@ -4,6 +4,8 @@
 
 #include <cstdint>
 
+#include "ui/gfx/native_ui_types.h"
+
 #ifdef __OBJC__
 @class NSDictionary;
 #endif
@@ -17,6 +19,6 @@ void ApplyForTesting(NSDictionary* before, NSDictionary* result);
 
 // Browser UI sequence. Called once after the native UI handshake.
 void Start(uint8_t service);
-void Present();
+void Present(gfx::NativeWindow owner);
 }  // namespace tangent::account
 #endif

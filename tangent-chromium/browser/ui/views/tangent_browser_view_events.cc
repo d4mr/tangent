@@ -1926,11 +1926,12 @@ void TangentBrowserView::OnEventBrowserSettingAction(
     const base::DictValue& event) {
   const std::string* key = event.FindString("key");
   const std::string* value = event.FindString("value");
-  if (!key || !settings_controller_) {
+  if (key && *key == "tangent_account") {
+    if (auto* widget = GetWidget())
+      account::Present(widget->GetNativeWindow());
     return;
   }
-  if (*key == "tangent_account") {
-    account::Present();
+  if (!key || !settings_controller_) {
     return;
   }
   settings_controller_->HandleSettingAction(*key, value ? *value : std::string());

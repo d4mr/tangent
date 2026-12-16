@@ -72,6 +72,7 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
     rows_ = nil;
   }
   void Observed(NSArray* ids) {
+    receipt_ = nil;
     if (ids)
       [removed_ removeObjectsInArray:ids];
   }
@@ -114,6 +115,12 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
       }
       rows_ = rows;
     }
+    if (receipt_ && receipt_ != rows_)
+      return @{
+        @"rows" : rows_,
+        @"receipt" : receipt_,
+        @"removed" : removed_.array
+      };
     return @{@"rows" : rows_, @"removed" : removed_.array};
   }
 
@@ -234,12 +241,16 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
           model->Move(node, parent, i);
       }
     }
+    // Read back on the same turn. A rename between this write and the next
+    // tick is a new local edit, not a failure to store the remote title.
+    receipt_ = Read()[@"rows"];
   }
 
  private:
   base::ScopedObservation<MarkModel, bookmarks::BookmarkModelObserver> watch_{
       this};
   NSArray* __strong rows_ = nil;
+  NSArray* __strong receipt_ = nil;
   NSMutableOrderedSet* __strong removed_ = [NSMutableOrderedSet orderedSet];
 };
 }  // namespace

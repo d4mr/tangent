@@ -194,7 +194,7 @@ enum class Phase {
 @property(nonatomic, strong) TangentAccountSheet* sheet;
 @property(nonatomic) BOOL lab;
 - (void)restore:(NSString*)directory;
-- (void)present;
+- (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
 @end
 
 @implementation TangentAccount {
@@ -215,14 +215,16 @@ enum class Phase {
 
 // Capture the parent once. A reply must never follow the key window to
 // another browser or populate a subsequently opened draft.
-- (void)openSheet:(void (^)(void))prepare {
-  NSWindow* parent = NSApp.keyWindow ?: NSApp.mainWindow;
+- (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason {
   if (!parent || parent.attachedSheet || parent.sheetParent || self.sheet)
     return;
   TangentAccountSheet* sheet =
       [[TangentAccountSheet alloc] initWithActions:self lab:self.lab];
   self.sheet = sheet;
-  prepare();
+  if (reason)
+    [sheet showMessage:@"Tangent Account" detail:reason allowSignOut:NO];
+  else
+    [self showStatus];
   [NSNotificationCenter.defaultCenter addObserver:self
                                          selector:@selector(parentClosing:)
                                              name:NSWindowWillCloseNotification
@@ -270,12 +272,6 @@ enum class Phase {
   }
 }
 
-- (void)present {
-  [self openSheet:^{
-    [self showStatus];
-  }];
-}
-
 - (void)restore:(NSString*)directory {
   _directory = directory;
   _queue = dispatch_queue_create("place.tangent.sync", DISPATCH_QUEUE_SERIAL);
@@ -308,10 +304,11 @@ enum class Phase {
   });
 }
 
-- (void)sendCode:(NSString*)email {
+- (void)sendCode:(NSString*)email recovery:(BOOL)recovery {
   TangentAccountSheet* sheet = self.sheet;
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(@{@"op" : @"code", @"email" : email});
+    NSDictionary* result = Request(
+        @{@"op" : recovery ? @"recovery-code" : @"code", @"email" : email});
     dispatch_async(dispatch_get_main_queue(), ^{
       if (sheet != self.sheet)
         return;
@@ -326,7 +323,8 @@ enum class Phase {
 - (void)authenticate:(NSString*)operation
                email:(NSString*)email
             password:(NSString*)password
-                code:(NSString*)code {
+                code:(NSString*)code
+                 key:(NSString*)key {
   if (_phase != Phase::kIdle)
     return;
   _phase = Phase::kSigningIn;
@@ -336,6 +334,7 @@ enum class Phase {
   dispatch_async(_queue, ^{
     NSDictionary* result = Request(@{
       @"op" : operation,
+      @"key" : key ?: NSNull.null,
       @"email" : email,
       @"password" : password,
       @"code" : code ?: NSNull.null,
@@ -387,16 +386,27 @@ enum class Phase {
   });
 }
 
+- (void)recover:(NSString*)email
+           code:(NSString*)code
+            key:(NSString*)key
+       password:(NSString*)password {
+  [self authenticate:@"recover"
+               email:email
+            password:password
+                code:code
+                 key:key];
+}
+
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
           password:(NSString*)password {
-  [self authenticate:@"create" email:email password:password code:code];
+  [self authenticate:@"create" email:email password:password code:code key:nil];
 }
 
 - (void)login:(NSString*)email
      password:(NSString*)password
          code:(NSString*)code {
-  [self authenticate:@"login" email:email password:password code:code];
+  [self authenticate:@"login" email:email password:password code:code key:nil];
 }
 
 - (void)start {
@@ -568,14 +578,21 @@ void Start(uint8_t service) {
   [coordinator restore:SysUTF8ToNSString(Manager()->user_data_dir().value())];
 }
 
-void Present() {
+void Present(gfx::NativeWindow owner) {
+  NSWindow* parent = owner.GetNativeNSWindow();
   if (coordinator) {
-    [coordinator present];
+    [coordinator presentIn:parent unavailable:nil];
     return;
   }
-  NSAlert* alert = [NSAlert new];
-  alert.messageText = @"This build has no active account service.";
-  if (NSApp.keyWindow)
-    [alert beginSheetModalForWindow:NSApp.keyWindow completionHandler:nil];
+  // Settings always has an account entry. A disabled service must not
+  // collect credentials, access Keychain, or create a network client.
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  NSString* reason =
+      command->HasSwitch(syncer::kDisableSync) ||
+              command->HasSwitch(syncer::kSyncServiceURL)
+          ? @"Sync is disabled for this session. Your data stays on this Mac."
+          : @"Sync isn’t configured in this build. Your profiles, spaces and "
+            @"bookmarks stay on this Mac.";
+  [[TangentAccount new] presentIn:parent unavailable:reason];
 }
 }  // namespace tangent::account

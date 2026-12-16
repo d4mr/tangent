@@ -144,14 +144,28 @@ impl Bookmarks {
             self.started = true;
         }
         if let Some((number, wanted, positions)) = self.waiting.take() {
+            let receipt: Option<Vec<(String, Value)>> = model
+                .get("receipt")
+                .map(|r| serde_json::from_value(r.clone()))
+                .transpose()
+                .map_err(|_| Error::Broken("bookmark receipt"))?;
+            let stored: Rows;
+            let order;
+            let (readback, siblings) = if let Some(receipt) = receipt {
+                order = children(&receipt);
+                stored = receipt.into_iter().collect();
+                (&stored, &order)
+            } else {
+                (&rows, &groups)
+            };
             let applied = wanted.iter().all(|(id, v)| {
                 if v.is_null() {
-                    !rows.contains_key(id)
+                    !readback.contains_key(id)
                 } else {
-                    rows.get(id) == Some(v)
+                    readback.get(id) == Some(v)
                 }
             });
-            if applied && ordered(&positions, &rows) == groups {
+            if applied && ordered(&positions, readback) == *siblings {
                 self.positions = positions;
                 self.save(engine, profile, number)?;
                 self.seen.clear();

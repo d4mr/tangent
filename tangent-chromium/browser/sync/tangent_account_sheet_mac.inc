@@ -4,11 +4,17 @@
 #import <AppKit/AppKit.h>
 
 @protocol TangentAccountActions <NSObject>
-- (void)sendCode:(NSString*)email;
+- (void)sendCode:(NSString*)email recovery:(BOOL)recovery;
+- (void)recover:(NSString*)email
+           code:(NSString*)code
+            key:(NSString*)key
+       password:(NSString*)password;
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
-        password:(NSString*)secret;
-- (void)login:(NSString*)email password:(NSString*)password code:(NSString*)code;
+          password:(NSString*)secret;
+- (void)login:(NSString*)email
+     password:(NSString*)password
+         code:(NSString*)code;
 - (void)signOut;
 @end
 
@@ -171,7 +177,7 @@ void DrawControl(NSView* view,
 }
 - (void)drawRect:(NSRect)dirty {
   BOOL close = self.action == @selector(cancelOperation:);
-  BOOL link = self.action == @selector(goBack:);
+  BOOL link = self.action == @selector(goBack:) || self.action == @selector(forgot:);
   BOOL destructive = self.action == @selector(signOut:) ||
                      self.action == @selector(confirmSignOut:);
   AccountPart part = close         ? AccountPart::Close
@@ -229,6 +235,9 @@ void DrawControl(NSView* view,
   NSString* _code;
   NSString* _password;
   NSString* _preview;
+  BOOL _recovering;
+  NSString* _keyDraft;
+  NSButton* _forgot;
   NSTextField* _first;
   NSTextField* _confirm;
   NSTextField* _error;
@@ -271,6 +280,8 @@ void DrawControl(NSView* view,
   _code = nil;
   _password = nil;
   _preview = nil;
+  _keyDraft = nil;
+  _recovering = NO;
 }
 
 - (void)cancelOperation:(id)sender {
@@ -318,7 +329,7 @@ void DrawControl(NSView* view,
   self.initialFirstResponder = nil;
   self.contentView.subviews = @[];
   _first = _confirm = _error = nil;
-  _back = nil;
+  _back = _forgot = nil;
   self.title = title;
   _closeButton = [self button:@"Close"
                        action:@selector(cancelOperation:)
@@ -396,8 +407,8 @@ void DrawControl(NSView* view,
   if (_first) {
     NSInteger step =
         action == @selector(send:) ? 1 : (action == @selector(login:) || (action == @selector(next:) && !_password) ? 2 : 3);
-    NSTextField* progress = [NSTextField
-        labelWithString:[NSString stringWithFormat:@"%ld of 3", (long)step]];
+    NSString* label = _recovering ? @"Reset" : [NSString stringWithFormat:@"%ld of 3", (long)step];
+    NSTextField* progress = [NSTextField labelWithString:label];
     progress.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
     progress.alignment = NSTextAlignmentRight;
     progress.textColor = NSColor.whiteColor;
@@ -431,18 +442,19 @@ void DrawControl(NSView* view,
 - (void)showEmail {
   [self clearDraft];
   [self start:@"Tangent Sync"
-       detail:@"Share profiles, spaces and selected browser settings between "
-              @"your devices. Passwords, cookies and browsing history stay here."];
-  _first = [self field:@"Email address"
-           placeholder:@"you@example.com"
-                secure:NO];
+       detail:
+           @"Sync spaces, bookmarks, saved tabs and settings across all "
+           @"regular profiles. Private windows stay out of sync."];
+  _first =
+      [self field:@"Email address" placeholder:@"you@example.com" secure:NO];
   if (@available(macOS 14.0, *))
     _first.contentType = NSTextContentTypeEmailAddress;
   _first.stringValue = _email;
   _y += 12;
   [self text:_lab
                  ? @"Local test only. Use a disposable profile and sample data."
-                 : @"Your data is encrypted on this Mac. Keychain saves your session."
+                 : @"Your data is encrypted on this Mac. Keychain saves your "
+                   @"session."
         size:13
       weight:NSFontWeightRegular
        muted:YES];
@@ -455,12 +467,25 @@ void DrawControl(NSView* view,
     return;
   [self start:@"Sign in" detail:_email];
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
+  _forgot = [self button:@"Forgot password?"
+                  action:@selector(forgot:)
+                    rect:NSMakeRect(kInset, _y + 4, kColumn, 30)];
+  _y += 36;
   [self finish:@"Sign in" action:@selector(login:) back:@"Back"];
+}
+
+- (void)forgot:(id)sender {
+  [self clearDraft];
+  _recovering = YES;
+  _primary.enabled = _back.enabled = _forgot.enabled = NO;
+  _primary.title = @"Sending…";
+  [_actions sendCode:_email recovery:YES];
 }
 
 - (void)login:(id)sender {
   if (!_first.stringValue.length)
     return;
+  _forgot.enabled = NO;
   _password = [_first.stringValue copy];
   _first.stringValue = @"";
   _committing = YES;
@@ -470,7 +495,7 @@ void DrawControl(NSView* view,
 }
 
 - (void)showCode:(NSString*)preview {
-  _code = nil;
+  _code = _keyDraft = nil;
   _preview = _lab ? [preview copy] : nil;
   [self start:_preview ? @"Enter the test code" : @"Check your email"
        detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
@@ -489,13 +514,16 @@ void DrawControl(NSView* view,
 }
 
 - (void)showPassword {
-  [self start:@"Create a password"
-       detail:@"Use at least 15 characters. You’ll also get a recovery key."];
+  [self start:_recovering ? @"Reset password" : @"Create a password"
+       detail:_recovering ? @"Use at least 15 characters. Resetting signs out other devices." : @"Use at least 15 characters. You’ll also get a recovery key."];
   _first = [self field:@"Password" placeholder:@"At least 15 characters" secure:YES];
   _y += 13;
-  _confirm = [self field:@"Confirm password" placeholder:@"Enter it again" secure:YES];
+  _confirm =
+      [self field:@"Confirm password" placeholder:@"Enter it again" secure:YES];
   _y += 14;
-  [self finish:@"Turn on sync" action:@selector(enable:) back:@"Back to code"];
+  [self finish:_recovering ? @"Reset password" : @"Turn on sync"
+        action:@selector(enable:)
+          back:@"Back to code"];
 }
 
 - (void)showMessage:(NSString*)title
@@ -524,6 +552,11 @@ void DrawControl(NSView* view,
 }
 
 - (void)showError:(NSString*)message {
+  if (_recovering && _forgot) {
+    _recovering = NO;
+    _primary.enabled = _back.enabled = _forgot.enabled = YES;
+    _primary.title = @"Sign in";
+  }
   if (_primary.action == @selector(send:)) {
     _primary.enabled = YES;
     _primary.title = @"Create account";
@@ -560,7 +593,7 @@ void DrawControl(NSView* view,
   _first.enabled = NO;
   _primary.enabled = NO;
   _primary.title = @"Sending…";
-  [_actions sendCode:_email];
+  [_actions sendCode:_email recovery:NO];
 }
 
 - (void)next:(id)sender {
@@ -577,7 +610,11 @@ void DrawControl(NSView* view,
     return;
   }
   _code = [code copy];
-  if (_password) {
+  if (_recovering) {
+    [self start:@"Use your recovery key" detail:@"Enter the key you saved when you created your account."];
+    _first = [self field:@"Recovery key" placeholder:@"Recovery key" secure:YES];
+    [self finish:@"Continue" action:@selector(readKey:) back:@"Cancel reset"];
+  } else if (_password) {
     NSString* password = _password;
     [self clearDraft];
     _committing = YES;
@@ -587,6 +624,15 @@ void DrawControl(NSView* view,
   } else {
     [self showPassword];
   }
+}
+
+- (void)readKey:(id)sender {
+  if (!_first.stringValue.length) {
+    [self showError:@"Enter your recovery key."];
+    return;
+  }
+  _keyDraft = [_first.stringValue copy];
+  [self showPassword];
 }
 
 - (void)enable:(id)sender {
@@ -604,9 +650,13 @@ void DrawControl(NSView* view,
   _primary.enabled = _closeButton.enabled = _back.enabled = NO;
   _primary.title = @"Turning on sync…";
   NSString* code = _code;
+  NSString* key = _keyDraft;
   [self clearDraft];
   _first.enabled = _confirm.enabled = NO;
-  [_actions enableSync:_email code:code password:secret];
+  if (key)
+    [_actions recover:_email code:code key:key password:secret];
+  else
+    [_actions enableSync:_email code:code password:secret];
 }
 
 - (void)signOut:(id)sender {

@@ -987,18 +987,16 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             .children(Chord::bound(Command::ToggleSidebar).map(|chord| keycaps(&craft, &chord.caps)))
             .child(switch(&craft, !model.sidebar_collapsed, "Show Sidebar", move |_| toggle.request(RootRequest::Command(Command::ToggleSidebar)))),
     );
-    let account = crate::commands::ServicePage::Account;
-    let account_link = account.url().map(|_| {
-        let target = host.clone();
-        link_row(&craft, ph::PROFILE, "Tangent Account", "Sign in to sync this Mac. Optional.", None, Mark::Caret, move |_| {
-            target.request(RootRequest::Command(Command::Service(account)))
-        })
-    });
+    let account = host.clone();
+    let account_link = link_row(
+        &craft, ph::PROFILE, "Tangent Account", "Manage sync on this Mac.", None, Mark::Caret,
+        move |_| send_setting(&account, "tangent_account", ""),
+    );
     let controls = column()
         .key("settings-general-controls")
         .fill_width()
-        .gap(if account_link.is_some() { 10.0 } else { 22.0 })
-        .children(account_link.map(|link| group(Some("Sync"), rows(&craft, ICON_ROW_TEXT, [link]), None)))
+        .gap(10.0)
+        .child(group(Some("Sync"), rows(&craft, ICON_ROW_TEXT, [account_link]), None))
         .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
         .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
 
@@ -3996,11 +3994,11 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         press(&mut ui, "Customize Space Theme");
         assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
-        let account = crate::commands::ServicePage::Account;
-        if account.url().is_some() {
-            press(&mut ui, "Tangent Account");
-            assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::Service(page))] if page == account));
-        }
+        press(&mut ui, "Tangent Account");
+        assert_eq!(host.take_requests(), vec![RootRequest::BrowserSettingAction {
+            key: "tangent_account".into(),
+            value: String::new(),
+        }]);
         press(&mut ui, "Spaces Overview");
         assert!(matches!(host.take_requests()[..], [RootRequest::OpenLibrary(LibrarySection::Spaces)]));
         press(&mut ui, "Downloads & Media");
