@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
 
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -199,6 +200,7 @@ enum class Phase {
   NSString* _status;
   NSString* _recovery;
   Phase _phase;
+  BOOL _started;
   NSTimer* _timer;
   NSUInteger _generation;
   SyncProfiles _profiles;
@@ -393,8 +395,15 @@ enum class Phase {
 }
 
 - (void)start {
-  _phase = Phase::kRestoring;
+  _phase = Phase::kRunning;
   _status = @"Connecting…";
+  [self showStatus];
+  [self tick];
+}
+
+// Don't start the Live thread (including its persisted outbox) until
+// every participating profile has loaded and passed the policy check.
+- (void)connect {
   NSDictionary* request = @{
     @"op" : @"start",
     @"directory" : _directory,
@@ -406,12 +415,23 @@ enum class Phase {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      self->_phase = result[@"error"] ? Phase::kPaused : Phase::kRunning;
-      self->_status = result[@"error"] ?: @"Connecting…";
-      [self showStatus];
+      self->_started = !result[@"error"];
+      if (!self->_started) {
+        self->_phase = Phase::kPaused;
+        [self updateStatus:result[@"error"]];
+      }
       [self tick];
     });
   });
+}
+
+- (void)updateStatus:(NSString*)status {
+  if ([_status isEqual:status])
+    return;
+  _status = status;
+  // Do not replace the recovery key or an in-progress confirmation.
+  if (self.sheet.showingStatus)
+    [self showStatus];
 }
 
 - (void)schedule {
@@ -431,8 +451,18 @@ enum class Phase {
     return;
   NSDictionary* facts = _profiles.Ready() ? Snapshot() : nil;
   if (!facts) {
-    _status = @"Waiting for eligible profiles.";
+    if (_started) {
+      _started = NO;
+      dispatch_async(_queue, ^{
+        Request(@{@"op" : @"stop"});
+      });
+    }
+    [self updateStatus:@"Waiting for eligible profiles."];
     [self schedule];
+    return;
+  }
+  if (!_started) {
+    [self connect];
     return;
   }
   NSUInteger generation = _generation;
@@ -441,9 +471,9 @@ enum class Phase {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      self->_status = result[@"error"] ?: result[@"status"];
-      if ([result[@"deferred"] boolValue])
-        self->_status = @"Some remote changes are waiting for review.";
+      [self updateStatus:[result[@"deferred"] boolValue]
+                             ? @"Some changes couldn’t be applied. Local data was kept."
+                             : result[@"error"] ?: result[@"status"]];
       Apply(facts, result);
       [self schedule];
     });
@@ -486,6 +516,16 @@ enum class Phase {
 namespace tangent::account {
 namespace {
 TangentAccount* coordinator;
+}
+
+NSDictionary* SnapshotForTesting() {
+  CHECK_IS_TEST();
+  return Snapshot();
+}
+
+void ApplyForTesting(NSDictionary* before, NSDictionary* result) {
+  CHECK_IS_TEST();
+  Apply(before, result);
 }
 
 void Start(uint8_t service) {

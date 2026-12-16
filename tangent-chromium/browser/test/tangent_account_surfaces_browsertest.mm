@@ -3,7 +3,61 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
+
 namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncAppliesOnlyCurrentRegularProfileFacts) {
+  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<ProfileResult> created;
+  CreateProfileWithId(u"Work", id, created.GetCallback());
+  ASSERT_TRUE(created.Get().has_value());
+  auto* work = created.Get().value()->GetPrefs();
+  auto* home = browser()->GetProfile()->GetPrefs();
+  constexpr char kPref[] = "enable_do_not_track";
+  work->SetBoolean(kPref, false);
+  home->SetBoolean(kPref, false);
+  browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  NSString* key = base::SysUTF8ToNSString(id);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return account::SnapshotForTesting()[@"prefs"][key] != nil; }));
+  NSDictionary* before = account::SnapshotForTesting();
+  EXPECT_EQ([before[@"profile"] count], 2u);
+  ASSERT_NE(before[@"prefs"][key][@"enable_do_not_track"], nil);
+  auto setting = ^(NSString* name) {
+    return @{@"part" : @"setting", @"id" : key, @"key" : name, @"value" : @YES};
+  };
+  NSString* space = base::SysUTF8ToNSString(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  NSDictionary* result = @{
+    @"actions" : @[
+      setting(@"unknown.preference"), setting(@"enable_do_not_track"), @{
+        @"part" : @"space",
+        @"id" : space,
+        @"value" : @{@"profile" : key, @"title" : @"School", @"icon" : @"📚"}
+      }
+    ]
+  };
+  home->SetBoolean(kPref, true);
+  account::ApplyForTesting(before, result);
+  EXPECT_FALSE(work->GetBoolean(kPref));
+  home->SetBoolean(kPref, false);
+  account::ApplyForTesting(account::SnapshotForTesting(), result);
+  EXPECT_TRUE(work->GetBoolean(kPref));
+  EXPECT_FALSE(home->GetBoolean(kPref));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (NSArray* row in account::SnapshotForTesting()[@"space"]) {
+      if ([row[0] isEqual:space]) {
+        return [row[1][@"profile"] isEqual:key] &&
+               [row[1][@"title"] isEqual:@"School"] &&
+               [row[1][@"icon"] isEqual:@"📚"];
+      }
+    }
+    return false;
+  }));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        GuestModeIsNotAProductEntryPoint) {

@@ -4,7 +4,16 @@
 
 #include <cstdint>
 
+#ifdef __OBJC__
+@class NSDictionary;
+#endif
+
 namespace tangent::account {
+#ifdef __OBJC__
+NSDictionary* SnapshotForTesting();
+void ApplyForTesting(NSDictionary* before, NSDictionary* result);
+#endif
+
 // Browser UI sequence. Called once after the native UI handshake.
 void Start(uint8_t service);
 void Present();

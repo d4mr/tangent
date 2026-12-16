@@ -30,6 +30,13 @@ fn entries(snapshot: &Value, part: &str) -> Result<Entries, Error> {
 impl Catalog {
     pub fn open(engine: &mut Engine, version: &str) -> Result<Self, Error> {
         let device = engine.session().device.id.text();
+        // Only an interrupted remote creation may create an already mapped ID.
+        // A previously stored row that goes missing needs a user decision.
+        engine.db().execute_batch(
+            "CREATE TABLE IF NOT EXISTS browser_creating(
+                part TEXT, local TEXT, PRIMARY KEY(part, local)
+             ) WITHOUT ROWID",
+        )?;
         Ok(Self {
             bridge: Bridge::open(engine, &device, version)?,
             pending: vec![],
@@ -50,6 +57,16 @@ impl Catalog {
             };
             rows.iter().find(|(id, _)| id == local).map(|(_, v)| v)
         };
+        {
+            let mut clear = engine
+                .db()
+                .prepare_cached("DELETE FROM browser_creating WHERE part = ? AND local = ?")?;
+            for (part, rows) in [("profile", &profiles), ("space", &spaces)] {
+                for (id, _) in rows {
+                    clear.execute([part, id])?;
+                }
+            }
+        }
         let prefs = &snapshot["prefs"];
         let bridge = &mut self.bridge;
         for r in self.pending.drain(..) {
@@ -96,16 +113,28 @@ impl Catalog {
                 } else {
                     json!({"title":title, "profile":value["profile"], "icon":value["icon"].as_str().unwrap_or("")})
                 };
-                if find(part, &local) == Some(&expected) {
+                let current = find(part, &local);
+                if given.local.is_none() && current.is_some() {
+                    deferred = true;
+                    continue;
+                }
+                if current == Some(&expected) {
                     bridge.taken(engine, "", part, &given.name, &local, Some(given.time))?;
                     continue;
                 }
                 if given.local.is_none() {
-                    if find(part, &local).is_some() {
-                        deferred = true;
-                        continue;
-                    }
+                    engine.db().execute(
+                        "INSERT OR IGNORE INTO browser_creating VALUES (?, ?)",
+                        [part, &local],
+                    )?;
                     bridge.taken(engine, "", part, &given.name, &local, None)?;
+                } else if current.is_none() && !engine.db().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM browser_creating WHERE part = ? AND local = ?)",
+                    [part, &local],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    deferred = true;
+                    continue;
                 }
                 actions.push(json!({"part":part, "id":local, "value":expected}));
                 self.pending.push(Receipt {

@@ -4130,8 +4130,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xd9f6_2840_49ad_788c,
     0x8c47_69fd_37c1_3b43,
-    0x7313_a114_3906_ca26,
-    0x9b89_dcc1_6062_7468,
+    0x4626_7c76_246c_1178,
+    0xff13_ecdc_0840_34bf,
 ];
 
 #[cfg(test)]

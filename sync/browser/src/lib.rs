@@ -313,6 +313,16 @@ mod tests {
             first["space"][0][1]["title"] == "Books" && first["prefs"][&home][PREF] == false
         });
         assert_eq!(first["prefs"][&work][PREF], false);
+        until(|| settled(&mut a, &first));
+        // A stored row disappearing is neither a request to create it again
+        // nor permission to delete the other device's copy.
+        first["space"] = json!([]);
+        for _ in 0..2 {
+            let reply = call(&mut a, first.clone());
+            assert_eq!(reply["deferred"], true);
+            assert_eq!(reply["actions"], json!([]));
+        }
+        until(|| settled(&mut b, &second));
         call(&mut b, json!({"op":"stop"}));
         call(
             &mut b,

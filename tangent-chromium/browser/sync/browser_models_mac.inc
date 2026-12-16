@@ -137,10 +137,19 @@ void Apply(NSDictionary* before, NSDictionary* result) {
   NSArray* spaces = before[@"space"];
   if (order.count != spaces.count)
     return;
+  NSMutableArray* local = [NSMutableArray array];
+  for (NSArray* pair in spaces)
+    [local addObject:pair[0]];
+  if ([NSSet setWithArray:order].count != order.count ||
+      ![[NSSet setWithArray:local] isEqualToSet:[NSSet setWithArray:order]])
+    return;
+  // Submit the whole permutation on this turn. A partial permutation
+  // observed on the next tick would look like a local drag.
   for (NSUInteger i = 0; i < order.count; ++i) {
-    if (UUID(order[i]) && ![spaces[i][0] isEqual:order[i]]) {
+    if (UUID(order[i]) && ![local[i] isEqual:order[i]]) {
       workspace->ReorderSpace(SysNSStringToUTF8(order[i]), i);
-      return;
+      [local removeObject:order[i]];
+      [local insertObject:order[i] atIndex:i];
     }
   }
 }

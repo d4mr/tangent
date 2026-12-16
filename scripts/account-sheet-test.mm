@@ -171,31 +171,28 @@ static void Exercise(NSString* directory, BOOL lab) {
          [panel.defaultButtonCell.title isEqual:@"Continue"]);
   Capture(panel, directory, @"expired");
   [panel showMessage:@"You’re signed in"
-              detail:@"Tangent is connecting your main profile. Open Tangent "
-                     @"Account to check sync or unlock your data."
+              detail:@"Tangent is connecting your profiles."
         allowSignOut:NO];
   Capture(panel, directory, @"success");
   auto status = ^(NSString* name, NSString* title, NSString* detail) {
     [panel showMessage:title
-                detail:[NSString stringWithFormat:
-                                     @"demo@example.test\n\n%@ Open Manage "
-                                     @"Tangent Devices from the command "
-                                     @"palette to review other sessions.",
-                                     detail]
+                detail:detail
           allowSignOut:YES];
     Capture(panel, directory, name);
   };
   status(@"connecting", @"Connecting to sync…",
-         @"Tangent is connecting your main profile.");
+         @"Tangent is connecting your profiles.");
   status(@"locked", @"Your data is locked",
-         @"Sign out and try again with the original sync passphrase.");
+         @"Unlock Keychain and restart Tangent.");
   status(@"paused", @"Sync is paused",
          @"Check your account and browser policy.");
   status(@"active", @"Sync is active",
-         @"Your main profile is syncing on this Mac.");
+         @"Your profiles are syncing on this Mac.");
   press(@"primary");
   assert(!host.stops);
+  assert(panel.showingStatus);
   [panel signOut:nil];
+  assert(!panel.showingStatus);
   Capture(panel, directory, @"signout");
   assert(!host.stops);
   [panel confirmSignOut:nil];

@@ -209,6 +209,7 @@ void DrawControl(NSView* view,
 @interface TangentAccountSheet : NSPanel <NSTextFieldDelegate>
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab;
+@property(nonatomic, readonly) BOOL showingStatus;
 - (void)showEmail;
 - (void)showCode:(NSString*)preview;
 - (void)showError:(NSString*)error;
@@ -222,6 +223,7 @@ void DrawControl(NSView* view,
   __weak id<TangentAccountActions> _actions;
   BOOL _lab;
   BOOL _committing;
+  BOOL _showingStatus;
   CGFloat _y;
   NSString* _email;
   NSString* _code;
@@ -254,6 +256,9 @@ void DrawControl(NSView* view,
         [[TangentAccountCanvas alloc] initWithFrame:self.contentView.bounds];
   }
   return self;
+}
+- (BOOL)showingStatus {
+  return _showingStatus;
 }
 - (BOOL)canBecomeKeyWindow {
   return YES;
@@ -308,6 +313,7 @@ void DrawControl(NSView* view,
   _first.stringValue = @"";
   _confirm.stringValue = @"";
   _committing = NO;
+  _showingStatus = NO;
   self.defaultButtonCell = nil;
   self.initialFirstResponder = nil;
   self.contentView.subviews = @[];
@@ -497,6 +503,7 @@ void DrawControl(NSView* view,
        allowSignOut:(BOOL)allow {
   [self clearDraft];
   [self start:title detail:detail];
+  _showingStatus = allow;
   if (allow) {
     [self button:@"Sign out of this Mac"
           action:@selector(signOut:)
