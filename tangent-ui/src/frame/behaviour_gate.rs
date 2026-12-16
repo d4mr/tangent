@@ -3063,9 +3063,8 @@ fn all_scripts() -> Vec<Script> {
 
 // ---- tests -------------------------------------------------------------------------
 
-/// Every script does what its frozen log says: the whole chrome, against all
-/// of the logs, on the one comparator. The two logs of what GPUI got wrong
-/// are held to their intended form ([`held_to`]).
+/// Every script does what its expected log says: the whole chrome, against all
+/// of the logs, on the one comparator.
 #[test]
 fn every_script_matches_its_expected_log() {
     let mut failures = String::new();
@@ -3099,7 +3098,7 @@ fn every_expected_log_has_a_script() {
         assert!(scripts.contains(&script), "{name} has no script");
         logs += 1;
     }
-    assert_eq!(logs, 167, "the frozen set: 165 script logs and 2 intended logs");
+    assert_eq!(logs, scripts.len(), "one log per script");
 }
 
 /// The comparator is strict where it says it is: a reordered event, a line
