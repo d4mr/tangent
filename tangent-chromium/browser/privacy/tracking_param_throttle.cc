@@ -18,7 +18,6 @@
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/privacy/tracking_param_stripper.h"
 #include "tangent/common/tangent_privacy_prefs.h"
-#include "ui/base/window_open_disposition.h"
 
 namespace tangent::privacy {
 
@@ -67,12 +66,8 @@ class TrackingParamThrottle final : public content::NavigationThrottle {
       return PROCEED;
     }
 
-    content::OpenURLParams params(
-        *cleaned, handle->GetReferrer(), WindowOpenDisposition::CURRENT_TAB,
-        handle->GetPageTransition(), handle->IsRendererInitiated());
-    params.initiator_origin = handle->GetInitiatorOrigin();
-    params.has_user_gesture = handle->HasUserGesture();
-    params.should_replace_current_entry = handle->ShouldReplaceCurrentEntry();
+    auto params = content::OpenURLParams::FromNavigationHandle(handle);
+    params.url = *cleaned;
 
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
