@@ -113,7 +113,9 @@ fn ask(host: &Rc<Host>, press: LibraryPress) -> impl Fn(&mut Act) + 'static {
 /// strip has vacated, and the strip slid right over it as an opaque card.
 pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host>) -> El {
     let shift = model.lib.shift;
-    let mut card = stack().offset(shift, 0.0).width(model.strip_width).fill_height();
+    // Move the whole strip after layout. Changing its layout origin makes
+    // favourite tiles and Today rows spring toward each new position.
+    let mut card = stack().offset(0.0, 0.0).width(model.strip_width).fill_height().translate(shift, 0.0);
     if shift > 0.0 {
         // The gradient and grain stay locked to the window as the card
         // moves: a full-window fill, held still inside the sliding clip, so
@@ -1392,6 +1394,52 @@ mod tests {
     use crate::state::{DownloadRow, DownloadState};
     use secant::{Button, Input, Modifiers, scene::Prim};
     use secant_kit::chrome::PALETTES;
+
+    #[test]
+    fn closing_library_moves_favorites_saved_and_today_as_one_strip() {
+        use crate::frame::behaviour_gate::sidebar_seed;
+        use crate::frame::secant_overlay::{OverlayPaint, OverlayRoot};
+        use crate::frame::{BrowserFrame, anim::PANEL_ENTER_MS};
+
+        let (mut frame, state) = test_frame::mount(sidebar_seed);
+        let mut root = OverlayRoot::new(1.0);
+        root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
+        root.ui().set_reduced_motion(false);
+        let draw = |root: &mut OverlayRoot, frame: &BrowserFrame, now| {
+            let paint = OverlayPaint::capture(&state.borrow(), &Theme::default_dark(), &frame.root_facts());
+            let shift = paint.library.as_ref().map_or(0.0, |model| model.lib.shift);
+            let size = (paint.width, paint.height);
+            root.layout(paint, size.0, size.1, now);
+            shift
+        };
+        // Docs, Notes and Alpha in the sidebar fixture.
+        let [favorite, saved] = [0, 2].map(|i| format!("saved-{}", state.borrow().saved_tabs[i].key().uuid()));
+        let today = format!("tab-{}", state.borrow().tabs[0].key.uuid());
+        let keys = [favorite.as_str(), saved.as_str(), today.as_str(), "new-tab"];
+        draw(&mut root, &frame, 0.0);
+        let rest = keys.map(|key| root.ui().rect_of_key(key).unwrap()[0]);
+        frame.open_library(LibrarySection::Downloads);
+        state.borrow_mut().library.as_mut().unwrap().sample_at(1.0);
+        frame.drain_library_slide();
+        draw(&mut root, &frame, 1.0);
+        frame.sidebar.close_downloads_panel();
+        // Inspect the painted positions before the rows' own springs can settle.
+        for t in [0.0, 0.2, 0.5, 0.9, 1.0] {
+            state.borrow_mut().library.as_mut().unwrap().sample_at(t);
+            frame.drain_library_slide();
+            let shift = draw(&mut root, &frame, 2.0 + f64::from(t * PANEL_ENTER_MS) / 1000.0);
+            if t < 1.0 {
+                assert!(shift > 0.0);
+                assert_eq!(root.ui().rect_of_key("library").unwrap()[0], 0.0);
+            } else {
+                assert!(root.ui().rect_of_key("library").is_none());
+            }
+            for (key, x) in keys.into_iter().zip(rest) {
+                let drawn = root.ui().rect_of_key(key).unwrap()[0];
+                assert!((drawn - x - shift).abs() < 0.01, "{key} at {t}: got {drawn}, expected {}", x + shift);
+            }
+        }
+    }
 
     fn downloads() -> (Ui, Rc<Host>) {
         let (mut frame, state) = test_frame::mount(|state| {
