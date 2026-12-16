@@ -1,10 +1,15 @@
 //! Tangent's browser chrome: the C FFI surface.
 //!
+//! Tabs and spaces are process-global; each host window is a viewport with its
+//! own active tab, URL bar, and palette. The host (Chromium) drives every
+//! window over FFI: frame ticks, input events, resizes, and state pushes.
+//! Except for sync_request, functions run on the host's main (UI) thread: state
+//! is thread-local.
 //!
 //! The event JSON contract is documented in include/tangent_gpui.h.
 //!
 //! Safety contract for every `unsafe extern "C" fn` here (in lieu of
-//! per-function `# Safety` sections): call on the host UI thread only;
+//! per-function `# Safety` sections): use the thread specified in the C header;
 //! pointers must satisfy the C header contract (valid NUL-terminated strings,
 //! `count`-sized arrays, 16-byte UUID buffers, and window handles previously
 //! returned by `tangent_gpui_create_window` and not yet destroyed).
@@ -3420,9 +3425,42 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_account_service() -> u8 {
     match commands::ServicePage::Account.url().as_deref() {
-        Some("https://account.tangent.place/") => 1,
+        Some("https://sync.tangent.place/") => 1,
         Some("http://127.0.0.1:53613/") => 2,
         _ => 0,
+    }
+}
+
+/// Serial account queue only. The reply borrows the output for this call.
+/// No window handle, UI state, or event queue participates in sync.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_sync_request(
+    input: *const u8,
+    length: usize,
+    context: *mut c_void,
+    reply: extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    use std::sync::Mutex;
+    use tangent_sync_browser::Browser;
+    static ACCOUNT: Mutex<Option<Browser>> = Mutex::new(None);
+    let result = ffi_guard(
+        "sync_request",
+        || None,
+        || {
+            if input.is_null() || length > 16 << 20 {
+                return None;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(input, length) };
+            let request = serde_json::from_slice(bytes).ok()?;
+            let mut account = ACCOUNT.lock().ok()?;
+            if account.is_none() {
+                *account = Browser::new(tangent_gpui_account_service());
+            }
+            serde_json::to_vec(&account.as_mut()?.request(request)).ok()
+        },
+    );
+    if let Some(bytes) = result {
+        reply(context, bytes.as_ptr(), bytes.len());
     }
 }
 

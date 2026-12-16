@@ -1,6 +1,7 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -463,17 +464,21 @@ void TangentBrowserView::OnEventProfileRename(const base::DictValue& event) {
       !base::IsStringUTF8(*raw_name)) {
     return;
   }
+  RenameProfile(g_browser_process->profile_manager(), *profile_key, *raw_name);
+}
+
+void RenameProfile(ProfileManager* manager, const std::string& profile_key,
+                   const std::string& raw_name) {
   const std::u16string name(
-      base::TrimWhitespace(base::UTF8ToUTF16(*raw_name), base::TRIM_ALL));
+      base::TrimWhitespace(base::UTF8ToUTF16(raw_name), base::TRIM_ALL));
   if (name.empty() || name.size() > 256) {
     return;
   }
-  ProfileManager* manager = g_browser_process->profile_manager();
   if (!manager) {
     return;
   }
   for (ProfileAttributesEntry* entry : VisibleProfiles(manager)) {
-    if (entry->GetPath().BaseName().AsUTF8Unsafe() == *profile_key) {
+    if (entry->GetPath().BaseName().AsUTF8Unsafe() == profile_key) {
       entry->SetLocalProfileName(name, /*is_default_name=*/false);
       return;
     }

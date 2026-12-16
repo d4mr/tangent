@@ -112,6 +112,18 @@ pub enum ServicePage {
 
 impl ServicePage {
     pub fn url(self) -> Option<String> {
+        if self == Self::Account {
+            let origin = match option_env!("TANGENT_SYNC_ORIGIN") {
+                Some(tangent_sync_browser::SERVICE) => tangent_sync_browser::SERVICE,
+                Some(tangent_sync_browser::LAB)
+                    if cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some() =>
+                {
+                    tangent_sync_browser::LAB
+                }
+                _ => return None,
+            };
+            return Some(format!("{origin}/"));
+        }
         let base = match option_env!("TANGENT_SERVICE_ORIGIN") {
             Some("https://account.tangent.place") => "https://account.tangent.place",
             Some("http://127.0.0.1:53613") if cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some() => "http://127.0.0.1:53613",
@@ -1183,7 +1195,12 @@ mod tests {
                     url,
                     format!(
                         "{}{path}",
-                        option_env!("TANGENT_SERVICE_ORIGIN").unwrap_or_default()
+                        if page == ServicePage::Account {
+                            option_env!("TANGENT_SYNC_ORIGIN")
+                        } else {
+                            option_env!("TANGENT_SERVICE_ORIGIN")
+                        }
+                        .unwrap_or_default()
                     )
                 );
             }

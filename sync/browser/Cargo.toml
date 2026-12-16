@@ -1,0 +1,17 @@
+[package]
+name = "tangent-sync-browser"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+license = "MIT"
+
+[dependencies]
+rusqlite = "0.37"
+serde_json = "1"
+tangent-sync = { path = "../client" }
+tangent-sync-chromium = { path = "../chromium" }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[workspace]

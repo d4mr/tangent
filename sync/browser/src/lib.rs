@@ -1,0 +1,329 @@
+//! One account per browser process. The native coordinator calls this on a
+//! serial background queue. Only the Live thread touches the engine and bridge.
+mod catalog;
+mod network;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use catalog::Catalog;
+use network::{Network, VERSION};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tangent_sync::account::{Who, check_new_password};
+use tangent_sync::live::{Pace, State, When};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Session};
+
+pub const LAB: &str = "http://127.0.0.1:53613";
+pub const SERVICE: &str = "https://sync.tangent.place";
+
+pub struct Browser {
+    origin: String,
+    running: Option<Running>,
+}
+
+struct Running {
+    network: Arc<Network>,
+    live: Live,
+    catalog: Arc<Mutex<Catalog>>,
+}
+
+fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str, Error> {
+    input[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::Broken("missing field"))
+}
+
+impl Browser {
+    pub fn new(service: u8) -> Option<Self> {
+        let origin = match service {
+            1 => SERVICE,
+            2 => LAB,
+            _ => return None,
+        };
+        Some(Self {
+            origin: origin.into(),
+            running: None,
+        })
+    }
+
+    pub fn request(&mut self, input: Value) -> Value {
+        match self.handle(input) {
+            Ok(value) => value,
+            Err(error) => json!({"error": match error {
+                Error::WrongProof => "Check the password or code and try again.",
+                Error::Taken => "This email is already in use. Choose Sign In.",
+                Error::Later(_) => "The server is unavailable. Try again later.",
+                Error::SignedOut => "This device was signed out.",
+                Error::Stopped => "Update Tangent to resume syncing.",
+                Error::Full => "The account is full.",
+                Error::Local(_) => "Could not open or update the local sync database.",
+                _ => "Sync could not finish. Check your details and try again."
+            }}),
+        }
+    }
+
+    fn handle(&mut self, input: Value) -> Result<Value, Error> {
+        let op = field(&input, "op")?;
+        if op == "tick" {
+            let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+            return running.tick(input);
+        }
+        if op == "stop" {
+            if let Some(running) = self.running.take() {
+                running.live.stop(Duration::from_secs(2));
+            }
+            return Ok(json!({}));
+        }
+        if self.running.is_some() {
+            return Err(Error::Broken("stop first"));
+        }
+        let network = Arc::new(Network::new(&self.origin));
+        let account = Account::new(network.as_ref());
+        let email = input["email"].as_str().unwrap_or("");
+        let device = || {
+            serde_json::from_value::<Device>(input["device"].clone())
+                .map_err(|_| Error::Broken("bad device"))
+        };
+        let session = || {
+            serde_json::from_value::<Session>(input["session"].clone())
+                .map_err(|_| Error::Broken("bad session"))
+        };
+        match op {
+            "device" => Ok(json!({"device": Device::new("Tangent on Mac")})),
+            "code" => {
+                account.send_code(email, "sign-up", None)?;
+                Ok(json!({}))
+            }
+            "create" => {
+                let password = field(&input, "password")?;
+                if check_new_password(password).is_err() {
+                    return Ok(
+                        json!({"error":"Choose a less predictable password of at least 15 characters."}),
+                    );
+                }
+                let (session, recovery) =
+                    account.create(email, field(&input, "code")?, password, device()?)?;
+                Ok(json!({"session":session, "recovery":recovery.text().as_str()}))
+            }
+            "login" => {
+                let proofs = Proofs {
+                    password: Some(field(&input, "password")?),
+                    code: input["code"].as_str(),
+                    ..Default::default()
+                };
+                match account.sign_in(email, &proofs, device()?) {
+                    Err(Error::CodeNeeded) => Ok(json!({"needsCode":true})),
+                    result => Ok(json!({"session":result?})),
+                }
+            }
+            "revoke" => {
+                let session = session()?;
+                match account.sign_out(
+                    Some(&session),
+                    Who::Only(&[session.device.id]),
+                    email,
+                    &Proofs::default(),
+                ) {
+                    Ok(()) | Err(Error::SignedOut) => Ok(json!({})),
+                    Err(error) => Err(error),
+                }
+            }
+            "start" => {
+                let path = Path::new(field(&input, "directory")?).join("Tangent Sync");
+                std::fs::create_dir_all(&path).map_err(|e| Error::Local(e.to_string()))?;
+                let session = session()?;
+                let db = Connection::open(path.join(format!("{}.sqlite", session.account.hex())))?;
+                let mut choice = Choice::default();
+                choice
+                    .kinds
+                    .extend(["profile", "space", "setting"].map(String::from));
+                let mut engine = Engine::open(db, session, choice)?;
+                let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
+                let live = Live::start(engine, network.clone(), Pace::default());
+                self.running = Some(Running {
+                    network,
+                    live,
+                    catalog,
+                });
+                Ok(json!({}))
+            }
+            _ => Err(Error::Broken("unknown operation")),
+        }
+    }
+}
+
+impl Running {
+    fn tick(&self, input: Value) -> Result<Value, Error> {
+        let (send, receive) = mpsc::sync_channel(1);
+        let network = self.network.clone();
+        let catalog = self.catalog.clone();
+        self.live.with(When::AtOnce, move |engine| {
+            let state = network.state.lock().unwrap().clone();
+            let status = match state {
+                State::UpToDate => "Connected",
+                State::Syncing => "Connecting…",
+                State::Offline => "Offline. Sync will retry automatically.",
+                State::SignedOut => "Signed out remotely. Sign in again.",
+                State::Stopped | State::UpdateNeeded => "Update Tangent to resume syncing.",
+                State::Full => "The account is full.",
+                _ => "Sync needs attention.",
+            };
+            let result = if matches!(state, State::UpToDate | State::Syncing | State::Offline) {
+                catalog.lock().unwrap().exchange(engine, &input)
+            } else {
+                Ok(json!({}))
+            };
+            let _ = send.send(result.map(|mut value| {
+                value["status"] = json!(status);
+                value
+            }));
+        });
+        receive
+            .recv_timeout(Duration::from_secs(25))
+            .map_err(|_| Error::Later(None))?
+    }
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+#[path = "../../client/tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::http::Server;
+    use std::time::Instant;
+
+    const EMAIL: &str = "alice@example.com";
+    const PASSWORD: &str = "sample long password for local tests";
+    const PREF: &str = "enable_do_not_track";
+
+    fn call(b: &mut Browser, input: Value) -> Value {
+        let output = b.request(input);
+        assert!(output["error"].is_null(), "{}", output["error"]);
+        output
+    }
+
+    fn until(mut condition: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < Duration::from_secs(18), "sync timed out");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
+    #[test]
+    #[ignore = "starts the local sync Worker"]
+    fn two_devices() {
+        let server = Server::start();
+        let browser = || Browser {
+            origin: server.url.clone(),
+            running: None,
+        };
+        let (mut a, mut b) = (browser(), browser());
+        let device = call(&mut a, json!({"op":"device"}));
+        call(&mut a, json!({"op":"code","email":EMAIL}));
+        let created = call(
+            &mut a,
+            json!({"op":"create","email":EMAIL,"password":PASSWORD,"code":server.code(EMAIL),"device":device["device"]}),
+        );
+        assert!(
+            tangent_sync::crypto::RecoveryKey::read(created["recovery"].as_str().unwrap())
+                .is_some()
+        );
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let start_a = json!({"op":"start","session":created["session"],"directory":root.join("a")});
+        call(&mut a, start_a.clone());
+        let (home, work, space) = (
+            tangent_sync::new_id(),
+            tangent_sync::new_id(),
+            tangent_sync::new_id(),
+        );
+        let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
+            "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
+        let settled = |browser: &mut Browser, facts: &Value| {
+            let r = call(browser, facts.clone());
+            r["status"] == "Connected" && r["actions"] == json!([]) && r["order"] == json!([space])
+        };
+        until(|| settled(&mut a, &first));
+        call(&mut a, json!({"op":"stop"}));
+        call(&mut a, start_a);
+        until(|| settled(&mut a, &first));
+        let device = call(&mut b, json!({"op":"device"}));
+        let mut login =
+            json!({"op":"login","email":EMAIL,"password":PASSWORD,"device":device["device"]});
+        assert_eq!(call(&mut b, login.clone())["needsCode"], true);
+        login["code"] = json!(server.code(EMAIL));
+        let signed = call(&mut b, login);
+        call(
+            &mut b,
+            json!({"op":"start","session":signed["session"],"directory":root.join("b")}),
+        );
+        let local = tangent_sync::new_id();
+        let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
+        // Model a failed native write. The same change must still be pending.
+        for _ in 0..2 {
+            until(|| {
+                call(&mut b, second.clone())["actions"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v["value"]["title"] == "Work"))
+            });
+        }
+        second["profile"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([work, {"title":"Work"}]));
+        second["prefs"][&work] = json!({PREF:false});
+        until(|| {
+            let reply = call(&mut b, second.clone());
+            for action in reply["actions"].as_array().into_iter().flatten() {
+                match action["part"].as_str().unwrap() {
+                    "space" => {
+                        assert_eq!(action["value"]["profile"], local);
+                        second["space"] = json!([[space, action["value"]]]);
+                    }
+                    "setting" => {
+                        assert_eq!(action["id"], local);
+                        second["prefs"][&local][PREF] = action["value"].clone();
+                    }
+                    _ => panic!("unexpected action"),
+                }
+            }
+            second["prefs"][&local][PREF] == true && second["space"][0][1]["title"] == "School"
+        });
+        until(|| settled(&mut b, &second));
+        second["space"][0][1]["title"] = json!("Books");
+        second["prefs"][&local][PREF] = json!(false);
+        call(&mut b, second.clone());
+        until(|| {
+            let reply = call(&mut a, first.clone());
+            for action in reply["actions"].as_array().into_iter().flatten() {
+                if action["part"] == "space" {
+                    first["space"][0][1] = action["value"].clone();
+                }
+                if action["part"] == "setting" {
+                    assert_eq!(action["id"], home);
+                    first["prefs"][&home][PREF] = action["value"].clone();
+                }
+            }
+            first["space"][0][1]["title"] == "Books" && first["prefs"][&home][PREF] == false
+        });
+        assert_eq!(first["prefs"][&work][PREF], false);
+        call(&mut b, json!({"op":"stop"}));
+        call(
+            &mut b,
+            json!({"op":"revoke","session":signed["session"],"email":EMAIL}),
+        );
+        let session = serde_json::from_value(signed["session"].clone()).unwrap();
+        assert!(matches!(
+            Account::new(&server).info(&session),
+            Err(Error::SignedOut)
+        ));
+        call(&mut a, json!({"op":"stop"}));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

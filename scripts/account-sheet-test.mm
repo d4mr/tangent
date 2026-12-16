@@ -18,10 +18,16 @@
 }
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
-        passphrase:(NSString*)secret {
+        password:(NSString*)secret {
   assert([email isEqual:@"demo@example.test"]);
-  assert([code isEqual:@"01234567"]);
-  assert([secret isEqual:@"sample passphrase only"]);
+  assert([code isEqual:@"012345"]);
+  assert([secret isEqual:@"sample password only"]);
+  self.enables++;
+}
+- (void)login:(NSString*)email password:(NSString*)password code:(NSString*)code {
+  assert([email isEqual:@"demo@example.test"]);
+  assert([password isEqual:@"sample password only"]);
+  assert(!code || [code isEqual:@"012345"]);
   self.enables++;
 }
 - (void)signOut {
@@ -115,22 +121,22 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(field(@"first").enabled &&
          [field(@"first").stringValue containsString:@"demo@"]);
   press(@"primary");
-  [panel showCode:@"01234567"];
+  [panel showCode:@"012345"];
   assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
   assert(([panel valueForKey:@"preview"] != nil) == lab);
   Capture(panel, directory, lab ? @"labcode" : @"code");
   press(@"back");
   assert([field(@"first").stringValue isEqual:@"demo@example.test"]);
   press(@"primary");
-  [panel showCode:@"01234567"];
-  field(@"first").stringValue = @"1234567a";
+  [panel showCode:@"012345"];
+  field(@"first").stringValue = @"12345a";
   press(@"primary");
   assert(field(@"error").stringValue.length && !host.enables);
-  field(@"first").stringValue = @"01234567";
+  field(@"first").stringValue = @"012345";
   press(@"primary");
   assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
   assert([field(@"confirm") isKindOfClass:NSSecureTextField.class]);
-  Capture(panel, directory, @"passphrase");
+  Capture(panel, directory, @"password");
   field(@"first").stringValue = @"short";
   press(@"primary");
   assert(!host.enables && field(@"error").stringValue.length);
@@ -140,7 +146,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(field(@"confirm").currentEditor);
   assert(!((TangentAccountWell*)field(@"first").superview).focused);
   assert(((TangentAccountWell*)field(@"confirm").superview).focused);
-  field(@"first").stringValue = @"sample passphrase only";
+  field(@"first").stringValue = @"sample password only";
   field(@"confirm").stringValue = @"a different test value";
   press(@"primary");
   assert(!host.enables && field(@"error").stringValue.length);
@@ -148,10 +154,10 @@ static void Exercise(NSString* directory, BOOL lab) {
   NSTextField* old = field(@"first");
   press(@"back");
   assert(!old.stringValue.length && ![panel valueForKey:@"code"]);
-  field(@"first").stringValue = @"01234567";
+  field(@"first").stringValue = @"012345";
   press(@"primary");
-  field(@"first").stringValue = @"sample passphrase only";
-  field(@"confirm").stringValue = @"sample passphrase only";
+  field(@"first").stringValue = @"sample password only";
+  field(@"confirm").stringValue = @"sample password only";
   press(@"primary");
   assert(host.enables == 1 && !field(@"first").stringValue.length &&
          !field(@"confirm").stringValue.length);
@@ -201,7 +207,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   Capture(panel, directory, @"signedout");
   [panel showEmail];
   [panel showCode:nil];
-  field(@"first").stringValue = @"01234567";
+  field(@"first").stringValue = @"012345";
   press(@"primary");
   field(@"first").stringValue = @"never submit this draft";
   assert([panel control:field(@"first")
@@ -209,6 +215,15 @@ static void Exercise(NSString* directory, BOOL lab) {
       doCommandBySelector:@selector(cancelOperation:)]);
   assert(![panel valueForKey:@"code"] && !field(@"first").stringValue.length);
   assert(host.enables == 1);
+  [panel showEmail];
+  press(@"back");
+  field(@"first").stringValue = @"sample password only";
+  press(@"primary");
+  assert(host.enables == 2);
+  [panel showCode:nil];
+  field(@"first").stringValue = @"012345";
+  press(@"primary");
+  assert(host.enables == 3 && ![panel valueForKey:@"password"]);
   [panel resignKeyWindow];
 }
 

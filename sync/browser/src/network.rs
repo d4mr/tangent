@@ -1,0 +1,162 @@
+//! One pinned origin. HTTP and socket handshakes never follow redirects.
+use std::io::ErrorKind;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tangent_sync::live::{Line, News, Socket, State};
+use tangent_sync::wire::{Answer, NoAnswer};
+use tangent_sync::{Host, Transport};
+use tungstenite::{Message, client::IntoClientRequest};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+pub const VERSION: &str = include_str!("../../../TANGENT_VERSION");
+
+pub struct Network {
+    origin: String,
+    agent: ureq::Agent,
+    pub state: Mutex<State>,
+}
+
+impl Network {
+    pub fn new(origin: &str) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            origin: origin.into(),
+            agent,
+            state: Mutex::new(State::Syncing),
+        }
+    }
+}
+
+impl Transport for Network {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        credential: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Result<Answer, NoAnswer> {
+        let url = format!("{}{path}", self.origin);
+        let app = format!("Tangent/{}", VERSION.trim());
+        let auth = credential.map(|c| format!("Bearer {c}"));
+        let result = match method {
+            "GET" => auth
+                .iter()
+                .fold(self.agent.get(url).header("Sync-App", &app), |r, a| {
+                    r.header("Authorization", a)
+                })
+                .call(),
+            "POST" => auth
+                .iter()
+                .fold(self.agent.post(url).header("Sync-App", &app), |r, a| {
+                    r.header("Authorization", a)
+                })
+                .content_type("application/json")
+                .send(body.unwrap_or(b"{}")),
+            _ => return Err(NoAnswer),
+        };
+        let mut response = result.map_err(|_| NoAnswer)?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(16 << 20)
+            .read_to_vec()
+            .map_err(|_| NoAnswer)?;
+        Ok(Answer {
+            status: response.status().as_u16(),
+            body,
+        })
+    }
+}
+
+struct Wire(mpsc::SyncSender<String>);
+impl Socket for Wire {
+    fn send(&mut self, text: &str) {
+        let _ = self.0.try_send(text.into());
+    }
+}
+
+fn pump(
+    url: String,
+    credential: String,
+    line: &Line,
+    outgoing: mpsc::Receiver<String>,
+) -> Option<()> {
+    let mut request = url.into_client_request().ok()?;
+    let host = request.uri().host()?;
+    let port = request.uri().port_u16().unwrap_or(443);
+    let stream = (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .take(4)
+        .find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())?;
+    stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+    let timer = stream.try_clone().ok()?;
+    let protocols = format!("tangent-sync-1, {credential}");
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", protocols.parse().ok()?);
+    let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(2 << 20));
+    let (mut ws, reply) =
+        tungstenite::client_tls_with_config(request, stream, Some(config), None).ok()?;
+    if reply.headers().get("Sec-WebSocket-Protocol")? != "tangent-sync-1" {
+        return None;
+    }
+    timer
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .ok()?;
+    line.opened();
+    loop {
+        match outgoing.try_recv() {
+            Ok(text) => ws.send(Message::text(text)).ok()?,
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        match ws.read() {
+            Ok(Message::Text(text)) => line.received(text.as_bytes().to_vec()),
+            Ok(Message::Close(_)) => return None,
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+impl Host for Network {
+    fn now(&self) -> i64 {
+        now()
+    }
+
+    fn connect(&self, credential: &str, line: Line) -> Box<dyn Socket> {
+        let (send, receive) = mpsc::sync_channel(1);
+        let url = format!("{}/v1/socket", self.origin.replacen("http", "ws", 1));
+        let credential = credential.to_owned();
+        std::thread::spawn(move || {
+            pump(url, credential, &line, receive);
+            line.closed();
+        });
+        Box::new(Wire(send))
+    }
+
+    fn tell(&self, news: News) {
+        if let News::State(state) = news {
+            *self.state.lock().unwrap() = state;
+        }
+    }
+}

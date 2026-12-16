@@ -14,6 +14,7 @@
 
 class PrefService;
 class Profile;
+class ProfileManager;
 
 namespace tangent {
 
@@ -25,6 +26,10 @@ inline bool IsProfileId(const base::FilePath& name) {
 base::FilePath InitialProfileDirectory();
 base::FilePath LastUsedProfileDirectory(const PrefService& local_state);
 bool ProfileDeletionPending(const base::FilePath& path);
+
+// Both the profile sheet and sync target a visible profile by permanent ID.
+void RenameProfile(ProfileManager* manager, const std::string& profile_key,
+                   const std::string& raw_name);
 
 enum class ProfileError { kInvalidInput, kDeletionPending, kLoadFailed };
 using ProfileResult = base::expected<Profile*, ProfileError>;

@@ -1,10 +1,515 @@
 // Copyright 2026 The Tangent Authors
 #import "tangent/browser/sync/tangent_account_mac.h"
+
 #import <AppKit/AppKit.h>
+#import <Security/Security.h>
+
+#include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/uuid.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "components/prefs/pref_service.h"
+#include "components/sync/base/command_line_switches.h"
+#include "components/sync/service/sync_prefs.h"
+#include "tangent/browser/profile_directory.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
+
+#include "tangent/browser/sync/tangent_account_sheet_mac.inc"
+
+namespace {
+bool Text(id value) {
+  return [value isKindOfClass:NSString.class] && [value length] > 0;
+}
+
+bool UUID(id value) {
+  return Text(value) &&
+         base::Uuid::ParseLowercase(base::SysNSStringToUTF8(value)).is_valid();
+}
+
+// Run Security.framework operations off the UI thread, including verification.
+OSStatus Read(NSDictionary* key, NSData** result) {
+  NSMutableDictionary* query = [key mutableCopy];
+  query[(__bridge id)kSecReturnData] = @YES;
+  CFTypeRef data = nullptr;
+  OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &data);
+  *result = CFBridgingRelease(data);
+  return status;
+}
+
+bool Store(NSDictionary* key, NSDictionary* record) {
+  NSData* bytes = [NSJSONSerialization dataWithJSONObject:record
+                                                  options:0
+                                                    error:nil];
+  if (!bytes)
+    return false;
+  NSDictionary* changes = @{(__bridge id)kSecValueData : bytes};
+  OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)key,
+                                  (__bridge CFDictionaryRef)changes);
+  if (status == errSecItemNotFound) {
+    NSMutableDictionary* item = [key mutableCopy];
+    [item addEntriesFromDictionary:changes];
+    item[(__bridge id)kSecAttrAccessible] =
+        (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+    status = SecItemAdd((__bridge CFDictionaryRef)item, nullptr);
+  }
+  NSData* receipt = nil;
+  return status == errSecSuccess && Read(key, &receipt) == errSecSuccess &&
+         [bytes isEqualToData:receipt];
+}
+
+NSDictionary* Request(NSDictionary* input) {
+  NSData* data = [NSJSONSerialization dataWithJSONObject:input
+                                                 options:0
+                                                   error:nil];
+  NSMutableData* output = [NSMutableData data];
+  if (data) {
+    tangent::gpui_bridge_internal::g_api.sync_request(
+        static_cast<const uint8_t*>(data.bytes), data.length,
+        (__bridge void*)output,
+        [](void* context, const uint8_t* bytes, size_t count) {
+          [(__bridge NSMutableData*)context appendBytes:bytes length:count];
+        });
+  }
+  id result = output.length ? [NSJSONSerialization JSONObjectWithData:output
+                                                              options:0
+                                                                error:nil]
+                            : nil;
+  return [result isKindOfClass:NSDictionary.class]
+             ? result
+             : @{@"error" : @"Tangent couldn’t reach the sync engine."};
+}
+
+// Only the serial account queue reads or writes this secret. The lab never
+// reads a real Keychain item or persists a token.
+NSDictionary* ReadAccount(NSDictionary* key) {
+  if (!key)
+    return @{};
+  NSData* bytes = nil;
+  OSStatus status = Read(key, &bytes);
+  if (status == errSecItemNotFound)
+    return @{};
+  if (status != errSecSuccess || !bytes.length)
+    return nil;
+  id record = [NSJSONSerialization JSONObjectWithData:bytes
+                                              options:0
+                                                error:nil];
+  if (![record isKindOfClass:NSDictionary.class] ||
+      ![record[@"device"] isKindOfClass:NSDictionary.class] ||
+      !Text(record[@"account"]) ||
+      (record[@"session"] &&
+       (![record[@"session"] isKindOfClass:NSDictionary.class] ||
+        ![record[@"session"][@"account"] isEqual:record[@"account"]] ||
+        !Text(record[@"email"]))))
+    return nil;
+  return record;
+}
+}  // namespace
+
+#include "tangent/browser/sync/browser_models_mac.inc"
+
+namespace {
+// Load regular profiles one at a time without creating a browser or a tab.
+// Release the pin before Chromium retires a profile or its manager.
+class SyncProfiles : public ProfileManagerObserver {
+ public:
+  bool Ready() {
+    auto* manager = Manager();
+    if (!manager || loading_)
+      return false;
+    if (!observation_.IsObserving())
+      observation_.Observe(manager);
+    for (auto* entry : VisibleProfiles(manager)) {
+      const auto path = entry->GetPath();
+      auto* profile = manager->GetProfileByPath(path);
+      if (!profile) {
+        loading_ = true;
+        manager->LoadProfileByPath(
+            path, false,
+            base::BindOnce(&SyncProfiles::Loaded, weak_factory_.GetWeakPtr(),
+                           path));
+        return false;
+      }
+      if (!pins_.contains(path))
+        Pin(profile);
+    }
+    return true;
+  }
+  void Clear() {
+    weak_factory_.InvalidateWeakPtrs();
+    loading_ = false;
+    observation_.Reset();
+    pins_.clear();
+  }
+  void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    pins_.erase(profile->GetPath());
+  }
+  void OnProfileManagerDestroying() override { Clear(); }
+
+ private:
+  void Pin(Profile* profile) {
+    if (profile->IsRegularProfile() && !profile->IsOffTheRecord() &&
+        !tangent::ProfileDeletionPending(profile->GetPath())) {
+      if (auto pin = ScopedProfileKeepAlive::TryAcquire(
+              profile, ProfileKeepAliveOrigin::kAppWindow))
+        pins_[profile->GetPath()] = std::move(pin);
+    }
+  }
+  void Loaded(base::FilePath path, Profile* profile) {
+    loading_ = false;
+    if (Manager() && profile && profile->GetPath() == path)
+      Pin(profile);
+  }
+  bool loading_ = false;
+  std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>> pins_;
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{
+      this};
+  base::WeakPtrFactory<SyncProfiles> weak_factory_{this};
+};
+
+enum class Phase {
+  kRestoring,
+  kIdle,
+  kSigningIn,
+  kRunning,
+  kStopping,
+  kPaused
+};
+}  // namespace
+
+@interface TangentAccount : NSObject <TangentAccountActions>
+@property(nonatomic, strong) TangentAccountSheet* sheet;
+@property(nonatomic) BOOL lab;
+- (void)restore:(NSString*)directory;
+- (void)present;
+@end
+
+@implementation TangentAccount {
+  dispatch_queue_t _queue;
+  NSString* _directory;
+  NSDictionary* _key;
+  NSDictionary* _record;
+  NSString* _status;
+  NSString* _recovery;
+  Phase _phase;
+  NSTimer* _timer;
+  NSUInteger _generation;
+  SyncProfiles _profiles;
+}
+@synthesize sheet = _sheet;
+@synthesize lab = _lab;
+
+// Capture the parent once. A reply must never follow the key window to
+// another browser or populate a subsequently opened draft.
+- (void)openSheet:(void (^)(void))prepare {
+  NSWindow* parent = NSApp.keyWindow ?: NSApp.mainWindow;
+  if (!parent || parent.attachedSheet || parent.sheetParent || self.sheet)
+    return;
+  TangentAccountSheet* sheet =
+      [[TangentAccountSheet alloc] initWithActions:self lab:self.lab];
+  self.sheet = sheet;
+  prepare();
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(parentClosing:)
+                                             name:NSWindowWillCloseNotification
+                                           object:parent];
+  __weak NSWindow* owner = parent;
+  [parent beginSheet:sheet
+      completionHandler:^(NSModalResponse) {
+        [NSNotificationCenter.defaultCenter
+            removeObserver:self
+                      name:NSWindowWillCloseNotification
+                    object:owner];
+        [sheet clearDraft];
+        if (self.sheet == sheet)
+          self.sheet = nil;
+      }];
+}
+
+- (void)parentClosing:(NSNotification*)notification {
+  NSWindow* parent = notification.object;
+  TangentAccountSheet* sheet = self.sheet;
+  if (sheet && sheet.sheetParent == parent) {
+    [sheet clearDraft];
+    [parent endSheet:sheet];
+  }
+}
+
+- (void)showStatus {
+  if (_recovery) {
+    [self.sheet
+         showMessage:@"Save your recovery key"
+              detail:[NSString
+                         stringWithFormat:
+                             @"Keep this key somewhere safe. It can help you "
+                             @"regain access to your account.\n\n%@\n\n%@",
+                             _recovery, _status]
+        allowSignOut:NO];
+    if (self.sheet)
+      _recovery = nil;
+  } else if (_phase == Phase::kIdle) {
+    [self.sheet showEmail];
+  } else {
+    [self.sheet showMessage:@"Tangent Sync"
+                     detail:_status ?: @"Connecting…"
+               allowSignOut:_record[@"session"] && _phase != Phase::kStopping];
+  }
+}
+
+- (void)present {
+  [self openSheet:^{
+    [self showStatus];
+  }];
+}
+
+- (void)restore:(NSString*)directory {
+  _directory = directory;
+  _queue = dispatch_queue_create("place.tangent.sync", DISPATCH_QUEUE_SERIAL);
+  if (!self.lab) {
+    _key = @{
+      (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+      (__bridge id)kSecAttrService : @"Tangent Sync Protocol v1",
+      (__bridge id)kSecAttrAccount : directory,
+      (__bridge id)kSecAttrSynchronizable : @NO,
+    };
+  }
+  dispatch_async(_queue, ^{
+    NSDictionary* record = ReadAccount(self->_key);
+    if (record && !record[@"device"])
+      record = Request(@{@"op" : @"device"});
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self->_record = record;
+      if (!record[@"device"]) {
+        self->_phase = Phase::kPaused;
+        self->_status =
+            @"Couldn’t read the session. Unlock Keychain and restart Tangent.";
+      } else if (record[@"session"]) {
+        [self start];
+        return;
+      } else {
+        self->_phase = Phase::kIdle;
+      }
+      [self showStatus];
+    });
+  });
+}
+
+- (void)sendCode:(NSString*)email {
+  TangentAccountSheet* sheet = self.sheet;
+  dispatch_async(_queue, ^{
+    NSDictionary* result = Request(@{@"op" : @"code", @"email" : email});
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (sheet != self.sheet)
+        return;
+      if (result[@"error"])
+        [sheet showError:result[@"error"]];
+      else
+        [sheet showCode:nil];
+    });
+  });
+}
+
+- (void)authenticate:(NSString*)operation
+               email:(NSString*)email
+            password:(NSString*)password
+                code:(NSString*)code {
+  if (_phase != Phase::kIdle)
+    return;
+  _phase = Phase::kSigningIn;
+  _status = @"Signing in…";
+  TangentAccountSheet* sheet = self.sheet;
+  NSDictionary* previous = _record;
+  dispatch_async(_queue, ^{
+    NSDictionary* result = Request(@{
+      @"op" : operation,
+      @"email" : email,
+      @"password" : password,
+      @"code" : code ?: NSNull.null,
+      @"device" : previous[@"device"]
+    });
+    NSDictionary* session = result[@"session"];
+    NSString* error = result[@"error"];
+    NSDictionary* next = nil;
+    if (session) {
+      if (previous[@"account"] &&
+          ![previous[@"account"] isEqual:session[@"account"]]) {
+        error = @"These profiles belong to another account. Use a separate "
+                @"browser data directory.";
+      } else {
+        next = @{
+          @"session" : session,
+          @"email" : email,
+          @"account" : session[@"account"],
+          @"device" : session[@"device"]
+        };
+        if (self->_key && !Store(self->_key, next)) {
+          next = nil;
+          error = @"Couldn’t save the session in Keychain. Sync is off.";
+        }
+      }
+      if (!next)
+        Request(@{@"op" : @"revoke", @"session" : session, @"email" : email});
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self->_recovery = result[@"recovery"];
+      if (next) {
+        self->_record = next;
+        [self start];
+        return;
+      }
+      self->_phase = Phase::kIdle;
+      self->_status = error;
+      if (self->_recovery)
+        [self showStatus];
+      else if (self.sheet == sheet && [result[@"needsCode"] boolValue])
+        [sheet showCode:nil];
+      else if (self.sheet == sheet) {
+        [sheet showEmail];
+        [sheet showError:error];
+      } else {
+        [self showStatus];
+      }
+    });
+  });
+}
+
+- (void)enableSync:(NSString*)email
+              code:(NSString*)code
+          password:(NSString*)password {
+  [self authenticate:@"create" email:email password:password code:code];
+}
+
+- (void)login:(NSString*)email
+     password:(NSString*)password
+         code:(NSString*)code {
+  [self authenticate:@"login" email:email password:password code:code];
+}
+
+- (void)start {
+  _phase = Phase::kRestoring;
+  _status = @"Connecting…";
+  NSDictionary* request = @{
+    @"op" : @"start",
+    @"directory" : _directory,
+    @"session" : _record[@"session"]
+  };
+  NSUInteger generation = ++_generation;
+  dispatch_async(_queue, ^{
+    NSDictionary* result = Request(request);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != self->_generation)
+        return;
+      self->_phase = result[@"error"] ? Phase::kPaused : Phase::kRunning;
+      self->_status = result[@"error"] ?: @"Connecting…";
+      [self showStatus];
+      [self tick];
+    });
+  });
+}
+
+- (void)schedule {
+  if (_phase == Phase::kRunning)
+    _timer = [NSTimer scheduledTimerWithTimeInterval:1
+                                              target:self
+                                            selector:@selector(timerFired:)
+                                            userInfo:nil
+                                             repeats:NO];
+}
+- (void)timerFired:(NSTimer*)timer {
+  if (_timer == timer)
+    [self tick];
+}
+- (void)tick {
+  if (_phase != Phase::kRunning)
+    return;
+  NSDictionary* facts = _profiles.Ready() ? Snapshot() : nil;
+  if (!facts) {
+    _status = @"Waiting for eligible profiles.";
+    [self schedule];
+    return;
+  }
+  NSUInteger generation = _generation;
+  dispatch_async(_queue, ^{
+    NSDictionary* result = Request(facts);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != self->_generation)
+        return;
+      self->_status = result[@"error"] ?: result[@"status"];
+      if ([result[@"deferred"] boolValue])
+        self->_status = @"Some remote changes are waiting for review.";
+      Apply(facts, result);
+      [self schedule];
+    });
+  });
+}
+
+- (void)signOut {
+  if (!_record[@"session"] || _phase == Phase::kStopping)
+    return;
+  ++_generation;
+  _phase = Phase::kStopping;
+  [_timer invalidate];
+  _profiles.Clear();
+  NSDictionary* record = _record;
+  dispatch_async(_queue, ^{
+    Request(@{@"op" : @"stop"});
+    NSDictionary* result = Request(@{
+      @"op" : @"revoke",
+      @"session" : record[@"session"],
+      @"email" : record[@"email"]
+    });
+    NSDictionary* remaining =
+        @{@"device" : record[@"device"], @"account" : record[@"account"]};
+    NSString* error = result[@"error"];
+    if (!error && self->_key && !Store(self->_key, remaining))
+      error = @"Couldn’t clear the session from Keychain. Retry sign-out.";
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self->_phase = Phase::kPaused;
+      if (!error)
+        self->_record = remaining;
+      self->_status = error
+                          ?: @"Signed out. Your local data stays on this Mac. "
+                             @"Restart Tangent to sign in again.";
+      [self showStatus];
+    });
+  });
+}
+@end
 
 namespace tangent::account {
-void Start(uint8_t) {}
+namespace {
+TangentAccount* coordinator;
+}
+
+void Start(uint8_t service) {
+  const auto* cmd = base::CommandLine::ForCurrentProcess();
+  if (coordinator || !Manager() || cmd->HasSwitch(syncer::kDisableSync) ||
+      cmd->HasSwitch(syncer::kSyncServiceURL))
+    return;
+  bool lab = false;
+#if !defined(OFFICIAL_BUILD)
+  lab = service == 2 && cmd->HasSwitch("tangent-sync-lab") &&
+        !cmd->GetSwitchValuePath("user-data-dir").empty();
+#endif
+  if (service != 1 && !lab)
+    return;
+  coordinator = [TangentAccount new];
+  coordinator.lab = lab;
+  [coordinator restore:SysUTF8ToNSString(Manager()->user_data_dir().value())];
+}
+
 void Present() {
+  if (coordinator) {
+    [coordinator present];
+    return;
+  }
   NSAlert* alert = [NSAlert new];
   alert.messageText = @"This build has no active account service.";
   if (NSApp.keyWindow)

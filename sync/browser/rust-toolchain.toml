@@ -1,0 +1,5 @@
+# The one toolchain Tangent's Rust builds with. scripts/build-ui.sh resolves
+# cargo and rustc through it.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"

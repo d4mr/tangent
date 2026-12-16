@@ -7,7 +7,8 @@
 - (void)sendCode:(NSString*)email;
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
-        passphrase:(NSString*)secret;
+        password:(NSString*)secret;
+- (void)login:(NSString*)email password:(NSString*)password code:(NSString*)code;
 - (void)signOut;
 @end
 
@@ -224,6 +225,7 @@ void DrawControl(NSView* view,
   CGFloat _y;
   NSString* _email;
   NSString* _code;
+  NSString* _password;
   NSString* _preview;
   NSTextField* _first;
   NSTextField* _confirm;
@@ -262,6 +264,7 @@ void DrawControl(NSView* view,
   _first.stringValue = @"";
   _confirm.stringValue = @"";
   _code = nil;
+  _password = nil;
   _preview = nil;
 }
 
@@ -386,7 +389,7 @@ void DrawControl(NSView* view,
 - (void)finish:(NSString*)title action:(SEL)action back:(NSString*)back {
   if (_first) {
     NSInteger step =
-        action == @selector(send:) ? 1 : (action == @selector(next:) ? 2 : 3);
+        action == @selector(send:) ? 1 : (action == @selector(login:) || (action == @selector(next:) && !_password) ? 2 : 3);
     NSTextField* progress = [NSTextField
         labelWithString:[NSString stringWithFormat:@"%ld of 3", (long)step]];
     progress.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
@@ -421,9 +424,9 @@ void DrawControl(NSView* view,
 
 - (void)showEmail {
   [self clearDraft];
-  [self start:@"Sign in to Tangent"
-       detail:@"Sync bookmarks, settings and autofill from your main profile. "
-              @"Passwords and passkeys stay on this Mac."];
+  [self start:@"Tangent Sync"
+       detail:@"Share profiles, spaces and selected browser settings between "
+              @"your devices. Passwords, cookies and browsing history stay here."];
   _first = [self field:@"Email address"
            placeholder:@"you@example.com"
                 secure:NO];
@@ -433,12 +436,31 @@ void DrawControl(NSView* view,
   _y += 12;
   [self text:_lab
                  ? @"Local test only. Use a disposable profile and sample data."
-                 : @"Sync is optional. macOS Keychain saves your session and "
-                   @"sync passphrase."
+                 : @"Your data is encrypted on this Mac. Keychain saves your session."
         size:13
       weight:NSFontWeightRegular
        muted:YES];
-  [self finish:@"Send email code" action:@selector(send:) back:nil];
+  [self finish:@"Create account" action:@selector(send:) back:@"Sign in instead"];
+  _back.action = @selector(existing:);
+}
+
+- (void)existing:(id)sender {
+  if (![self readEmail])
+    return;
+  [self start:@"Sign in" detail:_email];
+  _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
+  [self finish:@"Sign in" action:@selector(login:) back:@"Back"];
+}
+
+- (void)login:(id)sender {
+  if (!_first.stringValue.length)
+    return;
+  _password = [_first.stringValue copy];
+  _first.stringValue = @"";
+  _committing = YES;
+  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
+  _primary.title = @"Signing in…";
+  [_actions login:_email password:_password code:nil];
 }
 
 - (void)showCode:(NSString*)preview {
@@ -448,9 +470,9 @@ void DrawControl(NSView* view,
        detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
                        : [NSString stringWithFormat:
                                        @"We sent a code to %@. Enter it within "
-                                       @"five minutes.",
+                                       @"the time shown in the email.",
                                        _email]];
-  _first = [self field:@"Sign-in code" placeholder:@"8 digits" secure:YES];
+  _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
   _first.font = [NSFont monospacedDigitSystemFontOfSize:16
@@ -460,22 +482,13 @@ void DrawControl(NSView* view,
           back:@"Change email or resend"];
 }
 
-- (void)showPassphrase {
-  [self start:@"Protect your data"
-       detail:@"Use the same passphrase on every Mac. New to sync? Choose at "
-              @"least 16 characters."];
-  _first = [self field:@"Sync passphrase"
-           placeholder:@"At least 16 characters"
-                secure:YES];
+- (void)showPassword {
+  [self start:@"Create a password"
+       detail:@"Use at least 15 characters. You’ll also get a recovery key."];
+  _first = [self field:@"Password" placeholder:@"At least 15 characters" secure:YES];
   _y += 13;
-  _confirm = [self field:@"Confirm passphrase"
-             placeholder:@"Enter it again"
-                  secure:YES];
+  _confirm = [self field:@"Confirm password" placeholder:@"Enter it again" secure:YES];
   _y += 14;
-  [self text:@"Keep a copy. You can’t reset this passphrase by email."
-        size:13
-      weight:NSFontWeightMedium
-       muted:NO];
   [self finish:@"Turn on sync" action:@selector(enable:) back:@"Back to code"];
 }
 
@@ -506,7 +519,8 @@ void DrawControl(NSView* view,
 - (void)showError:(NSString*)message {
   if (_primary.action == @selector(send:)) {
     _primary.enabled = YES;
-    _primary.title = @"Send email code";
+    _primary.title = @"Create account";
+    _back.enabled = YES;
     _first.enabled = YES;
   }
   _error.stringValue = message;
@@ -515,7 +529,7 @@ void DrawControl(NSView* view,
                                   NSAccessibilityValueChangedNotification);
 }
 
-- (void)send:(id)sender {
+- (BOOL)readEmail {
   _email = [_first.stringValue
       stringByTrimmingCharactersInSet:NSCharacterSet
                                           .whitespaceAndNewlineCharacterSet];
@@ -526,8 +540,15 @@ void DrawControl(NSView* view,
                                           .whitespaceAndNewlineCharacterSet]
               .location != NSNotFound) {
     [self showError:@"Enter a valid email address."];
-    return;
+    return NO;
   }
+  return YES;
+}
+
+- (void)send:(id)sender {
+  if (![self readEmail])
+    return;
+  _back.enabled = NO;
   _error.stringValue = @"";
   _first.enabled = NO;
   _primary.enabled = NO;
@@ -539,27 +560,36 @@ void DrawControl(NSView* view,
   NSString* code = [_first.stringValue
       stringByTrimmingCharactersInSet:NSCharacterSet
                                           .whitespaceAndNewlineCharacterSet];
-  if (code.length != 8 ||
+  if (code.length != 6 ||
       [code
           rangeOfCharacterFromSet:
               [NSCharacterSet characterSetWithCharactersInString:@"0123456789"]
                   .invertedSet]
               .location != NSNotFound) {
-    [self showError:@"Enter all eight digits."];
+    [self showError:@"Enter all six digits."];
     return;
   }
   _code = [code copy];
-  [self showPassphrase];
+  if (_password) {
+    NSString* password = _password;
+    [self clearDraft];
+    _committing = YES;
+    _primary.enabled = _closeButton.enabled = _back.enabled = NO;
+    _primary.title = @"Signing in…";
+    [_actions login:_email password:password code:code];
+  } else {
+    [self showPassword];
+  }
 }
 
 - (void)enable:(id)sender {
   NSString* secret = [_first.stringValue copy];
-  if (secret.length < 16 || secret.length > 1024) {
-    [self showError:@"Use between 16 and 1,024 characters."];
+  if (secret.length < 15 || secret.length > 1024) {
+    [self showError:@"Use between 15 and 1,024 characters."];
     return;
   }
   if (![secret isEqual:_confirm.stringValue]) {
-    [self showError:@"The passphrases don’t match. Try again."];
+    [self showError:@"The passwords don’t match. Try again."];
     [self makeFirstResponder:_confirm];
     return;
   }
@@ -569,7 +599,7 @@ void DrawControl(NSView* view,
   NSString* code = _code;
   [self clearDraft];
   _first.enabled = _confirm.enabled = NO;
-  [_actions enableSync:_email code:code passphrase:secret];
+  [_actions enableSync:_email code:code password:secret];
 }
 
 - (void)signOut:(id)sender {
