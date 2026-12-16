@@ -18,7 +18,7 @@ cargo_test() { (cd client && nice cargo test --release --quiet "$@"); }
 
 quick() {
   say "Library: its own tests, then ${1} histories of devices, as many of what the person decided, ${2} of cookies and $((${1} / 5)) that go back to every earlier moment"
-  cargo_test --lib
+  cargo_test --lib --test stop_gate
   RUNS="$1" cargo_test --test random
   RUNS="$1" cargo_test --test decisions --test choices
   cargo_test --test speed
