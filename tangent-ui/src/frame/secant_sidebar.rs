@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{FOOTER_GAP, ROW_GAP, SECTION_GAP, SIDEBAR_INSET};
-use secant_kit::chrome::{Audio, PressOn, RELOAD_SPIN_HOLD, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, SIDEBAR_URL_BAR_HEIGHT, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, reload_twirl_angle, row_list, sidebar_url_bar, space_pill, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, SIDEBAR_URL_BAR_HEIGHT, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, reload_button, row_list, sidebar_url_bar, space_pill, space_rail, tab_row, SpaceIcon};
 use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
@@ -2807,73 +2807,11 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             }
             El::from(b).key("sidebar-forward")
         };
-        let reload_btn = {
-            let now = cx.now();
-            let reduced = cx.reduced_motion();
-            let (pulse_seen, pulse_at, spin_state, held_state) = cx.component("sidebar-reload-twirl", |cx| {
-                (
-                    cx.state("pulse-seen", || Rc::new(std::cell::Cell::new(bar.reload_pulse))).get(cx),
-                    cx.state("pulse-at", || Rc::new(std::cell::Cell::new(Option::<f64>::None))).get(cx),
-                    cx.state("spin-at", || Option::<f64>::None),
-                    cx.state("held", || false),
-                )
-            });
-            let (btn_spin_at, is_held) = (spin_state.get(cx), held_state.get(cx));
-            if bar.reload_pulse != pulse_seen.get() {
-                pulse_seen.set(bar.reload_pulse);
-                let recently_spun = btn_spin_at.is_some_and(|at| now - at < RELOAD_SPIN_HOLD);
-                if !is_held && !recently_spun {
-                    pulse_at.set(Some(now));
-                }
-            }
-            let spin_start = match (btn_spin_at, pulse_at.get()) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            let angle = if reduced { None } else { spin_start.and_then(|at| reload_twirl_angle(now - at)) };
-            cx.animate_while(angle.is_some());
-            let twirl_done = if reduced { None } else { spin_start.map(|at| at + RELOAD_SPIN_HOLD) };
-            cx.component("sidebar-reload-twirl", |cx| cx.rebuild_at("stop", twirl_done.filter(|&at| bar.loading && now < at)));
-            let show_stop = bar.loading && !is_held && twirl_done.is_none_or(|at| now >= at);
-            let enabled = bar.page_shown && bar.reload_enabled;
-            let (glyph, label, keys, verb) = if show_stop {
-                (Glyph::Close, "Stop", &["⎋"][..], NavVerb::Stop)
-            } else {
-                (Glyph::Reload, "Reload", &["⌘", "R"][..], NavVerb::Reload)
-            };
-            let mut b = toolbar_button(cx, glyph, label)
-                .shortcut(keys)
-                .compact(true)
-                .enabled(enabled)
-                .focus_stop(false)
-                .glyph_motion(0.0, angle.unwrap_or(0.0));
-            if enabled {
-                if show_stop {
-                    b = b.on_down(Rc::new(nav_emit(verb)));
-                } else {
-                    let fire = Rc::new(nav_emit(verb));
-                    let fire_down = fire.clone();
-                    b = b
-                        .on_press(move |act| {
-                            fire(act);
-                            let now = act.now();
-                            spin_state.update(act, |s| *s = Some(now));
-                        })
-                        .on_down(Rc::new(move |act: &mut Act| {
-                            fire_down(act);
-                            held_state.update(act, |h| *h = true);
-                        }))
-                        .on_release(Rc::new(move |act: &mut Act| {
-                            if held_state.get(act) {
-                                held_state.update(act, |h| *h = false);
-                                let now = act.now();
-                                spin_state.update(act, |s| *s = Some(now));
-                            }
-                        }));
-                }
-            }
-            El::from(b).key("sidebar-reload")
-        };
+        let reload_btn = reload_button(cx, bar.loading, bar.reload_pulse, nav_emit(NavVerb::Reload), nav_emit(NavVerb::Stop))
+            .key("sidebar-reload")
+            .compact(true)
+            .enabled(bar.page_shown && bar.reload_enabled)
+            .focus_stop(false);
         lights = lights
             .child(el().grow().height(1.0).pass_through().decorative())
             .child(

@@ -490,9 +490,8 @@ impl SecantDriver {
         // fade, a twirl's tail): frames a display link apart until the tree
         // reports none running. The frames are fast-forwarded on the host
         // clock rather than waited out, so the real time the root's own
-        // delays read (a prompt's arm delay) is not stretched. A motion
-        // that runs as long as an input holds (a held reload's wind) is let
-        // go after a second.
+        // delays read (a prompt's arm delay) is not stretched. Continuous
+        // motion is capped at one second.
         let started = self.now();
         while advance_motion && root.ui().animating() && self.now() - started < 1.0 {
             self.ahead += 1.0 / 60.0;
@@ -1797,6 +1796,42 @@ pub(super) fn parts_seed(state: &mut WindowState) {
         badge: "3".into(),
         pinned: true,
     }];
+}
+
+#[test]
+fn reload_holds_through_the_host_echo_in_both_bar_placements() {
+    for sidebar in [false, true] {
+        let mut driver = SecantDriver::mount_product(page_seed);
+        if sidebar {
+            driver.host(|state| state.sidebar_url_bar = true);
+        }
+        let (x, y) = aim(&mut driver, &At::Named(Role::Button, "Reload")).expect("reload button");
+        anim::set_reduce_motion(false);
+        driver.root.borrow_mut().ui().set_reduced_motion(false);
+        take_events();
+        driver.mouse(0, x, y, 0, 0, 1);
+        assert_eq!(events_of("nav_reload").len(), 1);
+        driver.host(|state| {
+            state.displayed_is_loading = true;
+            state.displayed_reload_generation += 1;
+        });
+        driver.dwell(600);
+        let tree = driver.root.borrow_mut().ui().tree_json();
+        let path = if sidebar { "/sidebar-reload/glyph" } else { "/reload/glyph" };
+        let glyph = tree["nodes"].as_array().unwrap().iter()
+            .find(|node| node["path"].as_str().is_some_and(|p| p.ends_with(path)))
+            .expect(path);
+        let transform = &glyph["transform"];
+        assert!(
+            transform[0].as_f64().is_some_and(|v| v.abs() < 0.01) && transform[1].as_f64().is_some_and(|v| v > 0.9),
+            "{path} held clockwise: {transform}"
+        );
+        assert!(driver.a11y().centre(Role::Button, "Stop").is_none());
+        driver.mouse(1, x, y, 0, 0, 1);
+        driver.dwell(350);
+        assert!(driver.a11y().centre(Role::Button, "Stop").is_some());
+        assert!(events_of("nav_reload").is_empty(), "release only unwinds the glyph");
+    }
 }
 
 #[test]

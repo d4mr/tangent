@@ -94,7 +94,7 @@ pub(crate) struct TopBarModel {
     pub forward: bool,
     pub loading: bool,
     /// Host-classified reload generation (`WindowState::displayed_reload_generation`),
-    /// driving the reload glyph's 360° twirl on `⌘R` / `⌘⇧R` / View -> Reload.
+    /// driving the reload glyph's flick on `⌘R` / `⌘⇧R` / View -> Reload.
     pub reload_pulse: u64,
     pub page_shown: bool,
     pub reload_enabled: bool,
