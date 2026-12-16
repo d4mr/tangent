@@ -120,13 +120,15 @@ class SyncSites final : public base::SupportsUserData::Data,
               !rule.metadata.expiration().is_null() ||
               rule.secondary_pattern != ContentSettingsPattern::Wildcard())
             continue;
-          auto site = rule.primary_pattern.ToString();
-          GURL origin(site);
+          GURL origin(rule.primary_pattern.ToString());
           if (!SecureOrigin(origin) ||
               rule.primary_pattern !=
                   ContentSettingsPattern::FromURLNoWildcard(origin) ||
               !UserRule(settings_.get(), origin, permission.type))
             continue;
+          // Chromium spells default ports explicitly in content patterns.
+          // On the wire all participants use a canonical origin.
+          const auto site = url::Origin::Create(origin).Serialize();
           auto state = rule.GetContentSetting();
           if (state != CONTENT_SETTING_ALLOW && state != CONTENT_SETTING_BLOCK)
             continue;
@@ -198,7 +200,8 @@ class SyncSites final : public base::SupportsUserData::Data,
       if (!SecureOrigin(origin))
         return;
       auto pattern = ContentSettingsPattern::FromURLNoWildcard(origin);
-      if (pattern.ToString() != SysNSStringToUTF8(fields[1]))
+      if (url::Origin::Create(origin).Serialize() !=
+          SysNSStringToUTF8(fields[1]))
         return;
       for (const auto& permission : kSitePermissions) {
         if (![fields[0] isEqual:SysUTF8ToNSString(permission.name)] ||
@@ -271,10 +274,11 @@ class SyncSites final : public base::SupportsUserData::Data,
     if (!settings_ || applying_ ||
         secondary != ContentSettingsPattern::Wildcard())
       return;
-    auto site = primary.ToString();
-    GURL origin(site);
-    if (!SecureOrigin(origin))
+    GURL origin(primary.ToString());
+    if (!SecureOrigin(origin) ||
+        primary != ContentSettingsPattern::FromURLNoWildcard(origin))
       return;
+    const auto site = url::Origin::Create(origin).Serialize();
     for (const auto& permission : kSitePermissions) {
       if (!types.Contains(permission.type))
         continue;
