@@ -48,7 +48,7 @@ pub struct Change {
     pub set: Vec<Cookie>,
     pub remove: Vec<Cookie>,
     sign_in: Option<String>,
-    seen: Vec<(Key, i64)>,
+    seen: Vec<(Key, [u8; 16])>,
 }
 
 /// What this device remembers about a site.
@@ -205,7 +205,7 @@ impl<'e> Jar<'e> {
             if wanted.is_empty() && !next.switching {
                 continue;
             }
-            let seen = wanted.iter().map(|(c, _)| (c.key.clone(), c.time)).collect();
+            let seen = wanted.iter().map(|(c, _)| self.engine.receipt(c)).collect();
             let (remove, set): (Vec<Cookie>, Vec<Cookie>) = wanted.iter().map(|(_, c)| c.clone()).partition(|c| c.removed(corrected));
             out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, sign_in: next.sign_in, seen });
         }
@@ -214,16 +214,13 @@ impl<'e> Jar<'e> {
 
     /// The browser has done it. That may be reported late or twice, when something newer is waiting already.
     pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
-        let ids: Vec<_> = change.seen.iter().map(|(key, time)| (key.id(&self.engine.session().master).0, time)).collect();
-        let tx = self.engine.db_mut().transaction()?;
-        for (id, time) in ids {
-            tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![id, time])?;
-        }
-        if change.clear {
-            let done = params![self.profile, change.site, change.sign_in];
-            tx.execute("UPDATE sites SET switching = 0, was = NULL WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
-        }
-        Ok(tx.commit()?)
+        self.engine.applied_with(&change.seen, |tx| {
+            if change.clear {
+                let done = params![self.profile, change.site, change.sign_in];
+                tx.execute("UPDATE sites SET switching = 0, was = NULL WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
+            }
+            Ok(())
+        })
     }
 
     /// The sign-in and its cookies go out together, and the sign-in last, so that nobody sees it without them.

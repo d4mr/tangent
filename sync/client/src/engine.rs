@@ -91,7 +91,7 @@ impl Engine {
     pub fn open(mut db: Connection, session: Session, choice: Choice) -> Result<Engine, Error> {
         start_over_if_unknown(&mut db, &session)?;
         db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS items(
                id BLOB PRIMARY KEY, kind TEXT NOT NULL, profile TEXT NOT NULL,
                time INTEGER NOT NULL,      -- 0: was here before this device ever synced
@@ -156,6 +156,34 @@ impl Engine {
 
     pub fn delete(&mut self, key: Key, now: i64) -> Result<(), Error> {
         self.change(key, now, deleted)
+    }
+
+    /// A change the browser recorded against the version it showed. Only that version sets a lower bound (5.2).
+    /// `base` is its record time, or zero for a creation. Both browser clocks are local. Returns the time of the edit.
+    pub fn recorded(&mut self, key: Key, value: Option<Value>, base: i64, edited: i64, now: i64) -> Result<i64, Error> {
+        let time = self.corrected(edited.min(now))?.max(base + 1);
+        if !self.choice.wants(&key) {
+            return Ok(time);
+        }
+        let old = self.get(&key)?;
+        let how = |old: Option<&Contents>| match value {
+            Some(value) => Change::Value(overlay(old.and_then(|c| c.value.clone()), value)),
+            None => deleted(old),
+        };
+        let new = self.at(key, time, old.as_ref(), how);
+        let closed = self.is_closed(&new.key)?;
+        if closed || old.as_ref().is_some_and(|c| !wins(&new.key.kind, (new.deleted, time), c)) {
+            let now = self.corrected(now)?;
+            let tx = self.db.transaction()?;
+            lose(&tx, &self.session, &new, now)?;
+            if !closed {
+                tx.execute("UPDATE items SET fresh = 1 WHERE id = ?", [new.key.id(&self.session.master).0])?;
+            }
+            tx.commit()?;
+        } else {
+            self.save_change(old.filter(|c| !c.deleted), new)?;
+        }
+        Ok(time)
     }
 
     /// Saves these as new edits, in this order, as if another device had made them: they also arrive in this browser. `None` deletes. For what
@@ -228,6 +256,10 @@ impl Engine {
         }
         let old = self.get(&key)?.filter(|c| !c.deleted);
         let new = self.version(key, self.corrected(now)?, how)?;
+        self.save_change(old, new)
+    }
+
+    fn save_change(&mut self, old: Option<Contents>, new: Contents) -> Result<(), Error> {
         let around = old.map(|old| self.around(&old)).transpose()?.unwrap_or_default();
         let home = if new.deleted { self.home(&around)? } else { None };
         let in_itself = around.len() > 1 && around.last().is_some_and(|last| last.key == new.key);
@@ -308,12 +340,16 @@ impl Engine {
     fn version(&self, key: Key, now: i64, how: impl FnOnce(Option<&Contents>) -> Change) -> Result<Contents, Error> {
         let old = self.get(&key)?;
         let time = now.max(old.as_ref().map_or(1, |c| c.time + 1));
-        let mut new = match how(old.as_ref()) {
+        Ok(self.at(key, time, old.as_ref(), how))
+    }
+
+    fn at(&self, key: Key, time: i64, old: Option<&Contents>, how: impl FnOnce(Option<&Contents>) -> Change) -> Contents {
+        let mut new = match how(old) {
             Change::Value(v) => Contents { format: self.format, ..Contents::new(key, time, v) },
             Change::Deleted(parent) => Contents::deletion(key, time, parent),
         };
-        new.rest = old.map(|c| c.rest).unwrap_or_default();
-        Ok(new)
+        new.rest = old.map(|c| c.rest.clone()).unwrap_or_default();
+        new
     }
 
     /// This device's time by the server's clock.
@@ -330,10 +366,6 @@ impl Engine {
     /// is replaced, unlike the ID of an item.
     pub fn digest(&self, parts: &[&str]) -> [u8; 16] {
         self.local.digest(parts)
-    }
-
-    pub(crate) fn db_mut(&mut self) -> &mut Connection {
-        &mut self.db
     }
 
     /// Data that was here before this device synced (5.5). It never replaces what the account has. Needs a finished
@@ -443,10 +475,23 @@ impl Engine {
 
     /// The browser now shows these. One that changed again meanwhile stays in the list.
     pub fn applied(&mut self, done: &[Contents]) -> Result<(), Error> {
-        let tx = self.db.transaction()?;
-        for c in done {
-            tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![c.key.id(&self.session.master).0, c.time])?;
+        let seen: Vec<_> = done.iter().map(|c| self.receipt(c)).collect();
+        self.applied_with(&seen, |_| Ok(()))
+    }
+
+    // The account can win a tie after the browser took the previous value. A time alone can't confirm it.
+    pub(crate) fn receipt(&self, c: &Contents) -> (Key, [u8; 16]) {
+        (c.key.clone(), self.digest(&[&json!(c).to_string()]))
+    }
+
+    pub(crate) fn applied_with(&self, seen: &[(Key, [u8; 16])], also: impl FnOnce(&Transaction) -> Result<(), Error>) -> Result<(), Error> {
+        let tx = self.db.unchecked_transaction()?;
+        for (key, digest) in seen {
+            if self.get(key)?.is_some_and(|c| self.receipt(&c).1 == *digest) {
+                tx.execute("UPDATE items SET fresh = 0 WHERE id = ?", [key.id(&self.session.master).0])?;
+            }
         }
+        also(&tx)?;
         Ok(tx.commit()?)
     }
 

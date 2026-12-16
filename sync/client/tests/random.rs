@@ -74,6 +74,9 @@ fn version(c: &Contents) -> (i64, Value) {
 }
 
 fn history(seed: u64) -> Result<(), String> {
+    let mut race = Dice(seed ^ 0x2192_0841);
+    let base = [0, START, START + 2][race.roll(3)];
+    recorded(base, START - 1 + race.roll(6) as i64, race.chance(50.0), race.chance(50.0));
     let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
     let account = Bytes(random());
     let mut master = Session { account, device: Device::new("test"), master: Master::new(1), old: Vec::new() };
@@ -481,4 +484,68 @@ fn random_histories() {
         }
     }
     assert_eq!(failed, 0, "of {runs} histories");
+}
+
+#[test]
+fn confirming_an_edit_does_not_hide_the_account_winner_of_a_tie() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice(false)).unwrap());
+    let [a, b] = &mut engines;
+    a.edit(key(0), json!("theirs"), START).unwrap();
+    a.sync(&net, &|| START).unwrap();
+    b.put_back(vec![(key(0), Some(json!("mine")))], START).unwrap();
+    let given = b.arrived(&["password"], "p").unwrap();
+    assert_eq!(given[0].value, Some(json!("mine")));
+    b.sync(&net, &|| START).unwrap();
+    b.applied(&given).unwrap();
+    let next = b.arrived(&["password"], "p").unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].time, given[0].time);
+    assert_eq!(next[0].value, Some(json!("theirs")));
+    b.applied(&next).unwrap();
+    assert!(!b.has_arrived().unwrap());
+}
+
+/// The recorder can name the version before the one already here. The account wins ties, even against a deletion.
+fn recorded(base: i64, edited: i64, delete: bool, gone: bool) {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, choice(false)).unwrap();
+    let latest = START + 2;
+    let theirs = (!gone).then(|| json!({"n":2,"other":"kept"}));
+    let mine = (!delete).then(|| json!({"n":3}));
+    engine.edit(key(0), json!({"n":1}), START).unwrap();
+    if gone {
+        engine.delete(key(0), latest).unwrap();
+    } else {
+        engine.edit(key(0), theirs.clone().unwrap(), latest).unwrap();
+    }
+    let time = engine.recorded(key(0), mine.clone(), base, edited, START + 10).unwrap();
+    let stored = engine.get(&key(0)).unwrap().unwrap();
+    assert_eq!(time, edited.max(base + 1));
+    let merged = if gone || delete { mine } else { Some(json!({"n":3,"other":"kept"})) };
+    if base == latest || edited > latest {
+        assert_eq!((stored.time, stored.value), (time, merged));
+        assert!(engine.lost_edits().unwrap().is_empty());
+    } else {
+        assert_eq!((stored.time, stored.value), (latest, theirs));
+        assert_eq!(engine.arrived(&["password"], "p").unwrap().len(), 1);
+        let lost = engine.lost_edits().unwrap();
+        assert_eq!(lost.len(), usize::from(!delete));
+        if !delete {
+            assert_eq!((lost[0].time, &lost[0].value), (time, &merged));
+        }
+    }
+}
+
+#[test]
+fn the_edit_names_the_version_it_replaces() {
+    for base in [0, START, START + 2] {
+        for edited in [START - 1, START + 2, START + 3] {
+            for (delete, gone) in [(false, false), (false, true), (true, false), (true, true)] {
+                recorded(base, edited, delete, gone);
+            }
+        }
+    }
 }

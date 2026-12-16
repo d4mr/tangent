@@ -593,3 +593,31 @@ fn random_cookie_histories() {
     failed.iter().take(6).for_each(|(seed, why)| println!("{seed}: {why}"));
     assert_eq!(failed.len(), 0, "of {runs} histories");
 }
+
+#[test]
+fn confirming_a_cookie_does_not_hide_the_account_winner_of_a_tie() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    let [a, b] = &mut engines;
+    Jar::new(a, "p").signed_in(SITE, &[cookie("token", 1, 0)], clock()).unwrap();
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let first = Jar::new(b, "p").changes(&|_| false, clock()).unwrap().remove(0);
+    Jar::new(b, "p").applied(&first).unwrap();
+    let key = b.list("cookie", "p").unwrap().remove(0).key;
+    net.0.borrow_mut().now += 1000;
+    let value = |n| serde_json::json!(cookie("token", 1, n));
+    a.replace(key.clone(), value(1), clock()).unwrap();
+    b.put_back(vec![(key, Some(value(2)))], clock()).unwrap();
+    let given = Jar::new(b, "p").changes(&|_| true, clock()).unwrap().remove(0);
+    assert_eq!(given.set, [cookie("token", 1, 2)]);
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    Jar::new(b, "p").applied(&given).unwrap();
+    let next = Jar::new(b, "p").changes(&|_| true, clock()).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].set, [cookie("token", 1, 1)]);
+}
