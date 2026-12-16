@@ -147,6 +147,8 @@ BROWSERS = [
     ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
 ]
 
+GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}
+
 crate = pathlib.Path(__file__).resolve().parent.parent
 copy = crate / "target" / "broken"
 PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
@@ -185,6 +187,8 @@ def verdict(test, file, code, broken):
         result = subprocess.run(command, cwd=where, env=env, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return True, "it never finishes"
+    finally:
+        place.write_text(source)  # with a new time, or Cargo keeps the broken crate for the next rule
     output = (result.stdout + result.stderr).splitlines()
     if any("could not compile" in line for line in output):
         return False, "doesn't compile"
@@ -194,10 +198,18 @@ def verdict(test, file, code, broken):
     return True, reasons[0][:90] if reasons else "it failed"
 
 
+def unbroken(test):
+    """Nothing may fail by itself, or every rule would count as noticed."""
+    file, code = GROUPS[test][0][1:3]
+    return verdict(test, file, code, code)[1] == "NOBODY NOTICED"
+
+
 bad = 0
-for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}.items():
+for test, rules in GROUPS.items():
     if sys.argv[1:] and test not in sys.argv[1:]:
         continue
+    if not unbroken(test):
+        sys.exit(f"{test} fails without breaking anything")
     for name, file, code, broken in rules:
         good, why = verdict(test, file, code, broken)
         bad += not good
