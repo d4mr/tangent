@@ -182,6 +182,8 @@ struct Book {
     rows: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
     number: Option<i64>,
+    /// The browser can't store an address of this organization.
+    refuses: Option<String>,
 }
 
 /// Chromium works out the parts of a name.
@@ -201,7 +203,8 @@ impl Book {
         }
         self.number = action["number"].as_i64();
         for (id, row) in action["rows"].as_object().unwrap() {
-            if before["rows"].get(id) != self.rows.get(id) {
+            let fits = self.refuses.as_deref().is_none_or(|name| row["organization"] != name);
+            if !fits || before["rows"].get(id) != self.rows.get(id) {
                 continue;
             }
             if row.is_null() { self.rows.remove(id) } else { self.rows.insert(id.clone(), complete(row.clone())) };
@@ -383,8 +386,12 @@ impl Browser {
             files.removed_spaces.retain(|i| !ids(&before["removed"]["space"]).contains(i));
             files.removed_profiles.retain(|i| !ids(&before["removed"]["profile"]).contains(i));
         }
+        // A profile may be closed for a moment. Its part of the answer is lost.
+        let closed = files.profiles[dice.roll(files.profiles.len())].0.clone();
+        let closed = dice.chance(15.0).then_some(closed);
+        let open = |id: &str| closed.as_deref() != Some(id);
         for id in ids(&reply["observedBookmarks"]) {
-            let Some(marks) = files.marks.get_mut(&id) else { continue };
+            let Some(marks) = files.marks.get_mut(&id).filter(|_| open(&id)) else { continue };
             marks.receipt = None;
             marks.removed.retain(|i| !ids(&before["bookmarks"][&id]["removed"]).contains(i));
         }
@@ -392,7 +399,7 @@ impl Browser {
         for action in &actions {
             let (id, value) = (action["id"].as_str().unwrap(), &action["value"]);
             match action["part"].as_str().unwrap() {
-                "item" | "roots" | "address" | "observedAddresses" if !files.marks.contains_key(id) => {}
+                "item" | "roots" | "address" | "observedAddresses" if !open(id) || !files.marks.contains_key(id) => {}
                 "address" | "observedAddresses" => files.books.get_mut(id).unwrap().apply(&before["addresses"][id], action),
                 "item" => files.marks.get_mut(id).unwrap().apply(&before["bookmarks"][id]["rows"], action),
                 "profile" | "space" if !same => return true,
@@ -754,6 +761,83 @@ fn files_that_come_up_empty_are_filled_again() {
     }
 }
 
+/// It gets again what it may have lost, because the number in its file is older. What the person deletes before that stays deleted.
+#[test]
+fn what_is_deleted_right_after_a_crash_stays_deleted() {
+    let (mut dice, net) = (Dice(7), Net::new(1, 7));
+    let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+    let link = new_id(&mut dice);
+    all[0].files.marks.values_mut().next().unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Link","url":"https://example.org/","meta":{}})));
+    settle(&mut all, &net, &mut dice).unwrap();
+    let stored = all[1].files.clone();
+    all[0].files.marks.values_mut().find(|m| m.get(&link).is_some()).unwrap().change(&link)["title"] = json!("Renamed");
+    settle(&mut all, &net, &mut dice).unwrap();
+    all[1].files = stored;
+    all[1].restart();
+    all[1].files.marks.values_mut().find(|m| m.get(&link).is_some()).unwrap().remove(&link);
+    settle(&mut all, &net, &mut dice).unwrap();
+    assert!(all.iter().all(|b| !b.files.items().contains(&link)));
+}
+
+/// The app quits right after it wrote an address, so it's not known whether that worked.
+#[test]
+fn what_is_deleted_right_after_it_was_written_stays_deleted() {
+    let (mut dice, net) = (Dice(9), Net::new(1, 9));
+    let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+    let person = new_id(&mut dice);
+    all[0].files.books.values_mut().next().unwrap().rows.insert(person.clone(), json!({"name":"Someone","country":"US"}));
+    settle(&mut all, &net, &mut dice).unwrap();
+    fn row<'b>(b: &'b mut Browser, id: &str) -> Option<&'b mut Value> {
+        b.files.books.values_mut().find_map(|b| b.rows.get_mut(id))
+    }
+    row(&mut all[0], &person).unwrap()["organization"] = json!("Changed");
+    for _ in 0..20 {
+        for b in all.iter_mut() {
+            net.0.borrow_mut().now += 1000;
+            b.ask(net.0.borrow().now);
+            b.apply(&mut dice);
+            sync(b.engine.as_mut().unwrap(), &net, &|| net.0.borrow().now).unwrap();
+        }
+        if row(&mut all[1], &person).unwrap()["organization"] == "Changed" {
+            break;
+        }
+    }
+    all[1].restart();
+    let book = all[1].files.books.values_mut().find(|b| b.rows.contains_key(&person)).unwrap();
+    book.rows.remove(&person);
+    book.removed.insert(person.clone());
+    settle(&mut all, &net, &mut dice).unwrap();
+    assert!(all.iter_mut().all(|b| row(b, &person).is_none()));
+}
+
+/// The space comes later than what's in it, because the browser has to make its folder first.
+#[test]
+fn what_moved_to_a_new_space_is_never_missing() {
+    let (mut dice, net) = (Dice(5), Net::new(1, 5));
+    let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+    let (link, space) = (new_id(&mut dice), new_id(&mut dice));
+    all[0].files.marks.values_mut().next().unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Link","url":"https://example.org/","meta":{}})));
+    settle(&mut all, &net, &mut dice).unwrap();
+    let home = all[0].files.marks.iter().find(|(_, m)| m.get(&link).is_some()).unwrap().0.clone();
+    all[0].files.spaces.push((space.clone(), json!({"title":"New","profile":home,"icon":"y"})));
+    let marks = all[0].files.marks.get_mut(&home).unwrap();
+    let folder = marks.ensure(&mut dice, "tangent.space_uuid", &space, "New");
+    marks.change(&link)["parent"] = json!(folder);
+    net.0.borrow_mut().faults = false;
+    for _ in 0..20 {
+        for b in all.iter_mut() {
+            net.0.borrow_mut().now += 1000;
+            b.ask(net.0.borrow().now);
+            b.apply(&mut dice);
+            sync(b.engine.as_mut().unwrap(), &net, &|| net.0.borrow().now).unwrap();
+            assert!(b.files.items().contains(&link));
+        }
+    }
+    let there = all[1].files.marks.values().find(|m| m.get(&link).is_some()).unwrap();
+    let parent = there.get(&link).unwrap()["parent"].as_str().unwrap();
+    assert_eq!(there.get(parent).unwrap()["meta"]["tangent.space_uuid"], space.as_str());
+}
+
 /// It's offered once, and again only after something else changed. Everything else goes on.
 #[test]
 fn what_a_browser_cannot_store_does_not_keep_it_busy() {
@@ -776,11 +860,24 @@ fn what_a_browser_cannot_store_does_not_keep_it_busy() {
     assert!(has(&all[1], "good") && !has(&all[1], "bad"));
     // And it isn't deleted for the others.
     assert!(has(&all[0], "bad"));
+    // Nor is what it has instead given to them, if it was something else before.
+    all[1].files.books.values_mut().for_each(|b| b.refuses = Some("bad".into()));
+    let id = new_id(&mut dice);
+    for name in ["fine", "bad"] {
+        let marks = all[0].files.marks.values_mut().find(|m| m.nodes.iter().any(|n| n.1["title"] == "good" || n.1["title"] == "fine")).unwrap();
+        marks.nodes.iter_mut().find(|n| n.1["title"] == "good" || n.1["title"] == "fine").unwrap().1["title"] = json!(name);
+        all[0].files.books.values_mut().next().unwrap().rows.insert(id.clone(), json!({"name":"Someone","organization":name}));
+        settle(&mut all, &net, &mut dice).unwrap();
+    }
+    let at = |b: &Browser| b.files.books.values().find_map(|b| b.rows.get(&id)).unwrap()["organization"].clone();
+    assert!(has(&all[1], "fine") && !has(&all[0], "fine"));
+    assert_eq!((at(&all[0]), at(&all[1])), (json!("bad"), json!("fine")));
     // A later version of the browser can.
     all[1].files.marks.values_mut().for_each(|m| m.refuses = None);
+    all[1].files.books.values_mut().for_each(|b| b.refuses = None);
     all[1].restart();
     settle(&mut all, &net, &mut dice).unwrap();
-    assert!(has(&all[1], "bad"));
+    assert!(has(&all[1], "bad") && all[0].files.view() == all[1].files.view());
 }
 
 #[test]

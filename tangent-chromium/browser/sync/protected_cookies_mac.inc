@@ -190,6 +190,7 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
     model[@"sites"] = sites;
     model[@"blocked"] = blocked.allObjects;
     model[@"removedCookies"] = gone;
+    model[@"doneCookies"] = [done_ copy];
     model[@"cookieVersion"] = @(version_);
   }
 
@@ -208,6 +209,7 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
     [changed_ removeAllObjects];
     [removed_ removeAllObjects];
     [left_ removeAllObjects];
+    [done_ removeAllObjects];
     [used_ removeObjectsForKeys:before[@"signedInSites"]];
     auto* jar = jar_.get();
     for (NSString* site in reply[@"cookies"]) {
@@ -233,6 +235,7 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       std::set<Identity> written;
       for (const auto& [url, cookie] : writes)
         written.insert(CookieIdentity(*cookie));
+      std::vector<Cookie> removes;
       for (const auto& c : cookies_) {
         if (c.IsPartitioned() ||
             ![AccountSite(c.DomainWithoutDot()) isEqual:site] ||
@@ -248,18 +251,28 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
               c.Name() == SysNSStringToUTF8(row[@"name"]))
             remove = true;
         }
-        if (remove) {
-          auto key = CookieIdentity(c);
-          removing_.insert(key);
-          jar->DeleteCanonicalCookie(
-              c, base::BindOnce(&AccountCookies::Deleted, weak_.GetWeakPtr(),
-                                std::move(key)));
-        }
+        if (remove)
+          removes.push_back(c);
+      }
+      // What the jar confirms is done, whatever is there by the next read. A
+      // site may renew a session as soon as it's used.
+      auto step = base::BarrierCallback<bool>(
+          removes.size() + writes.size(),
+          base::BindOnce(&AccountCookies::Done, weak_.GetWeakPtr(), change));
+      for (const auto& c : removes) {
+        auto key = CookieIdentity(c);
+        removing_.insert(key);
+        jar->DeleteCanonicalCookie(
+            c, base::BindOnce(&AccountCookies::Deleted, weak_.GetWeakPtr(),
+                              std::move(key))
+                   .Then(step));
       }
       for (auto& [url, cookie] : writes) {
-        jar->SetCanonicalCookie(*cookie, url,
-                                net::CookieOptions::MakeAllInclusive(),
-                                base::DoNothing());
+        jar->SetCanonicalCookie(
+            *cookie, url, net::CookieOptions::MakeAllInclusive(),
+            base::BindOnce([](net::CookieAccessResult result) {
+              return result.status.IsInclude();
+            }).Then(step));
       }
     }
     cookies_.clear();
@@ -270,13 +283,20 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   static Identity CookieIdentity(const Cookie& cookie) {
     return {cookie.Domain(), cookie.Path(), cookie.Name()};
   }
-  void Deleted(Identity key, bool success) {
+  bool Deleted(Identity key, bool success) {
     if (!success)
       removing_.erase(key);
+    dirty_ = true;
+    return success;
+  }
+  void Done(NSDictionary* change, std::vector<bool> steps) {
+    if (std::ranges::all_of(steps, std::identity()))
+      [done_ addObject:change];
     dirty_ = true;
   }
   void Disconnected() {
     first_read_ = true;
+    [done_ removeAllObjects];  // It may not have been stored.
     removing_.clear();
     sessions_.reset();
     jar_.reset();
@@ -356,6 +376,8 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   // Sites whose last cookie was removed by the site itself.
   NSMutableSet* left_ = [NSMutableSet set];
   std::set<Identity> removing_;
+  // Changes from other devices that were made here since the last exchange.
+  NSMutableArray* done_ = [NSMutableArray array];
   NSSet* excluded_;
   NSMutableSet* bound_;
   NSMutableDictionary* removed_ = [NSMutableDictionary dictionary];

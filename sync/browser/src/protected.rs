@@ -704,6 +704,42 @@ pub(crate) mod tests {
         assert_eq!((&given["clear"], &given["set"]), (&json!(true), &json!([])));
     }
 
+    /// What sync wrote and the site or the person changed before anyone read it
+    /// back is a change, and not a write that failed.
+    #[test]
+    fn what_changes_right_after_it_arrived_counts() {
+        let net = Net::new(1, 2);
+        net.0.borrow_mut().faults = false;
+        let (mut a, mut b) = (device(&net, all_kinds()), device(&net, all_kinds()));
+        for _ in 0..4 {
+            native::submit(owner(true), &mut profile(&mut a)).unwrap();
+            sync(&net, &mut a);
+        }
+        sync(&net, &mut b);
+        native::submit(json!({}), &mut profile(&mut b)).unwrap();
+        let given = native::submit(owner(false), &mut profile(&mut b)).unwrap();
+        assert!(given["write"]["password"][LOGIN].is_object());
+        let mut renewed = fixture();
+        renewed.value = "renewed".into();
+        let mut here = owner(false);
+        here["sites"]["example.test"] = json!([renewed]);
+        here["changedSites"] = json!(["example.test"]);
+        here["password"]["removed"] = json!([LOGIN]);
+        // As long as the browser didn't confirm that it wrote it, it's written.
+        let again = native::submit(here.clone(), &mut profile(&mut b)).unwrap();
+        assert_eq!(again["cookies"]["example.test"]["set"], json!([fixture()]));
+        here["doneCookies"] = json!([given["cookies"]["example.test"]]);
+        let left = native::submit(here, &mut profile(&mut b)).unwrap();
+        assert!(left["cookies"].is_null() && left["write"]["password"].is_null());
+        sync(&net, &mut b);
+        sync(&net, &mut a);
+        let mut full = owner(true);
+        full["changedSites"] = json!([]);
+        let given = native::submit(full, &mut profile(&mut a)).unwrap();
+        assert_eq!(given["cookies"]["example.test"]["set"], json!([renewed]));
+        assert_eq!(given["write"]["password"], json!({LOGIN:null}));
+    }
+
     #[test]
     fn native_cookie_choices_cover_existing_and_future_profiles() {
         let net = Net::new(1, 2);

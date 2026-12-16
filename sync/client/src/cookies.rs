@@ -39,14 +39,15 @@ impl Cookie {
     }
 }
 
-/// What the browser must do for one site, in this order.
-#[derive(Debug, Clone, PartialEq)]
+/// What the browser must do for one site, in this order. It can be stored or passed on until it's done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub site: String,
     /// First remove all of the site's cookies.
     pub clear: bool,
     pub set: Vec<Cookie>,
     pub remove: Vec<Cookie>,
+    sign_in: Option<String>,
     seen: Vec<(Bytes<16>, i64)>,
 }
 
@@ -111,7 +112,8 @@ impl<'e> Jar<'e> {
     }
 
     /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
-    /// change was [`Jar::applied`]. So what sync set itself is no difference, and nothing can arrive late. `removed` are those that the site,
+    /// change was [`Jar::applied`]. So what sync set itself is no difference, nothing can arrive late, and a cookie that the site renewed
+    /// right after sync set it isn't set back. `removed` are those that the site,
     /// the person or the browser deleted since the last call, without what sync itself removed. One that's just missing was lost, for
     /// example because an update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the
     /// browser starts.
@@ -196,18 +198,21 @@ impl<'e> Jar<'e> {
             }
             let seen = wanted.iter().map(|(c, _)| (c.key.id(&self.engine.session().master), c.time)).collect();
             let (remove, set): (Vec<Cookie>, Vec<Cookie>) = wanted.iter().map(|(_, c)| c.clone()).partition(|c| c.removed(corrected));
-            out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, seen });
+            out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, sign_in: next.sign_in, seen });
         }
         Ok(out)
     }
 
-    /// The browser has done it.
+    /// The browser has done it. That may be reported late or twice, when something newer is waiting already.
     pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
         let tx = self.engine.db_mut().transaction()?;
         for (id, time) in &change.seen {
             tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![id.0, time])?;
         }
-        tx.execute("UPDATE sites SET switching = 0 WHERE profile = ? AND site = ?", [self.profile, &change.site])?;
+        if change.clear {
+            let done = params![self.profile, change.site, change.sign_in];
+            tx.execute("UPDATE sites SET switching = 0 WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
+        }
         Ok(tx.commit()?)
     }
 

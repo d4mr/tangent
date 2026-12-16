@@ -224,9 +224,8 @@ fn exchange_records(
         if !kind.valid(local, None) || model["rows"].get(local).is_some() {
             continue;
         }
-        let Some((_, alias)) = receipt(p, local)? else {
-            continue;
-        };
+        // Without a receipt it had just arrived from another device.
+        let alias = receipt(p, local)?.map(|(_, alias)| alias).unwrap_or_default();
         let name = if alias.is_empty() { local } else { &alias };
         if !rows.contains_key(name)
             && p.engine
@@ -279,6 +278,15 @@ fn exchange_sites(
     model: &mut Value,
     effects: &mut Value,
 ) -> Result<(), Error> {
+    // The browser did these. What's different now is a change of the site, such
+    // as a session that it renewed at once.
+    if let Some(done) = model["doneCookies"].as_array_mut() {
+        for change in done.iter_mut().map(Value::take) {
+            let change: cookies::Change = serde_json::from_value(change)
+                .map_err(|_| Error::Broken("invalid cookie receipt"))?;
+            Jar::new(p.engine, p.shared).applied(&change)?;
+        }
+    }
     let parse = |v: Value| {
         serde_json::from_value::<BTreeMap<String, Vec<Cookie>>>(v)
             .map_err(|_| Error::Broken("invalid cookie model"))
@@ -345,7 +353,7 @@ fn exchange_sites(
                 return true;
             }
             effects["cookies"][&change.site] =
-                json!({"clear":change.clear,"set":change.set,"remove":change.remove});
+                serde_json::to_value(change).unwrap_or_default();
             false
         },
     )?;

@@ -360,6 +360,30 @@ fn a_site_that_is_changing_accounts_sends_nothing() {
     assert_eq!(b.waiting(), Ok(1), "after that, the site's own changes are sent");
 }
 
+/// The browser reports late that it replaced the cookies. Another sign-in has arrived by then, and it isn't done with that one.
+#[test]
+fn a_late_report_belongs_to_its_own_sign_in() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
+    let [a, b] = &mut engines;
+    let mut next = |person: usize| {
+        net.0.borrow_mut().now += 1000;
+        Jar::new(a, "p").signed_in(SITE, &[cookie("token", person, 0)], clock()).unwrap();
+        a.sync(&net, &clock).unwrap();
+        b.sync(&net, &clock).unwrap();
+        Jar::new(b, "p").changes(&|_| true, clock()).unwrap().remove(0)
+    };
+    let (first, second) = (next(1), next(2));
+    Jar::new(b, "p").applied(&first).unwrap();
+    assert_eq!(Jar::new(b, "p").changes(&|_| true, clock()).unwrap(), [second.clone()]);
+    Jar::new(b, "p").applied(&second).unwrap();
+    assert!(Jar::new(b, "p").changes(&|_| true, clock()).unwrap().is_empty());
+}
+
 /// An update can't read the cookies any more and starts with none, or with what a site has set since. That signs nobody out.
 #[test]
 fn lost_cookies_come_back() {

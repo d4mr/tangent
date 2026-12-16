@@ -25,6 +25,7 @@ COOKIES = [
     ('own snapshot overrides arrived cookies', 'cookies.rs', '!= Some(&new) && !waiting.contains(&key) {', '!= Some(&new) {'),
     ('clearing cookies signs out everywhere', 'cookies.rs', 'state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };\n            return self.save(Vec::new(), site, &state, now);', 'return self.signed_out(site, now);'),
     ('cookies keep one shared ID', 'cookies.rs', 'let id = new_id();', 'let id = String::from("1");'),
+    ('a late report ends a newer switch', 'cookies.rs', ' AND site = ? AND sign_in IS ?"', ' AND site = ? AND (sign_in IS ? OR 1)"'),
     ('a lost cookie counts as deleted', 'cookies.rs', 'if removed.contains(&key) {', 'if removed.contains(&key) || true {'),
     ('cookies of a site that is not shared any more are sent', 'engine.rs', 'unwanted.push(id);', 'if false { unwanted.push(id); }'),
     ('the sign-in of a site that was not shared for a while is kept', 'engine.rs', 'for site in sites.iter().filter(|s| !self.choice.wants(s)) {', 'for site in sites.iter().filter(|_| false) {'),
@@ -110,6 +111,7 @@ DECISIONS = [
 BRIDGE = "chromium/src/bridge.rs"
 MARKS = "browser/src/bookmarks.rs"
 ADDRESSES = "browser/src/addresses.rs"
+NATIVE = "browser/src/protected/native.rs"
 REFUSED = "bridge.refused(engine, profile, KIND, &refused)?;"
 BROWSERS = [
     ("a bookmark that the browser kept counts as stored", MARKS, REFUSED + "\n        self.positions = positions;", "self.positions = positions;"),
@@ -118,7 +120,9 @@ BROWSERS = [
     ("lost addresses aren't given again", ADDRESSES, "bridge.present(engine, profile, KIND, &here)?;", "let _ = here;"),
     ("deleting an address that was just restored is ignored", BRIDGE, "if t != Type::Visits && !entity.deleted && known", "if t != Type::Visits && known"),
     ("deleting a bookmark that was just restored is ignored", BRIDGE, "            if !entity.deleted && known.as_ref()", "            if known.as_ref()"),
-    ("bookmarks in a space that isn't here yet count as stored", BRIDGE, "                    waits.push(place);\n", ""),
+    ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
+    ("a cookie that the site renewed at once is set back", NATIVE, "Jar::new(p.engine, p.shared).applied(&change)?;", "let _ = change;"),
+    ("a password deleted right after it arrived comes back", NATIVE, "let alias = receipt(p, local)?.map(|(_, alias)| alias).unwrap_or_default();", "let Some((_, alias)) = receipt(p, local)? else { continue };"),
     ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
 ]
 
@@ -138,16 +142,17 @@ def duplicate(source, target):
 
 def verdict(test, file, code, broken):
     if test == "browsers":
-        original, place, where = crate.parent / file, copy / file, copy / "browser"
-        command = ["cargo", "test", "--release", "simulation"]
+        original, place, where = crate.parent / file, copy / "sync" / file, copy / "sync/browser"
+        command = ["cargo", "test", "--release"]
     else:
-        original, place, where = crate / "src" / file, copy / "client/src" / file, copy / "client"
+        original, place, where = crate / "src" / file, copy / "sync/client/src" / file, copy / "sync/client"
         command = ["cargo", "test", "--release", "--test", test]
     source = original.read_text()
     if source.count(code) != 1:
         return False, "its code changed, so update this list"
     for name in ["client", "chromium", "browser"]:
-        duplicate(crate.parent / name, copy / name)
+        duplicate(crate.parent / name, copy / "sync" / name)
+    shutil.copy(crate.parent.parent / "TANGENT_VERSION", copy)
     place.write_text(source.replace(code, broken))
     if test == "decisions":
         command += ["--test", "choices"]

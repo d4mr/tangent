@@ -101,8 +101,10 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
       auto it = entries_.find(SysNSStringToUTF8(name));
       bool update = it != entries_.end();
       if (edits[name] == NSNull.null) {
-        if (update)
+        if (update) {
+          removing_.insert(it->first);
           store_->RemoveLogin(FROM_HERE, it->second);
+        }
         continue;
       }
       NSDictionary* v = edits[name];
@@ -147,7 +149,9 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
       const password_manager::PasswordStoreChangeList& changes) override;
   scoped_refptr<LoginStore> store_;
   std::map<std::string, Login> entries_;
+  // Removed by anyone but sync.
   NSMutableOrderedSet* removed_ = [NSMutableOrderedSet orderedSet];
+  std::set<std::string> removing_;
   uint64_t version_ = 0;
   bool ready_ = false, reading_ = false, dirty_ = true;
   base::WeakPtrFactory<AccountPasswords> weak_{this};
@@ -194,10 +198,11 @@ void AccountPasswords::OnLoginsChanged(
   Invalidate();
   for (const auto& change : changes) {
     if (auto* name = LoginName(change.credential())) {
-      if (change.type() == password_manager::PasswordStoreChange::REMOVE)
-        [removed_ addObject:name];
-      else
+      const bool own = removing_.erase(SysNSStringToUTF8(name));
+      if (change.type() != password_manager::PasswordStoreChange::REMOVE)
         [removed_ removeObject:name];
+      else if (!own)
+        [removed_ addObject:name];
     }
   }
 }
@@ -284,9 +289,12 @@ class AccountPayments final : public Payments::Observer {
       if (!LocalPaymentId(key) || (existing && !cards_.contains(id)) ||
           owner_->GetIbanByGUID(id))
         continue;
+      removing_.erase(id);
       if (writes[@"card"][key] == NSNull.null) {
-        if (existing)
+        if (existing) {
+          removing_.insert(id);
           owner_->RemoveByGUID(id);
+        }
         continue;
       }
       NSDictionary* v = writes[@"card"][key];
@@ -310,9 +318,12 @@ class AccountPayments final : public Payments::Observer {
       if (!LocalPaymentId(key) || (existing && !ibans_.contains(id)) ||
           owner_->GetCreditCardByGUID(id))
         continue;
+      removing_.erase(id);
       if (writes[@"iban"][key] == NSNull.null) {
-        if (existing)
+        if (existing) {
+          removing_.insert(id);
           owner_->RemoveByGUID(id);
+        }
         continue;
       }
       NSDictionary* v = writes[@"iban"][key];
@@ -334,6 +345,8 @@ class AccountPayments final : public Payments::Observer {
   bool dirty_ = true;
   uint64_t version_ = 0;
   std::set<std::string> cards_, ibans_;
+  // As for passwords.
+  std::set<std::string> removing_;
   NSMutableOrderedSet* removed_cards_ = [NSMutableOrderedSet orderedSet];
   NSMutableOrderedSet* removed_ibans_ = [NSMutableOrderedSet orderedSet];
 };
@@ -355,13 +368,16 @@ void AccountPayments::OnPaymentsDataChanged() {
     ibans_.clear();
     return;
   }
-  for (const auto& id : cards_) {
-    if (!owner_->GetCreditCardByGUID(id))
-      [removed_cards_ addObject:SysUTF8ToNSString(id)];
-  }
-  for (const auto& id : ibans_) {
-    if (!owner_->GetIbanByGUID(id))
-      [removed_ibans_ addObject:SysUTF8ToNSString(id)];
-  }
+  auto gone = [&](const std::string& id, bool there, NSMutableOrderedSet* to) {
+    if (!there && !removing_.erase(id))
+      [to addObject:SysUTF8ToNSString(id)];
+    return !there;
+  };
+  std::erase_if(cards_, [&](const auto& id) {
+    return gone(id, owner_->GetCreditCardByGUID(id), removed_cards_);
+  });
+  std::erase_if(ibans_, [&](const auto& id) {
+    return gone(id, owner_->GetIbanByGUID(id), removed_ibans_);
+  });
 }
 }  // namespace
