@@ -9,6 +9,7 @@ mod extras;
 mod forms;
 mod history;
 mod network;
+pub mod protected;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -30,6 +31,7 @@ pub const LABS: [&str; 2] = ["http://127.0.0.1:53613", "https://sync-stg.tangent
 pub struct Browser {
     origin: String,
     running: Option<Running>,
+    stores: Option<Arc<Mutex<dyn protected::Stores>>>,
 }
 
 struct Running {
@@ -51,7 +53,15 @@ impl Browser {
         (origin == SERVICE || LABS.contains(&origin)).then(|| Self {
             origin: origin.into(),
             running: None,
+            stores: None,
         })
+    }
+
+    /// Bind the native store owner before account activation. The general
+    /// request interface cannot grant access or provide protected records.
+    pub fn with_stores(mut self, stores: Arc<Mutex<dyn protected::Stores>>) -> Self {
+        self.stores = Some(stores);
+        self
     }
 
     pub fn request(&mut self, input: Value) -> Value {
@@ -235,8 +245,16 @@ impl Browser {
                     ]
                     .map(String::from),
                 );
+                if let Some(stores) = &self.stores {
+                    stores
+                        .lock()
+                        .unwrap()
+                        .grants(&session.account.0)
+                        .apply(&mut choice);
+                }
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
+                catalog.lock().unwrap().stores = self.stores.clone();
                 let live = Live::start(engine, network.clone(), Pace::default());
                 self.running = Some(Running {
                     network,
@@ -339,6 +357,7 @@ mod tests {
         let browser = || Browser {
             origin: server.url.clone(),
             running: None,
+            stores: None,
         };
         let (mut a, mut b) = (browser(), browser());
         let device = call(&mut a, json!({"op":"device"}));
