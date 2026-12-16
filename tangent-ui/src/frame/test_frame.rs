@@ -52,6 +52,7 @@ pub(super) fn mount(seed: impl FnOnce(&mut WindowState)) -> (BrowserFrame, Rc<Re
     take_events();
     BROWSER.with(|browser| {
         browser.borrow_mut().spaces = vec![Space {
+            host_bound: true,
             id: SPACE,
             name: "Work".into(),
             icon: String::new(),

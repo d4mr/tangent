@@ -462,6 +462,7 @@ void PerformHapticGpuiMac(const std::string& pattern);
 
 // Global space info for the GPUI spaces rail.
 struct GpuiSpaceInfo {
+  bool host_bound = false;
   std::array<uint8_t, 16> id{};
   std::string name;
   std::string icon;

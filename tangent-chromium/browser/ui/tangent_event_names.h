@@ -119,6 +119,7 @@ inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
 inline constexpr std::string_view kSpaceProfileSet = "space_profile_set";
 inline constexpr std::string_view kSpaceRenamed = "space_renamed";
 inline constexpr std::string_view kSpaceReordered = "space_reordered";
+inline constexpr std::string_view kSpacesOverviewOpened = "spaces_overview_opened";
 inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
 inline constexpr std::string_view kSplitClose = "split_close";
@@ -151,7 +152,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 134> kAll = {
+inline constexpr std::array<std::string_view, 135> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -256,6 +257,7 @@ inline constexpr std::array<std::string_view, 134> kAll = {
     kSpaceRenamed,
     kSpaceReordered,
     kSpaceSelected,
+    kSpacesOverviewOpened,
     kSpaceThemeChanged,
     kSplitClose,
     kSplitCreate,

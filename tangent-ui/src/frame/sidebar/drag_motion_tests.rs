@@ -329,6 +329,7 @@ fn switching_spaces_with_different_favorite_counts_never_jumps_header_or_tabs() 
     fn seed_two(state: &mut WindowState) {
         BROWSER.with(|browser| {
             browser.borrow_mut().spaces.push(Space {
+                host_bound: true,
                 id: SPACE_B,
                 name: "ManyFavs".into(),
                 icon: String::new(),

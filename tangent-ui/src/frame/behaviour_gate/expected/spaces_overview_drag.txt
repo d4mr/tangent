@@ -31,6 +31,9 @@ step 1: click Tab "Spaces"
   names - Tab "Work" selected
   names - Tab "Home"
   names + Group "Spaces"
+  names + Button "Back"
+  names + TextInput "Filter spaces and tabs"
+  names + Button "+ New Space" disabled
   names + Group "Work"
   names + Button "Work"
   names + Button "Docs"
@@ -45,4 +48,6 @@ step 1: click Tab "Spaces"
   focus Window
 step 2: drag Button "Alpha" to Group "Home"
   took down true, drag false false false false false false false false, up false
-  event {"type":"tab_moved_to_space","source_space_id":"00000000-0000-0000-0000-000000005ace","row":{"kind":"live","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}},"destination_profile":"Default","space_id":"00000000-0000-0000-0000-00000000040e"}
+  haptic alignment (one or more)
+  event {"type":"tab_moved_to_space","source_space_id":"00000000-0000-0000-0000-000000005ace","row":{"kind":"live","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}},"destination_profile":"Default","before":null,"space_id":"00000000-0000-0000-0000-00000000040e"}
+  focus Button "Alpha"

@@ -1384,6 +1384,7 @@ void TangentBrowserView::SyncGlobalSpacesToGpui() {
     info.name = space.name;
     info.icon = space.icon;
     info.profile_id = space.profile_key.value();
+    info.host_bound = space.host.has_value();
     for (size_t i = 0; i < info.seed_colors.size(); i++) {
       info.seed_colors[i] = i < space.theme_colors.size()
                                 ? PackRgbaHex(space.theme_colors[i])

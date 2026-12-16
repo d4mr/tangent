@@ -268,6 +268,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     event.Set("source_space_id", here);
     event.Set("space_id", there);
     event.Set("destination_profile", destination_profile);
+    event.Set("before", base::Value());
     base::DictValue row;
     row.Set("kind", kind);
     row.Set("target", std::move(target));
@@ -305,6 +306,56 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OverviewPreparesBackgroundSpaceAndHonorsSibling) {
+  const auto source = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto destination = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(source);
+  ASSERT_TRUE(host);
+  const auto current = AddTab(host, true);
+  const auto moved = AddTab(host, false);
+  SelectSpace(source);
+  SelectTab(current);
+  base::test::TestFuture<Status> created;
+  service_->CreateDetachedSpace(destination, profile_key_, "Background",
+                                "phosphor:planet", created.GetCallback());
+  ASSERT_EQ(created.Get(), Status::kOk);
+  ASSERT_FALSE(service_->SpaceHostBrowser(destination));
+  view_->OnGpuiEvent(R"({"type":"spaces_overview_opened"})");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->SpaceHostBrowser(destination) != nullptr;
+  }));
+  auto* background = service_->SpaceHostBrowser(destination);
+  const auto sibling = AddTab(background, true);
+  auto* model = background->tab_strip_model();
+  auto* active = model->GetActiveWebContents();
+  auto drop = [&](const std::string& before) {
+    base::DictValue event;
+    event.Set("type", "tab_moved_to_space");
+    event.Set("source_space_id", source);
+    event.Set("space_id", destination);
+    event.Set("destination_profile", profile_key_);
+    event.Set("before", before);
+    base::DictValue row;
+    row.Set("kind", "live");
+    row.Set("target", TabTargetJson(moved));
+    event.Set("row", std::move(row));
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+  };
+  drop(current);  // A real UUID, but in the wrong space.
+  EXPECT_EQ(service_->Resolve(TabTarget(moved)).host, host);
+  EXPECT_EQ(model->count(), 1);
+  drop(sibling);
+  ASSERT_TRUE(base::test::RunUntil([&] { return model->count() == 2; }));
+  EXPECT_EQ(model->GetWebContentsAt(0), service_->Resolve(TabTarget(moved)).contents);
+  EXPECT_EQ(model->GetWebContentsAt(1), active);
+  EXPECT_EQ(model->GetActiveWebContents(), active);
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), source);
+  EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(),
+            service_->Resolve(TabTarget(current)).contents);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OverviewMovesSingleDisplayedTabToEmptySpace) {
   const auto source = base::Uuid::GenerateRandomV4().AsLowercaseString();
   const auto destination = base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -320,7 +371,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                                 "phosphor:planet", created.GetCallback());
   ASSERT_EQ(created.Get(), Status::kOk);
   service_->MoveTabSelection(view_->viewport_id(), source, destination,
-                             {TabTarget(tab)}, workspace::ProfileKey(profile_key_));
+                             {TabTarget(tab)}, workspace::OverviewPlacement{
+                                 workspace::ProfileKey(profile_key_), std::nullopt});
   ASSERT_TRUE(base::test::RunUntil([&] {
     return service_->Resolve(TabTarget(tab)).space_id == workspace::SpaceId(destination);
   }));

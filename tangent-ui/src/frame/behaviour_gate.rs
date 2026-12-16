@@ -1458,7 +1458,7 @@ fn saved(n: u128, title: &str, depth: u8) -> SavedTab {
 pub(super) fn sidebar_seed(state: &mut WindowState) {
     BROWSER.with(|browser| {
         let mut browser = browser.borrow_mut();
-        let home = Space { id: HOME, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() };
+        let home = Space { host_bound: true, id: HOME, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() };
         browser.spaces.push(home);
     });
     let mut gamma = tab(3, "Gamma");

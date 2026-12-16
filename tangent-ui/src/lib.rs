@@ -523,6 +523,7 @@ pub struct SpaceInfo {
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
+    pub host_bound: u8,
     /// The one Glass strength, 0..=1.
     pub translucency: f32,
 }
@@ -1639,6 +1640,7 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                         name: c_str_to_string(space.name),
                         icon: c_str_to_string(space.icon),
                         profile_id: c_str_to_string(space.profile_id),
+                        host_bound: space.host_bound != 0,
                         theme: space_theme_from_ffi(
                             &space.seed_colors,
                             space.grain,
@@ -5115,6 +5117,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 seed_colors,
                 grain,
                 appearance,
+                host_bound,
                 translucency,
             });
             abi_struct!(SavedTabInfo {

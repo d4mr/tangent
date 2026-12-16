@@ -109,7 +109,8 @@ std::optional<SelectionTabMoveResolution>
 FavoriteBackend::ResolveSelectionTabMove(const SpaceId&,
                                          const SpaceId&,
                                          const ProfileKey&,
-                                         const SidebarTabTarget&) {
+                                         const SidebarTabTarget&,
+                                         const std::optional<std::string>&) {
   return std::nullopt;
 }
 
@@ -705,14 +706,14 @@ void WorkspaceCoordinator::MoveTabSelection(ViewportId viewport_id,
                                             SpaceId source,
                                             SpaceId destination,
                                             std::vector<SidebarTabTarget> rows,
-                                            std::optional<ProfileKey> overview_profile) {
+                                            std::optional<workspace::OverviewPlacement> overview) {
   const ViewportId viewport_scope = viewport_id;
   const SpaceId source_scope = source;
   const SpaceId destination_scope = destination;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceMoveTabSelection,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(source), std::move(destination),
-                         std::move(rows), overview_profile),
+                         std::move(rows), overview),
           source_scope, viewport_scope, /*serialize_rebind=*/false,
           destination_scope);
 }
@@ -3875,7 +3876,7 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
     SpaceId source_id,
     SpaceId destination_id,
     std::vector<SidebarTabTarget> rows,
-    std::optional<ProfileKey> overview_profile) {
+    std::optional<workspace::OverviewPlacement> overview) {
   const auto* viewport = state_.FindViewport(viewport_id);
   const auto* source = state_.FindSpace(source_id);
   const auto* destination = state_.FindSpace(destination_id);
@@ -3883,8 +3884,8 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
       !destination || !destination->host || rows.empty() ||
       destination->id == source_id || source->ephemeral_owner ||
       destination->ephemeral_owner ||
-      (overview_profile ? (rows.size() != 1 ||
-                           *overview_profile != destination->profile_key)
+      (overview ? (rows.size() != 1 ||
+                           overview->profile != destination->profile_key)
                         : (source != state_.CommittedSpace(viewport_id) ||
                            source->profile_key != destination->profile_key))) {
     return;
@@ -3899,7 +3900,8 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
   bool replace_displayed = false;
   for (const auto& row : rows) {
     auto tab = favorite_backend_->ResolveSelectionTabMove(
-        source_id, destination_id, profile, row);
+        source_id, destination_id, profile, row,
+        overview ? overview->before : std::nullopt);
     if (!tab || !seen.insert(tab->tab_id).second) {
       return;
     }
@@ -3953,19 +3955,29 @@ void WorkspaceCoordinator::ReduceMoveTabSelection(
       if (tab.saved_id) {
         auto durable = favorite_backend_->MoveSavedRowBetweenSpaces(
             source_id, destination_id, profile, tab.tab_id, *tab.saved_id,
-            std::nullopt);
+            tab.insertion);
         if (!durable) {
           return false;
         }
+        const bool placed = !tab.insertion || durable->target_index == *tab.insertion;
         receipts.emplace_back(std::move(*durable));
+        if (!placed) {
+          return false;
+        }
       }
       if (tab.live) {
         auto live = favorite_backend_->MoveSavedLiveInstanceBetweenSpaces(
-            source_id, destination_id, profile, tab.tab_id, std::nullopt);
+            source_id, destination_id, profile, tab.tab_id,
+            tab.saved_id ? std::nullopt : tab.insertion);
         if (!live) {
           return false;
         }
+        const bool placed = tab.saved_id || !tab.insertion ||
+            (live->host_move && live->host_move->target_index == *tab.insertion);
         receipts.emplace_back(std::move(*live));
+        if (!placed) {
+          return false;
+        }
       }
     }
     return true;

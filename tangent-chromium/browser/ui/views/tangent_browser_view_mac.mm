@@ -1003,6 +1003,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSpaceInfo, seed_colors);
     TANGENT_ABI_FIELD(TangentSpaceInfo, grain);
     TANGENT_ABI_FIELD(TangentSpaceInfo, appearance);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, host_bound);
     TANGENT_ABI_FIELD(TangentSpaceInfo, translucency);
     TANGENT_ABI_STRUCT(TangentSavedTabInfo);
     TANGENT_ABI_FIELD(TangentSavedTabInfo, id);

@@ -807,6 +807,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventPaletteQuery(const base::DictValue& event);
   void OnEventPaletteSuggestionChosen(const base::DictValue& event);
   void OnEventTabSelected(const base::DictValue& event);
+  void OnEventSpacesOverviewOpened(const base::DictValue& event);
   void OnEventSpaceSelected(const base::DictValue& event);
   void OnEventTabClosed(const base::DictValue& event);
   void OnEventTabMovedToSpace(const base::DictValue& event);

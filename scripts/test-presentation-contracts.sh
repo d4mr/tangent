@@ -37,6 +37,7 @@ tests=(
     TangentWorkspacePresentationTest.SplitTheIslandDoesNotShowIsNeverCreated
     TangentWorkspacePresentationTest.SplitMenuEligibilityMatchesTheGateway
     TangentWorkspacePresentationTest.SavedAndFavoritePairsOpenWithoutMovingEitherSource
+    TangentWorkspacePresentationTest.OverviewPreparesBackgroundSpaceAndHonorsSibling
     TangentWorkspacePresentationTest.OverviewMovesPinnedAndOpenTabsByProfile
     TangentWorkspacePresentationTest.OverviewMovesSingleDisplayedTabToEmptySpace
     TangentWorkspacePresentationTest.BackHistoryChoosesExactEntryAndRejectsStaleMenu

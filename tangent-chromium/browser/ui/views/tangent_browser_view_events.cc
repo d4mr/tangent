@@ -7,6 +7,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/task/bind_post_task.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
@@ -212,12 +213,29 @@ void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSpacesOverviewOpened(const base::DictValue&) {
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto* viewport =
+      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+  if (!viewport || viewport->sealed_ephemeral) {
+    return;
+  }
+  // Binding publishes the catalog and tab/saved projections to every window.
+  // Joining an existing preparation does not select or present its space.
+  for (const auto& space : service->CatalogSnapshot().spaces) {
+    if (!space.host && !space.ephemeral_owner) {
+      service->EnsureSpaceHost(space.id.value(), base::DoNothing());
+    }
+  }
+}
+
 void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
   const auto* source = event.FindString("source_space_id");
   const auto* destination = event.FindString("space_id");
   const auto* profile = event.FindString("destination_profile");
   const auto* row = event.FindDict("row");
-  if (!source || !destination || !profile || !row) {
+  const auto anchor = ParseInsertAnchor(event, "before");
+  if (!source || !destination || !profile || !row || !anchor) {
     return;
   }
   base::ListValue rows;
@@ -226,7 +244,10 @@ void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
   if (targets.size() == 1) {
     TangentWorkspaceService::GetInstance()->MoveTabSelection(
         viewport_id_, *source, *destination, std::move(targets),
-        workspace::ProfileKey(*profile));
+        workspace::OverviewPlacement{
+            workspace::ProfileKey(*profile),
+            anchor->before ? std::make_optional(anchor->before->AsLowercaseString())
+                           : std::nullopt});
   }
 }
 

@@ -18,7 +18,7 @@
 
 use super::anim::{LAYOUT_SPRING, Spring, SpringConfig};
 use super::*;
-use crate::host_event::TabMenuTarget;
+use crate::host_event::{InsertBefore, TabMenuTarget};
 use crate::state::{LibrarySection, SavedTarget, Space, TabTarget};
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub(crate) enum OverviewEvent {
     /// Go to `space` and show `item` there, then close the Library.
     Go { space: Uuid, item: Option<OverviewItem> },
-    MoveTab { source: Uuid, row: TabMenuTarget, space: Uuid, profile: String },
+    MoveTab { source: Uuid, row: TabMenuTarget, space: Uuid, profile: String, before: InsertBefore, favorite: bool },
     /// Start the create-space draft (the bottom bar's + path).
     NewSpace,
 }
@@ -72,6 +72,8 @@ struct ColumnData {
 }
 
 struct Entry {
+    anchor: Uuid,
+    favorite: bool,
     title: String,
     favicon: Option<crate::state::Png>,
     item: Option<OverviewItem>,
@@ -96,6 +98,7 @@ pub(crate) struct OverviewProjection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OverviewColumnProjection {
+    pub host_bound: bool,
     pub id: Uuid,
     pub name: String,
     /// The space's stored icon: an emoji or `phosphor:<name>`.
@@ -110,6 +113,8 @@ pub(crate) struct OverviewColumnProjection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OverviewRowProjection {
+    pub anchor: Uuid,
+    pub favorite: bool,
     pub title: String,
     pub favicon: Option<crate::state::Png>,
     pub item: Option<OverviewItem>,
@@ -145,6 +150,7 @@ impl SpacesOverviewState {
             .map(|column| {
                 let icon = Some(column_icon(&column.space));
                 OverviewColumnProjection {
+                    host_bound: column.space.host_bound,
                     id: column.space.id,
                     name: column.space.name.clone(),
                     icon,
@@ -155,7 +161,7 @@ impl SpacesOverviewState {
                     rows: column
                         .rows
                         .into_iter()
-                        .map(|row| OverviewRowProjection { title: row.title, favicon: row.favicon, item: row.item, movable: row.movable, folder: row.folder, active: row.active })
+                        .map(|row| OverviewRowProjection { anchor: row.anchor, favorite: row.favorite, title: row.title, favicon: row.favicon, item: row.item, movable: row.movable, folder: row.folder, active: row.active })
                         .collect(),
                 }
             })
@@ -230,10 +236,12 @@ impl SpacesOverviewState {
         let state = self.state.borrow();
         let active_tab = state.active_tab_id.as_ref();
         let saved_entry = |saved: &crate::state::SavedTab, folder: bool| Entry {
+            anchor: saved.key().uuid(),
+            favorite: saved.is_favorite,
             title: saved.title.clone(),
             favicon: saved.favicon_png.clone(),
             item: (!folder).then(|| OverviewItem::Saved(saved.target())),
-            movable: !folder && !saved.is_favorite,
+            movable: !folder,
             folder,
             active: crate::state::saved_row_is_active(saved, active_tab),
         };
@@ -259,6 +267,7 @@ impl SpacesOverviewState {
                                 // row, which the host opens as the split.
                                 Some(split) => Entry {
                                     title: state.saved_split_title(&state.saved_tabs[row.index], &split),
+                                    anchor: state.saved_tabs[row.index].key().uuid(),
                                     movable: false,
                                     ..saved_entry(&state.saved_tabs[split.panes[0]], false)
                                 },
@@ -268,6 +277,8 @@ impl SpacesOverviewState {
                 }
                 let saved_count = rows.len();
                 rows.extend(state.today_tabs(space.id).map(|tab| Entry {
+                    anchor: tab.key.uuid(),
+                    favorite: false,
                     title: if tab.title.is_empty() { tab.url.clone() } else { tab.title.clone() },
                     favicon: tab.favicon_png.clone(),
                     item: Some(OverviewItem::Tab(tab.key.clone())),

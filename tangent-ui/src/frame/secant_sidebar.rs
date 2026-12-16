@@ -2958,7 +2958,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .children(url_bar_row)
         .child(sheet)
         .child(footer);
-    let strip = column().key(probe_keys::SIDEBAR).group(SIDEBAR_HOVER).fill_height();
+    let strip = column().key(probe_keys::SIDEBAR).group(SIDEBAR_HOVER).instant_hover_exit().fill_height();
     match reveal {
         // The lights row holds still, so the toggle never crosses the
         // traffic lights; the rest leaves past the left edge. A transform,

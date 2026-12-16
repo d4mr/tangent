@@ -503,9 +503,10 @@ public:
 
   std::optional<workspace::SelectionTabMoveResolution> ResolveSelectionTabMove(
       const SpaceId& source,
-      const SpaceId& /*destination*/,
+      const SpaceId& destination,
       const ProfileKey& profile,
-      const workspace::SidebarTabTarget& row) override {
+      const workspace::SidebarTabTarget& row,
+      const std::optional<std::string>& before) override {
     auto* service = TangentWorkspaceService::GetInstance();
     std::optional<std::string> saved_id;
     TabId tab_id;
@@ -553,8 +554,45 @@ public:
         return std::nullopt;
       }
     }
-    return workspace::SelectionTabMoveResolution{tab_id, std::move(saved_id),
-                                                 static_cast<bool>(live)};
+    workspace::SelectionTabMoveResolution plan{
+        tab_id, saved_id, static_cast<bool>(live), std::nullopt, std::nullopt};
+    if (!before) {
+      return plan;
+    }
+    auto* to = service->SpaceHostBrowser(destination.value());
+    if (!to) {
+      return std::nullopt;
+    }
+    if (saved_id) {
+      auto* bridge = TangentSavedTabBridge::GetForProfile(to->GetProfile());
+      if (!bridge || !bridge->ready()) {
+        return std::nullopt;
+      }
+      size_t index = 0;
+      for (const auto& sibling : bridge->RowsForSpace(
+               base::Uuid::ParseLowercase(destination.value()))) {
+        if (sibling.depth == 0) {
+          if (sibling.saved_id.AsLowercaseString() == *before) {
+            plan.insertion = index;
+            plan.before_saved = before;
+            return plan;
+          }
+          ++index;
+        }
+      }
+      return std::nullopt;
+    }
+    auto* sibling = ResolveTabInHost(to, TabId(*before));
+    auto* model = to->tab_strip_model();
+    const int index = sibling ? model->GetIndexOfWebContents(sibling)
+                              : TabStripModel::kNoTab;
+    if (!model->ContainsIndex(index) ||
+        (index > 0 && model->GetSplitForTab(index) &&
+         model->GetSplitForTab(index) == model->GetSplitForTab(index - 1))) {
+      return std::nullopt;
+    }
+    plan.insertion = index;
+    return plan;
   }
 
   std::optional<workspace::ProfileTabMoveReceipt> ReopenInProfile(
@@ -608,7 +646,20 @@ public:
     base::Uuid id;
     if (original) {
       const GURL url = original->GetLastCommittedURL();
-      auto* opened = chrome::AddAndReturnTabAt(to, url, -1, /*foreground=*/false);
+      const int index = !saved && tab.insertion
+                            ? static_cast<int>(*tab.insertion) : count;
+      // Inserting before the active tab shifts its index without changing
+      // its identity. Keep the unmodified selection as the undo receipt.
+      auto expected = selection;
+      for (auto& selected : expected.selected_indices) {
+        selected += selected >= static_cast<size_t>(index);
+      }
+      for (auto* position : {&expected.active_index, &expected.anchor_index}) {
+        if (*position && **position >= static_cast<size_t>(index)) {
+          ++**position;
+        }
+      }
+      auto* opened = chrome::AddAndReturnTabAt(to, url, index, /*foreground=*/false);
       if (!opened) {
         return std::nullopt;
       }
@@ -617,7 +668,8 @@ public:
       if (ResolveTabInHost(to, new_id) != opened ||
           opened->GetBrowserContext() != to->GetProfile() ||
           target->count() != count + 1 ||
-          (count && CaptureSelection(target) != selection) ||
+          target->GetIndexOfWebContents(opened) != index ||
+          (count && CaptureSelection(target) != expected) ||
           ResolveTabInHost(from, tab.tab_id) != original ||
           original->GetLastCommittedURL() != url) {
         DiscardTabFromHost(to, new_id);
@@ -651,8 +703,12 @@ public:
     };
     workspace::ProfileTabMoveReceipt receipt;
     if (saved) {
+      std::optional<TangentSavedTabBridge::InsertBefore> before;
+      if (tab.before_saved) {
+        before.emplace(base::Uuid::ParseLowercase(*tab.before_saved));
+      }
       added = new_bridge->AddRow(dst, destination.name, saved->url,
-                                 saved->title, std::nullopt, id);
+                                 saved->title, before, id);
       const auto copy = added ? new_bridge->RowForSavedIdForMutation(dst, *added)
                               : std::nullopt;
       if (!copy || copy->tab_id != id || copy->url != saved->url ||

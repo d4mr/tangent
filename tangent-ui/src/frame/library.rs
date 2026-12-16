@@ -76,6 +76,15 @@ impl SidebarState {
         // frame while the slide runs, so the island reflow tracks it.
         WindowState::report_viewport_geometry(&self.state);
         self.bridge.emit(HostEvent::DownloadsOpened);
+        self.prepare_overview(section);
+    }
+
+    fn prepare_overview(&self, section: LibrarySection) {
+        if section == LibrarySection::Spaces
+            && self.state.borrow().presented_spaces().iter().any(|space| !space.host_bound)
+        {
+            self.bridge.emit(HostEvent::SpacesOverviewOpened);
+        }
     }
 
     /// Switch the open Library to another section.
@@ -101,6 +110,7 @@ impl SidebarState {
             *p = DownloadsPanel::default();
         }
         self.reset_downloads_search();
+        self.prepare_overview(section);
         if section != LibrarySection::Spaces {
             // Re-run the unfiltered enumeration on re-entry.
             self.bridge.emit(HostEvent::DownloadsQuery {

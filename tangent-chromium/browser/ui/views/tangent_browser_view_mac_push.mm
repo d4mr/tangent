@@ -213,6 +213,7 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
               ffi_space.seed_colors);
     ffi_space.grain = space.grain;
     ffi_space.appearance = space.appearance;
+    ffi_space.host_bound = space.host_bound;
     ffi_space.translucency = space.translucency;
     ffi_spaces.push_back(ffi_space);
   }

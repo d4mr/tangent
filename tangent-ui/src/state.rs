@@ -452,6 +452,8 @@ impl SplitLayout {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Space {
+    /// Until the host binds, an empty tab projection says nothing about the session.
+    pub host_bound: bool,
     pub id: Uuid,
     pub name: String,
     pub icon: String,
@@ -2051,6 +2053,7 @@ impl WindowState {
     pub(crate) fn install_incognito_seal(&mut self, id: Uuid) {
         self.prepare_incognito_boundary();
         self.seal = Seal::Sealed(Space {
+            host_bound: true,
             id,
             name: "Incognito".to_string(),
             icon: "phosphor:detective".to_string(),
@@ -4578,6 +4581,7 @@ mod today_section_tests {
         BROWSER.with(|browser| {
             browser.borrow_mut().spaces = vec![
                 Space {
+                    host_bound: true,
                     id: space(),
                     name: "A".into(),
                     icon: String::new(),
@@ -4585,6 +4589,7 @@ mod today_section_tests {
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
+                    host_bound: true,
                     id: third_space(),
                     name: "C".into(),
                     icon: String::new(),
@@ -4592,6 +4597,7 @@ mod today_section_tests {
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
+                    host_bound: true,
                     id: other_space(),
                     name: "B".into(),
                     icon: String::new(),
@@ -4599,6 +4605,7 @@ mod today_section_tests {
                     theme: SpaceTheme::default_dark(),
                 },
                 Space {
+                    host_bound: true,
                     id: same_profile_space(),
                     name: "A2".into(),
                     icon: String::new(),
@@ -5589,6 +5596,7 @@ mod space_theme_preview_tests {
 
     fn catalog_space(id: u128, theme: SpaceTheme) -> Space {
         Space {
+            host_bound: true,
             id: Uuid::from_u128(id),
             name: format!("space {id}"),
             icon: String::new(),

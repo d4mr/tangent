@@ -149,10 +149,19 @@ struct ExtensionTabMoveResolution {
   std::optional<std::string> saved_id;
 };
 
+// The sibling belongs to the destination profile and space. Saved drops
+// name a direct bookmark child, open drops name a live tab. Null appends.
+struct OverviewPlacement {
+  ProfileKey profile;
+  std::optional<std::string> before;
+};
+
 struct SelectionTabMoveResolution {
   TabId tab_id;
   std::optional<std::string> saved_id;
   bool live = false;
+  std::optional<size_t> insertion;
+  std::optional<std::string> before_saved;
 };
 
 // A synchronous cross-profile move holds the original detached tab until
@@ -311,7 +320,8 @@ public:
       const SpaceId& source,
       const SpaceId& destination,
       const ProfileKey& profile,
-      const SidebarTabTarget& row);
+      const SidebarTabTarget& row,
+      const std::optional<std::string>& before);
   virtual std::optional<ProfileTabMoveReceipt> ReopenInProfile(
       const SpaceRecord& source, const SpaceRecord& destination,
       const SelectionTabMoveResolution& tab);
@@ -1160,7 +1170,7 @@ public:
                         SpaceId source,
                         SpaceId destination,
                         std::vector<SidebarTabTarget> rows,
-                        std::optional<ProfileKey> overview_profile);
+                        std::optional<workspace::OverviewPlacement> overview);
   // Tangent-authored extension intent: move any bound BookmarkModel row first,
   // then the unclaimed live instance under one projection barrier. This is
   // deliberately separate from reconciliation, whose durable writer already
@@ -1387,7 +1397,7 @@ private:
                               SpaceId source,
                               SpaceId destination,
                               std::vector<SidebarTabTarget> rows,
-                              std::optional<ProfileKey> overview_profile);
+                              std::optional<workspace::OverviewPlacement> overview);
   void ReduceMoveTabBetweenSpaces(SpaceId source_space_id,
                                   SpaceId target_space_id, TabId tab_id,
                                   std::optional<size_t> target_index,

@@ -236,6 +236,7 @@ mod tests {
             browser.borrow_mut().spaces = [(work, "Default"), (home, "Profile 2")]
                 .into_iter()
                 .map(|(id, profile)| Space {
+                    host_bound: true,
                     id,
                     name: String::new(),
                     icon: String::new(),

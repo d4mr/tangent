@@ -475,7 +475,7 @@ mod tests {
     fn an_open_tab_in_another_space_is_a_row() {
         let (mut frame, state) = focused();
         BROWSER.with(|browser| {
-            browser.borrow_mut().spaces.push(Space { id: OTHER, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() });
+            browser.borrow_mut().spaces.push(Space { host_bound: true, id: OTHER, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() });
         });
         let mut tab = test_frame::tab(1);
         tab.title = "Rust Book".into();

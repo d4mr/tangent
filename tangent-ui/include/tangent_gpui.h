@@ -128,6 +128,7 @@ typedef struct {
                                 * to the default dark theme) */
     float grain;               /* film-noise amount, 0..1 */
     uint8_t appearance;        /* 0 = dark, 1 = light */
+    uint8_t host_bound;        /* workspace has bound this space's tab host */
     float translucency;        /* the one Glass strength, 0..1 */
 } TangentSpaceInfo;
 

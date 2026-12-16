@@ -9,7 +9,7 @@ use secant::prelude::*;
 use secant::theme::Theme;
 use secant_kit::chrome::{OverviewPick, overview_column, overview_row, spaces_overview};
 
-use crate::host_event::TabMenuTarget;
+use crate::host_event::{InsertBefore, TabMenuTarget};
 use super::library::LibraryPress;
 use super::library_overview::{OverviewColumnProjection, OverviewEvent, OverviewItem, OverviewProjection};
 use super::secant_sidebar::{Host, RootRequest};
@@ -37,7 +37,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         .from_width(model.panel_width.max(0.0));
     for spec in columns.iter() {
         let theme = Theme::resolve(spec.theme);
-        let mut column = overview_column(&theme, spec.name.clone()).space_id(spec.id.to_string()).profile(spec.profile.clone()).current(spec.current);
+        let mut column = overview_column(&theme, spec.name.clone()).space_id(spec.id.to_string()).profile(spec.profile.clone()).current(spec.current).host_bound(spec.host_bound);
         if let Some(icon) = &spec.icon {
             column = column.icon(icon.clone());
         }
@@ -46,6 +46,7 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
             if let Some(bitmap) = entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
                 row = row.favicon(&bitmap);
             }
+            row = row.anchor(entry.anchor.to_string(), entry.favorite);
             if entry.movable {
                 let source = spec.id;
                 let target = match &entry.item {
@@ -54,13 +55,16 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
                     None => continue,
                 };
                 let moved = host.clone();
-                row = row.on_move_to(move |_, id, profile| {
-                    if let Ok(space) = uuid::Uuid::parse_str(id) {
-                        moved.request(RootRequest::Overview(OverviewEvent::MoveTab {
-                            source, row: target.clone(), space, profile: profile.into(),
-                        }));
-                    }
-                });
+                let favorite = entry.favorite;
+                let send = move |id: &str, profile: &str, before: Option<&str>| {
+                    let Ok(space) = uuid::Uuid::parse_str(id) else { return };
+                    let Ok(anchor) = before.map(uuid::Uuid::parse_str).transpose() else { return };
+                    moved.request(RootRequest::Overview(OverviewEvent::MoveTab {
+                        source, row: target.clone(), space, profile: profile.into(),
+                        before: InsertBefore::sibling(anchor), favorite,
+                    }));
+                };
+                row = row.on_place(move |_, id, profile, before| send(id, profile, before));
             }
             column = if index < spec.saved_count { column.saved(row) } else { column.tab(row) };
         }
@@ -94,6 +98,63 @@ mod tests {
     use secant::Input;
 
     #[test]
+    fn overview_prepares_unbound_spaces_once_per_visit() {
+        let (mut frame, _) = test_frame::mount(sidebar_seed);
+        crate::state::BROWSER.with(|browser| browser.borrow_mut().spaces[1].host_bound = false);
+        test_frame::take_events();
+        frame.open_library(LibrarySection::Spaces);
+        let model = frame.spaces_overview.projection(true).unwrap();
+        assert!(model.columns[0].host_bound && !model.columns[1].host_bound);
+        frame.sidebar.set_library_section(LibrarySection::Spaces);
+        let events = test_frame::take_events();
+        assert_eq!(events.iter().filter(|s| s.contains("spaces_overview_opened")).count(), 1);
+        assert!(!events.iter().any(|s| s.contains("space_selected")));
+        frame.sidebar.set_library_section(LibrarySection::Media);
+        frame.sidebar.set_library_section(LibrarySection::Spaces);
+        assert!(test_frame::take_events().iter().any(|s| s.contains("spaces_overview_opened")));
+    }
+
+    #[test]
+    fn overview_opens_a_row_before_the_sibling_and_routes_one_reorder() {
+        for (name, sibling, kind, field) in [
+            ("Mail", "Docs", "favorite_reordered", "before_saved_id"),
+            ("Gamma", "Alpha", "tab_reordered", "before_tab_id"),
+        ] {
+            let (mut frame, state) = test_frame::mount(sidebar_seed);
+            frame.open_library(LibrarySection::Spaces);
+            let model = frame.spaces_overview.projection(true).unwrap();
+            let anchor = model.columns[0].rows.iter().find(|r| r.title == sibling).unwrap().anchor;
+            let host = Host::new(state.clone(), HostBridge::for_window(state));
+            let panel = host.clone();
+            let mut ui = Ui::new(model.stage, move |cx| element(cx, &model, &panel, 1100., 780.));
+            let step = |ui: &mut Ui| { ui.frame(1100., 780., 0.016); };
+            for _ in 0..40 { step(&mut ui); }
+            let (x, y) = ui.find_label(name).unwrap();
+            let (_, top) = ui.find_label(sibling).unwrap();
+            ui.input(Input::PointerDown { x, y });
+            step(&mut ui);
+            ui.input(Input::PointerMove { x: x + 12., y });
+            step(&mut ui);
+            ui.input(Input::PointerMove { x, y: top - 9. });
+            step(&mut ui);
+            let mid = ui.find_label(sibling).unwrap().1;
+            for _ in 0..30 { step(&mut ui); }
+            let end = ui.find_label(sibling).unwrap().1;
+            assert!(mid > top && mid < end && (end - top - 36.).abs() < 1., "{name}: {top} -> {mid} -> {end}");
+            assert!(host.take_requests().is_empty());
+            test_frame::take_events();
+            ui.input(Input::PointerUp { x, y: top - 9. });
+            step(&mut ui);
+            frame.run_root_requests(host.take_requests());
+            let events = test_frame::take_events();
+            assert_eq!(events.len(), 1, "{events:?}");
+            let event: serde_json::Value = serde_json::from_str(&events[0]).unwrap();
+            assert_eq!(event["type"], kind);
+            assert_eq!(event[field], anchor.to_string());
+        }
+    }
+
+    #[test]
     fn overview_waits_for_release_and_routes_pins_and_tabs_between_profiles() {
         let (mut frame, state) = test_frame::mount(sidebar_seed);
         frame.open_library(LibrarySection::Media);
@@ -121,15 +182,20 @@ mod tests {
             assert!(host.take_requests().is_empty());
             send(&mut ui, Input::PointerUp { x: tx, y: ty });
             let requests = host.take_requests();
-            let [RootRequest::Overview(OverviewEvent::MoveTab { source, row, space, profile })] = &requests[..] else {
+            let [RootRequest::Overview(OverviewEvent::MoveTab { source, row, space, profile, .. })] = &requests[..] else {
                 panic!("unexpected drop for {name}: {requests:?}");
             };
             assert_eq!((*source, *space, profile.as_str()), (test_frame::SPACE, home, "Profile 1"));
             assert_eq!(matches!(row, TabMenuTarget::Saved { .. }), saved);
+            // This fixture has no host response. Let the landing time out
+            // and restore the source before pressing it again.
+            for _ in 0..40 { ui.frame(1100., 780., 0.016); }
             send(&mut ui, Input::PointerDown { x, y });
             send(&mut ui, Input::PointerMove { x: tx, y: ty });
             send(&mut ui, Input::PointerUp { x, y });
-            assert!(host.take_requests().is_empty(), "cancel opened {name}");
+            let cancel = host.take_requests();
+            assert!(cancel.is_empty(), "cancel opened {name}: {cancel:?}");
+            for _ in 0..40 { ui.frame(1100., 780., 0.016); }
             send(&mut ui, Input::PointerDown { x, y });
             assert!(host.take_requests().is_empty());
             send(&mut ui, Input::PointerUp { x, y });

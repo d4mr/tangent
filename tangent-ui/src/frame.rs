@@ -258,12 +258,26 @@ impl BrowserFrame {
                 }
                 self.sidebar.close_downloads_panel();
             }
-            OverviewEvent::MoveTab { source, row, space, profile } => {
-                self.emit(HostEvent::TabMovedToSpace {
-                    source_space_id: source.to_string(),
-                    row: row.clone(),
-                    destination_profile: profile.clone(),
-                    space_id: space.to_string(),
+            OverviewEvent::MoveTab { source, row, space, profile, before, favorite } => {
+                use crate::host_event::TabMenuTarget;
+                let before = before.clone();
+                self.emit(match row {
+                    TabMenuTarget::Saved { target } if *favorite => HostEvent::FavoriteReordered {
+                        target: target.clone(), before_saved_id: before,
+                    },
+                    TabMenuTarget::Saved { target } if source == space => HostEvent::SavedTabMovedToFolder {
+                        target: target.clone(), folder_id: String::new(), before_saved_id: before,
+                    },
+                    TabMenuTarget::Live { target } if source == space => HostEvent::TabReordered {
+                        target: target.clone(), before_tab_id: before,
+                    },
+                    _ => HostEvent::TabMovedToSpace {
+                        source_space_id: source.to_string(),
+                        row: row.clone(),
+                        destination_profile: profile.clone(),
+                        space_id: space.to_string(),
+                        before,
+                    },
                 });
             }
             OverviewEvent::NewSpace => self.open_space_draft(),
@@ -2475,6 +2489,7 @@ mod draft_presentation_tests {
 
     fn active_space(theme: SpaceTheme) -> Space {
         Space {
+            host_bound: true,
             id: uuid::Uuid::new_v4(),
             name: "Committed".into(),
             icon: "phosphor:house".into(),

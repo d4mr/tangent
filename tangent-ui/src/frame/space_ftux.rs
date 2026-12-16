@@ -1293,6 +1293,7 @@ mod tests {
     #[test]
     fn icon_default_is_next_unused_and_cycles() {
         let make = |icon: &str| crate::state::Space {
+            host_bound: true,
             id: uuid::Uuid::new_v4(),
             name: String::new(),
             icon: icon.into(),
