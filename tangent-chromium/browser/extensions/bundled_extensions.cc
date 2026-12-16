@@ -15,6 +15,7 @@
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "base/version.h"
@@ -222,16 +223,33 @@ void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile) {
     return;
   }
 
-  if (!extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
-                                            profile)) {
-    extensions::util::SetIsIncognitoEnabled(kUBlockOriginExtensionId, profile,
-                                            true);
-  }
-  if (!model->IsActionPinned(kUBlockOriginExtensionId) &&
-      !model->IsActionForcePinned(kUBlockOriginExtensionId)) {
-    model->SetActionVisibility(kUBlockOriginExtensionId, true);
-  }
+  // Mark applied BEFORE mutating Chromium state: SetIsIncognitoEnabled reloads
+  // the extension and SetActionVisibility notifies ToolbarActionsModel
+  // observers, both of which must never re-enter this path or mutate
+  // ToolbarActionsModel synchronously inside its own ObserverList iteration.
   prefs->SetBoolean(kUBlockOriginDefaultsAppliedPref, true);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Profile> weak_profile) {
+            Profile* p = weak_profile.get();
+            if (!p || p->IsOffTheRecord()) {
+              return;
+            }
+            if (ToolbarActionsModel* toolbar = ToolbarActionsModel::Get(p);
+                toolbar && toolbar->actions_initialized() &&
+                toolbar->HasAction(kUBlockOriginExtensionId) &&
+                !toolbar->IsActionPinned(kUBlockOriginExtensionId) &&
+                !toolbar->IsActionForcePinned(kUBlockOriginExtensionId)) {
+              toolbar->SetActionVisibility(kUBlockOriginExtensionId, true);
+            }
+            if (!extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
+                                                       p)) {
+              extensions::util::SetIsIncognitoEnabled(kUBlockOriginExtensionId,
+                                                      p, true);
+            }
+          },
+          profile->GetWeakPtr()));
 }
 
 bool ReinstallBundledUBlockOrigin(Profile* profile) {
