@@ -22,13 +22,13 @@ fn large_accounts_stay_quick() {
     std::fs::create_dir_all(&folder).unwrap();
     let mut device = Engine::open(Connection::open(format!("{folder}/database")).unwrap(), session, choice).unwrap();
     let start = START - DAY;
-    device.sync(&net, true, &|| START).unwrap();
+    device.sync(&net, &|| START).unwrap();
     let visit = |i: i64| (Key::new("visit", "p", &format!("visit {i}")), json!({"url": format!("https://{i}.example/a/page"), "title": "A page with a title"}), start + i);
     let started = Instant::now();
     device.join((0..100_000).map(visit).collect(), start).unwrap();
     println!("100,000 visits: {:?}", started.elapsed());
     let started = Instant::now();
-    device.sync(&net, true, &|| START).unwrap();
+    device.sync(&net, &|| START).unwrap();
     println!("sending them: {:?}", started.elapsed());
     let time = |what: &str, most: u64, run: &mut dyn FnMut(i64)| {
         let started = Instant::now();
@@ -39,8 +39,8 @@ fn large_accounts_stay_quick() {
     };
     time("an edit", 25, &mut |i| device.edit(Key::new("setting", "p", "zoom"), json!(i), START + i).unwrap());
     time("is anything waiting?", 5, &mut |_| assert!(device.waiting().unwrap() > 0));
-    device.sync(&net, true, &|| START).unwrap();
-    time("a round with nothing to do", 25, &mut |_| drop(device.sync(&net, true, &|| START).unwrap()));
+    device.sync(&net, &|| START).unwrap();
+    time("a round with nothing to do", 25, &mut |_| drop(device.sync(&net, &|| START).unwrap()));
     time("has anything arrived?", 5, &mut |_| assert!(!device.has_arrived().unwrap()));
     time("one small list", 5, &mut |_| assert_eq!(device.list("setting", "p").unwrap().len(), 1));
     drop(device);

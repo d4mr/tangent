@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { network } from "../src/http.ts";
 import { Secrets } from "../src/secrets.ts";
-import { Account, Client, DAY, bytes, fails, newDevice, newEmail, newPassword, newRecovery, ok, openSocket, otherCode, record, type Device } from "./client.ts";
+import { Account, Client, DAY, bytes, fails, newDevice, newEmail, newKey, newPassword, newRecovery, ok, openSocket, otherCode, record, type Device } from "./client.ts";
 import { startServer, type Options, type TestServer } from "./server.ts";
 
 let server: TestServer;
@@ -294,11 +294,9 @@ describe("a restored store", () => {
     await server.hook("clock", { ahead: 8 * DAY });
     const makeStore = async (key: number) => ok(await account.as(account.device, "POST", "/v1/stores", { key })).store as string;
     const second = await makeStore(2);
-    const [password, recovery, keyProof, old_keys] = [newPassword(), newRecovery(), bytes(32), [{ key: 1, sealed: bytes(60) }]];
-    ok(await account.as(account.device, "POST", "/v1/stores/switch", {
-      from: account.store, after: 1, to: second, last: 0, proofs: { password: account.password.login, recovery: account.recovery.login },
-      password, recovery, key_proof: keyProof, old_key_proof: account.keyProof, old_keys,
-    }));
+    const { password, old_keys, ...more } = newKey(account);
+    ok(await account.upload(0, [record()], { store: second, key: 2 }));
+    ok(await account.as(account.device, "POST", "/v1/stores/switch", { from: account.store, after: 1, to: second, last: 1, password, old_keys, ...more }));
 
     await server.hook("restore", { account: account.id, key: 1, uploads });
     const { store, key, last } = ok(await account.download());
@@ -308,9 +306,13 @@ describe("a restored store", () => {
     // Someone who signs in now gets the old key to read it with.
     assert.deepEqual(ok(await account.signIn(account.device, { password: password.login })).old_keys, old_keys);
 
+    // What replaces it is under the current key, and has something in it.
+    for (const key of [1, 3]) fails(await account.as(account.device, "POST", "/v1/stores", { key }), "bad_request");
     const replaced = await makeStore(2);
+    const doSwitch = (last: number) => account.as(account.device, "POST", "/v1/stores/switch", { from: store, after: 1, to: replaced, last });
+    fails(await doSwitch(0), "bad_request");
     ok(await account.upload(0, [record()], { store: replaced, key: 2 }));
-    ok(await account.as(account.device, "POST", "/v1/stores/switch", { from: store, after: 1, to: replaced, last: 1 }));
+    ok(await doSwitch(1));
     ok(await account.upload(1, [record()], { store: replaced, key: 2 }));
     assert.equal((await account.overview()).key, 2);
   });
@@ -327,7 +329,7 @@ describe("a server of its own", { concurrency: true }, () => {
   };
 
   test("with a small limit is full at some point, and can still be read", () =>
-    using({ storeLimit: 1 }, async (client) => {
+    using({ storeLimit: 1 }, async (client, server) => {
       const account = await client.signUp();
       let after = 0;
       for (; after < 10; after++) {
@@ -340,10 +342,11 @@ describe("a server of its own", { concurrency: true }, () => {
       assert.equal(after, 3);
       assert.equal(ok(await account.download()).last, 3);
       // Replacing the store with a smaller one makes room.
-      const { store } = ok(await account.as(account.device, "POST", "/v1/stores", { key: 1 }));
-      ok(await account.upload(0, [record()], { store }));
-      ok(await account.as(account.device, "POST", "/v1/stores/switch", { from: account.store, after: 3, to: store, last: 1 }));
-      ok(await account.upload(1, [record(200_000)], { store }));
+      await server.hook("clock", { ahead: 8 * DAY });
+      const { store } = ok(await account.as(account.device, "POST", "/v1/stores", { key: 2 }));
+      ok(await account.upload(0, [record()], { store, key: 2 }));
+      ok(await account.as(account.device, "POST", "/v1/stores/switch", { from: account.store, after: 3, to: store, last: 1, ...newKey(account) }));
+      ok(await account.upload(1, [record(200_000)], { store, key: 2 }));
     }));
 
   test("takes an IPv6 network of 64 bits for one person", () => {

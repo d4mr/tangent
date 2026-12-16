@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::crypto::random;
-use crate::engine::{Engine, Progress};
+use crate::engine::{Engine, Progress, Question};
 use crate::wire::{Answer, Error, NoAnswer, Transport};
 
 /// What the platform provides.
@@ -41,7 +41,7 @@ pub enum State {
     /// Ask for the password, then start again with the new session. Nothing is lost.
     SignedOut,
     /// Ask the person, then call [`Live::confirm_deletes`].
-    AskAboutDeletes { kind: String, deleting: i64, left: i64 },
+    AskAboutDeletes(Question),
     /// Some data was written by a newer version of the app. Everything else syncs.
     UpdateNeeded,
     /// This version of the app can't sync any more. Ask for an update. What changes meanwhile is sent after it.
@@ -82,7 +82,7 @@ type Work = Box<dyn FnOnce(&mut Engine) + Send>;
 
 enum Message {
     Work(When, Work),
-    ConfirmDeletes,
+    ConfirmDeletes(Question),
     Wake,
     Socket(u64, FromSocket),
     Stop,
@@ -127,7 +127,7 @@ impl Live {
         let end = Arc::new(Mutex::new(None));
         let net = Net { host: host.clone(), end: end.clone() };
         let device = Running {
-            engine, host, net, pace, inbox, to: to.clone(), due: Some(Instant::now()), not_before: None, failures: 0, deletes_confirmed: false,
+            engine, host, net, pace, inbox, to: to.clone(), due: Some(Instant::now()), not_before: None, failures: 0,
             signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || device.run()).expect("a thread");
@@ -139,8 +139,9 @@ impl Live {
         let _ = self.to.send(Message::Work(when, Box::new(work)));
     }
 
-    pub fn confirm_deletes(&self) {
-        let _ = self.to.send(Message::ConfirmDeletes);
+    /// The person said yes to this question, however long ago it was asked.
+    pub fn confirm_deletes(&self, question: Question) {
+        let _ = self.to.send(Message::ConfirmDeletes(question));
     }
 
     /// The computer woke up, or the network changed.
@@ -212,7 +213,6 @@ struct Running {
     due: Option<Instant>,
     not_before: Option<Instant>,
     failures: u32,
-    deletes_confirmed: bool,
     signed_out: bool,
     socket: Option<Open>,
     sockets: u64,
@@ -242,7 +242,7 @@ impl Running {
         // The last try, with whatever patience is left.
         self.socket = None;
         while !self.signed_out && self.engine.waiting().is_ok_and(|n| n > 0) {
-            if !matches!(self.engine.step(&self.net, false, &|| self.host.now()), Ok(Progress::More)) {
+            if !matches!(self.engine.step(&self.net, &|| self.host.now()), Ok(Progress::More)) {
                 break;
             }
         }
@@ -265,8 +265,8 @@ impl Running {
                     self.sync_within(if when == When::AtOnce { self.pace.at_once } else { self.pace.soon });
                 }
             }
-            Message::ConfirmDeletes => {
-                self.deletes_confirmed = true;
+            Message::ConfirmDeletes(question) => {
+                self.engine.confirm_deletes(question);
                 self.sync_within(Duration::ZERO);
             }
             Message::Wake => {
@@ -319,16 +319,16 @@ impl Running {
             self.set_state(State::Syncing);
         }
         let host = self.host.clone();
-        let result = self.engine.step(&self.net, self.deletes_confirmed, &|| host.now());
+        let result = self.engine.step(&self.net, &|| host.now());
         self.tell_arrived();
         match result {
             Ok(Progress::More) => return self.sync_within(Duration::ZERO),
             Ok(Progress::Idle) => {
-                (self.failures, self.deletes_confirmed) = (0, false);
+                self.failures = 0;
                 let newer = self.engine.needs_update().unwrap_or(false);
                 self.set_state(if newer { State::UpdateNeeded } else { State::UpToDate });
             }
-            Ok(Progress::AskAboutDeletes { kind, deleting, left }) => self.set_state(State::AskAboutDeletes { kind, deleting, left }),
+            Ok(Progress::AskAboutDeletes(question)) => self.set_state(State::AskAboutDeletes(question)),
             Err(Error::SignedOut) => {
                 (self.signed_out, self.socket) = (true, None);
                 return self.set_state(State::SignedOut);

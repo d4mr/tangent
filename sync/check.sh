@@ -17,9 +17,10 @@ cargo_test() { (cd client && nice cargo test --release --quiet "$@"); }
 [ -d server/node_modules ] || (cd server && npm ci --silent)
 
 quick() {
-  say "Library: its own tests, then ${1} histories of devices, ${2} of cookies and $((${1} / 5)) that go back to every earlier moment"
+  say "Library: its own tests, then ${1} histories of devices, as many of what the person decided, ${2} of cookies and $((${1} / 5)) that go back to every earlier moment"
   cargo_test --lib
   RUNS="$1" cargo_test --test random
+  RUNS="$1" cargo_test --test decisions --test choices
   cargo_test --test speed
   RUNS="$2" cargo_test --test cookies
   RUNS="$((${1} / 5))" cargo_test --test history

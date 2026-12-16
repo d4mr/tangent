@@ -300,7 +300,9 @@ impl Bridge {
         let (part, place) = (t.kind(), (profile.to_string(), t));
         self.staged.chromium.remove(&place);
         // What it stored before joining was finished says nothing about what came out of that.
-        let Some(stored) = stored.filter(|n| self.join_number(engine, profile, part).is_ok_and(|joined| joined.is_some_and(|j| j <= *n))) else {
+        let joined = self.join_number(engine, profile, part)?;
+        let complete = !self.lacks_records(engine, profile, t)?;
+        let Some(stored) = stored.filter(|n| complete && joined.is_some_and(|j| j <= *n)) else {
             if let Some(shared) = self.shared(engine, "profile", profile)? {
                 engine.arrive_again(part, &shared)?;
                 let of = if t == Type::Bookmarks { "" } else { &shared };
@@ -327,6 +329,23 @@ impl Bridge {
         engine.db().execute("DELETE FROM app_shown WHERE profile = ?1 AND part = ?2 AND number <= ?3 AND (digest = ?4 OR (?2 LIKE 'visit%' AND digest NOT NULL))", here)?;
         engine.db().execute("UPDATE app_shown SET digest = NULL WHERE profile = ?1 AND part = ?2 AND number > ?3", params![profile, part, stored])?;
         Ok(true)
+    }
+
+    /// Whether something that's here has no record at all, not even a deletion. The device couldn't read it any more before it was sent, or this
+    /// kind of data was turned off for a while.
+    fn lacks_records(&self, engine: &Engine, profile: &str, t: Type) -> Result<bool, Error> {
+        let part = t.kind();
+        if matches!(t, Type::Visits | Type::VisitDeletions) {
+            return Ok(false); // they end by themselves, and what's stored isn't remembered
+        }
+        let shared = if t == Type::Bookmarks { Some(String::new()) } else { self.shared(engine, "profile", profile)? };
+        let Some(shared) = shared else { return Ok(false) };
+        for known in self.all(engine, profile, part, false)? {
+            if known.digest.as_deref() != Some(GONE) && !known.name.starts_with('=') && !engine.has(&Key::new(part, &shared, &known.name))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Which of Tangent's own folders there are right now. Say it before [`Bridge::updates`] of bookmarks. Chromium doesn't report a folder that
@@ -471,10 +490,13 @@ impl Bridge {
             let value = contents.as_ref().filter(|c| t != Type::Visits || !visit_deleted(c, &deletions)).and_then(|c| c.value.clone());
             let Some(mut value) = value else {
                 if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {
+                    // `visits-deleted` removes visits. Chromium ends if it's told to delete one.
                     if t == Type::Visits {
-                        // `visits-deleted` removes them. Chromium ends if it's told to delete a visit.
                         self.forget(engine, profile, part, &known.local)?;
                         continue;
+                    }
+                    if contents.is_none() {
+                        continue; // only a deletion deletes, and [`Bridge::start`] offers this one again
                     }
                     self.show(engine, profile, part, &known.local, &name, Some(GONE), number, &known.called, None)?;
                     entities.push(Entity { hash: known.local, version: number, deleted: true, time, ..Entity::default() });
@@ -677,7 +699,8 @@ impl Bridge {
             }
         }
         for (name, known) in &known {
-            if !wanted.contains(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
+            // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
+            if records.contains_key(name) && !wanted.contains(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
                 self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, None)?;
                 let time = records.get(name).map_or(0, |r| r.time);
                 updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
@@ -733,11 +756,14 @@ impl Bridge {
             let row = known.remove(local);
             let name = row.as_ref().map_or_else(|| self.new_name(part, local), |k| k.name.clone());
             let differs = |old: &Value| if whole(part) { old != value } else { changed_fields(Some(old), value) != json!({}) };
-            let last = row.as_ref().and_then(|k| k.digest.as_deref());
+            let record = engine.get(&key(&name))?;
+            // Without any record, not even a deletion, it's new to the account. The device couldn't read it any more before it was sent.
+            let new = record.is_none() && !engine.must_read_everything(now)?;
+            let last = row.as_ref().filter(|_| !new).and_then(|k| k.digest.as_deref());
             let announced = last == Some(ANNOUNCED);
             let last: Option<Value> = last.and_then(|l| serde_json::from_slice(l.strip_prefix(&[PASSED]).unwrap_or(l)).ok());
             let same = announced || last.as_ref().is_some_and(|l| !differs(l));
-            let record = engine.get(&key(&name))?.and_then(|c| c.value);
+            let record = record.and_then(|c| c.value);
             let mut edit = if same {
                 json!({})
             } else if whole(part) {

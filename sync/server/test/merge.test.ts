@@ -85,7 +85,7 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
         if (kind < 0.55) {
           const chosen = ids.filter(() => next() < 0.2);
           const records = (chosen.length > 0 ? chosen : [pick(ids)])
-            .map((each) => ({ ...each, format: 1, sealed: `${history.length + 1} ${"x".repeat(below(60))}` }));
+            .map((each) => ({ ...each, sealed: `${history.length + 1} ${"x".repeat(below(60))}` }));
           history.push(db.transaction(() => stores.upload(stores.current(), history.length, records, now)));
         } else if (kind < 0.8) {
           now += Math.floor(next() * pick([0.01, 2, 12, 45]) * DAY);
@@ -137,7 +137,7 @@ test("at real sizes: rows of at most 1 MiB, in steps that read a bounded amount"
   const history: Upload[] = [];
   const { below } = random(7);
   for (let n = 0; n < 1200; n++) {
-    const records = Array.from({ length: 1 + below(5) }, () => ({ id: `id${below(3000)}`, days: 0, format: 1, sealed: "x".repeat(100 + below(30_000)) }));
+    const records = Array.from({ length: 1 + below(5) }, () => ({ id: `id${below(3000)}`, days: 0, sealed: "x".repeat(100 + below(30_000)) }));
     const unique = [...new Map(records.map((record) => [record.id, record])).values()];
     history.push(stores.upload(stores.current(), n, unique, start + n * 0.04 * DAY));
   }
@@ -158,7 +158,7 @@ test("a merge ends although the upload it was to end with is gone", () => {
   const start = 1_765_843_200_000;
   const store = stores.create(start);
   const upload = (size: number, days: number, at = start) =>
-    stores.upload(store, stores.last(store).n, [{ id: `id${stores.last(store).n}`, days, format: 1, sealed: "x".repeat(size) }], at);
+    stores.upload(store, stores.last(store).n, [{ id: `id${stores.last(store).n}`, days, sealed: "x".repeat(size) }], at);
   for (let n = 0; n < 3; n++) upload(800, 0);
   while (stores.merge(start + 30 * DAY));
   upload(10, 31, start + 1);
@@ -181,7 +181,7 @@ test("removed and unused stores go away in steps", () => {
   const now = 1_765_843_200_000;
   const first = stores.create(now);
   const fill = (store = first) => {
-    for (let n = 0; n < 30; n++) stores.upload(store, n, [{ id: `id${n}`, days: 0, format: 1, sealed: "x".repeat(100) }], now);
+    for (let n = 0; n < 30; n++) stores.upload(store, n, [{ id: `id${n}`, days: 0, sealed: "x".repeat(100) }], now);
   };
   fill();
   const unused = stores.make(1, "phone", now);
@@ -197,7 +197,7 @@ test("removed and unused stores go away in steps", () => {
   assert.equal(db.all("SELECT * FROM store").length, 1);
 
   const late = stores.make(1, "mac", now);
-  stores.upload(late, 0, [{ id: "id", days: 0, format: 1, sealed: "x" }], now);
+  stores.upload(late, 0, [{ id: "id", days: 0, sealed: "x" }], now);
   assert.throws(() => stores.find(late.id, "mac", now + DAY), /store_changed/);
   while ((stores.due(now + DAY) ?? Infinity) <= now + DAY) stores.tidy(now + DAY);
   assert.equal(db.all("SELECT * FROM store").length, 1);
@@ -208,7 +208,7 @@ test("the limit counts what is stored, and merging makes room", () => {
   const { stores } = setUp(undefined, 3000);
   const now = 1_765_843_200_000;
   stores.create(now);
-  const upload = (n: number, at: number) => stores.upload(stores.current(), n, [{ id: "same", days: 0, format: 1, sealed: "x".repeat(800) }], at);
+  const upload = (n: number, at: number) => stores.upload(stores.current(), n, [{ id: "same", days: 0, sealed: "x".repeat(800) }], at);
   for (let n = 0; n < 3; n++) upload(n, now);
   assert.throws(() => upload(3, now), /full/);
   while (stores.merge(now + 31 * DAY));

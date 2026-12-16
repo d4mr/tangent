@@ -51,7 +51,7 @@ export interface NewRecovery { login: string; lock: string }
 export interface Proofs { password?: string; recovery?: string; previous?: string; code?: string }
 export interface Credential { id: string; token: string }
 export interface NewDevice extends Credential { name: string }
-export interface SyncRecord { id: string; days: number; format: number; sealed: string }
+export interface SyncRecord { id: string; days: number; sealed: string }
 export interface OldKey { key: number; sealed: string }
 export type Fields = Record<string, unknown>;
 
@@ -144,13 +144,10 @@ export function records(value: unknown): SyncRecord[] {
   if (!Array.isArray(value) || value.length === 0) throw badRequest("records must be a list with something in it.");
   const seen = new Set<string>();
   return value.map((entry) => {
-    // New clients carry the format inside the ciphertext. Keep the v1
-    // envelope readable by clients which still require its original field.
-    const { id, days, format = 1, sealed } = fields(entry, "A record");
+    const { id, days, sealed } = fields(entry, "A record");
     const record = {
       id: bytes(id, 16, "id"),
       days: whole(days, 0, 65_535, "days"),
-      format: whole(format, 1, Number.MAX_SAFE_INTEGER, "format"),
       sealed: typeof sealed === "string" ? sealed : "",
     };
     const length = bytesLength(record.sealed);

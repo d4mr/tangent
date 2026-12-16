@@ -309,7 +309,9 @@ export class AccountRules {
 
   makeStore({ who, key }: { who: Credential; key: number }, now: number): object {
     const { a, device } = this.#signedIn(who, now);
-    if (key !== a.key && key !== a.key + 1) throw badRequest("key must be the current number or the next.");
+    // There's no other reason to replace a store: either its backup is from before the current master key, or there's a new one.
+    const wanted = this.stores.current().key < a.key ? a.key : a.key + 1;
+    if (key !== wanted) throw badRequest(`Only a store for key ${wanted} can replace this one.`);
     return { store: this.stores.make(key, device.id, now).id, now };
   }
 

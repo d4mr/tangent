@@ -1,10 +1,10 @@
 // Section 7: every call and every error, over HTTP. With SYNC_SERVER these run against any server whose emails can be read through SYNC_HOOKS
-// (see README.md). Two tests also need the hook for the clock, and are skipped without it.
+// (see README.md). Some tests also need the hook for the clock, and are skipped without it.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { Account, Client, DAY, bytes, fails, newDevice, newEmail, newPassword, newRecovery, ok, openSocket, otherCode, record } from "./client.ts";
+import { Account, Client, DAY, bytes, fails, newDevice, newEmail, newKey, newPassword, newRecovery, ok, openSocket, otherCode, record } from "./client.ts";
 import { findServer, type TestServer } from "./server.ts";
 
 let server: TestServer;
@@ -444,16 +444,9 @@ describe("the account", () => {
 });
 
 describe("records", () => {
-  test("a sealed format round-trips through the v1 envelope", async () => {
-    const account = await client.signUp();
-    const { format: _, ...sealed } = record();
-    ok(await account.upload(0, [sealed]));
-    assert.deepEqual(ok(await account.download()).uploads[0].records, [{ ...sealed, format: 1 }]);
-  });
-
   test("come back as they were, with their number and time", async () => {
     const account = await client.signUp();
-    const first = [record(), record(300, { days: 90, format: 7 })];
+    const first = [record(), record(300, { days: 90 })];
     const { n, now } = ok(await account.upload(0, first));
     assert.equal(n, 1);
     const second = [{ ...record(), extra: "dropped" }];
@@ -560,59 +553,86 @@ describe("records", () => {
 });
 
 describe("replacing the store", () => {
-  const makeStore = async (account: Account, key = 1, device = account.device) =>
-    ok(await account.as(device, "POST", "/v1/stores", { key })).store as string;
-  const doSwitch = (account: Account, body: object, device = account.device) => account.as(device, "POST", "/v1/stores/switch", body);
+  let weeks = 0;
+  after(() => server.hasClock && server.hook("clock", { ahead: 0 }));
+  /** With an account whose first device is established. */
+  const replacing = (name: string, work: (account: Account) => Promise<void>) =>
+    test(name, async (t) => {
+      if (!server.hasClock) return t.skip("needs the hook for the clock");
+      const account = await client.signUp();
+      await server.hook("clock", { ahead: ++weeks * 8 * DAY });
+      await work(account);
+    });
+  const askForStore = (account: Account, key = 2, device = account.device) => account.as(device, "POST", "/v1/stores", { key });
+  const makeStore = async (account: Account, device = account.device) => ok(await askForStore(account, 2, device)).store as string;
+  const doSwitch = (account: Account, body: object, device = account.device) =>
+    account.as(device, "POST", "/v1/stores/switch", { ...newKey(account), ...body });
 
-  test("writes a new one next to it and switches", async () => {
-    const account = await client.signUp();
+  replacing("writes a new one next to it and switches", async (account) => {
     const phone = await account.addDevice();
+    const sockets = [await openSocket(account), await openSocket(account, phone)];
     ok(await account.upload(0, [record()]));
     const to = await makeStore(account);
     const records = [record()];
-    ok(await account.upload(0, records, { store: to }));
-    ok(await account.upload(1, [record()], { store: to }));
+    ok(await account.upload(0, records, { store: to, key: 2 }));
+    ok(await account.upload(1, [record()], { store: to, key: 2 }));
     // Only this device sees it before the switch.
     assert.equal(ok(await account.download(0, { store: to })).uploads.length, 2);
     fails(await account.download(0, { store: to, device: phone }), "store_changed");
-    fails(await account.upload(2, [record()], { store: to, device: phone }), "store_changed");
+    fails(await account.upload(2, [record()], { store: to, key: 2, device: phone }), "store_changed");
     assert.equal(ok(await account.download()).store, account.store);
 
     const from = account.store;
     ok(await doSwitch(account, { from, after: 1, to, last: 2 }));
-    assert.equal(ok(await account.download(0, { device: phone })).store, to);
-    assert.deepEqual(ok(await account.download(0, { device: phone })).uploads[0].records, records);
+    const { store, key, uploads } = ok(await account.download());
+    assert.deepEqual([store, key, uploads[0].records], [to, 2, records]);
     fails(await account.download(1, { store: from }), "store_changed");
     fails(await account.upload(1, [record()], { store: from }), "store_changed");
-    ok(await account.upload(2, [record()], { store: to, device: phone }));
+    ok(await account.upload(2, [record()], { store: to, key: 2 }));
     // Repeating the call after a lost answer shows that the store isn't the old one any more.
     fails(await doSwitch(account, { from, after: 1, to, last: 2 }), "store_changed");
+    assert.deepEqual(await Promise.all(sockets.map(({ closed }) => closed())), [4002, 4001]);
   });
 
-  test("an unfinished store is never switched to", async () => {
-    const account = await client.signUp();
+  replacing("an unfinished store is never switched to", async (account) => {
     ok(await account.upload(0, [record()]));
     const to = await makeStore(account);
-    ok(await account.upload(0, [record()], { store: to }));
+    ok(await account.upload(0, [record()], { store: to, key: 2 }));
     const body = { from: account.store, after: 1, to };
     for (const last of [0, 2]) fails(await doSwitch(account, { ...body, last }), "bad_request");
     assert.equal(ok(await account.download()).store, account.store);
     ok(await doSwitch(account, { ...body, last: 1 }));
   });
 
-  test("a switch that misses an upload is behind", async () => {
-    const account = await client.signUp();
-    const phone = await account.addDevice();
+  replacing("an empty store never takes the place of one with something in it", async (account) => {
+    const { uploads } = (ok(await account.upload(0, [record()])), ok(await account.download()));
     const to = await makeStore(account);
-    ok(await account.upload(0, [record()], { device: phone }));
-    const body = { from: account.store, to, last: 0 };
-    assert.equal(fails(await doSwitch(account, { ...body, after: 0 }), "behind").last, 1);
-    const answers = await Promise.all([doSwitch(account, { ...body, after: 1 }), account.upload(1, [record()], { device: phone })]);
-    assert.deepEqual(answers.map(({ body: { error = "ok" } }) => error).sort(), answers[0]!.status === 200 ? ["ok", "store_changed"] : ["behind", "ok"]);
+    fails(await doSwitch(account, { from: account.store, after: 1, to, last: 0 }), "bad_request");
+    const { store, key, ...now } = ok(await account.download());
+    assert.deepEqual([store, key, now.uploads], [account.store, 1, uploads]);
+    assert.equal((await account.overview()).key, 1);
   });
 
-  test("only the device that made a store can switch to it", async () => {
-    const account = await client.signUp();
+  replacing("but an account without anything in it can have a new key", async (account) => {
+    const other = await client.signUp();
+    ok(await other.upload(0, [record(156, { days: 1 })]));
+    await server.hook("clock", { ahead: ++weeks * 8 * DAY });
+    for (const [each, after] of [[account, 0], [other, 1]] as const)
+      ok(await doSwitch(each, { from: each.store, after, to: await makeStore(each), last: 0 }));
+  });
+
+  replacing("a switch that misses an upload is behind", async (account) => {
+    const phone = await account.addDevice();
+    const to = await makeStore(account);
+    ok(await account.upload(0, [record()], { store: to, key: 2 }));
+    ok(await account.upload(0, [record()], { device: phone }));
+    const body = { from: account.store, to, last: 1 };
+    assert.equal(fails(await doSwitch(account, { ...body, after: 0 }), "behind").last, 1);
+    const answers = await Promise.all([doSwitch(account, { ...body, after: 1 }), account.upload(1, [record()], { device: phone })]);
+    assert.deepEqual(answers.map(({ body: { error = "ok" } }) => error).sort(), answers[0]!.status === 200 ? ["ok", "signed_out"] : ["behind", "ok"]);
+  });
+
+  replacing("only the device that made a store can switch to it", async (account) => {
     const phone = await account.addDevice();
     const to = await makeStore(account);
     fails(await doSwitch(account, { from: account.store, after: 0, to, last: 0 }, phone), "store_changed");
@@ -624,23 +644,23 @@ describe("replacing the store", () => {
     ok(await doSwitch(account, { from: account.store, after: 0, to: newer, last: 0 }));
   });
 
-  test("a store is for the current key or the next", async () => {
-    const account = await client.signUp();
-    fails(await account.as(account.device, "POST", "/v1/stores", { key: 3 }), "bad_request");
-    fails(await account.as(account.device, "POST", "/v1/stores", { key: 0 }), "bad_request");
-    const to = await makeStore(account, 2);
+  replacing("a healthy store is only replaced with the next master key", async (account) => {
+    for (const key of [0, 1, 3]) fails(await askForStore(account, key), "bad_request");
+    const to = await makeStore(account);
     fails(await account.upload(0, [record()], { store: to, key: 1 }), "store_changed");
     ok(await account.upload(0, [record()], { store: to, key: 2 }));
-    fails(await doSwitch(account, { from: account.store, after: 0, to, last: 1 }), "bad_request");
+    const body = { from: account.store, after: 0, to, last: 1 };
+    fails(await account.as(account.device, "POST", "/v1/stores/switch", body), "bad_request");
+    ok(await doSwitch(account, body));
+    for (const key of [1, 2, 4]) fails(await askForStore(account, key), "bad_request");
   });
 
-  test("at most four devices can do it at once", async () => {
-    const account = await client.signUp();
+  replacing("at most four devices can do it at once", async (account) => {
     const devices = [account.device];
     for (let more = 0; more < 4; more++) devices.push(await account.addDevice());
-    for (const device of devices.slice(0, 4)) await makeStore(account, 1, device);
-    fails(await account.as(devices[4], "POST", "/v1/stores", { key: 1 }), "slow_down");
-    await makeStore(account, 1, devices[0]);
+    for (const device of devices.slice(0, 4)) await makeStore(account, device);
+    fails(await askForStore(account, 2, devices[4]), "slow_down");
+    await makeStore(account, devices[0]);
   });
 });
 
@@ -661,8 +681,8 @@ describe("the socket", { concurrency: true }, () => {
     assert.equal(JSON.parse((await mac.received(1))[0]!).upload.n, 3);
     assert.equal(mobile.messages.length, 2);
     // Uploads to a store that isn't current concern nobody else.
-    const { store } = ok(await account.as(account.device, "POST", "/v1/stores", { key: 1 }));
-    ok(await account.upload(0, [record()], { store }));
+    const { store } = ok(await account.as(account.device, "POST", "/v1/stores", { key: 2 }));
+    ok(await account.upload(0, [record()], { store, key: 2 }));
     mobile.socket.send("ping");
     assert.equal((await mobile.received(3))[2], "pong");
     mac.socket.close();
@@ -679,15 +699,6 @@ describe("the socket", { concurrency: true }, () => {
     assert.equal((await mac.received(1))[0], "pong");
     ok(await client.post("/v1/devices/sign-out", { email: account.email, devices: "all", proofs: { code: await client.code(account.email, "account") } }));
     assert.equal(await mac.closed(), 4001);
-  });
-
-  test("closes with 4002 when the store changed", async () => {
-    const account = await client.signUp();
-    const phone = await account.addDevice();
-    const sockets = [await openSocket(account), await openSocket(account, phone)];
-    const { store: to } = ok(await account.as(account.device, "POST", "/v1/stores", { key: 1 }));
-    ok(await account.as(account.device, "POST", "/v1/stores/switch", { from: account.store, after: 0, to, last: 0 }));
-    for (const { closed } of sockets) assert.equal(await closed(), 4002);
   });
 
   test("replaces an older one of the same device, and takes only pings", async () => {
@@ -737,7 +748,7 @@ describe("anything that isn't right", () => {
       ...[
         { store: "x" }, { store: undefined }, { key: 0 }, { key: "1" }, { after: -1 }, { after: 1.5 }, { after: 2 ** 53 }, { records: undefined }, { records: [] }, { records: {} },
         { records: [null] }, { records: [record(27)] }, { records: [record(156, { id: bytes(15) })] }, { records: [record(156, { days: 65_536 })] }, { records: [record(156, { days: -1 })] },
-        { records: [record(156, { format: 0 })] }, { records: [record(156, { format: "1" })] }, { records: [record(156, { sealed: "!".repeat(80) })] },
+        { records: [record(156, { sealed: "!".repeat(80) })] },
         { records: [record(156, { sealed: 5 })] },
       ].map((part) => ["/v1/records", { ...upload, ...part }] as [string, unknown]),
       ["/v1/stores", {}], ["/v1/stores/switch", {}], ["/v1/stores/switch", { from: account.store, after: 0, to: account.store }],

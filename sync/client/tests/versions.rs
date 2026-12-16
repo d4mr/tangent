@@ -100,7 +100,10 @@ fn versions_work_together() {
         }
         let lists: Vec<Value> = devices.iter_mut().map(|d| d.ask(json!(["list", "p"])).unwrap()).collect();
         assert!(lists[0].as_array().unwrap().len() > 5);
-        assert!(lists.iter().all(|l| *l == lists[0]), "run {run}: devices differ");
+        for list in &lists[1..] {
+            let other = |a: &Value, b: &Value| a.as_array().unwrap().iter().find(|c| !b.as_array().unwrap().contains(c)).map(|c| format!("{} {} at {}", c[0], c[1], c[2]));
+            assert!(*list == lists[0], "run {run}: only one device has {:?}, only another has {:?}", other(&lists[0], list), other(list, &lists[0]));
+        }
         drop(devices);
         std::fs::remove_dir_all(folder).unwrap();
     }

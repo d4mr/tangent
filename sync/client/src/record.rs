@@ -8,7 +8,7 @@ use sha2::Sha256;
 use crate::crypto::{DoesNotOpen, Master, open, random, seal_with};
 use crate::wire::{Blob, Bytes, Record};
 
-/// The newest format this crate reads and the one it writes.
+/// The newest format of a record that this crate reads, and the one it writes.
 pub const FORMAT: u32 = 1;
 pub const MAX_SEALED: usize = 256 * 1024;
 
@@ -81,6 +81,9 @@ pub struct Contents {
     #[serde(flatten)]
     pub key: Key,
     pub time: i64,
+    /// Higher if older apps would misread the value (8.5).
+    #[serde(default = "first", skip_serializing_if = "is_first")]
+    pub format: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -94,11 +97,12 @@ pub struct Contents {
 
 impl Contents {
     pub fn new(key: Key, time: i64, value: Value) -> Self {
-        Self { key, time, value: Some(value), deleted: false, parent: None, rest: Map::new() }
+        Self { key, time, format: FORMAT, value: Some(value), deleted: false, parent: None, rest: Map::new() }
     }
 
+    /// Nobody can misread one.
     pub fn deletion(key: Key, time: i64, parent: Option<String>) -> Self {
-        Self { key, time, value: None, deleted: true, parent, rest: Map::new() }
+        Self { key, time, format: first(), value: None, deleted: true, parent, rest: Map::new() }
     }
 
     /// Has it ended by itself? The server counts from when it stored the record, so it always ends here first.
@@ -116,7 +120,7 @@ impl Contents {
         let mut text = serde_json::to_vec(self).expect("contents always serialise");
         text.resize(padded(text.len()), b' ');
         let sealed = seal_with(&master.record(&id.0), nonce, &context(account, &id, days), &text);
-        Record { id, days, format: FORMAT, sealed: Blob(sealed) }
+        Record { id, days, sealed: Blob(sealed) }
     }
 
     pub fn open(record: &Record, account: &[u8; 16], master: &Master) -> Result<Contents, DoesNotOpen> {
@@ -125,6 +129,14 @@ impl Contents {
         let whole = contents.deleted != contents.value.is_some() && contents.key.id(master) == record.id;
         whole.then_some(contents).ok_or(DoesNotOpen)
     }
+}
+
+fn first() -> u32 {
+    1
+}
+
+fn is_first(format: &u32) -> bool {
+    *format == 1
 }
 
 fn context(account: &[u8; 16], id: &Bytes<16>, days: u16) -> Vec<u8> {

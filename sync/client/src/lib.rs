@@ -20,7 +20,7 @@ pub mod wire;
 
 pub use account::{Account, Device, Proofs, Session};
 pub use cookies::{Cookie, Jar};
-pub use engine::{Choice, Engine, Progress};
+pub use engine::{Choice, Deletes, Engine, Progress, Question};
 pub use history::{Difference, History};
 pub use live::{Host, Live};
 pub use record::{Contents, Key, new_id, visit_deleted};

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tangent_sync::crypto::Master;
 use tangent_sync::tree::between;
 use tangent_sync::wire::Bytes;
-use tangent_sync::{Choice, Device, Engine, Session};
+use tangent_sync::{Choice, Device, Engine, Error, Key, Session};
 use tangent_sync_chromium::position::{from_order, read as read_position, to_order, write as write_position};
 use tangent_sync_chromium::types::{to_micros, to_ms};
 use tangent_sync_chromium::{Bridge, Entity, Message, Type};
@@ -37,8 +37,15 @@ fn new_id() -> String {
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
-/// The process ended here.
+/// The process ended here, or it has to try again after the next sync.
 struct Crash;
+
+impl From<Error> for Crash {
+    fn from(why: Error) -> Crash {
+        assert_eq!(why, Error::Unreadable);
+        Crash
+    }
+}
 
 #[derive(Clone, Default)]
 struct Entry {
@@ -348,6 +355,15 @@ impl Browser {
         format!("{what} of {of}")
     }
 
+    /// Some of what this device remembers of the account can't be read any more. Returns of which kinds.
+    fn spoil(&mut self, which: &str, dice: &mut Dice) -> Vec<String> {
+        let db = self.engine.as_ref().unwrap().db();
+        let ids: Vec<([u8; 16], String)> = db.prepare(&format!("SELECT id, kind FROM items WHERE {which} ORDER BY time, kind, id")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let some: Vec<&([u8; 16], String)> = if ids.is_empty() { Vec::new() } else { (0..1 + dice.roll(3)).map(|_| &ids[dice.roll(ids.len())]).collect() };
+        some.iter().for_each(|(id, _)| assert_eq!(db.execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [id]), Ok(1)));
+        some.into_iter().map(|s| s.1.clone()).collect()
+    }
+
     /// One round of what the browser does whenever something changed. It can end at any point.
     fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
@@ -357,10 +373,10 @@ impl Browser {
         }
         let Browser { engine: Some(engine), bridge, .. } = self else { unreachable!() };
         let (names, spaces) = (self.names.clone(), self.spaces.clone());
-        bridge.offer(engine, "", "profile", names.iter().map(|(f, t)| (f.clone(), json!({"title": t}))).collect(), now).unwrap();
-        bridge.offer(engine, "", "space", spaces.iter().map(|(id, t, p)| (id.clone(), json!({"title": t, "profile": p}))).collect(), now).unwrap();
+        bridge.offer(engine, "", "profile", names.iter().map(|(f, t)| (f.clone(), json!({"title": t}))).collect(), now)?;
+        bridge.offer(engine, "", "space", spaces.iter().map(|(id, t, p)| (id.clone(), json!({"title": t, "profile": p}))).collect(), now)?;
         risk()?;
-        if !bridge.joined(engine, "", "profile").unwrap() {
+        if !bridge.joined(engine, "", "profile")? {
             let _ = bridge.join(engine, &[""], now);
             return Ok(());
         }
@@ -373,14 +389,14 @@ impl Browser {
             let Browser { engine: Some(engine), bridge, profiles, stored, running, confirm, old, .. } = &mut *self else { unreachable!() };
             let profile = profiles.get_mut(of).unwrap();
             let offered = |all: &BTreeMap<String, Value>| all.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
-            bridge.offer(engine, of, "setting", offered(&profile.settings), now).unwrap();
-            bridge.offer(engine, of, "search", offered(&profile.engines), now).unwrap();
+            bridge.offer(engine, of, "setting", offered(&profile.settings), now)?;
+            bridge.offer(engine, of, "search", offered(&profile.engines), now)?;
             risk()?;
             for part in ["setting", "search"] {
-                for given in bridge.take(engine, of, part).unwrap() {
+                for given in bridge.take(engine, of, part)? {
                     let all = if part == "setting" { &mut profile.settings } else { &mut profile.engines };
                     if *old && part == "setting" && given.name != "s0" {
-                        bridge.passed(engine, of, part, &given).unwrap();
+                        bridge.passed(engine, of, part, &given)?;
                         continue;
                     }
                     let local = given.local.unwrap_or(given.name.clone());
@@ -390,16 +406,16 @@ impl Browser {
                         None => all.remove(&local),
                     };
                     if part == "search" {
-                        bridge.taken(engine, of, part, &given.name, &local, None).unwrap();
+                        bridge.taken(engine, of, part, &given.name, &local, None)?;
                     }
                     confirm.push((of.clone(), part, given.name, local, given.time));
                 }
             }
-            let mut joined = bridge.joined(engine, of, "setting").unwrap();
+            let mut joined = bridge.joined(engine, of, "setting")?;
             for t in Type::ALL {
                 let part = profile.parts.entry(t).or_default();
-                let starts = running.insert((of.clone(), t));
-                let goes_on = !starts || bridge.start(engine, of, t, part.number).unwrap();
+                let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
+                running.insert((of.clone(), t));
                 if t == Type::Visits && part.number.is_none() {
                     part.entries.values_mut().for_each(|e| e.sent = e.changes); // it only offers visits from then on
                     part.number = Some(0);
@@ -413,7 +429,7 @@ impl Browser {
                 risk()?;
                 let changes = part.changes();
                 if !changes.is_empty() {
-                    let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now).unwrap();
+                    let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now)?;
                     risk()?;
                     for (hash, change) in changes.into_iter().filter(|(h, _)| !done.later.contains(h)) {
                         let e = part.entries.get_mut(&hash).unwrap();
@@ -424,15 +440,15 @@ impl Browser {
                     }
                     part.number = Some(done.number);
                 }
-                joined &= bridge.joined(engine, of, t.kind()).unwrap();
+                joined &= bridge.joined(engine, of, t.kind())?;
             }
             if !joined {
                 collected.push(of.as_str());
                 continue;
             }
             let visits = stored.get(of).and_then(|p| p.parts.get(&Type::Visits)).filter(|p| p.number.is_some());
-            if let Some(visits) = visits && bridge.wants_visits(engine, of).unwrap() {
-                bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now).unwrap();
+            if let Some(visits) = visits && bridge.wants_visits(engine, of)? {
+                bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now)?;
                 risk()?;
             }
             for t in Type::ALL {
@@ -443,9 +459,9 @@ impl Browser {
                         break; // made by an update just now, so they're committed first
                     }
                     if t == Type::Bookmarks {
-                        self.bridge.folders(engine, of, self.profiles[of].parts[&t].live().map(|(_, m)| m.clone()).collect()).unwrap();
+                        self.bridge.folders(engine, of, self.profiles[of].parts[&t].live().map(|(_, m)| m.clone()).collect())?;
                     }
-                    let updates = self.bridge.updates(engine, of, t).unwrap();
+                    let updates = self.bridge.updates(engine, of, t)?;
                     risk()?;
                     let profile = self.profiles.get_mut(of).unwrap();
                     assert!(updates.number.is_some() || updates.entities.is_empty());
@@ -475,7 +491,7 @@ impl Browser {
     }
 
     fn take_profiles(&mut self, risk: &mut impl FnMut() -> Result<(), Crash>) -> Result<(), Crash> {
-        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "profile").unwrap() {
+        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "profile")? {
             let local = given.local.clone().unwrap_or(given.name.clone());
             match &given.value {
                 Some(value) => {
@@ -488,10 +504,10 @@ impl Browser {
                 }
                 None => self.drop_profile(&local),
             }
-            self.bridge.taken(self.engine.as_mut().unwrap(), "", "profile", &given.name, &local, Some(given.time)).unwrap();
+            self.bridge.taken(self.engine.as_mut().unwrap(), "", "profile", &given.name, &local, Some(given.time))?;
             risk()?;
         }
-        let order = self.bridge.order(self.engine.as_ref().unwrap(), "profile").unwrap();
+        let order = self.bridge.order(self.engine.as_ref().unwrap(), "profile")?;
         self.names.sort_by_key(|p| order.iter().position(|o| *o == p.0));
         Ok(())
     }
@@ -517,7 +533,7 @@ impl Browser {
     }
 
     fn take_spaces(&mut self, risk: &mut impl FnMut() -> Result<(), Crash>) -> Result<(), Crash> {
-        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "space").unwrap() {
+        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "space")? {
             let local = given.local.clone().unwrap_or(given.name.clone());
             if let Some(value) = &given.value {
                 let (title, home) = (value["title"].as_str().unwrap_or("").to_string(), value["profile"].as_str().unwrap().to_string());
@@ -531,10 +547,10 @@ impl Browser {
             } else {
                 self.drop_space(&local);
             }
-            self.bridge.taken(self.engine.as_mut().unwrap(), "", "space", &given.name, &local, Some(given.time)).unwrap();
+            self.bridge.taken(self.engine.as_mut().unwrap(), "", "space", &given.name, &local, Some(given.time))?;
             risk()?;
         }
-        let order = self.bridge.order(self.engine.as_ref().unwrap(), "space").unwrap();
+        let order = self.bridge.order(self.engine.as_ref().unwrap(), "space")?;
         self.spaces.sort_by_key(|s| order.iter().position(|o| *o == s.0));
         Ok(())
     }
@@ -798,7 +814,7 @@ impl Browser {
 
 fn choice() -> Choice {
     let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "search"];
-    Choice { kinds: kinds.map(String::from).into(), without_profiles: Default::default() }
+    Choice { kinds: kinds.map(String::from).into(), ..Default::default() }
 }
 
 /// Everyone syncs until nobody has anything left to do.
@@ -811,7 +827,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             if round < 12 && std::env::var("TRACE").is_ok() {
                 eprintln!("settle {round} {}", b.trace());
             }
-            b.engine.as_mut().unwrap().sync(net, true, &now).map_err(|e| format!("{e:?}"))?;
+            b.engine.as_mut().unwrap().sync(net, &now).map_err(|e| format!("{e:?}"))?;
             b.store();
         }
         net.0.borrow_mut().now += 1000;
@@ -873,7 +889,7 @@ fn history(seed: u64) -> Result<(), String> {
                     b.crash();
                 }
             }
-            14..18 => drop(b.engine.as_mut().unwrap().sync(&net, true, &now)),
+            14..18 => drop(b.engine.as_mut().unwrap().sync(&net, &now)),
             18 => b.store(),
             _ => b.crash(),
         }
@@ -925,7 +941,84 @@ eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
             return Err(format!("lost {what}, and it didn't come back: {d}"));
         }
     }
+
+    // Records that a device can't read any more are no deletions either.
+    for _ in 0..3 {
+        let i = dice.roll(browsers.len());
+        let wanted = browsers[i].view();
+        let what = browsers[i].spoil("TRUE", &mut dice);
+        if dice.chance(50.0) {
+            browsers[i].store();
+            browsers[i].crash();
+        }
+        settle(&mut browsers, &net, &mut dice)?;
+        if let Some(d) = difference(&wanted, &same(&browsers, "they differ after unreadable records")?, String::new()) {
+            return Err(format!("couldn't read {what:?}, and something changed: {d}"));
+        }
+    }
+    // If one was never sent, the last edit of it can be lost, but everyone still agrees.
+    for _ in 0..3 {
+        let i = dice.roll(browsers.len());
+        net.0.borrow_mut().now += 1000;
+        browsers[i].edit(&mut dice, &mut n, now());
+        browsers[i].pump(&mut dice, 0.0, now()).ok();
+        browsers[i].spoil("waiting AND NOT gone AND kind NOT LIKE 'visit%'", &mut dice);
+        settle(&mut browsers, &net, &mut dice)?;
+        browsers[i].store();
+        browsers[i].crash();
+        settle(&mut browsers, &net, &mut dice)?;
+        same(&browsers, "they differ after unreadable edits")?;
+    }
     Ok(())
+}
+
+/// Something new of each kind, which the device can't read any more before it was ever sent. Only the browser has it now, so it keeps it, and
+/// offers it again.
+#[test]
+fn new_things_survive_an_unreadable_record() {
+    let mut dice = Dice(3);
+    RANDOM.set(Dice(3));
+    let (account, master) = (Bytes(random()), Master::from_bytes(1, random()));
+    let session = || Session { account, device: Device { id: Bytes(random()), ..Device::new("test") }, master: master.clone(), old: Vec::new() };
+    let net = Net::new(1, 3);
+    net.0.borrow_mut().faults = false;
+    let now = || net.0.borrow().now;
+    let mut browsers = [(); 2].map(|_| Browser::new(session()));
+    browsers.iter_mut().for_each(|b| b.on = true);
+    settle(&mut browsers, &net, &mut dice).unwrap();
+
+    let b = &mut browsers[0];
+    let first = b.names[0].0.clone();
+    let work = b.new_profile("Work");
+    b.spaces.push((new_id(), "Office".into(), work.clone()));
+    for (of, title) in [(&first, "mine"), (&work, "ours")] {
+        let profile = b.profiles.get_mut(of).unwrap();
+        let folder = new_id();
+        profile.add(&folder, BAR, 0, None, title);
+        profile.add(&new_id(), &folder, 0, Some("https://a.example/"), title);
+        profile.settings.insert("s0".into(), json!(title));
+        let mut m = Message::default();
+        [(2, "https://a.example/"), (3, "https://a.example/login"), (6, title), (8, "secret")].iter().for_each(|(n, t)| m.add(*n, *t));
+        profile.parts.entry(Type::Passwords).or_default().put(Type::Passwords.hash(&format!("https%3A//a.example/login||{title}||https%3A//a.example/")), m);
+    }
+    for _ in 0..4 {
+        b.pump(&mut dice, 0.0, now()).ok();
+    }
+    b.store();
+    let wanted = b.view();
+    let e = b.engine.as_ref().unwrap();
+    let kinds: BTreeSet<String> = e.db().prepare("SELECT kind FROM items WHERE waiting").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(kinds, ["item", "password", "profile", "setting", "space"].map(String::from).into(), "all of it waits");
+    e.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE waiting", []).unwrap();
+    assert!(e.get(&Key::new("profile", "", &work)).is_err());
+
+    settle(&mut browsers, &net, &mut dice).unwrap();
+    assert_eq!(difference(&wanted, &browsers[0].view(), String::new()), None, "nothing changed here");
+    browsers[0].store();
+    browsers[0].crash();
+    settle(&mut browsers, &net, &mut dice).unwrap();
+    assert_eq!(difference(&wanted, &browsers[0].view(), String::new()), None, "nothing changed here after a new start");
+    assert_eq!(difference(&wanted, &browsers[1].view(), String::new()), None, "and the other one has it");
 }
 
 #[test]

@@ -10,7 +10,7 @@ export const newPassword = () => ({ salt: bytes(16), memory: 65_536, passes: 3, 
 export const newRecovery = () => ({ login: bytes(32), lock: bytes(60) });
 export const newDevice = (name = "Ada's MacBook") => ({ id: bytes(16), token: bytes(32), name });
 export const newEmail = () => `${randomBytes(8).toString("hex")}@example.com`;
-export const record = (size = 156, more: object = {}) => ({ id: bytes(16), days: 0, format: 1, sealed: bytes(size), ...more });
+export const record = (size = 156, more: object = {}) => ({ id: bytes(16), days: 0, sealed: bytes(size), ...more });
 
 export type Password = ReturnType<typeof newPassword>;
 export type Device = ReturnType<typeof newDevice>;
@@ -54,6 +54,12 @@ export class Client {
     return new Account(this, { ...body, id: body.account, store, keyProof: body.key_proof });
   }
 }
+
+/** What a switch to a new master key needs besides the stores. Only an established device can do it, so let a week pass first. */
+export const newKey = (account: Account) => ({
+  proofs: { password: account.password.login, recovery: account.recovery.login }, password: newPassword(), recovery: newRecovery(), key_proof: bytes(32),
+  old_key_proof: account.keyProof, old_keys: [{ key: 1, sealed: bytes(60) }],
+});
 
 /** A code that can't be the right one. */
 export const otherCode = (code: string) => String((Number(code) + 1) % 1_000_000).padStart(6, "0");

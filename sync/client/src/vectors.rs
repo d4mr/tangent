@@ -40,6 +40,7 @@ fn vectors() -> Value {
         Contents::deletion(Key::new("item", "", "ffeeddcc-bbaa-9988-7766-554433221100"), 1_765_843_200_001, Some("favorites".into())),
         Contents::new(Key::new("visit", "00112233-4455-6677-8899-aabbccddeeff", "1"), 1_765_843_200_002, json!({"title": "x".repeat(5000), "url": "https://example.com/"})),
         Contents::new(Key::new("profile", "", "00112233-4455-6677-8899-aabbccddeeff"), 1_765_843_200_003, json!({"title": "仕事"})),
+        Contents { format: 2, ..Contents::new(Key::new("setting", "", "a setting of a newer app"), 1_765_843_200_004, json!({"value": 1})) },
     ];
     let records = contents.map(|c| {
         let text = serde_json::to_string(&c).unwrap();

@@ -32,7 +32,7 @@ fn state(e: &Engine) -> State {
 
 fn sync(e: &mut Engine, net: &Net) {
     for _ in 0..1000 {
-        if matches!(e.sync(net, true, &|| net.0.borrow().now), Ok(Progress::Idle)) {
+        if common::sync(e, net, &|| net.0.borrow().now).is_ok() {
             return;
         }
     }
@@ -262,6 +262,6 @@ fn deleting_a_profile_asks_nothing_more() {
     (0..50).for_each(|i| a.edit(Key::new("password", "gone", &i.to_string()), json!({"password": i}), now).unwrap());
     sync(&mut a, &net);
     a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
-    assert_eq!(a.sync(&net, false, &|| net.0.borrow().now).unwrap(), Progress::Idle);
+    assert_eq!(a.sync(&net, &|| net.0.borrow().now).unwrap(), Progress::Idle);
     assert_eq!(a.waiting().unwrap(), 0);
 }

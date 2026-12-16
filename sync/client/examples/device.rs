@@ -10,7 +10,7 @@ use std::io::BufRead;
 use common::http::Server;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tangent_sync::{Account, Choice, Device, Engine, Error, Key, Proofs, Session};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Key, Progress, Proofs, Session};
 
 const KINDS: [&str; 5] = ["item", "password", "setting", "space", "visit"];
 
@@ -53,7 +53,15 @@ impl This {
             }
             "edit" => json!(self.engine.as_mut().unwrap().edit(key(), command[4].clone(), now)?),
             "delete" => json!(self.engine.as_mut().unwrap().delete(key(), now)?),
-            "sync" => json!(format!("{:?}", self.engine.as_mut().unwrap().sync(&self.server, true, &|| self.server.now())?)),
+            "sync" => {
+                let engine = self.engine.as_mut().unwrap();
+                loop {
+                    match engine.sync(&self.server, &|| self.server.now())? {
+                        Progress::AskAboutDeletes(question) => engine.confirm_deletes(question),
+                        done => break json!(format!("{done:?}")),
+                    }
+                }
+            }
             "list" => {
                 let engine = self.engine.as_ref().unwrap();
                 let mut all = Vec::new();

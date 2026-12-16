@@ -49,8 +49,8 @@ impl History {
             history.since = history.since.max(part.now - MONTH);
             let end = part.uploads.last().map(|u| u.n);
             for upload in part.uploads {
-                let lasting = upload.records.iter().filter(|r| r.days == 0 && r.format <= FORMAT);
-                let open = lasting.filter_map(|r| Contents::open(r, &session.account.0, &session.master).ok());
+                let lasting = upload.records.iter().filter(|r| r.days == 0);
+                let open = lasting.filter_map(|r| Contents::open(r, &session.account.0, &session.master).ok()).filter(|c| c.format <= FORMAT);
                 history.versions.extend(open.map(|c| (upload.at, c)));
             }
             if !part.more {

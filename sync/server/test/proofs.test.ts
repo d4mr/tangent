@@ -185,8 +185,9 @@ const replaceMasterKey = async (account: Account, device: Device, proofs: object
   const { store: from, last: after } = ok(await account.download(0, { device }));
   const { store: to } = ok(await account.as(device, "POST", "/v1/stores", { key }));
   const changed = { password: newPassword(), recovery: newRecovery(), key_proof: bytes(32), old_keys: [{ key: 1, sealed: bytes(60) }] };
+  ok(await account.upload(0, [record()], { device, store: to, key }));
   const answer = await account.as(device, "POST", "/v1/stores/switch", {
-    from, after, to, last: 0, proofs: { password: account.password.login, ...proofs }, old_key_proof: account.keyProof, ...changed, ...more,
+    from, after, to, last: 1, proofs: { password: account.password.login, ...proofs }, old_key_proof: account.keyProof, ...changed, ...more,
   });
   return { answer, to, ...changed };
 };

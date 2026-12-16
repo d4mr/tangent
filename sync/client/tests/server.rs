@@ -26,7 +26,7 @@ fn new_engine(session: &Session) -> Engine {
 }
 
 fn sync(server: &Server, e: &mut Engine) -> Result<Progress, Error> {
-    e.sync(server, true, &|| server.now())
+    common::sync(e, server, &|| server.now())
 }
 
 fn idle(server: &Server, e: &mut Engine) {
@@ -269,7 +269,7 @@ fn devices_agree_in_the_end() {
                     engines[i] = engine(&sessions[i], old.close());
                 }
                 _ => {
-                    let _ = engines[i].step(server, true, &|| server.now());
+                    let _ = common::step(&mut engines[i], server, &|| server.now());
                 }
             }
         }

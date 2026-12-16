@@ -135,7 +135,17 @@ export class Stores {
     const end = this.last(current).n;
     if (after !== end) throw behind(end);
     if (this.last(store).n !== last) throw badRequest("The new store isn't complete.");
+    if (last === 0 && !this.#isEmpty(current, now)) throw badRequest("The new store is empty, and the current one isn't.");
     return store;
+  }
+
+  #isEmpty(store: Store, now: number): boolean {
+    for (let from = 0; ; ) {
+      const to = this.#rows(store, from, SPAN - 1, this.#sizes.step).at(-1)?.n;
+      if (to === undefined) return true;
+      if (this.#read(store, from, to).some(({ at, records }) => records.some((record) => expiry(record, at) > now))) return false;
+      from = to;
+    }
   }
 
   /** Makes a checked new store the current one. All others are removed. */

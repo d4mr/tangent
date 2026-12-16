@@ -60,23 +60,22 @@ struct Site {
     moved: i64,
     /// The browser hasn't finished replacing the cookies.
     switching: bool,
-    /// The person doesn't want to share this site here.
-    off: bool,
 }
 
-/// The cookies of one profile.
+/// The cookies of one profile. Nothing happens here to sites in [`crate::Choice::without_sites`]. When one is shared again, finish syncing and
+/// then call [`Jar::join`] for it.
 pub struct Jar<'e> {
     engine: &'e mut Engine,
     profile: &'e str,
 }
 
 impl<'e> Jar<'e> {
-    pub fn new(engine: &'e mut Engine, profile: &'e str) -> Result<Self, Error> {
-        engine.db().execute_batch(
-            "CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL,
-               off INTEGER NOT NULL, PRIMARY KEY(profile, site)) WITHOUT ROWID;",
-        )?;
-        Ok(Self { engine, profile })
+    pub fn new(engine: &'e mut Engine, profile: &'e str) -> Self {
+        Self { engine, profile }
+    }
+
+    fn is_shared(&self, site: &str) -> bool {
+        self.engine.choice().wants(&Key::new("sign-in", self.profile, site))
     }
 
     /// Rule 1. Cookie sync was just turned on, and these sites have cookies here. Needs a finished full read.
@@ -87,7 +86,7 @@ impl<'e> Jar<'e> {
         let ended = self.ended()?;
         for (site, cookies) in sites.iter().filter(|(_, c)| !c.is_empty()) {
             let state = self.site(site)?;
-            if state.off || state.sign_in.is_some() {
+            if !self.is_shared(site) || state.sign_in.is_some() {
                 continue;
             }
             match self.current(site, &ended)? {
@@ -101,18 +100,14 @@ impl<'e> Jar<'e> {
 
     /// Rule 3. The person signed in to a site on this device. `cookies` is everything the site has here now.
     pub fn signed_in(&mut self, site: &str, cookies: &[Cookie], now: i64) -> Result<(), Error> {
-        if self.site(site)?.off { Ok(()) } else { self.begin(site, cookies, "sign-in", now) }
+        if self.is_shared(site) { self.begin(site, cookies, "sign-in", now) } else { Ok(()) }
     }
 
     /// Rule 5.
     pub fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
-        let state = self.site(site)?;
-        let mut edits = Vec::new();
-        if let Some(id) = state.sign_in.as_ref().filter(|_| !state.off) {
-            edits.push((Key::of("sign-in-ended", self.profile, &[site, id]), json!(true)));
-        }
+        let ended = self.site(site)?.sign_in.map(|id| (Key::of("sign-in-ended", self.profile, &[site, &id]), json!(true)));
         let moved = self.engine.corrected(now)?;
-        self.save(edits, site, &Site { sign_in: None, moved, switching: false, ..state.clone() }, now)
+        self.save(ended.into_iter().collect(), site, &Site { sign_in: None, moved, switching: false }, now)
     }
 
     /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
@@ -122,7 +117,7 @@ impl<'e> Jar<'e> {
     /// browser starts.
     pub fn changed(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64) -> Result<(), Error> {
         let mut state = self.site(site)?;
-        if state.off || state.switching {
+        if !self.is_shared(site) || state.switching {
             return Ok(());
         }
         if cookies.is_empty() && !removed.is_empty() {
@@ -156,12 +151,6 @@ impl<'e> Jar<'e> {
         if edits.is_empty() { Ok(()) } else { self.save(edits, site, &state, now) }
     }
 
-    /// The person stops or starts sharing a site on this device. Afterwards [`Jar::join`] it again.
-    pub fn share(&mut self, site: &str, on: bool, now: i64) -> Result<(), Error> {
-        let state = Site { off: !on, sign_in: None, switching: false, ..self.site(site)? };
-        self.save(Vec::new(), site, &state, now)
-    }
-
     /// What other devices changed. Do it, then call [`Jar::applied`]. If the app quits in between, it comes again.
     pub fn changes(&mut self, has_cookies: &dyn Fn(&str) -> bool, now: i64) -> Result<Vec<Change>, Error> {
         let ended = self.ended()?;
@@ -179,10 +168,10 @@ impl<'e> Jar<'e> {
         }
         let mut out = Vec::new();
         for site in sites {
-            let state = self.site(&site)?;
-            if state.off {
+            if !self.is_shared(&site) {
                 continue;
             }
+            let state = self.site(&site)?;
             let mut next = state.clone();
             let over = next.sign_in.as_ref().is_some_and(|id| ended.contains(id));
             if over {
@@ -228,7 +217,7 @@ impl<'e> Jar<'e> {
         let mut edits: Vec<(Key, Value)> = cookies.iter().map(|c| (self.cookie_key(site, &id, c), json!(c))).collect();
         edits.push((Key::new(kind, self.profile, site), json!({"id": id})));
         let moved = self.engine.corrected(now)? + 1;
-        self.save(edits, site, &Site { sign_in: Some(id), moved, ..Site::default() }, now)
+        self.save(edits, site, &Site { sign_in: Some(id), moved, switching: false }, now)
     }
 
     /// All of it in one transaction.
@@ -236,16 +225,16 @@ impl<'e> Jar<'e> {
         let profile = self.profile;
         self.engine.edit_together(edits, now, |tx| {
             tx.execute(
-                "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?, ?)",
-                params![profile, site, state.sign_in, state.moved, state.switching, state.off],
+                "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?)",
+                params![profile, site, state.sign_in, state.moved, state.switching],
             )?;
             Ok(())
         })
     }
 
     fn site(&self, site: &str) -> Result<Site, Error> {
-        let row = |r: &rusqlite::Row| Ok(Site { sign_in: r.get(0)?, moved: r.get(1)?, switching: r.get(2)?, off: r.get(3)? });
-        let sql = "SELECT sign_in, moved, switching, off FROM sites WHERE profile = ? AND site = ?";
+        let row = |r: &rusqlite::Row| Ok(Site { sign_in: r.get(0)?, moved: r.get(1)?, switching: r.get(2)? });
+        let sql = "SELECT sign_in, moved, switching FROM sites WHERE profile = ? AND site = ?";
         Ok(self.engine.db().query_row(sql, [self.profile, site], row).optional()?.unwrap_or_default())
     }
 

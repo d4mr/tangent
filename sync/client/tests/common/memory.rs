@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use tangent_sync::Transport;
+use tangent_sync::{Engine, Progress, Transport};
 use tangent_sync::crypto::random;
-use tangent_sync::wire::{Answer, Bytes, NoAnswer, Record};
+use tangent_sync::wire::{Answer, Bytes, Error, NoAnswer, Record};
 
 pub const HOUR: i64 = 3_600_000;
 pub const DAY: i64 = 24 * HOUR;
@@ -30,6 +30,21 @@ impl Dice {
     }
 }
 
+/// One round of a person who says yes to every question.
+pub fn step(engine: &mut Engine, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
+    let progress = engine.step(net, now)?;
+    if let Progress::AskAboutDeletes(question) = progress {
+        engine.confirm_deletes(question);
+        return Ok(Progress::More);
+    }
+    Ok(progress)
+}
+
+pub fn sync(engine: &mut Engine, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
+    while step(engine, net, now)? == Progress::More {}
+    Ok(Progress::Idle)
+}
+
 pub type Log = Vec<(u64, i64, Vec<Record>)>;
 
 #[derive(Clone)]
@@ -46,10 +61,10 @@ pub struct Server {
     pub store: Store,
     pub next: HashMap<Bytes<16>, Store>,
     pub late: Vec<Value>,
+    /// The records of every upload that arrived, whatever happened to the store afterwards.
+    pub sent: Vec<Vec<Record>>,
     pub faults: bool,
     pub dice: Dice,
-    /// An older app replaced a record that only a newer one can read.
-    pub overwritten: bool,
 }
 
 impl Server {
@@ -84,11 +99,7 @@ impl Server {
         }
         store.last += 1;
         let records: Vec<Record> = serde_json::from_value(body["records"].clone()).unwrap();
-        for new in &records {
-            let old = store.log.iter().rev().find_map(|u| Some((u.1, u.2.iter().find(|r| r.id == new.id)?)));
-            let alive = |at: i64, r: &Record| r.days == 0 || at + r.days as i64 * DAY > now;
-            self.overwritten |= old.is_some_and(|(at, r)| alive(at, r) && r.format > new.format);
-        }
+        self.sent.push(records.clone());
         store.log.push((store.last, now, records));
         json!({"n": store.last, "now": now})
     }
@@ -100,6 +111,9 @@ impl Server {
         let to: Bytes<16> = serde_json::from_value(body["to"].clone()).unwrap();
         let new = self.next.remove(&to).unwrap();
         assert_eq!(body["last"], new.last);
+        if new.last == 0 && self.store.last != 0 {
+            return json!({"error": "bad_request"});
+        }
         self.store = Store { since: self.now, ..new };
         self.next.clear();
         json!({})
@@ -139,6 +153,7 @@ impl Transport for Net {
         let answer = match (method, path) {
             ("GET", _) => s.page(path),
             (_, "/v1/records") => s.upload(&body),
+            (_, "/v1/stores") if body["key"].as_u64().unwrap() as u32 <= s.store.key => json!({"error": "bad_request"}),
             (_, "/v1/stores") => {
                 let id = Bytes(random());
                 s.next.insert(id, Store { id, key: body["key"].as_u64().unwrap() as u32, since: s.now, last: 0, log: Vec::new() });
@@ -157,6 +172,6 @@ impl Transport for Net {
 impl Net {
     pub fn new(key: u32, seed: u64) -> Self {
         let store = Store { id: Bytes(random()), key, since: START, last: 0, log: Vec::new() };
-        Net(RefCell::new(Server { now: START, store, next: HashMap::new(), late: Vec::new(), faults: true, dice: Dice(seed), overwritten: false }))
+        Net(RefCell::new(Server { now: START, store, next: HashMap::new(), late: Vec::new(), sent: Vec::new(), faults: true, dice: Dice(seed) }))
     }
 }

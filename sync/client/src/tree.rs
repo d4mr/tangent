@@ -92,15 +92,15 @@ pub fn arrange(profiles: &[Contents], spaces: &[Contents], items: &[Contents]) -
         };
         place.insert(name, if exists { at } else { Place::Bookmarks(home(item)) });
     }
-    // Two devices can move two folders into each other. The one moved last goes to the top.
+    // Two devices can move two folders into each other. Which one goes to the top must not change with every later edit, so it's not up to the time.
     let mut names: Vec<&str> = place.keys().copied().collect();
     names.sort_unstable();
     for start in names {
         let (mut path, mut at) = (vec![start], &place[start]);
         while let Place::Folder(name) = at {
             if let Some(from) = path.iter().position(|p| p == name) {
-                let last = path[from..].iter().copied().max_by_key(|n| (items[*n].time, *n)).expect("a circle has folders");
-                place.insert(last, Place::Bookmarks(home(&items[last])));
+                let top = path[from..].iter().copied().max().expect("a circle has folders");
+                place.insert(top, Place::Bookmarks(home(&items[top])));
                 break;
             }
             let (name, next) = place.get_key_value(name.as_str()).expect("folders that don't exist were replaced above");

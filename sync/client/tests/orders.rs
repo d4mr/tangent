@@ -37,7 +37,7 @@ impl Mac {
     }
 
     fn sync(&mut self, net: &Net) {
-        self.engine.sync(net, true, &|| net.0.borrow().now).unwrap();
+        common::sync(&mut self.engine, net, &|| net.0.borrow().now).unwrap();
         self.keep_a_profile(net.0.borrow().now);
     }
 

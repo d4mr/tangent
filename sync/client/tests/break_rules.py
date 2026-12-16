@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Breaks one rule at a time in a copy of this crate, and checks that the random tests notice.
 
-    tests/break_rules.py [cookies|random|orders|history|live]
+    tests/break_rules.py [cookies|random|orders|history|decisions|live]
 
 `sync/check.sh long` runs it. If a rule's code changed, change its line here too.
 """
@@ -17,18 +17,20 @@ COOKIES = [
     ('joining ignores the current sign-in', 'cookies.rs', 'match self.current(site, &ended)? {', 'match None::<SignIn> {'),
     ('joining later follows older sign-ins', 'cookies.rs', 'moved: c.time.max(self.engine.corrected(now)?), ..state', 'moved: 0 * c.time, ..state'),
     ('a joined sign-in competes with a real one', 'cookies.rs', '[("sign-in", false), ("sign-in-joined", true)]', '[("sign-in-joined", true), ("sign-in", false)]'),
-    ('signing out is not recorded', 'cookies.rs', 'state.sign_in.as_ref().filter(|_| !state.off)', 'state.sign_in.as_ref().filter(|_| false)'),
+    ('signing out is not recorded', 'cookies.rs', 'self.site(site)?.sign_in.map(', 'self.site(site)?.sign_in.filter(|_| false).map('),
     ('quitting halfway is forgotten', 'cookies.rs', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: true, ..next };', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: !has_cookies(&site), ..next };'),
-    ('cookies changed while switching are sent', 'cookies.rs', 'if state.off || state.switching {', 'if state.off {'),
+    ('cookies changed while switching are sent', 'cookies.rs', 'if !self.is_shared(site) || state.switching {', 'if !self.is_shared(site) {'),
     ('an older sign-in wins', 'cookies.rs', ' && c.time > next.moved)', ')'),
     ('own snapshot overrides arrived cookies', 'cookies.rs', '!= Some(&new) && !waiting.contains(&key) {', '!= Some(&new) {'),
     ('clearing cookies signs out everywhere', 'cookies.rs', 'state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };\n            return self.save(Vec::new(), site, &state, now);', 'return self.signed_out(site, now);'),
     ('cookies keep one shared ID', 'cookies.rs', 'let id = new_id();', 'let id = String::from("1");'),
     ('a lost cookie counts as deleted', 'cookies.rs', 'if removed.contains(&key) {', 'if removed.contains(&key) || true {'),
+    ('cookies of a site that is not shared any more are sent', 'engine.rs', 'unwanted.push(id);', 'if false { unwanted.push(id); }'),
+    ('the sign-in of a site that was not shared for a while is kept', 'engine.rs', 'for site in sites.iter().filter(|s| !self.choice.wants(s)) {', 'for site in sites.iter().filter(|_| false) {'),
     ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
 ]
 ENGINE = [
-    ('equal times: own wins', 'engine.rs', 'Some(m) if m.time > theirs.time => {', 'Some(m) if m.time >= theirs.time && m.sealed != record.sealed.0 => {'),
+    ('equal times: own wins', 'engine.rs', '{ gone } else { time > theirs.time }', '{ gone } else { time >= theirs.time }'),
     ('missing items are not sent again', 'engine.rs', 'if !whole.records.contains_key(&id) {\n                tx.execute', 'if false {\n                tx.execute'),
     ('joining stamps before comparing', 'engine.rs', 'let time = if days(&key.kind) == 0 { 0 } else { (*time).max(1) };', 'let time = now;'),
     ('position saved without its items', 'engine.rs', 'set(&tx, "position", position as i64)?;\n        Ok', 'set(&tx, "position", position as i64 + 1)?;\n        Ok'),
@@ -37,7 +39,12 @@ ENGINE = [
     ('full read never repeated for a new store', 'engine.rs', 'Err(Error::StoreChanged) => self.read_everything().map(|_| Progress::More),', 'Err(Error::StoreChanged) => Ok(Progress::More),'),
     ('edit time can go back', 'engine.rs', 'let time = now.max(old.as_ref().map_or(1, |c| c.time + 1));', 'let time = now.max(1);'),
     ('unreadable records are trusted', 'engine.rs', '            tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [record.id.0])?;\n            return Ok(());\n        };', '            return Ok(());\n        };'),
-    ('key change drops unknown kinds', 'engine.rs', 'all.insert(c.key.clone(), c);\n        }\n        for c in self', 'if self.choice.wants(&c.key) { all.insert(c.key.clone(), c); }\n        }\n        for c in self'),
+    ('key change drops unknown kinds', 'engine.rs', 'key).ok()).collect();\n        all.sort_by', 'key).ok()).filter(|c| self.choice.wants(&c.key)).collect();\n        all.sort_by'),
+    ('what cannot be read here stays', 'engine.rs', 'drop_unreadable(&tx, &self.session)?;', ''),
+    ('what cannot be read here is sent', 'engine.rs', "self.unseal(&id, &kind, sealed.clone())?; // what can't be read here can't be read anywhere", ''),
+    ('what cannot be read here is missing', 'engine.rs', 'set(&self.db, "read everything", true)?;\n        Err(Error::Unreadable)', 'Ok(Contents::deletion(Key::new(kind, "", ""), 1, None))'),
+    ('an edit hides what arrived before it', 'engine.rs', '!new.deleted && (arrived || in_itself)', '!new.deleted && in_itself'),
+    ('an older app overwrites a newer record', 'engine.rs', '"waiting AND id NOT IN (SELECT id FROM newer)"', '"waiting"'),
     ('old local version wins over deletion after joining', 'engine.rs', 'let time = self.now.max(theirs.map_or(1, |t| t.time + 1));', 'let time = self.now.max(1);'),
 ]
 
@@ -69,12 +76,30 @@ HISTORY = [
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
     ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
-    ("a deleted profile can be edited", "engine.rs", "return Ok(()); // the browser will learn that it was deleted", ""),
+    ("a deleted profile can be edited", "engine.rs", "return Ok(()); // if it was deleted, the browser will learn about that", ""),
     ("a deleted profile comes back under its old ID", "engine.rs", "new.insert(key.clone(), new_id());", ""),
     ("what's in a space doesn't follow it when it comes back", "engine.rs", 'value["parent"] = json!(format!("space:{id}"));', "let _ = id;"),
     ("joining brings a deleted profile back", "join.rs", "profiles.insert(key.name.clone(), new_id());", ""),
     ("what goes with a profile needs another question", "engine.rs", "json!(self.deleted_profiles()?).to_string()", 'String::from("[]")'),
     ("what is brought back isn't sent", "engine.rs", "put(&tx, &self.session, &version, true, true)?;", "put(&tx, &self.session, &version, false, true)?;"),
+]
+
+DECISIONS = [
+    ("nobody is asked before a lot is deleted", "engine.rs", "Ok(counts.iter().any(many).then_some(", "Ok(counts.iter().any(|d| many(d) && false).then_some("),
+    ("only a large collection needs a question", "engine.rs", "if d.left > 0 => 5,", "if d.left > 0 => 20,"),
+    ("the last ones of a small collection need no question", "engine.rs", '"space" | "profile" => 2,', '"space" | "profile" => 5,'),
+    ("a yes counts for everything", "engine.rs", "days(&kind) == 0 && !self.confirmed.contains(&deletion)", "days(&kind) == 0 && self.confirmed.is_empty()"),
+    ("the question only names one kind", "engine.rs", "Ok(counts.iter().any(many).then_some(Question { counts, deletions }))", "Ok(counts.iter().any(many).then_some(Question { counts: counts.into_iter().take(1).collect(), deletions }))"),
+    ("a deleted profile needs a question for each thing in it", "engine.rs", "ifnull(home, profile) NOT IN", "profile NOT IN"),
+    ("what moved to the first profile needs no question", "engine.rs", "if self.is_deleted_profile(&profile)? { None } else { Some(profile) }", "Some(profile)"),
+    ("an older app asks about what it can't send", "engine.rs", "WHERE gone AND {TO_SEND} AND", "WHERE gone AND waiting AND"),
+    ("a new store has changes that nobody agreed to", "engine.rs", "all.sort_by(|a, b| a.key.cmp(&b.key));", 'let own = self.select("waiting", []).unwrap_or_default();\n        all.retain(|c| own.iter().all(|o| o.key != c.key));\n        all.extend(own);'),
+    ("a new store lacks what a newer app wrote", "engine.rs", "key).ok()).collect();\n        all.sort_by", "key).ok()).filter(|c| c.format <= self.format).collect();\n        all.sort_by"),
+    ("what's no longer shared is still sent", "engine.rs", "for key in have.iter().filter(|k| !self.choice.wants(k)) {", "for key in have.iter().filter(|_| false) {"),
+    ("what's shared again never arrives", "engine.rs", 'set(&tx, "choice", new)?;\n        set(&tx, "read everything", true)?;', 'set(&tx, "choice", new)?;'),
+    ("moving a folder out of a circle leaves the rest of it elsewhere", "engine.rs", "(arrived || in_itself)", "arrived"),
+    ("another version's database is used as it is", "engine.rs", "if layout != LAYOUT && !tables.is_empty() {", "if false && !tables.is_empty() {"),
+    ("another account's database is emptied", "engine.rs", "if account.is_some_and(|a| a != session.account.0) {", "if account.is_some_and(|_| false) {"),
 ]
 
 crate = pathlib.Path(__file__).resolve().parent.parent
@@ -88,6 +113,8 @@ def verdict(test, file, code, broken):
     shutil.copytree(crate / "src", copy / "src", dirs_exist_ok=True)
     (copy / "src" / file).write_text(source.replace(code, broken))
     command = ["cargo", "test", "--release", "--test", test]
+    if test == "decisions":
+        command += ["--test", "choices"]
     env = {**os.environ, "RUNS": "3000", "CARGO_TARGET_DIR": str(copy / "target")}
     if test == "live":
         command += ["--", "--ignored"]
@@ -101,7 +128,7 @@ def verdict(test, file, code, broken):
         return False, "doesn't compile"
     if result.returncode == 0:
         return False, "NOBODY NOTICED"
-    reasons = [line for line in output if line[:1].isdigit() and ": " in line] or [line for line in output if "panicked" in line]
+    reasons = [line for line in output if line[:1].isdigit() and ": " in line and " | " not in line] or [line for line in output if "panicked" in line]
     return True, reasons[0][:90] if reasons else "it failed"
 
 
@@ -111,7 +138,7 @@ for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests", "exampl
     part = crate / name
     shutil.copytree(part, copy / name, dirs_exist_ok=True) if part.is_dir() else shutil.copy(part, copy / name)
 bad = 0
-for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "live": LIVE}.items():
+for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE}.items():
     if sys.argv[1:] and test not in sys.argv[1:]:
         continue
     for name, file, code, broken in rules:

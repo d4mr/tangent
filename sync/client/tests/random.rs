@@ -1,12 +1,13 @@
 //! The real engine in random histories, like docs/sync-protocol/sync_rules.py: answers get lost, uploads arrive late, the server
-//! loses records or is restored from an old backup, devices restart, update, join with their own data and replace the master key.
+//! loses records or is restored from an old backup, devices can't read a record of their own any more, restart, update, join with their own data
+//! and replace the master key.
 //! In the end all devices must agree, and no edit may be lost or undone.
 //!
 //! RUNS=100000 cargo test --release --test random
 
 mod common;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use common::{DAY, Dice, HOUR, Net, START, Server, Store};
 use rusqlite::Connection;
@@ -23,7 +24,7 @@ fn key(i: usize) -> Key {
 
 fn choice(phone: bool) -> Choice {
     let kinds: &[&str] = if phone { &["password"] } else { &["password", "x-desktop", "tabs"] };
-    Choice { kinds: kinds.iter().map(|k| k.to_string()).collect(), without_profiles: Default::default() }
+    Choice { kinds: kinds.iter().map(|k| k.to_string()).collect(), ..Default::default() }
 }
 
 struct Mac {
@@ -58,7 +59,7 @@ struct Story {
 
 impl Story {
     fn adopt(&mut self, mac: &mut Mac) {
-        let items = mac.engine().list("password", "p").unwrap();
+        let Ok(items) = mac.engine().list("password", "p") else { return }; // one can't be read until the next sync
         self.adopted.extend(items.iter().filter(|c| c.time != 0).map(|c| plain(c.value.as_ref().unwrap()).to_string()));
     }
 }
@@ -86,7 +87,7 @@ fn history(seed: u64) -> Result<(), String> {
             mac
         })
         .collect();
-    let (mut value, mut backup, mut damaged) = (0, None, false);
+    let (mut value, mut backup, mut damaged, mut unreadable) = (0, None, false, false);
 
     for _ in 0..30 + dice.roll(130) {
         let hours = dice.roll(30) as i64;
@@ -107,7 +108,13 @@ fn history(seed: u64) -> Result<(), String> {
                 value += 1;
                 let key = key(dice.roll(if mac.phone { 3 } else { 6 }));
                 let (number, engine) = (mac.number, mac.engine());
-                let old = engine.get(&key).unwrap().map(|c| version(&c));
+                let old = match engine.get(&key) {
+                    Ok(old) => old.map(|c| version(&c)),
+                    Err(why) => {
+                        assert_eq!((why, engine.edit(key, json!(value), now)), (Error::Unreadable, Err(Error::Unreadable)));
+                        continue;
+                    }
+                };
                 if dice.chance(30.0) { engine.delete(key.clone(), now) } else { engine.edit(key.clone(), json!(value), now) }.unwrap();
                 let new = version(&engine.get(&key).unwrap().unwrap());
                 story.edits.push((number, key, new, old));
@@ -125,12 +132,14 @@ fn history(seed: u64) -> Result<(), String> {
                 }
             }
             916..930 => net.0.borrow_mut().merge(),
-            930..945 => {
+            930..940 => {
                 let clock = || net.0.borrow().now + mac.skew;
                 let before = lasting(&net.0.borrow().store, mac.engine.as_ref().unwrap().session());
                 if let Ok(next) = mac.engine.as_mut().unwrap().replace_master_key(&net, &clock, |_| json!({})) {
                     master = next;
-                    if !before.is_subset(&lasting(&net.0.borrow().store, &master)) {
+                    let after = lasting(&net.0.borrow().store, &master);
+                    // It sends its own changes first, so some can be later ones.
+                    if before.iter().any(|(key, version)| after.get(key).is_none_or(|a| a.0 < version.0 || a.0 == version.0 && a != version)) {
                         return Err("a new master key left something behind".into());
                     }
                 } else if net.0.borrow().store.key > master.master.number {
@@ -139,6 +148,7 @@ fn history(seed: u64) -> Result<(), String> {
                 }
                 story.adopt(mac);
             }
+            940..945 if !unreadable => unreadable = spoil(&net.0.borrow(), &mut dice, &mut macs, &master),
             945..955 => damaged |= damage(&mut net.0.borrow_mut(), &mut dice, &mut macs, &master),
             955..965 if count < 5 => {
                 let mut mac = Mac { number: 10 + count, engine: None, skew: [-3 * DAY, 0][dice.roll(2)], phone: false, format: 1 };
@@ -146,7 +156,7 @@ fn history(seed: u64) -> Result<(), String> {
                 let now = net.0.borrow().now + mac.skew;
                 let skew = mac.skew;
                 let clock = || net.0.borrow().now + skew;
-                let ready = |m: &mut Mac| matches!(m.engine().step(&net, true, &clock), Ok(Progress::Idle));
+                let ready = |m: &mut Mac| matches!(common::step(m.engine(), &net, &clock), Ok(Progress::Idle));
                 if (0..20).any(|_| ready(&mut mac)) {
                     let own = [value + 1, value + 2];
                     value += 2;
@@ -196,7 +206,7 @@ fn history(seed: u64) -> Result<(), String> {
 fn show(mac: &mut Mac, net: &Net, roll: usize) {
     let (number, server) = (mac.number, net.0.borrow());
     let hours = |t: i64| if t == 0 { "own".into() } else { ((t - START) / HOUR).to_string() };
-    let items: Vec<String> = (["password", "x-desktop", "tabs"].iter().flat_map(|k| mac.engine().list_with_deletions(k, "p").unwrap()))
+    let items: Vec<String> = (["password", "x-desktop", "tabs"].iter().flat_map(|k| mac.engine().list_with_deletions(k, "p").unwrap_or_default()))
         .map(|c| format!("{}={}@{}", c.key.name, c.value.clone().unwrap_or_default(), hours(c.time)))
         .collect();
     let waiting = mac.engine().waiting().unwrap();
@@ -206,13 +216,23 @@ fn show(mac: &mut Mac, net: &Net, roll: usize) {
 fn step(mac: &mut Mac, net: &Net, master: &Session) -> Result<(), String> {
     let skew = mac.skew;
     let clock = || net.0.borrow().now + skew;
-    match mac.engine().step(net, true, &clock) {
+    let is_newer = |c: &Contents| c.format > mac.format && !c.ended(net.0.borrow().now + 4 * DAY); // then nobody gets it any more
+    let newer: HashSet<Bytes<16>> = newest(&net.0.borrow().store, master).into_iter().filter(|(_, c)| is_newer(c)).map(|(id, _)| id).collect();
+    let (store, sent) = (net.0.borrow().store.id, net.0.borrow().sent.len());
+    // Something that another device sent before can also arrive just now.
+    let late: HashSet<Vec<u8>> = net.0.borrow().late.iter().flat_map(|body| serde_json::from_value::<Vec<Record>>(body["records"].clone()).unwrap()).map(|r| r.sealed.0).collect();
+    let result = common::step(mac.engine(), net, &clock);
+    let server = net.0.borrow();
+    if store == server.store.id && server.sent[sent..].iter().flatten().any(|r| newer.contains(&r.id) && !late.contains(&r.sealed.0)) {
+        return Err("an older app overwrote a newer record".into());
+    }
+    drop(server);
+    match result {
         Ok(_) | Err(Error::Later(_)) => Ok(()),
         Err(Error::SignedOut) => {
             mac.restart(master.clone());
             Ok(())
         }
-        Err(Error::Broken("update the app first")) => Ok(()),
         Err(e) => Err(format!("{e:?}")),
     }
 }
@@ -227,16 +247,10 @@ fn settle(macs: &mut [Mac], net: &Net, master: &Session, story: &mut Story) -> R
                 if std::env::var("SEED").is_ok() {
                     show(mac, net, 0);
                 }
-                match mac.engine().step(net, true, &clock) {
+                match common::step(mac.engine(), net, &clock) {
                     Ok(Progress::Idle) => break,
                     Ok(_) => quiet = false,
                     Err(Error::SignedOut) => mac.restart(master.clone()),
-                    Err(Error::Broken("update the app first")) => {
-                        // Only a device with the newer format can put this backup under the current key.
-                        mac.format = 2;
-                        mac.engine().format = 2;
-                        mac.engine().read_everything().unwrap();
-                    }
                     Err(e) => return Err(format!("{e:?}")),
                 }
                 story.adopt(mac);
@@ -259,7 +273,7 @@ fn damage(server: &mut Server, dice: &mut Dice, macs: &mut [Mac], master: &Sessi
     let newest = (server.store.log.iter().flat_map(|u| &u.2).filter(|r| r.id == id).next_back())
         .and_then(|r| Contents::open(r, &master.account.0, &master.master).ok());
     let Some(newest) = newest else { return false };
-    let safe = macs.iter_mut().any(|m| m.engine().get(&key(i)).unwrap().is_some_and(|c| c.time >= newest.time && c.time != 0));
+    let safe = macs.iter_mut().any(|m| m.engine().get(&key(i)).is_ok_and(|c| c.is_some_and(|c| c.time >= newest.time && c.time != 0)));
     if !safe {
         return false;
     }
@@ -269,17 +283,95 @@ fn damage(server: &mut Server, dice: &mut Dice, macs: &mut [Mac], master: &Sessi
         }
     } else {
         server.store.last += 1;
-        let junk = Record { id, days: 0, format: 1, sealed: Blob(vec![7; 60]) };
+        let junk = Record { id, days: 0, sealed: Blob(vec![7; 60]) };
         server.store.log.push((server.store.last, server.now, vec![junk]));
     }
     true
 }
 
+/// A device can't read one of its own records any more. Only once, and only what the account and another device have too.
+fn spoil(server: &Server, dice: &mut Dice, macs: &mut [Mac], master: &Session) -> bool {
+    let (i, key) = (dice.roll(macs.len()), key(dice.roll(5)));
+    let id = key.id(&master.master);
+    let newest = server.store.log.iter().flat_map(|u| &u.2).filter(|r| r.id == id).next_back().and_then(|r| Contents::open(r, &master.account.0, &master.master).ok());
+    let has = |mac: &Mac| mac.engine.as_ref().unwrap().get(&key).unwrap().is_some_and(|c| Some(c.time) == newest.as_ref().map(|n| n.time));
+    if !has(&macs[i]) || !macs.iter().enumerate().any(|(n, mac)| n != i && has(mac)) {
+        return false;
+    }
+    macs[i].engine().db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [id.0]).unwrap() == 1
+}
+
+/// What a device can't read itself must not replace the account's copy, and doesn't look deleted. Then it has that copy again.
+#[test]
+fn an_unreadable_record_is_neither_sent_nor_deleted() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let clock = || net.0.borrow().now;
+    let mut e = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice(false)).unwrap();
+    e.sync(&net, &clock).unwrap();
+    let keys = [0, 1, 2].map(key);
+    keys.iter().for_each(|k| e.edit(k.clone(), json!("sent"), clock()).unwrap());
+    e.sync(&net, &clock).unwrap();
+    let spoil = |e: &Engine, k: &Key| assert_eq!(e.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [k.id(&session.master).0]), Ok(1));
+    net.0.borrow_mut().now += HOUR;
+    e.edit(keys[0].clone(), json!("not sent"), clock()).unwrap();
+    e.edit(keys[1].clone(), json!("not sent, but readable"), clock()).unwrap();
+    e.edit(Key::new("password", "p", "new"), json!("never sent"), clock()).unwrap();
+    for k in [&keys[0], &keys[2], &Key::new("password", "p", "new")] {
+        spoil(&e, k);
+        assert_eq!(e.get(k), Err(Error::Unreadable));
+        assert_eq!(e.delete(k.clone(), clock()), Err(Error::Unreadable));
+    }
+    assert_eq!(e.list("password", "p"), Err(Error::Unreadable), "a list without it would look as if it had been deleted");
+    assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
+    let now: Vec<(String, Value)> = e.list("password", "p").unwrap().into_iter().map(|c| (c.key.name, c.value.unwrap())).collect();
+    let wanted = [("0", "sent"), ("2", "sent"), ("1", "not sent, but readable")].map(|(k, v)| (k.to_string(), json!(v)));
+    assert_eq!(now.iter().collect::<HashSet<_>>().len(), 3);
+    assert!(wanted.iter().all(|w| now.contains(w)), "{now:?}");
+    let arrived: HashSet<String> = e.arrived(&["password"], "p").unwrap().into_iter().map(|c| c.key.name).collect();
+    assert_eq!(arrived, HashSet::from(["0".into(), "2".into()]), "the browser gets the account's copy");
+    let server = net.0.borrow();
+    for record in server.store.log.iter().flat_map(|u| &u.2) {
+        assert!(Contents::open(record, &session.account.0, &session.master).is_ok(), "something unreadable was sent");
+    }
+}
+
+/// Also when the master key was replaced meanwhile, so that everything here has to be sealed again.
+#[test]
+fn an_unreadable_record_does_not_stop_a_new_master_key() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice(false)).unwrap());
+    engines.iter_mut().for_each(|e| drop(e.sync(&net, &clock).unwrap()));
+    let [mut a, mut b] = engines;
+    for i in 0..3 {
+        a.edit(key(i), json!(i), clock()).unwrap();
+    }
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    for e in [&a, &b] {
+        assert_eq!(e.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [key(1).id(&session.master).0]), Ok(1));
+    }
+    let next = a.replace_master_key(&net, &clock, |_| json!({})).unwrap();
+    let mut b = Engine::open(b.close(), next, choice(false)).unwrap();
+    for e in [&mut a, &mut b] {
+        assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
+        assert_eq!(e.list("password", "p").unwrap().len(), 3);
+    }
+}
+
 /// What a store holds that doesn't end by itself.
-fn lasting(store: &Store, session: &Session) -> std::collections::BTreeSet<Key> {
-    let newest: std::collections::HashMap<_, _> = store.log.iter().flat_map(|u| &u.2).map(|r| (r.id, r)).collect();
-    let open = |r: &Record| Contents::open(r, &session.account.0, &session.master).ok();
-    newest.into_values().filter(|r| r.days == 0).filter_map(open).map(|c| c.key).collect()
+fn lasting(store: &Store, session: &Session) -> BTreeMap<Key, (i64, u32)> {
+    newest(store, session).into_values().filter(|c| c.key.kind != "tabs").map(|c| (c.key, (c.time, c.format))).collect()
+}
+
+/// The latest version of everything, if it opens.
+fn newest(store: &Store, session: &Session) -> HashMap<Bytes<16>, Contents> {
+    let newest: HashMap<_, _> = store.log.iter().flat_map(|u| &u.2).map(|r| (r.id, r)).collect();
+    newest.into_iter().filter_map(|(id, r)| Some((id, Contents::open(r, &session.account.0, &session.master).ok()?))).collect()
 }
 
 fn check(macs: &mut [Mac], server: &Server, story: &Story) -> Result<(), String> {
@@ -327,9 +419,6 @@ fn check(macs: &mut [Mac], server: &Server, story: &Story) -> Result<(), String>
         } else if !versions.iter().any(|v| v.0 == latest && v.1.is_null()) {
             return Err(format!("an edit was lost: {key:?} is gone, latest {latest}"));
         }
-    }
-    if server.overwritten {
-        return Err("an older app overwrote a newer record".into());
     }
     for (_, value) in &story.joined {
         let replaced = story.edits.iter().any(|(_, _, _, old)| old.as_ref().is_some_and(|o| o.1 == *value));

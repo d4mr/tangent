@@ -70,7 +70,6 @@ impl<'de> Deserialize<'de> for Blob {
 pub struct Record {
     pub id: Bytes<16>,
     pub days: u16,
-    pub format: u32,
     pub sealed: Blob,
 }
 
@@ -134,6 +133,8 @@ pub enum Error {
     WeakSettings,
     /// The answer doesn't follow the protocol, or doesn't open.
     Broken(&'static str),
+    /// Something that this device remembers can't be read. Nothing was changed. The next sync takes it from the account again, so try again after that.
+    Unreadable,
     /// The device's own database failed.
     Local(String),
 }
