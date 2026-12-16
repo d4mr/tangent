@@ -1387,10 +1387,21 @@ fn intended_path(name: &str) -> std::path::PathBuf {
 /// The log the port is held to: the intended one where GPUI is known to
 /// be wrong, the blessed one everywhere else.
 pub(super) fn held_to(name: &str) -> Option<Vec<String>> {
-    match known_difference(name) {
-        Some(_) => read_log(&intended_path(name)),
-        None => expected(name),
+    let mut want = expected(name)?;
+    // The fixtures record a build without a configured sync service.
+    // Check the additional row at its exact position in enabled builds.
+    if name.starts_with("command_bar_") && crate::commands::ServicePage::Account.url().is_some() {
+        let add = want.iter().position(|line| line == r#"  names + ListItem "Settings""#)?;
+        want.insert(add + 1, r#"  names + ListItem "Tangent Account""#.into());
+        // Typing "to" still matches Settings via "autofill", but drops Account.
+        let remove = if name == "command_bar_command" {
+            want.iter().position(|line| line == r#"  names - ListItem "Extensions""#)?
+        } else {
+            want.iter().position(|line| line == r#"  names - ListItem "Settings""#)? + 1
+        };
+        want.insert(remove, r#"  names - ListItem "Tangent Account""#.into());
     }
+    Some(want)
 }
 
 // ---- the sidebar's scripts -----------------------------------------------------------

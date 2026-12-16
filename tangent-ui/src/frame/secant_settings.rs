@@ -987,14 +987,6 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             .children(Chord::bound(Command::ToggleSidebar).map(|chord| keycaps(&craft, &chord.caps)))
             .child(switch(&craft, !model.sidebar_collapsed, "Show Sidebar", move |_| toggle.request(RootRequest::Command(Command::ToggleSidebar)))),
     );
-    let controls = column()
-        .key("settings-general-controls")
-        .fill_width()
-        .gap(22.0)
-        .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
-        .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
-
-    let (overview, downloads, history, extensions) = (host.clone(), host.clone(), host.clone(), host.clone());
     let account = crate::commands::ServicePage::Account;
     let account_link = account.url().map(|_| {
         let target = host.clone();
@@ -1002,10 +994,19 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             target.request(RootRequest::Command(Command::Service(account)))
         })
     });
+    let controls = column()
+        .key("settings-general-controls")
+        .fill_width()
+        .gap(if account_link.is_some() { 10.0 } else { 22.0 })
+        .children(account_link.map(|link| group(Some("Sync"), rows(&craft, ICON_ROW_TEXT, [link]), None)))
+        .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
+        .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
+
+    let (overview, downloads, history, extensions) = (host.clone(), host.clone(), host.clone(), host.clone());
     let jumps = rows(
         &craft,
         ICON_ROW_TEXT,
-        account_link.into_iter().chain([
+        [
             link_row(&craft, ph::SPACES, "Spaces Overview", "Every space and its tabs, side by side.", None, Mark::Caret, move |_| {
                 overview.request(RootRequest::OpenLibrary(LibrarySection::Spaces))
             }),
@@ -1018,7 +1019,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             link_row(&craft, ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", None, Mark::Caret, move |_| {
                 extensions.request(RootRequest::NavigateChromeUrl("tangent://extensions".to_string()))
             }),
-        ]),
+        ],
     );
     let jumps = group(Some("Jump To"), jumps, None).key("settings-general-jumps");
 
@@ -3911,7 +3912,7 @@ mod tests {
         assert_eq!(controls[1], jumps[1], "the controls and the jumps share a line");
         assert!(jumps[0] >= controls[0] + controls[2], "side by side");
         assert!((controls[2] - jumps[2]).abs() <= 0.5, "in equal columns");
-        assert!(controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold, "General ends above the fold");
+        assert!(controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold, "General ends above the fold: {controls:?} {jumps:?}");
         let (pinned, autohide) = (rect(&ui, "settings-layout-pinned"), rect(&ui, "settings-layout-autohide"));
         assert!(pinned[2] > 400.0 && (pinned[2] - autohide[2]).abs() <= 0.5, "the layout cards take the width: {pinned:?}");
 
