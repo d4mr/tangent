@@ -11,6 +11,19 @@
 #include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
 
+@protocol TangentWKContentRuleListStore <NSObject>
++ (id<TangentWKContentRuleListStore>)defaultStore;
+- (void)compileContentRuleListForIdentifier:(NSString*)identifier
+                     encodedContentRuleList:(NSString*)encodedContentRuleList
+                          completionHandler:
+                              (void (^)(id ruleList, NSError* error))handler;
+@end
+
+@protocol TangentWKContentRuleController <NSObject>
+- (void)addContentRuleList:(id)contentRuleList;
+- (void)removeAllContentRuleLists;
+@end
+
 namespace tangent::webkit {
 
 namespace {
@@ -35,19 +48,6 @@ constexpr char kTrackerRulesJson[] = R"json([
   {"trigger":{"url-filter":"^https?://([^/]+\\.)?(hotjar\\.com|hotjar\\.io|fullstory\\.com|mouseflow\\.com|crazyegg\\.com|luckyorange\\.com|inspectlet\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
   {"trigger":{"url-filter":"^https?://([^/]+\\.)?(mixpanel\\.com|mxpnl\\.com|amplitude\\.com|segment\\.io|segment\\.com|heapanalytics\\.com|kissmetrics\\.com|chartbeat\\.com|chartbeat\\.net|parsely\\.com|newrelic\\.com|nr-data\\.net|braze\\.com|branch\\.io|app\\.link|appsflyer\\.com|adjust\\.com)/","load-type":["third-party"]},"action":{"type":"block"}}
 ])json";
-
-@protocol TangentWKContentRuleListStore <NSObject>
-+ (id<TangentWKContentRuleListStore>)defaultStore;
-- (void)compileContentRuleListForIdentifier:(NSString*)identifier
-                     encodedContentRuleList:(NSString*)encodedContentRuleList
-                          completionHandler:
-                              (void (^)(id ruleList, NSError* error))handler;
-@end
-
-@protocol TangentWKContentRuleController <NSObject>
-- (void)addContentRuleList:(id)contentRuleList;
-- (void)removeAllContentRuleLists;
-@end
 
 struct BlockerCache {
   id __strong compiled_list = nil;
