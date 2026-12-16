@@ -3,9 +3,10 @@ import { DurableObject } from "cloudflare:workers";
 import type { AccountObject } from "./account-object.ts";
 import type { AddressObject } from "./address-object.ts";
 import type { Db } from "./db.ts";
-import { cloudflareMailer, type Mailer } from "./mail.ts";
+import { cloudflareMailer, type Letter, type Mailer } from "./mail.ts";
 import { Secrets } from "./secrets.ts";
 import type { Stopped } from "./versions.ts";
+import { Refusal, type Reply } from "./wire.ts";
 
 export interface Env {
   ACCOUNTS: DurableObjectNamespace<AccountObject>;
@@ -49,16 +50,20 @@ export abstract class SyncObject extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(work);
   }
 
+  /** For an email that the person waits for: the answer, or that it can't be delivered. */
+  protected async afterSending(letter: Letter, reply: Reply): Promise<Reply> {
+    try {
+      await this.mailer().send(letter);
+      return reply;
+    } catch (error) {
+      if (error instanceof Refusal) return error.reply;
+      throw error;
+    }
+  }
+
   /** Makes sure that the alarm runs by this time. Setting one costs a row, so it's left alone if it's early enough. */
   protected async wakeBy(time: number): Promise<void> {
     const set = await this.ctx.storage.getAlarm();
     if (set === null || set > time) await this.setAlarm(time);
   }
-}
-
-/** Logs that something broke, but never the message, because it could quote what someone sent. */
-export function report(where: string, error: unknown): void {
-  const { name, stack } = error instanceof Error ? error : { name: typeof error, stack: "" };
-  const frames = (stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
-  console.error([`${where} failed: ${name}`, ...frames].join("\n"));
 }

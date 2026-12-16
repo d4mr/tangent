@@ -79,11 +79,20 @@ struct Mac {
     coming: HashSet<&'static str>,
     /// What was deleted here, with its profile at that time, and whether that must stay here because its kind wasn't shared.
     deleted: HashMap<Key, (String, bool)>,
-    /// Questions that were shown, with everything they were about.
-    questions: Vec<(Question, HashSet<Key>)>,
+    /// Questions that were shown, with everything that was waiting to be deleted then.
+    questions: Vec<(Question, HashMap<Key, Waiting>)>,
     agreed: HashSet<Key>,
+    /// What came back because the person said no, and hasn't been deleted again since.
+    refused: HashSet<Key>,
     /// When something shared was last edited here.
     edits: HashMap<Key, i64>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Waiting {
+    time: i64,
+    /// The profile that it went with. The question is only about that one.
+    with: Option<String>,
 }
 
 struct Story {
@@ -139,6 +148,7 @@ impl Mac {
         let db = self.engine.take().map_or_else(|| Connection::open_in_memory().unwrap(), Engine::close);
         self.engine = Some(Engine::open(db, session.clone(), self.choice()).unwrap());
         self.agreed.clear(); // a yes isn't remembered
+        self.questions.clear();
     }
 
     /// The server signs a device out when the master key is replaced. The password opens the new one.
@@ -200,20 +210,49 @@ impl Mac {
                 let kept = !self.shares(&key);
                 self.deleted.insert(key.clone(), (profile, kept));
                 self.agreed.remove(&key);
+                self.refused.remove(&key);
             }
         }
         with_contents(&self.here, outer).iter().for_each(|k| drop(self.here.remove(k)));
     }
 
-    /// What the person deleted here and the account doesn't know yet, without what went with a deleted profile.
-    fn waiting_deletions(&self) -> HashSet<Key> {
+    fn say_yes(&mut self, (question, about): (Question, HashMap<Key, Waiting>)) {
+        self.engine().confirm_deletes(question);
+        self.agreed.extend(about.into_iter().filter(|(_, w)| w.with.is_none()).map(|(k, _)| k));
+    }
+
+    fn say_no(&mut self, (question, about): (Question, HashMap<Key, Waiting>)) -> Result<(), String> {
+        let before = self.waiting_deletions();
+        self.engine().undo_deletes(question).unwrap();
+        let after = self.waiting_deletions();
+        let of = |all: &HashMap<Key, Waiting>, profile: &str| all.get(&key("profile", profile)).map(|p| p.time);
+        let with_a_named_profile = |w: &Waiting| w.with.as_ref().is_some_and(|p| of(&about, p).is_some() && of(&about, p) == of(&before, p));
+        for (k, w) in &about {
+            if (w.with.is_none() || with_a_named_profile(w)) && after.get(k).is_some_and(|a| a.time == w.time) {
+                return Err(format!("mac {} still deletes {k:?} after a no", self.number));
+            }
+        }
+        for (key, w) in before.iter().filter(|(k, _)| !after.contains_key(k)) {
+            if about.get(key).is_none_or(|a| a.time != w.time) && !with_a_named_profile(w) {
+                return Err(format!("mac {} brings {key:?} back, which the question wasn't about", self.number));
+            }
+            show!("   mac {} wants {} {} back", self.number, key.kind, key.name);
+            self.deleted.remove(key);
+            self.refused.insert(key.clone());
+        }
+        Ok(())
+    }
+
+    /// What the person deleted here and the account doesn't know yet.
+    fn waiting_deletions(&self) -> HashMap<Key, Waiting> {
         let engine = self.engine.as_ref().unwrap();
-        let waits = |k: &Key| {
-            let sql = "SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND gone AND waiting)";
-            engine.db().query_row(sql, [k.id(&engine.session().master).0], |r| r.get::<_, bool>(0)).unwrap()
-        };
+        let mut find = engine.db().prepare("SELECT time FROM items WHERE id = ? AND gone AND waiting").unwrap();
         let gone = |profile: &str| engine.get(&key("profile", profile)).unwrap().is_some_and(|p| p.deleted);
-        self.deleted.iter().filter(|(k, (profile, _))| waits(k) && !gone(profile)).map(|(k, _)| k.clone()).collect()
+        let waiting = self.deleted.iter().filter_map(|(k, (profile, _))| {
+            let time = find.query_row([k.id(&engine.session().master).0], |r| r.get(0)).ok()?;
+            Some((k.clone(), Waiting { time, with: Some(profile.clone()).filter(|p| k.kind != "profile" && gone(p)) }))
+        });
+        waiting.collect()
     }
 
     /// Everything that the account has and this device shares, as it should be shown.
@@ -419,22 +458,28 @@ impl Mac {
                 }
             }
             _ => {
-                // The first one stays. Its spaces move to another one before a profile goes.
-                let Some(gone) = pick(dice, of(&self.here, &["profile"])).filter(|k| k.name != "p0") else { return };
-                let spaces: Vec<Key> = self.here.iter().filter(|(k, v)| k.kind == "space" && text(v, "profile") == gone.name).map(|(k, _)| k.clone()).collect();
-                for space in spaces {
-                    self.here.get_mut(&space).unwrap()["profile"] = json!("p0");
-                    self.tell(&space, &["profile"], now);
-                }
-                let contents: Vec<Key> = self.here.keys().filter(|k| k.kind != "profile" && home(&self.here, k) == gone.name).cloned().collect();
-                for key in contents {
-                    if self.here.contains_key(&key) {
-                        self.delete(&key, now);
-                    }
-                }
-                self.delete(&gone, now);
+                // The first one stays.
+                let Some(one) = pick(dice, of(&self.here, &["profile"])).filter(|k| k.name != "p0") else { return };
+                let all = if dice.chance(50.0) { of(&self.here, &["profile"]).into_iter().filter(|k| k.name != "p0").collect() } else { vec![one] };
+                all.iter().for_each(|gone| self.delete_profile(gone, now));
             }
         }
+    }
+
+    /// Its spaces move to another one first.
+    fn delete_profile(&mut self, gone: &Key, now: i64) {
+        let spaces: Vec<Key> = self.here.iter().filter(|(k, v)| k.kind == "space" && text(v, "profile") == gone.name).map(|(k, _)| k.clone()).collect();
+        for space in spaces {
+            self.here.get_mut(&space).unwrap()["profile"] = json!("p0");
+            self.tell(&space, &["profile"], now);
+        }
+        let contents: Vec<Key> = self.here.keys().filter(|k| k.kind != "profile" && home(&self.here, k) == gone.name).cloned().collect();
+        for key in contents {
+            if self.here.contains_key(&key) {
+                self.delete(&key, now);
+            }
+        }
+        self.delete(gone, now);
     }
 
     /// Turns passwords, or spaces and what's in them, off or on again.
@@ -490,6 +535,8 @@ fn look(net: &Net, seen: &mut usize, story: &mut Story, mac: &mut Mac) -> Result
                 return Err(format!("mac {} sent {title} of {:?} which it doesn't share", mac.number, c.key));
             }
             story.public.insert(title.into());
+        } else if mac.refused.contains(&c.key) && !mac.engine().get(&key("profile", &c.key.profile)).unwrap().is_some_and(|p| p.deleted) {
+            return Err(format!("mac {} sent the deletion of {:?} after a no", mac.number, c.key));
         } else if before.is_some_and(|(time, deleted)| !deleted && time < c.time)
             && let Some((profile, kept)) = mac.deleted.get(&c.key).cloned()
         {
@@ -534,9 +581,10 @@ fn step(mac: &mut Mac, net: &Net, seen: &mut usize, story: &mut Story, shows: bo
         }
         Ok(Progress::AskAboutDeletes(question)) => {
             if mac.questions.last().is_none_or(|(last, _)| *last != question) {
-                let about = mac.waiting_deletions();
-                for kind in about.iter().map(|k| &k.kind) {
-                    let number = about.iter().filter(|k| k.kind == *kind && !mac.agreed.contains(k)).count() as i64;
+                // Without those that an earlier yes was about.
+                let about: HashMap<Key, Waiting> = mac.waiting_deletions().into_iter().filter(|(k, _)| !mac.agreed.contains(k)).collect();
+                for kind in about.keys().map(|k| &k.kind) {
+                    let number = about.iter().filter(|(k, w)| k.kind == *kind && w.with.is_none()).count() as i64;
                     if number > 0 && question.counts.iter().find(|c| c.kind == *kind).is_none_or(|c| c.deleting < number) {
                         return Err(format!("mac {} asks about {:?}, and {number} of kind {kind} wait", mac.number, question.counts));
                     }
@@ -586,6 +634,7 @@ fn replace_store(mac: &mut Mac, net: &Net, seen: &mut usize, story: &mut Story, 
             let new = mac.engine().replace_master_key(net, &clock, |_| json!({}));
             if let Ok(new) = &new {
                 show!("   mac {} made key {}", mac.number, new.master.number);
+                mac.questions.clear(); // under the new key all records have other IDs, so it would ask again
                 story.sessions.push(new.clone());
             } else if net.0.borrow().store.key > story.session().master.number {
                 return Ok(false);
@@ -610,7 +659,7 @@ fn history(seed: u64) -> Result<(), String> {
             let skew = [-3 * DAY, 0, 2 * DAY][dice.roll(3)];
             let mut mac = Mac {
                 number, engine: None, skew, here: Things::new(), off: HashSet::new(), coming: HashSet::new(), deleted: HashMap::new(),
-                questions: Vec::new(), agreed: HashSet::new(), edits: HashMap::new(),
+                questions: Vec::new(), agreed: HashSet::new(), refused: HashSet::new(), edits: HashMap::new(),
             };
             mac.open(&session);
             mac
@@ -628,9 +677,8 @@ fn history(seed: u64) -> Result<(), String> {
                 mac.sign_in(story);
                 for _ in 0..20 {
                     let idle = step(mac, &net, seen, story, true)?;
-                    if let Some((question, about)) = mac.questions.pop() {
-                        mac.engine().confirm_deletes(question);
-                        mac.agreed.extend(about);
+                    if let Some(question) = mac.questions.pop() {
+                        mac.say_yes(question);
                     }
                     mac.questions.clear();
                     if idle {
@@ -665,9 +713,8 @@ fn history(seed: u64) -> Result<(), String> {
             91..95 => {
                 // Any question that was ever shown can still be answered.
                 if !mac.questions.is_empty() {
-                    let (question, about) = mac.questions.swap_remove(dice.roll(mac.questions.len()));
-                    mac.engine().confirm_deletes(question);
-                    mac.agreed.extend(about);
+                    let question = mac.questions.swap_remove(dice.roll(mac.questions.len()));
+                    if dice.chance(40.0) { mac.say_no(question)? } else { mac.say_yes(question) }
                 }
             }
             95 => mac.open(story.session()),

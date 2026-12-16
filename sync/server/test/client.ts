@@ -134,7 +134,7 @@ export function ok(answer: Answer): any {
 
 const STATUS: Record<string, number> = {
   bad_request: 400, signed_out: 401, wrong_proof: 403, code_needed: 403, must_wait: 403, update_needed: 403, behind: 409, store_changed: 409, taken: 409,
-  too_large: 413, full: 413, slow_down: 429,
+  too_large: 413, full: 413, undeliverable: 422, slow_down: 429,
 };
 
 export function fails(answer: Answer, error: string): any {

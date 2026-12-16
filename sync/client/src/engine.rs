@@ -30,11 +30,12 @@ pub enum Progress {
     Idle,
     /// Something was done. Call again.
     More,
-    /// Sending would delete more than half of something for all devices. Nothing is sent until [`Engine::confirm_deletes`].
+    /// Sending would delete more than half of something for all devices. Nothing is sent until [`Engine::confirm_deletes`] or [`Engine::undo_deletes`].
     AskAboutDeletes(Question),
 }
 
-/// Deletions that need a yes. The question to the person has to name all of `counts`, because a yes is about all of it.
+/// Deletions that need a yes. The question to the person has to name all of `counts`, because the answer is about all of it. After a new master key
+/// an older question is about nothing any more, and there's a new one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
     pub counts: Vec<Deletes>,
@@ -699,6 +700,22 @@ impl Engine {
     /// The person said yes to this question. Anything deleted after it was asked needs another one.
     pub fn confirm_deletes(&mut self, question: Question) {
         self.confirmed.extend(question.deletions);
+    }
+
+    /// The person said no to this question. The next full read brings everything back from the account, for a profile also what went with it. What was
+    /// sent since or deleted again after the question stays deleted, and so does what the account never had.
+    pub fn undo_deletes(&mut self, question: Question) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        for (id, time) in question.deletions {
+            let row = |r: &rusqlite::Row| r.get::<_, Vec<u8>>(0);
+            let undo = "DELETE FROM items WHERE id = ? AND time = ? AND gone AND waiting RETURNING sealed";
+            let Some(sealed) = tx.query_row(undo, params![id.0, time], row).optional()? else { continue };
+            if let Some(profile) = open(&self.session, &id, "profile", sealed).filter(|c| c.key.kind == "profile") {
+                tx.execute("DELETE FROM items WHERE (profile = ?1 OR home = ?1) AND gone AND waiting", [profile.key.name])?;
+            }
+        }
+        set(&tx, "read everything", true)?;
+        Ok(tx.commit()?)
     }
 
     fn tidy(&mut self, now: i64) -> Result<(), Error> {

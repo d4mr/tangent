@@ -215,7 +215,7 @@ describe("the alarm", () => {
 
   test("sends emails again that weren't accepted", async () => {
     const account = await client.signUp();
-    await server.hook("break-mail", { broken: true });
+    await server.hook("break-mail", { code: "E_DAILY_LIMIT_EXCEEDED" });
     const password = newPassword();
     ok(await account.as(account.device, "POST", "/v1/account/password", {
       proofs: { password: account.password.login }, password, key_proof: account.keyProof,
@@ -227,12 +227,32 @@ describe("the alarm", () => {
     // Someone who asks for a code must hear that it wasn't sent.
     assert.equal((await client.post("/v1/codes", { email: newEmail(), for: "sign-up" })).status, 503);
     assert.equal((await client.post("/v1/codes", { email: account.email, for: "account" })).status, 503);
-    await server.hook("break-mail", { broken: false });
+    await server.hook("break-mail", { code: null });
     assert.equal((await client.letters(account.email)).length, 1);
     await server.hook("clock", { ahead: 5 * 60_000 });
     await server.hook("alarm", { account: account.id });
     assert.equal((await client.letters(account.email)).at(-1)!.subject, "Your password was changed");
     assert.equal((await inspect(account)).mail.length, 0);
+  });
+
+  test("says when an address doesn't accept emails", async () => {
+    const account = await client.signUp();
+    const post = (path: string, body: object) => client.post(path, body);
+    const signIn = { email: account.email, device: newDevice(), proofs: { password: account.password.login } };
+    await server.hook("break-mail", { code: "E_RECIPIENT_SUPPRESSED" });
+    fails(await post("/v1/codes", { email: newEmail(), for: "sign-up" }), "undeliverable");
+    // The same with and without an account.
+    fails(await post("/v1/codes", { email: account.email, for: "recover" }), "undeliverable");
+    fails(await post("/v1/codes", { email: newEmail(), for: "recover" }), "undeliverable");
+    fails(await account.as(account.device, "POST", "/v1/codes", { email: account.email, for: "account" }), "undeliverable");
+    fails(await post("/v1/sign-in", signIn), "undeliverable");
+    fails(await post("/v1/sign-in", { ...signIn, proofs: { password: bytes(32) } }), "wrong_proof");
+    // There's no use in trying again, and the change itself still counts.
+    const password = newPassword();
+    ok(await account.as(account.device, "POST", "/v1/account/password", { proofs: { password: account.password.login }, password, key_proof: account.keyProof }));
+    assert.equal((await inspect(account)).mail.length, 0);
+    await server.hook("break-mail", { code: null });
+    fails(await post("/v1/sign-in", { ...signIn, proofs: { password: password.login } }), "code_needed");
   });
 
   test("closes the sockets of an erased account", async () => {
@@ -462,11 +482,11 @@ test("nothing secret is stored in the clear or logged", async () => {
   const sent = record();
   ok(await account.upload(0, [sent]));
   await client.send("GET", "/v1/records?after=0&store=nonsense", undefined, account.headers());
-  await server.hook("break-mail", { broken: true });
+  await server.hook("break-mail", { code: "E_DAILY_LIMIT_EXCEEDED" });
   for (const headers of [undefined, account.headers()])
     assert.equal((await client.post("/v1/codes", { email: account.email, for: "account" }, headers)).status, 503);
   ok(await account.as(account.device, "POST", "/v1/account/erase", { proofs }));
-  await server.hook("break-mail", { broken: false });
+  await server.hook("break-mail", { code: null });
 
   const secrets = [
     account.password.login, account.password.lock, account.recovery.login, account.recovery.lock, account.keyProof, account.device.token, ticket.split(".")[1]!,

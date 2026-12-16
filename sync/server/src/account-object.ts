@@ -1,10 +1,11 @@
 import { AccountRules } from "./account.ts";
 import type { Claim } from "./address.ts";
 import { credential, respond, socketCredential } from "./http.ts";
-import { SyncObject, report, type Env } from "./object.ts";
 import type { Letter } from "./mail.ts";
+import { SyncObject, type Env } from "./object.ts";
+import { report } from "./report.ts";
 import type { Upload } from "./store.ts";
-import { answer, wrongProof, type Credential, type Reply } from "./wire.ts";
+import { Refusal, answer, wrongProof, type Credential, type Reply } from "./wire.ts";
 import { MIB, MINUTE } from "./db.ts";
 
 type Reads = "salts" | "overview" | "download";
@@ -40,14 +41,12 @@ export class AccountObject extends SyncObject {
   async change(...named: Named<Changes>): Promise<Reply> {
     const { letter, ...reply } = this.#run(() => this.#call(named));
     await this.#catchUp();
-    if (letter) await this.mailer().send(letter);
-    return reply;
+    return letter ? this.afterSending(letter, reply) : reply;
   }
 
   async code(input: Input<"code">): Promise<Reply> {
     const now = this.now();
-    await this.mailer().send(this.transaction(() => this.#rules.code(input, now)));
-    return { status: 200, body: { now } };
+    return this.afterSending(this.transaction(() => this.#rules.code(input, now)), { status: 200, body: { now } });
   }
 
   /** Null if the account doesn't know this device. */
@@ -58,8 +57,8 @@ export class AccountObject extends SyncObject {
       letter = this.#rules.codeForDevice(input, now);
       return { now };
     });
-    if (letter) await this.mailer().send(letter);
-    return letter === null ? null : reply;
+    if (letter === null) return null;
+    return letter ? this.afterSending(letter, reply) : reply;
   }
 
   async upload(input: Input<"upload">): Promise<Reply> {
@@ -175,15 +174,18 @@ export class AccountObject extends SyncObject {
       if ((socket.deserializeAttachment() as Socket).device !== sender.id && socket.readyState === WebSocket.OPEN) socket.send(message);
   }
 
-  /** A letter that isn't accepted stays stored, and the alarm tries again. */
+  /** A letter that isn't accepted stays stored, and the alarm tries again, unless the address is the reason. */
   async #sendLetters(): Promise<void> {
     for (const { id, letter } of this.transaction(() => this.#rules.letters(this.now()))) {
       try {
         await this.mailer().send(letter);
-        this.#rules.letterSent(id);
       } catch (error) {
-        report("sending an email", error);
+        if (!(error instanceof Refusal)) {
+          report("sending an email", error);
+          continue;
+        }
       }
+      this.#rules.letterSent(id);
     }
   }
 

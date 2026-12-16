@@ -40,7 +40,7 @@ pub enum State {
     Offline,
     /// Ask for the password, then start again with the new session. Nothing is lost.
     SignedOut,
-    /// Ask the person, then call [`Live::confirm_deletes`].
+    /// Ask the person, then call [`Live::confirm_deletes`] or [`Live::undo_deletes`]. Nothing is sent before that.
     AskAboutDeletes(Question),
     /// Some data was written by a newer version of the app. Everything else syncs.
     UpdateNeeded,
@@ -83,6 +83,7 @@ type Work = Box<dyn FnOnce(&mut Engine) + Send>;
 enum Message {
     Work(When, Work),
     ConfirmDeletes(Question),
+    UndoDeletes(Question),
     Wake,
     Socket(u64, FromSocket),
     Stop,
@@ -142,6 +143,11 @@ impl Live {
     /// The person said yes to this question, however long ago it was asked.
     pub fn confirm_deletes(&self, question: Question) {
         let _ = self.to.send(Message::ConfirmDeletes(question));
+    }
+
+    /// The person said no, so all of it arrives again.
+    pub fn undo_deletes(&self, question: Question) {
+        let _ = self.to.send(Message::UndoDeletes(question));
     }
 
     /// The computer woke up, or the network changed.
@@ -267,6 +273,10 @@ impl Running {
             }
             Message::ConfirmDeletes(question) => {
                 self.engine.confirm_deletes(question);
+                self.sync_within(Duration::ZERO);
+            }
+            Message::UndoDeletes(question) => {
+                let _ = self.engine.undo_deletes(question); // if that failed, it asks again
                 self.sync_within(Duration::ZERO);
             }
             Message::Wake => {

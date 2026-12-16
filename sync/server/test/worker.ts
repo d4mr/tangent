@@ -1,6 +1,6 @@
 // The server as it is, with a clock and a mailbox that tests control, and with hooks under /test. None of this is in src/, so no
 // configuration can turn it on in a real server.
-import type { Letter, Mailer } from "../src/mail.ts";
+import { cloudflareMailer, type Letter } from "../src/mail.ts";
 import type { Env } from "../src/object.ts";
 import type { Upload } from "../src/store.ts";
 import { Secrets } from "../src/secrets.ts";
@@ -9,18 +9,22 @@ import server, { AccountObject as Account, AddressObject as Address } from "../s
 
 // Miniflare runs the Worker and its objects in one isolate, so they share these.
 let ahead = 0;
-let mailBroken = false;
+/** The error code that Cloudflare's email service answers with. */
+let mailBroken: string | null = null;
 let crashIn = 0;
 let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
 
 const now = () => Date.now() + ahead;
-const mailer = (): Mailer => ({
-  async send(letter) {
-    if (mailBroken) throw new Error("no mail today");
-    mailbox.push(letter);
+const post = {
+  async send(message: unknown) {
+    if (mailBroken) throw Object.assign(new Error("no mail today"), { code: mailBroken });
+    const { to, subject, text } = message as Letter;
+    mailbox.push({ to, subject, text });
+    return { messageId: "" };
   },
-});
+};
+const mailer = () => cloudflareMailer(post, "sync@example.com");
 
 export class AddressObject extends Address {
   override now = now;
@@ -96,7 +100,7 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
   switch (name) {
     case "mail": return mailbox.filter(({ to }) => to === input.to);
     case "clock": return (ahead = input.ahead);
-    case "break-mail": return (mailBroken = input.broken);
+    case "break-mail": return (mailBroken = input.code);
     case "crash": return (crashIn = input.in);
     case "stop": return (stopped = input.versions);
     case "alarm": return account().runAlarm();

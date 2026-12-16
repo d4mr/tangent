@@ -331,6 +331,49 @@ fn an_older_app_does_not_ask_about_what_it_cannot_send() {
     assert_eq!(mac.account(), newer);
 }
 
+/// No means that everything the question named is in the browser again, with what went with a profile, and that sync goes on.
+#[test]
+fn a_no_brings_everything_back() {
+    let mut mac = Mac::new();
+    for p in ["p", "q", "r"] {
+        mac.edit("profile", "", p, json!({"title": p}));
+        mac.edit("password", p, "1", json!({"n": 1}));
+        mac.edit("item", "", &format!("bookmark of {p}"), link("bookmarks", p));
+    }
+    mac.edit_all("password", 2..9);
+    mac.sync();
+    let before = mac.account();
+    for p in ["q", "r"] {
+        mac.delete("item", "", &format!("bookmark of {p}"));
+        mac.delete("profile", "", p);
+    }
+    mac.delete_all("password", 2..9);
+    let question = mac.asked();
+    assert_eq!(question.counts, [deletes("password", 7, 1), deletes("profile", 2, 1)]);
+    mac.delete("password", "p", "1"); // after the question, so the answer isn't about it
+    mac.edit("item", "", "new", link("bookmarks", "p"));
+
+    mac.engine.undo_deletes(question.clone()).unwrap();
+    assert_eq!(mac.sync(), Progress::Idle);
+    let mut after = mac.account();
+    assert!(after.remove(&Key::new("item", "", "new")).is_some());
+    assert!(after[&Key::new("password", "p", "1")].deleted);
+    assert_eq!(after.iter().filter(|(k, c)| before[k] != **c).count(), 1);
+    let arrived = |kind, profile| mac.engine.arrived(&[kind], profile).unwrap().iter().filter(|c| !c.deleted).count();
+    assert_eq!((arrived("profile", ""), arrived("item", ""), arrived("password", "p")), (2, 2, 7));
+    assert_eq!((arrived("password", "q"), arrived("password", "r")), (1, 1));
+
+    // A late answer isn't about what was deleted again, whether that was sent or not.
+    mac.delete("password", "p", "2");
+    assert_eq!(mac.sync(), Progress::Idle);
+    mac.delete("password", "p", "3");
+    mac.engine.undo_deletes(question).unwrap();
+    assert_eq!(mac.sync(), Progress::Idle);
+    for (name, deleted) in [("2", true), ("3", true), ("4", false)] {
+        assert_eq!(mac.account()[&Key::new("password", "p", name)].deleted, deleted, "{name}");
+    }
+}
+
 /// Two devices can each put one folder into the other one. Then one of the two is shown elsewhere (8.1), until the other one moves out again.
 #[test]
 fn moving_a_folder_out_of_a_circle_shows_the_other_one_in_it() {

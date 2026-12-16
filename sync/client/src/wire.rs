@@ -122,6 +122,8 @@ pub enum Error {
     WrongProof,
     /// The password is right. A code was sent to the account's address.
     CodeNeeded,
+    /// The address doesn't accept the server's emails at the moment, so the code can't arrive. Ask to check the address, or to try again tomorrow.
+    Undeliverable,
     /// Not before this time.
     MustWait(i64),
     Behind,
@@ -158,18 +160,50 @@ pub fn call<T: DeserializeOwned>(
         return serde_json::from_slice(&answer.body).map_err(|_| Error::Broken("an answer isn't what the protocol says"));
     }
     let refusal: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
-    Err(match (answer.status, refusal["error"].as_str().unwrap_or("")) {
-        (401, _) => Error::SignedOut,
+    // Without a reason it isn't from the server but from something in between, such as a proxy, a Wi-Fi sign-in page or the server's host.
+    let Some(reason) = refusal["error"].as_str() else { return Err(Error::Later(None)) };
+    Err(match (answer.status, reason) {
+        (401, "signed_out") => Error::SignedOut,
         (403, "code_needed") => Error::CodeNeeded,
         (403, "update_needed") => Error::Stopped,
         (403, "must_wait") => Error::MustWait(refusal["until"].as_i64().unwrap_or(0)),
-        (403, _) => Error::WrongProof,
+        (403, "wrong_proof") => Error::WrongProof,
         (409, "behind") => Error::Behind,
         (409, "store_changed") => Error::StoreChanged,
         (409, "taken") => Error::Taken,
         (413, "full") => Error::Full,
+        (422, "undeliverable") => Error::Undeliverable,
         (429, _) => Error::Later(refusal["seconds"].as_u64()),
         (500.., _) => Error::Later(None),
         _ => Error::Broken("the server refused a call"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Says(u16, &'static str);
+
+    impl Transport for Says {
+        fn call(&self, _: &str, _: &str, _: Option<&str>, _: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+            Ok(Answer { status: self.0, body: self.1.into() })
+        }
+    }
+
+    /// Only the server can sign a device out or refuse a password, not a proxy or a Wi-Fi sign-in page.
+    #[test]
+    fn only_the_server_refuses() {
+        let ask = |status, body| call::<Value>(&Says(status, body), "GET", "/v1/records", None, None).unwrap_err();
+        for status in [301, 302, 400, 401, 403, 404, 407, 409, 413, 429, 500, 502, 503, 520, 522, 530] {
+            for body in ["", "error code: 1015", "<html>Sign in to the Wi-Fi</html>", "[]", r#"{"error": {"code": 10000}}"#, r#"{"errors": []}"#] {
+                assert!(matches!(ask(status, body), Error::Later(None)), "{status} {body}");
+            }
+        }
+        assert!(matches!(ask(401, r#"{"error": "signed_out", "message": ""}"#), Error::SignedOut));
+        assert!(matches!(ask(403, r#"{"error": "wrong_proof", "message": ""}"#), Error::WrongProof));
+        assert!(matches!(ask(422, r#"{"error": "undeliverable"}"#), Error::Undeliverable));
+        assert!(matches!(ask(429, r#"{"error": "slow_down", "seconds": 40}"#), Error::Later(Some(40))));
+        assert!(matches!(ask(503, r#"{"error": "unavailable"}"#), Error::Later(None)));
+    }
 }

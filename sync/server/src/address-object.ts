@@ -27,8 +27,7 @@ export class AddressObject extends SyncObject {
     if (wait > 0) return slowDown(wait).reply;
     const digits = this.transaction(() => this.#rules.code(this.secrets.addressName(email), purpose, now));
     await this.#cleanUpLater();
-    await this.mailer().send(mail.code(email, purpose, digits));
-    return { status: 200, body: { now } };
+    return this.afterSending(mail.code(email, purpose, digits), { status: 200, body: { now } });
   }
 
   claim(email: string, account: string, purpose: "sign-up" | "new-address", digits: string): Claim {

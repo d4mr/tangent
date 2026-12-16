@@ -34,6 +34,8 @@ export const storeChanged = () => new Refusal(409, "store_changed", "Read everyt
 export const taken = () => new Refusal(409, "taken", "This address can't be used.");
 export const tooLarge = (message: string) => new Refusal(413, "too_large", message);
 export const full = (message: string) => new Refusal(413, "full", message);
+export const undeliverable = () =>
+  new Refusal(422, "undeliverable", "This address doesn't accept our emails at the moment. Check it, or try again tomorrow.");
 export const slowDown = (wait: number) => new Refusal(429, "slow_down", "Too many attempts. Try again later.", { seconds: wait });
 
 /** Runs a call and turns a refusal into its answer. Anything else that's thrown is a bug and undoes the transaction. */

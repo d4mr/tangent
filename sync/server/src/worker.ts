@@ -1,6 +1,7 @@
 // The calls of section 7: checks what arrives, finds the account, and passes it on.
 import { bearer, credential, maybeBearer, network, readBody, respond, socketCredential } from "./http.ts";
-import { report, type Env } from "./object.ts";
+import type { Env } from "./object.ts";
+import { report } from "./report.ts";
 import { Secrets } from "./secrets.ts";
 import { appOf, checkVersion } from "./versions.ts";
 import {

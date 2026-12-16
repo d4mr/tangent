@@ -1,10 +1,12 @@
 // What the server writes to people (section 6.5), and how it's sent.
 import type { Purpose } from "./codes.ts";
+import { report } from "./report.ts";
+import { undeliverable } from "./wire.ts";
 
 export interface Letter { to: string; subject: string; text: string }
 
 export interface Mailer {
-  /** Resolves once the letter is accepted, and throws if it isn't. */
+  /** Resolves once the letter is accepted. Throws `undeliverable` if it's no use to try again soon, and anything else if it is. */
   send(letter: Letter): Promise<void>;
 }
 
@@ -111,9 +113,21 @@ export const eraseRequested = (to: string, until: number) =>
     "To keep it, sign in before then, or choose “Keep my account” on one of your devices.",
   );
 
+/**
+ * Because of the address, not because of the server. Cloudflare sends nothing more to an address for a day after its mailbox was full, and for good
+ * after it didn't exist or someone reported an email as spam. README.md says how to allow it again.
+ */
+const REFUSED = ["E_RECIPIENT_SUPPRESSED", "E_DELIVERY_FAILED", "E_VALIDATION_ERROR"];
+
 /** Cloudflare Email Service. `from` must be at a domain that's set up for sending. */
-export const cloudflareMailer = (binding: SendEmail, from: string): Mailer => ({
-  async send(letter) {
-    await binding.send({ from: { email: from, name: "Tangent Sync" }, to: letter.to, subject: letter.subject, text: letter.text });
+export const cloudflareMailer = (binding: Pick<SendEmail, "send">, from: string): Mailer => ({
+  async send({ to, subject, text }) {
+    try {
+      await binding.send({ from: { email: from, name: "Tangent Sync" }, to, subject, text });
+    } catch (error) {
+      if (!REFUSED.includes((error as { code?: string }).code ?? "")) throw error;
+      report("sending an email", error);
+      throw undeliverable();
+    }
   },
 });
