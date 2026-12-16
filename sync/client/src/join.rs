@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::crypto::random;
-use crate::record::{Contents, Key, new_id};
+use crate::crypto::Master;
+use crate::record::{Contents, Key, id_text, new_id};
 use crate::tree::Place;
 use crate::wire::Bytes;
 
@@ -115,7 +115,7 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
             _ => continue,
         };
         let matches = |c: &&Contents| {
-            let equal = if fields.is_empty() { c.value.as_ref() == Some(value) } else { same(value, c, fields) };
+            let equal = if fields.is_empty() { c.value.as_ref().is_some_and(|v| shown(&key.kind, v) == shown(&key.kind, value)) } else { same(value, c, fields) };
             c.key.kind == key.kind && c.key.profile == key.profile && !c.deleted && equal && !taken.contains(&c.key)
         };
         if let Some(c) = account.iter().find(matches) {
@@ -157,15 +157,43 @@ fn replace_in(value: &mut Value, field: &str, with: &HashMap<String, String>) {
     }
 }
 
-/// A different password or card is kept next to the account's.
-pub fn copy(mut mine: Contents) -> Contents {
-    if mine.key.kind != "password" {
-        mine.key.name = new_id();
+/// What a person would recognise as another value. Two devices never agree on when something was added, how often it was used or where it is in
+/// a list. What a password's name says already may be missing in its value, and so may anything that's empty. The value of a setting has no
+/// fields of ours.
+pub fn shown(kind: &str, value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Value::Object(fields) = &mut value && !matches!(kind, "setting" | "site-setting" | "extension-data") {
+        let ignored = |name: &str| match name {
+            "added" | "favicon" | "order" => true,
+            "realm" | "url" | "user" | "user_field" | "password_field" => kind == "password",
+            "device" => kind == "extension",
+            _ => name.starts_with("x-"),
+        };
+        fields.retain(|name, v| !ignored(name) && !matches!(v, Value::Null | Value::Bool(false)) && v != "");
+    }
+    value
+}
+
+/// A different password or card is kept next to the account's. The name is the same whenever this is joined again, also by another device, so
+/// there's only ever one copy of it (5.5).
+pub fn copy(mut mine: Contents, master: &Master) -> Contents {
+    let password = mine.key.kind == "password";
+    let fields: &[&str] = if password { &["password", "note"] } else { &["number", "holder", "month", "year", "nickname", "address"] };
+    let value = mine.value.clone().unwrap_or_default();
+    let texts = fields.iter().map(|f| match &value[f] {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    });
+    let name: Vec<String> = password.then(|| mine.key.name.clone()).into_iter().chain(texts).collect();
+    let id = Key::new("copy", &mine.key.profile, &name.join("\n")).id(master);
+    if !password {
+        mine.key.name = id_text(id);
         return mine;
     }
     let mut parts: Vec<String> = mine.key.name.split('\n').map(String::from).collect();
     parts.resize(parts.len().max(3), String::new());
-    parts[2] = format!("{} (copy {})", parts[2], Bytes(random::<2>()).hex());
+    parts[2] = format!("{} (copy {})", parts[2], Bytes([id.0[0], id.0[1]]).hex());
     if let Some(Value::Object(value)) = &mut mine.value {
         value.insert("user".into(), json!(parts[2]));
     }
@@ -284,8 +312,28 @@ mod tests {
     #[test]
     fn a_copied_password_keeps_its_place() {
         let key = Key::of("password", "p", &["https://a.example/", "https://a.example/login", "ada", "user", "pass"]);
-        let copied = copy(Contents::new(key, 1, json!({"user": "ada", "password": "x"})));
+        let master = Master::from_bytes(1, [1; 32]);
+        let copied = copy(Contents::new(key.clone(), 1, json!({"user": "ada", "password": "x", "added": 1})), &master);
         assert!(copied.key.part(2).starts_with("ada (copy ") && copied.key.part(4) == "pass");
+        assert_eq!(copied.key, copy(Contents::new(key.clone(), 2, json!({"user": "ada", "password": "x", "x-a": 1})), &master).key);
+        assert_ne!(copied.key, copy(Contents::new(key, 1, json!({"user": "ada", "password": "y"})), &master).key);
         assert_eq!(copied.value.unwrap()["user"], copied.key.part(2));
+    }
+
+    #[test]
+    fn only_what_a_person_would_recognise_counts() {
+        for (kind, a, b, same) in [
+            ("password", json!({"password": "x", "added": 1, "x-a": 1}), json!({"password": "x", "user": "ada", "note": "", "never": false, "added": 2}), true),
+            ("password", json!({"password": "x"}), json!({"password": "x", "note": "y"}), false),
+            ("password", json!({"password": "x"}), json!({"password": "y"}), false),
+            ("address", json!({"name": "Ada", "email": null}), json!({"name": "Ada", "x-a": 1}), true),
+            ("search", json!({"url": "https://a.example/"}), json!({"url": "https://b.example/"}), false),
+            ("extension", json!({"device": "a", "enabled": true}), json!({"device": "b", "enabled": true}), true),
+            ("extension", json!({"enabled": false}), json!({"enabled": true}), false),
+            ("setting", json!({"order": 1}), json!({"order": 2}), false),
+            ("extension-data", json!({"data": {"added": 1}}), json!({"data": {"added": 2}}), false),
+        ] {
+            assert_eq!(shown(kind, &a) == shown(kind, &b), same, "{kind} {a} {b}");
+        }
     }
 }

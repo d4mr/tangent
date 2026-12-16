@@ -280,13 +280,9 @@ impl Engine {
         // What the browser hasn't applied yet is still in the new version, next to this edit. If others had deleted this folder, what they had in it is in
         // it again. And if they had put folders into each other, they aren't any more.
         let arrived = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND (fresh OR gone))", [id.0], |r| r.get::<_, bool>(0))?;
-        match put(&tx, &self.session, &new, true, !new.deleted && (arrived || in_itself)) {
-            Err(Error::TooLarge) => {
-                lose(&tx, &self.session, &new, now)?;
-                tx.commit()?;
-                return Err(Error::TooLarge);
-            }
-            done => done?,
+        if !put_or_lose(&tx, &self.session, &new, now, true, !new.deleted && (arrived || in_itself))? {
+            tx.commit()?;
+            return Err(Error::TooLarge);
         }
         tx.execute("UPDATE items SET home = ? WHERE id = ?", params![home, id.0])?;
         Ok(tx.commit()?)
@@ -434,15 +430,9 @@ impl Engine {
         let tx = self.db.transaction()?;
         for (i, c) in &new {
             let compared = days(&c.key.kind) != 0;
-            match put(&tx, &self.session, c, compared, false) {
-                Err(Error::TooLarge) => {
-                    names[*i].1 = None;
-                    lose(&tx, &self.session, c, now)?;
-                    continue;
-                }
-                done => done?,
-            }
-            if !compared {
+            if !put_or_lose(&tx, &self.session, c, now, compared, false)? {
+                names[*i].1 = None;
+            } else if !compared {
                 tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
             }
         }
@@ -702,6 +692,7 @@ impl Engine {
                 taker.join(&tx, &id, None)?;
             }
         }
+        taker.keep_copies(&tx)?;
         // What the server lacks was lost there, not deleted.
         for id in ids(&tx, "NOT waiting AND time != 0")? {
             if !whole.records.contains_key(&id) {
@@ -970,7 +961,7 @@ impl Engine {
 
     fn taker(&self, now: i64) -> Result<Taker, Error> {
         let deleted_profiles = self.deleted_profiles()?;
-        Ok(Taker { session: self.session.clone(), choice: self.choice.clone(), format: self.format, now, deleted_profiles })
+        Ok(Taker { session: self.session.clone(), choice: self.choice.clone(), format: self.format, now, deleted_profiles, copies: Vec::new() })
     }
 
     fn remember_choice(&mut self) -> Result<(), Error> {
@@ -1079,6 +1070,8 @@ struct Taker {
     format: u32,
     now: i64,
     deleted_profiles: HashSet<String>,
+    /// For [`Taker::keep_copies`].
+    copies: Vec<Contents>,
 }
 
 impl Taker {
@@ -1141,7 +1134,7 @@ impl Taker {
     }
 
     /// Own data that never synced, next to what the account has (5.5).
-    fn join(&self, tx: &Transaction, id: &Bytes<16>, theirs: Option<&Contents>) -> Result<(), Error> {
+    fn join(&mut self, tx: &Transaction, id: &Bytes<16>, theirs: Option<&Contents>) -> Result<(), Error> {
         // Only kinds that are kept for ever join like this.
         let Some(mine) = own(tx, id)?.and_then(|o| open(&self.session, id, "item", o.sealed)) else { return Ok(()) };
         if stays_deleted(&mine.key.kind) && theirs.is_some_and(|t| t.deleted) {
@@ -1157,9 +1150,28 @@ impl Taker {
                 put(tx, &self.session, &Contents { time, ..mine }, true, fresh || theirs.is_some())
             }
             Some(_) if !theirs.is_some_and(|t| differs(&mine, t)) => Ok(()),
-            Some(_) if copied(&mine.key.kind) => put(tx, &self.session, &Contents { time, ..join::copy(mine) }, true, true),
+            Some(_) if copied(&mine.key.kind) => {
+                self.copies.push(Contents { time, ..join::copy(mine, &self.session.master) });
+                Ok(())
+            }
             Some(_) => lose(tx, &self.session, &mine, self.now),
         }
+    }
+
+    /// Needs all that the account has. If the browser stopped before it stored what came out of joining, it joins again, and the copy is here
+    /// already. What someone has done with it since then stays.
+    fn keep_copies(&mut self, tx: &Transaction) -> Result<(), Error> {
+        for mine in std::mem::take(&mut self.copies) {
+            let id = mine.key.id(&self.session.master);
+            match own(tx, &id)?.map(|o| open(&self.session, &id, &mine.key.kind, o.sealed)) {
+                None => {
+                    put_or_lose(tx, &self.session, &mine, self.now, true, true)?;
+                }
+                Some(Some(there)) if !there.deleted && !differs(&mine, &there) => {}
+                Some(_) => lose(tx, &self.session, &mine, self.now)?,
+            }
+        }
+        Ok(())
     }
 
     fn open(&self, record: &Record) -> Option<Contents> {
@@ -1175,15 +1187,8 @@ fn copied(kind: &str) -> bool {
     matches!(kind, "password" | "card")
 }
 
-/// Whether a person would see another value. Where it's in a list is nothing to keep.
 fn differs(mine: &Contents, theirs: &Contents) -> bool {
-    let shown = |c: &Contents| {
-        let mut value = c.value.clone();
-        if let Some(Value::Object(fields)) = &mut value && matches!(c.key.kind.as_str(), "item" | "space" | "profile") {
-            fields.remove("order");
-        }
-        value
-    };
+    let shown = |c: &Contents| c.value.as_ref().map(|v| join::shown(&c.key.kind, v));
     shown(mine) != shown(theirs)
 }
 
@@ -1244,6 +1249,14 @@ fn deleted(old: Option<&Contents>) -> Change {
 fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
     let row = |r: &rusqlite::Row| Ok(Own { time: r.get(0)?, gone: r.get(1)?, waiting: r.get(2)?, sealed: r.get(3)? });
     Ok(db.query_row("SELECT time, gone, waiting, sealed FROM items WHERE id = ?", [id.0], row).optional()?)
+}
+
+/// What a record can't hold becomes a lost edit, so that it holds nothing else up. Returns whether it could.
+fn put_or_lose(tx: &Transaction, session: &Session, c: &Contents, now: i64, waiting: bool, fresh: bool) -> Result<bool, Error> {
+    match put(tx, session, c, waiting, fresh) {
+        Err(Error::TooLarge) => lose(tx, session, c, now).map(|()| false),
+        done => done.map(|()| true),
+    }
 }
 
 /// Every change to an item, from here or elsewhere, ends up in `put_sealed`.

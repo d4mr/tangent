@@ -58,7 +58,11 @@ pub fn stays_deleted(kind: &str) -> bool {
 
 /// A new random ID, as records write it.
 pub fn new_id() -> String {
-    let hex = Bytes(random::<16>()).hex();
+    id_text(Bytes(random()))
+}
+
+pub(crate) fn id_text(id: Bytes<16>) -> String {
+    let hex = id.hex();
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 

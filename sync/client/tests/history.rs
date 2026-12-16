@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tangent_sync::crypto::{Master, random};
 use tangent_sync::history::{History, together};
 use tangent_sync::wire::Bytes;
-use tangent_sync::{Choice, Device, Engine, Error, Key, Progress, Session};
+use tangent_sync::{Choice, Contents, Device, Engine, Error, Key, Progress, Session};
 
 const KINDS: [&str; 5] = ["profile", "space", "item", "password", "visit"];
 type State = BTreeMap<Key, Value>;
@@ -200,7 +200,8 @@ fn every_moment_can_be_brought_back() {
 fn two() -> ([Engine; 2], Net) {
     let (session, net) = (session(1), Net::new(1, 0));
     net.0.borrow_mut().faults = false;
-    let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), Choice { kinds: KINDS.map(String::from).into(), ..Default::default() }).unwrap();
+    let kinds = || KINDS.into_iter().chain(["address", "card", "search"]).map(String::from).collect();
+    let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), Choice { kinds: kinds(), ..Default::default() }).unwrap();
     let mut macs = [open(), open()];
     let now = net.0.borrow().now;
     macs[0].edit(Key::new("profile", "", "first"), json!({"title": "First"}), now).unwrap();
@@ -306,4 +307,112 @@ fn deleting_a_profile_asks_nothing_more() {
     a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
     assert_eq!(a.sync(&net, &|| net.0.borrow().now).unwrap(), Progress::Idle);
     assert_eq!(a.waiting().unwrap(), 0);
+}
+
+/// A browser that stopped before it stored what came out of joining joins again, and another device can have the same old password.
+#[test]
+fn joining_again_makes_no_other_copy() {
+    let key = |kind: &str, name: &str| Key::new(kind, "first", name);
+    let cases = [
+        (key("password", "r\nu\nada\n\n"), json!({"user": "ada", "password": "old", "added": 1}), json!({"user": "ada", "password": "new"})),
+        (key("card", "mine"), json!({"number": "4242", "year": 2026, "x-used": 1}), json!({"number": "4242", "year": 2030})),
+    ];
+    for (key, old, new) in cases {
+        let ([mut a, mut b], net) = two();
+        let now = net.0.borrow().now;
+        let account = if key.kind == "card" { Key { name: "theirs".into(), ..key.clone() } } else { key.clone() };
+        a.edit(account.clone(), new.clone(), now).unwrap();
+        [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+        let copies = |e: &Engine| e.list(&key.kind, "first").unwrap().into_iter().filter(|c| c.key != account).collect::<Vec<_>>();
+        let join = |e: &mut Engine, used: i64| {
+            let mut value = old.clone();
+            (value["added"], value["x-used"]) = (json!(used), json!(used));
+            e.join(vec![(key.clone(), value, 0)], now + used).unwrap();
+            sync(e, &net);
+        };
+        join(&mut b, 1);
+        let copy = copies(&b).remove(0);
+        join(&mut b, 2);
+        sync(&mut a, &net);
+        join(&mut a, 3);
+        assert_eq!((copies(&a), copies(&b)), (vec![copy.clone()], vec![copy.clone()]), "{key:?}");
+        assert!(a.lost_edits().unwrap().is_empty() && b.lost_edits().unwrap().is_empty());
+        assert_eq!(b.get(&account).unwrap().unwrap().value, Some(new));
+
+        // What became of the copy since then counts.
+        for change in [Some(json!({"password": "mine", "number": "5555"})), None] {
+            match &change {
+                Some(value) => a.edit(copy.key.clone(), value.clone(), now + 10).unwrap(),
+                None => a.delete(copy.key.clone(), now + 20).unwrap(),
+            }
+            [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+            let before = copies(&b);
+            join(&mut b, 30);
+            sync(&mut a, &net);
+            assert_eq!((copies(&a), copies(&b)), (before.clone(), before), "{key:?} {change:?}");
+            assert_eq!(b.lost_edits().unwrap().into_iter().map(|c| c.key).collect::<Vec<_>>(), [copy.key.clone()]);
+        }
+    }
+}
+
+/// When something was added and how often it was used is different on every device.
+#[test]
+fn the_same_thing_used_on_two_devices_is_still_the_same() {
+    let things = [
+        ("password", "r\nu\nada\n\n", json!({"password": "x", "note": "n"})),
+        ("card", "card", json!({"number": "4242"})),
+        ("address", "address", json!({"name": "Ada"})),
+        ("search", "search", json!({"keyword": "w", "url": "https://w.example/%s", "title": "W"})),
+        ("item", "item", json!({"type": "link", "title": "t", "url": "u", "parent": "bar", "profile": "first"})),
+    ];
+    let used = |value: &Value, n: i64| {
+        let mut value = value.clone();
+        (value["added"], value["order"], value["x-used"]) = (json!(n), json!(n.to_string()), json!({"times": n}));
+        value
+    };
+    // Once with the account's version here before this device joins, and once after.
+    for early in [true, false] {
+        let ([mut a, mut b], net) = two();
+        let now = net.0.borrow().now;
+        let key = |kind: &str, name: String| Key::new(kind, if kind == "item" { "" } else { "first" }, &name);
+        if early {
+            sync(&mut b, &net);
+        }
+        for (kind, name, value) in &things {
+            a.edit(key(kind, name.to_string()), used(value, 1), now).unwrap();
+        }
+        sync(&mut a, &net);
+        if !early {
+            sync(&mut b, &net);
+        }
+        let own = things.iter().map(|(kind, name, value)| {
+            let name = if *kind == "password" || early { name.to_string() } else { format!("my {name}") };
+            (key(kind, name), used(value, 2), 0)
+        });
+        b.join(own.collect(), now).unwrap();
+        [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
+        for (kind, name, value) in &things {
+            for e in [&a, &b] {
+                let all: Vec<_> = e.list(kind, if *kind == "item" { "" } else { "first" }).unwrap().into_iter().map(|c| (c.key.name, c.value.unwrap())).collect();
+                assert_eq!(all, [(name.to_string(), used(value, 1))], "{early}");
+            }
+        }
+        assert!(b.lost_edits().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_copy_that_is_too_large_holds_nothing_up() {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    let key = Key::new("password", "first", "r\nu\nada\n\n");
+    a.edit(key.clone(), json!({"password": "new"}), now).unwrap();
+    sync(&mut a, &net);
+    // It fits by itself, but not with the longer name.
+    let fits = |n: usize| Contents::new(key.clone(), now, json!({"user": "ada", "note": "x".repeat(n)})).seal(&b.session().account.0, &b.session().master).sealed.0.len() <= 256 * 1024;
+    let most = (0..300_000).collect::<Vec<_>>().partition_point(|n| fits(*n)) - 1;
+    b.join(vec![(key.clone(), json!({"user": "ada", "note": "x".repeat(most)}), 0)], now).unwrap();
+    sync(&mut b, &net);
+    assert_eq!(b.list("password", "first").unwrap().len(), 1);
+    assert_eq!(b.lost_edits().unwrap().len(), 1);
 }

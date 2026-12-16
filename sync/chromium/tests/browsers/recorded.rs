@@ -75,6 +75,10 @@ impl Store {
         self.commit(at);
         let early = self.bridge.join(&mut self.engine, &[PROFILE], at);
         assert!(early.is_err(), "this database may know an older account, so all of it comes first");
+        self.finish_joining(at);
+    }
+
+    fn finish_joining(&mut self, at: i64) {
         self.net.0.borrow_mut().now = at;
         memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
         self.bridge.join(&mut self.engine, &[PROFILE], at).unwrap();
@@ -793,4 +797,74 @@ fn bookmarks_wait_until_the_spaces_have_joined() {
     let items = s.engine.list("item", "").unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].value.as_ref().unwrap()["parent"], json!(format!("space:{SPACE}")));
+}
+
+/// The browser stops before it has stored what came out of joining, however far the account got meanwhile. Then it joins again.
+#[test]
+fn an_interrupted_join_makes_no_other_copy() {
+    for steps in 0..4 {
+        for edited in [false, true] {
+            let mut s = Store::new(Type::Passwords);
+            let login = |password: &str, added: i64| json!({"user":"user","password":password,"added":added});
+            s.arrive(START + 1, Some(login("account", START - DAY)));
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+            s.edit(START + 2, Some(&login("local", START - 2 * DAY)));
+            s.commit(START + 2);
+            let stored = s.profile.clone();
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+            s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+            for _ in 0..steps {
+                s.engine.step(&s.net, &|| START + 3).unwrap();
+            }
+            s.profile = stored;
+            s.part().disconnect(Type::Passwords, true);
+            s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
+            if edited {
+                s.edit(START + 4, Some(&login("edited", START - 2 * DAY)));
+            }
+            assert!(!s.start().unwrap());
+            s.part().start_over(START + 5);
+            s.commit(START + 5);
+            s.finish_joining(START + 5);
+            memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+            let mut there: Vec<String> = s.other.list("password", PROFILE).unwrap().iter().map(|c| c.value.as_ref().unwrap()["password"].as_str().unwrap().into()).collect();
+            let mut here: Vec<String> = s.part().live().map(|(_, m)| field(m, 8)).collect();
+            there.sort();
+            here.sort();
+            // What was sent before the edit can't be told from a password that someone wants to keep.
+            let wanted: &[&str] = if !edited { &["account", "local"] } else if steps == 0 { &["account", "edited"] } else { &["account", "edited", "local"] };
+            assert_eq!((&there[..], &here[..]), (&wanted.iter().map(|w| w.to_string()).collect::<Vec<_>>()[..], &there.clone()[..]), "{steps} {edited}");
+        }
+    }
+}
+
+/// Both devices have it, and only Chromium's notes about it are different.
+#[test]
+fn the_same_password_or_address_on_two_devices_is_joined() {
+    for (t, value, notes) in [
+        (Type::Passwords, json!({"user":"user","password":"one","added":START - DAY}), [(11, to_micros(START - 9 * DAY).unwrap()), (14, 7), (18, 99)]),
+        (Type::Addresses, json!({"name":"Ada"}), [(22, 7), (23, 99), (22, 8)]),
+    ] {
+        for (field, number) in notes {
+            let mut s = Store::new(t);
+            s.arrive(START + 1, Some(value.clone()));
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+            CLOCK.set(START + 2);
+            let local = if t == Type::Addresses { OTHERS } else { &s.key.name };
+            let mut m = types::write(t, local, &value).unwrap();
+            m.set(field, number);
+            let hash = t.hash(&types::tag(t, local, &m));
+            s.part().put(hash, m);
+            s.commit(START + 2);
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 2).unwrap();
+            for _ in 0..2 {
+                s.give();
+                memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+            }
+            assert_eq!((s.engine.list(t.kind(), PROFILE).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
+            assert!(s.engine.lost_edits().unwrap().is_empty());
+        }
+    }
 }

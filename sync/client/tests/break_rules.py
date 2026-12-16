@@ -90,6 +90,9 @@ LIVE = [
 ]
 
 HISTORY = [
+    ("joining again replaces what someone did with the copy", "engine.rs", "Some(_) => lose(tx, &self.session, &mine, self.now)?,",
+     "Some(_) => put(tx, &self.session, &mine, true, true)?,"),
+    ("a copy that is too large holds everything up", "engine.rs", "put_or_lose(tx, &self.session, &mine, self.now, true, true)?;", "put(tx, &self.session, &mine, true, true)?;"),
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
     ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
@@ -182,11 +185,15 @@ RECORDED = [
      "later = items.iter().filter(|(_, item)| waits.contains(&item.id))", "later = items.iter().filter(|(_, item)| false && waits.contains(&item.id))"),
     ("bookmarks join before the spaces", BRIDGE, 'return Err(Error::Broken("join the spaces first"));', "{}"),
     ("something too large holds up everything of its kind", BRIDGE, "if saved != Err(Error::TooLarge) {", "if true {"),
-    ("something too large holds up joining", "client/src/engine.rs", "                    names[*i].1 = None;\n                    lose(&tx, &self.session, c, now)?;\n                    continue;",
-     "                    return Err(Error::TooLarge);"),
+    ("something too large holds up joining", "client/src/engine.rs", "names[*i].1 = None;", "return Err(Error::TooLarge);"),
     ("what's too large has its record as the next base", BRIDGE, "remember(engine.db(), profile, &key.kind, &entity.hash, number, before, time)?;", "let _ = (before, time);"),
     ("what's too large is dropped when another device changes it", "client/src/engine.rs",
-     "                lose(&tx, &self.session, &new, now)?;\n                tx.commit()?;\n                return Err(Error::TooLarge);", "                return Err(Error::TooLarge);"),
+     "tx.commit()?;\n            return Err(Error::TooLarge);", "return Err(Error::TooLarge);"),
+    ("a copied password has another name each time", "client/src/join.rs", 'let id = Key::new("copy", &mine.key.profile, &name.join("\\n")).id(master);',
+     "let _ = (&name, master);\n    let id: Bytes<16> = Bytes(crate::crypto::random());"),
+    ("when a password was added makes it another one", "client/src/join.rs", '"added" | "favicon" | "order" => true,', '"favicon" | "order" => true,'),
+    ("how often an address was used makes it another one", "client/src/join.rs", '_ => name.starts_with("x-"),', "_ => false,"),
+    ("a password that doesn't repeat its name is another one", "client/src/join.rs", '=> kind == "password",', '=> false && kind == "password",'),
     ("a change whose base is gone replaces the account's", "client/src/engine.rs", "guess && !c.deleted || ", "guess && false || "),
     ("confirmations may precede the media flush", "client/src/engine.rs", "PRAGMA fullfsync = ON;", ""),
     ("a future recorder time can win for days", "client/src/engine.rs", "edited.min(now)", "edited"),

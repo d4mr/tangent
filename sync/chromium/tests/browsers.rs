@@ -745,6 +745,7 @@ impl Browser {
                 let mut m = Message::default();
                 let user = format!("u{}", dice.roll(2));
                 [(2, "https://a.example/"), (3, "https://a.example/login"), (6, user.as_str()), (8, text.as_str())].iter().for_each(|(n, t)| m.add(*n, *t));
+                [(11, to_micros(now).unwrap()), (14, *n as i64)].iter().for_each(|(f, v)| m.add(*f, *v));
                 let hash = Type::Passwords.hash(&format!("https%3A//a.example/login||{user}||https%3A//a.example/"));
                 let part = profile.parts.entry(Type::Passwords).or_default();
                 if dice.chance(20.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) { part.delete(Type::Passwords, &hash) } else { part.put(hash, m) }
@@ -763,6 +764,7 @@ impl Browser {
                 let mut m = Message::default();
                 m.add(15, id.as_str());
                 m.add(21, format!("n{}", dice.roll(3)).as_str());
+                m.add(22, *n as i64);
                 part.put(Type::Addresses.hash(&id), m);
             }
             11 => {
@@ -1021,6 +1023,13 @@ fn history(seed: u64) -> Result<(), String> {
         let shown = view.to_string();
         if let Some(back) = browsers.iter().flat_map(|b| &b.deleted).find(|d| shown.contains(*d)) {
             return Err(format!("{back} was deleted and is back"));
+        }
+        // Each edit has its own text, so one that's there twice is a copy too many.
+        for p in view["profiles"].as_array().unwrap() {
+            let passwords: Vec<Value> = p["passwords"].as_array().unwrap().iter().map(|p| serde_json::from_str::<Value>(p.as_str().unwrap()).unwrap()[1].take()).collect();
+            if passwords.iter().map(Value::to_string).collect::<BTreeSet<_>>().len() < passwords.len() {
+                return Err(format!("{what}: a password is there twice: {passwords:?}"));
+            }
         }
         let other = browsers[1..].iter().find_map(|b| difference(&view, &b.view(), String::new()));
         other.map_or(Ok(view), |d| Err(format!("{what}: {d}")))
