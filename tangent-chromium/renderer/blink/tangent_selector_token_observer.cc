@@ -181,6 +181,8 @@ TangentSelectorTokenObserver::TangentSelectorTokenObserver(Document& document)
     : Supplement<Document>(document),
       ExecutionContextLifecycleObserver(document.GetExecutionContext()) {}
 
+TangentSelectorTokenObserver::~TangentSelectorTokenObserver() = default;
+
 void TangentSelectorTokenObserver::Trace(Visitor* visitor) const {
   visitor->Trace(script_state_);
   visitor->Trace(callback_);
