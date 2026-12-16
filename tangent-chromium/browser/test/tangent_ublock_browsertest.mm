@@ -37,7 +37,7 @@ class TangentUBlockBrowserTest : public TangentBrowserTestBase {
 
 IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
                        InstallsBundledUBlockOriginAndBridgesSettings) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   ASSERT_FALSE(ResolveBundledExtensionsDir().empty());
 
   auto* registry = extensions::ExtensionRegistry::Get(profile);
