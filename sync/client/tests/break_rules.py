@@ -94,6 +94,7 @@ DECISIONS = [
     ("what moved to the first profile needs no question", "engine.rs", "if self.is_deleted_profile(&profile)? { None } else { Some(profile) }", "Some(profile)"),
     ("an older app asks about what it can't send", "engine.rs", "WHERE gone AND {TO_SEND} AND", "WHERE gone AND waiting AND"),
     ("a new store has changes that nobody agreed to", "engine.rs", "all.sort_by(|a, b| a.key.cmp(&b.key));", 'let own = self.select("waiting", []).unwrap_or_default();\n        all.retain(|c| own.iter().all(|o| o.key != c.key));\n        all.extend(own);'),
+    ("a backup that can't be read stops sync", "engine.rs", "if contents.is_empty() && !whole.records.is_empty() {", "if false {"),
     ("a new store lacks what a newer app wrote", "engine.rs", "key).ok()).collect();\n        all.sort_by", "key).ok()).filter(|c| c.format <= self.format).collect();\n        all.sort_by"),
     ("a no isn't followed by a full read", "engine.rs", 'set(&tx, "read everything", true)?;\n        Ok(tx.commit()?)\n    }\n\n    fn tidy', 'Ok(tx.commit()?)\n    }\n\n    fn tidy'),
     ("a no leaves out what went with a profile", "engine.rs", "WHERE (profile = ?1 OR home = ?1) AND gone AND waiting", "WHERE (profile = ?1 OR home = ?1) AND NOT gone AND waiting"),

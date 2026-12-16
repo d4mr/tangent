@@ -559,7 +559,15 @@ impl Engine {
         if whole.key < self.session.master.number {
             // An old backup came back (5.6). Put it under the current key, then read that.
             let old = self.session.old_key(whole.key).ok_or(Error::Broken("a backup's key is missing"))?.clone();
-            let contents = self.everything(&whole, &old);
+            let mut contents = self.everything(&whole, &old);
+            if contents.is_empty() && !whole.records.is_empty() {
+                // Nothing in the backup opens, and the server wouldn't take an empty store in its place.
+                let had = self.rows("NOT waiting AND time != 0", [])?;
+                contents = had.into_iter().filter_map(|(id, kind, sealed)| open(&self.session, &id, &kind, sealed)).collect();
+                if contents.is_empty() {
+                    return Err(Error::Later(None)); // until a device that has something comes by
+                }
+            }
             let new = self.write_store(net, &contents, &self.session.master, now)?;
             let switch = json!({"from": whole.store, "after": whole.last, "to": new.0, "last": new.1});
             call::<Value>(net, "POST", "/v1/stores/switch", Some(&self.session.credential()), Some(&switch))?;

@@ -252,6 +252,32 @@ fn a_new_store_has_nothing_that_nobody_agreed_to() {
 }
 
 /// What a device doesn't share is in the account all the same. Nothing of this device's own gets into a new store, and nothing of the account's is lost.
+/// The server takes no empty store in place of one that isn't, so a backup that nobody can read gets what a device knows the account had.
+#[test]
+fn a_backup_that_cannot_be_read_does_not_stop_sync() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..9);
+    mac.sync();
+    let mut backup = mac.store();
+    for record in backup.log.iter_mut().flat_map(|(_, _, records)| records) {
+        record.sealed.0.iter_mut().for_each(|byte| *byte ^= 1);
+    }
+    mac.new_master_key();
+    mac.delete_all("password", 0..8);
+
+    // A device that has nothing of the account leaves it to the others.
+    mac.restore(backup);
+    let mut empty = Engine::open(Connection::open_in_memory().unwrap(), mac.session.clone(), choice("")).unwrap();
+    assert_eq!(empty.sync(&mac.net, &|| mac.net.0.borrow().now), Err(Error::Later(None)));
+
+    // This one brings back what it got or sent, and no deletion without asking.
+    let question = mac.asked();
+    assert_eq!((mac.gone("password"), mac.left("password")), (0, 1));
+    mac.engine.undo_deletes(question).unwrap();
+    assert_eq!((mac.sync(), mac.left("password")), (Progress::Idle, 1));
+    assert_eq!(empty.sync(&mac.net, &|| mac.net.0.borrow().now), Ok(Progress::Idle));
+}
+
 #[test]
 fn a_new_store_keeps_what_this_device_does_not_share() {
     let mut mac = Mac::new();
