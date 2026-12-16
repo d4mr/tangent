@@ -201,7 +201,8 @@ impl SettingsSection {
     fn rail_icon(self, ink: Ink) -> El {
         let name = match self {
             Self::General => ph::GENERAL,
-            Self::Search => return icon(&glyph(Glyph::Search)).size(18., 18.).ink(ink).decorative(),
+            // Let the 18 pt magnifier overhang the 16 pt column equally on both sides.
+            Self::Search => return icon(&glyph(Glyph::Search)).size(18., 18.).margin_xy(-1., 0.).ink(ink).decorative(),
             Self::Spaces => ph::SPACES,
             Self::Profiles => ph::PROFILE,
             Self::Shortcuts => ph::SHORTCUTS,
@@ -3759,16 +3760,17 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
             raised(el().key("plate").inset(0.0).radius(8.0).squircle(), craft).decorative()
         });
         let ink = if on { Ink::Primary } else { Ink::Quiet };
+        let icon = which.rail_icon(ink).key("icon");
         let face = if compact {
-            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(which.rail_icon(ink))
+            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(icon)
         } else {
             row()
                 .inset(0.0)
                 .padding_xy(10.0, 0.0)
                 .gap(10.0)
                 .align(Align::Center)
-                .child(which.rail_icon(ink))
-                .child(text(which.title()).font_size(13.0).weight(500.0).ink(ink))
+                .child(icon)
+                .child(text(which.title()).key("title").font_size(13.0).weight(500.0).ink(ink))
         };
         let mut item = stack()
             .key(format!("settings-nav-{}", which.slug()))
@@ -4111,6 +4113,20 @@ mod tests {
     fn every_section_is_on_the_rail_once() {
         let listed: Vec<_> = SettingsSection::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
         assert_eq!(listed, SECTIONS);
+    }
+
+    #[test]
+    fn the_larger_search_icon_keeps_the_rail_aligned() {
+        let (wide, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        let (narrow, _) = small();
+        for ui in [&wide, &narrow] {
+            let [x, _, w, h] = ui.rect_of_key_in("settings-nav-search", "icon").unwrap();
+            let [left, _, width, _] = ui.rect_of_key_in("settings-nav-general", "icon").unwrap();
+            assert_eq!([w, h], [18.0, 18.0]);
+            assert_eq!(x + w / 2.0, left + width / 2.0);
+        }
+        let title_x = |row| wide.rect_of_key_in(row, "title").unwrap()[0];
+        assert_eq!(title_x("settings-nav-search"), title_x("settings-nav-general"));
     }
 
     #[test]
