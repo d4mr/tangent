@@ -473,6 +473,7 @@ impl Sheet {
             if deletions {
                 sheet.body.push(Block::Button { label: "Review deletions…", danger: false });
             }
+            sheet.body.push(Block::Button { label: "Passwords, payments and cookies…", danger: false });
             sheet.body.push(Block::Button { label: "Devices and open tabs", danger: false });
             sheet.body.push(Block::Button { label: "Sign out of this Mac", danger: true });
         }
@@ -578,17 +579,17 @@ fn sheets() -> Vec<Sheet> {
     let password = |focused| Block::Field { name: "Password", placeholder: "At least 15 characters", code: false, focused };
     let confirm = Block::Field { name: "Confirm password", placeholder: "Enter it again", code: false, focused: false };
     let account_password = |focused| Block::Field { name: "Password", placeholder: "Account password", code: false, focused };
-    let signup_detail = "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, saved addresses, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync.";
+    let signup_detail = "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync.";
     let signup_note = Block::Note("Your data is encrypted on this Mac. Keychain saves your session.".into());
     let recovery_key = "SAMPLE-0000-0000-0000-0000-0000";
     vec![
         // Signing up and in.
         Sheet::new(SignIn, "Sign Up · Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), signup_note.clone()])
+            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note.clone()])
             .progress("1 of 3")
             .finish("Create account", Some("Sign in instead")),
         Sheet::new(SignIn, "Sign Up · Invalid Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), signup_note])
+            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note])
             .progress("1 of 3")
             .error("Enter a valid email address.")
             .finish("Create account", Some("Sign in instead")),
@@ -649,11 +650,13 @@ fn sheets() -> Vec<Sheet> {
         Sheet::new(Deletions, "Deletions · Review", "Delete on all devices?", "These changes were made on this Mac. Uploads will stay paused if you decide later.")
             .body(vec![
                 Block::List(deletion_list(&[(DELETION_LABELS[0], 2, 0), (DELETION_LABELS[1], 1, 3), (DELETION_LABELS[2], 4, 0), (DELETION_LABELS[3], 12, 0)])),
+                Block::Button { label: "Bring them back", danger: false },
                 Block::Button { label: "Delete on all devices", danger: true },
             ])
             .finish("Decide later", None),
         Sheet::message(Deletions, "Deletions · Checking", "Tangent Sync", "Checking for newer changes…", false, false),
         Sheet::message(Deletions, "Deletions · Confirmed", "Tangent Sync", "Confirmed. Sync will resume automatically.", false, false),
+        Sheet::message(Deletions, "Deletions · Restoring", "Tangent Sync", "Restoring the items on this Mac.", false, false),
         Sheet::message(Deletions, "Deletions · Changed Meanwhile", "Tangent Sync", "The changes have been updated. Open Tangent Account again to review them.", false, false),
         Sheet::message(Deletions, "Deletions · Stale Review", "Review needed", "Sync changed while you were reviewing. Open Tangent Account again to see the latest changes.", false, false),
         // Devices.
