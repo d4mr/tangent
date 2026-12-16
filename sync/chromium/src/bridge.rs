@@ -240,13 +240,8 @@ impl Bridge {
                 let part = t.kind().to_string();
                 if *t == Type::Bookmarks {
                     let found: Vec<_> = entities.iter().filter_map(|(hash, (m, _))| Some((hash, items::read(m)?))).collect();
-                    for (hash, found) in &found {
-                        if let Found::Own { id, what } = found {
-                            self.show(engine, of, &part, hash, &own_name(what), Some(OWN), number, id, None)?;
-                        }
-                    }
                     let items = found.iter().filter_map(|(_, f)| if let Found::Item(item) = f { Some(item) } else { None });
-                    let waits = self.without_space(engine, of, items)?;
+                    let waits = self.without_space(engine, of, items)?; // the person has just deleted that space
                     for (hash, found) in found {
                         let Found::Item(item) = found else { continue };
                         let Some(parent) = self.parent(engine, of, &item.parent)?.filter(|_| !waits.contains(&item.id)) else { continue };
@@ -291,6 +286,7 @@ impl Bridge {
         }
         engine.join_with(own, now, |tx, names| {
             for (mine, (key, time)) in mine.iter().zip(names) {
+                let Some(time) = time else { continue }; // it has no record
                 show(tx, &mine.profile, &mine.part, &mine.local, &key.name, Some(&mine.digest), number, &mine.called, mine.tab.as_deref())?;
                 if mine.version > 0 {
                     remember(tx, &mine.profile, &mine.part, &mine.local, mine.version, &mine.digest, *time)?;
@@ -433,16 +429,8 @@ impl Bridge {
     pub fn commit(&mut self, engine: &mut Engine, profile: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
         let number = self.next(engine)?;
         if !self.joined(engine, profile, t.kind())? {
-            let all = self.staged.chromium.entry((profile.into(), t)).or_default();
-            for entity in entities {
-                if entity.deleted {
-                    all.remove(&entity.hash);
-                } else {
-                    let version = if entity.version == 0 { 0 } else { number };
-                    all.insert(entity.hash, (entity.contents, version));
-                }
-            }
-            return Ok(Committed { number, later: Vec::new() });
+            let later = self.stage(engine, profile, t, entities, number)?;
+            return Ok(Committed { number, later });
         }
         if let Some((_, named)) = self.resumed.get_mut(&(profile.to_string(), t)) {
             for entity in &entities {
@@ -475,6 +463,37 @@ impl Bridge {
         };
         self.tell(engine, profile, t.kind(), number)?;
         Ok(Committed { number, later })
+    }
+
+    /// Collects these for [`Bridge::join`]. Returns what's in a space that isn't known yet. The browser has to offer that again, because joining
+    /// can't say where it is.
+    fn stage(&mut self, engine: &Engine, profile: &str, t: Type, entities: Vec<Entity>, number: i64) -> Result<Vec<String>, Error> {
+        let mut later = Vec::new();
+        if t == Type::Bookmarks {
+            if !self.joined(engine, "", "space")? {
+                return Err(Error::Broken("join the spaces first"));
+            }
+            let mut items = Vec::new();
+            for entity in &entities {
+                match items::read(&entity.contents).filter(|_| !entity.deleted) {
+                    Some(Found::Own { id, what }) => self.show(engine, profile, t.kind(), &entity.hash, &own_name(&what), Some(OWN), number, &id, None)?,
+                    Some(Found::Item(item)) => items.push((&entity.hash, item)),
+                    None => self.forget(engine, profile, t.kind(), &entity.hash)?,
+                }
+            }
+            let waits = self.without_space(engine, profile, items.iter().map(|(_, item)| item))?;
+            later = items.iter().filter(|(_, item)| waits.contains(&item.id)).map(|(hash, _)| (*hash).clone()).collect();
+        }
+        let all = self.staged.chromium.entry((profile.into(), t)).or_default();
+        for entity in entities.into_iter().filter(|e| !later.contains(&e.hash)) {
+            if entity.deleted {
+                all.remove(&entity.hash);
+            } else {
+                let version = if entity.version == 0 { 0 } else { number };
+                all.insert(entity.hash, (entity.contents, version));
+            }
+        }
+        Ok(later)
     }
 
     fn commit_one(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entity: Entity, number: i64, now: i64) -> Result<(), Error> {
@@ -516,12 +535,9 @@ impl Bridge {
         if edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
             let fields = if old.is_some() { edit } else { value.clone() };
-            if entity.version == 0 {
-                engine.edit(key.clone(), fields, now)?;
-            } else {
-                let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
-                time = engine.recorded(key.clone(), Some(fields), replaces, edited, now)?;
-            }
+            let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
+            let Some(saved) = self.save(engine, profile, &entity, &key, fields, (&before, replaces), (number, edited, now))? else { return Ok(()) };
+            time = saved;
         }
         let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
         let shown = types::core(t, &over(&stored, &value));
@@ -533,6 +549,30 @@ impl Bridge {
             remember(engine.db(), profile, part, &entity.hash, number, &marks, time)?;
         }
         self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, None)
+    }
+
+    /// Returns the time of the edit. `None`: a record can't hold it. Then it stays as it is in the browser, the account keeps what it has, and the
+    /// next change here is compared with what this one was compared with.
+    #[allow(clippy::too_many_arguments)]
+    fn save(
+        &self, engine: &mut Engine, profile: &str, entity: &Entity, key: &Key, fields: Value, (before, replaces): (&[u8], Option<i64>),
+        (number, edited, now): (i64, i64, i64),
+    ) -> Result<Option<i64>, Error> {
+        let saved = if entity.version == 0 {
+            engine.edit(key.clone(), fields, now).map(|()| 0)
+        } else {
+            engine.recorded(key.clone(), Some(fields), replaces, edited, now)
+        };
+        if saved != Err(Error::TooLarge) {
+            return saved.map(Some);
+        }
+        if !engine.has(key)? {
+            self.forget(engine, profile, &key.kind, &entity.hash)?;
+        }
+        if let Some(time) = replaces.filter(|_| entity.version != 0) {
+            remember(engine.db(), profile, &key.kind, &entity.hash, number, before, time)?;
+        }
+        Ok(None)
     }
 
     /// What the browser must change. Once it has done that, it stores the number.
@@ -760,11 +800,8 @@ impl Bridge {
             if edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
                 types::send_along(Type::Bookmarks, old.as_ref(), &value, &mut edit);
                 let fields = if old.is_some() { edit } else { value.clone() };
-                if entity.version == 0 {
-                    engine.edit(key.clone(), fields, now)?;
-                } else {
-                    time = engine.recorded(key.clone(), Some(fields), replaces, entity.time, now)?;
-                }
+                let Some(saved) = self.save(engine, profile, &entity, &key, fields, (&before, replaces), (number, entity.time, now))? else { continue };
+                time = saved;
             }
             let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
             let marks = types::marks(&items::shown(&over(&stored, &value), &item.parent, &item.position));
@@ -996,9 +1033,15 @@ impl Bridge {
                     continue; // It has just been given this, and may not have stored it yet.
                 }
             } else if whole(part) && !same {
-                engine.replace(key(&name), edit, now)?;
+                match engine.replace(key(&name), edit, now) {
+                    Err(Error::TooLarge) => continue,
+                    done => done?,
+                }
             } else if edit != json!({}) && !whole(part) {
-                engine.edit(key(&name), edit, now)?;
+                match engine.edit(key(&name), edit, now) {
+                    Err(Error::TooLarge) => continue,
+                    done => done?,
+                }
                 let stored = engine.get(&key(&name))?.and_then(|c| c.value);
                 if stored.as_ref().is_none_or(differs) {
                     engine.arrive_again_one(&key(&name))?;

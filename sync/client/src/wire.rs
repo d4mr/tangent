@@ -137,6 +137,8 @@ pub enum Error {
     Broken(&'static str),
     /// Something that this device remembers can't be read. Nothing was changed. The next sync takes it from the account again, so try again after that.
     Unreadable,
+    /// A record can't hold this. The account keeps what it has, and this is a lost edit (5.4).
+    TooLarge,
     /// The device's own database failed.
     Local(String),
 }

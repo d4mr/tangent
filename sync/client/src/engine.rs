@@ -186,7 +186,7 @@ impl Engine {
             }
             tx.commit()?;
         } else {
-            self.save_change(old.filter(|c| !c.deleted), new)?;
+            self.save_change(old.filter(|c| !c.deleted), new, self.corrected(now)?)?;
         }
         Ok(time)
     }
@@ -232,7 +232,13 @@ impl Engine {
             if self.can_write(&key)? {
                 let version = self.version(key.clone(), now, |old| value.map_or_else(|| deleted(old), Change::Value))?;
                 now = now.max(version.time) + 1;
-                put(&tx, &self.session, &version, true, true)?;
+                match put(&tx, &self.session, &version, true, true) {
+                    Err(Error::TooLarge) => {
+                        names.push(before); // it stays a lost edit
+                        continue;
+                    }
+                    done => done?,
+                }
                 if version.deleted {
                     agreed.push((key.id(&self.session.master), version.time));
                 }
@@ -260,11 +266,12 @@ impl Engine {
             return Ok(tx.commit()?);
         }
         let old = self.get(&key)?.filter(|c| !c.deleted);
-        let new = self.version(key, self.corrected(now)?, how)?;
-        self.save_change(old, new)
+        let now = self.corrected(now)?;
+        let new = self.version(key, now, how)?;
+        self.save_change(old, new, now)
     }
 
-    fn save_change(&mut self, old: Option<Contents>, new: Contents) -> Result<(), Error> {
+    fn save_change(&mut self, old: Option<Contents>, new: Contents, now: i64) -> Result<(), Error> {
         let around = old.map(|old| self.around(&old)).transpose()?.unwrap_or_default();
         let home = if new.deleted { self.home(&around)? } else { None };
         let in_itself = around.len() > 1 && around.last().is_some_and(|last| last.key == new.key);
@@ -273,7 +280,14 @@ impl Engine {
         // What the browser hasn't applied yet is still in the new version, next to this edit. If others had deleted this folder, what they had in it is in
         // it again. And if they had put folders into each other, they aren't any more.
         let arrived = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND (fresh OR gone))", [id.0], |r| r.get::<_, bool>(0))?;
-        put(&tx, &self.session, &new, true, !new.deleted && (arrived || in_itself))?;
+        match put(&tx, &self.session, &new, true, !new.deleted && (arrived || in_itself)) {
+            Err(Error::TooLarge) => {
+                lose(&tx, &self.session, &new, now)?;
+                tx.commit()?;
+                return Err(Error::TooLarge);
+            }
+            done => done?,
+        }
         tx.execute("UPDATE items SET home = ? WHERE id = ?", params![home, id.0])?;
         Ok(tx.commit()?)
     }
@@ -382,13 +396,13 @@ impl Engine {
     }
 
     /// The app can remember those names in the same transaction. With each comes the time of the record that has this value, which the next edit
-    /// replaces, or 0 if the account has another value.
+    /// replaces, or 0 if the account has another value. `None`: a record can't hold it, so it's a lost edit.
     pub fn join_with(
         &mut self,
         own: Vec<(Key, Value, i64)>,
         now: i64,
-        also: impl FnOnce(&Transaction, &[(Key, i64)]) -> Result<(), Error>,
-    ) -> Result<Vec<(Key, i64)>, Error> {
+        also: impl FnOnce(&Transaction, &[(Key, Option<i64>)]) -> Result<(), Error>,
+    ) -> Result<Vec<(Key, Option<i64>)>, Error> {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
@@ -412,15 +426,22 @@ impl Engine {
                         time = 0;
                         lost.push(mine);
                     }
-                    _ => new.push(mine),
+                    _ => new.push((names.len(), mine)),
                 }
             }
-            names.push((key, time));
+            names.push((key, Some(time)));
         }
         let tx = self.db.transaction()?;
-        for c in &new {
+        for (i, c) in &new {
             let compared = days(&c.key.kind) != 0;
-            put(&tx, &self.session, c, compared, false)?;
+            match put(&tx, &self.session, c, compared, false) {
+                Err(Error::TooLarge) => {
+                    names[*i].1 = None;
+                    lose(&tx, &self.session, c, now)?;
+                    continue;
+                }
+                done => done?,
+            }
             if !compared {
                 tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
             }
@@ -513,9 +534,9 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    /// What was only here and didn't make it into the account (5.4, 5.5), from the last 30 days: edits that lost before they were ever sent, or that
-    /// were made in a profile another device had deleted, and what the account's version replaced when this device joined. Without those that the
-    /// item has again by now.
+    /// What was only here and didn't make it into the account (5.4, 5.5), from the last 30 days: edits that lost before they were ever sent, that
+    /// a record can't hold, or that were made in a profile another device had deleted, and what the account's version replaced when this device
+    /// joined. Without those that the item has again by now.
     pub fn lost_edits(&self) -> Result<Vec<Contents>, Error> {
         let mut rows = self.db.prepare("SELECT id, sealed FROM lost ORDER BY at")?;
         let rows = rows.query_map([], |r| Ok((Bytes(r.get(0)?), r.get::<_, Vec<u8>>(1)?)))?;
@@ -1229,7 +1250,7 @@ fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
 fn put(tx: &Transaction, session: &Session, c: &Contents, waiting: bool, fresh: bool) -> Result<(), Error> {
     let record = c.seal(&session.account.0, &session.master);
     if record.sealed.0.len() > MAX_SEALED {
-        return Err(Error::Local("an item is too large to sync".into()));
+        return Err(Error::TooLarge);
     }
     put_sealed(tx, session, c, &record, waiting, fresh)
 }

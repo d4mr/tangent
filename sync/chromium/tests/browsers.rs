@@ -468,7 +468,11 @@ impl Browser {
             return Ok(());
         }
         let Browser { engine: Some(engine), bridge, .. } = self else { unreachable!() };
-        let (names, spaces) = (self.names.clone(), self.spaces.clone());
+        let (names, mut spaces) = (self.names.clone(), self.spaces.clone());
+        // Spaces and bookmarks come from different places, so what's in a new space can be here first.
+        if crashes > 0.0 && bridge.joined(engine, "", "space")? && Dice(now as u64).chance(50.0) {
+            spaces.retain(|s| bridge.shared(engine, "space", &s.0).unwrap().is_some());
+        }
         bridge.offer(engine, "", "profile", names.iter().map(|(f, t)| (f.clone(), json!({"title": t}))).collect(), now)?;
         bridge.offer(engine, "", "space", spaces.iter().map(|(id, t, p)| (id.clone(), json!({"title": t, "profile": p}))).collect(), now)?;
         risk()?;
@@ -507,7 +511,7 @@ impl Browser {
                     confirm.push((of.clone(), part, given.name, local, given.time));
                 }
             }
-            let mut joined = bridge.joined(engine, of, "setting")?;
+            let (mut joined, mut later) = (bridge.joined(engine, of, "setting")?, BTreeSet::new());
             for t in Type::ALL {
                 let part = profile.parts.entry(t).or_default();
                 let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
@@ -525,10 +529,11 @@ impl Browser {
                 if !changes.is_empty() {
                     let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
                     if done.is_err() {
-                        part.disconnect(t, false); // OnCommitFailed, or it never offers these again
+                        part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
                     }
                     let done = done?;
                     risk()?;
+                    later.extend(done.later.iter().map(|hash| (t, hash.clone())));
                     part.confirm(t, changes, done);
                 }
                 joined &= bridge.joined(engine, of, t.kind())?;
@@ -546,7 +551,7 @@ impl Browser {
                 loop {
                     let changes = self.profiles[of].parts[&t].changes();
                     let engine = self.engine.as_mut().unwrap();
-                    if !changes.is_empty() {
+                    if changes.iter().any(|(hash, _)| !later.contains(&(t, hash.clone()))) {
                         break; // made by an update just now, so they're committed first
                     }
                     if t == Type::Bookmarks {
@@ -642,7 +647,7 @@ impl Browser {
             risk()?;
         }
         let order = self.bridge.order(self.engine.as_ref().unwrap(), "space")?;
-        self.spaces.sort_by_key(|s| order.iter().position(|o| *o == s.0));
+        self.spaces.sort_by_key(|s| order.iter().position(|o| *o == s.0).unwrap_or(order.len()));
         Ok(())
     }
 
@@ -813,7 +818,15 @@ impl Browser {
                 }
             }
             17 => match (dice.roll(4), any_space) {
-                (0, _) | (_, None) => self.spaces.insert(dice.roll(self.spaces.len() + 1), (new_id(), format!("S{}", dice.roll(3)), of)),
+                (0, _) | (_, None) => {
+                    let id = new_id();
+                    self.spaces.insert(dice.roll(self.spaces.len() + 1), (id.clone(), format!("S{}", dice.roll(3)), of));
+                    if Dice(now as u64).chance(50.0) {
+                        let folder = profile.ensure("tangent.space_uuid", &id);
+                        profile.add(&new_id(), &folder, 0, Some("https://new.example/"), &text);
+                        profile.name_tabs();
+                    }
+                }
                 (1, Some(i)) => self.spaces[i].1 = text,
                 (2, Some(i)) => {
                     let space = self.spaces.remove(i);

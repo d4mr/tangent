@@ -5,6 +5,8 @@ use tangent_sync_chromium::{Committed, types};
 
 const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 const ADDRESS: &str = "20000000-0000-4000-8000-000000000002";
+const OTHERS: &str = "20000000-0000-4000-8000-000000000003";
+const SPACE: &str = "30000000-0000-4000-8000-000000000001";
 
 struct Store {
     engine: Engine,
@@ -29,6 +31,7 @@ impl Store {
         let sync = |engine: &mut Engine| memory::sync(engine, &net, &|| START).unwrap();
         sync(&mut engine);
         bridge.offer(&mut engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START).unwrap();
+        bridge.offer(&mut engine, "", "space", vec![], START).unwrap();
         bridge.join(&mut engine, &[""], START).unwrap();
         sync(&mut engine);
         assert!(!bridge.start(&mut engine, PROFILE, t, None).unwrap());
@@ -145,14 +148,20 @@ impl Store {
         let changes = self.part().fetch(t);
         let entities = changes.iter().map(|(h, _)| self.part().entity(h)).collect();
         let done = self.bridge.commit(&mut self.engine, PROFILE, t, entities, at).unwrap();
-        assert!(done.later.is_empty());
         (changes, done)
     }
 
     fn commit(&mut self, at: i64) {
+        assert!(self.round(at).is_empty());
+    }
+
+    /// Returns what can't be stored yet.
+    fn round(&mut self, at: i64) -> Vec<String> {
         let t = self.t;
         let (changes, done) = self.fetch(at);
+        let later = done.later.clone();
         self.part().confirm(t, changes, done);
+        later
     }
 
     fn check(&mut self, field: &str, value: &Value) {
@@ -605,4 +614,183 @@ fn the_commit_can_precede_the_metadata_receipt() {
     s.commit(START + 4);
     s.check("name", &json!("second"));
     s.check("tel", &json!("2"));
+}
+
+/// Something a record can't hold stays in this browser, and can be found among the lost edits. Everything else of its kind goes on.
+#[test]
+fn what_is_too_large_holds_nothing_else_up() {
+    const SMALL: &str = "javascript:1";
+    let large = format!("javascript:{}", "x".repeat(600_000));
+    let text = |v: &Value, field: &str| v[field].as_str().unwrap().to_string();
+    let set = |s: &mut Store, at: i64, url: &str, title: &str| {
+        CLOCK.set(at);
+        s.profile.change(ADDRESS, |mut m| { m.set(1, url); m.set(11, title); m });
+        s.commit(at);
+        s.give();
+    };
+    let account = |s: &Store| s.engine.get(&s.key).unwrap().and_then(|c| c.value).map(|v| [text(&v, "url"), text(&v, "title")]);
+    let here = |s: &Store| s.profile.mark(ADDRESS).map(|m| [field(m, 1), field(m, 11)]).unwrap();
+    let lost = |s: &Store| s.engine.lost_edits().unwrap().iter().map(|c| text(c.value.as_ref().unwrap(), "url")).collect::<Vec<_>>();
+    for (joins, shared, restarts) in [(false, false, false), (false, false, true), (false, true, false), (false, true, true), (true, false, false), (true, false, true)] {
+        let mut s = Store::new(Type::Bookmarks);
+        CLOCK.set(START + 1);
+        if joins {
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+        }
+        s.profile.add(ADDRESS, BAR, 0, Some(if shared { SMALL } else { &large }), "first");
+        s.profile.add(OTHERS, BAR, 1, Some("https://other.example/"), "other");
+        s.commit(START + 1);
+        if joins {
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 1).unwrap();
+        }
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        if shared {
+            set(&mut s, START + 2, &large, "first");
+        }
+        let was = shared.then(|| [SMALL, "first"].map(String::from));
+        assert_eq!((account(&s), here(&s), lost(&s)), (was.clone(), [large.clone(), "first".into()], vec![large.clone()]));
+        assert!(s.engine.get(&Key::new("item", "", OTHERS)).unwrap().is_some(), "the others must not wait for it");
+        if restarts {
+            s.restart();
+            s.give();
+        }
+        set(&mut s, START + 3, &large, "second");
+        assert_eq!((account(&s), here(&s)), (was, [large.clone(), "second".into()]), "it's still too large");
+        if restarts {
+            s.restart();
+            s.give();
+        }
+        set(&mut s, START + 4, "javascript:2", "second");
+        let wanted = ["javascript:2", "second"].map(String::from);
+        assert_eq!((account(&s), here(&s)), (Some(wanted.clone()), wanted), "{joins} {shared} {restarts}");
+        s.edit(START + 5, None);
+        s.commit(START + 5);
+        assert_eq!(account(&s), None);
+    }
+}
+
+#[test]
+fn another_device_can_replace_what_is_too_large() {
+    let large = "x".repeat(600_000);
+    for shared in [false, true] {
+        let mut s = Store::new(Type::Passwords);
+        if shared {
+            s.arrive(START + 1, Some(json!({"password":"first"})));
+            s.give();
+        }
+        s.edit(START + 2, Some(&json!({"password":large})));
+        s.commit(START + 2);
+        s.arrive(START + 3, Some(json!({"password":"theirs"})));
+        s.check("password", &json!("theirs"));
+        assert_eq!(s.engine.lost_edits().unwrap()[0].value.as_ref().unwrap()["password"], large.as_str());
+        let lost = s.engine.lost_edits().unwrap().remove(0);
+        s.engine.put_back(vec![(lost.key, lost.value)], START + 4).unwrap();
+        s.check("password", &json!("theirs"));
+        assert_eq!(s.engine.lost_edits().unwrap().len(), 1, "it can't be brought back, and isn't gone either");
+    }
+}
+
+/// A bookmark can be here before its space is. It waits, and nothing else waits with it.
+#[test]
+fn what_is_in_an_unknown_space_is_offered_again() {
+    for joins in [true, false] {
+        let mut s = Store::new(Type::Bookmarks);
+        if joins {
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+        }
+        CLOCK.set(START + 1);
+        let folder = s.profile.ensure("tangent.space_uuid", SPACE);
+        s.profile.add(ADDRESS, &folder, 0, Some("https://a.example/"), "first");
+        s.profile.add(OTHERS, BAR, 0, Some("https://b.example/"), "other");
+        assert_eq!(s.round(START + 1), [s.hash.clone()], "{joins}");
+        if joins {
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 1).unwrap();
+        }
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        assert_eq!(s.engine.list("item", "").unwrap().len(), 1, "the other one doesn't wait");
+        assert_eq!(s.round(START + 2), [s.hash.clone()]);
+        s.bridge.offer(&mut s.engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 3).unwrap();
+        assert!(s.round(START + 3).is_empty());
+        let parent = s.engine.get(&s.key).unwrap().unwrap().value.unwrap()["parent"].clone();
+        assert_eq!(parent, json!(format!("space:{SPACE}")));
+    }
+}
+
+/// While something waits for its space, the account's changes still arrive, and what waits keeps the version it was changed in.
+#[test]
+fn what_waits_for_a_space_holds_no_updates_up() {
+    for restarts in [false, true] {
+        let mut s = Store::new(Type::Bookmarks);
+        CLOCK.set(START + 1);
+        s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "first");
+        s.profile.add(OTHERS, BAR, 1, Some("https://b.example/"), "other");
+        s.commit(START + 1);
+        s.give();
+        CLOCK.set(START + 4);
+        let folder = s.profile.ensure("tangent.space_uuid", SPACE);
+        s.profile.change(ADDRESS, |mut m| { m.set(14, folder.as_str()); m });
+        assert_eq!(s.round(START + 4), [s.hash.clone()]);
+        let name = s.key.name.clone();
+        for (id, title) in [(OTHERS, "other there"), (ADDRESS, "there")] {
+            s.key.name = id.into();
+            let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+            value["title"] = json!(title);
+            s.arrive(START + 3, Some(value));
+        }
+        s.key.name = name;
+        s.give();
+        let title = |s: &Store, id: &str| field(s.profile.mark(id).unwrap(), 11);
+        assert_eq!((title(&s, OTHERS), title(&s, ADDRESS)), ("other there".into(), "first".into()));
+        if restarts {
+            s.restart();
+            assert_eq!(s.round(START + 5), [s.hash.clone()]);
+            s.give();
+        }
+        s.bridge.offer(&mut s.engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 6).unwrap();
+        s.commit(START + 6);
+        let value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+        assert_eq!((&value["parent"], &value["title"]), (&json!(format!("space:{SPACE}")), &json!("there")));
+        s.give();
+        assert_eq!((title(&s, ADDRESS), field(s.profile.mark(ADDRESS).unwrap(), 14)), ("there".into(), folder));
+    }
+}
+
+/// Which space a bookmark is in decides whether the account already has it.
+#[test]
+fn bookmarks_wait_until_the_spaces_have_joined() {
+    let mut s = Store::new(Type::Bookmarks);
+    let here = |s: &mut Store| {
+        let Store { bridge, engine, .. } = s;
+        bridge.offer(engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START + 1).unwrap();
+        bridge.offer(engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 1).unwrap();
+    };
+    here(&mut s);
+    CLOCK.set(START + 1);
+    let folder = s.profile.ensure("tangent.space_uuid", SPACE);
+    s.profile.add(ADDRESS, &folder, 0, Some("https://a.example/"), "first");
+    s.commit(START + 1);
+    s.give();
+    memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    s.restore(Connection::open_in_memory().unwrap());
+    assert!(!s.start().unwrap());
+    s.part().start_over(START + 2);
+    let changes = s.part().fetch(Type::Bookmarks);
+    let entities = changes.iter().map(|(h, _)| s.part().entity(h)).collect();
+    let early = s.bridge.commit(&mut s.engine, PROFILE, Type::Bookmarks, entities, START + 2);
+    assert_eq!(early, Err(Error::Broken("join the spaces first")));
+    s.part().disconnect(Type::Bookmarks, false);
+    memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+    here(&mut s);
+    s.bridge.join(&mut s.engine, &[""], START + 2).unwrap();
+    memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+    s.commit(START + 3);
+    s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+    s.give();
+    let items = s.engine.list("item", "").unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].value.as_ref().unwrap()["parent"], json!(format!("space:{SPACE}")));
 }
