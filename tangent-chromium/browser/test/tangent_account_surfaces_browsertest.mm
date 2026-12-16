@@ -32,6 +32,43 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet == nil; }));
 }
 
+// The command and Settings share this one profile-bound route. Opening a
+// manager must never itself request authentication or reveal a login.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedDataManagersOpenLockedInTheirOwnWindow) {
+  NSWindow* owner = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(owner && !owner.attachedSheet);
+  auto open = [&](const std::string& category) {
+    std::string event =
+        R"({"type":"browser_setting_action","key":"saved_data","value":")" +
+        category + R"("})";
+    view_->OnGpuiEvent(event);
+  };
+  open("unknown");
+  ASSERT_FALSE(owner.attachedSheet);
+  NSInteger index = 0;
+  for (const char* category : {"passwords", "addresses", "payments"}) {
+    open(category);
+    ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet != nil; }));
+    NSWindow* sheet = owner.attachedSheet;
+    ASSERT_TRUE([sheet isKindOfClass:NSClassFromString(@"TangentSavedDataSheet")]);
+    EXPECT_EQ(sheet.sheetParent, owner);
+    NSSegmentedControl* segments = [sheet valueForKey:@"categories"];
+    EXPECT_EQ(segments.selectedSegment, index);
+    EXPECT_EQ([[sheet valueForKey:@"locked"] boolValue], index == 0);
+    if (!index) {
+      EXPECT_FALSE([[sheet valueForKey:@"unlock"] isHidden]);
+      EXPECT_FALSE([[sheet valueForKey:@"manage"] isEnabled]);
+      EXPECT_EQ([[sheet valueForKey:@"rows"] count], 0u);
+    }
+    open("passwords");
+    EXPECT_EQ(owner.attachedSheet, sheet);
+    [sheet cancelOperation:nil];
+    ASSERT_TRUE(base::test::RunUntil([&] { return !owner.attachedSheet; }));
+    ++index;
+  }
+}
+
 // Launched twice by scripts/test-sync-pair.py. Both processes use the same
 // in-memory worker but separate test profiles, devices and sync databases.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, DISABLED_SyncPair) {

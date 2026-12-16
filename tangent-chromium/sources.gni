@@ -184,6 +184,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_page_translation.mm",
   "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.cc",
   "//tangent/browser/ui/views/tangent_palette_autocomplete_controller.h",
+  "//tangent/browser/ui/views/tangent_saved_data_mac.h",
+  "//tangent/browser/ui/views/tangent_saved_data_mac.mm",
   "//tangent/browser/ui/views/tangent_settings_controller.h",
   "//tangent/browser/ui/views/tangent_settings_controller.mm",
   "//tangent/browser/ui/views/tangent_peek_layer_view.h",
@@ -235,6 +237,8 @@ tangent_ui_sources = [
 ]
 
 tangent_ui_deps = [
+  "//chrome/browser/device_reauth",
+  "//chrome/browser/extensions/api/passwords_private",
   # LoginHandler's header (the HTTP auth adapter subclasses it); its .cc
   # lives in :impl.
   "//chrome/browser/ui/login",

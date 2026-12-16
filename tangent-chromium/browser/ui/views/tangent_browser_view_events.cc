@@ -21,6 +21,7 @@
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
+#include "tangent/browser/ui/views/tangent_saved_data_mac.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
@@ -1928,6 +1929,11 @@ void TangentBrowserView::OnEventBrowserSettingAction(
     const base::DictValue& event) {
   const std::string* key = event.FindString("key");
   const std::string* value = event.FindString("value");
+  if (key && *key == "saved_data") {
+    if (value)
+      PresentSavedData(weak_factory_.GetWeakPtr(), *value);
+    return;
+  }
   if (key && *key == "tangent_account") {
     if (auto* widget = GetWidget())
       account::Present(widget->GetNativeWindow());
