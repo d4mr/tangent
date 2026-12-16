@@ -60,10 +60,16 @@ impl Browser {
     pub fn request(&mut self, input: Value) -> Value {
         match self.handle(input) {
             Ok(value) => value,
+            Err(Error::Later(Some(seconds))) => {
+                let minutes = seconds.div_ceil(60).max(1);
+                let s = if minutes == 1 { "" } else { "s" };
+                json!({"error": format!("Too many tries. Try again in {minutes} minute{s}.")})
+            }
             Err(error) => json!({"error": match error {
                 Error::WrongProof => "Check the password or code and try again.",
                 Error::Taken => "This email is already in use. Choose Sign In.",
                 Error::Later(_) => "The server is unavailable. Try again later.",
+                Error::Undeliverable => "This address doesn’t accept our emails. Check it, or try again tomorrow.",
                 Error::SignedOut => "This device was signed out.",
                 Error::Stopped => "Update Tangent to resume syncing.",
                 Error::Full => "The account is full.",
@@ -79,7 +85,15 @@ impl Browser {
             let running = self.running.as_mut().ok_or(Error::SignedOut)?;
             return running.tick(input);
         }
-        if op == "confirm-deletes" {
+        // The computer woke up, or the network changed. Otherwise the next try
+        // can be 15 minutes away, and timers don't run while a Mac sleeps.
+        if op == "wake" {
+            if let Some(running) = &self.running {
+                running.live.wake();
+            }
+            return Ok(json!({}));
+        }
+        if matches!(op, "confirm-deletes" | "undo-deletes") {
             let running = self.running.as_mut().ok_or(Error::SignedOut)?;
             let token = field(&input, "token")?;
             // The sheet can stay open across edits, sign-out and reconnect.
@@ -89,7 +103,12 @@ impl Browser {
                 && matches!(&*running.network.state.lock().unwrap(),
                     State::AskAboutDeletes(current) if current == question)
             {
-                running.live.confirm_deletes(question.clone());
+                let question = question.clone();
+                if op == "confirm-deletes" {
+                    running.live.confirm_deletes(question);
+                } else {
+                    running.live.undo_deletes(question);
+                }
                 running.review = None;
                 return Ok(json!({"accepted":true}));
             }
@@ -573,6 +592,7 @@ mod tests {
         assert!(call(&mut b, second.clone())["review"].is_null());
         // Removing the last two saved items must pause uploads. A stale
         // response must neither dismiss the question nor authorize deletion.
+        let before = first["bookmarks"][&home].clone();
         first["bookmarks"][&home] = json!({"rows":[],"removed":[folder,saved]});
         until(|| call(&mut a, first.clone())["deletions"].is_object());
         let pending = call(&mut a, first.clone())["deletions"].clone();
@@ -585,6 +605,28 @@ mod tests {
             false
         );
         assert_eq!(call(&mut a, first.clone())["deletions"], pending);
+        // "Bring them back" offers the browser both items again. Nothing
+        // reached the other device, and a second answer does nothing.
+        let no = json!({"op":"undo-deletes","token":pending["token"]});
+        assert_eq!(call(&mut a, no.clone())["accepted"], true);
+        assert_eq!(call(&mut a, no)["accepted"], false);
+        first["bookmarks"][&home] = json!({"rows":[],"removed":[]});
+        let back = |reply: Value| {
+            reply["actions"].as_array().into_iter().flatten().any(|v| {
+                v["part"] == "item"
+                    && [&folder, &saved].iter().all(|&id| v["rows"][id].is_object())
+            })
+        };
+        until(|| back(call(&mut a, first.clone())));
+        // The browser shows them again, then the person deletes them again.
+        first["bookmarks"][&home] = before;
+        until(|| {
+            let reply = call(&mut a, first.clone());
+            reply["deletions"].is_null() && !back(reply)
+        });
+        first["bookmarks"][&home] = json!({"rows":[],"removed":[folder,saved]});
+        until(|| call(&mut a, first.clone())["deletions"].is_object());
+        let pending = call(&mut a, first.clone())["deletions"].clone();
         let yes = json!({"op":"confirm-deletes","token":pending["token"]});
         assert_eq!(call(&mut a, yes.clone())["accepted"], true);
         assert_eq!(call(&mut a, yes)["accepted"], false);

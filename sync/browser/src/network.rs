@@ -9,7 +9,22 @@ use tangent_sync::wire::{Answer, NoAnswer};
 use tangent_sync::{Host, Transport};
 use tungstenite::{Message, client::IntoClientRequest};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// A slow connection may take minutes for 1 MiB, so only silence counts, not
+/// the time for a whole call. What is sent first waits in the system's buffer,
+/// so the silence can last longer than one write.
+struct Patience {
+    connecting: Duration,
+    silence: Duration,
+    call: Duration,
+}
+const PATIENCE: Patience = Patience {
+    connecting: Duration::from_secs(20),
+    silence: Duration::from_secs(60),
+    call: Duration::from_secs(900),
+};
+/// For each address of the server. One of them can be unreachable, such as
+/// IPv6 on a network that only claims to have it.
+const PER_ADDRESS: Duration = Duration::from_secs(5);
 pub const VERSION: &str = include_str!("../../../TANGENT_VERSION");
 
 pub struct Network {
@@ -20,10 +35,18 @@ pub struct Network {
 
 impl Network {
     pub fn new(origin: &str) -> Self {
+        Self::with(origin, PATIENCE)
+    }
+
+    fn with(origin: &str, patience: Patience) -> Self {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
-            .timeout_global(Some(TIMEOUT))
+            .timeout_resolve(Some(patience.connecting))
+            .timeout_connect(Some(patience.connecting))
+            .timeout_per_read(Some(patience.silence))
+            .timeout_per_write(Some(patience.silence))
+            .timeout_global(Some(patience.call))
             .http_status_as_error(false)
             .build()
             .into();
@@ -96,9 +119,9 @@ fn pump(
         .to_socket_addrs()
         .ok()?
         .take(4)
-        .find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())?;
-    stream.set_read_timeout(Some(TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+        .find_map(|addr| TcpStream::connect_timeout(&addr, PER_ADDRESS).ok())?;
+    stream.set_read_timeout(Some(PATIENCE.connecting)).ok()?;
+    stream.set_write_timeout(Some(PATIENCE.connecting)).ok()?;
     let timer = stream.try_clone().ok()?;
     let protocols = format!("tangent-sync-1, {credential}");
     request
@@ -158,5 +181,53 @@ impl Host for Network {
         if let News::State(state) = news {
             *self.state.lock().unwrap() = state;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// Answers one call with a byte every 100 ms, and stops after `bytes`.
+    fn slow_server(bytes: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n");
+            for _ in 0..bytes {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"x");
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        origin
+    }
+
+    #[test]
+    fn only_silence_ends_a_call() {
+        let call = |bytes, call| {
+            let patience = Patience {
+                connecting: Duration::from_secs(1),
+                silence: Duration::from_millis(600),
+                call: Duration::from_millis(call),
+            };
+            let start = Instant::now();
+            let network = Network::with(&slow_server(bytes), patience);
+            let answer = network.call("GET", "/", None, None).map(|a| a.body.len());
+            (answer.ok(), start.elapsed())
+        };
+        let (answer, time) = call(12, 10_000);
+        assert_eq!(answer, Some(12));
+        assert!(time > Duration::from_millis(1100), "slower than the silence");
+        let (answer, time) = call(3, 10_000);
+        assert_eq!(answer, None);
+        assert!(time < Duration::from_secs(3), "{time:?}");
+        let (answer, _) = call(12, 500);
+        assert_eq!(answer, None, "a call still ends at some time");
     }
 }
