@@ -3,16 +3,16 @@
 #include "tangent/browser/sync/sync_connection.h"
 
 #include <deque>
-#include "base/files/file_util.h"
-#include "base/test/bind.h"
-#include "components/sync/protocol/sync_entity.pb.h"
+#include <set>
 
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
 #include "components/os_crypt/async/browser/test_utils.h"
@@ -25,6 +25,7 @@
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/protocol/entity_metadata.pb.h"
 #include "components/sync/protocol/password_specifics.pb.h"
+#include "components/sync/protocol/sync_entity.pb.h"
 #include "components/sync/service/data_type_controller.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -380,6 +381,25 @@ TEST_F(Connected, JoinAndReopen) {
   EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
 }
 
+TEST_F(Connected, JoinFetchesTheLastPage) {
+  for (int i = 0; i < 129; ++i) {
+    auto login = Login();
+    login.username_value = base::NumberToString16(i);
+    ASSERT_TRUE(store->AddLogin(std::move(login)).has_value());
+  }
+  Start();
+  Wait();
+  ASSERT_EQ(observed->commits.size(), 129u);
+  EXPECT_EQ(store->GetAllLogins()->size(), 129u);
+  Stop();
+  Reopen();
+  sync_test_restart(account.get(), false);
+  Start();
+  Wait();
+  EXPECT_TRUE(observed->commits.empty());
+  EXPECT_EQ(store->GetAllLogins()->size(), 129u);
+}
+
 TEST_F(Connected, LocalChanges) {
   Start();
   Wait();
@@ -457,7 +477,14 @@ TEST_F(Connected, EmptySyncFileRejoins) {
   Wait();
   ASSERT_EQ(observed->commits.size(), 1u);
   EXPECT_EQ(observed->commits.front().version(), -1);
-  EXPECT_FALSE(store->GetAllLogins()->empty());
+  auto logins = store->GetAllLogins();
+  ASSERT_TRUE(logins.has_value());
+  ASSERT_EQ(logins->size(), 2u);
+  std::set<std::u16string> passwords;
+  for (const auto& login : *logins) {
+    passwords.insert(login.password_value.value());
+  }
+  EXPECT_EQ(passwords, (std::set<std::u16string>{u"first", u"remote"}));
 }
 
 TEST_F(Connected, FailedEditIsOfferedAgainOnRustSignal) {
@@ -555,56 +582,74 @@ TEST_F(Connected, DeletionAfterLostCreationAnswer) {
 enum class Cut {
   kBeforeCommit,
   kBeforeConfirmation,
-  kBeforeJoin,
+  kAfterConfirmation,
   kBeforeGive,
   kAfterGive
 };
 
 class Interrupted : public Connected,
-                    public testing::WithParamInterface<Cut> {};
+                    public testing::WithParamInterface<Cut> {
+ protected:
+  void Interrupt() {
+    base::RunLoop loop;
+    observed->reached = loop.QuitClosure();
+    switch (GetParam()) {
+      case Cut::kBeforeCommit:
+        observed->pause_request = SyncChannel::Request::kCommit;
+        break;
+      case Cut::kBeforeConfirmation:
+        observed->pause_reply = SyncChannel::Reply::kCommitted;
+        break;
+      case Cut::kAfterConfirmation:
+        observed->pause_request = SyncChannel::Request::kUpdates;
+        break;
+      case Cut::kBeforeGive:
+        observed->pause_reply = SyncChannel::Reply::kUpdates;
+        break;
+      case Cut::kAfterGive:
+        break;
+    }
+    if (GetParam() == Cut::kAfterGive) {
+      Wait();
+    } else {
+      loop.Run();
+      ASSERT_TRUE(observed->paused);
+    }
+    Stop();
+    Reopen();
+    sync_test_restart(account.get(), false);
+    Start();
+    Wait();
+  }
+};
 
 TEST_P(Interrupted, Join) {
   ASSERT_TRUE(store->AddLogin(Login()).has_value());
   Start();
-  base::RunLoop loop;
-  observed->reached = loop.QuitClosure();
-  switch (GetParam()) {
-    case Cut::kBeforeCommit:
-      observed->pause_request = SyncChannel::Request::kCommit;
-      break;
-    case Cut::kBeforeConfirmation:
-      observed->pause_reply = SyncChannel::Reply::kCommitted;
-      break;
-    case Cut::kBeforeJoin:
-      observed->pause_request = SyncChannel::Request::kUpdates;
-      break;
-    case Cut::kBeforeGive:
-      observed->pause_reply = SyncChannel::Reply::kUpdates;
-      break;
-    case Cut::kAfterGive:
-      break;
-  }
-  if (GetParam() == Cut::kAfterGive) {
-    Wait();
-  } else {
-    loop.Run();
-    ASSERT_TRUE(observed->paused);
-  }
-  Stop();
-  Reopen();
-  sync_test_restart(account.get(), false);
-  Start();
-  Wait();
+  Interrupt();
   Check(u"first");
   EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
   EXPECT_EQ(observed->commits.empty(), GetParam() == Cut::kAfterGive);
+}
+
+TEST_P(Interrupted, EditAfterJoin) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  Edit(u"edited");
+  Interrupt();
+  Check(u"edited");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "edited"));
+  const bool replay = GetParam() == Cut::kBeforeCommit ||
+                      GetParam() == Cut::kBeforeConfirmation;
+  EXPECT_EQ(observed->commits.size(), replay ? 1u : 0u);
 }
 
 INSTANTIATE_TEST_SUITE_P(Crash,
                          Interrupted,
                          testing::Values(Cut::kBeforeCommit,
                                          Cut::kBeforeConfirmation,
-                                         Cut::kBeforeJoin,
+                                         Cut::kAfterConfirmation,
                                          Cut::kBeforeGive,
                                          Cut::kAfterGive));
 
