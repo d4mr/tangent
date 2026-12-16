@@ -1,5 +1,6 @@
 import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+import { mailbox } from "./test/mailbox/config.ts";
 import type { Stopped } from "./src/versions.ts";
 
 interface Server {
@@ -29,8 +30,9 @@ const SERVERS: Record<string, Server> = {
 };
 
 export default defineConfig(({ mode }) => {
+  if (mode === "mailbox") return mailbox;
   const server = SERVERS[mode ?? ""];
-  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}`);
+  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}, mailbox`);
   return {
     worker: {
       name: server.name,

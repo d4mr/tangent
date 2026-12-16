@@ -1,10 +1,11 @@
-import { bindings, defineConfig, exports, triggers } from "cf/config";
+import { bindings, exports, triggers } from "cf/config";
 import * as entrypoint from "./worker.ts" with { type: "cf-worker" };
 
 const name = "tangent-sync-mailbox";
 const domain = "inbox-stg.tangent.place";
 
-export default defineConfig({
+/** `npx cf deploy --mode mailbox` */
+export const mailbox = {
   worker: {
     name,
     entrypoint,
@@ -17,4 +18,4 @@ export default defineConfig({
     exports: { Inbox: exports.durableObject({ storage: "sqlite" }) },
     env: { INBOX: bindings.durableObject({ worker: name, exportName: "Inbox" }), KEY: bindings.secret() },
   },
-});
+};
