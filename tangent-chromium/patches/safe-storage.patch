@@ -494,10 +494,10 @@ index ab98692..8c1b028 100644
      std::string_view service_name,
      std::string_view account_name) {
 diff --git a/services/preferences/tracked/pref_hash_filter.cc b/services/preferences/tracked/pref_hash_filter.cc
-index 3a62e39..a5af018 100644
+index 3a62e39..76b874b 100644
 --- a/services/preferences/tracked/pref_hash_filter.cc
 +++ b/services/preferences/tracked/pref_hash_filter.cc
-@@ -7,9 +7,11 @@
+@@ -7,14 +7,17 @@
  #include <stdint.h>
  
  #include <algorithm>
@@ -509,7 +509,13 @@ index 3a62e39..a5af018 100644
  #include "base/check_is_test.h"
  #include "base/check_op.h"
  #include "base/functional/bind.h"
-@@ -22,6 +24,7 @@
+ #include "base/hash/hash.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/stack_allocated.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -22,6 +25,7 @@
  #include "base/notreached.h"
  #include "base/strings/strcat.h"
  #include "base/strings/string_number_conversions.h"
@@ -517,7 +523,7 @@ index 3a62e39..a5af018 100644
  #include "base/time/time.h"
  #include "base/values.h"
  #include "build/branding_buildflags.h"
-@@ -31,6 +34,7 @@
+@@ -31,6 +35,7 @@
  #include "components/pref_registry/pref_registry_syncable.h"
  #include "components/prefs/pref_service.h"
  #include "components/prefs/pref_store.h"
@@ -525,7 +531,7 @@ index 3a62e39..a5af018 100644
  #include "services/preferences/public/cpp/tracked/pref_names.h"
  #include "services/preferences/public/cpp/tracked/tracked_preference_histogram_names.h"
  #include "services/preferences/tracked/dictionary_hash_store_contents.h"
-@@ -41,6 +45,125 @@
+@@ -41,6 +46,127 @@
  
  namespace {
  
@@ -552,6 +558,8 @@ index 3a62e39..a5af018 100644
 +};
 +
 +struct AwaitingFields {
++  STACK_ALLOCATED();
++
 +  const base::Value* value = nullptr;
 +  const std::string* encrypted_hash = nullptr;
 +  const std::string* hmac = nullptr;
@@ -651,7 +659,7 @@ index 3a62e39..a5af018 100644
  std::vector<const char*>* GetDeprecatedPrefs() {
    // Add deprecated previously tracked preferences below for them to be cleaned
    // up from both the pref files and the hash store.
-@@ -105,6 +228,8 @@ const char* GetValueTypeString(base::Value::Type type) {
+@@ -105,6 +231,8 @@ const char* GetValueTypeString(base::Value::Type type) {
  
  using PrefTrackingStrategy =
      prefs::mojom::TrackedPreferenceMetadata::PrefTrackingStrategy;
@@ -660,7 +668,7 @@ index 3a62e39..a5af018 100644
  
  PrefHashFilter::PrefHashFilter(
      std::unique_ptr<PrefHashStore> pref_hash_store,
-@@ -131,7 +256,8 @@ PrefHashFilter::PrefHashFilter(
+@@ -131,7 +259,8 @@ PrefHashFilter::PrefHashFilter(
            base::MakeRefCounted<base::DeferredSequencedTaskRunner>(
                base::SequencedTaskRunner::GetCurrentDefault())),
        encrypted_hashing_enabled_(
@@ -670,7 +678,7 @@ index 3a62e39..a5af018 100644
    // For base::UmaHistogramExactLinear, number of tracked histograms must 100 or
    // below.
    CHECK_LE(reporting_ids_count_, 100u);
-@@ -282,6 +408,13 @@ PrefFilter::OnWriteCallbackPair PrefHashFilter::FilterSerializeData(
+@@ -282,6 +411,13 @@ PrefFilter::OnWriteCallbackPair PrefHashFilter::FilterSerializeData(
    PrefFilter::OnWriteCallbackPair callback_pair =
        GetOnWriteSynchronousCallbacks(pref_store_contents);
  
@@ -684,7 +692,7 @@ index 3a62e39..a5af018 100644
    if (!changed_paths_.empty()) {
      DictionaryHashStoreContents dictionary_contents(pref_store_contents);
      std::unique_ptr<PrefHashStoreTransaction> hash_store_transaction(
-@@ -346,6 +479,17 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+@@ -346,6 +482,17 @@ void PrefHashFilter::FinalizeFilterOnLoad(
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
    std::set<std::string> reset_paths;
    bool did_reset = false;
@@ -702,7 +710,7 @@ index 3a62e39..a5af018 100644
  
    // Perform the initial synchronous validation pass (without the encryptor).
    // This validates the super MAC and all individual preference MACs.
-@@ -374,11 +518,26 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+@@ -374,11 +521,26 @@ void PrefHashFilter::FinalizeFilterOnLoad(
          prefs_altered = true;
        }
      }
@@ -729,7 +737,7 @@ index 3a62e39..a5af018 100644
    if (did_reset) {
      pref_store_contents.SetByDottedPath(
          user_prefs::kPreferenceResetTime,
-@@ -395,6 +554,14 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+@@ -395,6 +557,14 @@ void PrefHashFilter::FinalizeFilterOnLoad(
    }
    reset_on_load_observer_.reset();
  
@@ -744,7 +752,7 @@ index 3a62e39..a5af018 100644
    // If encrypted hashing is on, post a deferred task to re-validate with the
    // encryptor once it's available. Pass a copy of the relevant parts of the
    // pref store contents so the task operates on the exact state at load time.
-@@ -418,15 +585,6 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+@@ -418,15 +588,6 @@ void PrefHashFilter::FinalizeFilterOnLoad(
      }
    }
  
@@ -760,7 +768,7 @@ index 3a62e39..a5af018 100644
    // Immediately call the callback with the original pref_store_contents to
    // allow startup to proceed without waiting for the encryptor.
    std::move(post_filter_on_load_callback)
-@@ -518,6 +676,8 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
+@@ -518,6 +679,8 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
          CloneResetList(pref_store_contents_at_load));
    }
  
@@ -769,7 +777,7 @@ index 3a62e39..a5af018 100644
    // This is the final validation pass. Log metrics if we haven't already.
    MaybeRecordTrackedPreferenceResetCount(pref_store_contents_at_load);
  
-@@ -580,6 +740,323 @@ void PrefHashFilter::UpdateTrackedPreferencesResetListInPrefStore(
+@@ -580,6 +743,323 @@ void PrefHashFilter::UpdateTrackedPreferencesResetListInPrefStore(
    }
  }
  
