@@ -1,14 +1,16 @@
 //! The real server on this computer, and how to call it.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use tangent_sync::crypto::random;
 use tangent_sync::wire::{Answer, NoAnswer};
 use tangent_sync::{Session, Transport};
 use tungstenite::WebSocket;
@@ -23,6 +25,8 @@ pub struct Server {
     ahead: AtomicI64,
     /// Some calls get lost on the way there or back.
     pub faults: Mutex<Option<Dice>>,
+    /// How many codes were read for each address.
+    read: Mutex<HashMap<String, usize>>,
 }
 
 impl Drop for Server {
@@ -35,8 +39,12 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// The server in `sync/server`, or in the folder `SERVER` names.
+    /// The server in `sync/server`, or in the folder `SERVER` names. With `SYNC_SERVER` the one that's deployed there, whose emails are real
+    /// and whose clock can't be moved. `sync/server/README.md` says how.
     pub fn start() -> Server {
+        if let Ok(url) = std::env::var("SYNC_SERVER") {
+            return Server::at(url.trim_end_matches('/'));
+        }
         let folder = std::env::var("SERVER").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../server").into());
         // It ends when its input does, so also when this test is stopped.
         let mut process = Command::new("sh")
@@ -58,7 +66,7 @@ impl Server {
     /// One that's running already.
     pub fn at(url: &str) -> Server {
         let http = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(20))).build();
-        Server { process: None, url: url.into(), http: http.into(), ahead: AtomicI64::new(0), faults: Mutex::new(None) }
+        Server { process: None, url: url.into(), http: http.into(), ahead: AtomicI64::new(0), faults: Mutex::new(None), read: Mutex::default() }
     }
 
     pub fn now(&self) -> i64 {
@@ -66,7 +74,9 @@ impl Server {
     }
 
     pub fn hook(&self, name: &str, input: Value) -> Value {
-        let mut answer = self.http.post(format!("{}/test/{name}", self.url)).send(input.to_string()).unwrap();
+        let at = std::env::var("SYNC_HOOKS").unwrap_or_else(|_| format!("{}/test", self.url));
+        let key = std::env::var("SYNC_HOOKS_KEY").unwrap_or_default();
+        let mut answer = self.http.post(format!("{at}/{name}")).header("Authorization", format!("Bearer {key}")).send(input.to_string()).unwrap();
         assert_eq!(answer.status(), 200, "{name}");
         serde_json::from_slice(&answer.body_mut().read_to_vec().unwrap()).unwrap()
     }
@@ -76,12 +86,28 @@ impl Server {
         self.hook("clock", json!({"ahead": ahead}));
     }
 
-    /// The last code sent to an address.
+    /// An address that this server can send to, and whose emails can be read.
+    pub fn new_email(&self) -> String {
+        let name: String = random::<8>().iter().map(|b| format!("{b:02x}")).collect();
+        std::env::var("SYNC_EMAILS").unwrap_or_else(|_| "*@example.com".into()).replace('*', &name)
+    }
+
+    /// The last code sent to an address. Waits for the next one if the emails are real.
     pub fn code(&self, email: &str) -> String {
-        let mail = self.hook("mail", json!({"to": email}));
-        let texts: Vec<&str> = mail.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
         let is_code = |l: &&str| l.len() == 6 && l.bytes().all(|b| b.is_ascii_digit());
-        texts.iter().rev().find_map(|t| t.lines().map(str::trim).find(is_code)).expect("no code was sent").into()
+        let patience = Duration::from_secs(if std::env::var("SYNC_HOOKS").is_ok() { 120 } else { 0 });
+        let (start, mut all) = (Instant::now(), self.read.lock().unwrap());
+        let read = all.entry(email.into()).or_default();
+        loop {
+            let mail = self.hook("mail", json!({"to": email}));
+            let texts = mail.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap());
+            let codes: Vec<&str> = texts.filter_map(|t| t.lines().map(str::trim).find(is_code)).collect();
+            if codes.len() > *read || start.elapsed() >= patience {
+                *read = codes.len();
+                return (*codes.last().expect("no code was sent")).into();
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     pub fn socket(&self, session: &Session) -> WebSocket<TcpStream> {

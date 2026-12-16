@@ -252,7 +252,7 @@ describe("signing in", () => {
     // A code works once. The device itself can repeat the call if the answer was lost.
     fails(await account.signIn(newDevice(), { ...proofs, code }), "wrong_proof");
     ok(await account.signIn(device, { ...proofs, code }));
-    assert.ok((await client.letters(account.email)).some(({ subject, text }) => subject === "A new device is signed in" && text.includes("Ada's phone")));
+    assert.ok(await client.sent(account.email, "A new device is signed in", "Ada's phone"));
   });
 
   test("works with the recovery key instead of a code", async () => {
@@ -431,8 +431,8 @@ describe("the account", () => {
     fails(await change(taken.email, await client.code(taken.email, "new-address")), "taken");
     ok(await change(email, code));
     assert.equal((await account.overview()).email, email);
-    assert.ok((await client.letters(account.email)).some(({ subject }) => subject === "Your email address was changed"));
-    assert.ok((await client.letters(email)).some(({ subject }) => subject === "Your email address was changed"));
+    assert.ok(await client.sent(account.email, "Your email address was changed"));
+    assert.ok(await client.sent(email, "Your email address was changed"));
 
     // The new address signs in, and the old one is free.
     const proofs = { password: account.password.login };

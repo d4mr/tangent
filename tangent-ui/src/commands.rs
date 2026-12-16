@@ -110,19 +110,17 @@ pub enum ServicePage {
     Feature,
 }
 
+/// Where this build syncs. The servers for tests need a build for tests.
+pub fn sync_origin() -> Option<&'static str> {
+    let origin = option_env!("TANGENT_SYNC_ORIGIN")?;
+    let lab = cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some();
+    (origin == tangent_sync_browser::SERVICE || lab && tangent_sync_browser::LABS.contains(&origin)).then_some(origin)
+}
+
 impl ServicePage {
     pub fn url(self) -> Option<String> {
         if self == Self::Account {
-            let origin = match option_env!("TANGENT_SYNC_ORIGIN") {
-                Some(tangent_sync_browser::SERVICE) => tangent_sync_browser::SERVICE,
-                Some(tangent_sync_browser::LAB)
-                    if cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some() =>
-                {
-                    tangent_sync_browser::LAB
-                }
-                _ => return None,
-            };
-            return Some(format!("{origin}/"));
+            return sync_origin().map(|origin| format!("{origin}/"));
         }
         let base = match option_env!("TANGENT_SERVICE_ORIGIN") {
             Some("https://account.tangent.place") => "https://account.tangent.place",

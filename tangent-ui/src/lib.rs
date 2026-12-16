@@ -3442,13 +3442,14 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
-/// Identifies the build's pinned account service. Never take a URL from UI events.
+/// The build's pinned account service: 0 for none, 1 for the real one, 2 for tests.
+/// Never take a URL from UI events.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_account_service() -> u8 {
-    match commands::ServicePage::Account.url().as_deref() {
-        Some("https://sync.tangent.place/") => 1,
-        Some("http://127.0.0.1:53613/") => 2,
-        _ => 0,
+    match commands::sync_origin() {
+        Some(tangent_sync_browser::SERVICE) => 1,
+        Some(_) => 2,
+        None => 0,
     }
 }
 
@@ -3475,7 +3476,7 @@ pub unsafe extern "C" fn tangent_gpui_sync_request(
             let request = serde_json::from_slice(bytes).ok()?;
             let mut account = ACCOUNT.lock().ok()?;
             if account.is_none() {
-                *account = Browser::new(tangent_gpui_account_service());
+                *account = Browser::new(commands::sync_origin()?);
             }
             serde_json::to_vec(&account.as_mut()?.request(request)).ok()
         },

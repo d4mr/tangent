@@ -22,8 +22,10 @@ use tangent_sync::account::{Who, check_new_password};
 use tangent_sync::live::{Pace, State, When};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Question, Session};
 
-pub const LAB: &str = "http://127.0.0.1:53613";
 pub const SERVICE: &str = "https://sync.tangent.place";
+/// For tests, in builds that aren't released: a server on this computer, and
+/// the one for trying out what is released next.
+pub const LABS: [&str; 2] = ["http://127.0.0.1:53613", "https://sync-stg.tangent.place"];
 
 pub struct Browser {
     origin: String,
@@ -45,13 +47,8 @@ fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str, Error> {
 }
 
 impl Browser {
-    pub fn new(service: u8) -> Option<Self> {
-        let origin = match service {
-            1 => SERVICE,
-            2 => LAB,
-            _ => return None,
-        };
-        Some(Self {
+    pub fn new(origin: &str) -> Option<Self> {
+        (origin == SERVICE || LABS.contains(&origin)).then(|| Self {
             origin: origin.into(),
             running: None,
         })
@@ -316,7 +313,6 @@ mod tests {
     use common::http::Server;
     use std::time::Instant;
 
-    const EMAIL: &str = "alice@example.com";
     const PASSWORD: &str = "sample long password for local tests";
     const PREF: &str = "enable_do_not_track";
 
@@ -339,16 +335,17 @@ mod tests {
     #[ignore = "starts the local sync Worker"]
     fn two_devices() {
         let server = Server::start();
+        let email = &server.new_email();
         let browser = || Browser {
             origin: server.url.clone(),
             running: None,
         };
         let (mut a, mut b) = (browser(), browser());
         let device = call(&mut a, json!({"op":"device"}));
-        call(&mut a, json!({"op":"code","email":EMAIL}));
+        call(&mut a, json!({"op":"code","email":email}));
         let created = call(
             &mut a,
-            json!({"op":"create","email":EMAIL,"password":PASSWORD,"code":server.code(EMAIL),"device":device["device"]}),
+            json!({"op":"create","email":email,"password":PASSWORD,"code":server.code(email),"device":device["device"]}),
         );
         assert!(
             tangent_sync::crypto::RecoveryKey::read(created["recovery"].as_str().unwrap())
@@ -397,9 +394,9 @@ mod tests {
         until(|| settled(&mut a, &first));
         let device = call(&mut b, json!({"op":"device"}));
         let mut login =
-            json!({"op":"login","email":EMAIL,"password":PASSWORD,"device":device["device"]});
+            json!({"op":"login","email":email,"password":PASSWORD,"device":device["device"]});
         assert_eq!(call(&mut b, login.clone())["needsCode"], true);
-        login["code"] = json!(server.code(EMAIL));
+        login["code"] = json!(server.code(email));
         let signed = call(&mut b, login);
         call(
             &mut b,
@@ -640,14 +637,14 @@ mod tests {
         });
         let remaining = call(
             &mut a,
-            json!({"op":"revoke-others","session":created["session"],"email":EMAIL,"password":PASSWORD}),
+            json!({"op":"revoke-others","session":created["session"],"email":email,"password":PASSWORD}),
         );
         assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
         assert_eq!(remaining["devices"][0]["current"], true);
         call(&mut b, json!({"op":"stop"}));
         call(
             &mut b,
-            json!({"op":"revoke","session":signed["session"],"email":EMAIL}),
+            json!({"op":"revoke","session":signed["session"],"email":email}),
         );
         let session = serde_json::from_value(signed["session"].clone()).unwrap();
         assert!(matches!(
@@ -655,11 +652,11 @@ mod tests {
             Err(Error::SignedOut)
         ));
         call(&mut a, json!({"op":"stop"}));
-        call(&mut b, json!({"op":"recovery-code","email":EMAIL}));
+        call(&mut b, json!({"op":"recovery-code","email":email}));
         let recovered = call(
             &mut b,
-            json!({"op":"recover","email":EMAIL,"key":created["recovery"],
-            "device":device["device"],"password":"a different long synthetic password","code":server.code(EMAIL)}),
+            json!({"op":"recover","email":email,"key":created["recovery"],
+            "device":device["device"],"password":"a different long synthetic password","code":server.code(email)}),
         );
         assert_eq!(
             recovered["session"]["account"],

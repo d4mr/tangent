@@ -9,14 +9,17 @@ export const bytes = (length: number) => randomBytes(length).toString("base64url
 export const newPassword = () => ({ salt: bytes(16), memory: 65_536, passes: 3, lanes: 4, login: bytes(32), lock: bytes(60) });
 export const newRecovery = () => ({ login: bytes(32), lock: bytes(60) });
 export const newDevice = (name = "Ada's MacBook") => ({ id: bytes(16), token: bytes(32), name });
-export const newEmail = () => `${randomBytes(8).toString("hex")}@example.com`;
+export const newEmail = () => (process.env.SYNC_EMAILS ?? "*@example.com").replace("*", randomBytes(8).toString("hex"));
 export const record = (size = 156, more: object = {}) => ({ id: bytes(16), days: 0, sealed: bytes(size), ...more });
 
 export type Password = ReturnType<typeof newPassword>;
 export type Device = ReturnType<typeof newDevice>;
 
+interface Letter { to: string; subject: string; text: string }
+
 export class Client {
   server: TestServer;
+  #codesRead = new Map<string, number>();
   constructor(server: TestServer) {
     this.server = server;
   }
@@ -32,12 +35,27 @@ export class Client {
 
   post = (path: string, body?: unknown, headers?: Record<string, string>) => this.send("POST", path, body, headers);
 
-  letters = (to: string): Promise<{ to: string; subject: string; text: string }[]> => this.server.hook("mail", { to });
+  /** The emails to an address. Waits until there are `enough`, if they're real. */
+  async letters(to: string, enough: (letters: Letter[]) => boolean = () => true): Promise<Letter[]> {
+    for (const end = Date.now() + (this.server.hasClock ? 0 : 120_000); ; await pause(1000)) {
+      const letters: Letter[] = await this.server.hook("mail", { to });
+      if (enough(letters) || Date.now() >= end) return letters;
+    }
+  }
 
+  async sent(to: string, subject: string, text = ""): Promise<boolean> {
+    const isIt = (letter: Letter) => letter.subject === subject && letter.text.includes(text);
+    return (await this.letters(to, (letters) => letters.some(isIt))).some(isIt);
+  }
+
+  /** The last code. Waits for one that wasn't read yet, if the emails are real. */
   async lastCode(to: string): Promise<string> {
-    const codes = (await this.letters(to)).flatMap(({ text }) => text.match(/^\d{6}$/m) ?? []);
-    assert.ok(codes.length > 0, "no code was sent");
-    return codes.at(-1)!;
+    const codes = (letters: Letter[]) => letters.flatMap(({ text }) => text.match(/^\d{6}\r?$/m) ?? []);
+    const read = this.#codesRead.get(to) ?? 0;
+    const all = codes(await this.letters(to, (letters) => codes(letters).length > read));
+    assert.ok(all.length > 0, "no code was sent");
+    this.#codesRead.set(to, all.length);
+    return all.at(-1)!.trim();
   }
 
   async code(email: string, purpose: string, headers?: Record<string, string>): Promise<string> {

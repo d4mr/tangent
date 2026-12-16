@@ -2,34 +2,61 @@ import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
 import type { Stopped } from "./src/versions.ts";
 
-// No account, address or secret belongs in this file. README.md says where they go.
-const name = "tangent-sync-server";
+interface Server {
+  name: string;
+  /** Where the apps find it. */
+  domain: string;
+  /** Must be at a domain that's set up for sending. */
+  from: string;
+  /** `npm run secret` prints it. Nothing works with any other secret. */
+  secretCheck: string;
+  /** Any number that no other Worker of the Cloudflare account uses. */
+  limitNumber: string;
+  /** For emergencies. README.md says how. */
+  stopped: Stopped[];
+}
 
-export default defineConfig({
-  worker: {
-    name,
-    entrypoint,
-    compatibilityDate: "2026-12-08",
-    compatibilityFlags: ["nodejs_compat"],
-    // Invocation logs would keep the address of every call with its query. The server's own log lines have no personal data.
-    observability: { logs: { enabled: true, invocationLogs: false } },
-    exports: {
-      AccountObject: exports.durableObject({ storage: "sqlite" }),
-      AddressObject: exports.durableObject({ storage: "sqlite" }),
-    },
-    env: {
-      ACCOUNTS: bindings.durableObject({ worker: name, exportName: "AccountObject" }),
-      ADDRESSES: bindings.durableObject({ worker: name, exportName: "AddressObject" }),
-      EMAIL: bindings.sendEmail(),
-      NETWORK_LIMIT: bindings.rateLimit({ namespace: "31701", simple: { limit: 60, period: 60 } }),
-      SERVER_SECRET: bindings.secret(),
-      // `npm run secret` prints it. Nothing works with any other secret.
-      SECRET_CHECK: bindings.text(""),
-      EMAIL_FROM: bindings.text("sync@example.com"),
-      // For emergencies. README.md says how.
-      STOPPED_VERSIONS: bindings.json<Stopped[]>([]),
-      STORE_LIMIT_MB: bindings.json(500),
-      EVEN_ANSWER_MS: bindings.json(700),
-    },
+/** The servers that `--mode` can name. No account or secret belongs in this file. README.md says where they go. */
+const SERVERS: Record<string, Server> = {
+  staging: {
+    name: "tangent-sync-server-staging",
+    domain: "sync-stg.tangent.place",
+    from: "sync@sync-stg.tangent.place",
+    secretCheck: "7uPVLqXZKAZ45pln",
+    limitNumber: "31702",
+    stopped: [],
   },
+};
+
+export default defineConfig(({ mode }) => {
+  const server = SERVERS[mode ?? ""];
+  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}`);
+  return {
+    worker: {
+      name: server.name,
+      entrypoint,
+      compatibilityDate: "2026-12-08",
+      compatibilityFlags: ["nodejs_compat"],
+      domains: [server.domain],
+      workersDev: false,
+      // Invocation logs would keep the address of every call with its query. The server's own log lines have no personal data.
+      observability: { logs: { enabled: true, invocationLogs: false } },
+      exports: {
+        AccountObject: exports.durableObject({ storage: "sqlite" }),
+        AddressObject: exports.durableObject({ storage: "sqlite" }),
+      },
+      env: {
+        ACCOUNTS: bindings.durableObject({ worker: server.name, exportName: "AccountObject" }),
+        ADDRESSES: bindings.durableObject({ worker: server.name, exportName: "AddressObject" }),
+        EMAIL: bindings.sendEmail({ allowedSenderAddresses: [server.from] }),
+        NETWORK_LIMIT: bindings.rateLimit({ namespace: server.limitNumber, simple: { limit: 60, period: 60 } }),
+        SERVER_SECRET: bindings.secret(),
+        SECRET_CHECK: bindings.text(server.secretCheck),
+        EMAIL_FROM: bindings.text(server.from),
+        STOPPED_VERSIONS: bindings.json<Stopped[]>(server.stopped),
+        STORE_LIMIT_MB: bindings.json(500),
+        EVEN_ANSWER_MS: bindings.json(700),
+      },
+    },
+  };
 });

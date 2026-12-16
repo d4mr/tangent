@@ -8,11 +8,12 @@ import type { Stopped } from "../src/versions.ts";
 
 export interface Answer { status: number; body: any; headers: Headers }
 export interface Hooks { (name: string, input: object): Promise<any> }
-/** `hasClock` is false for a server at SYNC_SERVER that has only the hook for emails. */
+/** `hasClock` is false for a server at SYNC_SERVER that has only the hook for emails. Its emails are real, so they take a while. */
 export interface TestServer { url: string; hook: Hooks; hasClock: boolean; miniflare?: Miniflare; logs: string[]; stop(): Promise<void> }
 
 const hooks = (url: string): Hooks => async (name, input) => {
-  const response = await fetch(`${url}/${name}`, { method: "POST", body: JSON.stringify(input) });
+  const headers = { authorization: `Bearer ${process.env.SYNC_HOOKS_KEY ?? ""}` };
+  const response = await fetch(`${url}/${name}`, { method: "POST", headers, body: JSON.stringify(input) });
   assert.equal(response.status, 200, `the test hook ${name} failed: ${await response.clone().text()}`);
   return response.json();
 };
