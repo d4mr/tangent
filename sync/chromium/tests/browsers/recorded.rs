@@ -68,10 +68,12 @@ impl Store {
     /// The sync database can't go on from what the browser has, so its data is new to the account again (5.5).
     fn join_again(&mut self, at: i64) {
         assert!(!self.start().unwrap());
-        self.net.0.borrow_mut().now = at;
-        memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
         self.part().start_over(at);
         self.commit(at);
+        let early = self.bridge.join(&mut self.engine, &[PROFILE], at);
+        assert!(early.is_err(), "this database may know an older account, so all of it comes first");
+        self.net.0.borrow_mut().now = at;
+        memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
         self.bridge.join(&mut self.engine, &[PROFILE], at).unwrap();
         self.give();
         memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
