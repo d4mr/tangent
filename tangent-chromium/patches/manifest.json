@@ -3,6 +3,7 @@
   "fullscreen.patch": "Route fullscreen to the presenting viewport and style its notice.",
   "media.patch": "Route sidebar and PiP mute to the selected player and customize PiP controls and gestures.",
   "extensions.patch": "Project logical tab and space identity through Chromium extension APIs.",
+  "extension-storage.patch": "Observe completed storage.sync changes independently of extension event listeners.",
   "devtools.patch": "Dock DevTools in the presenting window.",
   "splits.patch": "Keep two to four tabs in one live split through membership changes, close and restore.",
   "sessions.patch": "Restore physical hosts and viewport state separately.",

@@ -84,7 +84,10 @@ impl Catalog {
         // Only an interrupted remote creation may create an already mapped ID.
         // A previously stored row that goes missing needs a user decision.
         engine.db().execute_batch(
-            "CREATE TABLE IF NOT EXISTS browser_creating(
+            "CREATE TABLE IF NOT EXISTS browser_storage(
+                id BLOB PRIMARY KEY, digest BLOB NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS browser_creating(
                 part TEXT, local TEXT, PRIMARY KEY(part, local)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS browser_bookmarks(
@@ -247,6 +250,11 @@ impl Catalog {
             let Some(values) = prefs[id].as_object() else {
                 continue;
             };
+            if let Some(storage) = snapshot["extras"][id].get("storage")
+                && let Some(shared) = bridge.shared(engine, "profile", id)?
+            {
+                crate::extension_storage::exchange(engine, id, &shared, storage, at, &mut actions)?;
+            }
             if let Some(history) = snapshot["history"].get(id)
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
             {

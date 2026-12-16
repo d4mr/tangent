@@ -101,6 +101,11 @@ NSDictionary* ExtensionSettings(Profile* profile,
   return row;
 }
 
+}  // namespace
+
+#include "tangent/browser/sync/extension_storage_mac.inc"
+
+namespace {
 NSDictionary* ReadExtras(Profile* profile) {
   NSMutableDictionary* output = [NSMutableDictionary dictionary];
   NSMutableDictionary* removed = [NSMutableDictionary dictionary];
@@ -120,6 +125,8 @@ NSDictionary* ReadExtras(Profile* profile) {
       }
     }
     output[@"extension"] = rows;
+    if (auto* storage = SyncExtensionStorage::Get(profile))
+      output[@"storage"] = storage->Read(profile, rows);
   }
   return output;
 }
@@ -132,6 +139,11 @@ void ApplyExtra(Profile* profile, NSDictionary* before, NSDictionary* action) {
       if (auto* words = SyncWords::Get(profile))
         words->Apply(before, action);
     }
+    return;
+  }
+  if ([action[@"part"] isEqual:@"extension-data"]) {
+    if (auto* storage = SyncExtensionStorage::Get(profile))
+      storage->Apply(profile, before[@"storage"], action);
     return;
   }
   if (![action[@"part"] isEqual:@"extension"]) {

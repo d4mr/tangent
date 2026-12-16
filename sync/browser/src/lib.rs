@@ -3,6 +3,7 @@
 mod bookmarks;
 mod catalog;
 mod devices;
+mod extension_storage;
 mod extras;
 mod history;
 mod network;
@@ -193,6 +194,7 @@ impl Browser {
                         "permission",
                         "word",
                         "extension",
+                        "extension-data",
                     ]
                     .map(String::from),
                 );
@@ -306,6 +308,8 @@ mod tests {
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
         first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
+        first["extras"][&home]["storage"] =
+            json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
         let search = tangent_sync::new_id();
         first["extras"][&home]["site-setting/zoom"] = json!({"zoom\nexample.org":125});
         first["extras"][&home]["permission"] =
@@ -343,6 +347,7 @@ mod tests {
         for part in ["site-setting/zoom", "permission", "search"] {
             second["extras"][&local][part] = json!({});
         }
+        second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -361,6 +366,11 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
+                    "extension-data" => {
+                        assert_eq!(action["key"], extension);
+                        second["extras"][&local]["storage"][extension]["values"] =
+                            action["set"].clone();
+                    }
                     "word" | "extension" | "site-setting/zoom" | "permission" | "search" => {
                         second["extras"][&local][action["part"].as_str().unwrap()]
                             [action["key"].as_str().unwrap()] = action["value"].clone();
@@ -426,6 +436,10 @@ mod tests {
                 "{part}"
             );
         }
+        assert_eq!(
+            first["extras"][&home]["storage"],
+            second["extras"][&local]["storage"]
+        );
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(
             second["extras"][&local]["extension"][extension]["pinned"],
