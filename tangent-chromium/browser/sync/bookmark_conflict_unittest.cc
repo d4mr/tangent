@@ -38,7 +38,8 @@ TEST(BookmarkConflict, PendingChangeKeepsItsBase) {
     entity.originator_client_item_id = guid.AsLowercaseString();
     auto* folder = entity.specifics.mutable_bookmark();
     folder->set_guid(guid.AsLowercaseString());
-    folder->set_parent_guid(model.bookmark_bar_node()->uuid().AsLowercaseString());
+    folder->set_parent_guid(
+        model.bookmark_bar_node()->uuid().AsLowercaseString());
     folder->set_full_title(title);
     folder->set_legacy_canonicalized_title(title);
     folder->set_type(sync_pb::BookmarkSpecifics::FOLDER);

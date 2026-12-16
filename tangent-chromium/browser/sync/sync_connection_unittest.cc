@@ -1,21 +1,28 @@
 // Copyright 2026 The Tangent Authors
 
-#include "base/functional/bind.h"
-#include "base/strings/string_number_conversions.h"
-#include "components/sync/engine/commit_queue.h"
-#include "components/sync/engine/data_type_activation_response.h"
-#include "components/sync/model/metadata_batch.h"
-#include "components/sync/model/proxy_data_type_controller_delegate.h"
-#include "components/sync/protocol/entity_metadata.pb.h"
-#include "components/sync/service/data_type_controller.h"
+#include "tangent/browser/sync/sync_connection.h"
+
+#include <deque>
+
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/password_manager/core/browser/password_store/login_database.h"
 #include "components/password_manager/core/browser/password_store/login_database_async_helper.h"
 #include "components/password_manager/core/browser/sync/password_proto_utils.h"
+#include "components/sync/engine/commit_queue.h"
+#include "components/sync/engine/data_type_activation_response.h"
+#include "components/sync/model/metadata_batch.h"
+#include "components/sync/model/proxy_data_type_controller_delegate.h"
+#include "components/sync/protocol/entity_metadata.pb.h"
 #include "components/sync/protocol/password_specifics.pb.h"
+#include "components/sync/service/data_type_controller.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent {
@@ -58,8 +65,9 @@ class Recorder : public testing::Test {
         syncer::PASSWORDS,
         std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
             base::SequencedTaskRunner::GetCurrentDefault(),
-            base::BindRepeating(&pm::LoginDatabaseAsyncHelper::GetSyncControllerDelegate,
-                                base::Unretained(store.get()))),
+            base::BindRepeating(
+                &pm::LoginDatabaseAsyncHelper::GetSyncControllerDelegate,
+                base::Unretained(store.get()))),
         nullptr);
   }
 
@@ -96,8 +104,9 @@ class PasswordConflict : public Recorder {
     controller = Controller();
     syncer::ConfigureContext context;
     context.cache_guid = "device";
-    controller->LoadModels(context, base::BindRepeating(
-        [](const std::optional<syncer::ModelError>& error) {
+    controller->LoadModels(
+        context,
+        base::BindRepeating([](const std::optional<syncer::ModelError>& error) {
           EXPECT_FALSE(error);
         }));
     tasks.RunUntilIdle();
@@ -151,12 +160,15 @@ TEST_F(PasswordConflict, IncomingEditCannotReplaceLocalDeletion) {
     auto& entry = updates.front();
     entry.response_version = version;
     auto& entity = entry.entity;
-    *entity.specifics.mutable_password() = pm::SpecificsFromStoredCredential(login);
+    *entity.specifics.mutable_password() =
+        pm::SpecificsFromStoredCredential(login);
     entity.client_tag_hash = syncer::ClientTagHash::FromUnhashed(
-        syncer::PASSWORDS, pm::GetClientTag(pm::SpecificsDataFromStoredCredential(login)));
+        syncer::PASSWORDS,
+        pm::GetClientTag(pm::SpecificsDataFromStoredCredential(login)));
     entity.id = entity.client_tag_hash.value();
     entity.creation_time = entity.modification_time = login.date_created;
-    active->type_processor->OnUpdateReceived(state, std::move(updates), std::nullopt);
+    active->type_processor->OnUpdateReceived(state, std::move(updates),
+                                             std::nullopt);
     tasks.RunUntilIdle();
   };
   give(2, u"first");
@@ -175,8 +187,139 @@ TEST_F(Recorder, JoinStoredLogin) {
   auto logins = store->GetAllLogins();
   ASSERT_TRUE(logins.has_value());
   ASSERT_EQ(logins->size(), 1u);
-  auto bytes = pm::SpecificsDataFromStoredCredential(logins->front()).SerializeAsString();
+  auto bytes = pm::SpecificsDataFromStoredCredential(logins->front())
+                   .SerializeAsString();
   EXPECT_TRUE(sync_test_join(bytes.data(), bytes.size()));
+}
+
+struct Account;
+extern "C" {
+Account* sync_test_new(const char* path);
+void sync_test_drop(Account*);
+const SyncPort* sync_test_port(const Account*);
+void sync_test_restart(Account*, bool empty);
+void sync_test_remote(const Account*, const char* password);
+void sync_test_fault(const Account*, bool fail);
+bool sync_test_has(const Account*, bool second, const char* password);
+}
+
+constexpr char kProfile[] = "10000000-0000-4000-8000-000000000001";
+constexpr char kSecond[] = "10000000-0000-4000-8000-000000000002";
+
+class Connected : public Recorder {
+ protected:
+  using Result = SyncConnection::Result;
+
+  void SetUp() override {
+    Recorder::SetUp();
+    account.reset(
+        sync_test_new(dir.GetPath().AppendASCII("sync").value().c_str()));
+  }
+
+  void TearDown() override { Stop(); }
+
+  void Stop() {
+    connection.reset();
+    tasks.RunUntilIdle();
+  }
+
+  void Start() {
+    auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
+                                       syncer::PASSWORDS);
+    connection = std::make_unique<SyncConnection>(
+        Controller(), std::move(channel), "device",
+        base::BindRepeating(&Connected::Reported, base::Unretained(this)));
+    connection->Start();
+  }
+
+  void Reported(Result result, std::string error) {
+    if (result == Result::kFailed) {
+      ADD_FAILURE() << error;
+    }
+    results.push_back(result);
+    if (waiting) {
+      std::move(waiting).Run();
+    }
+  }
+
+  void Wait(Result expected = Result::kDelivered) {
+    if (results.empty()) {
+      base::RunLoop loop;
+      waiting = loop.QuitClosure();
+      loop.Run();
+    }
+    ASSERT_FALSE(results.empty());
+    EXPECT_EQ(results.front(), expected);
+    results.pop_front();
+    tasks.RunUntilIdle();
+  }
+
+  void Check(std::u16string_view password) {
+    auto logins = store->GetAllLogins();
+    ASSERT_TRUE(logins.has_value());
+    ASSERT_EQ(logins->size(), 1u);
+    EXPECT_EQ(logins->front().password_value.value(), password);
+    EXPECT_EQ(logins->front().date_created, Login().date_created);
+  }
+
+  void Edit(std::u16string password) {
+    auto login = Login();
+    login.password_value = pm::PasswordString(std::move(password));
+    ASSERT_TRUE(store->UpdateLogin(login).has_value());
+  }
+
+  base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(10)};
+  std::unique_ptr<Account, decltype(&sync_test_drop)> account{nullptr,
+                                                              sync_test_drop};
+  std::unique_ptr<SyncConnection> connection;
+  std::deque<Result> results;
+  base::OnceClosure waiting;
+};
+
+TEST_F(Connected, JoinAndReopen) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  Check(u"first");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  Stop();
+  Reopen();
+  sync_test_restart(account.get(), false);
+  Start();
+  Wait();
+  Check(u"first");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+}
+
+TEST_F(Connected, LocalChanges) {
+  Start();
+  Wait();
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  Edit(u"second");
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "second"));
+  ASSERT_TRUE(store->RemoveLogin(FROM_HERE, Login()).has_value());
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, nullptr));
+}
+
+TEST_F(Connected, IncomingChanges) {
+  Start();
+  Wait();
+  for (const char* password : {"first", "second"}) {
+    sync_test_remote(account.get(), password);
+    Wait();
+    Check(base::ASCIIToUTF16(password));
+    auto batch = Metadata();
+    ASSERT_EQ(batch->GetAllMetadata().size(), 1u);
+    EXPECT_EQ(batch->GetAllMetadata().begin()->second->sequence_number(), 0);
+  }
+  sync_test_remote(account.get(), nullptr);
+  Wait();
+  EXPECT_TRUE(store->GetAllLogins()->empty());
+  EXPECT_TRUE(Metadata()->GetAllMetadata().empty());
 }
 
 }  // namespace

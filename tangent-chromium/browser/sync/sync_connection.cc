@@ -1,0 +1,299 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/sync_connection.h"
+
+#include <algorithm>
+#include <limits>
+
+#include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/task/bind_post_task.h"
+#include "components/sync/protocol/sync_entity.pb.h"
+
+namespace tangent {
+namespace {
+
+// Owned by the model sequence, which can outlive the connection.
+class QueueProxy final : public syncer::CommitQueue {
+ public:
+  explicit QueueProxy(base::RepeatingClosure nudge)
+      : nudge_(base::BindPostTaskToCurrentDefault(std::move(nudge))) {}
+  void NudgeForCommit() override { nudge_.Run(); }
+
+ private:
+  base::RepeatingClosure nudge_;
+};
+
+}  // namespace
+
+SyncConnection::SyncConnection(
+    std::unique_ptr<syncer::DataTypeController> controller,
+    std::unique_ptr<SyncChannel> channel,
+    std::string device,
+    Report report)
+    : controller_(std::move(controller)),
+      channel_(std::move(channel)),
+      device_(std::move(device)),
+      report_(std::move(report)) {}
+
+SyncConnection::~SyncConnection() {
+  Stop();
+}
+
+void SyncConnection::Start() {
+  CHECK(phase_ == Phase::kNew);
+  if (device_.empty() || !channel_->Listen(base::BindRepeating(
+                             &SyncConnection::Receive, weak_.GetWeakPtr()))) {
+    return Fail("Could not open the sync connection");
+  }
+  phase_ = Phase::kLoading;
+  Load();
+}
+
+void SyncConnection::Load() {
+  syncer::ConfigureContext context;
+  context.cache_guid = device_;
+  context.configuration_start_time = base::Time::Now();
+  controller_->LoadModels(context, base::BindRepeating(&SyncConnection::Loaded,
+                                                       weak_.GetWeakPtr()));
+}
+
+void SyncConnection::Loaded(const std::optional<syncer::ModelError>& error) {
+  if (error) {
+    return Fail(error->ToString());
+  }
+  if (!channel_->Active()) {
+    return Stop();
+  }
+  active_ = controller_->Connect();
+  if (!active_->type_processor) {
+    return Fail("Missing sync processor");
+  }
+  if (phase_ == Phase::kClearing) {
+    return Connect(true);
+  }
+  const auto& token = active_->data_type_state.progress_marker().token();
+  int64_t marker = -1;
+  if (!token.empty() && (!base::StringToInt64(token, &marker) || marker < 0)) {
+    return Fail("Invalid sync progress marker");
+  }
+  phase_ = Phase::kStarting;
+  Send(Request::kStart, marker);
+}
+
+void SyncConnection::Connect(bool fresh) {
+  active_->type_processor->ConnectSync(
+      std::make_unique<QueueProxy>(base::BindRepeating(
+          &SyncConnection::NudgeForCommit, weak_.GetWeakPtr())));
+  auto& state = active_->data_type_state;
+  state.clear_encryption_key_name();
+  if (fresh) {
+    state.set_initial_sync_state(sync_pb::DataTypeState::INITIAL_SYNC_DONE);
+    state.mutable_progress_marker()->set_data_type_id(
+        syncer::GetSpecificsFieldNumberFromDataType(controller_->type()));
+    if (!Give(0, first_)) {
+      return;
+    }
+    first_.clear();
+  }
+  Fetch();
+}
+
+void SyncConnection::Send(Request request, int64_t marker, const Batch& data) {
+  if (!channel_->Send(request, marker, data)) {
+    Fail("Sync engine unavailable");
+  }
+}
+
+void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
+  if (!channel_->Active()) {
+    return Stop();
+  }
+  if (reply == Reply::kReady) {
+    return NudgeForCommit();
+  }
+  if (reply == Reply::kFailed) {
+    std::string error = data.at(0);
+    if (phase_ == Phase::kStarting) {
+      return Fail(std::move(error));
+    }
+    if (phase_ == Phase::kCommitting) {
+      active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
+                                                 {});
+      pending_.clear();
+    }
+    deferred_.clear();
+    phase_ = Phase::kIdle;
+    report_.Run(Result::kRetry, std::move(error));
+    return;
+  }
+  switch (reply) {
+    case Reply::kFirst:
+      first_ = std::move(data);
+      if (active_->data_type_state.initial_sync_state() ==
+          sync_pb::DataTypeState::INITIAL_SYNC_STATE_UNSPECIFIED) {
+        return Connect(true);
+      }
+      // Rust rejected a previously initialized store. Disconnect the old
+      // proxy before asking the controller to clear only sync metadata.
+      phase_ = Phase::kClearing;
+      active_->type_processor->DisconnectSync();
+      active_.reset();
+      controller_->Stop(
+          syncer::CLEAR_METADATA,
+          base::BindOnce(&SyncConnection::Load, weak_.GetWeakPtr()));
+      return;
+    case Reply::kResume:
+      return Connect(false);
+    case Reply::kCommitted:
+      Confirm(number, data);
+      return Fetch();
+    case Reply::kUpdates:
+      if (number && !Give(number, data)) {
+        return;
+      }
+      deferred_.clear();
+      phase_ = Phase::kIdle;
+      if (nudged_) {
+        return Fetch();
+      }
+      report_.Run(Result::kDelivered, {});
+      return;
+    case Reply::kReady:
+    case Reply::kFailed:
+      NOTREACHED();
+  }
+}
+
+void SyncConnection::NudgeForCommit() {
+  if (phase_ == Phase::kIdle) {
+    Fetch();
+  } else if (phase_ == Phase::kUpdating || phase_ == Phase::kFetching) {
+    nudged_ = true;
+  }
+}
+
+void SyncConnection::Fetch() {
+  if (!channel_->Active()) {
+    return Stop();
+  }
+  phase_ = Phase::kFetching;
+  nudged_ = false;
+  // Deferred rows may head every page, even after a successful commit.
+  active_->type_processor->GetLocalChanges(
+      128 + deferred_.size(), std::numeric_limits<size_t>::max(),
+      base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&SyncConnection::Fetched, weak_.GetWeakPtr())));
+}
+
+void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
+  if (!channel_->Active()) {
+    return Stop();
+  }
+  Batch batch;
+  for (auto& change : changes) {
+    auto& entity = *change->entity;
+    const auto& hash = entity.client_tag_hash.value();
+    auto it = deferred_.find(hash);
+    if (it != deferred_.end() && it->second == change->sequence_number) {
+      continue;
+    }
+    sync_pb::SyncEntity wire;
+    wire.set_client_tag_hash(hash);
+    wire.set_version(change->base_version);
+    wire.set_mtime(entity.modification_time.InMillisecondsSinceUnixEpoch());
+    wire.set_deleted(entity.is_deleted());
+    *wire.mutable_specifics() = std::move(entity.specifics);
+    batch.push_back(wire.SerializeAsString());
+    auto& response = pending_.emplace_back();
+    response.id = hash;
+    response.client_tag_hash = entity.client_tag_hash;
+    response.sequence_number = change->sequence_number;
+    response.specifics_hash = std::move(change->specifics_hash);
+  }
+  if (!batch.empty()) {
+    phase_ = Phase::kCommitting;
+    return Send(Request::kCommit, 0, batch);
+  }
+  if (more) {
+    return Fetch();
+  }
+  if (!changes.empty()) {
+    active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
+                                               {});
+  }
+  phase_ = Phase::kUpdating;
+  Send(Request::kUpdates);
+}
+
+void SyncConnection::Confirm(int64_t number, const Batch& later) {
+  std::erase_if(pending_, [&](auto& response) {
+    const auto& hash = response.client_tag_hash.value();
+    if (std::ranges::find(later, hash) != later.end()) {
+      deferred_[hash] = response.sequence_number;
+      return true;
+    }
+    deferred_.erase(hash);
+    response.response_version = number;
+    return false;
+  });
+  auto& state = active_->data_type_state;
+  state.mutable_progress_marker()->set_token(base::NumberToString(number));
+  active_->type_processor->OnCommitCompleted(state, pending_, {});
+  pending_.clear();
+}
+
+bool SyncConnection::Give(int64_t number, const Batch& data) {
+  syncer::UpdateResponseDataList updates;
+  for (const auto& bytes : data) {
+    sync_pb::SyncEntity wire;
+    if (!wire.ParseFromString(bytes)) {
+      Fail("Invalid SyncEntity");
+      return false;
+    }
+    auto& update = updates.emplace_back();
+    update.response_version = wire.version();
+    auto& entity = update.entity;
+    entity.id = wire.id_string();
+    entity.server_defined_unique_tag = wire.server_defined_unique_tag();
+    entity.client_tag_hash =
+        syncer::ClientTagHash::FromHashed(wire.client_tag_hash());
+    entity.modification_time =
+        base::Time::FromMillisecondsSinceUnixEpoch(wire.mtime());
+    entity.creation_time =
+        base::Time::FromMillisecondsSinceUnixEpoch(wire.ctime());
+    entity.specifics = std::move(*wire.mutable_specifics());
+  }
+  auto& state = active_->data_type_state;
+  state.mutable_progress_marker()->set_token(base::NumberToString(number));
+  active_->type_processor->OnUpdateReceived(state, std::move(updates),
+                                            std::nullopt);
+  return true;
+}
+
+void SyncConnection::Fail(std::string error) {
+  Stop();
+  report_.Run(Result::kFailed, std::move(error));
+}
+
+void SyncConnection::Stop() {
+  if (phase_ == Phase::kStopped) {
+    return;
+  }
+  phase_ = Phase::kStopped;
+  weak_.InvalidateWeakPtrs();
+  channel_.reset();
+  if (active_ && active_->type_processor) {
+    active_->type_processor->DisconnectSync();
+  }
+  active_.reset();
+  // A stop while loading completes only after the delegate has started.
+  // Retain the controller through that callback and retire it off its stack.
+  auto* controller = controller_.get();
+  controller->Stop(syncer::KEEP_METADATA,
+                   base::BindPostTaskToCurrentDefault(base::BindOnce(
+                       [](std::unique_ptr<syncer::DataTypeController>) {},
+                       std::move(controller_))));
+}
+
+}  // namespace tangent

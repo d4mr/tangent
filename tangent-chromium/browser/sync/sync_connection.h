@@ -1,0 +1,103 @@
+// Copyright 2026 The Tangent Authors
+
+#ifndef TANGENT_BROWSER_SYNC_SYNC_CONNECTION_H_
+#define TANGENT_BROWSER_SYNC_SYNC_CONNECTION_H_
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
+#include "components/sync/engine/commit_queue.h"
+#include "components/sync/engine/data_type_activation_response.h"
+#include "components/sync/service/data_type_controller.h"
+
+namespace tangent {
+
+struct SyncPort;
+extern "C" void tangent_sync_stop(const SyncPort* port);
+
+// One ordered stream. Batches are serialized SyncEntity messages. Commit
+// replies contain the client tag hashes deferred by the bridge.
+class SyncChannel {
+ public:
+  enum class Request : uint32_t { kStart, kCommit, kUpdates };
+  enum class Reply : uint32_t {
+    kReady,
+    kResume,
+    kFirst,
+    kCommitted,
+    kUpdates,
+    kFailed
+  };
+  using Batch = std::vector<std::string>;
+  using Receive = base::RepeatingCallback<void(Reply, int64_t, Batch)>;
+
+  static std::unique_ptr<SyncChannel> Create(const SyncPort& port,
+                                             std::string profile,
+                                             syncer::DataType type);
+  virtual ~SyncChannel() = default;
+  virtual bool Listen(Receive receive) = 0;
+  virtual bool Active() const = 0;
+  virtual bool Send(Request request, int64_t marker, const Batch& data) = 0;
+};
+
+// Owned on the controller sequence. A new instance represents a new start.
+class SyncConnection final : public syncer::CommitQueue {
+ public:
+  enum class Result { kDelivered, kRetry, kFailed };
+  using Report = base::RepeatingCallback<void(Result, std::string)>;
+
+  SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,
+                 std::unique_ptr<SyncChannel> channel,
+                 std::string device,
+                 Report report);
+  ~SyncConnection() override;
+  void Start();
+  void Stop();
+  void NudgeForCommit() override;
+
+ private:
+  using Request = SyncChannel::Request;
+  using Reply = SyncChannel::Reply;
+  using Batch = SyncChannel::Batch;
+  enum class Phase {
+    kNew,
+    kLoading,
+    kStarting,
+    kClearing,
+    kFetching,
+    kCommitting,
+    kUpdating,
+    kIdle,
+    kStopped
+  };
+
+  void Load();
+  void Loaded(const std::optional<syncer::ModelError>& error);
+  void Connect(bool fresh);
+  void Send(Request request, int64_t marker = 0, const Batch& data = {});
+  void Receive(Reply reply, int64_t number, Batch data);
+  void Fetch();
+  void Fetched(syncer::CommitRequestDataList changes, bool more);
+  void Confirm(int64_t number, const Batch& later);
+  bool Give(int64_t number, const Batch& data);
+  void Fail(std::string error);
+
+  std::unique_ptr<syncer::DataTypeController> controller_;
+  std::unique_ptr<SyncChannel> channel_;
+  const std::string device_;
+  Report report_;
+  Phase phase_ = Phase::kNew;
+  std::unique_ptr<syncer::DataTypeActivationResponse> active_;
+  Batch first_;
+  syncer::CommitResponseDataList pending_;
+  std::map<std::string, int64_t> deferred_;
+  bool nudged_ = false;
+  base::WeakPtrFactory<SyncConnection> weak_{this};
+};
+
+}  // namespace tangent
+#endif  // TANGENT_BROWSER_SYNC_SYNC_CONNECTION_H_
