@@ -193,18 +193,6 @@ index 161b6b5..a5d551d 100644
    ManagedInstallationMode mode = settings_->GetInstallationMode(extension);
    // Disallow removing of recommended extension, to avoid re-install it
    // again while policy is reload. But disabling of recommended extension is
-diff --git a/extensions/browser/api/dns/BUILD.gn b/extensions/browser/api/dns/BUILD.gn
-index dd21f3f..a72e88f 100644
---- a/extensions/browser/api/dns/BUILD.gn
-+++ b/extensions/browser/api/dns/BUILD.gn
-@@ -24,6 +24,7 @@ source_set("dns") {
-   deps = [
-     "//base",
-     "//content/public/browser",
-+    "//extensions/browser/api/web_request",
-     "//extensions/common/api",
-     "//url",
-   ]
 diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
 index 6ef96f3..554932c 100644
 --- a/extensions/browser/api/dns/dns_api.cc
