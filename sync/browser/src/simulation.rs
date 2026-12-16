@@ -965,6 +965,10 @@ fn what_a_browser_cannot_store_does_not_keep_it_busy() {
 
 #[test]
 fn simulated_browsers_agree() {
+    many(history);
+}
+
+pub(crate) fn many(history: fn(u64, bool) -> Result<(), String>) {
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
     if let Some(seed) = number("SEED") {
         return history(seed, true).unwrap();

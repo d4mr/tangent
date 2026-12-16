@@ -48,8 +48,10 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
       }
       return;
     }
+    read_ = true;
     NSMutableDictionary* rows = [NSMutableDictionary dictionary];
     for (const auto& [id, login] : entries_) {
+      known_.insert(id);
       auto* key = SysUTF8ToNSString(id);
       NSArray* parts = [key componentsSeparatedByString:@"\n"];
       if (parts.count != 5)
@@ -87,17 +89,25 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
     NSDictionary* before = model[@"password"];
     if ([reply[@"refresh"][@"password"] boolValue])
       dirty_ = true;
+    const bool observed = before && [reply[@"observed"][@"password"] boolValue];
+    if (observed) {
+      // Also if something changed since then. Reported twice, it could be taken
+      // for the removal of one that has arrived in between.
+      [removed_ removeObjectsInArray:before[@"removed"]];
+      known_.clear();
+      for (NSString* name in before[@"rows"])
+        known_.insert(SysNSStringToUTF8(name));
+    }
     if (!before || !ready_ ||
         [before[@"version"] unsignedLongLongValue] != version_)
       return;
     ready_ = false;
-    if (![reply[@"observed"][@"password"] boolValue] ||
+    if (!observed ||
         store_->GetError() != password_manager::ActionableError::kNoError) {
       dirty_ = true;
       entries_.clear();
       return;
     }
-    [removed_ removeObjectsInArray:before[@"removed"]];
     NSDictionary* edits = reply[@"write"][@"password"];
     for (NSString* name in edits) {
       dirty_ = true;
@@ -126,6 +136,7 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
       login.date_created = base::Time::UnixEpoch() +
                            base::Milliseconds([v[@"added"] longLongValue]);
       login.date_password_modified = base::Time::Now();
+      known_.insert(SysNSStringToUTF8(name));
       if (update)
         store_->UpdateLogin(std::move(login));
       else
@@ -152,11 +163,12 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
       const password_manager::PasswordStoreChangeList& changes) override;
   scoped_refptr<LoginStore> store_;
   std::map<std::string, Login> entries_;
-  // Removed by anyone but sync.
+  // Removed by anyone but sync, of those that sync may know. One that came and
+  // went without it isn't the one that has meanwhile arrived.
   NSMutableOrderedSet* removed_ = [NSMutableOrderedSet orderedSet];
-  std::set<std::string> removing_;
+  std::set<std::string> removing_, known_;
   uint64_t version_ = 0;
-  bool ready_ = false, reading_ = false, dirty_ = true;
+  bool ready_ = false, reading_ = false, dirty_ = true, read_ = false;
   base::WeakPtrFactory<AccountPasswords> weak_{this};
 };
 
@@ -201,10 +213,11 @@ void AccountPasswords::OnLoginsChanged(
   Invalidate();
   for (const auto& change : changes) {
     if (auto* name = LoginName(change.credential())) {
-      const bool own = removing_.erase(SysNSStringToUTF8(name));
+      const auto id = SysNSStringToUTF8(name);
+      const bool own = removing_.erase(id);
       if (change.type() != password_manager::PasswordStoreChange::REMOVE)
         [removed_ removeObject:name];
-      else if (!own)
+      else if (!own && (!read_ || known_.contains(id)))
         [removed_ addObject:name];
     }
   }
@@ -275,11 +288,22 @@ class AccountPayments final : public Payments::Observer {
       @"removed" : Copy(removed_cards_),
       @"version" : @(version_)
     };
-    model[@"iban"] = @{@"rows" : ibans, @"removed" : Copy(removed_ibans_)};
+    model[@"iban"] = @{
+      @"rows" : ibans,
+      @"removed" : Copy(removed_ibans_),
+      @"ids" : [iban_ids_ copy]
+    };
   }
   void Apply(NSDictionary* before, NSDictionary* reply) {
     if (reply[@"refresh"][@"card"] || reply[@"refresh"][@"iban"])
       dirty_ = true;
+    // As for passwords.
+    if (before[@"card"] && reply[@"observed"][@"card"])
+      [removed_cards_ removeObjectsInArray:before[@"card"][@"removed"]];
+    if (before[@"iban"] && reply[@"observed"][@"iban"]) {
+      [removed_ibans_ removeObjectsInArray:before[@"iban"][@"removed"]];
+      [iban_ids_ removeObjectsForKeys:[before[@"iban"][@"ids"] allKeys]];
+    }
     if (!before[@"card"] || !Ready() ||
         [before[@"card"][@"version"] unsignedLongLongValue] != version_)
       return;
@@ -287,10 +311,6 @@ class AccountPayments final : public Payments::Observer {
     dirty_ = !reply[@"observed"][@"card"] || !reply[@"observed"][@"iban"] ||
              writes[@"card"] || writes[@"iban"] || reply[@"refresh"][@"card"] ||
              reply[@"refresh"][@"iban"];
-    if (reply[@"observed"][@"card"])
-      [removed_cards_ removeObjectsInArray:before[@"card"][@"removed"]];
-    if (reply[@"observed"][@"iban"])
-      [removed_ibans_ removeObjectsInArray:before[@"iban"][@"removed"]];
     for (NSString* key in writes[@"card"]) {
       const auto id = SysNSStringToUTF8(key);
       auto* existing = owner_->GetCreditCardByGUID(id);
@@ -315,10 +335,12 @@ class AccountPayments final : public Payments::Observer {
                       SysNSStringToUTF16(v[@"holder"] ?: @""));
       card.SetNickname(SysNSStringToUTF16(v[@"nickname"] ?: @""));
       card.set_billing_address_id(SysNSStringToUTF8(v[@"address"] ?: @""));
-      if (existing)
+      if (existing) {
         owner_->UpdateCreditCard(card);
-      else
+      } else {
+        adding_.insert(id);
         owner_->AddCreditCard(card);
+      }
     }
     for (NSString* key in writes[@"iban"]) {
       const auto id = SysNSStringToUTF8(key);
@@ -341,10 +363,16 @@ class AccountPayments final : public Payments::Observer {
       autofill::Iban iban = existing ? *existing : autofill::Iban();
       iban.set_value(number);
       iban.set_nickname(SysNSStringToUTF16(v[@"nickname"] ?: @""));
-      if (existing)
+      if (existing) {
         owner_->UpdateIban(iban);
-      else
-        owner_->AddAsLocalIban(std::move(iban));
+        continue;
+      }
+      // It gets another ID here.
+      const auto added = owner_->AddAsLocalIban(std::move(iban));
+      if (!added.empty()) {
+        adding_.insert(added);
+        iban_ids_[SysUTF8ToNSString(added)] = key;
+      }
     }
   }
 
@@ -352,9 +380,11 @@ class AccountPayments final : public Payments::Observer {
   base::WeakPtr<Payments> owner_;
   bool dirty_ = true;
   uint64_t version_ = 0;
-  std::set<std::string> cards_, ibans_;
+  // Those that sync may know, and those that it added but that aren't here yet.
+  std::set<std::string> cards_, ibans_, adding_;
   // As for passwords.
   std::set<std::string> removing_;
+  NSMutableDictionary* iban_ids_ = [NSMutableDictionary dictionary];
   NSMutableOrderedSet* removed_cards_ = [NSMutableOrderedSet orderedSet];
   NSMutableOrderedSet* removed_ibans_ = [NSMutableOrderedSet orderedSet];
 };
@@ -376,6 +406,13 @@ void AccountPayments::OnPaymentsDataChanged() {
     ibans_.clear();
     return;
   }
+  std::erase_if(adding_, [&](const auto& id) {
+    const bool card = owner_->GetCreditCardByGUID(id);
+    const bool here = card || owner_->GetIbanByGUID(id);
+    if (here)
+      (card ? cards_ : ibans_).insert(id);
+    return here;
+  });
   auto gone = [&](const std::string& id, bool there, NSMutableOrderedSet* to) {
     if (!there && !removing_.erase(id))
       [to addObject:SysUTF8ToNSString(id)];

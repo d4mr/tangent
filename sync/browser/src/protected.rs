@@ -1,6 +1,9 @@
 //! Private model exchange. Only the native owner of a store participates.
 //! Do not carry these values through a UI snapshot, the general JSON request
 //! interface, the Chromium "shown" table, or a diagnostics callback.
+#[cfg(test)]
+#[rustfmt::skip]
+mod histories;
 mod native;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -333,12 +336,12 @@ pub(crate) mod tests {
     use serde_json::json;
     use tangent_sync::{Device, Session, crypto::Master, wire::Bytes};
 
-    const SHARED: &str = "aa881122-3333-4444-8bbb-ff2300000001";
+    pub(super) const SHARED: &str = "aa881122-3333-4444-8bbb-ff2300000001";
     const LOGIN: &str = "https://example.test/\nhttps://example.test/login\nada\n\n";
     const CARD: &str = "aa881122-3333-4444-8bbb-ff2300000002";
     const IBAN: &str = "aa881122-3333-4444-8bbb-ff2300000003";
 
-    fn all_kinds() -> Grants {
+    pub(super) fn all_kinds() -> Grants {
         Grants {
             passwords: true,
             payments: true,
@@ -349,7 +352,7 @@ pub(crate) mod tests {
             )]),
         }
     }
-    fn device(net: &Net, grants: Grants) -> Engine {
+    pub(super) fn device(net: &Net, grants: Grants) -> Engine {
         let session = Session {
             account: Bytes([1; 16]),
             device: Device::new("test"),
@@ -627,7 +630,7 @@ pub(crate) mod tests {
         for edit in records() {
             assert!(b.arrived(&[edit.kind.wire()], SHARED).unwrap().is_empty());
         }
-        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM native_receipts WHERE length(id) <> 16 OR length(digest) <> 16 OR length(payment) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
+        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM native_receipts WHERE length(id) <> 16 OR length(seen) <> 16 OR length(given) <> 16 OR length(name) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
         assert_eq!(leaks, 0);
         actual["iban"]["rows"][local]["nickname"] = json!("Home");
         actual["password"]["rows"][LOGIN]["password"] = json!("sample-updated");

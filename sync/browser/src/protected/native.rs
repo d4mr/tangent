@@ -106,17 +106,71 @@ impl Stores for Native {
     }
 }
 
-// Receipt names and values are keyed digests. A local payment identifier may
-// differ after the account deduplicates a card or Chromium assigns an IBAN ID.
-fn tag(p: &Profile<'_>, kind: Kind, name: &str, value: &Value) -> [u8; 16] {
-    Key::of(
-        "native-receipt",
-        p.shared,
-        &[kind.wire(), name, &value.to_string()],
-    )
-    .id(&p.engine.session().master)
-    .0
+/// What's known about a record that this device has, by its local ID. Anything
+/// that is neither `seen` nor `given` is an edit. Names and values are only here
+/// as keyed digests.
+#[derive(Default)]
+struct Receipt {
+    /// Its ID in the account. It differs if the account already had the same card,
+    /// or if Chromium gave an IBAN another one.
+    name: String,
+    /// What it was when sync last looked.
+    seen: Option<[u8; 16]>,
+    /// What sync wrote since then. The browser may not have stored it.
+    given: Option<[u8; 16]>,
 }
+
+struct Receipts<'s>(Kind, &'s str);
+
+impl Receipts<'_> {
+    fn digest(&self, engine: &Engine, local: &str, v: &Value) -> [u8; 16] {
+        let parts = [self.0.wire(), local, &v.to_string()];
+        let key = Key::of("native-receipt", self.1, &parts);
+        key.id(&engine.session().master).0
+    }
+    fn get(&self, engine: &Engine, local: &str) -> Result<Option<Receipt>, Error> {
+        let id = self.digest(engine, local, &Value::Null);
+        let sql = "SELECT name, seen, given FROM native_receipts WHERE id = ?";
+        let row = engine.db().query_row(sql, [id], |r| {
+            Ok(Receipt {
+                name: r.get(0)?,
+                seen: r.get(1)?,
+                given: r.get(2)?,
+            })
+        });
+        Ok(row.optional()?)
+    }
+    fn put(&self, engine: &Engine, local: &str, receipt: &Receipt) -> Result<(), Error> {
+        // The name of a password says which one it is.
+        let name = if self.0 == Kind::Password { "" } else { &receipt.name };
+        engine.db().execute(
+            "INSERT OR REPLACE INTO native_receipts VALUES (?, ?, ?, ?)",
+            params![
+                self.digest(engine, local, &Value::Null),
+                name,
+                receipt.seen,
+                receipt.given
+            ],
+        )?;
+        Ok(())
+    }
+    fn seen(&self, engine: &Engine, local: &str, name: &str, v: &Value) -> Result<(), Error> {
+        let receipt = Receipt {
+            name: name.into(),
+            seen: Some(self.digest(engine, local, v)),
+            given: None,
+        };
+        self.put(engine, local, &receipt)
+    }
+    fn forget(&self, engine: &Engine, local: &str) -> Result<(), Error> {
+        let id = self.digest(engine, local, &Value::Null);
+        engine
+            .db()
+            .execute("DELETE FROM native_receipts WHERE id = ?", [id])?;
+        Ok(())
+    }
+}
+
 fn exchange_records(
     p: &mut Profile<'_>,
     kind: Kind,
@@ -126,56 +180,43 @@ fn exchange_records(
     let wire = kind.wire();
     p.engine.db().execute_batch(
         "CREATE TABLE IF NOT EXISTS native_receipts(
-        id BLOB PRIMARY KEY, digest BLOB NOT NULL, payment TEXT NOT NULL
+        id BLOB PRIMARY KEY, name TEXT NOT NULL, seen BLOB, given BLOB
     ) WITHOUT ROWID;",
     )?;
-    let receipt = |p: &Profile<'_>, name: &str| -> Result<Option<([u8; 16], String)>, Error> {
-        Ok(p.engine
-            .db()
-            .query_row(
-                "SELECT digest,payment FROM native_receipts WHERE id=?",
-                [tag(p, kind, name, &Value::Null)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-    };
-    let remember = |p: &Profile<'_>, local: &str, name: &str, v: &Value| -> Result<(), Error> {
-        let payment = if kind == Kind::Password { "" } else { name };
-        p.engine.db().execute(
-            "INSERT OR REPLACE INTO native_receipts VALUES(?,?,?)",
-            params![
-                tag(p, kind, local, &Value::Null),
-                tag(p, kind, local, v),
-                payment
-            ],
-        )?;
-        Ok(())
-    };
+    let receipts = Receipts(kind, p.shared);
+    // Only what was here before this device signed in is compared with the
+    // account. The empty name's receipt says that this happened.
+    let joined = receipts.get(p.engine, "")?.is_some();
     let mut rows = BTreeMap::new();
     let mut ids = BTreeMap::new();
     let mut join = vec![];
     let mut names = vec![];
-    let mut mark = vec![];
     let account = if kind == Kind::Password {
         vec![]
     } else {
         p.engine.list(wire, p.shared)?
     };
+    // Which ID Chromium gave to an IBAN that sync added.
+    let added = model["ids"].take();
+    let name_of = |local: &str, receipt: Option<&Receipt>| {
+        let name = receipt.map_or("", |r| &r.name);
+        let name = if name.is_empty() { added[local].as_str() } else { Some(name) };
+        name.unwrap_or(local).to_owned()
+    };
+    let mut here = vec![];
     for (local, v) in model["rows"].as_object().unwrap() {
-        if !kind.valid(local, Some(v)) {
-            continue;
+        if kind.valid(local, Some(v)) {
+            here.push((local, v, receipts.get(p.engine, local)?));
         }
-        let last = receipt(p, local)?;
-        let mut name = last
-            .as_ref()
-            .map(|(_, id)| id)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(local)
-            .clone();
-        if last.is_none() && kind != Kind::Password {
+    }
+    here.sort_by_key(|(_, _, receipt)| receipt.is_none());
+    for (local, v, receipt) in here {
+        let mut name = name_of(local, receipt.as_ref());
+        if receipt.is_none() && name == *local && kind != Kind::Password {
             let field = if kind == Kind::Iban { "iban" } else { "number" };
             if let Some(existing) = account
                 .iter()
+                .filter(|r| !rows.contains_key(&r.key.name))
                 .find(|r| r.value.as_ref().is_some_and(|old| old[field] == v[field]))
             {
                 name = existing.key.name.clone();
@@ -184,25 +225,28 @@ fn exchange_records(
         if rows.contains_key(&name) {
             continue;
         }
+        // Under the account's ID, if sync just added it.
+        let (known_as, receipt) = match receipt {
+            None => (&name, receipts.get(p.engine, &name)?),
+            some => (local, some),
+        };
         let key = Key::new(wire, p.shared, &name);
         let record = p.engine.get(&key)?;
-        if record.as_ref().and_then(|r| r.value.as_ref()) == Some(v) {
-            if last
-                .as_ref()
-                .is_none_or(|(d, _)| *d != tag(p, kind, local, v))
-            {
-                remember(p, local, &name, v)?;
-            }
-        } else if let Some((digest, _)) = last {
-            if digest != tag(p, kind, local, v) {
+        let same = record.as_ref().and_then(|r| r.value.as_ref()) == Some(v);
+        if receipt.is_some() || joined || same {
+            let digest = Some(receipts.digest(p.engine, known_as, v));
+            let Receipt { seen, given, .. } = receipt.unwrap_or_default();
+            if !same && digest != seen && digest != given {
                 p.changed(Edit {
                     kind,
                     name: name.clone(),
                     value: Some(v.clone()),
                 })?;
-                remember(p, local, &name, v)?;
-            } else if record.is_some() {
+            } else if !same && record.is_some() {
                 p.engine.arrive_again_one(&key)?;
+            }
+            if digest != seen || given.is_some() || known_as != local {
+                receipts.seen(p.engine, local, &name, v)?;
             }
         } else {
             names.push(local.clone());
@@ -224,47 +268,56 @@ fn exchange_records(
         if !kind.valid(local, None) || model["rows"].get(local).is_some() {
             continue;
         }
-        // Without a receipt it had just arrived from another device.
-        let alias = receipt(p, local)?.map(|(_, alias)| alias).unwrap_or_default();
-        let name = if alias.is_empty() { local } else { &alias };
-        if !rows.contains_key(name)
+        let receipt = receipts.get(p.engine, local)?;
+        let name = name_of(local, receipt.as_ref());
+        // Without one, what went was never synced, whatever arrived meanwhile.
+        let known = receipt.is_some() || receipts.get(p.engine, &name)?.is_some();
+        if known
+            && !rows.contains_key(&name)
             && p.engine
-                .get(&Key::new(wire, p.shared, name))?
+                .get(&Key::new(wire, p.shared, &name))?
                 .is_some_and(|r| !r.deleted)
         {
             p.changed(Edit {
                 kind,
-                name: name.into(),
+                name: name.clone(),
                 value: None,
             })?;
         }
-        p.engine.db().execute(
-            "DELETE FROM native_receipts WHERE id=?",
-            [tag(p, kind, local, &Value::Null)],
-        )?;
+        receipts.forget(p.engine, local)?;
+        receipts.forget(p.engine, &name)?;
     }
     if !join.is_empty() {
         let shared = p.join(join)?;
         for (id, name) in names.iter().zip(shared) {
-            remember(p, id, &name, &model["rows"][id])?;
+            receipts.seen(p.engine, id, &name, &model["rows"][id])?;
         }
         effects["refresh"][wire] = json!(true);
     } else {
+        let mut writes = vec![];
         p.receive(kind, |name, wanted| {
             let local = ids.get(name).map_or(name, String::as_str);
-            if rows.get(name).copied() == wanted {
-                if let Some(v) = wanted {
-                    mark.push((local.to_owned(), name.to_owned(), v.clone()));
-                }
-                true
-            } else {
+            let done = rows.get(name).copied() == wanted;
+            if !done {
                 effects["write"][wire][local] = json!(wanted);
-                false
             }
+            if !done || wanted.is_none() {
+                writes.push((local.to_owned(), name.to_owned(), wanted.cloned(), done));
+            }
+            done
         })?;
-        for (local, name, v) in mark {
-            remember(p, &local, &name, &v)?;
+        for (local, name, wanted, done) in writes {
+            if let Some(v) = wanted {
+                let seen = receipts.get(p.engine, &local)?.and_then(|r| r.seen);
+                let given = Some(receipts.digest(p.engine, &local, &v));
+                receipts.put(p.engine, &local, &Receipt { name, seen, given })?;
+            } else if done {
+                receipts.forget(p.engine, &local)?;
+            }
         }
+    }
+    if !joined {
+        receipts.put(p.engine, "", &Receipt::default())?;
     }
     effects["observed"][wire] = json!(true);
     Ok(())

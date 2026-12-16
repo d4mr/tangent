@@ -29,13 +29,13 @@ quick() {
   say "Browsers: ${4} histories of Chromium's data, with crashes, lost files and an older version"
   (cd chromium && RUNS="$4" nice cargo test --release --quiet)
   say "Browsers: ${4} histories of people who use two or three of them, down to the rows in each file"
-  (cd browser && RUNS="$4" nice cargo test --locked --release --quiet -- simulation)
+  (cd browser && RUNS="$4" nice cargo test --locked --release --quiet -- simulat)
   say "Known values, in a second implementation"
   node ../docs/sync-protocol/check_vectors.mjs
   say "Server"
   (cd server && npm run --silent typecheck && nice npm test --silent)
   say "Browser account, restart, incoming writes and revocation against the Worker"
-  (cd browser && nice cargo test --locked --release --quiet -- --include-ignored --skip simulation)
+  (cd browser && nice cargo test --locked --release --quiet -- --include-ignored --skip simulat)
   say "Library and server together"
   (cd client && nice cargo build --release --quiet --example device)
   RUNS="$3" cargo_test --test server --test live --test versions -- --ignored --test-threads=1
