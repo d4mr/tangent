@@ -1,5 +1,6 @@
 //! One account per browser process. The native coordinator calls this on a
 //! serial background queue. Only the Live thread touches the engine and bridge.
+mod addresses;
 mod bookmarks;
 mod catalog;
 mod devices;
@@ -189,6 +190,7 @@ impl Browser {
                         "tabs",
                         "visit",
                         "visits-deleted",
+                        "address",
                         "site-setting",
                         "search",
                         "permission",
@@ -310,6 +312,8 @@ mod tests {
         first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
         first["extras"][&home]["storage"] =
             json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
+        let address = tangent_sync::new_id();
+        first["addresses"] = json!({&home:{"rows":{&address:{"name":"Sample Person","country":"US","street-address":"123 Test Street","postal-code":"10001"}}}});
         let search = tangent_sync::new_id();
         first["extras"][&home]["site-setting/zoom"] = json!({"zoom\nexample.org":125});
         first["extras"][&home]["permission"] =
@@ -348,6 +352,7 @@ mod tests {
             second["extras"][&local][part] = json!({});
         }
         second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
+        second["addresses"] = json!({&local:{"rows":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -366,6 +371,10 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
+                    "address" => {
+                        assert_eq!(action["id"], local);
+                        second["addresses"][&local]["rows"] = action["rows"].clone();
+                    }
                     "extension-data" => {
                         assert_eq!(action["key"], extension);
                         second["extras"][&local]["storage"][extension]["values"] =
@@ -440,6 +449,7 @@ mod tests {
             first["extras"][&home]["storage"],
             second["extras"][&local]["storage"]
         );
+        assert_eq!(first["addresses"][&home], second["addresses"][&local]);
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(
             second["extras"][&local]["extension"][extension]["pinned"],

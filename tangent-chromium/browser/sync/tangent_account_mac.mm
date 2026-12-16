@@ -18,6 +18,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/uuid.h"
+#include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -33,6 +34,9 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/history/core/browser/history_service.h"
@@ -159,6 +163,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 #include "tangent/browser/sync/bookmarks_mac.inc"
 #include "tangent/browser/sync/history_mac.inc"
 
+#include "tangent/browser/sync/addresses_mac.inc"
 #include "tangent/browser/sync/site_settings_mac.inc"
 
 #include "tangent/browser/sync/extras_mac.inc"

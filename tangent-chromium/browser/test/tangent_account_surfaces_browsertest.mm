@@ -339,6 +339,52 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncWaitsForLocalAddressReadback) {
+  auto* profile = browser()->GetProfile();
+  NSString* home =
+      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
+  NSString* guid = base::SysUTF8ToNSString(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  auto snapshot = [&] { return account::SnapshotForTesting(); };
+  auto addresses = [&] { return snapshot()[@"addresses"][home]; };
+  ASSERT_TRUE(base::test::RunUntil([&] { return addresses() != nil; }));
+  auto change = [&](id value) {
+    account::ApplyForTesting(
+        snapshot(), @{
+          @"actions" : @[
+            @{@"part" : @"address",
+              @"id" : home,
+              @"rows" : @{guid : value}}
+          ]
+        });
+  };
+  change(@{
+    @"name" : @"Sample Person",
+    @"street-address" : @"123 Test Street",
+    @"country" : @"US",
+    @"postal-code" : @"10001"
+  });
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return [addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10001"];
+  }));
+  change(@{
+    @"name" : @"Sample Person",
+    @"street-address" : @"123 Test Street",
+    @"country" : @"US",
+    @"postal-code" : @"10002"
+  });
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return [addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10002"];
+  }));
+  change(NSNull.null);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* result = addresses();
+    return result && !result[@"rows"][guid];
+  }));
+  EXPECT_FALSE([addresses()[@"removed"] containsObject:guid]);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        GuestModeIsNotAProductEntryPoint) {
   EXPECT_FALSE(profiles::IsGuestModeEnabled());
   EXPECT_FALSE(profiles::IsGuestModeEnabled(*browser()->GetProfile()));

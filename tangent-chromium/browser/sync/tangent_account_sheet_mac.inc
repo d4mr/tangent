@@ -453,7 +453,8 @@ void DrawControl(NSView* view,
   [self start:@"Tangent Sync"
        detail:
            @"Sync all regular profiles, including spaces, bookmarks, tabs, "
-           @"90 days of history, search shortcuts, dictionary, site permissions "
+           @"90 days of history, saved addresses, search shortcuts, dictionary, "
+           @"site permissions "
            @"and extension settings. Private windows stay out of sync."];
   _first =
       [self field:@"Email address" placeholder:@"you@example.com" secure:NO];

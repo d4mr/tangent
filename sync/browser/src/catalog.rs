@@ -11,6 +11,7 @@ type Entries = Vec<(String, Value)>;
 
 pub struct Catalog {
     bridge: Bridge,
+    addresses: std::collections::HashMap<String, crate::addresses::Addresses>,
     bookmarks: std::collections::HashMap<String, crate::bookmarks::Bookmarks>,
     pending: Vec<Receipt>,
 }
@@ -110,6 +111,9 @@ impl Catalog {
             "CREATE TABLE IF NOT EXISTS browser_storage(
                 id BLOB PRIMARY KEY, digest BLOB NOT NULL
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS browser_addresses(
+                profile TEXT PRIMARY KEY, number INTEGER NOT NULL
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS browser_creating(
                 part TEXT, local TEXT, PRIMARY KEY(part, local)
              ) WITHOUT ROWID;
@@ -120,6 +124,7 @@ impl Catalog {
         Ok(Self {
             bridge: Bridge::open(engine, &device, version)?,
             pending: vec![],
+            addresses: Default::default(),
             bookmarks: Default::default(),
         })
     }
@@ -178,6 +183,7 @@ impl Catalog {
                 if find(part, id).is_none() {
                     bridge.removed(engine, "", part, id, at)?;
                     if part == "profile" {
+                        self.addresses.remove(id);
                         self.bookmarks.remove(id);
                     }
                 }
@@ -289,6 +295,16 @@ impl Catalog {
                 .collect();
             bridge.offer(engine, id, "setting", offered, at)?;
             let mut needs_join = !bridge.joined(engine, id, "setting")?;
+            if let Some(model) = snapshot["addresses"].get(id) {
+                needs_join |= self.addresses.entry(id.clone()).or_default().exchange(
+                    bridge,
+                    engine,
+                    id,
+                    model,
+                    at,
+                    &mut actions,
+                )?;
+            }
             if let Some(model) = snapshot["extras"].get(id) {
                 needs_join |= crate::extras::exchange(bridge, engine, id, model, at, &mut actions)?;
             }

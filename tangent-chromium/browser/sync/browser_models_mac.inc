@@ -39,6 +39,7 @@ NSDictionary* Snapshot() {
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
   NSMutableDictionary* extras = [NSMutableDictionary dictionary];
+  NSMutableDictionary* addresses = [NSMutableDictionary dictionary];
   NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
@@ -77,6 +78,8 @@ NSDictionary* Snapshot() {
     }
     prefs[key] = values;
     extras[key] = ReadExtras(profile);
+    if (auto* book = SyncAddresses::Get(profile))
+      addresses[key] = book->Read();
     if (auto* visits = SyncHistory::Get(profile))
       history[key] = visits->Read();
     if (auto* model = SyncBookmarks::Get(profile))
@@ -145,6 +148,7 @@ NSDictionary* Snapshot() {
     @"tabs" : tabs,
     @"bookmarks" : marks,
     @"history" : history,
+    @"addresses" : addresses,
     @"extras" : extras,
     @"prefs" : prefs
   };
@@ -195,6 +199,14 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         [part isEqual:@"extension-data"]) {
       if (auto* profile = participant(key))
         ApplyExtra(profile, before[@"extras"][key], action);
+      continue;
+    }
+    if ([part isEqual:@"address"] || [part isEqual:@"observedAddresses"]) {
+      if (auto* profile = participant(key);
+          profile && before[@"addresses"][key]) {
+        if (auto* book = SyncAddresses::Get(profile))
+          book->Apply(before[@"addresses"][key], action);
+      }
       continue;
     }
     if ([part isEqual:@"history"]) {
