@@ -6,6 +6,9 @@
 #include <cassert>
 
 @interface TestAccountActions : NSObject <TangentAccountActions>
+@property(nonatomic, copy) NSDictionary* request;
+@property(nonatomic, copy) void (^reply)(NSDictionary*);
+@property(nonatomic, copy) NSDictionary* proofs;
 @property(nonatomic) int sends;
 @property(nonatomic) int enables;
 @property(nonatomic) int stops;
@@ -14,8 +17,10 @@
 @end
 
 @implementation TestAccountActions
-- (void)sendCode:(NSString*)email recovery:(BOOL)recovery {
-  assert([email isEqual:@"demo@example.test"]);
+- (void)perform:(NSDictionary*)request
+          reply:(void (^)(NSDictionary* result))reply {
+  self.request = request;
+  self.reply = reply;
   self.sends++;
 }
 - (void)enableSync:(NSString*)email
@@ -34,12 +39,12 @@
   assert(!code || [code isEqual:@"012345"]);
   self.enables++;
 }
-- (void)recover:(NSString*)email code:(NSString*)code key:(NSString*)key password:(NSString*)password {
-  assert([key isEqual:@"synthetic recovery key"]);
-  [self enableSync:email code:code password:password];
-}
-- (void)devicesRemovingOthersWithPassword:(NSString*)password {
-  assert(!password || [password isEqual:@"test secret"]);
+- (void)recover:(NSString*)email
+         proofs:(NSDictionary*)proofs
+       password:(NSString*)password {
+  assert([proofs[@"key"] isEqual:@"synthetic recovery key"]);
+  self.proofs = proofs;
+  [self enableSync:email code:@"012345" password:password];
 }
 - (void)resolveDeletions:(NSString*)token undo:(BOOL)undo {
   assert([token isEqual:@"sample-review"]);
@@ -138,10 +143,17 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = @" demo@example.test ";
   press(@"primary");
   assert(host.sends == 1 && !panel.defaultButtonCell.enabled);
-  [panel showError:@"Wait a minute before requesting another code."];
-  assert(field(@"first").enabled &&
+  assert([host.request isEqual:(@{
+    @"op" : @"code",
+    @"for" : @"sign-up",
+    @"email" : @"demo@example.test"
+  })]);
+  host.reply(@{@"error" : @"Wait a minute before requesting another code."});
+  assert(field(@"first").enabled && field(@"error").stringValue.length &&
          [field(@"first").stringValue containsString:@"demo@"]);
   press(@"primary");
+  host.reply(@{});
+  assert([panel.title isEqual:@"Check your email"]);
   [panel showCode:@"012345"];
   assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
   assert(([panel valueForKey:@"preview"] != nil) == lab);
@@ -195,7 +207,9 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = @"demo@example.test";
   press(@"back");
   press(@"forgot");
-  [panel showCode:nil];
+  assert([host.request[@"for"] isEqual:@"recover"]);
+  host.reply(@{});
+  Capture(panel, directory, @"recoverycode");
   field(@"first").stringValue = @"012345";
   press(@"primary");
   Capture(panel, directory, @"recovery");
@@ -203,7 +217,26 @@ static void Exercise(NSString* directory, BOOL lab) {
   press(@"primary");
   field(@"first").stringValue = field(@"confirm").stringValue = @"sample password only";
   press(@"primary");
-  assert(host.enables == 2 && ![panel valueForKey:@"keyDraft"]);
+  assert(host.enables == 2 && ![panel valueForKey:@"draft"]);
+  assert([host.proofs[@"code"] isEqual:@"012345"]);
+  // Without email, the old password or a device that was signed in will do.
+  for (NSString* typed in @[ @"", @"an earlier password" ]) {
+    [panel showEmail];
+    field(@"first").stringValue = @"demo@example.test";
+    press(@"back");
+    press(@"forgot");
+    host.reply(@{});
+    field(@"first").stringValue = typed;
+    press(@"primary");
+    field(@"first").stringValue = @"synthetic recovery key";
+    press(@"primary");
+    field(@"first").stringValue = field(@"confirm").stringValue =
+        @"sample password only";
+    press(@"primary");
+    assert(!host.proofs[@"code"]);
+    assert([host.proofs[@"previous"] ?: @"" isEqual:typed]);
+  }
+  host.enables = 2;
   [panel showMessage:@"You’re signed in"
               detail:@"Tangent is connecting your profiles."
         allowSignOut:NO];
@@ -253,6 +286,7 @@ static void Exercise(NSString* directory, BOOL lab) {
     @{@"name" : @"Laptop",
       @"current" : @YES},
     @{
+      @"id" : @"home-id",
       @"name" : @"Home",
       @"tabs" : @[ @{
         @"space" : @"Travel",
@@ -263,9 +297,231 @@ static void Exercise(NSString* directory, BOOL lab) {
   ]];
   Capture(panel, directory, @"devices");
   [panel confirmOthers:nil];
+  Capture(panel, directory, @"signoutother");
   field(@"first").stringValue = @"test secret";
   press(@"primary");
-  assert(![panel valueForKey:@"first"]);
+  assert([host.request isEqual:(@{
+    @"op" : @"sign-out",
+    @"devices" : @"home-id",
+    @"password" : @"test secret"
+  })]);
+  host.reply(@{});
+  assert([host.request isEqual:@{@"op" : @"devices"}]);
+  host.reply(@{@"devices" : @[]});
+
+  // The account
+  auto option = ^(NSString* title) {
+    for (NSView* view in panel.contentView.subviews) {
+      NSButton* button = (NSButton*)view;
+      if ([view isKindOfClass:NSButton.class] && [button.title isEqual:title]) {
+        assert(button.enabled);
+        [button sendAction:button.action to:button.target];
+        return;
+      }
+    }
+    assert(false);
+  };
+  auto type = ^(NSArray<NSString*>* texts) {
+    NSArray<NSTextField*>* fields = [panel valueForKey:@"fields"];
+    assert(fields.count == texts.count);
+    for (NSUInteger i = 0; i < texts.count; i++)
+      fields[i].stringValue = texts[i];
+  };
+  auto account = ^(NSDictionary* info) {
+    [panel account:nil];
+    assert([host.request isEqual:@{@"op" : @"account"}]);
+    host.reply(info);
+  };
+  NSDictionary* quiet = @{
+    @"email" : @"demo@example.test",
+    @"request" : NSNull.null,
+    @"eraseAt" : NSNull.null
+  };
+  NSNumber* later = @1767225600000;
+  NSString* strong = @"a new sample password";
+  account(@{
+    @"email" : @"demo@example.test",
+    @"request" : @{
+      @"what" : @"email",
+      @"until" : later,
+      @"email" : @"new@example.test"
+    },
+    @"eraseAt" : NSNull.null
+  });
+  Capture(panel, directory, @"accountpending");
+  option(@"Cancel this change");
+  assert([host.request isEqual:@{@"op" : @"keep"}]);
+  account(quiet);
+  Capture(panel, directory, @"account");
+
+  option(@"Change password…");
+  Capture(panel, directory, @"changepassword");
+  type(@[ @"test secret", strong, @"something else entirely" ]);
+  int sent = host.sends;
+  press(@"primary");
+  assert(host.sends == sent && field(@"error").stringValue.length);
+  type(@[ @"test secret", strong, strong ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"change-password",
+    @"password" : @"test secret",
+    @"new" : strong,
+    @"others" : @NO
+  })]);
+  host.reply(@{@"error" : @"Check the password or code and try again."});
+  Capture(panel, directory, @"wrongpassword");
+  press(@"primary");
+  host.reply(@{});
+  assert([panel.title isEqual:@"Password changed"]);
+
+  // Forgotten, but this device is signed in
+  account(quiet);
+  option(@"Change password…");
+  option(@"Forgot password?");
+  assert([host.request[@"for"] isEqual:@"recover"]);
+  host.reply(@{});
+  type(@[ @"012345" ]);
+  press(@"primary");
+  type(@[ strong, strong ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"recover",
+    @"proof" : @"012345",
+    @"new" : strong
+  })]);
+  host.reply(@{@"session" : @{}});
+  assert([panel.title isEqual:@"Password reset"]);
+
+  account(quiet);
+  option(@"Change email address…");
+  type(@[ @"new@example.test", @"test secret" ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"code",
+    @"for" : @"new-address",
+    @"email" : @"new@example.test"
+  })]);
+  host.reply(@{});
+  assert([host.request isEqual:(@{
+    @"op" : @"code",
+    @"for" : @"account",
+    @"email" : @"demo@example.test"
+  })]);
+  host.reply(@{});
+  Capture(panel, directory, @"proof");
+  type(@[ @"", @"543210" ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"change-email",
+    @"new" : @"new@example.test",
+    @"password" : @"test secret",
+    @"proof" : @"",
+    @"newCode" : @"543210"
+  })]);
+  host.reply(@{@"until" : later});
+  Capture(panel, directory, @"waits");
+
+  account(quiet);
+  option(@"New recovery key…");
+  type(@[ @"test secret" ]);
+  press(@"primary");
+  host.reply(@{});
+  type(@[ @"synthetic recovery key" ]);
+  press(@"primary");
+  assert([host.request[@"op"] isEqual:@"new-recovery-key"]);
+  // The key is shown only once, so the window has to stay.
+  [panel cancelOperation:nil];
+  host.reply(@{
+    @"recovery" : @"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ",
+    @"until" : NSNull.null
+  });
+  assert([panel.title isEqual:@"Save your new recovery key"]);
+  Capture(panel, directory, @"newkey");
+
+  account(quiet);
+  option(@"New encryption key…");
+  type(@[ @"test secret", strong, strong ]);
+  press(@"primary");
+  host.reply(@{});
+  type(@[ @"012345" ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"new-key",
+    @"password" : @"test secret",
+    @"new" : strong,
+    @"proof" : @"012345"
+  })]);
+  host.reply(@{
+    @"error" : @"For your safety, this can’t be done yet.",
+    @"until" : later
+  });
+  assert([field(@"error").stringValue containsString:@"Try again after"]);
+  Capture(panel, directory, @"mustwait");
+
+  account(quiet);
+  option(@"Erase account…");
+  Capture(panel, directory, @"erase");
+  type(@[ @"test secret" ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"erase",
+    @"password" : @"test secret"
+  })]);
+  // A reply for a page that's gone changes nothing.
+  void (^late)(NSDictionary*) = host.reply;
+  [panel showEmail];
+  late(@{});
+  assert([panel.title isEqual:@"Tangent Sync"]);
+
+  // Without the password or a device
+  field(@"first").stringValue = @"demo@example.test";
+  press(@"back");
+  Capture(panel, directory, @"signin");
+  option(@"Sign out devices, or start over");
+  host.reply(@{});
+  Capture(panel, directory, @"withoutpassword");
+  type(@[ @"012345" ]);
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"sign-out",
+    @"devices" : @"all",
+    @"email" : @"demo@example.test",
+    @"proof" : @"012345"
+  })]);
+  host.reply(@{@"error" : @"Check the password or code and try again."});
+  option(@"Erase account");
+  assert([host.request[@"op"] isEqual:@"erase"]);
+  host.reply(@{@"until" : later});
+
+  // Earlier data
+  [panel past:nil];
+  host.reply(@{@"since" : @(([NSDate date].timeIntervalSince1970 - 86400) * 1000)});
+  Capture(panel, directory, @"past");
+  press(@"primary");
+  long long moment = [host.request[@"moment"] longLongValue] / 1000;
+  assert(llabs(moment - (long long)NSDate.date.timeIntervalSince1970 + 3600) < 90);
+  host.reply(@{
+    @"kinds" : @[
+      @{
+        @"kind" : @"item",
+        @"count" : @3,
+        @"names" : @[ @"Recipes", @"Trip to Goa" ]
+      },
+      @{@"kind" : @"password", @"count" : @1, @"names" : @[ @"example.test" ]}
+    ]
+  });
+  Capture(panel, directory, @"found");
+  sent = host.sends;
+  press(@"primary");
+  assert(host.sends == sent);
+  option(@"Bookmarks, folders and saved tabs (3)");
+  [[panel valueForKey:@"kinds"][0] setState:NSControlStateValueOn];
+  press(@"primary");
+  assert([host.request isEqual:(@{
+    @"op" : @"put-back",
+    @"kinds" : @[ @"item" ]
+  })]);
+  host.reply(@{});
   status(@"connecting", @"Connecting to sync…",
          @"Tangent is connecting your profiles.");
   status(@"locked", @"Your data is locked",
@@ -279,7 +535,12 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(panel.showingStatus);
   [panel signOut:nil];
   assert(!panel.showingStatus);
+  assert([host.request isEqual:@{@"op" : @"unsent"}]);
+  void (^unsent)(NSDictionary*) = host.reply;
+  unsent(@{@"count" : @0});
   Capture(panel, directory, @"signout");
+  unsent(@{@"count" : @3});
+  Capture(panel, directory, @"signoutunsent");
   assert(!host.stops);
   [panel confirmSignOut:nil];
   assert(host.stops == 1);
@@ -299,6 +560,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(![panel valueForKey:@"code"] && !field(@"first").stringValue.length);
   assert(host.enables == 2);
   [panel showEmail];
+  field(@"first").stringValue = @"demo@example.test";
   press(@"back");
   field(@"first").stringValue = @"sample password only";
   press(@"primary");

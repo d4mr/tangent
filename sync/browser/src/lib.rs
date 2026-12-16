@@ -1,5 +1,6 @@
 //! One account per browser process. The native coordinator calls this on a
 //! serial background queue. Only the Live thread touches the engine and bridge.
+mod account;
 mod addresses;
 mod bookmarks;
 mod catalog;
@@ -39,6 +40,7 @@ struct Running {
     live: Live,
     catalog: Arc<Mutex<Catalog>>,
     review: Option<(String, Question)>,
+    past: account::Past,
 }
 
 fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str, Error> {
@@ -71,6 +73,10 @@ impl Browser {
                 let minutes = seconds.div_ceil(60).max(1);
                 let s = if minutes == 1 { "" } else { "s" };
                 json!({"error": format!("Too many tries. Try again in {minutes} minute{s}.")})
+            }
+            // The caller shows the date in the person's language.
+            Err(Error::MustWait(until)) => {
+                json!({"error":"For your safety, this can’t be done yet.", "until":until})
             }
             Err(error) => json!({"error": match error {
                 Error::WrongProof => "Check the password or code and try again.",
@@ -133,7 +139,7 @@ impl Browser {
             }
             return Ok(json!({}));
         }
-        if self.running.is_some() && !matches!(op, "devices" | "revoke-others") {
+        if self.running.is_some() && matches!(op, "create" | "login" | "revoke" | "start") {
             return Err(Error::Broken("stop first"));
         }
         let network = Arc::new(Network::new(&self.origin));
@@ -147,34 +153,17 @@ impl Browser {
             serde_json::from_value::<Session>(input["session"].clone())
                 .map_err(|_| Error::Broken("bad session"))
         };
+        let signed_in = input["session"].is_object().then(session).transpose()?;
+        if let Some(result) = account::handle(op, &input, &network, signed_in.as_ref()) {
+            return result;
+        }
         match op {
             "device" => Ok(json!({"device": Device::new("Tangent on Mac")})),
-            "code" | "recovery-code" => {
-                account.send_code(
-                    email,
-                    if op == "code" { "sign-up" } else { "recover" },
-                    None,
-                )?;
-                Ok(json!({}))
-            }
-            "create" | "recover" => {
+            "create" => {
                 let password = field(&input, "password")?;
                 if check_new_password(password).is_err() {
                     return Ok(
                         json!({"error":"Choose a less predictable password of at least 15 characters."}),
-                    );
-                }
-                if op == "recover" {
-                    let proofs = Proofs {
-                        code: Some(field(&input, "code")?),
-                        recovery: Some(
-                            tangent_sync::crypto::RecoveryKey::read(field(&input, "key")?)
-                                .ok_or(Error::WrongProof)?,
-                        ),
-                        ..Default::default()
-                    };
-                    return Ok(
-                        json!({"session":account.recover(email,&proofs,password,device()?,None)?}),
                     );
                 }
                 let (session, recovery) =
@@ -192,16 +181,25 @@ impl Browser {
                     result => Ok(json!({"session":result?})),
                 }
             }
-            "devices" | "revoke-others" => {
+            "new-key" => {
+                let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+                account::new_key(&input, &running.network, &running.live)
+            }
+            "history" | "compare" | "replaced" | "put-back" => {
+                let running = self.running.as_mut().ok_or(Error::SignedOut)?;
+                let session = session()?;
+                running.past.handle(op, &input, &network, &session, &running.live)
+            }
+            // Signing out leaves these on this device only.
+            "unsent" => {
+                let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+                let patience = Duration::from_secs(5);
+                let count = account::with_engine(&running.live, patience, |e| e.waiting())?;
+                Ok(json!({"count":count}))
+            }
+            "devices" => {
                 let running = self.running.as_ref().ok_or(Error::SignedOut)?;
                 let session = session()?;
-                if op == "revoke-others" {
-                    let proofs = Proofs {
-                        password: Some(field(&input, "password")?),
-                        ..Default::default()
-                    };
-                    account.sign_out(Some(&session), Who::Others, email, &proofs)?;
-                }
                 let devices=account.info(&session)?.devices.into_iter().map(|d|json!({
                     "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[]
                 })).collect();
@@ -266,6 +264,7 @@ impl Browser {
                     live,
                     catalog,
                     review: None,
+                    past: account::Past::default(),
                 });
                 Ok(json!({}))
             }
@@ -382,7 +381,7 @@ mod tests {
         let mut a = browser().with_stores(sending.clone());
         let mut b = browser().with_stores(receiving.clone());
         let device = call(&mut a, json!({"op":"device"}));
-        call(&mut a, json!({"op":"code","email":email}));
+        call(&mut a, json!({"op":"code","for":"sign-up","email":email}));
         let created = call(
             &mut a,
             json!({"op":"create","email":email,"password":PASSWORD,"code":server.code(email),"device":device["device"]}),
@@ -726,10 +725,11 @@ mod tests {
                         .any(|v| v["part"] == "item" && v["rows"].get(&saved) == Some(&Value::Null))
                 })
         });
-        let remaining = call(
+        call(
             &mut a,
-            json!({"op":"revoke-others","session":created["session"],"email":email,"password":PASSWORD}),
+            json!({"op":"sign-out","devices":"others","session":created["session"],"email":email,"password":PASSWORD}),
         );
+        let remaining = call(&mut a, json!({"op":"devices","session":created["session"]}));
         assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
         assert_eq!(remaining["devices"][0]["current"], true);
         call(&mut b, json!({"op":"stop"}));
@@ -743,16 +743,184 @@ mod tests {
             Err(Error::SignedOut)
         ));
         call(&mut a, json!({"op":"stop"}));
-        call(&mut b, json!({"op":"recovery-code","email":email}));
+        call(&mut b, json!({"op":"code","for":"recover","email":email}));
         let recovered = call(
             &mut b,
             json!({"op":"recover","email":email,"key":created["recovery"],
-            "device":device["device"],"password":"a different long synthetic password","code":server.code(email)}),
+            "device":device["device"],"new":"a different long synthetic password","code":server.code(email)}),
         );
         assert_eq!(
             recovered["session"]["account"],
             created["session"]["account"]
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Everything that a person can do in "Password and account".
+    #[test]
+    #[ignore = "starts the local sync Worker"]
+    fn the_account() {
+        const NEW: &str = "another long password for local tests";
+        let server = Server::start();
+        let email = &server.new_email();
+        let browser = || Browser {
+            origin: server.url.clone(),
+            running: None,
+            stores: None,
+        };
+        let (mut a, mut b) = (browser(), browser());
+        let code = |b: &mut Browser, purpose: &str, session: &Value| {
+            call(b, json!({"op":"code","for":purpose,"email":email,"session":session}));
+            server.code(email)
+        };
+        let none = Value::Null;
+        let digits = code(&mut a, "sign-up", &none);
+        let device = call(&mut a, json!({"op":"device"}))["device"].clone();
+        let created = call(
+            &mut a,
+            json!({"op":"create","email":email,"password":PASSWORD,"code":digits,"device":device}),
+        );
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let mine = created["session"].clone();
+        call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
+        let sign_in = |b: &mut Browser, password: &str| {
+            let device = call(b, json!({"op":"device"}))["device"].clone();
+            let mut login = json!({"op":"login","email":email,"password":password,"device":device});
+            assert_eq!(call(b, login.clone())["needsCode"], true);
+            login["code"] = json!(server.code(email));
+            call(b, login)["session"].clone()
+        };
+        let theirs = sign_in(&mut b, PASSWORD);
+        let ask = |op: &str, more: Value| {
+            let mut input = json!({"op":op,"email":email,"session":mine});
+            input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            input
+        };
+        let devices = |a: &mut Browser| -> Vec<Value> {
+            let list = call(a, ask("devices", json!({})))["devices"].clone();
+            list.as_array().unwrap().iter().map(|d| d["id"].clone()).collect()
+        };
+        let signed_in = |b: &mut Browser, session: &Value| {
+            b.request(json!({"op":"account","session":session}))["error"].is_null()
+        };
+
+        // One device, by its ID. The wrong password changes nothing.
+        let other = &theirs["device"]["id"];
+        assert_eq!(devices(&mut a).len(), 2);
+        let out = ask("sign-out", json!({"devices":other,"password":"not the right password"}));
+        assert!(a.request(out)["error"].as_str().unwrap().starts_with("Check the password"));
+        assert!(signed_in(&mut b, &theirs));
+        call(&mut a, ask("sign-out", json!({"devices":other,"password":PASSWORD})));
+        assert!(!signed_in(&mut b, &theirs) && devices(&mut a).len() == 1);
+
+        // A new password, with or without the old one
+        let weak = ask("change-password", json!({"password":PASSWORD,"new":"aaaaaaaaaaaaaaaaaaaa"}));
+        assert!(a.request(weak)["error"].is_string());
+        call(&mut a, ask("change-password", json!({"password":PASSWORD,"new":NEW})));
+        let theirs = sign_in(&mut b, NEW);
+        let digits = code(&mut a, "recover", &mine);
+        let reset = call(&mut a, ask("recover", json!({"proof":digits,"new":PASSWORD})));
+        assert_eq!(reset["session"], mine);
+        assert!(!signed_in(&mut b, &theirs) && signed_in(&mut a, &mine));
+
+        // On a device this new, these say until when they have to wait.
+        let week = network::now() + 6 * 86_400_000;
+        let address = &server.new_email();
+        let change = |a: &mut Browser, op: &str, more: Value| {
+            let mut input = ask(op, more);
+            input["password"] = json!(PASSWORD);
+            input["proof"] = json!(code(a, "account", &mine));
+            if op == "change-email" {
+                call(a, json!({"op":"code","for":"new-address","email":address,"session":mine}));
+                input["new"] = json!(address);
+                input["newCode"] = json!(server.code(address));
+            }
+            a.request(input)
+        };
+        for op in ["new-recovery-key", "new-key", "change-email"] {
+            let answer = change(&mut a, op, json!({"new":NEW}));
+            assert!(answer["until"].as_i64().is_some_and(|t| t > week), "{op}: {answer}");
+            assert!(answer["error"].is_string());
+        }
+
+        // Erasing, and not
+        let erase = call(&mut a, ask("erase", json!({"password":PASSWORD})));
+        assert!(erase["until"].as_i64().unwrap() > week);
+        let account = call(&mut a, ask("account", json!({})));
+        assert_eq!(
+            account,
+            json!({"email":email,"request":null,"eraseAt":erase["until"]})
+        );
+        call(&mut a, ask("keep", json!({})));
+        assert_eq!(call(&mut a, ask("account", json!({})))["eraseAt"], none);
+
+        // Back to before a space was deleted
+        let [home, school, travel] = [(); 3].map(|()| tangent_sync::new_id());
+        let space = |title: &str| json!({"profile":home,"title":title,"icon":"x"});
+        let mut model = json!({"op":"tick","profile":[[home,{"title":"Home"}]],"prefs":{},
+            "space":[[school,space("School")],[travel,space("Travel")]]});
+        let since = |a: &mut Browser| {
+            assert!(call(a, ask("history", json!({})))["since"].is_i64());
+        };
+        let found = |a: &mut Browser, moment: i64| {
+            since(a);
+            call(a, ask("compare", json!({"moment":moment})))["kinds"].clone()
+        };
+        until(|| {
+            call(&mut a, model.clone());
+            let kinds = found(&mut a, 0);
+            kinds == json!([]) && call(&mut a, model.clone())["status"] == "Connected"
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let before = network::now();
+        model["space"].as_array_mut().unwrap().pop();
+        model["removed"] = json!({"space":[travel]});
+        call(&mut a, model.clone());
+        until(|| found(&mut a, before) == json!([{"kind":"space","count":1,"names":["Travel"]}]));
+        call(&mut a, ask("put-back", json!({"kinds":["password"]})));
+        model["removed"] = json!({});
+        assert_eq!(call(&mut a, model.clone())["actions"], json!([]));
+        found(&mut a, before);
+        call(&mut a, ask("put-back", json!({"kinds":["space"]})));
+        until(|| {
+            let reply = call(&mut a, model.clone());
+            let actions = reply["actions"].as_array().unwrap();
+            actions.iter().any(|v| v["part"] == "space" && v["value"]["title"] == "Travel")
+        });
+        assert_eq!(call(&mut a, ask("replaced", json!({})))["kinds"], json!([]));
+        until(|| call(&mut a, ask("unsent", json!({})))["count"] == 0);
+
+        // A week later. The recovery key is the second proof for the next change.
+        server.wait(8 * 86_400_000);
+        let answer = change(&mut a, "new-recovery-key", json!({}));
+        let key = answer["recovery"].as_str().unwrap().to_owned();
+        assert!(answer["until"].is_null() && key != created["recovery"]);
+        // Without a second proof it's a request, which can be taken back.
+        let alone = ask("new-recovery-key", json!({"password":PASSWORD,"proof":""}));
+        let until_then = call(&mut a, alone)["until"].clone();
+        let request = call(&mut a, ask("account", json!({})))["request"].clone();
+        assert_eq!(request, json!({"what":"recovery-key","until":until_then,"email":null}));
+        call(&mut a, ask("keep", json!({})));
+        let new_key = ask("new-key", json!({"password":PASSWORD,"new":NEW,"proof":key}));
+        let answer = call(&mut a, new_key);
+        assert_ne!(answer["session"], mine);
+        assert_ne!(answer["recovery"].as_str().unwrap(), key);
+        // With its new session it goes on with the same data.
+        let mine = &answer["session"];
+        call(&mut a, json!({"op":"stop"}));
+        call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
+        model["removed"] = json!({});
+        until(|| call(&mut a, model.clone())["status"] == "Connected");
+        let theirs = sign_in(&mut b, NEW);
+
+        // With nothing but an emailed code
+        let digits = code(&mut b, "account", &none);
+        call(&mut b, json!({"op":"sign-out","devices":"all","email":email,"proof":digits}));
+        assert!(!signed_in(&mut a, mine) && !signed_in(&mut b, &theirs));
+        let digits = code(&mut b, "account", &none);
+        let erase = call(&mut b, json!({"op":"erase","email":email,"proof":digits}));
+        assert!(erase["until"].as_i64().unwrap() > week);
+        call(&mut a, json!({"op":"stop"}));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

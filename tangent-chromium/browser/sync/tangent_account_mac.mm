@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <set>
 #include <vector>
 
 #include "base/auto_reset.h"
+#include "base/barrier_callback.h"
 #include "base/callback_list.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
@@ -27,6 +29,7 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
@@ -52,6 +55,7 @@
 #include "components/autofill/core/browser/webdata/autofill_webdata_service_observer.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/device_reauth/device_authenticator.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/service_access_type.h"
@@ -436,6 +440,7 @@ class AccountNetworkObserver final
   NSUInteger _generation;
   SyncProfiles _profiles;
   std::unique_ptr<AccountNetworkObserver> _network;
+  std::unique_ptr<device_reauth::DeviceAuthenticator> _unlock;
 }
 @synthesize sheet = _sheet;
 @synthesize lab = _lab;
@@ -492,7 +497,7 @@ class AccountNetworkObserver final
                          stringWithFormat:
                              @"Keep this key somewhere safe. It can help you "
                              @"regain access to your account.\n\n%@\n\n%@",
-                             _recovery, _status]
+                             _recovery, _status ?: @""]
         allowSignOut:NO];
     if (self.sheet)
       _recovery = nil;
@@ -540,18 +545,97 @@ class AccountNetworkObserver final
   });
 }
 
-- (void)sendCode:(NSString*)email recovery:(BOOL)recovery {
+// Section 6.1: before a signed-in device counts as a proof, the person has to
+// show that it's theirs.
+- (void)unlockFor:(NSDictionary*)request then:(void (^)(NSString* error))then {
+  static NSSet* protectedOps = [NSSet
+      setWithObjects:@"recover", @"change-password", @"change-email",
+                     @"new-recovery-key", @"new-key", @"erase", @"sign-out",
+                     nil];
+  if (self.lab || !_record[@"session"] ||
+      ![protectedOps containsObject:request[@"op"]]) {
+    then(nil);
+    return;
+  }
+  auto profiles = Manager() ? Manager()->GetLoadedProfiles()
+                            : std::vector<Profile*>();
+  _unlock = profiles.empty()
+                ? nullptr
+                : ChromeDeviceAuthenticatorFactory::GetForProfile(
+                      profiles.front(),
+                      device_reauth::DeviceAuthParams(
+                          base::TimeDelta(),
+                          device_reauth::DeviceAuthSource::kPasswordManager));
+  if (!_unlock || !_unlock->CanAuthenticateWithBiometricOrScreenLock()) {
+    then(@"Set a login password for this Mac first.");
+    return;
+  }
+  _unlock->AuthenticateWithMessage(
+      u"change your Tangent account", base::BindOnce(^(bool allowed) {
+        then(allowed ? nil : @"Unlock this Mac to continue.");
+      }));
+}
+
+- (void)perform:(NSDictionary*)request
+          reply:(void (^)(NSDictionary*))reply {
   TangentAccountSheet* sheet = self.sheet;
+  [self unlockFor:request
+             then:^(NSString* error) {
+               if (error)
+                 reply(@{@"error" : error});
+               else if (sheet == self.sheet)
+                 [self send:request from:sheet reply:reply];
+             }];
+}
+
+- (void)send:(NSDictionary*)request
+        from:(TangentAccountSheet*)sheet
+       reply:(void (^)(NSDictionary*))reply {
+  NSDictionary* record = _record;
+  NSMutableDictionary* input = [request mutableCopy];
+  if (record[@"session"]) {
+    input[@"session"] = record[@"session"];
+    input[@"email"] = request[@"email"] ?: record[@"email"];
+  }
+  NSUInteger generation = _generation;
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(
-        @{@"op" : recovery ? @"recovery-code" : @"code", @"email" : email});
+    NSDictionary* result = Request(input);
+    NSMutableDictionary* next = [record mutableCopy];
+    // The address may have been changed on another device. And after a new
+    // encryption key, only the new session can read the account.
+    if (record[@"session"] && Text(result[@"email"]))
+      next[@"email"] = result[@"email"];
+    BOOL replaced =
+        record[@"session"] && result[@"session"] &&
+        ![result[@"session"] isEqual:record[@"session"]];
+    if (replaced) {
+      next[@"session"] = result[@"session"];
+      Request(@{@"op" : @"stop", @"immediate" : @YES});
+    }
+    bool saved = [next isEqual:record] || !self->_key ||
+                 Store(self->_key, next);
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (sheet != self.sheet)
-        return;
-      if (result[@"error"])
-        [sheet showError:result[@"error"]];
-      else
-        [sheet showCode:nil];
+      if (generation == self->_generation) {
+        if (saved || replaced)
+          self->_record = next;
+        if (replaced) {
+          ++self->_generation;
+          self->_started = NO;
+          self->_deletions = nil;
+          [self->_timer invalidate];
+          if (saved) {
+            [self tick];
+          } else {
+            self->_phase = Phase::kPaused;
+            self->_status = @"Couldn’t save the session in Keychain. Unlock it, "
+                            @"then sign out and in again.";
+          }
+        }
+      }
+      if (sheet == self.sheet)
+        reply(result);
+      else  // shown the next time, because there's no other copy
+        self->_recovery = result[@"recovery"] ?: self->_recovery;
     });
   });
 }
@@ -559,8 +643,7 @@ class AccountNetworkObserver final
 - (void)authenticate:(NSString*)operation
                email:(NSString*)email
             password:(NSString*)password
-                code:(NSString*)code
-                 key:(NSString*)key {
+              proofs:(NSDictionary*)proofs {
   if (_phase != Phase::kIdle)
     return;
   _phase = Phase::kSigningIn;
@@ -570,16 +653,13 @@ class AccountNetworkObserver final
   NSDictionary* choices =
       @{@"cookies" : @(sheet.cookies), @"except" : sheet.excludedSites ?: @[]};
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(@{
-      @"op" : operation,
-      @"key" : key ?: NSNull.null,
-      @"email" : email,
-      @"password" : password,
-      @"code" : code ?: NSNull.null,
-      @"device" : previous[@"device"]
-    });
+    NSMutableDictionary* request = [proofs mutableCopy];
+    request[@"op"] = operation;
+    request[@"email"] = email;
+    request[@"device"] = previous[@"device"];
+    NSDictionary* result = Request(request);
     NSDictionary* session = result[@"session"];
-    NSString* error = result[@"error"];
+    NSString* error = AccountError(result);
     NSDictionary* next = nil;
     if (session) {
       if (previous[@"account"] &&
@@ -622,26 +702,28 @@ class AccountNetworkObserver final
 }
 
 - (void)recover:(NSString*)email
-           code:(NSString*)code
-            key:(NSString*)key
+         proofs:(NSDictionary*)proofs
        password:(NSString*)password {
-  [self authenticate:@"recover"
-               email:email
-            password:password
-                code:code
-                 key:key];
+  NSMutableDictionary* all = [proofs mutableCopy];
+  all[@"new"] = password;
+  [self authenticate:@"recover" email:email proofs:all];
 }
 
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
           password:(NSString*)password {
-  [self authenticate:@"create" email:email password:password code:code key:nil];
+  [self authenticate:@"create"
+               email:email
+              proofs:@{@"password" : password, @"code" : code}];
 }
 
 - (void)login:(NSString*)email
      password:(NSString*)password
          code:(NSString*)code {
-  [self authenticate:@"login" email:email password:password code:code key:nil];
+  [self authenticate:@"login"
+               email:email
+              proofs:code ? @{@"password" : password, @"code" : code}
+                          : @{@"password" : password}];
 }
 
 - (void)wake:(NSNotification*)event {
@@ -771,34 +853,6 @@ class AccountNetworkObserver final
       self->_profiles.ApplyStores(owner, effects);
       Apply(facts, result);
       [self schedule];
-    });
-  });
-}
-
-- (void)devicesRemovingOthersWithPassword:(NSString*)password {
-  NSDictionary* record = _record;
-  TangentAccountSheet* sheet = self.sheet;
-  if (!_started || !record[@"session"]) {
-    [sheet showMessage:@"Devices"
-                detail:@"Connect to sync to check your devices."
-          allowSignOut:NO];
-    return;
-  }
-  NSUInteger generation = _generation;
-  dispatch_async(_queue, ^{
-    NSDictionary* result = Request(@{
-      @"op" : password ? @"revoke-others" : @"devices",
-      @"password" : password ?: NSNull.null,
-      @"email" : record[@"email"],
-      @"session" : record[@"session"]
-    });
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (generation != self->_generation || sheet != self.sheet)
-        return;
-      if (result[@"error"])
-        [sheet showMessage:@"Devices" detail:result[@"error"] allowSignOut:NO];
-      else
-        [sheet showDevices:result[@"devices"]];
     });
   });
 }

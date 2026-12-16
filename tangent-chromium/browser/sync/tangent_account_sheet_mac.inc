@@ -4,10 +4,12 @@
 #import <AppKit/AppKit.h>
 
 @protocol TangentAccountActions <NSObject>
-- (void)sendCode:(NSString*)email recovery:(BOOL)recovery;
+// One request to the account, as in sync/browser/src/account.rs. The reply comes
+// on the main thread, and only while the same window is open.
+- (void)perform:(NSDictionary*)request
+          reply:(void (^)(NSDictionary* result))reply;
 - (void)recover:(NSString*)email
-           code:(NSString*)code
-            key:(NSString*)key
+         proofs:(NSDictionary*)proofs
        password:(NSString*)password;
 - (void)enableSync:(NSString*)email
               code:(NSString*)code
@@ -15,7 +17,6 @@
 - (void)login:(NSString*)email
      password:(NSString*)password
          code:(NSString*)code;
-- (void)devicesRemovingOthersWithPassword:(NSString*)password;
 - (void)resolveDeletions:(NSString*)token undo:(BOOL)undo;
 - (void)updateCookies:(BOOL)enabled except:(NSString*)sites;
 - (void)signOut;
@@ -48,6 +49,46 @@ enum class AccountPart {
   Back = 8,
   Close = 11
 };
+
+// What the person calls a kind of data.
+NSString* AccountKind(NSString* kind) {
+  static NSDictionary* names = @{
+    @"item" : @"Bookmarks, folders and saved tabs",
+    @"profile" : @"Profiles",
+    @"space" : @"Spaces",
+    @"address" : @"Addresses",
+    @"form" : @"Contact suggestions",
+    @"extension" : @"Extensions",
+    @"extension-data" : @"Extension data",
+    @"word" : @"Dictionary words",
+    @"permission" : @"Site permissions",
+    @"setting" : @"Settings",
+    @"site-setting" : @"Site settings",
+    @"password" : @"Saved passwords",
+    @"card" : @"Payment cards",
+    @"iban" : @"Bank accounts",
+    @"search" : @"Search shortcuts"
+  };
+  return names[kind] ?: kind;
+}
+
+// `time` is in ms, or null.
+NSString* AccountDate(id time) {
+  if (![time isKindOfClass:NSNumber.class])
+    return nil;
+  NSDate* date =
+      [NSDate dateWithTimeIntervalSince1970:[time doubleValue] / 1000];
+  return [NSDateFormatter localizedStringFromDate:date
+                                        dateStyle:NSDateFormatterLongStyle
+                                        timeStyle:NSDateFormatterShortStyle];
+}
+
+NSString* AccountError(NSDictionary* result) {
+  NSString* until = AccountDate(result[@"until"]);
+  return until ? [NSString stringWithFormat:@"%@ Try again after %@.",
+                                            result[@"error"], until]
+               : result[@"error"];
+}
 
 bool AccountDark(NSAppearance* appearance) {
   return [[appearance bestMatchFromAppearancesWithNames:@[
@@ -152,11 +193,14 @@ void DrawControl(NSView* view,
 @end
 
 @interface TangentAccountButton : NSButton
+// Text only, for what isn't the main way on.
+@property(nonatomic) BOOL link;
 @end
 
 @implementation TangentAccountButton {
   BOOL _hover;
 }
+@synthesize link = _link;
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
@@ -180,10 +224,12 @@ void DrawControl(NSView* view,
 }
 - (void)drawRect:(NSRect)dirty {
   BOOL close = self.action == @selector(cancelOperation:);
-  BOOL link =
-      self.action == @selector(goBack:) || self.action == @selector(forgot:);
+  BOOL link = self.link;
   BOOL destructive = self.action == @selector(signOut:) ||
                      self.action == @selector(confirmSignOut:) ||
+                     self.action == @selector(erase:) ||
+                     self.action == @selector(confirmErase:) ||
+                     self.action == @selector(eraseByEmail:) ||
                      self.action == @selector(deleteEverywhere:);
   AccountPart part = close         ? AccountPart::Close
                      : link        ? AccountPart::Back
@@ -215,8 +261,8 @@ void DrawControl(NSView* view,
 }
 @end
 
-// The panel owns only the draft. The coordinator owns the one in-flight
-// activation, including the grant and the checked Keychain write.
+// The panel owns only the draft. The coordinator owns the session, the one
+// in-flight activation and the checked Keychain write.
 @interface TangentAccountSheet : NSPanel <NSTextFieldDelegate>
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab;
@@ -245,8 +291,17 @@ void DrawControl(NSView* view,
   NSString* _password;
   NSString* _preview;
   BOOL _recovering;
-  NSString* _keyDraft;
+  // What `perform` gets at the end of a few pages, with what was typed so far.
+  NSMutableDictionary* _draft;
+  // Changes with every page, so that a late reply can't fill another one.
+  NSUInteger _page;
+  NSArray* _devices;
   NSButton* _forgot;
+  NSButton* _others;
+  NSPopUpButton* _choice;
+  NSDatePicker* _moment;
+  NSMutableArray<NSButton*>* _kinds;
+  NSMutableArray<NSTextField*>* _fields;
   NSTextField* _first;
   NSTextField* _confirm;
   NSTextField* _error;
@@ -284,13 +339,14 @@ void DrawControl(NSView* view,
 }
 
 - (void)clearDraft {
+  ++_page;
   [self makeFirstResponder:nil];
-  _first.stringValue = @"";
-  _confirm.stringValue = @"";
+  for (NSTextField* field in _fields)
+    field.stringValue = @"";
   _code = nil;
   _password = nil;
   _preview = nil;
-  _keyDraft = nil;
+  _draft = nil;
   _recovering = NO;
 }
 
@@ -329,17 +385,49 @@ void DrawControl(NSView* view,
   return button;
 }
 
+- (NSButton*)link:(NSString*)title action:(SEL)action {
+  TangentAccountButton* button = (TangentAccountButton*)[self
+      button:title
+      action:action
+        rect:NSMakeRect(kInset, _y, kColumn, 30)];
+  button.link = YES;
+  _y += 30;
+  return button;
+}
+
+// One of a list of choices.
+- (void)option:(NSString*)title action:(SEL)action {
+  [self button:title action:action rect:NSMakeRect(kInset, _y, kColumn, 40)];
+  _y += 50;
+}
+
+- (NSButton*)check:(NSString*)title on:(BOOL)on action:(SEL)action {
+  NSButton* check = [NSButton checkboxWithTitle:title
+                                         target:self
+                                         action:action];
+  check.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+  check.frame = NSMakeRect(kInset, _y, kColumn, 24);
+  [self.contentView addSubview:check];
+  _y += 28;
+  return check;
+}
+
 - (void)start:(NSString*)title detail:(NSString*)detail {
+  ++_page;
   [self makeFirstResponder:nil];
-  _first.stringValue = @"";
-  _confirm.stringValue = @"";
+  for (NSTextField* field in _fields)
+    field.stringValue = @"";
+  _fields = [NSMutableArray array];
   _committing = NO;
   _showingStatus = NO;
   self.defaultButtonCell = nil;
   self.initialFirstResponder = nil;
   self.contentView.subviews = @[];
   _first = _confirm = _error = nil;
-  _back = _forgot = nil;
+  _back = _forgot = _others = nil;
+  _choice = nil;
+  _moment = nil;
+  _kinds = nil;
   self.title = title;
   _closeButton = [self button:@"Close"
                        action:@selector(cancelOperation:)
@@ -372,13 +460,13 @@ void DrawControl(NSView* view,
   field.cell.wraps = NO;
   field.frame = NSMakeRect(11, 10, kColumn - 24, 20);
   [box addSubview:field];
+  [_fields addObject:field];
   _y += 42;
   return field;
 }
 
 - (void)updateFocus {
-  for (NSTextField* field in _confirm ? @[ _first, _confirm ]
-                                      : (_first ? @[ _first ] : @[])) {
+  for (NSTextField* field in _fields) {
     TangentAccountWell* box = (TangentAccountWell*)field.superview;
     box.focused = field.currentEditor != nil;
     box.needsDisplay = YES;
@@ -389,8 +477,8 @@ void DrawControl(NSView* view,
   _error.stringValue = @"";
 }
 
-// The field editor handles Tab, paste and system input methods. Return
-// advances the form, except in the first of the two passphrase fields.
+// The field editor handles Tab, paste and system input methods. Return goes to
+// the next field, and after the last one it advances the form.
 - (BOOL)control:(NSControl*)control
                textView:(NSTextView*)editor
     doCommandBySelector:(SEL)command {
@@ -400,8 +488,8 @@ void DrawControl(NSView* view,
   }
   if (command != @selector(insertNewline:))
     return NO;
-  if (_confirm && control == _first)
-    [self makeFirstResponder:_confirm];
+  if (control != _fields.lastObject && [_fields containsObject:(id)control])
+    [self makeFirstResponder:_fields[[_fields indexOfObject:(id)control] + 1]];
   else if (_primary.enabled)
     [_primary performClick:control];
   return YES;
@@ -415,18 +503,16 @@ void DrawControl(NSView* view,
 
 - (void)finish:(NSString*)title action:(SEL)action back:(NSString*)back {
   if (_first) {
-    NSInteger step = action == @selector(send:)
-                         ? 1
-                         : (action == @selector(login:) ||
-                                    (action == @selector(next:) && !_password)
-                                ? 2
-                                : 3);
-    NSString* label = (action == @selector(removeOthers:) ||
-                       action == @selector(saveCookies:))
-                          ? @""
-                      : _recovering
-                          ? @"Reset"
-                          : [NSString stringWithFormat:@"%ld of 3", (long)step];
+    NSInteger step = action == @selector(send:)                     ? 1
+                     : action == @selector(login:)                  ? 2
+                     : action == @selector(next:) && !_password     ? 2
+                     : action == @selector(next:) ||
+                             action == @selector(enable:)           ? 3
+                                                                    : 0;
+    NSString* label =
+        _recovering ? @"Reset"
+        : step      ? [NSString stringWithFormat:@"%ld of 3", (long)step]
+                    : @"";
     NSTextField* progress = [NSTextField labelWithString:label];
     progress.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
     progress.alignment = NSTextAlignmentRight;
@@ -447,10 +533,7 @@ void DrawControl(NSView* view,
   _y += 44;
   if (back) {
     _y += 8;
-    _back = [self button:back
-                  action:@selector(goBack:)
-                    rect:NSMakeRect(kInset, _y, kColumn, 30)];
-    _y += 30;
+    _back = [self link:back action:@selector(goBack:)];
   }
   [self setContentSize:NSMakeSize(kSheetWidth, _y + (back ? 17 : 28))];
   self.initialFirstResponder = _first ?: (NSView*)_primary;
@@ -458,15 +541,55 @@ void DrawControl(NSView* view,
   [self makeFirstResponder:self.initialFirstResponder];
 }
 
+// Sends `request`. The page waits for the answer, and shows it if it's an
+// error. `then` gets any other.
+- (void)ask:(NSDictionary*)request then:(void (^)(NSDictionary*))then {
+  NSUInteger page = _page;
+  NSString* title = _primary.title;
+  NSMutableArray<NSControl*>* controls = [_fields mutableCopy];
+  for (NSView* view in self.contentView.subviews) {
+    if ([view isKindOfClass:NSControl.class] &&
+        ((NSControl*)view).enabled && view != _closeButton)
+      [controls addObject:(NSControl*)view];
+  }
+  for (NSControl* control in controls)
+    control.enabled = NO;
+  _error.stringValue = @"";
+  // Encrypting everything again can take minutes.
+  BOOL long_one = [request[@"op"] isEqual:@"new-key"];
+  _primary.title = long_one ? @"Encrypting everything…" : @"One moment…";
+  // These answer with a key that's shown only once.
+  if (long_one || [request[@"op"] isEqual:@"new-recovery-key"]) {
+    _committing = YES;
+    _closeButton.enabled = NO;
+  }
+  __weak TangentAccountSheet* weak = self;
+  [_actions perform:request
+              reply:^(NSDictionary* result) {
+                TangentAccountSheet* sheet = weak;
+                if (!sheet || sheet->_page != page)
+                  return;
+                for (NSControl* control in controls)
+                  control.enabled = YES;
+                sheet->_committing = NO;
+                sheet->_closeButton.enabled = YES;
+                sheet->_primary.title = title;
+                if (!result[@"error"])
+                  then(result);
+                else if (sheet->_error)
+                  [sheet showError:AccountError(result)];
+                else
+                  [sheet showMessage:sheet.title
+                              detail:AccountError(result)
+                        allowSignOut:NO];
+              }];
+}
+
 - (void)cookieSwitch {
-  NSButton* check =
-      [NSButton checkboxWithTitle:@"Sync cookies to stay signed in"
-                           target:self
-                           action:@selector(toggleCookies:)];
-  check.state = self.cookies ? NSControlStateValueOn : NSControlStateValueOff;
-  check.frame = NSMakeRect(kInset, _y, kColumn, 24);
-  [self.contentView addSubview:check];
-  _y += 34;
+  [self check:@"Sync cookies to stay signed in"
+           on:self.cookies
+       action:@selector(toggleCookies:)];
+  _y += 6;
 }
 
 - (void)toggleCookies:(NSButton*)button {
@@ -528,19 +651,19 @@ void DrawControl(NSView* view,
     return;
   [self start:@"Sign in" detail:_email];
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
-  _forgot = [self button:@"Forgot password?"
-                  action:@selector(forgot:)
-                    rect:NSMakeRect(kInset, _y + 4, kColumn, 30)];
-  _y += 36;
+  _y += 4;
+  _forgot = [self link:@"Forgot password?" action:@selector(forgot:)];
+  [self link:@"Sign out devices, or start over"
+      action:@selector(withoutPassword:)];
   [self finish:@"Sign in" action:@selector(login:) back:@"Back"];
 }
 
 - (void)forgot:(id)sender {
-  [self clearDraft];
-  _recovering = YES;
-  _primary.enabled = _back.enabled = _forgot.enabled = NO;
-  _primary.title = @"Sending…";
-  [_actions sendCode:_email recovery:YES];
+  [self ask:@{@"op" : @"code", @"for" : @"recover", @"email" : _email}
+       then:^(NSDictionary*) {
+         self->_recovering = YES;
+         [self showCode:nil];
+       }];
 }
 
 - (void)login:(id)sender {
@@ -556,14 +679,24 @@ void DrawControl(NSView* view,
 }
 
 - (void)showCode:(NSString*)preview {
-  _code = _keyDraft = nil;
+  _code = nil;
+  _draft = nil;
   _preview = _lab ? [preview copy] : nil;
+  NSString* detail =
+      [NSString stringWithFormat:
+                    @"We sent a code to %@. Enter it within the time shown in "
+                    @"the email.",
+                    _email];
+  // The other ways of section 6.2 that don't need the person's email.
+  if (_recovering)
+    detail = [detail
+        stringByAppendingString:
+            @"\n\nCan’t open it? If someone changed your password this week, "
+            @"enter the old one instead. If this Mac was signed in before, "
+            @"leave this empty."];
   [self start:_preview ? @"Enter the test code" : @"Check your email"
        detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
-                       : [NSString stringWithFormat:
-                                       @"We sent a code to %@. Enter it within "
-                                       @"the time shown in the email.",
-                                       _email]];
+                       : detail];
   _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
@@ -600,24 +733,14 @@ void DrawControl(NSView* view,
   [self start:title detail:detail];
   _showingStatus = allow;
   if (allow) {
-    if (self.deletions) {
-      [self button:@"Review deletions…"
-            action:@selector(reviewDeletions:)
-              rect:NSMakeRect(kInset, _y, kColumn, 40)];
-      _y += 50;
-    }
-    [self button:@"Passwords, payments and cookies…"
-          action:@selector(manageCookies:)
-            rect:NSMakeRect(kInset, _y, kColumn, 40)];
-    _y += 50;
-    [self button:@"Devices and open tabs"
-          action:@selector(devices:)
-            rect:NSMakeRect(kInset, _y, kColumn, 40)];
-    _y += 50;
-    [self button:@"Sign out of this Mac"
-          action:@selector(signOut:)
-            rect:NSMakeRect(kInset, _y, kColumn, 40)];
-    _y += 50;
+    if (self.deletions)
+      [self option:@"Review deletions…" action:@selector(reviewDeletions:)];
+    [self option:@"Passwords, payments and cookies…"
+          action:@selector(manageCookies:)];
+    [self option:@"Devices and open tabs" action:@selector(devices:)];
+    [self option:@"Bring back earlier data…" action:@selector(past:)];
+    [self option:@"Password and account…" action:@selector(account:)];
+    [self option:@"Sign out of this Mac" action:@selector(signOut:)];
   }
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
@@ -643,38 +766,15 @@ void DrawControl(NSView* view,
        detail:
            @"These changes were made on this Mac. Uploads will stay "
            @"paused if you decide later."];
-  NSDictionary* labels = @{
-    @"item" : @"Bookmarks, folders and saved tabs",
-    @"profile" : @"Profiles",
-    @"space" : @"Spaces",
-    @"address" : @"Addresses",
-    @"form" : @"Contact suggestions",
-    @"extension" : @"Extensions",
-    @"extension-data" : @"Extension data",
-    @"word" : @"Dictionary words",
-    @"permission" : @"Site permissions",
-    @"setting" : @"Settings",
-    @"site-setting" : @"Site settings",
-    @"password" : @"Saved passwords",
-    @"card" : @"Payment cards",
-    @"iban" : @"Bank accounts",
-    @"search" : @"Search shortcuts"
-  };
   NSMutableString* text = [NSMutableString string];
   for (NSDictionary* count in self.deletions[@"counts"]) {
     NSString* kind = count[@"kind"];
-    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n", labels[kind] ?: kind,
+    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n", AccountKind(kind),
                        count[@"deleting"], count[@"left"]];
   }
   [self showList:text];
-  [self button:@"Bring them back"
-        action:@selector(restoreDeletions:)
-          rect:NSMakeRect(kInset, _y, kColumn, 40)];
-  _y += 50;
-  [self button:@"Delete on all devices"
-        action:@selector(deleteEverywhere:)
-          rect:NSMakeRect(kInset, _y, kColumn, 40)];
-  _y += 50;
+  [self option:@"Bring them back" action:@selector(restoreDeletions:)];
+  [self option:@"Delete on all devices" action:@selector(deleteEverywhere:)];
   [self finish:@"Decide later" action:@selector(done:) back:nil];
 }
 
@@ -701,10 +801,14 @@ void DrawControl(NSView* view,
   [self showMessage:@"Devices"
              detail:@"Checking signed-in devices…"
        allowSignOut:NO];
-  [_actions devicesRemovingOthersWithPassword:nil];
+  [self ask:@{@"op" : @"devices"}
+       then:^(NSDictionary* result) {
+         [self showDevices:result[@"devices"]];
+       }];
 }
 
 - (void)showDevices:(NSArray*)devices {
+  _devices = devices;
   [self start:@"Devices" detail:@"Signed-in devices and their open tabs"];
   NSMutableString* text = [NSMutableString string];
   for (NSDictionary* device in devices) {
@@ -716,35 +820,493 @@ void DrawControl(NSView* view,
     [text appendString:@"\n"];
   }
   [self showList:text];
-  if (devices.count > 1) {
-    [self button:@"Sign out other devices…"
-          action:@selector(confirmOthers:)
-            rect:NSMakeRect(kInset, _y, kColumn, 40)];
-    _y += 50;
-  }
+  if (devices.count > 1)
+    [self option:@"Sign out another device…" action:@selector(confirmOthers:)];
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
 
 - (void)confirmOthers:(id)sender {
-  [self start:@"Sign out other devices?"
+  [self start:@"Sign out another device"
        detail:
-           @"Enter your password to keep only this Mac signed in. Local data "
-           @"on other devices will remain."];
+           @"It stops syncing and keeps the data it has. To keep whoever has it "
+           @"from signing in again, also change your password."];
+  _choice = [[NSPopUpButton alloc]
+      initWithFrame:NSMakeRect(kInset - 2, _y, kColumn + 4, 28)
+          pullsDown:NO];
+  _choice.accessibilityLabel = @"Device";
+  for (NSDictionary* device in _devices) {
+    if ([device[@"current"] boolValue])
+      continue;
+    // Two devices can have the same name, so no addItemWithTitle: here.
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:device[@"name"]
+                                                  action:nil
+                                           keyEquivalent:@""];
+    item.representedObject = device[@"id"];
+    [_choice.menu addItem:item];
+  }
+  if (_devices.count > 2) {
+    NSMenuItem* all = [[NSMenuItem alloc] initWithTitle:@"All other devices"
+                                                 action:nil
+                                          keyEquivalent:@""];
+    all.representedObject = @"others";
+    [_choice.menu addItem:all];
+  }
+  [self.contentView addSubview:_choice];
+  _y += 42;
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
-  [self finish:@"Sign out other devices"
-        action:@selector(removeOthers:)
-          back:@"Cancel"];
+  [self finish:@"Sign out" action:@selector(removeOthers:) back:@"Cancel"];
   _back.action = @selector(devices:);
 }
 
 - (void)removeOthers:(id)sender {
-  NSString* secret = [_first.stringValue copy];
-  if (!secret.length)
+  if (!_first.stringValue.length)
     return;
-  [self showMessage:@"Devices"
-             detail:@"Signing out other devices…"
+  [self ask:@{
+    @"op" : @"sign-out",
+    @"devices" : _choice.selectedItem.representedObject,
+    @"password" : _first.stringValue
+  }
+       then:^(NSDictionary*) {
+         [self devices:nil];
+       }];
+}
+
+// ---- The account ----
+
+- (void)account:(id)sender {
+  [self showMessage:@"Your account"
+             detail:@"Checking your account…"
        allowSignOut:NO];
-  [_actions devicesRemovingOthersWithPassword:secret];
+  [self ask:@{@"op" : @"account"}
+       then:^(NSDictionary* info) {
+         [self showAccount:info];
+       }];
+}
+
+- (void)showAccount:(NSDictionary*)info {
+  _email = info[@"email"];
+  NSMutableString* detail = [_email mutableCopy];
+  NSDictionary* request = info[@"request"];
+  BOOL pending = [request isKindOfClass:NSDictionary.class];
+  if (pending) {
+    NSString* what =
+        [request[@"what"] isEqual:@"email"]
+            ? [NSString stringWithFormat:@"Your email address changes to %@",
+                                         request[@"email"]]
+            : @"Your recovery key changes";
+    [detail appendFormat:@"\n\n%@ on %@.", what,
+                         AccountDate(request[@"until"])];
+  }
+  NSString* erased = AccountDate(info[@"eraseAt"]);
+  if (erased)
+    [detail appendFormat:@"\n\nYour account will be erased on %@.", erased];
+  [self start:@"Your account" detail:detail];
+  if (pending || erased)
+    [self option:erased ? @"Keep my account" : @"Cancel this change"
+          action:@selector(keep:)];
+  [self option:@"Change password…" action:@selector(changePassword:)];
+  [self option:@"Change email address…" action:@selector(changeEmail:)];
+  [self option:@"New recovery key…" action:@selector(newRecoveryKey:)];
+  [self option:@"New encryption key…" action:@selector(newKey:)];
+  [self option:@"Erase account…" action:@selector(erase:)];
+  [self finish:@"Done" action:@selector(done:) back:nil];
+}
+
+- (void)keep:(id)sender {
+  [self ask:@{@"op" : @"keep"}
+       then:^(NSDictionary*) {
+         [self account:nil];
+       }];
+}
+
+// The last two fields of a page are a new password, typed twice.
+- (NSString*)newPassword {
+  NSString* password = _fields[_fields.count - 2].stringValue;
+  NSString* again = _fields.lastObject.stringValue;
+  if (password.length < 15 || password.length > 1024) {
+    [self showError:@"Use between 15 and 1,024 characters."];
+    return nil;
+  }
+  if (![password isEqual:again]) {
+    [self showError:@"The passwords don’t match. Try again."];
+    [self makeFirstResponder:_fields.lastObject];
+    return nil;
+  }
+  return [password copy];
+}
+
+- (void)newPasswordFields {
+  _y += 13;
+  [self field:@"New password" placeholder:@"At least 15 characters" secure:YES];
+  _y += 13;
+  [self field:@"Confirm new password" placeholder:@"Enter it again" secure:YES];
+  _y += 14;
+}
+
+- (void)changePassword:(id)sender {
+  [self start:@"Change password" detail:_email];
+  _first = [self field:@"Current password"
+           placeholder:@"Account password"
+                secure:YES];
+  [self newPasswordFields];
+  _others = [self check:@"Sign out my other devices" on:NO action:nil];
+  _forgot = [self link:@"Forgot password?" action:@selector(resetHere:)];
+  [self finish:@"Change password" action:@selector(savePassword:) back:@"Back"];
+  _back.action = @selector(account:);
+}
+
+- (void)savePassword:(id)sender {
+  NSString* password = [self newPassword];
+  if (!password)
+    return;
+  [self ask:@{
+    @"op" : @"change-password",
+    @"password" : _first.stringValue,
+    @"new" : password,
+    @"others" : @(_others.state == NSControlStateValueOn)
+  }
+       then:^(NSDictionary*) {
+         [self showMessage:@"Password changed"
+                    detail:@"Use the new one the next time you sign in."
+              allowSignOut:NO];
+       }];
+}
+
+// A signed-in device is one of the two proofs, so a code or the recovery key
+// is enough.
+- (void)resetHere:(id)sender {
+  [self continueWith:@{@"op" : @"recover"} code:@"recover"];
+}
+
+- (void)changeEmail:(id)sender {
+  [self start:@"Change email address" detail:_email];
+  _first = [self field:@"New email address"
+           placeholder:@"you@example.com"
+                secure:NO];
+  _y += 13;
+  [self field:@"Password" placeholder:@"Account password" secure:YES];
+  [self finish:@"Continue" action:@selector(sendNewAddress:) back:@"Back"];
+  _back.action = @selector(account:);
+}
+
+- (void)sendNewAddress:(id)sender {
+  NSString* address = [self readAddress];
+  if (!address)
+    return;
+  NSDictionary* draft = @{
+    @"op" : @"change-email",
+    @"new" : address,
+    @"password" : _fields.lastObject.stringValue
+  };
+  [self ask:@{@"op" : @"code", @"for" : @"new-address", @"email" : address}
+       then:^(NSDictionary*) {
+         [self continueWith:draft code:@"account"];
+       }];
+}
+
+- (void)newRecoveryKey:(id)sender {
+  [self start:@"New recovery key"
+       detail:
+           @"For when you lost the one you have, or someone may have seen it. "
+           @"The old key stops working."];
+  _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
+  [self finish:@"Continue" action:@selector(sendForKey:) back:@"Back"];
+  _back.action = @selector(account:);
+}
+
+- (void)sendForKey:(id)sender {
+  if (_first.stringValue.length)
+    [self continueWith:@{
+      @"op" : @"new-recovery-key",
+      @"password" : _first.stringValue
+    }
+                  code:@"account"];
+}
+
+- (void)newKey:(id)sender {
+  [self start:@"New encryption key"
+       detail:
+           @"Only needed if someone may have copied the data on one of your "
+           @"devices. Everything is encrypted again, and your other devices "
+           @"are signed out."];
+  _first = [self field:@"Current password"
+           placeholder:@"Account password"
+                secure:YES];
+  [self newPasswordFields];
+  [self finish:@"Continue" action:@selector(sendForNewKey:) back:@"Back"];
+  _back.action = @selector(account:);
+}
+
+- (void)sendForNewKey:(id)sender {
+  NSString* password = [self newPassword];
+  if (password)
+    [self continueWith:@{
+      @"op" : @"new-key",
+      @"password" : _first.stringValue,
+      @"new" : password
+    }
+                  code:@"account"];
+}
+
+// Sends a code to the account's address, then asks for that or the recovery key.
+- (void)continueWith:(NSDictionary*)draft code:(NSString*)purpose {
+  [self ask:@{@"op" : @"code", @"for" : purpose, @"email" : _email}
+       then:^(NSDictionary*) {
+         [self showProof:draft];
+       }];
+}
+
+- (void)showProof:(NSDictionary*)draft {
+  NSString* op = draft[@"op"];
+  BOOL reset = [op isEqual:@"recover"];
+  // Without this proof, these two happen after 7 days.
+  BOOL canWait =
+      [op isEqual:@"change-email"] || [op isEqual:@"new-recovery-key"];
+  [self start:@"Check your email"
+       detail:[NSString
+                  stringWithFormat:
+                      @"Enter the code we sent to %@, or your recovery key.%@",
+                      _email,
+                      canWait ? @" If you have neither, leave it empty. The "
+                                @"change then takes 7 days."
+                              : @""]];
+  _draft = [draft mutableCopy];
+  _recovering = reset;
+  _first = [self field:@"Code or recovery key" placeholder:@"" secure:YES];
+  if ([op isEqual:@"change-email"]) {
+    _y += 13;
+    [self field:[@"Code sent to " stringByAppendingString:draft[@"new"]]
+        placeholder:@"6 digits"
+             secure:YES];
+  }
+  [self finish:@"Continue" action:@selector(sendProof:) back:@"Cancel"];
+  _back.action = @selector(account:);
+}
+
+- (void)sendProof:(id)sender {
+  NSMutableDictionary* draft = _draft;
+  NSString* op = draft[@"op"];
+  draft[@"proof"] = _first.stringValue;
+  if ([op isEqual:@"recover"]) {
+    if (_first.stringValue.length)
+      [self showPassword];
+    return;
+  }
+  if (_fields.count > 1)
+    draft[@"newCode"] = _fields.lastObject.stringValue;
+  [self ask:draft
+       then:^(NSDictionary* result) {
+         NSString* until = AccountDate(result[@"until"]);
+         NSString* key = result[@"recovery"];
+         if (key) {
+           [self showMessage:@"Save your new recovery key"
+                      detail:[NSString
+                                 stringWithFormat:
+                                     @"Keep this key somewhere safe. %@\n\n%@",
+                                     until
+                                         ? [NSString
+                                               stringWithFormat:
+                                                   @"It works from %@. Keep "
+                                                   @"the old one until then.",
+                                                   until]
+                                         : @"The old one no longer works.",
+                                     key]
+                allowSignOut:NO];
+           return;
+         }
+         NSString* address = draft[@"new"];
+         [self showMessage:@"Change email address"
+                    detail:until
+                               ? [NSString
+                                     stringWithFormat:
+                                         @"Your address changes to %@ on %@. "
+                                         @"You can cancel this on any device "
+                                         @"that’s signed in.",
+                                         address, until]
+                               : [NSString stringWithFormat:
+                                               @"Your address is now %@.",
+                                               address]
+              allowSignOut:NO];
+       }];
+}
+
+- (void)erase:(id)sender {
+  [self start:@"Erase account?"
+       detail:
+           @"Your account and the copy of your data in it are erased after 7 "
+           @"days. Until then you can change your mind here. Your devices keep "
+           @"the data they have."];
+  _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
+  [self finish:@"Erase account" action:@selector(confirmErase:) back:@"Cancel"];
+  _back.action = @selector(account:);
+}
+
+- (void)confirmErase:(id)sender {
+  if (_first.stringValue.length)
+    [self ask:@{@"op" : @"erase", @"password" : _first.stringValue}
+         then:^(NSDictionary*) {
+           [self account:nil];
+         }];
+}
+
+// ---- Without the password or a signed-in device ----
+
+- (void)withoutPassword:(id)sender {
+  [self ask:@{@"op" : @"code", @"for" : @"account", @"email" : _email}
+       then:^(NSDictionary*) {
+         [self start:@"Check your email"
+              detail:[NSString
+                         stringWithFormat:
+                             @"Enter the code we sent to %@. You can sign out "
+                             @"all your devices, or erase the account to start "
+                             @"over with the same address.\n\nErasing takes 7 "
+                             @"days. Signing in stops it.",
+                             self->_email]];
+         self->_first = [self field:@"Code"
+                        placeholder:@"6 digits"
+                             secure:YES];
+         self->_y += 14;
+         [self option:@"Erase account" action:@selector(eraseByEmail:)];
+         [self finish:@"Sign out all devices"
+               action:@selector(signOutByEmail:)
+                 back:@"Back"];
+       }];
+}
+
+- (void)signOutByEmail:(id)sender {
+  if (_first.stringValue.length)
+    [self ask:@{
+      @"op" : @"sign-out",
+      @"devices" : @"all",
+      @"email" : _email,
+      @"proof" : _first.stringValue
+    }
+         then:^(NSDictionary*) {
+           [self showMessage:@"Signed out"
+                      detail:@"All your devices are signed out. They keep the "
+                             @"data they have."
+                allowSignOut:NO];
+         }];
+}
+
+- (void)eraseByEmail:(id)sender {
+  if (_first.stringValue.length)
+    [self ask:@{
+      @"op" : @"erase",
+      @"email" : _email,
+      @"proof" : _first.stringValue
+    }
+         then:^(NSDictionary* result) {
+           [self showMessage:@"Erase account"
+                      detail:[NSString
+                                 stringWithFormat:
+                                     @"Your account will be erased on %@, and "
+                                     @"your devices are signed out. Sign in "
+                                     @"before then to keep it.",
+                                     AccountDate(result[@"until"])]
+                allowSignOut:NO];
+         }];
+}
+
+// ---- Earlier data ----
+
+- (void)past:(id)sender {
+  [self showMessage:@"Bring back earlier data"
+             detail:@"Downloading the last 30 days…"
+       allowSignOut:NO];
+  [self ask:@{@"op" : @"history"}
+       then:^(NSDictionary* result) {
+         [self showPast:result];
+       }];
+}
+
+- (void)showPast:(NSDictionary*)result {
+  [self start:@"Bring back earlier data"
+       detail:
+           @"Pick a moment before something went missing or was changed. You "
+           @"then choose what to bring back. Nothing is deleted."];
+  _moment =
+      [[NSDatePicker alloc] initWithFrame:NSMakeRect(kInset, _y, kColumn, 28)];
+  _moment.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
+  _moment.datePickerElements =
+      NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute;
+  _moment.accessibilityLabel = @"Moment";
+  NSDate* since = [NSDate
+      dateWithTimeIntervalSince1970:[result[@"since"] doubleValue] / 1000];
+  _moment.minDate = since;
+  _moment.maxDate = NSDate.date;
+  _moment.dateValue =
+      [since laterDate:[NSDate dateWithTimeIntervalSinceNow:-3600]];
+  [self.contentView addSubview:_moment];
+  _y += 44;
+  [self option:@"Changes replaced by another device"
+        action:@selector(replaced:)];
+  [self finish:@"Show what changed" action:@selector(compare:) back:@"Cancel"];
+  _back.action = @selector(done:);
+}
+
+- (void)compare:(id)sender {
+  long long moment = _moment.dateValue.timeIntervalSince1970 * 1000;
+  [self ask:@{@"op" : @"compare", @"moment" : @(moment)}
+       then:^(NSDictionary* result) {
+         [self showFound:result[@"kinds"]];
+       }];
+}
+
+- (void)replaced:(id)sender {
+  [self ask:@{@"op" : @"replaced"}
+       then:^(NSDictionary* result) {
+         [self showFound:result[@"kinds"]];
+       }];
+}
+
+- (void)showFound:(NSArray*)kinds {
+  if (!kinds.count) {
+    [self showMessage:@"Bring back earlier data"
+               detail:@"There’s nothing to bring back."
+         allowSignOut:NO];
+    return;
+  }
+  [self start:@"What to bring back"
+       detail:@"What was deleted comes back, and what was changed goes back to "
+              @"how it was."];
+  NSMutableArray* boxes = [NSMutableArray array];
+  NSMutableString* names = [NSMutableString string];
+  for (NSDictionary* kind in kinds) {
+    NSString* title = AccountKind(kind[@"kind"]);
+    NSButton* box = [self
+         check:[NSString stringWithFormat:@"%@ (%@)", title, kind[@"count"]]
+            on:NO
+        action:nil];
+    box.identifier = kind[@"kind"];
+    [boxes addObject:box];
+    [names appendFormat:@"%@\n", title];
+    for (NSString* name in kind[@"names"]) {
+      if (name.length)
+        [names appendFormat:@"  %@\n", name];
+    }
+  }
+  _kinds = boxes;
+  _y += 8;
+  [self showList:names];
+  [self finish:@"Bring back" action:@selector(putBack:) back:@"Cancel"];
+  _back.action = @selector(done:);
+}
+
+- (void)putBack:(id)sender {
+  NSMutableArray* chosen = [NSMutableArray array];
+  for (NSButton* box in _kinds) {
+    if (box.state == NSControlStateValueOn)
+      [chosen addObject:box.identifier];
+  }
+  if (!chosen.count)
+    return;
+  [self ask:@{@"op" : @"put-back", @"kinds" : chosen}
+       then:^(NSDictionary*) {
+         [self showMessage:@"Bring back earlier data"
+                    detail:@"Done. It also appears on your other devices."
+              allowSignOut:NO];
+       }];
 }
 
 - (void)done:(id)sender {
@@ -752,74 +1314,94 @@ void DrawControl(NSView* view,
 }
 
 - (void)goBack:(id)sender {
-  if (_confirm)
+  if ([_draft[@"op"] isEqual:@"recover"])
+    [self account:sender];
+  else if (_confirm)
     [self showCode:_preview];
   else
     [self showEmail];
 }
 
 - (void)showError:(NSString*)message {
-  if (_recovering && _forgot) {
-    _recovering = NO;
-    _primary.enabled = _back.enabled = _forgot.enabled = YES;
-    _primary.title = @"Sign in";
-  }
-  if (_primary.action == @selector(send:)) {
-    _primary.enabled = YES;
-    _primary.title = @"Create account";
-    _back.enabled = YES;
-    _first.enabled = YES;
-  }
   if (_primary.action == @selector(saveCookies:))
     _primary.enabled = YES;
   _error.stringValue = message;
+  // There's room for one line. What's below moves down for more.
+  CGFloat bottom = NSMaxY(_error.frame);
+  CGFloat more =
+      ceil([_error sizeThatFits:NSMakeSize(kColumn, 1000)].height) -
+      NSHeight(_error.frame);
+  if (_error && more > 0) {
+    for (NSView* view in self.contentView.subviews) {
+      if (NSMinY(view.frame) >= bottom - 2)
+        [view setFrameOrigin:NSMakePoint(NSMinX(view.frame),
+                                         NSMinY(view.frame) + more)];
+    }
+    [_error setFrameSize:NSMakeSize(kColumn, NSHeight(_error.frame) + more)];
+    NSSize size = self.contentView.frame.size;
+    [self setContentSize:NSMakeSize(size.width, size.height + more)];
+  }
   [self makeFirstResponder:_first];
   NSAccessibilityPostNotification(_error,
                                   NSAccessibilityValueChangedNotification);
 }
 
-- (BOOL)readEmail {
-  _email = [_first.stringValue
+// The address in the first field, if it can be one.
+- (NSString*)readAddress {
+  NSString* address = [_first.stringValue
       stringByTrimmingCharactersInSet:NSCharacterSet
                                           .whitespaceAndNewlineCharacterSet];
-  NSArray* parts = [_email componentsSeparatedByString:@"@"];
+  NSArray* parts = [address componentsSeparatedByString:@"@"];
   if (parts.count != 2 || ![parts.firstObject length] ||
       ![parts.lastObject length] ||
-      [_email rangeOfCharacterFromSet:NSCharacterSet
-                                          .whitespaceAndNewlineCharacterSet]
+      [address rangeOfCharacterFromSet:NSCharacterSet
+                                           .whitespaceAndNewlineCharacterSet]
               .location != NSNotFound) {
     [self showError:@"Enter a valid email address."];
-    return NO;
+    return nil;
   }
-  return YES;
+  return address;
+}
+
+- (BOOL)readEmail {
+  NSString* address = [self readAddress];
+  if (address)
+    _email = address;
+  return address != nil;
 }
 
 - (void)send:(id)sender {
-  if (![self readEmail])
-    return;
-  _back.enabled = NO;
-  _error.stringValue = @"";
-  _first.enabled = NO;
-  _primary.enabled = NO;
-  _primary.title = @"Sending…";
-  [_actions sendCode:_email recovery:NO];
+  if ([self readEmail])
+    [self ask:@{@"op" : @"code", @"for" : @"sign-up", @"email" : _email}
+         then:^(NSDictionary*) {
+           [self showCode:nil];
+         }];
 }
 
 - (void)next:(id)sender {
   NSString* code = [_first.stringValue
       stringByTrimmingCharactersInSet:NSCharacterSet
                                           .whitespaceAndNewlineCharacterSet];
-  if (code.length != 6 ||
+  BOOL isCode =
+      code.length == 6 &&
       [code
           rangeOfCharacterFromSet:
               [NSCharacterSet characterSetWithCharactersInString:@"0123456789"]
                   .invertedSet]
-              .location != NSNotFound) {
+              .location == NSNotFound;
+  // Instead of the code, the page also accepts the old password or nothing.
+  BOOL other = _recovering && (!code.length || code.length >= 15);
+  if (!isCode && !other) {
     [self showError:@"Enter all six digits."];
     return;
   }
-  _code = [code copy];
+  _code = isCode ? [code copy] : nil;
   if (_recovering) {
+    _draft = [NSMutableDictionary dictionary];
+    if (isCode)
+      _draft[@"code"] = _code;
+    else if (code.length)
+      _draft[@"previous"] = [_first.stringValue copy];
     [self start:@"Use your recovery key"
          detail:@"Enter the key you saved when you created your account."];
     _first =
@@ -842,42 +1424,66 @@ void DrawControl(NSView* view,
     [self showError:@"Enter your recovery key."];
     return;
   }
-  _keyDraft = [_first.stringValue copy];
+  _draft[@"key"] = [_first.stringValue copy];
   [self showPassword];
 }
 
 - (void)enable:(id)sender {
-  NSString* secret = [_first.stringValue copy];
-  if (secret.length < 15 || secret.length > 1024) {
-    [self showError:@"Use between 15 and 1,024 characters."];
+  NSString* secret = [self newPassword];
+  if (!secret)
     return;
-  }
-  if (![secret isEqual:_confirm.stringValue]) {
-    [self showError:@"The passwords don’t match. Try again."];
-    [self makeFirstResponder:_confirm];
+  NSDictionary* proofs = _draft;
+  if ([proofs[@"op"] isEqual:@"recover"]) {
+    NSMutableDictionary* request = [proofs mutableCopy];
+    request[@"new"] = secret;
+    [self ask:request
+         then:^(NSDictionary*) {
+           [self showMessage:@"Password reset"
+                      detail:@"Your other devices are signed out. Sign in there "
+                             @"with the new password."
+                allowSignOut:NO];
+         }];
     return;
   }
   _committing = YES;
   _primary.enabled = _closeButton.enabled = _back.enabled = NO;
-  _primary.title = @"Turning on sync…";
+  _primary.title = proofs ? @"Resetting…" : @"Turning on sync…";
   NSString* code = _code;
-  NSString* key = _keyDraft;
   [self clearDraft];
   _first.enabled = _confirm.enabled = NO;
-  if (key)
-    [_actions recover:_email code:code key:key password:secret];
+  if (proofs)
+    [_actions recover:_email proofs:proofs password:secret];
   else
     [_actions enableSync:_email code:code password:secret];
 }
 
 - (void)signOut:(id)sender {
-  [self start:@"Sign out of this Mac?"
-       detail:
-           @"Sync will stop. Your local data will stay on this Mac."];
-  [self button:@"Sign out"
-        action:@selector(confirmSignOut:)
-          rect:NSMakeRect(kInset, _y, kColumn, 40)];
-  _y += 50;
+  [self signOutWithUnsent:0];
+  NSUInteger page = _page;
+  __weak TangentAccountSheet* weak = self;
+  [_actions perform:@{@"op" : @"unsent"}
+              reply:^(NSDictionary* result) {
+                TangentAccountSheet* sheet = weak;
+                if (sheet && sheet->_page == page && [result[@"count"] longLongValue])
+                  [sheet signOutWithUnsent:[result[@"count"] longLongValue]];
+              }];
+}
+
+- (void)signOutWithUnsent:(long long)count {
+  NSString* detail =
+      @"Sync will stop. Your local data will stay on this Mac.";
+  if (count) {
+    detail = [detail
+        stringByAppendingFormat:
+            @"\n\n%@ sent yet, so your other devices don’t have %@. Stay "
+            @"online for a moment to send %@ first.",
+            count == 1 ? @"One change hasn’t been"
+                       : [NSString stringWithFormat:@"%lld changes haven’t been",
+                                                    count],
+            count == 1 ? @"it" : @"them", count == 1 ? @"it" : @"them"];
+  }
+  [self start:@"Sign out of this Mac?" detail:detail];
+  [self option:@"Sign out" action:@selector(confirmSignOut:)];
   [self finish:@"Cancel" action:@selector(done:) back:nil];
 }
 

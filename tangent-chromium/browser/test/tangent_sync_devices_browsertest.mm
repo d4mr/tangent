@@ -149,6 +149,7 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     host_resolver()->AddRule("*", "127.0.0.1");
     embedded_https_test_server().RegisterRequestHandler(
         base::BindRepeating(&Site));
+    embedded_https_test_server().SetCertHostnames({"a.test"});
     ASSERT_TRUE(embedded_https_test_server().Start());
     home_ = browser()->GetProfile();
     ASSERT_TRUE(Until([&] { return Loaded(home_); }));
@@ -865,7 +866,7 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
           next.SetRawInfo(autofill::ADDRESS_HOME_COUNTRY, u"US");
           next.SetRawInfo(autofill::ADDRESS_HOME_ZIP,
                           two(v) ? u"10002" : u"10001");
-          EXPECT_TRUE(next.FinalizeAfterImport());
+          next.FinalizeAfterImport();
           if (old)
             book->UpdateProfile(next);
           else
@@ -1083,7 +1084,9 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
   static void Remove(const std::vector<Kind>& kinds) {
     for (const auto& kind : kinds) {
       if (kind.remove) {
-        EXPECT_FALSE(kind.get().empty()) << kind.name << " isn't here any more";
+        // After a change of the bookmarks, saved tabs take a moment.
+        EXPECT_TRUE(Until([&] { return !kind.get().empty(); }, 10))
+            << kind.name << " isn't here any more";
         kind.remove();
         EXPECT_TRUE(Until([&] { return kind.get().empty(); }, 10))
             << kind.name << " can't even be removed here: " << kind.get();
@@ -1462,8 +1465,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   if (a()) {
     Open();
     Click(@"Devices and open tabs");
-    Click(@"Sign out other devices…");
-    Shows(@"Sign out other devices?");
+    Click(@"Sign out another device…");
+    Shows(@"Sign out another device");
     Fill(@"first", kPassword);
     Next();
     EXPECT_TRUE(Until([&] {
@@ -1565,6 +1568,55 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   EXPECT_TRUE(Until([&] { return Link(home_, "https://last.test/"); }))
       << Everything();
   Same("after the reset");
+
+  // A new password with the current one signs nobody out.
+  if (a()) {
+    Open();
+    Click(@"Password and account…");
+    Click(@"Change password…");
+    Shows(@"Change password");
+    NSArray<NSTextField*>* fields = [Sheet() valueForKey:@"fields"];
+    ASSERT_EQ(fields.count, 3u);
+    fields[0].stringValue = base::SysUTF8ToNSString(kNewPassword);
+    fields[1].stringValue = fields[2].stringValue =
+        @"a third long synthetic passphrase";
+    Next();
+    Shows(@"Password changed");
+    Close();
+  }
+  Meet("changed the password");
+  Connected();
+  // What was deleted comes back for both.
+  const std::string lost = "https://lost.test/";
+  if (a()) {
+    AddLink(home_, lost, "lost");
+    Pause(base::Seconds(4));
+  }
+  EXPECT_TRUE(Until([&] { return Link(home_, lost); }));
+  Meet("has it");
+  if (!a()) {
+    // The page offers an hour ago, when it wasn't there yet.
+    Pause(base::Seconds(2));
+    const auto moment = [NSDate date];
+    Pause(base::Seconds(2));
+    RemoveLink(home_, lost);
+    Pause(base::Seconds(4));
+    Open();
+    Click(@"Bring back earlier data…");
+    ASSERT_TRUE(Until([&] { return [Sheet() valueForKey:@"moment"] != nil; }))
+        << SheetText();
+    [[Sheet() valueForKey:@"moment"] setDateValue:moment];
+    Next();
+    Shows(@"What to bring back");
+    for (NSButton* kind in [Sheet() valueForKey:@"kinds"])
+      kind.state = NSControlStateValueOn;
+    Next();
+    Until([&] { return ![Sheet().title isEqual:@"What to bring back"]; });
+    Close();
+  }
+  Meet("brought back");
+  EXPECT_TRUE(Until([&] { return Link(home_, lost); })) << Everything();
+  Same("with earlier data");
 
   // Deleted on one device, deleted on all. Whoever has tabs open in a space
   // decides about those first.

@@ -268,7 +268,7 @@ impl<'a> Account<'a> {
     }
 
     /// The part of `/v1/stores/switch` that replaces all secrets, for [`crate::Engine::replace_master_key`].
-    pub fn new_master_locks(&self, email: &str, proofs: &Proofs, new: &str, recovery: &RecoveryKey) -> Result<impl FnOnce(&Session) -> Value, Error> {
+    pub fn new_master_locks(&self, email: &str, proofs: &Proofs, new: &str, recovery: &RecoveryKey) -> Result<impl FnOnce(&Session) -> Value + Send + use<>, Error> {
         check_new_password(new).map_err(|_| Error::WrongProof)?;
         let (proofs, stretch, recovery) = (self.signed_in_proofs(email, proofs)?, Stretch::new(), recovery.clone());
         let way = Way::password(new, &stretch).map_err(|_| Error::WeakSettings)?;
