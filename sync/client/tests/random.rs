@@ -66,7 +66,11 @@ impl Story {
 
 /// A copied password also gets another user name.
 fn plain(value: &Value) -> Value {
-    value.get("n").map_or(value.clone(), |n| json!({"n": n}))
+    let mut value = value.clone();
+    if let Value::Object(fields) = &mut value {
+        fields.remove("user");
+    }
+    value
 }
 
 fn version(c: &Contents) -> (i64, Value) {
@@ -161,11 +165,12 @@ fn history(seed: u64) -> Result<(), String> {
                 let clock = || net.0.borrow().now + skew;
                 let ready = |m: &mut Mac| matches!(common::step(m.engine(), &net, &clock), Ok(Progress::Idle));
                 if (0..20).any(|_| ready(&mut mac)) {
-                    let own = [value + 1, value + 2];
+                    // A copy takes its name from the password and note (5.5).
+                    let own = [value + 1, value + 2].map(|v| json!({"password": v.to_string()}));
                     value += 2;
-                    let own = own.iter().enumerate().map(|(i, v)| (key(i), json!({"n": v}), 0)).collect();
-                    mac.engine().join(own, now).unwrap();
-                    story.joined.extend([value - 1, value].map(|v| (mac.number, json!({"n": v}))));
+                    let entries = own.iter().enumerate().map(|(i, v)| (key(i), v.clone(), 0)).collect();
+                    mac.engine().join(entries, now).unwrap();
+                    story.joined.extend(own.map(|v| (mac.number, v)));
                 }
                 macs.push(mac);
             }
