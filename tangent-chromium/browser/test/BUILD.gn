@@ -48,6 +48,7 @@ source_set("browser_tests") {
     "tangent_profiles_browsertest.mm",
     "tangent_projection_browsertest.mm",
     "tangent_surfaces_browsertest.mm",
+    "tangent_sync_devices_browsertest.mm",
     "tangent_ublock_browsertest.mm",
     "tangent_workspace_presentation_browsertest.mm",
     "workspace_presentation_test.h",

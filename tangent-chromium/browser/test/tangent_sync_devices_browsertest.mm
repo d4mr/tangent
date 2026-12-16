@@ -1,0 +1,1491 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+//
+// Two browsers that share an account, each a process of its own with a profile
+// directory of its own. scripts/test-sync-devices.py starts both for every
+// round and keeps their directories in between, so each round is a restart.
+//
+// People's own way through it: the account sheet is filled in and its buttons
+// are pressed, the coordinator's own timer moves the data, and what arrived is
+// read from Chromium's stores, never from what sync says about them.
+
+#include <cmath>
+#include <functional>
+#include <set>
+
+#include "base/strings/string_split.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/threading/thread_restrictions.h"
+#include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_service.h"
+#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/webdata_services/web_data_service_factory.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
+#include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/common/form_field_data.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/webdata/common/web_data_results.h"
+#include "extensions/browser/api/storage/storage_area_namespace.h"
+#include "extensions/browser/api/storage/storage_frontend.h"
+#include "extensions/browser/extension_registrar.h"
+#include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/protected_stores_mac.h"
+#include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_settings_controller.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+
+namespace tangent::presentation_test {
+namespace {
+
+using bookmarks::BookmarkNode;
+constexpr auto kOther = bookmarks::metrics::BookmarkEditSource::kOther;
+constexpr char kSchool[] = "5a000000-0000-4000-8000-000000000001";
+constexpr char kOffice[] = "5a000000-0000-4000-8000-000000000002";
+constexpr char kWork[] = "5a000000-0000-4000-8000-000000000003";
+constexpr char kExtension[] = "abcdefghijklmnopabcdefghijklmnop";
+constexpr char kPassword[] = "a long synthetic test passphrase";
+constexpr char kNewPassword[] = "another long synthetic passphrase";
+NSString* const kRemote = @"Signed out remotely. Sign in again.";
+
+std::u16string Wide(const std::string& text) {
+  return base::UTF8ToUTF16(text);
+}
+std::string Narrow(std::u16string_view text) {
+  return base::UTF16ToUTF8(text);
+}
+base::Uuid Id(const std::string& text) {
+  return base::Uuid::ParseLowercase(text);
+}
+
+// Something that both devices can have. Every kind takes the same way: "one"
+// on one device, changed to "two" on the other one, removed on the first.
+struct Kind {
+  std::string name;
+  std::function<void(const std::string&)> put;
+  std::function<std::string()> get;  // empty: it isn't there
+  std::function<void()> remove;      // unset: it can't be removed
+  int patience = 45;
+};
+
+class Logins final : public password_manager::PasswordStoreConsumer {
+ public:
+  std::vector<password_manager::StoredCredential> Read(Profile* profile) {
+    base::RunLoop loop;
+    done_ = loop.QuitClosure();
+    Store(profile)->GetAllLogins(weak_.GetWeakPtr());
+    loop.Run();
+    return std::move(rows_);
+  }
+  static scoped_refptr<password_manager::PasswordStoreInterface> Store(
+      Profile* profile) {
+    return ProfilePasswordStoreFactory::GetForProfile(
+        profile, ServiceAccessType::EXPLICIT_ACCESS);
+  }
+
+ private:
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface*,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError> result)
+      override {
+    rows_ = result.has_value()
+                ? std::move(*result)
+                : std::vector<password_manager::StoredCredential>();
+    std::move(done_).Run();
+  }
+  std::vector<password_manager::StoredCredential> rows_;
+  base::OnceClosure done_;
+  base::WeakPtrFactory<Logins> weak_{this};
+};
+
+}  // namespace
+
+class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
+ protected:
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    root_ = command->GetSwitchValuePath("tangent-sync-test-dir");
+    role_ = command->GetSwitchValueASCII("tangent-sync-role");
+    email_ = base::SysUTF8ToNSString(
+        command->GetSwitchValueASCII("tangent-sync-email"));
+    ASSERT_TRUE(root_.IsAbsolute() && (role_ == "a" || role_ == "b"));
+    host_resolver()->AddRule("*", "127.0.0.1");
+    home_ = browser()->GetProfile();
+    ASSERT_TRUE(Until([&] { return Loaded(home_); }));
+  }
+
+  bool a() const { return role_ == "a"; }
+
+  // ---- Time, and the other device ----
+
+  static void Pause(base::TimeDelta time = base::Milliseconds(150)) {
+    base::RunLoop loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, loop.QuitClosure(), time);
+    loop.Run();
+  }
+
+  static bool Until(const std::function<bool()>& is, int seconds = 45) {
+    const auto end = base::TimeTicks::Now() + base::Seconds(seconds);
+    while (true) {
+      @autoreleasepool {
+        if (is())
+          return true;
+      }
+      if (base::TimeTicks::Now() > end)
+        return false;
+      Pause();
+    }
+  }
+
+  static std::optional<std::string> File(const base::FilePath& path) {
+    base::ScopedAllowBlockingForTesting allow;
+    return ReadOptionalFile(path);
+  }
+
+  void Write(const std::string& name, const std::string& text) {
+    base::ScopedAllowBlockingForTesting allow;
+    const auto path = root_.AppendASCII(name);
+    // The other one must never read half of it.
+    const auto part = path.AddExtensionASCII("part");
+    ASSERT_TRUE(base::WriteFile(part, text) && base::Move(part, path));
+  }
+
+  // Both devices get here before either of them goes on.
+  void Meet(const std::string& name, const std::string& text = "") {
+    printf("SYNC %s %s\n", role_.c_str(), name.c_str());
+    fflush(stdout);
+    Write(name + "." + role_, text);
+    ASSERT_TRUE(Until([&] { return Theirs(name).has_value(); }, 400))
+        << "The other device never got to " << name;
+  }
+  std::optional<std::string> Theirs(const std::string& name) {
+    return File(root_.AppendASCII(name + (a() ? ".b" : ".a")));
+  }
+
+  // The script reads the emails and can take the server away.
+  std::string Ask(const std::string& what) {
+    const auto name = "ask." + base::NumberToString(++asked_) + "." + role_;
+    Write(name, what);
+    std::optional<std::string> answer;
+    EXPECT_TRUE(Until(
+        [&] {
+          answer = File(root_.AppendASCII(name + ".answer"));
+          return answer.has_value();
+        },
+        150))
+        << what;
+    return answer.value_or("");
+  }
+
+  // ---- The account sheet ----
+
+  NSWindow* Owner() {
+    return view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  }
+  NSWindow* Sheet() { return Owner().attachedSheet; }
+  void Open() {
+    view_->OnGpuiEvent(
+        R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
+    ASSERT_TRUE(Until([&] { return Sheet() != nil; }));
+    account_ = [Sheet() valueForKey:@"actions"];
+  }
+  void Close() {
+    [Sheet() cancelOperation:nil];
+    ASSERT_TRUE(Until([&] { return Sheet() == nil; }));
+  }
+  // What it says, its lists included.
+  static void AddText(NSView* view, NSMutableString* all) {
+    if ([view isKindOfClass:NSButton.class])
+      return;
+    if ([view isKindOfClass:NSTextField.class])
+      [all appendFormat:@"%@\n", static_cast<NSTextField*>(view).stringValue];
+    if ([view isKindOfClass:NSTextView.class])
+      [all appendFormat:@"%@\n", static_cast<NSTextView*>(view).string];
+    for (NSView* child in view.subviews)
+      AddText(child, all);
+  }
+  std::string SheetText() {
+    NSMutableString* all = [NSMutableString string];
+    AddText(Sheet().contentView, all);
+    return base::SysNSStringToUTF8(all);
+  }
+  void Shows(NSString* title, int seconds = 60) {
+    ASSERT_TRUE(Until([&] { return [Sheet().title isEqual:title]; }, seconds))
+        << "Instead of " << base::SysNSStringToUTF8(title) << " it says "
+        << SheetText();
+  }
+  void Fill(NSString* field, const std::string& text) {
+    NSTextField* box = [Sheet() valueForKey:field];
+    ASSERT_TRUE(box);
+    box.stringValue = base::SysUTF8ToNSString(text);
+  }
+  void Press(NSButton* button) {
+    ASSERT_TRUE(button && button.enabled) << SheetText();
+    [button sendAction:button.action to:button.target];
+  }
+  void Next() { Press([Sheet() valueForKey:@"primary"]); }
+  void Click(NSString* title) {
+    ASSERT_TRUE(Until(
+        [&] { return ButtonTitled(Sheet().contentView, title) != nil; }, 60))
+        << base::SysNSStringToUTF8(title) << " isn't in " << SheetText();
+    Press(ButtonTitled(Sheet().contentView, title));
+  }
+  NSString* Status() { return [account_ valueForKey:@"status"]; }
+  void Connected(int seconds = 60) {
+    EXPECT_TRUE(
+        Until([&] { return [Status() isEqual:@"Connected"]; }, seconds))
+        << base::SysNSStringToUTF8(Status());
+  }
+
+  // Returns the recovery key.
+  std::string SignUp() {
+    Open();
+    Fill(@"first", base::SysNSStringToUTF8(email_));
+    Next();
+    Shows(@"Check your email");
+    Fill(@"first", Ask("code"));
+    Next();
+    Shows(@"Create a password");
+    Fill(@"first", kPassword);
+    Fill(@"confirm", kPassword);
+    Next();
+    Shows(@"Save your recovery key", 90);
+    const auto parts = base::SplitStringUsingSubstr(
+        SheetText(), "\n\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    EXPECT_GE(parts.size(), 2u) << SheetText();
+    Close();
+    Connected();
+    return parts.size() > 1 ? parts[1] : "";
+  }
+
+  void SignIn(const std::string& password) {
+    Open();
+    Fill(@"first", base::SysNSStringToUTF8(email_));
+    Press([Sheet() valueForKey:@"back"]);
+    Shows(@"Sign in");
+    Fill(@"first", password);
+    Next();
+    Shows(@"Check your email", 90);
+    Fill(@"first", Ask("code"));
+    Next();
+    Shows(@"Tangent Sync", 90);
+    Close();
+    Connected(90);
+  }
+
+  void Recover(const std::string& key, const std::string& password) {
+    Open();
+    Fill(@"first", base::SysNSStringToUTF8(email_));
+    Press([Sheet() valueForKey:@"back"]);
+    Shows(@"Sign in");
+    Click(@"Forgot password?");
+    Shows(@"Check your email");
+    Fill(@"first", Ask("code"));
+    Next();
+    Shows(@"Use your recovery key");
+    Fill(@"first", key);
+    Next();
+    Shows(@"Reset password");
+    Fill(@"first", password);
+    Fill(@"confirm", password);
+    Next();
+    Shows(@"Tangent Sync", 120);
+    Close();
+    Connected(90);
+  }
+
+  // ---- Chromium's stores ----
+
+  static bool Loaded(Profile* profile) {
+    auto* data =
+        autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+    auto* words = SpellcheckServiceFactory::GetForContext(profile);
+    auto* search = TemplateURLServiceFactory::GetForProfile(profile);
+    auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
+    if (search && !search->loaded())
+      search->Load();
+    return Marks(profile)->loaded() && data && data->IsDataLoaded() && words &&
+           words->GetCustomDictionary()->IsLoaded() && search &&
+           search->loaded() && bridge && bridge->ready();
+  }
+  static bookmarks::BookmarkModel* Marks(Profile* profile) {
+    return BookmarkModelFactory::GetForBrowserContext(profile);
+  }
+  static const BookmarkNode* Link(Profile* profile, const std::string& url) {
+    const auto all = Marks(profile)->GetNodesByURL(GURL(url));
+    return all.empty() ? nullptr : all.front().get();
+  }
+  static void AddLink(Profile* profile,
+                      const std::string& url,
+                      const std::string& title) {
+    auto* bar = Marks(profile)->bookmark_bar_node();
+    Marks(profile)->AddURL(bar, bar->children().size(), Wide(title),
+                           GURL(url));
+  }
+  void Retitle(const std::string& url, const std::string& title) {
+    auto* node = Link(home_, url);
+    ASSERT_TRUE(node) << url << " isn't in\n" << Everything();
+    Marks(home_)->SetTitle(node, Wide(title), kOther);
+  }
+  static void RemoveLink(Profile* profile, const std::string& url) {
+    if (auto* node = Link(profile, url))
+      Marks(profile)->Remove(node, kOther, FROM_HERE);
+  }
+  static std::string TitleOf(Profile* profile, const std::string& url) {
+    auto* node = Link(profile, url);
+    return node ? Narrow(node->GetTitle()) : "";
+  }
+
+  static password_manager::StoredCredential Login(const std::string& user,
+                                                  const std::string& secret) {
+    password_manager::StoredCredential login;
+    login.url = GURL("https://login.test/in");
+    login.signon_realm = "https://login.test/";
+    login.username_value = Wide(user);
+    login.password_value = password_manager::PasswordString(Wide(secret));
+    login.date_created = base::Time::Now();
+    return login;
+  }
+  static std::map<std::string, std::string> Passwords(Profile* profile) {
+    std::map<std::string, std::string> all;
+    Logins logins;
+    for (const auto& login : logins.Read(profile)) {
+      const auto user = Narrow(login.username_value);
+      EXPECT_FALSE(all.contains(user)) << "Two passwords for " << user;
+      all[user] = Narrow(login.password_value.value());
+    }
+    return all;
+  }
+  static void SetPassword(Profile* profile,
+                          const std::string& user,
+                          const std::string& secret) {
+    base::test::TestFuture<void> done;
+    auto store = Logins::Store(profile);
+    if (Passwords(profile).contains(user))
+      store->UpdateLogin(Login(user, secret), done.GetCallback());
+    else
+      store->AddLogin(Login(user, secret), done.GetCallback());
+    EXPECT_TRUE(done.Wait());
+  }
+  static void RemovePassword(Profile* profile, const std::string& user) {
+    Logins logins;
+    for (const auto& login : logins.Read(profile)) {
+      if (Narrow(login.username_value) == user)
+        Logins::Store(profile)->RemoveLogin(FROM_HERE, login);
+    }
+  }
+
+  static network::mojom::CookieManager* Jar(Profile* profile) {
+    return profile->GetDefaultStoragePartition()
+        ->GetCookieManagerForBrowserProcess();
+  }
+  static std::string Cookie(Profile* profile, const std::string& site) {
+    base::test::TestFuture<const net::CookieList&> all;
+    Jar(profile)->GetAllCookies(all.GetCallback());
+    for (const auto& cookie : all.Get()) {
+      if (cookie.DomainWithoutDot() == site && cookie.Name() == "sid")
+        return cookie.Value();
+    }
+    return "";
+  }
+  // A site signs in by setting this, and out by removing it.
+  static void SetCookie(Profile* profile,
+                        const std::string& site,
+                        const std::string& value) {
+    const GURL url("https://" + site + "/");
+    auto cookie = net::CanonicalCookie::CreateForTesting(
+        url, "sid=" + value + "; Secure; Path=/; Max-Age=864000",
+        base::Time::Now(), net::CookieSourceType::kHTTP);
+    ASSERT_TRUE(cookie);
+    base::test::TestFuture<net::CookieAccessResult> set;
+    Jar(profile)->SetCanonicalCookie(
+        *cookie, url, net::CookieOptions::MakeAllInclusive(),
+        set.GetCallback());
+    EXPECT_TRUE(set.Get().status.IsInclude());
+  }
+  static void RemoveCookie(Profile* profile, const std::string& site) {
+    base::test::TestFuture<const net::CookieList&> all;
+    Jar(profile)->GetAllCookies(all.GetCallback());
+    for (const auto& cookie : all.Get()) {
+      if (cookie.DomainWithoutDot() == site)
+        Jar(profile)->DeleteCanonicalCookie(cookie, base::DoNothing());
+    }
+  }
+
+  static history::HistoryService* History(Profile* profile) {
+    return HistoryServiceFactory::GetForProfile(
+        profile, ServiceAccessType::EXPLICIT_ACCESS);
+  }
+  static bool Visited(Profile* profile, const std::string& url) {
+    base::CancelableTaskTracker tracker;
+    base::test::TestFuture<history::QueryURLResult> found;
+    History(profile)->QueryURL(GURL(url), found.GetCallback(), &tracker);
+    return found.Get().success && found.Get().row.visit_count() > 0;
+  }
+
+  static std::set<std::string> Cities(Profile* profile) {
+    base::test::TestFuture<WebDataServiceBase::Handle,
+                           std::unique_ptr<WDTypedResult>>
+        found;
+    Web(profile)->GetFormValuesForElementName(u"city", u"", 20,
+                                              found.GetCallback());
+    std::set<std::string> all;
+    const auto& result = std::get<1>(found.Get());
+    if (!result)
+      return all;
+    for (const auto& entry :
+         static_cast<const WDResult<std::vector<autofill::AutocompleteEntry>>&>(
+             *result)
+             .GetValue())
+      all.insert(Narrow(entry.key().value()));
+    return all;
+  }
+  static scoped_refptr<autofill::AutofillWebDataService> Web(
+      Profile* profile) {
+    return WebDataServiceFactory::GetAutofillWebDataForProfile(
+        profile, ServiceAccessType::EXPLICIT_ACCESS);
+  }
+
+  static autofill::PersonalDataManager& Data(Profile* profile) {
+    return *autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+  }
+
+  std::optional<workspace::SpaceRecord> Space(const std::string& id) {
+    for (const auto& space : service_->CatalogSnapshot().spaces) {
+      if (space.id.value() == id)
+        return space;
+    }
+    return std::nullopt;
+  }
+  Profile* ProfileWithId(const std::string& id) {
+    auto* manager = g_browser_process->profile_manager();
+    return manager->GetProfileByPath(manager->user_data_dir().AppendASCII(id));
+  }
+  std::string ProfileTitle(const std::string& id) {
+    auto* manager = g_browser_process->profile_manager();
+    auto* entry =
+        manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
+            manager->user_data_dir().AppendASCII(id));
+    return entry ? Narrow(entry->GetName()) : "";
+  }
+
+  // Both devices have the extension. Sync never installs its code.
+  void InstallExtension() {
+    auto extension =
+        extensions::ExtensionBuilder("Synced")
+            .SetID(kExtension)
+            .AddAPIPermission("storage")
+            .SetAction(extensions::ActionInfo::Type::kAction)
+            .SetLocation(extensions::mojom::ManifestLocation::kInternal)
+            .AddFlags(extensions::Extension::FROM_WEBSTORE)
+            .Build();
+    extensions::ExtensionRegistrar::Get(home_)->OnExtensionInstalled(
+        extension, syncer::StringOrdinal());
+    extension_ = extension;
+    ASSERT_TRUE(Until([&] {
+      return ToolbarActionsModel::Get(home_)->HasAction(kExtension);
+    }));
+  }
+
+  // ---- Every kind of data ----
+
+  // `space`: a space of this profile that both devices have.
+  std::vector<Kind> Kinds(Profile* profile,
+                          const std::string& called,
+                          const std::string& space) {
+    std::vector<Kind> all;
+    auto add = [&](const std::string& name, auto put, auto get,
+                   std::function<void()> remove, int patience = 45) {
+      all.push_back({called + " " + name, put, get, remove, patience});
+    };
+    auto two = [](const std::string& value) { return value == "two"; };
+
+    // Bookmarks, and everything else that's kept as one.
+    const std::string link = "https://link.test/";
+    add(
+        "bookmark",
+        [=](const std::string& v) {
+          if (auto* node = Link(profile, link))
+            Marks(profile)->SetTitle(node, Wide(v), kOther);
+          else
+            AddLink(profile, link, v);
+        },
+        [=] { return TitleOf(profile, link); },
+        [=] { RemoveLink(profile, link); });
+    const std::string inside = "https://inside.test/";
+    add(
+        "folder with a bookmark",
+        [=](const std::string& v) {
+          auto* marks = Marks(profile);
+          if (auto* node = Link(profile, inside)) {
+            marks->SetTitle(node->parent(), Wide(v), kOther);
+            return;
+          }
+          auto* folder = marks->AddFolder(marks->other_node(), 0, Wide(v));
+          marks->AddURL(folder, 0, u"Inside", GURL(inside));
+        },
+        [=] {
+          auto* node = Link(profile, inside);
+          return node ? Narrow(node->parent()->GetTitle()) : "";
+        },
+        [=] {
+          if (auto* node = Link(profile, inside))
+            Marks(profile)->Remove(node->parent(), kOther, FROM_HERE);
+        });
+    auto order = [](int i) { return base::StringPrintf("https://o%d.test/", i); };
+    add(
+        "order of bookmarks",
+        [=](const std::string& v) {
+          auto* marks = Marks(profile);
+          auto* bar = marks->bookmark_bar_node();
+          if (!two(v)) {
+            for (int i : {1, 2, 3})
+              AddLink(profile, order(i), "Ordered");
+          } else if (auto* last = Link(profile, order(3))) {
+            marks->Move(last, bar, *bar->GetIndexOf(Link(profile, order(1))));
+          }
+        },
+        [=]() -> std::string {
+          std::vector<size_t> at;
+          for (int i : {1, 2, 3}) {
+            auto* node = Link(profile, order(i));
+            if (!node)
+              return "";
+            at.push_back(*node->parent()->GetIndexOf(node));
+          }
+          return at[0] < at[1] && at[1] < at[2]   ? "one"
+                 : at[2] < at[0] && at[0] < at[1] ? "two"
+                                                  : "wrong";
+        },
+        [=] {
+          for (int i : {1, 2, 3})
+            RemoveLink(profile, order(i));
+        });
+
+    // Saved tabs, favorites and Split Views, in a space.
+    auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
+    const auto space_id = Id(space);
+    auto row = [=](const std::string& url)
+        -> std::optional<TangentSavedTabBridge::Row> {
+      for (const auto& rows :
+           {bridge->RowsForSpace(space_id), bridge->FavoriteRows()}) {
+        for (const auto& r : rows) {
+          if (r.url == GURL(url))
+            return r;
+        }
+      }
+      return std::nullopt;
+    };
+    const std::string saved = "https://saved.test/";
+    add(
+        "saved tab",
+        [=](const std::string& v) {
+          if (auto r = row(saved))
+            EXPECT_TRUE(bridge->RenameNode(space_id, r->saved_id, Wide(v),
+                                           /*expect_folder=*/false));
+          else
+            EXPECT_TRUE(bridge->AddRow(space_id, "Space", GURL(saved), Wide(v),
+                                       std::nullopt,
+                                       base::Uuid::GenerateRandomV4()));
+        },
+        [=]() -> std::string {
+          auto r = row(saved);
+          if (!r)
+            return "";
+          return r->tab_id.is_valid() && !r->is_favorite ? Narrow(r->title)
+                                                         : "not a saved tab";
+        },
+        [=] {
+          if (auto r = row(saved))
+            bridge->RemoveRow(space_id, r->saved_id);
+        });
+    const std::string favorite = "https://favorite.test/";
+    add(
+        "favorite",
+        [=](const std::string& v) {
+          auto r = row(favorite);
+          if (!r) {
+            auto id = bridge->AddRow(space_id, "Space", GURL(favorite),
+                                     u"Favorite", std::nullopt,
+                                     base::Uuid::GenerateRandomV4());
+            ASSERT_TRUE(id);
+            EXPECT_TRUE(bridge->SetFavorite(space_id, "Space", *id, true));
+            r = row(favorite);
+          }
+          ASSERT_TRUE(r);
+          EXPECT_TRUE(bridge->SetNodeIcon(space_id, r->saved_id,
+                                          two(v) ? "📕" : "📗"));
+        },
+        [=]() -> std::string {
+          auto r = row(favorite);
+          if (!r)
+            return "";
+          if (!r->is_favorite)
+            return "not a favorite";
+          return r->icon == "📗" ? "one" : r->icon == "📕" ? "two" : r->icon;
+        },
+        [=] {
+          if (auto r = row(favorite))
+            bridge->RemoveRow(space_id, r->saved_id);
+        });
+    auto split = [=]() -> std::optional<TangentSavedTabBridge::SavedSplit> {
+      for (const auto& r : bridge->RowsForSpace(space_id)) {
+        if (r.is_folder && r.split_layout)
+          return bridge->GetSavedSplit(space_id, r.saved_id);
+      }
+      return std::nullopt;
+    };
+    add(
+        "Split View of four",
+        [=](const std::string& v) {
+          if (auto s = split()) {
+            EXPECT_TRUE(bridge->SetSavedSplitShape(
+                space_id, s->folder_id, SavedSplitLayout::kStacked, 0.25,
+                s->TabIds()));
+            return;
+          }
+          std::vector<TangentSavedTabBridge::SavedSplitPane> panes;
+          for (int i : {1, 2, 3, 4})
+            panes.push_back({GURL(base::StringPrintf("https://p%d.test/", i)),
+                             u"Pane", base::Uuid::GenerateRandomV4()});
+          EXPECT_TRUE(bridge->CreateSavedSplit(space_id, "Space", panes,
+                                               SavedSplitLayout::kSideBySide,
+                                               0.5, std::nullopt));
+        },
+        [=]() -> std::string {
+          auto s = split();
+          if (!s)
+            return "";
+          if (s->panes.size() != 4 ||
+              s->panes.front().url != GURL("https://p1.test/") ||
+              s->panes.back().url != GURL("https://p4.test/"))
+            return "the wrong panes";
+          if (s->layout == SavedSplitLayout::kSideBySide && s->ratio == 0.5)
+            return "one";
+          return s->layout == SavedSplitLayout::kStacked && s->ratio == 0.25
+                     ? "two"
+                     : "the wrong shape";
+        },
+        [=] {
+          if (auto s = split())
+            bridge->DeleteFolderWithContents(space_id, s->folder_id);
+        });
+
+    // The space itself.
+    add(
+        "space name",
+        [=, this](const std::string& v) { service_->RenameSpace(space, v); },
+        [=, this] {
+          auto s = Space(space);
+          return s ? s->name : "";
+        },
+        nullptr);
+    add(
+        "space look",
+        [=, this](const std::string& v) {
+          service_->SetSpaceIcon(space, two(v) ? "🎒" : "📚");
+          service_->SetSpaceTheme(space, {two(v) ? "#123456" : "#abcdef"}, 0.25,
+                                  two(v) ? 1 : 0, 0.5);
+        },
+        [=, this]() -> std::string {
+          auto s = Space(space);
+          if (!s)
+            return "";
+          const bool second = s->icon == "🎒";
+          const std::vector<std::string> colors{second ? "#123456" : "#abcdef"};
+          return s->theme_colors == colors && s->theme_grain == 0.25 &&
+                         s->theme_appearance == (second ? 1 : 0) &&
+                         s->theme_translucency == 0.5
+                     ? (second ? "two" : "one")
+                     : "mixed";
+        },
+        nullptr);
+
+    add(
+        "history",
+        [=](const std::string& v) {
+          History(profile)->AddPage(GURL("https://visit.test/" + v),
+                                    base::Time::Now() - base::Seconds(5),
+                                    history::SOURCE_BROWSED);
+        },
+        [=]() -> std::string {
+          return Visited(profile, "https://visit.test/two")   ? "two"
+                 : Visited(profile, "https://visit.test/one") ? "one"
+                                                              : "";
+        },
+        [=] {
+          History(profile)->DeleteURLs({GURL("https://visit.test/one"),
+                                        GURL("https://visit.test/two")});
+        });
+
+    add(
+        "password",
+        [=](const std::string& v) { SetPassword(profile, "ada", v); },
+        [=] { return Passwords(profile)["ada"]; },
+        [=] { RemovePassword(profile, "ada"); });
+
+    auto* payments = &Data(profile).payments_data_manager();
+    auto card = [=]() -> const autofill::CreditCard* {
+      auto cards = payments->GetLocalCreditCards();
+      EXPECT_LE(cards.size(), 1u) << "The card is there twice";
+      return cards.empty() ? nullptr : cards.front();
+    };
+    add(
+        "card",
+        [=](const std::string& v) {
+          const auto* old = card();
+          autofill::CreditCard next =
+              old ? *old
+                  : autofill::CreditCard(
+                        base::Uuid::GenerateRandomV4().AsLowercaseString());
+          next.SetNumber(u"4242424242424242");
+          next.SetExpirationMonth(12);
+          next.SetExpirationYear(2035);
+          next.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL, Wide(v));
+          if (old)
+            payments->UpdateCreditCard(next);
+          else
+            payments->AddCreditCard(next);
+        },
+        [=]() -> std::string {
+          const auto* c = card();
+          return c ? Narrow(c->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL))
+                   : "";
+        },
+        [=] {
+          if (const auto* c = card())
+            payments->RemoveByGUID(c->guid());
+        });
+    auto iban = [=]() -> const autofill::Iban* {
+      auto ibans = payments->GetLocalIbans();
+      EXPECT_LE(ibans.size(), 1u) << "The IBAN is there twice";
+      return ibans.empty() ? nullptr : ibans.front();
+    };
+    add(
+        "IBAN",
+        [=](const std::string& v) {
+          const auto* old = iban();
+          autofill::Iban next = old ? *old : autofill::Iban();
+          next.set_value(u"GB82WEST12345698765432");
+          next.set_nickname(Wide(v));
+          if (old)
+            payments->UpdateIban(next);
+          else
+            payments->AddAsLocalIban(std::move(next));
+        },
+        [=]() -> std::string {
+          const auto* i = iban();
+          return i ? Narrow(i->nickname()) : "";
+        },
+        [=] {
+          if (const auto* i = iban())
+            payments->RemoveByGUID(i->guid());
+        });
+
+    auto* book = &Data(profile).address_data_manager();
+    auto address = [=]() -> const autofill::AutofillProfile* {
+      auto entries = book->GetProfiles();
+      EXPECT_LE(entries.size(), 1u) << "The address is there twice";
+      return entries.empty() ? nullptr : entries.front();
+    };
+    add(
+        "address",
+        [=](const std::string& v) {
+          const auto* old = address();
+          autofill::AutofillProfile next =
+              old ? *old
+                  : autofill::AutofillProfile(autofill::AddressCountryCode("US"));
+          next.SetRawInfo(autofill::NAME_FULL, u"Ada Sample");
+          next.SetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS,
+                          u"123 Test Street");
+          next.SetRawInfo(autofill::ADDRESS_HOME_COUNTRY, u"US");
+          next.SetRawInfo(autofill::ADDRESS_HOME_ZIP,
+                          two(v) ? u"10002" : u"10001");
+          EXPECT_TRUE(next.FinalizeAfterImport());
+          if (old)
+            book->UpdateProfile(next);
+          else
+            book->AddProfile(next);
+        },
+        [=]() -> std::string {
+          const auto* entry = address();
+          if (!entry)
+            return "";
+          if (entry->GetRawInfo(autofill::NAME_FULL) != u"Ada Sample")
+            return "someone else";
+          return entry->GetRawInfo(autofill::ADDRESS_HOME_ZIP) == u"10002"
+                     ? "two"
+                     : "one";
+        },
+        [=] {
+          if (const auto* entry = address())
+            book->RemoveProfile(entry->guid());
+        });
+
+    if (profile == home_) {
+      add(
+          "contact suggestion",
+          [=](const std::string& v) {
+            autofill::FormFieldData field;
+            field.set_name(u"city");
+            field.set_value(Wide(v));
+            Web(profile)->AddFormFields({field});
+          },
+          [=]() -> std::string {
+            const auto cities = Cities(profile);
+            return cities.contains("two")   ? "two"
+                   : cities.contains("one") ? "one"
+                                            : "";
+          },
+          [=] {
+            for (auto value : {u"one", u"two"})
+              Web(profile)->RemoveFormValueForElementNameAndLabel(u"city", u"",
+                                                                  value);
+          },
+          /*patience=*/300);  // both devices look at these every two minutes
+    }
+
+    add(
+        "sign-in to a site",
+        [=](const std::string& v) { SetCookie(profile, "shop.test", v); },
+        [=] { return Cookie(profile, "shop.test"); },
+        [=] { RemoveCookie(profile, "shop.test"); });
+
+    auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(profile);
+    add(
+        "zoom of a site",
+        [=](const std::string& v) {
+          zoom->SetZoomLevelForHost(
+              "zoom.test", blink::ZoomFactorToZoomLevel(two(v) ? 1.5 : 1.1));
+        },
+        [=]() -> std::string {
+          const int percent = std::lround(
+              100 * blink::ZoomLevelToZoomFactor(
+                        zoom->GetZoomLevelForHostAndScheme("https",
+                                                           "zoom.test")));
+          return percent == 110 ? "one" : percent == 150 ? "two" : "";
+        },
+        [=] {
+          zoom->SetZoomLevelForHost("zoom.test", zoom->GetDefaultZoomLevel());
+        });
+
+    auto* rules = HostContentSettingsMapFactory::GetForProfile(profile);
+    const GURL asks("https://asks.test/");
+    auto allow = [=](ContentSetting setting) {
+      rules->SetContentSettingCustomScope(
+          ContentSettingsPattern::FromURLNoWildcard(asks),
+          ContentSettingsPattern::Wildcard(),
+          ContentSettingsType::NOTIFICATIONS, setting);
+    };
+    add(
+        "permission of a site",
+        [=](const std::string& v) {
+          allow(two(v) ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ALLOW);
+        },
+        [=]() -> std::string {
+          const auto is = rules->GetContentSetting(
+              asks, asks, ContentSettingsType::NOTIFICATIONS);
+          return is == CONTENT_SETTING_ALLOW   ? "one"
+                 : is == CONTENT_SETTING_BLOCK ? "two"
+                                               : "";
+        },
+        [=] { allow(CONTENT_SETTING_DEFAULT); });
+
+    auto* words =
+        SpellcheckServiceFactory::GetForContext(profile)->GetCustomDictionary();
+    add(
+        "dictionary word",
+        [=](const std::string& v) { words->AddWord("tangent" + v); },
+        [=]() -> std::string {
+          return words->HasWord("tangenttwo")   ? "two"
+                 : words->HasWord("tangentone") ? "one"
+                                                : "";
+        },
+        [=] {
+          words->RemoveWord("tangentone");
+          words->RemoveWord("tangenttwo");
+        });
+
+    auto* search = TemplateURLServiceFactory::GetForProfile(profile);
+    const std::string query = "https://search.test/?q={searchTerms}";
+    add(
+        "search shortcut",
+        [=](const std::string& v) {
+          if (auto* old = search->GetTemplateURLForKeyword(u"synced")) {
+            search->ResetTemplateURL(old, Wide(v), u"synced", query);
+            return;
+          }
+          TemplateURLData data;
+          data.SetShortName(Wide(v));
+          data.SetKeyword(u"synced");
+          data.SetURL(query);
+          data.sync_guid = base::Uuid::GenerateRandomV4().AsLowercaseString();
+          data.safe_for_autoreplace = false;
+          EXPECT_TRUE(search->Add(std::make_unique<TemplateURL>(data)));
+        },
+        [=]() -> std::string {
+          auto* engine = search->GetTemplateURLForKeyword(u"synced");
+          return engine ? Narrow(engine->short_name()) : "";
+        },
+        [=] {
+          if (auto* engine = search->GetTemplateURLForKeyword(u"synced"))
+            search->Remove(engine);
+        });
+    add(
+        "default search",
+        [=](const std::string& v) {
+          EXPECT_TRUE(TangentSettingsController::SelectSyncedSearchProvider(
+              profile, two(v) ? "bing.com" : "duckduckgo.com"));
+        },
+        [=]() -> std::string {
+          const auto is = TangentSettingsController::SyncedSearchProvider(profile);
+          return is == "duckduckgo.com" ? "one" : is == "bing.com" ? "two" : is;
+        },
+        nullptr);
+
+    auto* prefs = profile->GetPrefs();
+    add(
+        "setting",
+        [=](const std::string& v) {
+          prefs->SetBoolean("enable_do_not_track", !two(v));
+          prefs->SetBoolean("download.prompt_for_download", two(v));
+        },
+        [=]() -> std::string {
+          const bool first = prefs->GetBoolean("enable_do_not_track");
+          const bool second = prefs->GetBoolean("download.prompt_for_download");
+          return first == second ? "mixed" : first ? "one" : "two";
+        },
+        nullptr);
+
+    if (profile != home_) {
+      add(
+          "profile name",
+          [=](const std::string& v) {
+            RenameProfile(g_browser_process->profile_manager(), kWork, v);
+          },
+          [=, this] { return ProfileTitle(kWork); }, nullptr);
+    } else {
+      add(
+          "pinned extension",
+          [=, this](const std::string& v) {
+            ToolbarActionsModel::Get(home_)->SetActionVisibility(kExtension,
+                                                                 !two(v));
+          },
+          [=, this]() -> std::string {
+            return ToolbarActionsModel::Get(home_)->IsActionPinned(kExtension)
+                       ? "one"
+                       : "two";
+          },
+          nullptr);
+      using Area = extensions::StorageAreaNamespace;
+      auto* storage = extensions::StorageFrontend::Get(profile);
+      add(
+          "what an extension saved",
+          [=, this](const std::string& v) {
+            base::test::TestFuture<extensions::StorageFrontend::ResultStatus>
+                done;
+            storage->Set(extension_, Area::kSync,
+                         base::DictValue().Set("palette", v),
+                         done.GetCallback());
+            EXPECT_TRUE(done.Get().success);
+          },
+          [=, this]() -> std::string {
+            base::test::TestFuture<extensions::StorageFrontend::GetResult> got;
+            storage->GetValues(extension_, Area::kSync,
+                               std::vector<std::string>{"palette"},
+                               got.GetCallback());
+            const auto& data = got.Get().data;
+            const auto* value = data ? data->FindString("palette") : nullptr;
+            return value ? *value : "";
+          },
+          [=, this] {
+            base::test::TestFuture<extensions::StorageFrontend::ResultStatus>
+                done;
+            storage->Remove(extension_, Area::kSync, {"palette"},
+                            done.GetCallback());
+            EXPECT_TRUE(done.Get().success);
+          });
+    }
+    return all;
+  }
+
+  static void Put(const std::vector<Kind>& kinds, const std::string& value) {
+    for (const auto& kind : kinds) {
+      kind.put(value);
+      EXPECT_TRUE(Until([&] { return kind.get() == value; }, 10))
+          << kind.name << " can't even be set here: " << kind.get();
+    }
+  }
+  static void Remove(const std::vector<Kind>& kinds) {
+    for (const auto& kind : kinds) {
+      if (kind.remove) {
+        kind.remove();
+        EXPECT_TRUE(Until([&] { return kind.get().empty(); }, 10))
+            << kind.name << " can't even be removed here: " << kind.get();
+      }
+    }
+  }
+  // Waits until all of it is here. `value` empty: until it's gone.
+  void Arrives(const std::vector<Kind>& kinds, const std::string& value) {
+    const auto start = base::TimeTicks::Now();
+    std::vector<const Kind*> open;
+    for (const auto& kind : kinds) {
+      if (!value.empty() || kind.remove)
+        open.push_back(&kind);
+    }
+    while (!open.empty()) {
+      const double seconds = (base::TimeTicks::Now() - start).InSecondsF();
+      std::erase_if(open, [&](const Kind* kind) {
+        const auto now = kind->get();
+        if (now == value) {
+          printf("SYNC %s got %s %s after %.1f s\n", role_.c_str(),
+                 kind->name.c_str(), value.empty() ? "gone" : value.c_str(),
+                 seconds);
+          return true;
+        }
+        if (seconds < kind->patience)
+          return false;
+        ADD_FAILURE() << kind->name << " is “" << now << "” on " << role_
+                      << " instead of “" << value << "”";
+        return true;
+      });
+      Pause();
+    }
+    fflush(stdout);
+  }
+
+  // ---- What a whole browser has ----
+
+  static void AddNode(const BookmarkNode* node, int depth, std::string& all) {
+    for (const auto& child : node->children()) {
+      std::string icon;
+      child->GetMetaInfo("tangent.icon", &icon);
+      all += std::string(depth * 2, ' ') + Narrow(child->GetTitle()) + " " +
+             (child->is_url() ? child->url().spec() : "/") + " " + icon + "\n";
+      AddNode(child.get(), depth + 1, all);
+    }
+  }
+  std::string Everything() {
+    std::string all;
+    std::set<std::string> homes;
+    for (const auto& space : service_->CatalogSnapshot().spaces) {
+      if (space.lifetime != workspace::SpaceLifetime::kDurable)
+        continue;
+      all += "space " + space.name + " " + space.icon + " of " +
+             ProfileTitle(space.profile_key.value()) + "\n";
+    }
+    auto* manager = g_browser_process->profile_manager();
+    std::map<std::string, Profile*> profiles;
+    for (auto* entry :
+         manager->GetProfileAttributesStorage().GetAllProfilesAttributes()) {
+      const auto title = Narrow(entry->GetName());
+      EXPECT_FALSE(profiles.contains(title)) << "Two profiles called " << title;
+      profiles[title] = manager->GetProfileByPath(entry->GetPath());
+    }
+    for (const auto& [title, profile] : profiles) {
+      all += "\nprofile " + title + "\n";
+      if (!profile || !Until([&] { return Loaded(profile); })) {
+        all += "isn't loaded\n";
+        continue;
+      }
+      // Folders of spaces and the favorites have no order of their own.
+      AddNode(Marks(profile)->bookmark_bar_node(), 0, all);
+      std::set<std::string> other;
+      for (const auto& child : Marks(profile)->other_node()->children()) {
+        std::string one = Narrow(child->GetTitle()) + "\n";
+        std::string root;
+        if (child->GetMetaInfo("tangent.root", &root)) {
+          for (const auto& part : child->children()) {
+            std::string rows;
+            AddNode(part.get(), 1, rows);
+            if (!rows.empty())
+              other.insert(rows);
+          }
+          continue;
+        }
+        AddNode(child.get(), 1, one);
+        other.insert(one);
+      }
+      for (const auto& part : other)
+        all += part;
+      for (const auto& [user, secret] : Passwords(profile))
+        all += "password " + user + " " + secret + "\n";
+      for (const auto* card :
+           Data(profile).payments_data_manager().GetLocalCreditCards())
+        all += "card " +
+               Narrow(card->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL)) + "\n";
+      for (const auto* entry :
+           Data(profile).address_data_manager().GetProfiles())
+        all += "address " +
+               Narrow(entry->GetRawInfo(autofill::ADDRESS_HOME_ZIP)) + "\n";
+      for (const auto& word : SpellcheckServiceFactory::GetForContext(profile)
+                                  ->GetCustomDictionary()
+                                  ->GetWords())
+        all += "word " + word + "\n";
+      all += "shop " + Cookie(profile, "shop.test") + "\n";
+    }
+    return all;
+  }
+  // Both show the same, and nothing twice.
+  void Same(const std::string& name) {
+    std::string mine;
+    const bool same = Until(
+        [&] {
+          mine = Everything();
+          Write(name + "." + role_ + ".all", mine);
+          auto theirs =
+              File(root_.AppendASCII(name + (a() ? ".b" : ".a") + ".all"));
+          return theirs && *theirs == mine;
+        },
+        90);
+    EXPECT_TRUE(same) << "On " << role_ << " after " << name << ":\n" << mine;
+    Meet(name);
+  }
+
+  void SetBulk(int from, int to) {
+    for (int i = from; i <= to; i++)
+      SetPassword(home_, "bulk" + base::NumberToString(i), "secret");
+  }
+  size_t Bulk() {
+    size_t n = 0;
+    for (const auto& [user, secret] : Passwords(home_))
+      n += user.starts_with("bulk");
+    return n;
+  }
+
+  base::FilePath root_;
+  std::string role_;
+  NSString* __strong email_;
+  id __strong account_;
+  raw_ptr<Profile, DisableDanglingPtrDetection> home_ = nullptr;
+  scoped_refptr<const extensions::Extension> extension_;
+  int asked_ = 0;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
+  InstallExtension();
+  // Both were used on their own before.
+  for (int i = 1; i <= 20; i++) {
+    const auto n = role_ + base::NumberToString(i);
+    AddLink(home_, "https://" + n + ".test/", n);
+  }
+  SetPassword(home_, "only " + role_, "secret");
+  SetPassword(home_, "shared", "secret of " + role_);
+  SetCookie(home_, "mail.test", "person-" + role_);
+  SetCookie(home_, "news-" + role_ + ".test", "person-" + role_);
+
+  if (a()) {
+    SetBulk(1, 8);
+    const auto key = SignUp();
+    EXPECT_GE(key.size(), 20u);
+    Write("recovery", key);
+    Meet("signed up");
+    Meet("signed in");
+  } else {
+    Meet("signed up");
+    SignIn(kPassword);
+    Meet("signed in");
+  }
+  if (HasFatalFailure())
+    return;
+
+  // What each had is on both, once. Where both had something else, nothing got
+  // lost, and a site keeps the person that it had on each device.
+  EXPECT_TRUE(Until([&] {
+    return TitleOf(home_, "https://a20.test/") == "a20" &&
+           TitleOf(home_, "https://b20.test/") == "b20" &&
+           Marks(home_)->bookmark_bar_node()->children().size() == 40 &&
+           Passwords(home_).contains("only a") &&
+           Passwords(home_).contains("only b") && Bulk() == 8;
+  })) << Everything();
+  const auto passwords = Passwords(home_);
+  EXPECT_EQ(std::ranges::count_if(passwords,
+                                  [](const auto& login) {
+                                    return login.second.starts_with(
+                                        "secret of ");
+                                  }),
+            2)
+      << Everything();
+  EXPECT_TRUE(Until([&] {
+    return Cookie(home_, "news-a.test") == "person-a" &&
+           Cookie(home_, "news-b.test") == "person-b";
+  }));
+  EXPECT_EQ(Cookie(home_, "mail.test"), "person-" + role_);
+  Same("joined");
+
+  // Signing out on one device and in as someone else counts everywhere.
+  if (a()) {
+    RemoveCookie(home_, "mail.test");
+    Pause(base::Seconds(1));
+    SetCookie(home_, "mail.test", "person-c");
+  }
+  EXPECT_TRUE(Until([&] { return Cookie(home_, "mail.test") == "person-c"; }))
+      << Cookie(home_, "mail.test");
+  Meet("switched person");
+
+  // A second profile, and a space in each.
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    for (const auto& [id, key, name] :
+         {std::tuple(std::string(kSchool), profile_key_, "School"),
+          std::tuple(std::string(kOffice), std::string(kWork), "Office")}) {
+      base::test::TestFuture<Status> added;
+      service_->CreateDetachedSpace(id, key, name, "📚", added.GetCallback());
+      ASSERT_EQ(added.Get(), Status::kOk);
+    }
+  }
+  ASSERT_TRUE(Until([&] {
+    return ProfileWithId(kWork) && Space(kSchool) && Space(kOffice) &&
+           Loaded(ProfileWithId(kWork));
+  })) << Everything();
+  EXPECT_EQ(Space(kSchool)->profile_key.value(), profile_key_);
+  EXPECT_EQ(Space(kOffice)->profile_key.value(), kWork);
+  Meet("second profile");
+
+  // Every kind both ways, in both profiles. They are a step apart, so anything
+  // that lands in the wrong profile is the wrong value there.
+  const auto home = Kinds(home_, "Home", kSchool);
+  const auto work = Kinds(ProfileWithId(kWork), "Work", kOffice);
+  if (a())
+    Put(home, "one");
+  Meet("home one");
+  if (!a())
+    Arrives(home, "one");
+  Meet("home one arrived");
+  if (!a()) {
+    Put(home, "two");
+    Put(work, "one");
+  }
+  Meet("home two");
+  if (a()) {
+    Arrives(home, "two");
+    Arrives(work, "one");
+  }
+  Meet("home two arrived");
+  Same("both profiles");
+  if (a()) {
+    Remove(home);
+    Put(work, "two");
+  }
+  Meet("home gone");
+  if (!a()) {
+    Arrives(home, "");
+    Arrives(work, "two");
+  }
+  Meet("home gone arrived");
+  if (!a())
+    Remove(work);
+  Meet("work gone");
+  if (a())
+    Arrives(work, "");
+  Same("all gone");
+
+  // Without the server both go on working. The later change of the same thing
+  // counts, and nobody loses what they changed to someone's earlier deletion.
+  Meet("offline", a() ? Ask("offline") : "");
+  if (File(root_.AppendASCII("offline.a")) == "done") {
+    if (a()) {
+      Retitle("https://a1.test/", "from a");
+      Retitle("https://a2.test/", "from a");
+      RemoveLink(home_, "https://a3.test/");
+      RemoveLink(home_, "https://a4.test/");
+      AddLink(home_, "https://offline-a.test/", "offline a");
+      Pause(base::Seconds(3));
+    }
+    Meet("a edited");
+    if (!a()) {
+      EXPECT_EQ(TitleOf(home_, "https://a1.test/"), "a1");
+      Retitle("https://a1.test/", "from b");
+      Retitle("https://a3.test/", "from b");
+      AddLink(home_, "https://offline-b.test/", "offline b");
+      Pause(base::Seconds(3));
+    }
+    Meet("b edited");
+    if (a())
+      Ask("online");
+    Meet("online");
+    EXPECT_TRUE(Until(
+        [&] {
+          return TitleOf(home_, "https://a1.test/") == "from b" &&
+                 TitleOf(home_, "https://a2.test/") == "from a" &&
+                 TitleOf(home_, "https://a3.test/") == "from b" &&
+                 !Link(home_, "https://a4.test/") &&
+                 Link(home_, "https://offline-a.test/") &&
+                 Link(home_, "https://offline-b.test/");
+        },
+        120))
+        << Everything();
+  }
+  Same("offline edits");
+
+  // Deleting most passwords asks first. The answer counts on both devices.
+  for (bool yes : {false, true}) {
+    const std::string answer = yes ? "yes" : "no";
+    if (a()) {
+      for (const auto& [user, secret] : Passwords(home_)) {
+        if (user != "bulk8")
+          RemovePassword(home_, user);
+      }
+      Open();
+      EXPECT_TRUE(Until([&] {
+        return ButtonTitled(Sheet().contentView, @"Review deletions…") != nil;
+      })) << SheetText();
+      // Nothing has left this device yet.
+      Pause(base::Seconds(4));
+    }
+    Meet("asked " + answer);
+    if (!a())
+      EXPECT_EQ(Bulk(), 8u);
+    Meet("asked " + answer + " and looked");
+    if (a()) {
+      Click(@"Review deletions…");
+      Click(yes ? @"Delete on all devices" : @"Bring them back");
+      Shows(@"Tangent Sync");
+      Close();
+    }
+    EXPECT_TRUE(Until([&] { return Bulk() == (yes ? 1u : 8u); }))
+        << Everything();
+    Connected();
+    Same("answered " + answer);
+  }
+
+  // Open tabs of the other device.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL page = embedded_test_server()->GetURL("/title2.html");
+  base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+  service_->OpenTabInSpace(kSchool, page, opened.GetCallback());
+  EXPECT_TRUE(opened.Get());
+  Meet("opened", page.spec());
+  const auto theirs = *Theirs("opened");
+  std::string list;
+  EXPECT_TRUE(Until([&] {
+    Open();
+    Click(@"Devices and open tabs");
+    Until([&] { return [Sheet().title isEqual:@"Devices"] &&
+                       SheetText().find("(this Mac)") != std::string::npos; },
+          30);
+    list = SheetText();
+    Close();
+    return list.find(theirs) != std::string::npos;
+  })) << list;
+  Meet("saw tabs");
+
+  // Sign out the other device.
+  if (a()) {
+    Open();
+    Click(@"Devices and open tabs");
+    Click(@"Sign out other devices…");
+    Shows(@"Sign out other devices?");
+    Fill(@"first", kPassword);
+    Next();
+    EXPECT_TRUE(Until([&] {
+      const auto text = SheetText();
+      return text.find("(this Mac)") != std::string::npos &&
+             text.find(theirs) == std::string::npos;
+    })) << SheetText();
+    Close();
+    Connected();
+  } else {
+    EXPECT_TRUE(Until([&] { return [Status() isEqual:kRemote]; }))
+        << base::SysNSStringToUTF8(Status());
+  }
+  Meet("end of first");
+}
+
+// Both start again with what they had, and changed something before they sign
+// in. One of them has no password any more.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
+  InstallExtension();
+  EXPECT_TRUE(Link(home_, "https://a7.test/") && ProfileTitle(kWork) == "two")
+      << Everything();
+  if (a()) {
+    Retitle("https://a7.test/", "while out");
+  } else {
+    RemoveLink(home_, "https://a8.test/");
+    AddLink(home_, "https://while-out.test/", "while out");
+    SetPassword(home_, "while out", "secret");
+  }
+  Meet("changed while out");
+  if (a())
+    SignIn(kPassword);
+  Meet("a is back");
+  if (!a())
+    SignIn(kPassword);
+  Meet("both are back");
+  EXPECT_TRUE(Until([&] {
+    return TitleOf(home_, "https://a7.test/") == "while out" &&
+           Link(home_, "https://while-out.test/") &&
+           Passwords(home_).contains("while out");
+  })) << Everything();
+  Same("back");
+
+  // A new password with the recovery key signs out the other device.
+  if (a()) {
+    Open();
+    Click(@"Sign out of this Mac");
+    Click(@"Sign out");
+    Until([&] { return [Status() hasPrefix:@"Signed out."]; });
+    EXPECT_TRUE([Status() hasPrefix:@"Signed out."])
+        << base::SysNSStringToUTF8(Status());
+    Close();
+  }
+  Meet("a signed out");
+  if (!a()) {
+    AddLink(home_, "https://last.test/", "last");
+    Pause(base::Seconds(6));
+    Connected();
+  }
+  Meet("end of again");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
+  InstallExtension();
+  const auto key = File(root_.AppendASCII("recovery"));
+  ASSERT_TRUE(key);
+  if (a())
+    Recover(*key, kNewPassword);
+  Meet("reset");
+  if (!a()) {
+    // The old one doesn't open it any more.
+    Open();
+    Fill(@"first", base::SysNSStringToUTF8(email_));
+    Press([Sheet() valueForKey:@"back"]);
+    Shows(@"Sign in");
+    Fill(@"first", kPassword);
+    Next();
+    Until([&] { return [Sheet().title isEqual:@"Check your email"] ||
+                       SheetText().find("try again") != std::string::npos; },
+          60);
+    EXPECT_NE(SheetText().find("Check the password"), std::string::npos)
+        << SheetText();
+    Close();
+    SignIn(kNewPassword);
+  }
+  Meet("both in");
+  EXPECT_TRUE(Until([&] { return Link(home_, "https://last.test/"); }))
+      << Everything();
+  Same("after the reset");
+
+  // Deleted on one device, deleted on all.
+  if (a()) {
+    base::test::TestFuture<Status> removed;
+    service_->RemoveSpace(kSchool, removed.GetCallback());
+    EXPECT_EQ(removed.Get(), Status::kOk);
+  }
+  EXPECT_TRUE(Until([&] { return !Space(kSchool); }))
+      << base::SysNSStringToUTF8(Status());
+  Same("space deleted");
+}
+
+}  // namespace tangent::presentation_test

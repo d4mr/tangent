@@ -145,7 +145,7 @@ NSDictionary* Request(NSDictionary* input) {
 }
 
 // Only the authenticated coordinator can supply this second, private buffer.
-// No path from LabRequestForTesting or the ordinary request API reaches it.
+// No path from the ordinary request API reaches it.
 NSDictionary* ProtectedRequest(NSDictionary* request,
                                NSDictionary* owner,
                                NSDictionary* __strong* effects) {
@@ -908,24 +908,6 @@ class AccountNetworkObserver final
 namespace tangent::account {
 namespace {
 TangentAccount* coordinator;
-}
-
-NSDictionary* LabRequestForTesting(NSDictionary* input) {
-  CHECK_IS_TEST();
-#if !defined(OFFICIAL_BUILD)
-  if (!coordinator &&
-      base::CommandLine::ForCurrentProcess()->HasSwitch("tangent-sync-lab") &&
-      tangent::gpui_bridge_internal::g_api.account_service() == 2) {
-    static dispatch_queue_t requests =
-        dispatch_queue_create("tangent.test.sync", DISPATCH_QUEUE_SERIAL);
-    __block NSDictionary* result = nil;
-    dispatch_sync(requests, ^{
-      result = Request(input);
-    });
-    return result;
-  }
-#endif
-  return nil;
 }
 
 NSDictionary* SnapshotForTesting() {

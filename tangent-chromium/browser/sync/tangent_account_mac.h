@@ -13,7 +13,6 @@
 
 namespace tangent::account {
 #ifdef __OBJC__
-NSDictionary* LabRequestForTesting(NSDictionary* input);
 NSDictionary* SnapshotForTesting();
 void ApplyForTesting(NSDictionary* before, NSDictionary* result);
 #endif
