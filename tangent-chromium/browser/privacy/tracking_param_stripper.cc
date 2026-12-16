@@ -103,7 +103,7 @@ std::optional<GURL> StripTrackingQueryParams(const GURL& url) {
     return std::nullopt;
   }
 
-  const std::string_view query = url.query_piece();
+  const std::string_view query = url.query();
   if (query.empty()) {
     return std::nullopt;
   }
