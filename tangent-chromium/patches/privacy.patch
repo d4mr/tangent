@@ -670,3 +670,608 @@ index 1e8d7ec..ad08cc4 100644
    resolver_->Reject(MakeGarbageCollected<DOMException>(
        DOMExceptionCode::kNotSupportedError, error_message));
    resolver_.Clear();
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -2278,6 +2278,7 @@
+     "//chrome/browser/ui/webui/user_education_internals:mojo_bindings",
+     "//chrome/browser/web_applications/mojom:mojom_web_apps_enum",
+     "//chrome/common",
++    "//tangent/common:privacy_runtime",
+     "//chrome/common/request_header_integrity:buildflags",
+     "//components/autofill/core/browser/ml_model/logging:mojo_bindings",
+     "//components/enterprise/connectors:mojom",
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -30,6 +30,7 @@
+ #include "base/run_loop.h"
+ #include "base/synchronization/waitable_event.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "tangent/browser/privacy/tangent_privacy_prefs.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+@@ -549,6 +550,9 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+   }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++  // Tangent: apply optional user-configured Local State proxy URLs at startup.
++  tangent::privacy::ApplyLocalStateProxyPrefs(local_state());
++
+   CHECK(!webrtc_event_log_manager_, base::NotFatalUntil::M162);
+   webrtc_event_log_manager_ = WebRtcEventLogManager::CreateSingletonInstance();
+ 
+diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
+--- a/chrome/browser/component_updater/BUILD.gn
++++ b/chrome/browser/component_updater/BUILD.gn
+@@ -150,6 +150,7 @@
+     "//chrome/browser:browser_features",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:buildflags",
++    "//tangent/common:privacy_runtime",
+     "//chrome/browser:global_features",
+     "//chrome/browser/accessibility",
+     "//chrome/browser/actor:impl",
+diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator.cc b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+--- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
++++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+@@ -30,6 +30,8 @@
+ #include "components/component_updater/component_updater_command_line_config_policy.h"
+ #include "components/component_updater/configurator_impl.h"
+ #include "components/prefs/pref_service.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
++#include "tangent/common/tangent_privacy_prefs.h"
+ #include "components/services/patch/content/patch_service.h"
+ #include "components/services/unzip/content/unzip_service.h"
+ #include "components/update_client/activity_data_service.h"
+@@ -162,6 +164,16 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
+ 
+ std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (pref_service_ &&
++      pref_service_->FindPreference(
++          tangent::privacy::kComponentUpdaterProxyUrlPref)) {
++    const std::string custom_url = tangent::privacy::SanitizeHttpsProxyUrl(
++        pref_service_->GetString(
++            tangent::privacy::kComponentUpdaterProxyUrlPref));
++    if (!custom_url.empty()) {
++      return {GURL(custom_url)};
++    }
++  }
+   return configurator_impl_.UpdateUrl();
+ }
+ 
+diff --git a/chrome/browser/media/router/media_router_feature.cc b/chrome/browser/media/router/media_router_feature.cc
+--- a/chrome/browser/media/router/media_router_feature.cc
++++ b/chrome/browser/media/router/media_router_feature.cc
+@@ -44,7 +44,8 @@
+ namespace media_router {
+ 
+ #if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+-BASE_FEATURE(kMediaRouter, base::FEATURE_ENABLED_BY_DEFAULT);
++// Tangent: disable mDNS / Cast local-network discovery by default.
++BASE_FEATURE(kMediaRouter, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kCastAllowAllIPsFeature,
+              "CastAllowAllIPs",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -646,8 +646,9 @@
+ // static
+ void ProfileNetworkContextService::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
++  // Tangent: disable Google navigation-error suggestions by default.
+   registry->RegisterBooleanPref(embedder_support::kAlternateErrorPagesEnabled,
+-                                true);
++                                false);
+   registry->RegisterBooleanPref(prefs::kQuicAllowed, true);
+   registry->RegisterBooleanPref(prefs::kGloballyScopeHTTPAuthCacheEnabled,
+                                 false);
+diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -392,6 +392,7 @@
+     "//extensions/buildflags",
+     "//ipc",
+     "//services/network/public/cpp",
++    "//tangent/common:privacy_runtime",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/chrome/browser/profiles/renderer_updater.cc b/chrome/browser/profiles/renderer_updater.cc
+--- a/chrome/browser/profiles/renderer_updater.cc
++++ b/chrome/browser/profiles/renderer_updater.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/rand_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "build/chromeos_buildflags.h"
+@@ -30,6 +31,7 @@
+ #include "ipc/ipc_channel_proxy.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "services/network/public/cpp/features.h"
++#include "tangent/common/tangent_privacy_prefs.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/login/signin/merge_session_throttling_utils.h"
+@@ -80,11 +82,17 @@
+ #endif
+ 
+   PrefService* pref_service = profile_->GetPrefs();
++  fingerprinting_session_seed_ = base::RandUint64();
++  if (fingerprinting_session_seed_ == 0) {
++    fingerprinting_session_seed_ = 0x54616e67656e7431ULL;
++  }
+   force_google_safesearch_.Init(policy::policy_prefs::kForceGoogleSafeSearch,
+                                 pref_service);
+   force_youtube_restrict_.Init(policy::policy_prefs::kForceYouTubeRestrict,
+                                pref_service);
+   allowed_domains_for_apps_.Init(prefs::kAllowedDomainsForApps, pref_service);
++  fingerprinting_protection_.Init(
++      tangent::privacy::kFingerprintingProtectionPref, pref_service);
+ 
+   pref_change_registrar_.Init(pref_service);
+   pref_change_registrar_.Add(
+@@ -98,6 +106,10 @@
+       prefs::kAllowedDomainsForApps,
+       base::BindRepeating(&RendererUpdater::UpdateAllRenderers,
+                           base::Unretained(this)));
++  pref_change_registrar_.Add(
++      tangent::privacy::kFingerprintingProtectionPref,
++      base::BindRepeating(&RendererUpdater::UpdateAllRenderers,
++                          base::Unretained(this)));
+ 
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+   if (auto* platform_runtime_host =
+@@ -255,7 +267,10 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+           ,
+       GetPlatformRuntimeHeaders()
+ #endif
++          ,
++      fingerprinting_protection_.GetValue(),
++      fingerprinting_session_seed_
+   );
+ }
+ 
+diff --git a/chrome/browser/profiles/renderer_updater.h b/chrome/browser/profiles/renderer_updater.h
+--- a/chrome/browser/profiles/renderer_updater.h
++++ b/chrome/browser/profiles/renderer_updater.h
+@@ -122,6 +122,8 @@
+   BooleanPrefMember force_google_safesearch_;
+   IntegerPrefMember force_youtube_restrict_;
+   StringPrefMember allowed_domains_for_apps_;
++  BooleanPrefMember fingerprinting_protection_;
++  uint64_t fingerprinting_session_seed_ = 0;
+ 
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+   // The Platform Runtime header block is global rather than per-profile, so
+diff --git a/chrome/common/extensions/BUILD.gn b/chrome/common/extensions/BUILD.gn
+--- a/chrome/common/extensions/BUILD.gn
++++ b/chrome/common/extensions/BUILD.gn
+@@ -66,6 +66,7 @@
+     "//extensions/common:common_constants",
+     "//extensions/common:mojom",
+     "//ui/gfx/geometry",
++    "//tangent/common:privacy_runtime",
+     "//url",
+   ]
+ 
+diff --git a/chrome/common/extensions/chrome_extensions_client.cc b/chrome/common/extensions/chrome_extensions_client.cc
+--- a/chrome/common/extensions/chrome_extensions_client.cc
++++ b/chrome/common/extensions/chrome_extensions_client.cc
+@@ -34,6 +34,7 @@
+ #include "extensions/common/switches.h"
+ #include "extensions/common/url_pattern.h"
+ #include "extensions/common/url_pattern_set.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
+ 
+@@ -204,6 +205,13 @@ const GURL& ChromeExtensionsClient::GetNewWebstoreBaseURL() const {
+ }
+ 
+ const GURL& ChromeExtensionsClient::GetWebstoreUpdateURL() const {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          ::switches::kAppsGalleryUpdateURL)) {
++    if (const GURL* custom =
++            tangent::privacy::GetExtensionUpdateProxyGUrl()) {
++      return *custom;
++    }
++  }
+   return webstore_update_url_;
+ }
+ 
+diff --git a/chrome/common/renderer_configuration.mojom b/chrome/common/renderer_configuration.mojom
+--- a/chrome/common/renderer_configuration.mojom
++++ b/chrome/common/renderer_configuration.mojom
+@@ -41,6 +41,10 @@ struct DynamicParams {
+   // without any IPC of their own.
+   [EnableIf=enable_request_header_integrity]
+   network.mojom.HttpRequestHeaders request_integrity_headers;
++
++  // Tangent: per-profile fingerprinting protection state and session seed.
++  bool tangent_fingerprinting_protection = true;
++  uint64 tangent_fingerprinting_seed = 0;
+ };
+ 
+ // The renderer configuration parameters are set during the process lock update
+diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -134,6 +134,7 @@
+     "//chrome:strings",
+     "//chrome/common",
+     "//chrome/common:mojo_bindings",
++    "//tangent/common:privacy_runtime",
+     "//chrome/common/net",
+     "//chrome/common/request_header_integrity:buildflags",
+     "//chrome/common/search:mojo_bindings",
+diff --git a/chrome/renderer/chrome_render_thread_observer.cc b/chrome/renderer/chrome_render_thread_observer.cc
+--- a/chrome/renderer/chrome_render_thread_observer.cc
++++ b/chrome/renderer/chrome_render_thread_observer.cc
+@@ -39,5 +39,6 @@
+ #include "media/base/localized_strings.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "net/base/module/net_module.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "net/base/net_errors.h"
+ 
+@@ -220,7 +221,12 @@ void ChromeRenderThreadObserver::SetConfiguration(
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+   request_header_integrity::PlatformRuntimeHeaders::GetInstance().Set(
+       params->request_integrity_headers);
+ #endif
++  if (params) {
++    tangent::privacy::SetFingerprintShieldConfig(
++        params->tangent_fingerprinting_protection,
++        params->tangent_fingerprinting_seed);
++  }
+   base::AutoLock lock(dynamic_params_lock_);
+   dynamic_params_ = std::move(params);
+ }
+diff --git a/components/content_settings/core/browser/cookie_settings.cc b/components/content_settings/core/browser/cookie_settings.cc
+--- a/components/content_settings/core/browser/cookie_settings.cc
++++ b/components/content_settings/core/browser/cookie_settings.cc
+@@ -76,9 +76,10 @@ ContentSettingsForOneType CookieSettings::GetCookieSettings() const {
+ 
+ void CookieSettings::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
++  // Tangent: block third-party cookies by default (toggleable in Settings).
+   registry->RegisterIntegerPref(
+       prefs::kCookieControlsMode,
+-      static_cast<int>(CookieControlsMode::kIncognitoOnly),
++      static_cast<int>(CookieControlsMode::kBlockThirdParty),
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ }
+ 
+diff --git a/components/universal_optout/features.cc b/components/universal_optout/features.cc
+--- a/components/universal_optout/features.cc
++++ b/components/universal_optout/features.cc
+@@ -26,7 +26,8 @@ BASE_FEATURE(kUniversalOptOutExtension, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kUniversalOptOutExtensionSilent,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kUniversalOptOutSettings, base::FEATURE_DISABLED_BY_DEFAULT);
++// Tangent: enable Global Privacy Control (Sec-GPC) setting plumbing by default.
++BASE_FEATURE(kUniversalOptOutSettings, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUniversalOptOutUpdateOnGeoLocationChanged,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/components/universal_optout/prefs.cc b/components/universal_optout/prefs.cc
+--- a/components/universal_optout/prefs.cc
++++ b/components/universal_optout/prefs.cc
+@@ -11,7 +11,8 @@ namespace universal_optout::prefs {
+ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterDictionaryPref(prefs::kUniversalOptOutEligibilityHistory);
+   registry->RegisterBooleanPref(prefs::kUniversalOptOutEligible, false);
+-  registry->RegisterBooleanPref(prefs::kUniversalOptOutEnabled, false);
++  // Tangent: send Global Privacy Control (Sec-GPC: 1) by default (toggleable).
++  registry->RegisterBooleanPref(prefs::kUniversalOptOutEnabled, true);
+ }
+ 
+ }  // namespace universal_optout::prefs
+diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -307,6 +307,13 @@
+   }
+ 
+   WebRuntimeFeatures::UpdateStatusFromBaseFeatures();
++
++  // Tangent: expose navigator.globalPrivacyControl unless explicitly disabled.
++  if (base::FeatureList::GetStateIfOverridden(
++          blink::features::kGlobalPrivacyControlApi) !=
++      std::optional<bool>(false)) {
++    wf::EnableFeatureFromString("GlobalPrivacyControlApi", true);
++  }
+ }
+ 
+ // Helper class that describes the desired enable/disable action
+diff --git a/third_party/blink/common/global_privacy_control/global_privacy_control_util.cc b/third_party/blink/common/global_privacy_control/global_privacy_control_util.cc
+--- a/third_party/blink/common/global_privacy_control/global_privacy_control_util.cc
++++ b/third_party/blink/common/global_privacy_control/global_privacy_control_util.cc
+@@ -22,7 +22,9 @@ inline constexpr double kGlobalPrivacyControlSourceHistogramSampleProbability =
+ bool IsGlobalPrivacyControlFeatureEnabled() {
+   // `kGlobalPrivacyControlForce` is kept for testing.
++  // Tangent: enabled by default unless explicitly overridden to false.
+   return base::FeatureList::IsEnabled(features::kGlobalPrivacyControlForce) ||
+-         base::FeatureList::IsEnabled(features::kGlobalPrivacyControlApi);
++         base::FeatureList::GetStateIfOverridden(
++             features::kGlobalPrivacyControlApi) != std::optional<bool>(false);
+ }
+ 
+ bool IsGlobalPrivacyControlFeatureAndSettingEnabled(
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -5,11 +5,13 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
+ #include "base/system/sys_info.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
+-  return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  return tangent::privacy::BucketedHardwareConcurrency(
++      static_cast<unsigned>(base::SysInfo::NumberOfProcessors()));
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -16,6 +16,7 @@
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+@@ -165,6 +166,25 @@ CanvasAsyncBlobCreator::CanvasAsyncBlobCreator(
+       }
+     }
+ 
++    if (tangent::privacy::IsFingerprintShieldEnabled() && skia_image_ &&
++        skia_image_->imageInfo().bytesPerPixel() == 4) {
++      SkBitmap noised_bitmap;
++      if (noised_bitmap.tryAllocPixels(skia_image_->imageInfo()) &&
++          skia_image_->readPixels(noised_bitmap.pixmap(), 0, 0)) {
++        const std::string origin_key =
++            (context && context->GetSecurityOrigin())
++                ? context->GetSecurityOrigin()->ToString().Utf8()
++                : std::string();
++        tangent::privacy::ApplyCanvasPixelNoise(
++            tangent::privacy::DeriveOriginSeed(origin_key),
++            static_cast<uint8_t*>(noised_bitmap.getPixels()),
++            noised_bitmap.width(), noised_bitmap.height(),
++            noised_bitmap.rowBytes());
++        noised_bitmap.setImmutable();
++        skia_image_ = noised_bitmap.asImage();
++      }
++    }
++
+     // If image is lazy decoded, call readPixels() to trigger decoding.
+     if (skia_image_->isLazyGenerated()) {
+       SkImageInfo info = SkImageInfo::MakeN32Premul(1, 1);
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -47,6 +47,9 @@
+ #include "services/metrics/public/cpp/ukm_recorder.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "third_party/blink/public/common/features.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkImage.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -1475,8 +1478,33 @@ String HTMLCanvasElement::ToDataURLInternal(
+ 
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
+   if (image_bitmap) {
+-    std::unique_ptr<ImageDataBuffer> data_buffer =
+-        ImageDataBuffer::Create(image_bitmap);
++    std::unique_ptr<ImageDataBuffer> data_buffer;
++    SkBitmap noised_bitmap;
++    if (tangent::privacy::IsFingerprintShieldEnabled()) {
++      if (sk_sp<SkImage> sw_image =
++              image_bitmap->PaintImageForCurrentFrame().GetSwSkImage()) {
++        SkImageInfo info = SkImageInfo::MakeN32Premul(
++            sw_image->width(), sw_image->height(), sw_image->refColorSpace());
++        if (noised_bitmap.tryAllocPixels(info) &&
++            sw_image->readPixels(noised_bitmap.pixmap(), 0, 0)) {
++          const ExecutionContext* ctx = GetExecutionContext();
++          const std::string origin_key =
++              (ctx && ctx->GetSecurityOrigin())
++                  ? ctx->GetSecurityOrigin()->ToString().Utf8()
++                  : std::string();
++          tangent::privacy::ApplyCanvasPixelNoise(
++              tangent::privacy::DeriveOriginSeed(origin_key),
++              static_cast<uint8_t*>(noised_bitmap.getPixels()),
++              noised_bitmap.width(), noised_bitmap.height(),
++              noised_bitmap.rowBytes());
++          data_buffer = ImageDataBuffer::Create(noised_bitmap.pixmap(),
++                                                image_bitmap->GetHdrMetadata());
++        }
++      }
++    }
++    if (!data_buffer) {
++      data_buffer = ImageDataBuffer::Create(image_bitmap);
++    }
+     if (!data_buffer)
+       return String("data:,");
+ 
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.h
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+@@ -101,6 +101,12 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
+ 
+   const Font* GetFont() const { return shaped_text_->GetFont(); }
+ 
++  void ApplyTangentScale(double factor) {
++    width_ *= factor;
++    actual_bounding_box_left_ *= factor;
++    actual_bounding_box_right_ *= factor;
++  }
++
+   void Trace(Visitor*) const override;
+ 
+  private:
+diff --git a/third_party/blink/renderer/modules/canvas/BUILD.gn b/third_party/blink/renderer/modules/canvas/BUILD.gn
+--- a/third_party/blink/renderer/modules/canvas/BUILD.gn
++++ b/third_party/blink/renderer/modules/canvas/BUILD.gn
+@@ -59,4 +59,5 @@
+   deps = [
++    "//tangent/common:privacy_runtime",
+     "//third_party/blink/renderer/modules/webcodecs",
+     "//third_party/blink/renderer/modules/webgpu",
+   ]
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -30,7 +30,8 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/threading/platform_thread.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "build/build_config.h"
+ #include "cc/paint/paint_canvas.h"
+ #include "cc/paint/paint_flags.h"
+@@ -1685,6 +1686,18 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       SkIRect bounds =
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
++    } else if (tangent::privacy::IsFingerprintShieldEnabled() &&
++               image_data->GetSkPixmap().info().bytesPerPixel() == 4) {
++      const ExecutionContext* ctx = GetTopExecutionContext();
++      const std::string origin_key =
++          (ctx && ctx->GetSecurityOrigin())
++              ? ctx->GetSecurityOrigin()->ToString().Utf8()
++              : std::string();
++      const SkPixmap pixmap = image_data->GetSkPixmap();
++      tangent::privacy::ApplyCanvasPixelNoise(
++          tangent::privacy::DeriveOriginSeed(origin_key),
++          static_cast<uint8_t*>(pixmap.writable_addr()),
++          pixmap.width(), pixmap.height(), pixmap.rowBytes());
+     }
+   }
+ 
+@@ -2460,7 +2474,17 @@ void BaseRenderingContext2D::putImageData(ImageData* data,
+ }
+ 
+ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
+-  return MakeGarbageCollected<TextMetrics>(*shapeText(text));
++  TextMetrics* metrics = MakeGarbageCollected<TextMetrics>(*shapeText(text));
++  if (tangent::privacy::IsFingerprintShieldEnabled()) {
++    const ExecutionContext* ctx = GetTopExecutionContext();
++    const std::string origin_key =
++        (ctx && ctx->GetSecurityOrigin())
++            ? ctx->GetSecurityOrigin()->ToString().Utf8()
++            : std::string();
++    metrics->ApplyTangentScale(tangent::privacy::MeasureTextScaleFactor(
++        tangent::privacy::DeriveOriginSeed(origin_key)));
++  }
++  return metrics;
+ }
+ 
+ ShapedText* BaseRenderingContext2D::shapeText(const String& text) {
+diff --git a/third_party/blink/renderer/modules/webaudio/BUILD.gn b/third_party/blink/renderer/modules/webaudio/BUILD.gn
+--- a/third_party/blink/renderer/modules/webaudio/BUILD.gn
++++ b/third_party/blink/renderer/modules/webaudio/BUILD.gn
+@@ -194,5 +194,6 @@
+   deps = [
+     "//services/metrics/public/cpp:ukm_builders",
++    "//tangent/common:privacy_runtime",
+     "//third_party/blink/renderer/modules/mediastream",
+     "//third_party/blink/renderer/modules/peerconnection",
+     "//third_party/blink/renderer/modules/permissions",
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -30,6 +30,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "media/base/audio_glitch_info.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -677,6 +678,22 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
+     if (!rendered_buffer) {
+       return;
+     }
++    if (tangent::privacy::IsFingerprintShieldEnabled()) {
++      const ExecutionContext* ctx = GetExecutionContext();
++      const std::string origin_key =
++          (ctx && ctx->GetSecurityOrigin())
++              ? ctx->GetSecurityOrigin()->ToString().Utf8()
++              : std::string();
++      const uint64_t seed = tangent::privacy::DeriveOriginSeed(origin_key);
++      for (unsigned ch = 0; ch < rendered_buffer->numberOfChannels(); ++ch) {
++        if (NotShared<DOMFloat32Array> data =
++                rendered_buffer->getChannelData(ch)) {
++          base::span<float> samples = data->AsSpan();
++          tangent::privacy::ApplyAudioChannelNoise(seed, samples.data(),
++                                                   samples.size(), ch);
++        }
++      }
++    }
+ 
+     // Call the offline rendering completion event listener.
+     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
+diff --git a/third_party/blink/renderer/modules/webgl/BUILD.gn b/third_party/blink/renderer/modules/webgl/BUILD.gn
+--- a/third_party/blink/renderer/modules/webgl/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgl/BUILD.gn
+@@ -196,6 +196,7 @@
+   public_deps = [ "//device/vr/public/mojom:vr_service_blink" ]
+   deps = [
+     "//device/vr/buildflags",
++    "//tangent/common:privacy_runtime",
+     "//gpu/command_buffer/client:gles2_implementation",
+     "//gpu/command_buffer/client:gles2_interface",
+     "//third_party/blink/renderer/modules/webcodecs",
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -31,6 +31,7 @@
+ #include "base/bit_cast.h"
+ #include "base/byte_size.h"
+ #include "base/compiler_specific.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "base/containers/heap_array.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -4344,14 +4345,22 @@
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (tangent::privacy::IsFingerprintShieldEnabled()) {
++          return WebGLAny(script_state,
++                          String(tangent::privacy::MaskedWebGLRenderer()));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+       SynthesizeGLError(
+           GL_INVALID_ENUM, "getParameter",
+           "invalid parameter name, WEBGL_debug_renderer_info not enabled");
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (tangent::privacy::IsFingerprintShieldEnabled()) {
++          return WebGLAny(script_state,
++                          String(tangent::privacy::MaskedWebGLVendor()));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }

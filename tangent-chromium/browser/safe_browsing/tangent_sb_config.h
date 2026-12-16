@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_SAFE_BROWSING_TANGENT_SB_CONFIG_H_
 
 #include <string>
+#include <string_view>
 
 namespace base {
 class CommandLine;
@@ -38,12 +39,18 @@ std::string ApiKeyForRequest(const SbConfig& config,
                              const std::string& google_api_key,
                              bool has_google_api_key);
 
-// The same, for this process's command line.
+// The same, for this process's command line (or user-configured Local State
+// proxy URL when no command-line proxy switch was passed).
 bool IsConfigured();
 std::string ApiKeyForRequest();
 // The proxy's versioned URL prefixes; null when there is no proxy.
 const char* ProxyV4UrlPrefix();
 const char* ProxyV5UrlPrefix();
+
+// Sets an optional user-configured HTTPS Safe Browsing proxy URL from Local
+// State. Ignored when --tangent-sb-proxy-url is set on the command line.
+// Malformed or non-HTTPS URLs clear the pref-backed proxy.
+void SetPrefProxyUrl(std::string_view raw_url);
 
 }  // namespace tangent::safe_browsing
 

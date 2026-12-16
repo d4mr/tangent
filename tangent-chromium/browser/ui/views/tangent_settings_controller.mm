@@ -38,16 +38,22 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
+#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/universal_optout/prefs.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
 #include "tangent/browser/webkit/tangent_content_engine_core.h"
+#include "tangent/common/tangent_fingerprint_runtime.h"
+#include "tangent/common/tangent_privacy_prefs.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -219,8 +225,18 @@ void TangentSettingsController::RebindProfile(Profile* profile) {
     if (profile_) {
       if (PrefService* prefs = profile_->GetPrefs()) {
         pref_registrar_.Init(prefs);
-        for (const char* key : {webkit::kWebKitOriginsPref,
-                                prefs::kSearchSuggestEnabled}) {
+        for (const char* key :
+             {webkit::kWebKitOriginsPref, prefs::kSearchSuggestEnabled,
+              prefs::kHttpsOnlyModeEnabled, prefs::kHttpsFirstBalancedMode,
+              prefs::kCookieControlsMode,
+              prefs::kEnableDoNotTrack, prefs::kWebRTCIPHandlingPolicy,
+              universal_optout::prefs::kUniversalOptOutEnabled,
+              prefs::kPrivacySandboxM1TopicsEnabled,
+              prefs::kPrivacySandboxM1FledgeEnabled,
+              prefs::kPrivacySandboxM1AdMeasurementEnabled,
+              privacy::kFingerprintingProtectionPref,
+              privacy::kStripTrackingParamsPref,
+              privacy::kWebKitContentBlockingPref}) {
           if (prefs->FindPreference(key)) {
             pref_registrar_.Add(
                 key, base::BindRepeating(&TangentSettingsController::SyncSettings,
@@ -385,17 +401,81 @@ void TangentSettingsController::SyncSettings() {
   }
   root.Set("webkit_origins", std::move(webkit_origins));
 
-  // --- Privacy, cookies & autofill ---
+  // --- Privacy, cookies, DNS, proxies & autofill ---
   root.Set("https_only_mode",
-           prefs ? prefs->GetBoolean(prefs::kHttpsOnlyModeEnabled) : false);
+           prefs ? (prefs->GetBoolean(prefs::kHttpsOnlyModeEnabled) ||
+                    prefs->GetBoolean(prefs::kHttpsFirstBalancedMode))
+                 : true);
   root.Set("do_not_track",
            prefs ? prefs->GetBoolean(prefs::kEnableDoNotTrack) : false);
+  root.Set("global_privacy_control",
+           prefs ? prefs->GetBoolean(
+                       universal_optout::prefs::kUniversalOptOutEnabled)
+                 : true);
+  root.Set("fingerprinting_protection",
+           prefs && prefs->FindPreference(privacy::kFingerprintingProtectionPref)
+               ? prefs->GetBoolean(privacy::kFingerprintingProtectionPref)
+               : true);
+  root.Set("strip_tracking_params",
+           prefs && prefs->FindPreference(privacy::kStripTrackingParamsPref)
+               ? prefs->GetBoolean(privacy::kStripTrackingParamsPref)
+               : true);
+  root.Set("webkit_content_blocking",
+           prefs && prefs->FindPreference(privacy::kWebKitContentBlockingPref)
+               ? prefs->GetBoolean(privacy::kWebKitContentBlockingPref)
+               : true);
+  const bool privacy_sandbox_any_enabled =
+      prefs &&
+      (prefs->GetBoolean(prefs::kPrivacySandboxM1TopicsEnabled) ||
+       prefs->GetBoolean(prefs::kPrivacySandboxM1FledgeEnabled) ||
+       prefs->GetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled));
+  root.Set("block_privacy_sandbox", !privacy_sandbox_any_enabled);
+  const std::string webrtc_policy =
+      prefs ? prefs->GetString(prefs::kWebRTCIPHandlingPolicy) : std::string();
+  root.Set("webrtc_prevent_local_ip_leak",
+           webrtc_policy == blink::kWebRTCIPHandlingDefaultPublicInterfaceOnly ||
+               webrtc_policy == blink::kWebRTCIPHandlingDisableNonProxiedUdp);
   const int cookie_mode =
       prefs ? prefs->GetInteger(prefs::kCookieControlsMode) : 0;
   root.Set("block_third_party_cookies",
            cookie_mode ==
                static_cast<int>(
                    content_settings::CookieControlsMode::kBlockThirdParty));
+
+  // Secure DNS (Local State)
+  std::string doh_mode = "automatic";
+  std::string doh_templates;
+  if (local_state) {
+    if (local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
+      const std::string m = local_state->GetString(prefs::kDnsOverHttpsMode);
+      if (m == "off" || m == "automatic" || m == "secure") {
+        doh_mode = m;
+      }
+    }
+    if (local_state->FindPreference(prefs::kDnsOverHttpsTemplates)) {
+      doh_templates = local_state->GetString(prefs::kDnsOverHttpsTemplates);
+    }
+  }
+  root.Set("dns_over_https_mode", doh_mode);
+  root.Set("dns_over_https_templates", doh_templates);
+
+  // Optional user-configured HTTPS privacy proxies (Local State)
+  root.Set("safe_browsing_proxy_url",
+           local_state && local_state->FindPreference(
+                              privacy::kSafeBrowsingProxyUrlPref)
+               ? local_state->GetString(privacy::kSafeBrowsingProxyUrlPref)
+               : std::string());
+  root.Set("component_updater_proxy_url",
+           local_state && local_state->FindPreference(
+                              privacy::kComponentUpdaterProxyUrlPref)
+               ? local_state->GetString(privacy::kComponentUpdaterProxyUrlPref)
+               : std::string());
+  root.Set("extension_update_proxy_url",
+           local_state && local_state->FindPreference(
+                              privacy::kExtensionUpdateProxyUrlPref)
+               ? local_state->GetString(privacy::kExtensionUpdateProxyUrlPref)
+               : std::string());
+
   root.Set("offer_save_passwords",
            prefs ? prefs->GetBoolean(
                        password_manager::prefs::kCredentialsEnableService)
@@ -562,9 +642,38 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
       }
     }
   } else if (key == "https_only_mode" && prefs) {
-    prefs->SetBoolean(prefs::kHttpsOnlyModeEnabled, ParseBoolValue(value));
+    const bool enabled = ParseBoolValue(value);
+    prefs->SetBoolean(prefs::kHttpsFirstBalancedMode, enabled);
+    if (!enabled) {
+      prefs->SetBoolean(prefs::kHttpsOnlyModeEnabled, false);
+    }
   } else if (key == "do_not_track" && prefs) {
     prefs->SetBoolean(prefs::kEnableDoNotTrack, ParseBoolValue(value));
+  } else if (key == "global_privacy_control" && prefs) {
+    prefs->SetBoolean(universal_optout::prefs::kUniversalOptOutEnabled,
+                      ParseBoolValue(value));
+  } else if (key == "fingerprinting_protection" && prefs &&
+             prefs->FindPreference(privacy::kFingerprintingProtectionPref)) {
+    prefs->SetBoolean(privacy::kFingerprintingProtectionPref,
+                      ParseBoolValue(value));
+  } else if (key == "strip_tracking_params" && prefs &&
+             prefs->FindPreference(privacy::kStripTrackingParamsPref)) {
+    prefs->SetBoolean(privacy::kStripTrackingParamsPref, ParseBoolValue(value));
+  } else if (key == "webkit_content_blocking" && prefs &&
+             prefs->FindPreference(privacy::kWebKitContentBlockingPref)) {
+    prefs->SetBoolean(privacy::kWebKitContentBlockingPref,
+                      ParseBoolValue(value));
+  } else if (key == "block_privacy_sandbox" && prefs) {
+    const bool allow = !ParseBoolValue(value);
+    prefs->SetBoolean(prefs::kPrivacySandboxM1TopicsEnabled, allow);
+    prefs->SetBoolean(prefs::kPrivacySandboxM1FledgeEnabled, allow);
+    prefs->SetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled, allow);
+  } else if (key == "webrtc_prevent_local_ip_leak" && prefs) {
+    prefs->SetString(
+        prefs::kWebRTCIPHandlingPolicy,
+        ParseBoolValue(value)
+            ? blink::kWebRTCIPHandlingDefaultPublicInterfaceOnly
+            : blink::kWebRTCIPHandlingDefault);
   } else if (key == "block_third_party_cookies" && prefs) {
     prefs->SetInteger(
         prefs::kCookieControlsMode,
@@ -572,6 +681,35 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
             ParseBoolValue(value)
                 ? content_settings::CookieControlsMode::kBlockThirdParty
                 : content_settings::CookieControlsMode::kIncognitoOnly));
+  } else if (key == "dns_over_https_mode" && local_state &&
+             local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
+    if (value == "off" || value == "automatic" || value == "secure") {
+      local_state->SetString(prefs::kDnsOverHttpsMode, value);
+    }
+  } else if (key == "dns_over_https_templates" && local_state &&
+             local_state->FindPreference(prefs::kDnsOverHttpsTemplates)) {
+    const std::string trimmed(base::TrimWhitespaceASCII(value, base::TRIM_ALL));
+    local_state->SetString(prefs::kDnsOverHttpsTemplates, trimmed);
+    if (!trimmed.empty() &&
+        local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
+      local_state->SetString(prefs::kDnsOverHttpsMode, "secure");
+    }
+  } else if (key == "safe_browsing_proxy_url" && local_state &&
+             local_state->FindPreference(privacy::kSafeBrowsingProxyUrlPref)) {
+    const std::string clean = privacy::SanitizeHttpsProxyUrl(value);
+    local_state->SetString(privacy::kSafeBrowsingProxyUrlPref, clean);
+    privacy::ApplyLocalStateProxyPrefs(local_state);
+  } else if (key == "component_updater_proxy_url" && local_state &&
+             local_state->FindPreference(
+                 privacy::kComponentUpdaterProxyUrlPref)) {
+    const std::string clean = privacy::SanitizeHttpsProxyUrl(value);
+    local_state->SetString(privacy::kComponentUpdaterProxyUrlPref, clean);
+  } else if (key == "extension_update_proxy_url" && local_state &&
+             local_state->FindPreference(
+                 privacy::kExtensionUpdateProxyUrlPref)) {
+    const std::string clean = privacy::SanitizeHttpsProxyUrl(value);
+    local_state->SetString(privacy::kExtensionUpdateProxyUrlPref, clean);
+    privacy::ApplyLocalStateProxyPrefs(local_state);
   } else if (key == "offer_save_passwords" && prefs) {
     prefs->SetBoolean(password_manager::prefs::kCredentialsEnableService,
                       ParseBoolValue(value));

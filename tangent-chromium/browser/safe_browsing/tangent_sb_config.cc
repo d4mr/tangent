@@ -3,6 +3,8 @@
 
 #include "tangent/browser/safe_browsing/tangent_sb_config.h"
 
+#include <atomic>
+#include <deque>
 #include <string_view>
 #include <utility>
 
@@ -11,6 +13,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/synchronization/lock.h"
 #include "google_apis/google_api_keys.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
@@ -19,21 +22,41 @@ namespace tangent::safe_browsing {
 
 namespace {
 
+std::string ValidateProxyPrefix(std::string_view raw) {
+  const std::string trimmed(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
+  if (trimmed.empty()) {
+    return std::string();
+  }
+  const GURL url(trimmed);
+  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) || url.has_query() ||
+      url.has_ref() || url.has_username() || url.has_password()) {
+    return std::string();
+  }
+  return std::string(base::TrimString(url.spec(), "/", base::TRIM_TRAILING));
+}
+
 struct ProcessConfig {
-  explicit ProcessConfig(SbConfig parsed) : config(std::move(parsed)) {
-    if (IsConfigured(config)) {
-      v4_prefix = base::StrCat({config.proxy_url_prefix, "/v4"});
-      v5_prefix = base::StrCat({config.proxy_url_prefix, "/v5"});
+  explicit ProcessConfig(SbConfig parsed) : cli_config(std::move(parsed)) {
+    if (IsConfigured(cli_config)) {
+      cli_v4_prefix = base::StrCat({cli_config.proxy_url_prefix, "/v4"});
+      cli_v5_prefix = base::StrCat({cli_config.proxy_url_prefix, "/v5"});
     }
   }
 
-  const SbConfig config;
-  std::string v4_prefix;
-  std::string v5_prefix;
+  const SbConfig cli_config;
+  std::string cli_v4_prefix;
+  std::string cli_v5_prefix;
+
+  // Lifetime-stable storage for user-configured pref proxy URLs so returned
+  // `const char*` pointers never dangle across live Settings edits.
+  base::Lock pref_lock;
+  std::deque<std::string> interned_strings;
+  std::atomic<const char*> pref_v4_prefix{nullptr};
+  std::atomic<const char*> pref_v5_prefix{nullptr};
 };
 
-const ProcessConfig& GetProcessConfig() {
-  static const base::NoDestructor<ProcessConfig> process_config(
+ProcessConfig& GetProcessConfig() {
+  static base::NoDestructor<ProcessConfig> process_config(
       ParseSbConfig(*base::CommandLine::ForCurrentProcess()));
   return *process_config;
 }
@@ -46,15 +69,12 @@ SbConfig ParseSbConfig(const base::CommandLine& command_line) {
   if (!command_line.HasSwitch(kProxyUrlSwitch)) {
     return config;
   }
-  const GURL url(command_line.GetSwitchValueASCII(kProxyUrlSwitch));
-  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) || url.has_query() ||
-      url.has_ref() || url.has_username() || url.has_password()) {
+  config.proxy_url_prefix =
+      ValidateProxyPrefix(command_line.GetSwitchValueASCII(kProxyUrlSwitch));
+  if (config.proxy_url_prefix.empty()) {
     LOG(ERROR) << "Ignoring --" << kProxyUrlSwitch
                << ": it must be a plain https URL. Safe Browsing stays off.";
-    return config;
   }
-  config.proxy_url_prefix = std::string(
-      base::TrimString(url.spec(), "/", base::TRIM_TRAILING));
   return config;
 }
 
@@ -71,23 +91,50 @@ std::string ApiKeyForRequest(const SbConfig& config,
              : std::string();
 }
 
+void SetPrefProxyUrl(std::string_view raw_url) {
+  ProcessConfig& process = GetProcessConfig();
+  if (IsConfigured(process.cli_config)) {
+    return;
+  }
+  const std::string clean = ValidateProxyPrefix(raw_url);
+  base::AutoLock lock(process.pref_lock);
+  if (clean.empty()) {
+    process.pref_v4_prefix.store(nullptr, std::memory_order_release);
+    process.pref_v5_prefix.store(nullptr, std::memory_order_release);
+    return;
+  }
+  process.interned_strings.push_back(base::StrCat({clean, "/v4"}));
+  const char* v4 = process.interned_strings.back().c_str();
+  process.interned_strings.push_back(base::StrCat({clean, "/v5"}));
+  const char* v5 = process.interned_strings.back().c_str();
+  process.pref_v4_prefix.store(v4, std::memory_order_release);
+  process.pref_v5_prefix.store(v5, std::memory_order_release);
+}
+
 bool IsConfigured() {
-  return IsConfigured(GetProcessConfig().config);
+  return ProxyV4UrlPrefix() != nullptr;
 }
 
 std::string ApiKeyForRequest() {
-  return ApiKeyForRequest(GetProcessConfig().config, google_apis::GetAPIKey(),
+  return ApiKeyForRequest(GetProcessConfig().cli_config,
+                          google_apis::GetAPIKey(),
                           google_apis::HasAPIKeyConfigured());
 }
 
 const char* ProxyV4UrlPrefix() {
   const ProcessConfig& process = GetProcessConfig();
-  return IsConfigured(process.config) ? process.v4_prefix.c_str() : nullptr;
+  if (IsConfigured(process.cli_config)) {
+    return process.cli_v4_prefix.c_str();
+  }
+  return process.pref_v4_prefix.load(std::memory_order_acquire);
 }
 
 const char* ProxyV5UrlPrefix() {
   const ProcessConfig& process = GetProcessConfig();
-  return IsConfigured(process.config) ? process.v5_prefix.c_str() : nullptr;
+  if (IsConfigured(process.cli_config)) {
+    return process.cli_v5_prefix.c_str();
+  }
+  return process.pref_v5_prefix.load(std::memory_order_acquire);
 }
 
 }  // namespace tangent::safe_browsing

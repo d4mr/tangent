@@ -1,0 +1,32 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+source_set("tracking_param_stripper") {
+  sources = [
+    "tracking_param_stripper.cc",
+    "tracking_param_stripper.h",
+  ]
+
+  deps = [
+    "//base",
+    "//net",
+    "//url",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "tangent_fingerprint_runtime_unittest.cc",
+    "tracking_param_stripper_unittest.cc",
+  ]
+
+  deps = [
+    ":tracking_param_stripper",
+    "//base",
+    "//tangent/common:privacy_runtime",
+    "//testing/gtest",
+    "//url",
+  ]
+}

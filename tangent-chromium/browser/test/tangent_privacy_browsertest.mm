@@ -1,0 +1,152 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include <string>
+
+#include "base/json/json_reader.h"
+#include "base/test/run_until.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/pref_names.h"
+#include "chrome/test/base/ui_test_utils.h"
+#include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/pref_names.h"
+#include "components/embedder_support/pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
+#include "components/universal_optout/prefs.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
+#include "tangent/browser/webkit/tangent_webkit_content_blocker.h"
+#include "tangent/common/tangent_privacy_prefs.h"
+#include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+
+namespace tangent {
+namespace {
+
+class TangentPrivacyBrowserTest : public TangentBrowserTestBase {
+ protected:
+  void SetUpOnMainThread() override {
+    TangentBrowserTestBase::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(embedded_test_server()->Start());
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
+                       SensiblePrivacyDefaultsAndToggleableProtections) {
+  Profile* profile = browser()->GetProfile();
+  PrefService* prefs = profile->GetPrefs();
+  ASSERT_TRUE(prefs);
+
+  // 1. Verify all sensible privacy defaults are enabled out of the box.
+  EXPECT_TRUE(prefs->GetBoolean(prefs::kHttpsFirstBalancedMode));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kHttpsOnlyModeEnabled));
+  EXPECT_EQ(prefs->GetInteger(prefs::kCookieControlsMode),
+            static_cast<int>(
+                content_settings::CookieControlsMode::kBlockThirdParty));
+  EXPECT_TRUE(
+      prefs->GetBoolean(universal_optout::prefs::kUniversalOptOutEnabled));
+  EXPECT_EQ(prefs->GetString(prefs::kWebRTCIPHandlingPolicy),
+            blink::kWebRTCIPHandlingDefaultPublicInterfaceOnly);
+  EXPECT_FALSE(
+      prefs->GetBoolean(embedder_support::kAlternateErrorPagesEnabled));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kPrivacySandboxM1TopicsEnabled));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kPrivacySandboxM1FledgeEnabled));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled));
+  EXPECT_TRUE(prefs->GetBoolean(privacy::kFingerprintingProtectionPref));
+  EXPECT_TRUE(prefs->GetBoolean(privacy::kStripTrackingParamsPref));
+  EXPECT_TRUE(prefs->GetBoolean(privacy::kWebKitContentBlockingPref));
+
+  // Lightweight WebKit tracker rules JSON must be valid JSON array.
+  auto parsed_rules = base::JSONReader::Read(
+      webkit::GetLightweightWebKitTrackerRulesJson(),
+      base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  ASSERT_TRUE(parsed_rules.has_value());
+  ASSERT_TRUE(parsed_rules->is_list());
+  EXPECT_GT(parsed_rules->GetList().size(), 5u);
+
+  // Balanced HTTPS-First automatically exempts loopback and non-unique .test
+  // hosts, so local embedded_test_server navigations work without turning it off.
+
+  content::WebContents* wc =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(wc);
+
+  // 2. Global Privacy Control: Sec-GPC: 1 header + navigator.globalPrivacyControl.
+  const GURL gpc_url = embedded_test_server()->GetURL("/echoheader?Sec-GPC");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), gpc_url));
+  EXPECT_EQ(content::EvalJs(wc, "document.body.innerText.trim()"), "1");
+  EXPECT_EQ(content::EvalJs(wc, "navigator.globalPrivacyControl"), true);
+
+  // Toggling GPC off immediately disables both header and JS API.
+  prefs->SetBoolean(universal_optout::prefs::kUniversalOptOutEnabled, false);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), gpc_url));
+  EXPECT_EQ(content::EvalJs(wc, "document.body.innerText.trim()"), "None");
+  EXPECT_EQ(content::EvalJs(wc, "navigator.globalPrivacyControl"), false);
+  prefs->SetBoolean(universal_optout::prefs::kUniversalOptOutEnabled, true);
+
+  // 3. Tracking query parameter stripping on navigation + opt-out toggle.
+  const GURL dirty_url = embedded_test_server()->GetURL(
+      "/title1.html?keep=yes&utm_source=ads&fbclid=xyz123");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), dirty_url));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return wc->GetLastCommittedURL().query() == "keep=yes";
+  }));
+
+  prefs->SetBoolean(privacy::kStripTrackingParamsPref, false);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), dirty_url));
+  EXPECT_EQ(wc->GetLastCommittedURL().query(),
+            "keep=yes&utm_source=ads&fbclid=xyz123");
+  prefs->SetBoolean(privacy::kStripTrackingParamsPref, true);
+
+  // 4. Per-origin deterministic Blink fingerprinting protection + live toggle.
+  const GURL alpha_url =
+      embedded_test_server()->GetURL("alpha.test", "/title1.html");
+  const GURL beta_url =
+      embedded_test_server()->GetURL("beta.test", "/title1.html");
+  constexpr char kCanvasHashJs[] = R"js(
+    (() => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 32;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#336699';
+      ctx.fillRect(0, 0, 64, 32);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '14px sans-serif';
+      ctx.fillText('TangentFP', 4, 20);
+      return c.toDataURL();
+    })()
+  )js";
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), alpha_url));
+  const std::string alpha_1 = content::EvalJs(wc, kCanvasHashJs).ExtractString();
+  const std::string alpha_2 = content::EvalJs(wc, kCanvasHashJs).ExtractString();
+  EXPECT_EQ(alpha_1, alpha_2);
+  const int cores_shielded =
+      content::EvalJs(wc, "navigator.hardwareConcurrency").ExtractInt();
+  EXPECT_TRUE(cores_shielded == 4 || cores_shielded == 8);
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), beta_url));
+  const std::string beta_1 = content::EvalJs(wc, kCanvasHashJs).ExtractString();
+  EXPECT_NE(alpha_1, beta_1);
+
+  // Turning fingerprinting protection off makes alpha and beta identical.
+  prefs->SetBoolean(privacy::kFingerprintingProtectionPref, false);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), alpha_url));
+  const std::string alpha_unshielded =
+      content::EvalJs(wc, kCanvasHashJs).ExtractString();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), beta_url));
+  const std::string beta_unshielded =
+      content::EvalJs(wc, kCanvasHashJs).ExtractString();
+  EXPECT_EQ(alpha_unshielded, beta_unshielded);
+  EXPECT_NE(alpha_1, alpha_unshielded);
+}
+
+}  // namespace
+}  // namespace tangent

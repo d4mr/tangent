@@ -121,12 +121,13 @@ index 6f6d03b..3e5487c 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3064,17 @@ test("unit_tests") {
+@@ -3021,6 +3064,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",
 +    "//components/saved_tab_groups:unit_tests",
 +    "//tangent/browser/extensions:unit_tests",
++    "//tangent/browser/privacy:unit_tests",
 +    "//tangent/browser/saved_tabs:unit_tests",
 +    "//tangent/browser/session:unit_tests",
 +    "//tangent/browser/spaces:unit_tests",

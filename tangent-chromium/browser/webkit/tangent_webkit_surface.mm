@@ -25,6 +25,8 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/prefs/pref_change_registrar.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/apple/url_conversions.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
@@ -33,8 +35,10 @@
 #include "net/cookies/cookie_options.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "skia/ext/skia_utils_mac.h"
+#include "tangent/browser/webkit/tangent_webkit_content_blocker.h"
 #include "tangent/browser/webkit/tangent_webkit_data_stores.h"
 #include "tangent/browser/webkit/tangent_webkit_loader.h"
+#include "tangent/common/tangent_privacy_prefs.h"
 #include "url/origin.h"
 
 // The WebKit API this file calls, declared locally. Its headers are not
@@ -734,6 +738,8 @@ struct TangentWebKitSurface::ObjCStorage {
   TangentWebKitSurfaceBridge* __strong bridge;
   NSView* __strong web_view;
   NSObject* __strong data_store;
+  id __strong content_controller;
+  PrefChangeRegistrar pref_registrar;
 };
 
 TangentWebKitSurface::StorageHandoff::StorageHandoff() = default;
@@ -1068,6 +1074,7 @@ TangentWebKitSurface::TangentWebKitSurface(Profile* profile, Delegate* delegate)
 }
 
 TangentWebKitSurface::~TangentWebKitSurface() {
+  objc_->pref_registrar.RemoveAll();
   // Nothing WebKit calls from here on can reach this object.
   objc_->bridge.surface = nullptr;
   objc_->view.owner = nullptr;
@@ -1168,6 +1175,34 @@ void TangentWebKitSurface::BuildWebView(const GURL& url, void* raw_store) {
   [content addScriptMessageHandler:objc_->bridge
                       contentWorld:world
                               name:kMediaStateMessage];
+  objc_->content_controller = content;
+  const bool block_trackers =
+      !profile_ || !profile_->GetPrefs() ||
+      !profile_->GetPrefs()->FindPreference(
+          tangent::privacy::kWebKitContentBlockingPref) ||
+      profile_->GetPrefs()->GetBoolean(
+          tangent::privacy::kWebKitContentBlockingPref);
+  ApplyWebKitContentBlocker(content, block_trackers);
+  if (profile_ && profile_->GetPrefs() &&
+      profile_->GetPrefs()->FindPreference(
+          tangent::privacy::kWebKitContentBlockingPref)) {
+    objc_->pref_registrar.RemoveAll();
+    objc_->pref_registrar.Init(profile_->GetPrefs());
+    objc_->pref_registrar.Add(
+        tangent::privacy::kWebKitContentBlockingPref,
+        base::BindRepeating(
+            [](base::WeakPtr<TangentWebKitSurface> self) {
+              if (!self || !self->profile_ || !self->profile_->GetPrefs() ||
+                  !self->objc_->content_controller) {
+                return;
+              }
+              ApplyWebKitContentBlocker(
+                  self->objc_->content_controller,
+                  self->profile_->GetPrefs()->GetBoolean(
+                      tangent::privacy::kWebKitContentBlockingPref));
+            },
+            weak_factory_.GetWeakPtr()));
+  }
 
   // Best-effort same-origin localStorage/sessionStorage seed from Chromium.
   if (pending_handoff_storage_ && !pending_handoff_storage_->empty() &&

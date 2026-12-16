@@ -720,19 +720,85 @@ index 675d962..c0f432d 100644
    sources += rebase_path(blink_core_sources_editing, "", "editing")
    sources += rebase_path(blink_core_sources_events, "", "events")
    sources +=
+@@ -396,6 +400,7 @@ component("core") {
+     "//ui/base/dragdrop/mojom:mojom_blink_headers",
+     "//ui/base/dragdrop/mojom:mojom_shared",
+     "//ui/base/mojom:ui_base_types_blink",
++    "//tangent/common:privacy_runtime",
+     "//url",
+     "//v8",
+   ]
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
 index d521c87..6140e75 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -141,6 +141,7 @@
+@@ -141,6 +141,8 @@
  #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
  #include "third_party/blink/renderer/core/dom/focus_params.h"
  #include "third_party/blink/renderer/core/dom/focusable.h"
++#include "tangent/common/tangent_fingerprint_runtime.h"
 +#include "tangent/renderer/blink/tangent_selector_token_observer.h"
  #include "third_party/blink/renderer/core/dom/geometry_utils.h"
  #include "third_party/blink/renderer/core/dom/indexed_pseudo_element.h"
  #include "third_party/blink/renderer/core/dom/interest_button_pseudo_element.h"
-@@ -3913,6 +3914,7 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
+@@ -3543,7 +3545,28 @@ DOMRectList* Element::getClientRects() {
+   for (auto& rect : rects) {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
+   }
++  if (tangent::privacy::IsFingerprintShieldEnabled()) {
++    const ExecutionContext* ctx = GetDocument().GetExecutionContext();
++    const std::string origin_key =
++        (ctx && ctx->GetSecurityOrigin())
++            ? ctx->GetSecurityOrigin()->ToString().Utf8()
++            : std::string();
++    const uint64_t seed = tangent::privacy::DeriveOriginSeed(origin_key);
++    const float dx =
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 0));
++    const float dy =
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 1));
++    const float dw =
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 2));
++    const float dh =
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 3));
++    for (auto& rect : rects) {
++      rect.Offset(dx, dy);
++      rect.set_width(rect.width() + dw);
++      rect.set_height(rect.height() + dh);
++    }
++  }
+   return MakeGarbageCollected<DOMRectList>(rects);
+ }
+ 
+@@ -3637,6 +3656,26 @@ DOMRect* Element::GetBoundingClientRectForBinding() {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return GetBoundingClientRect();
++  GetDocument().UpdateStyleAndLayoutForNode(this,
++                                            DocumentUpdateReason::kJavaScript);
++  gfx::RectF rect = GetBoundingClientRectNoLifecycleUpdate();
++  if (!rect.IsEmpty() && tangent::privacy::IsFingerprintShieldEnabled()) {
++    const ExecutionContext* ctx = GetDocument().GetExecutionContext();
++    const std::string origin_key =
++        (ctx && ctx->GetSecurityOrigin())
++            ? ctx->GetSecurityOrigin()->ToString().Utf8()
++            : std::string();
++    const uint64_t seed = tangent::privacy::DeriveOriginSeed(origin_key);
++    rect.Offset(
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 0)),
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 1)));
++    rect.set_width(
++        rect.width() +
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 2)));
++    rect.set_height(
++        rect.height() +
++        static_cast<float>(tangent::privacy::ClientRectJitter(seed, 3)));
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+@@ -3913,6 +3953,7 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
      }
  
      ProcessElementRenderBlocking(new_id);

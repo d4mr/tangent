@@ -78,29 +78,32 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
 index 9a3e612..3468133 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -3,6 +3,9 @@
+@@ -3,6 +3,10 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/prefs/browser_prefs.h"
 +#include "tangent/browser/extensions/bundled_extensions.h"
++#include "tangent/browser/privacy/tangent_privacy_prefs.h"
 +#include "tangent/browser/webkit/tangent_content_engine_core.h"
 +#include "tangent/browser/import/tangent_onboarding_service.h"
  
  #include <array>
  #include <optional>
-@@ -1825,6 +1828,8 @@ std::string GetCountry() {
+@@ -1825,6 +1829,9 @@ std::string GetCountry() {
  }
  
  void RegisterLocalState(PrefRegistrySimple* registry) {
++  tangent::privacy::RegisterPrivacyLocalStatePrefs(registry);
 +  tangent::webkit::RegisterWebKitLocalStatePrefs(registry);
 +  tangent::RegisterOnboardingLocalStatePrefs(registry);
    // Call outs to individual subsystems that register Local State (browser-wide)
    // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
    // keep this list alphabetized.
-@@ -2151,6 +2156,8 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -2151,6 +2158,9 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
                            const std::string& locale) {
    TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
++  tangent::privacy::RegisterPrivacyProfilePrefs(registry);
 +  tangent::RegisterBundledExtensionProfilePrefs(registry);
 +  tangent::webkit::RegisterWebKitProfilePrefs(registry);
    // User prefs. Please keep this list alphabetized.
@@ -270,6 +273,29 @@ index 4d00217..9aa9703 100644
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterDictionaryPref(prefs::kBrowserWindowPlacement);
    registry->RegisterDictionaryPref(prefs::kBrowserWindowPlacementPopup);
+@@ -155,8 +155,9 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(prefs::kPrintPreviewUseSystemDefaultPrinter,
+                                 false);
+ #endif
++  // Tangent: prevent WebRTC local LAN IP leaks by default (toggleable in Settings).
+   registry->RegisterStringPref(prefs::kWebRTCIPHandlingPolicy,
+-                               blink::kWebRTCIPHandlingDefault);
++                               blink::kWebRTCIPHandlingDefaultPublicInterfaceOnly);
+   registry->RegisterListPref(prefs::kWebRTCIPHandlingUrl, base::ListValue());
+   registry->RegisterBooleanPref(prefs::kWebRTCPostQuantumKeyAgreement, false);
+   registry->RegisterStringPref(prefs::kWebRTCUDPPortRange, std::string());
+@@ -222,9 +223,10 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+                                 false);
+ #endif
+ 
+   registry->RegisterBooleanPref(
+       prefs::kHttpsOnlyModeEnabled, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
++  // Tangent: upgrade public navigations to HTTPS by default (toggleable in Settings).
+   registry->RegisterBooleanPref(
+-      prefs::kHttpsFirstBalancedMode, false,
++      prefs::kHttpsFirstBalancedMode, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
 diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 index b6230cf..f50eb7b 100644
 --- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc

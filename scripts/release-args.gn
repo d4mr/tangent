@@ -22,6 +22,9 @@ is_official_build = true
 # renderer retention and startup Finch churn).
 disable_fieldtrial_testing_config = true
 
+# Disable Chromium's Reporting API / Network Error Logging background beacons.
+enable_reporting = false
+
 # Unlike the dev build's symbol_level = 0, release needs enough symbols to
 # symbolicate crash reports. Raising this materially increases link time.
 symbol_level = 1

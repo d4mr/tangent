@@ -140,6 +140,7 @@ enum SettingsSection {
     Shortcuts,
     Engines,
     AdBlocker,
+    Autofill,
     Privacy,
     About,
 }
@@ -148,7 +149,7 @@ impl SettingsSection {
     /// The rail's quiet groups, in order.
     const GROUPS: [(&'static str, &'static [Self]); 3] = [
         ("Workspace", &[Self::General, Self::Search, Self::Spaces, Self::Profiles, Self::Shortcuts]),
-        ("Web", &[Self::Engines, Self::AdBlocker, Self::Privacy]),
+        ("Web", &[Self::Engines, Self::AdBlocker, Self::Autofill, Self::Privacy]),
         ("Tangent", &[Self::About]),
     ];
 
@@ -161,6 +162,7 @@ impl SettingsSection {
             Self::Shortcuts => "shortcuts",
             Self::Engines => "engines",
             Self::AdBlocker => "adblocker",
+            Self::Autofill => "autofill",
             Self::Privacy => "privacy",
             Self::About => "about",
         }
@@ -175,6 +177,7 @@ impl SettingsSection {
             Self::Shortcuts => "Shortcuts",
             Self::Engines => "WebKit & Engines",
             Self::AdBlocker => "Ad Blocker",
+            Self::Autofill => "Autofill",
             Self::Privacy => "Privacy",
             Self::About => "About",
         }
@@ -189,6 +192,7 @@ impl SettingsSection {
             Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
             Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance.",
             Self::AdBlocker => "Built-in uBlock Origin (Manifest V2): filter lists, default blocking rules, trusted sites and dashboard.",
+            Self::Autofill => "Passwords, contact details and ways to pay for the active profile.",
             Self::Privacy => "HTTPS, cookies, ad & tracker privacy, passwords, autofill and Chromium pages.",
             Self::About => "Updates, browser engines and diagnostics.",
         }
@@ -203,6 +207,7 @@ impl SettingsSection {
             Self::Shortcuts => ph::SHORTCUTS,
             Self::Engines => ph::ENGINES,
             Self::AdBlocker => ph::SHIELD,
+            Self::Autofill => ph::PASSWORDS,
             Self::Privacy => ph::PRIVACY,
             Self::About => ph::ABOUT,
         };
@@ -1495,7 +1500,69 @@ fn flat_tag_pill(label: &str, dark: bool) -> El {
         .decorative()
 }
 
-fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+fn autofill_link(craft: &Craft, section: State<SettingsSection>) -> El {
+    surface_card(craft, ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, addresses and payment methods.",
+        move |act| section.set(act, SettingsSection::Autofill))
+}
+
+fn autofill_switches(craft: &Craft, bs: &BrowserSettingsSnapshot, host: &Rc<Host>) -> El {
+    rows(
+        craft,
+        14.0,
+        [
+            bool_setting_row(
+                craft,
+                "Offer to Save Passwords",
+                "Prompt to save logins and fill saved credentials for this profile.",
+                bs.offer_save_passwords,
+                "offer_save_passwords",
+                host,
+            ),
+            bool_setting_row(
+                craft,
+                "Autofill Addresses & Contact Info",
+                "Fill saved addresses, phone numbers and emails into web forms.",
+                bs.autofill_addresses,
+                "autofill_addresses",
+                host,
+            ),
+            bool_setting_row(
+                craft,
+                "Autofill Payment Methods",
+                "Fill saved cards and payment details into checkout forms.",
+                bs.autofill_payments,
+                "autofill_payments",
+                host,
+            ),
+        ],
+    )
+}
+
+// Settings and the palette send the same typed command. The native sheet
+// owns private data. Neither Section state nor the palette receives it.
+fn autofill_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    use crate::commands::SavedData;
+    let craft = page_craft(cx.theme());
+    let manage = |icon, title, detail, kind| {
+        let host = host.clone();
+        link_row(&craft, icon, title, detail, None, Mark::Caret, move |_| {
+            host.request(RootRequest::Command(Command::SavedData(kind)));
+        })
+    };
+    let items = rows(&craft, ICON_ROW_TEXT, [
+        manage(ph::PASSWORDS, "Saved Passwords", "Find logins and verify your identity to view a password.", SavedData::Passwords),
+        manage("map-pin", "Saved Addresses", "Review mailing addresses, email addresses and phone numbers.", SavedData::Addresses),
+        manage("credit-card", "Payment Methods", "Review saved cards and bank accounts by their last digits.", SavedData::Payments),
+    ]);
+    let profile = model.profiles.iter().find(|p| p.active).map(|p| p.name.as_str()).unwrap_or("this profile");
+    pair(plan,
+        group(Some(&format!("Saved in {profile}")), items, Some("Use Touch ID or your Mac login password to unlock saved logins.")),
+        group(Some("When Filling Forms"), autofill_switches(&craft, &model.browser_settings, host),
+            Some("Turning off autofill keeps the information already saved in this profile.")),
+    )
+}
+
+fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
     let c = craft;
 
@@ -1928,7 +1995,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
             plan,
             across,
             [
-                page(ph::PASSWORDS, "Passwords & Autofill", "Saved passwords and payment methods for this profile.", "chrome://password-manager"),
+                autofill_link(&craft, section),
                 page(ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", "chrome://extensions"),
                 page(ph::CLEAR, "Clear Browsing Data", "Delete cookies, cache and history for this profile.", "chrome://settings/clearBrowserData"),
             ],
@@ -3124,10 +3191,126 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .child(mark(Mark::Out, 14.0, Ink::Faint))
 }
 
-fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
+fn proxy_url_row(
+    cx: &Cx,
+    craft: &Craft,
+    key_prefix: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    placeholder: &'static str,
+    current_value: &str,
+    draft: State<String>,
+    setting_key: &'static str,
+    host: &Rc<Host>,
+) -> El {
+    let dark = craft.dark;
+    let draft_val = draft.get(cx);
+    let active_display = if current_value.is_empty() {
+        "Default / Off".to_string()
+    } else {
+        current_value.to_string()
+    };
+    let submit_host = host.clone();
+    let save_host = host.clone();
+    let clear_host = host.clone();
+    let draft_for_save = draft_val.clone();
+    let has_current = !current_value.is_empty();
+    let can_save = !draft_val.trim().is_empty();
+
+    let input_box = row()
+        .grow()
+        .min_width(0.0)
+        .height(32.0)
+        .padding_xy(10.0, 0.0)
+        .radius(8.0)
+        .squircle()
+        .align(Align::Center)
+        .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
+        .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+        .border_place(BorderPlace::Inside)
+        .child(
+            field(draft)
+                .key(format!("{key_prefix}-field"))
+                .grow()
+                .font_size(12.5)
+                .focus_ring(false)
+                .placeholder(placeholder)
+                .label(title)
+                .on_submit(move |act| {
+                    let val = draft.get(act).trim().to_string();
+                    send_setting(&submit_host, setting_key, &val);
+                    draft.set(act, String::new());
+                }),
+        );
+
+    let save_btn = push_button(craft, Weight::Raised, 32.0, button_label("Save"))
+        .key(format!("{key_prefix}-save"))
+        .label(format!("Save {title}"))
+        .opacity(if can_save { 1.0 } else { 0.45 })
+        .on_press(move |act| {
+            let val = draft_for_save.trim().to_string();
+            if !val.is_empty() {
+                send_setting(&save_host, setting_key, &val);
+                draft.set(act, String::new());
+                act.blur();
+            }
+        });
+
+    let mut controls = row()
+        .fill_width()
+        .gap(8.0)
+        .align(Align::Center)
+        .child(input_box)
+        .child(save_btn);
+
+    if has_current {
+        let clear_btn = push_button(craft, Weight::Quiet, 32.0, button_label("Clear"))
+            .key(format!("{key_prefix}-clear"))
+            .label(format!("Clear {title}"))
+            .on_press(move |act| {
+                send_setting(&clear_host, setting_key, "");
+                draft.set(act, String::new());
+            });
+        controls = controls.child(clear_btn);
+    }
+
+    column()
+        .fill_width()
+        .gap(8.0)
+        .child(
+            row()
+                .fill_width()
+                .gap(12.0)
+                .align(Align::Center)
+                .child(
+                    column()
+                        .grow()
+                        .min_width(0.0)
+                        .gap(2.0)
+                        .child(text(title).font_size(13.5).weight(500.0).ink(Ink::Primary).truncate())
+                        .child(text(detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                )
+                .child(
+                    text(active_display)
+                        .font_size(11.5)
+                        .ink(if has_current { Ink::Accent } else { Ink::Faint })
+                        .truncate(),
+                ),
+        )
+        .child(controls)
+}
+
+fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
+    let dark = craft.dark;
     let bs = &model.browser_settings;
     let ab = &bs.adblock;
+
+    let doh_draft = cx.component("settings-privacy", |cx| cx.state("doh-draft", String::new));
+    let sb_proxy_draft = cx.component("settings-privacy", |cx| cx.state("sb-proxy-draft", String::new));
+    let comp_proxy_draft = cx.component("settings-privacy", |cx| cx.state("comp-proxy-draft", String::new));
+    let ext_proxy_draft = cx.component("settings-privacy", |cx| cx.state("ext-proxy-draft", String::new));
+
     let protection = rows(
         &craft,
         14.0,
@@ -3150,43 +3333,176 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, se
             ),
             bool_setting_row(
                 &craft,
+                "Send Global Privacy Control (Sec-GPC)",
+                "Tell websites not to sell or share your personal data via the Sec-GPC header and navigator.globalPrivacyControl.",
+                bs.global_privacy_control,
+                "global_privacy_control",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Fingerprinting Resistance",
+                "Add subtle per-site session noise to Canvas, WebAudio, DOM rects, WebGL renderer info and CPU core counts.",
+                bs.fingerprinting_protection,
+                "fingerprinting_protection",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Strip Tracking Query Parameters",
+                "Automatically remove utm_*, fbclid, gclid and similar ad/click tracking parameters from navigated URLs.",
+                bs.strip_tracking_params,
+                "strip_tracking_params",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Block Ad Measurement & Topics",
+                "Disable Chromium Privacy Sandbox ad topics, remarketing and conversion measurement APIs.",
+                bs.block_privacy_sandbox,
+                "block_privacy_sandbox",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Prevent WebRTC Local IP Leak",
+                "Keep WebRTC from exposing your local network IP address to websites.",
+                bs.webrtc_prevent_local_ip_leak,
+                "webrtc_prevent_local_ip_leak",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
+                "Block Trackers in WebKit Tabs",
+                "Apply a lightweight third-party ad and tracker content rule list to pages opened in WebKit.",
+                bs.webkit_content_blocking,
+                "webkit_content_blocking",
+                host,
+            ),
+            bool_setting_row(
+                &craft,
                 "Send “Do Not Track” Request",
-                "Include a Do Not Track header with your outgoing web requests.",
+                "Include a legacy Do Not Track header with your outgoing web requests.",
                 bs.do_not_track,
                 "do_not_track",
                 host,
             ),
         ],
     );
-    let autofill = rows(
+    let autofill = autofill_switches(&craft, bs, host);
+
+    // Secure DNS (DNS-over-HTTPS)
+    let doh_mode_row = setting_row(
+        "DNS-over-HTTPS Mode",
+        "Encrypt DNS lookups to protect browsing destinations from local network observers.",
+        segmented_pills(
+            &craft,
+            [("automatic", "Automatic"), ("secure", "Custom"), ("off", "Off")],
+            &bs.dns_over_https_mode,
+            "settings-doh-mode",
+            "dns_over_https_mode",
+            host,
+        ),
+    );
+    let doh_presets: [(&str, &str); 4] = [
+        ("Cloudflare", "https://cloudflare-dns.com/dns-query"),
+        ("Quad9", "https://dns.quad9.net/dns-query"),
+        ("Mullvad", "https://dns.mullvad.net/dns-query"),
+        ("NextDNS", "https://dns.nextdns.io/dns-query"),
+    ];
+    let mut doh_pills = row().gap(6.0).wrap();
+    for (label, template) in doh_presets {
+        let active = bs.dns_over_https_mode == "secure" && bs.dns_over_https_templates == template;
+        let h = host.clone();
+        doh_pills = doh_pills.child(
+            row()
+                .key(format!("settings-doh-preset-{label}"))
+                .height(26.0)
+                .padding_xy(10.0, 0.0)
+                .radius(7.0)
+                .squircle()
+                .align(Align::Center)
+                .fill(if active {
+                    if dark { Paint::white(0.16) } else { Paint::black(0.12) }
+                } else if dark {
+                    Paint::white(0.06)
+                } else {
+                    Paint::black(0.05)
+                })
+                .hover(move |s| s.fill(if dark { Paint::white(0.14) } else { Paint::black(0.10) }))
+                .press_scale(0.97)
+                .animate_look(motion::SNAPPY)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(format!("Use {label} Secure DNS"))
+                .on_press(move |_| send_setting(&h, "dns_over_https_templates", template))
+                .child(text(label).font_size(12.0).weight(if active { 600.0 } else { 500.0 }).ink(Ink::Primary)),
+        );
+    }
+    let doh_custom_row = proxy_url_row(
+        cx,
         &craft,
-        14.0,
-        [
-            bool_setting_row(
-                &craft,
-                "Offer to Save Passwords",
-                "Prompt to save logins and fill saved credentials for this profile.",
-                bs.offer_save_passwords,
-                "offer_save_passwords",
-                host,
-            ),
-            bool_setting_row(
-                &craft,
-                "Autofill Addresses & Contact Info",
-                "Fill saved addresses, phone numbers and emails into web forms.",
-                bs.autofill_addresses,
-                "autofill_addresses",
-                host,
-            ),
-            bool_setting_row(
-                &craft,
-                "Autofill Payment Methods",
-                "Fill saved cards and payment details into checkout forms.",
-                bs.autofill_payments,
-                "autofill_payments",
-                host,
-            ),
-        ],
+        "settings-doh-template",
+        "Custom DoH Provider URL",
+        "Pick a preset above or enter any DNS-over-HTTPS URI template.",
+        "https://dns.quad9.net/dns-query",
+        &bs.dns_over_https_templates,
+        doh_draft,
+        "dns_over_https_templates",
+        host,
+    );
+    let doh_group = group(
+        Some("Secure DNS (DNS-over-HTTPS)"),
+        rows(&craft, 14.0, [doh_mode_row, column().fill_width().gap(10.0).child(doh_pills).child(doh_custom_row)]),
+        Some("Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported."),
+    );
+
+    // Optional User-Configured Privacy Proxies
+    let proxies_group = group(
+        Some("Custom Privacy Proxies (Optional)"),
+        rows(
+            &craft,
+            14.0,
+            [
+                proxy_url_row(
+                    cx,
+                    &craft,
+                    "settings-proxy-sb",
+                    "Safe Browsing Proxy URL",
+                    "Route Safe Browsing V4/V5 hash checks through your own HTTPS proxy. Leave blank to keep Safe Browsing off.",
+                    "https://sb.your-proxy.example",
+                    &bs.safe_browsing_proxy_url,
+                    sb_proxy_draft,
+                    "safe_browsing_proxy_url",
+                    host,
+                ),
+                proxy_url_row(
+                    cx,
+                    &craft,
+                    "settings-proxy-components",
+                    "Component Updater Mirror URL",
+                    "Override Chromium’s security component mirror (CRLSets, CT logs). Leave blank for Chromium’s default.",
+                    "https://components.your-proxy.example/service/update2/json",
+                    &bs.component_updater_proxy_url,
+                    comp_proxy_draft,
+                    "component_updater_proxy_url",
+                    host,
+                ),
+                proxy_url_row(
+                    cx,
+                    &craft,
+                    "settings-proxy-extensions",
+                    "Extension Update Proxy URL",
+                    "Route Chrome Web Store extension update checks through your own HTTPS proxy. Leave blank for default.",
+                    "https://extensions.your-proxy.example/service/update2/crx",
+                    &bs.extension_update_proxy_url,
+                    ext_proxy_draft,
+                    "extension_update_proxy_url",
+                    host,
+                ),
+            ],
+        ),
+        Some("Tangent does not operate proxy servers. Only plain https:// URLs without query strings are accepted."),
     );
 
     let mut adblock_privacy_rows: Vec<El> = Vec::new();
@@ -3208,16 +3524,6 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, se
                 "hyperlinkAuditingDisabled",
                 host,
             ));
-            if ab.can_leak_local_ip_addresses || ab.webrtc_ip_address_hidden {
-                adblock_privacy_rows.push(adblock_bool_row(
-                    &craft,
-                    "Prevent WebRTC Local IP Leak",
-                    "Keep WebRTC from exposing your local network IP address to websites.",
-                    ab.webrtc_ip_address_hidden,
-                    "webrtcIPAddressHidden",
-                    host,
-                ));
-            }
         }
         adblock_privacy_rows.push(adblock_bool_row(
             &craft,
@@ -3263,11 +3569,17 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, se
     column()
         .fill_width()
         .gap(GROUP_GAP)
-        .child(pair(plan, group(Some("Browsing Protection"), protection, None), group(Some("Autofill"), autofill, None)))
-        .child(group(
-            Some("Ad & Tracker Privacy (uBlock Origin)"),
-            rows(&craft, 14.0, adblock_privacy_rows),
-            Some("Managed directly by Tangent’s bundled uBlock Origin extension for this profile."),
+        .child(group(Some("Browsing Protection"), protection, Some("Sensible privacy protections are enabled by default. Turn any protection off if a site requires it.")))
+        .child(doh_group)
+        .child(proxies_group)
+        .child(pair(
+            plan,
+            group(
+                Some("Ad & Tracker Privacy (uBlock Origin)"),
+                rows(&craft, 14.0, adblock_privacy_rows),
+                Some("Managed directly by Tangent’s bundled uBlock Origin extension for this profile."),
+            ),
+            group(Some("Autofill"), autofill, None),
         ))
         .child(group(
             Some("On-Device Translation"),
@@ -3282,7 +3594,7 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, se
                 plan,
                 across,
                 [
-                    page(ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, payment methods and addresses.", "chrome://password-manager"),
+                    autofill_link(&craft, section),
                     page(ph::PRIVACY, "Privacy & Security", "Safe Browsing, secure DNS and security keys.", "chrome://settings/privacy"),
                     page(ph::PERMISSIONS, "Site Permissions", "Camera, microphone, location, notifications and pop-ups.", "chrome://settings/content"),
                     page(ph::CLEAR, "Clear Browsing Data", "Delete cached files, cookies and history.", "chrome://settings/clearBrowserData"),
@@ -3562,10 +3874,11 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
         SettingsSection::General => general_body(cx, &plan, model, host),
         SettingsSection::Search => search_body(cx, &plan, model, host),
         SettingsSection::Spaces => spaces_body(cx, &plan, model, host),
-        SettingsSection::Profiles => profiles_body(cx, &plan, model, host),
+        SettingsSection::Profiles => profiles_body(cx, &plan, model, host, section),
         SettingsSection::Shortcuts => shortcuts_body(cx, &plan),
         SettingsSection::Engines => engines_body(cx, &plan, model, host),
         SettingsSection::AdBlocker => adblocker_body(cx, &plan, model, host),
+        SettingsSection::Autofill => autofill_body(cx, &plan, model, host),
         SettingsSection::Privacy => privacy_body(cx, &plan, model, host, section),
         SettingsSection::About => about_body(cx, &plan, model, host),
     };
@@ -3781,7 +4094,7 @@ mod tests {
         ui.tree_json().to_string().contains(&format!("\"{label}\""))
     }
 
-    const SECTIONS: [SettingsSection; 9] = [
+    const SECTIONS: [SettingsSection; 10] = [
         SettingsSection::General,
         SettingsSection::Search,
         SettingsSection::Spaces,
@@ -3789,6 +4102,7 @@ mod tests {
         SettingsSection::Shortcuts,
         SettingsSection::Engines,
         SettingsSection::AdBlocker,
+        SettingsSection::Autofill,
         SettingsSection::Privacy,
         SettingsSection::About,
     ];
@@ -4123,13 +4437,31 @@ mod tests {
     }
 
     #[test]
+    fn autofill_uses_the_same_commands_as_the_palette() {
+        use crate::commands::SavedData;
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Autofill);
+        for (title, kind) in [
+            ("Saved Passwords", SavedData::Passwords),
+            ("Saved Addresses", SavedData::Addresses),
+            ("Payment Methods", SavedData::Payments),
+        ] {
+            press(&mut ui, title);
+            assert_eq!(host.take_requests(), vec![RootRequest::Command(Command::SavedData(kind))]);
+        }
+        for key in ["offer_save_passwords", "autofill_addresses", "autofill_payments"] {
+            press_key(&mut ui, &format!("settings-toggle-{key}"));
+            assert!(matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key: actual, .. }] if actual == key));
+        }
+    }
+
+    #[test]
     fn privacy_cards_open_chromiums_pages() {
         assert!(!is_tangent_settings_url(CHROMIUM_SETTINGS), "Chromium's settings must not open this page again");
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
-        scroll_settings(&mut ui, -600.0);
+        scroll_settings(&mut ui, -2400.0);
         for (label, url) in [
-            ("Passwords & Autofill", "chrome://password-manager"),
             ("Privacy & Security", "chrome://settings/privacy"),
             ("Site Permissions", "chrome://settings/content"),
             ("Clear Browsing Data", "chrome://settings/clearBrowserData"),
@@ -4241,15 +4573,39 @@ mod tests {
     fn privacy_toggles_emit_browser_setting_actions() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
+        // Sensible privacy defaults start ON, so toggling turns them OFF.
         press_key(&mut ui, "settings-toggle-https_only_mode");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "https_only_mode".into(), value: "true".into() }]
+            vec![RootRequest::BrowserSettingAction { key: "https_only_mode".into(), value: "false".into() }]
         );
         press_key(&mut ui, "settings-toggle-block_third_party_cookies");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "block_third_party_cookies".into(), value: "true".into() }]
+            vec![RootRequest::BrowserSettingAction { key: "block_third_party_cookies".into(), value: "false".into() }]
+        );
+        for key in [
+            "global_privacy_control",
+            "fingerprinting_protection",
+            "strip_tracking_params",
+            "block_privacy_sandbox",
+            "webrtc_prevent_local_ip_leak",
+            "webkit_content_blocking",
+        ] {
+            press_key(&mut ui, &format!("settings-toggle-{key}"));
+            assert_eq!(
+                host.take_requests(),
+                vec![RootRequest::BrowserSettingAction { key: key.into(), value: "false".into() }]
+            );
+        }
+        scroll_settings(&mut ui, -650.0);
+        press_key(&mut ui, "settings-doh-preset-Quad9");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "dns_over_https_templates".into(),
+                value: "https://dns.quad9.net/dns-query".into(),
+            }]
         );
     }
 
@@ -4257,6 +4613,9 @@ mod tests {
     fn privacy_section_exposes_adblock_privacy_controls_and_jumps_to_adblocker() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
+        if let Some([_, y, _, _]) = ui.rect_of_key("settings-adblock-toggle-prefetchingDisabled") {
+            scroll_settings(&mut ui, 260.0 - y);
+        }
         press_key(&mut ui, "settings-adblock-toggle-prefetchingDisabled");
         assert_eq!(
             host.take_requests(),

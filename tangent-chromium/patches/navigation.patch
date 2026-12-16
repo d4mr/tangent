@@ -28,11 +28,12 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
 index 3e90c02..d22dd56 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -382,6 +382,7 @@
+@@ -382,7 +382,8 @@
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/network_service_instance.h"
  #include "content/public/browser/permission_controller.h"
-+#include "tangent/browser/tabs/peek_navigation.h"
++#include "tangent/browser/privacy/tracking_param_throttle.h"
+ #include "tangent/browser/tabs/peek_navigation.h"
  #include "content/public/browser/permission_descriptor_util.h"
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_process_host.h"
@@ -121,12 +122,24 @@ index 3e90c02..d22dd56 100644
  #endif  // BUILDFLAG(IS_ANDROID)
  
    // chrome: & friends.
-@@ -5911,6 +5886,7 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5911,6 +5887,7 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
-+  tangent::MaybeAddPeekNavigationThrottle(registry);
++  tangent::privacy::MaybeAddTrackingParamThrottle(registry);
+   tangent::MaybeAddPeekNavigationThrottle(registry);
  }
+ 
+@@ -6320,8 +6298,11 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+           // Only the copy pushed to renderers carries this; the throttle
+           // built here reads the block from its own process instead.
+           net::HttpRequestHeaders()
+ #endif
++          ,
++          true,
++          0u
+       );
+   return std::make_unique<GoogleURLLoaderThrottle>(
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
 diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h

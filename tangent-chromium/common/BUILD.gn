@@ -1,0 +1,17 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+component("privacy_runtime") {
+  sources = [
+    "tangent_fingerprint_runtime.cc",
+    "tangent_fingerprint_runtime.h",
+    "tangent_privacy_prefs.h",
+  ]
+
+  defines = [ "IS_TANGENT_PRIVACY_RUNTIME_IMPL" ]
+
+  deps = [
+    "//base",
+    "//url",
+  ]
+}
