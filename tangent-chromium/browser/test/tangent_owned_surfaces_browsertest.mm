@@ -49,6 +49,7 @@
 #import <AppKit/AppKit.h>
 
 #include "base/command_line.h"
+#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -957,6 +958,13 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   ASSERT_TRUE(page);
   auto* widget = view->GetWidget();
   NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  // Browser tests cannot activate the app. Chromium normally discards
+  // hover and the first click in inactive page windows. Use its floating
+  // window input policy so real AppKit events can reach this renderer.
+  const auto level = window.level;
+  base::ScopedClosureRunner restore_level(
+      base::BindLambdaForTesting([window, level] { window.level = level; }));
+  window.level = NSFloatingWindowLevel;
   const int index = SandwichOrder(window.contentView).overlay;
   ASSERT_GE(index, 0);
   auto* overlay = static_cast<TangentGpuiHostView*>(window.contentView.subviews[index]);
