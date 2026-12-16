@@ -69,10 +69,10 @@ index 348e6c2..490edb5 100644
 +
 +void ComponentLoader::AddUBlock() {
 +  if (Exists(tangent::kTangentUBlockOriginExtensionId) ||
-+      IsPendingAdd(tangent::kTangentUBlockOriginExtensionId)) {
++      ublock_pending_) {
 +    return;
 +  }
-+  pending_extension_ids_.emplace(tangent::kTangentUBlockOriginExtensionId);
++  ublock_pending_ = true;
 +  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
 +      FROM_HERE, base::BindOnce(&LoadBundledUBlockManifestOnFileThread),
 +      base::BindOnce(&ComponentLoader::FinishAddUBlock,
@@ -81,10 +81,10 @@ index 348e6c2..490edb5 100644
 +
 +void ComponentLoader::FinishAddUBlock(
 +    std::pair<base::FilePath, std::optional<base::DictValue>> loaded) {
-+  if (!IsPendingAdd(tangent::kTangentUBlockOriginExtensionId)) {
++  if (!ublock_pending_) {
 +    return;
 +  }
-+  pending_extension_ids_.erase(tangent::kTangentUBlockOriginExtensionId);
++  ublock_pending_ = false;
 +  if (loaded.first.empty() || !loaded.second.has_value()) {
 +    return;
 +  }
@@ -136,11 +136,12 @@ index 448883b..f264edb 100644
    // Call this during test setup to load component extensions that have
    // background pages for testing, which could otherwise interfere with tests.
    static void EnableBackgroundExtensionsForTesting();
-@@ -272,6 +278,11 @@ class ComponentLoader : public KeyedService {
+@@ -272,6 +278,12 @@ class ComponentLoader : public KeyedService {
    void FinishLoadSpeechSynthesisExtension(const ExtensionId& extension_id);
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
 +#if BUILDFLAG(IS_MAC)
++  bool ublock_pending_ = false;
 +  void FinishAddUBlock(
 +      std::pair<base::FilePath, std::optional<base::DictValue>> loaded);
 +#endif
