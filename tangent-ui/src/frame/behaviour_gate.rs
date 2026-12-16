@@ -452,8 +452,12 @@ impl SecantDriver {
     /// ask the root for something (a field that took focus reports it), and
     /// the next tick runs it.
     fn settle(&mut self) {
+        self.flush_ticks(true);
+    }
+
+    fn flush_ticks(&mut self, advance_motion: bool) {
         for _ in 0..4 {
-            self.host_tick();
+            self.host_tick(advance_motion);
             if !self.root.borrow().has_requests() {
                 return;
             }
@@ -463,7 +467,7 @@ impl SecantDriver {
 
     /// The root's frame facts advance, then the Secant root lays out at the
     /// window's size, as a host tick runs them.
-    fn host_tick(&mut self) {
+    fn host_tick(&mut self, advance_motion: bool) {
         // What the chrome asked of the root: one dispatch, as
         // `run_overlay_requests` runs them.
         let requests = self.root.borrow_mut().take_requests();
@@ -490,14 +494,14 @@ impl SecantDriver {
         // that runs as long as an input holds (a held reload's wind) is let
         // go after a second.
         let started = self.now();
-        while root.ui().animating() && self.now() - started < 1.0 {
+        while advance_motion && root.ui().animating() && self.now() - started < 1.0 {
             self.ahead += 1.0 / 60.0;
             root.layout(paint.clone(), width, height, self.now());
         }
         // A loading top bar schedules a delayed wake (`Cx::rebuild_at`) for its
         // Reload -> Stop transition instead of running frames while waiting:
         // honour that scheduled wake so the settled state shows Stop.
-        if paint.top_bar.as_ref().is_some_and(|bar| bar.loading)
+        if advance_motion && paint.top_bar.as_ref().is_some_and(|bar| bar.loading)
             && let Some(wait) = root.ui().wake_in()
             && wait > 0.0
             && self.now() + wait as f64 - started < 1.0
@@ -526,7 +530,10 @@ impl SecantDriver {
         let took = secant_overlay::dispatch(&self.root, |root| {
             root.handle_mouse(kind, x as f64, y as f64, button, bits, clicks, 0.0, 0.0)
         });
-        self.settle();
+        // A click must not turn into a long press because an unrelated
+        // loading animation advanced the clock between down and up.
+        // A deliberate hold advances time through dwell().
+        self.flush_ticks(kind != 0);
         took
     }
 
