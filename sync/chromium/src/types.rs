@@ -134,16 +134,25 @@ pub fn read(t: Type, m: &Message) -> Value {
     match t {
         // Chromium can have several notes with names, but people only see the one without.
         Type::Passwords => {
-            let notes = m.message(22).unwrap_or_default().messages(1);
-            let own = notes.iter().position(|n| n.text(1).is_none());
-            value.insert("note".into(), json!(own.and_then(|i| notes[i].text(2))));
-            rest.remove(&[22]);
-            let mut others = Message::default();
-            for (_, note) in notes.into_iter().enumerate().filter(|(i, _)| Some(*i) != own) {
-                others.add(1, note);
+            // Keep sub-millisecond precision alongside the portable time.
+            if let Some(us) = m.number(11).filter(|us| us % 1000 != 0) {
+                rest.add(11, us);
             }
-            if !others.is_empty() {
-                rest.set(22, others);
+            let mut notes = m.message(22).unwrap_or_default();
+            let mut entries = notes.messages(1);
+            let own = entries.iter_mut().find(|n| n.text(1).is_none());
+            value.insert("note".into(), json!(own.map(|note| {
+                let text = note.text(2).map(String::from);
+                note.remove(&[2]);
+                text
+            })));
+            notes.remove(&[1]);
+            for note in entries {
+                notes.add(1, note);
+            }
+            rest.remove(&[22]);
+            if !notes.is_empty() {
+                rest.add(22, notes);
             }
         }
         Type::Forms => {
@@ -199,7 +208,8 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             Flag => {}
             Time => {
                 if let Some(ms) = value[name].as_i64() {
-                    m.set(*n, to_micros(ms)?);
+                    let exact = m.number(*n).filter(|us| to_ms(*us) == ms);
+                    m.set(*n, exact.or_else(|| to_micros(ms))?);
                 }
             }
         }
@@ -214,9 +224,17 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
                 m.set(n, part);
             }
             if !text("note").is_empty() {
-                let (mut notes, mut note) = (m.message(22).unwrap_or_default(), Message::default());
-                note.add(2, text("note"));
-                notes.add(1, note);
+                let mut notes = m.message(22).unwrap_or_default();
+                let mut entries = notes.messages(1);
+                let index = entries.iter().position(|n| n.text(1).is_none()).unwrap_or_else(|| {
+                    entries.push(Message::default());
+                    entries.len() - 1
+                });
+                entries[index].set(2, text("note"));
+                notes.remove(&[1]);
+                for note in entries {
+                    notes.add(1, note);
+                }
                 m.set(22, notes);
             }
         }
