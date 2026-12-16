@@ -363,3 +363,51 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
 fn simulated_values_agree() {
     crate::simulation::many(history);
 }
+
+#[test]
+fn a_removal_by_sync_does_not_delete_a_later_extension_value() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut engine = Browser::new(0).engine.unwrap();
+    let now = net.0.borrow().now;
+    sync(&mut engine, &net, &|| now).unwrap();
+    let id = EXTENSIONS[0];
+    let key = tangent_sync::Key::of(DATA, HOME, &[id, "key"]);
+    let read = |engine: &mut Engine, at, values: Value, removed: Value| {
+        let extras = json!({"storage":{id:{"values":values,"removed":removed}}});
+        let mut actions = Vec::new();
+        crate::extension_storage::exchange(engine, HOME, HOME, &extras, now + at, &mut actions).unwrap();
+        actions
+    };
+    read(&mut engine, 1, json!({}), json!([]));
+    read(&mut engine, 2, json!({"key":1}), json!([]));
+    engine.put_back(vec![(key.clone(), None)], now + 3).unwrap();
+    assert_eq!(read(&mut engine, 4, json!({"key":1}), json!([]))[0]["remove"], json!(["key"]));
+    engine.put_back(vec![(key.clone(), Some(json!({"data":2})))], now + 5).unwrap();
+    assert_eq!(read(&mut engine, 6, json!({}), json!(["key"]))[0]["set"]["key"], 2);
+    assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!({"data":2})));
+}
+
+#[test]
+fn a_setting_can_be_changed_back_to_what_sync_once_gave() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut engine = Browser::new(0).engine.unwrap();
+    let mut bridge = tangent_sync_chromium::Bridge::open(&mut engine, "test", "1").unwrap();
+    let now = net.0.borrow().now;
+    sync(&mut engine, &net, &|| now).unwrap();
+    bridge.offer(&mut engine, "", "profile", vec![(HOME.into(), json!({"title":"Home"}))], now).unwrap();
+    bridge.join(&mut engine, &[""], now).unwrap();
+    sync(&mut engine, &net, &|| now).unwrap();
+    let key = tangent_sync::Key::new(SETTING, HOME, "zoom");
+    let zoom = |value| vec![("zoom".into(), json!(value))];
+    bridge.offer(&mut engine, HOME, SETTING, zoom(100), now).unwrap();
+    bridge.join(&mut engine, &[HOME], now).unwrap();
+    sync(&mut engine, &net, &|| now).unwrap();
+    engine.put_back(vec![(key.clone(), Some(json!(110)))], now + 1).unwrap();
+    assert_eq!(bridge.take(&engine, HOME, SETTING).unwrap()[0].value, Some(json!(110)));
+    bridge.offer(&mut engine, HOME, SETTING, zoom(120), now + 2).unwrap();
+    assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!(120)));
+    bridge.offer(&mut engine, HOME, SETTING, zoom(110), now + 3).unwrap();
+    assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!(110)));
+}

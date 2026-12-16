@@ -279,3 +279,44 @@ fn saving_something_new_does_not_read_everything_again() {
     assert_eq!(engine.get(&Key::new("password", SHARED, login)).unwrap().unwrap().value, Some(row));
     assert_eq!(engine.waiting().unwrap(), 1);
 }
+
+#[test]
+fn a_removal_before_sync_ever_saw_the_password_leaves_the_account_alone() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut engine = device(&net, all_kinds());
+    let now = net.0.borrow().now;
+    let login = "https://example.test/\nhttps://example.test/login\nada\n\n";
+    let row = json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","user_field":"","password_field":"","password":"one"});
+    let key = Key::new("password", SHARED, login);
+    let mut p = Profile { engine: &mut engine, shared: SHARED, now };
+    native::submit(json!({"password":{"rows":{},"removed":[]}}), &mut p).unwrap();
+    p.engine.put_back(vec![(key.clone(), Some(row.clone()))], now + 1).unwrap();
+    p.now += 2;
+    let reply = native::submit(json!({"password":{"rows":{},"removed":[login]}}), &mut p).unwrap();
+    assert_eq!(reply["write"]["password"][login], row);
+    assert_eq!(p.engine.get(&key).unwrap().unwrap().value, Some(row));
+}
+
+#[test]
+fn the_same_password_can_be_saved_again_after_an_incoming_deletion() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut engine = device(&net, all_kinds());
+    let now = net.0.borrow().now;
+    let login = "https://example.test/\nhttps://example.test/login\nada\n\n";
+    let row = json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","user_field":"","password_field":"","password":"one"});
+    let key = Key::new("password", SHARED, login);
+    let mut p = Profile { engine: &mut engine, shared: SHARED, now };
+    let read = |p: &mut Profile, rows: Value| {
+        p.now += 1;
+        native::submit(json!({"password":{"rows":rows,"removed":[]}}), p).unwrap()
+    };
+    read(&mut p, json!({}));
+    read(&mut p, json!({login:row}));
+    p.engine.put_back(vec![(key.clone(), None)], p.now + 1).unwrap();
+    assert_eq!(read(&mut p, json!({login:row}))["write"]["password"].get(login), Some(&Value::Null));
+    read(&mut p, json!({}));
+    read(&mut p, json!({login:row}));
+    assert_eq!(p.engine.get(&key).unwrap().unwrap().value, Some(row));
+}
