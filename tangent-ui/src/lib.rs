@@ -2270,6 +2270,23 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
+    /// A private per-window presentation. A bad packet clears any previous reveal.
+    fn tangent_gpui_window_set_saved_data(json: *const c_char, png: *const u8, len: usize) => |state| {
+        let next = serde_json::from_str::<frame::secant_saved_data::Model>(&c_str_to_string(json))
+            .ok()
+            .map(|mut model| {
+                if !png.is_null() && (1..=1_048_576).contains(&len) {
+                    model.reveal = secant::prelude::Bitmap::from_png(std::slice::from_raw_parts(png, len)).ok();
+                }
+                std::rc::Rc::new(model)
+            });
+        let changed = state.saved_data != next;
+        state.saved_data = next;
+        changed
+    }
+}
+
+ffi_window_setter! {
     /// Replace ONE window's Chromium-backed browser settings snapshot for the
     /// displayed space's profile (powering `tangent://settings`).
     fn tangent_gpui_window_set_browser_settings_json(json: *const c_char) => |state| {
@@ -4134,8 +4151,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3312_d39b_6a6f_cd37,
     0xaa60_48eb_a93d_27f2,
-    0x4626_7c76_246c_1178,
-    0xff13_ecdc_0840_34bf,
+    0x9bc6_27dc_31d1_d08f,
+    0x9a0c_60ee_2942_324f,
 ];
 
 #[cfg(test)]

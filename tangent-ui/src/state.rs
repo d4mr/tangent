@@ -1617,6 +1617,7 @@ pub struct WindowState {
     pub installed_extensions: Vec<InstalledExtension>,
     pub extensions_developer_mode: bool,
     /// Host-pushed Chromium settings snapshot for the displayed space's profile.
+    pub(crate) saved_data: Option<Rc<crate::frame::secant_saved_data::Model>>,
     pub browser_settings: BrowserSettingsSnapshot,
     /// Live owned surfaces on the tabs this window displays (host-pushed as a
     /// complete list).
@@ -1958,6 +1959,7 @@ impl WindowState {
             extension_actions: Vec::new(),
             installed_extensions: Vec::new(),
             extensions_developer_mode: false,
+            saved_data: None,
             browser_settings: BrowserSettingsSnapshot::default(),
             surfaces: Vec::new(),
             extension_alerts: Vec::new(),

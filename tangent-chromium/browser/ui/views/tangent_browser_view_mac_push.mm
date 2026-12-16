@@ -1129,6 +1129,14 @@ void SetBackHistoryGpuiMac(uintptr_t handle,
              rows.c_str());
 }
 
+void SetSavedDataGpuiMac(uintptr_t handle, const std::string& json,
+                         const std::vector<uint8_t>& image) {
+  if (handle && g_api.window_set_saved_data) {
+    g_api.window_set_saved_data(reinterpret_cast<void*>(handle), json.c_str(),
+                                image.data(), image.size());
+  }
+}
+
 void SetBrowserSettingsJsonGpuiMac(uintptr_t handle, const std::string& json) {
   if (!g_api.window_set_browser_settings_json || handle == 0) {
     return;

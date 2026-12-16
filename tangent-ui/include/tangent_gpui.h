@@ -909,6 +909,11 @@ void tangent_gpui_window_set_installed_extensions(
  * downloads, default zoom, performance, privacy & autofill prefs). */
 void tangent_gpui_window_set_browser_settings_json(void* window,
                                                    const char* json);
+/* Owner-scoped display metadata and optional ephemeral rendered text.
+ * Neither payload contains a plaintext credential. Empty JSON dismisses. */
+void tangent_gpui_window_set_saved_data(void* window, const char* json,
+                                         const uint8_t* png, size_t len);
+
 
 /* The active document's translation receipt, empty for original text. */
 void tangent_gpui_window_set_translation(void* window, const char* document,
@@ -1645,7 +1650,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_visible) \
   X(window_set_wake_callback) \
   X(window_set_page_engine) \
-  X(window_set_back_history)
+  X(window_set_back_history) \
+  X(window_set_saved_data)
 
 #ifdef __cplusplus
 }

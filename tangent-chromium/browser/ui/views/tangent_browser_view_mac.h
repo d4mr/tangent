@@ -821,6 +821,8 @@ void SetInstalledExtensionsGpuiMac(
 // Push this window's active-profile Chromium settings snapshot as UTF-8 JSON
 // (powering tangent://settings).
 void SetBackHistoryGpuiMac(uintptr_t handle, int request, const std::string& rows);
+void SetSavedDataGpuiMac(uintptr_t handle, const std::string& json,
+                         const std::vector<uint8_t>& image);
 void SetBrowserSettingsJsonGpuiMac(uintptr_t handle, const std::string& json);
 // Present a native macOS folder picker sheet to select an unpacked extension
 // directory, invoking `callback` on the UI thread with the selected path.

@@ -20,6 +20,7 @@
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_secant_text_input_mac.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
@@ -130,6 +131,7 @@ TangentBrowserView::~TangentBrowserView() {
     secant_text_input_.reset();
   }
   if (gpui_handle_) {
+    saved_data_controller_.reset();
     DestroyGpuiBridgeMac(gpui_handle_);
     gpui_handle_ = 0;
   }
@@ -986,6 +988,8 @@ void TangentBrowserView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
 void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
                                                    bool active) {
   BrowserView::OnWidgetActivationChanged(widget, active);
+  if (!active && saved_data_controller_)
+    saved_data_controller_->Deactivate();
   if (!viewport_id_.empty() && !headless_home_browser_) {
     if (active) {
       TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);
@@ -1448,6 +1452,8 @@ bool TangentBrowserView::InitGpuiBridge() {
     palette_controller_ =
         std::make_unique<TangentPaletteAutocompleteController>(this);
     settings_controller_ = std::make_unique<TangentSettingsController>(this);
+    saved_data_controller_ = std::make_unique<TangentSavedDataController>(
+        this, base::BindRepeating(&SetSavedDataGpuiMac, gpui_handle_));
     VLOG(1) << "TangentBrowserView: GPUI bridge initialized";
     return true;
   } else {

@@ -12,6 +12,7 @@
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 
 namespace tangent::presentation_test {
 
@@ -36,37 +37,32 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 // manager must never itself request authentication or reveal a login.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SavedDataManagersOpenLockedInTheirOwnWindow) {
-  NSWindow* owner = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(owner && !owner.attachedSheet);
+  auto* controller = view_->SavedDataForTesting();
+  ASSERT_TRUE(controller);
   auto open = [&](const std::string& category) {
-    std::string event =
+    view_->OnGpuiEvent(
         R"({"type":"browser_setting_action","key":"saved_data","value":")" +
-        category + R"("})";
-    view_->OnGpuiEvent(event);
+        category + R"("})");
   };
   open("unknown");
-  ASSERT_FALSE(owner.attachedSheet);
-  NSInteger index = 0;
-  for (const char* category : {"passwords", "addresses", "payments"}) {
-    open(category);
-    ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet != nil; }));
-    NSWindow* sheet = owner.attachedSheet;
-    ASSERT_TRUE([sheet isKindOfClass:NSClassFromString(@"TangentSavedDataSheet")]);
-    EXPECT_EQ(sheet.sheetParent, owner);
-    NSSegmentedControl* segments = [sheet valueForKey:@"categories"];
-    EXPECT_EQ(segments.selectedSegment, index);
-    EXPECT_EQ([[sheet valueForKey:@"locked"] boolValue], index == 0);
-    if (!index) {
-      EXPECT_FALSE([[sheet valueForKey:@"unlock"] isHidden]);
-      EXPECT_FALSE([[sheet valueForKey:@"manage"] isEnabled]);
-      EXPECT_EQ([[sheet valueForKey:@"rows"] count], 0u);
-    }
-    open("passwords");
-    EXPECT_EQ(owner.attachedSheet, sheet);
-    [sheet cancelOperation:nil];
-    ASSERT_TRUE(base::test::RunUntil([&] { return !owner.attachedSheet; }));
-    ++index;
-  }
+  EXPECT_TRUE(controller->status_for_testing().empty());
+  open("passwords");
+  EXPECT_EQ(controller->status_for_testing(), "locked");
+  auto token = controller->token_for_testing();
+  controller->Action("stale/unlock");
+  EXPECT_EQ(controller->status_for_testing(), "locked");
+  open("addresses");
+  EXPECT_NE(controller->token_for_testing(), token);
+  controller->Action(token + "/close");
+  EXPECT_FALSE(controller->status_for_testing().empty());
+  open("payments");
+  EXPECT_FALSE(controller->status_for_testing().empty());
+  controller->ProfileChanged(nullptr);
+  EXPECT_TRUE(controller->status_for_testing().empty());
+  open("passwords");
+  EXPECT_EQ(controller->status_for_testing(), "locked");
+  controller->Deactivate();
+  EXPECT_TRUE(controller->status_for_testing().empty());
 }
 
 // Launched twice by scripts/test-sync-pair.py. Both processes use the same

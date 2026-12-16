@@ -96,6 +96,7 @@ pub(crate) mod secant_profile_sheet;
 pub(crate) mod secant_rebind_notice;
 pub(crate) mod secant_remote_active;
 pub(crate) mod secant_rename;
+pub(crate) mod secant_saved_data;
 pub(crate) mod secant_settings;
 pub(crate) mod secant_sidebar;
 pub(crate) mod secant_sidebar_edge;

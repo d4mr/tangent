@@ -6,6 +6,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 
 namespace tangent {
@@ -155,6 +156,8 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   Profile* profile = DisplayedProfile();
   const std::string profile_key =
       profile ? ProfileRuntimeKey(profile) : std::string();
+  if (saved_data_controller_)
+    saved_data_controller_->ProfileChanged(profile);
   // Same-profile tab switches do not change the bound profile's controllers,
   // keybindings, app menus, or reading list — only refresh toolbar actions.
   if (!profile_key.empty() && reading_list_profile_key_ == profile_key &&

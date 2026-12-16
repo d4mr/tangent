@@ -96,6 +96,7 @@ class TangentHistoryController;
 class TangentMediaController;
 class TangentTestInput;
 class TangentPaletteAutocompleteController;
+class TangentSavedDataController;
 class TangentSettingsController;
 class PeekOverlayPresenter;
 class TangentPeekScrimView;
@@ -184,6 +185,9 @@ class TangentBrowserView : public BrowserView,
   // early-out. The production-path integration harness calls this once to
   // execute the exact shared viewport registration/layout/transplant init.
   void InitializeWorkspaceViewportForTesting();
+  TangentSavedDataController* SavedDataForTesting() {
+    return saved_data_controller_.get();
+  }
 
   // Production-path harness entries for the split lifecycle: the private
   // split handlers, exposed like InitializeWorkspaceViewportForTesting above
@@ -1199,6 +1203,7 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<TangentMediaController> media_controller_;
   std::unique_ptr<TangentPaletteAutocompleteController> palette_controller_;
   std::unique_ptr<TangentSettingsController> settings_controller_;
+  std::unique_ptr<TangentSavedDataController> saved_data_controller_;
 
   // Last mouse event was over the GPUI frame regions (not the content
   // island): the frame->island transition synthesizes kMouseExited so GPUI
