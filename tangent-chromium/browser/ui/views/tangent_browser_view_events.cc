@@ -1228,12 +1228,13 @@ void TangentBrowserView::OnEventNavHistory(const base::DictValue& event) {
   auto* page = NavTargetContents(event);
   if (event.Find("entry_id")) {
     if (auto id = event.FindInt("entry_id")) {
-      history_controller_->ChooseBackEntry(page, *request, *id);
+      history_controller_->ChooseNavigationEntry(page, *request, *id);
     }
     return;
   }
-  const auto rows = history_controller_->BackEntries(
-      page, *request, event.FindBool("dark").value_or(false));
+  const auto rows = history_controller_->NavigationEntries(
+      page, *request, event.FindBool("dark").value_or(false),
+      event.FindBool("forward").value_or(false));
   SetBackHistoryGpuiMac(gpui_handle_, *request,
                         base::WriteJson(rows).value_or("[]"));
 }

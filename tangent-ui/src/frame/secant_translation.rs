@@ -20,8 +20,7 @@ fn language(model: &Model, id: &str) -> String {
     }
 }
 
-fn choice(c: &Craft, name: &str, value: String) -> El {
-    let wash = c.wash;
+fn choice(name: &str, value: String) -> El {
     row()
         .fill_width()
         .height(36.)
@@ -32,7 +31,6 @@ fn choice(c: &Craft, name: &str, value: String) -> El {
         .label(format!("{name} {value}"))
         .child(text(name).font_size(12.).ink(Ink::Quiet).width(40.))
         .child(text(value).font_size(13.).weight(500.).ink(Ink::Primary).grow().min_width(0.).truncate())
-        .hover(move |s| s.fill(wash.hover))
 }
 
 pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, height: f32) -> El {
@@ -63,7 +61,7 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
         .role(Role::Dialog)
         .label("Translate page")
         .on_press(|_| {});
-    let working = matches!(m.stage, Stage::Translating(..) | Stage::Applying | Stage::Restoring);
+    let working = m.stage.working();
     let (title, symbol) = match (m.picker, &m.stage) {
         (Some(source), _) => (
             if source { "Translate from" } else { "Translate to" },
@@ -110,7 +108,7 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                     .cursor(Cursor::Pointer)
                     .focusable()
                     .role(Role::Button)
-                    .label(if working { "Cancel translation" } else { "Close" })
+                    .label("Close")
                     .on_press(press(host, Action::Close))
                     .child(mark(Mark::Close, 13., Ink::Quiet)),
             ),
@@ -150,7 +148,7 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
     } else {
         if !m.pair.source.is_empty() {
             let field = |source: bool, label: &str, id: &str| {
-                let item = choice(&craft, label, language(m, id)).key(if source {
+                let item = choice(label, language(m, id)).key(if source {
                     "translation-source"
                 } else {
                     "translation-target"
@@ -158,7 +156,7 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 if working || m.languages.is_empty() {
                     return item;
                 }
-                item.focusable()
+                item.local_states().hover(move |s| s.fill(wash.hover)).focusable()
                     .role(Role::Button)
                     .cursor(Cursor::Pointer)
                     .on_press(press(host, Action::Pick(source)))
@@ -209,7 +207,7 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
             Stage::Translated => Some("Done"),
             Stage::Download => Some("Download & Translate"),
             Stage::Failed => Some("Try Again"),
-            Stage::Translating(..) => Some("Cancel"),
+            Stage::Translating(..) | Stage::Applying => Some("Cancel"),
             _ => None,
         };
         if let Some(label) = primary {
@@ -221,20 +219,19 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 label,
                 "translation-primary",
                 Weight::Raised,
-                if working { Action::Close } else { Action::Submit },
+                if working { Action::Cancel } else { Action::Submit },
             ));
         }
         if primary.is_some() || (m.applied.is_some() && !working) {
             panel = panel.child(actions);
         }
     }
+    if !working {
+        panel = panel.on_press_outside(press(host, Action::Close));
+    }
     let mut layer = stack()
         .fill_width()
         .fill_height()
-        .child(el().inset(0.).on_press_down(press(host, Action::Close)).on_context_menu({
-            let close = press(host, Action::Close);
-            move |act, _| close(act)
-        }))
         .child(panel.left(left).top(top + 8.));
     if m.anchor.is_some() && (16. ..=w - 16.).contains(&tip) {
         layer = layer.child(

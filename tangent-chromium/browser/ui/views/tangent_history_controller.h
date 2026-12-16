@@ -44,11 +44,15 @@ class TangentHistoryController {
   TangentHistoryController& operator=(const TangentHistoryController&) = delete;
   ~TangentHistoryController();
 
-  // A hold on Back reads only the originating pane's navigation stack.
-  // The view resolves the targeted pane again on release.
-  base::ListValue BackEntries(content::WebContents* page, int request,
-                              bool dark_background);
-  void ChooseBackEntry(content::WebContents* page, int request, int entry_id);
+  // Only the originating pane's navigation stack, nearest entry first.
+  // The view resolves the targeted pane again on selection.
+  base::ListValue NavigationEntries(content::WebContents* page,
+                                    int request,
+                                    bool dark_background,
+                                    bool forward);
+  void ChooseNavigationEntry(content::WebContents* page,
+                             int request,
+                             int entry_id);
 
   // `generation` names the query; the push answering it echoes it.
   void HandleHistoryQuery(const std::string& text, uint64_t generation);
@@ -72,10 +76,11 @@ class TangentHistoryController {
 
   raw_ptr<TangentBrowserView> view_;
 
-  base::WeakPtr<content::WebContents> back_page_;
-  int back_request_ = 0;
-  int back_origin_ = 0;
-  std::vector<int> back_ids_;
+  base::WeakPtr<content::WebContents> nav_page_;
+  int nav_request_ = 0;
+  int nav_origin_ = 0;
+  int nav_step_ = -1;
+  std::vector<int> nav_ids_;
 
   // Cancels the prior in-flight HistoryService query on each new query and on
   // panel close. `history_query_text_` is the panel's current search text,

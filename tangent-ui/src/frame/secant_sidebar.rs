@@ -152,7 +152,7 @@ pub(crate) struct Host {
 /// What the chrome asks of the frame's root, which owns the window's machinery.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RootRequest {
-    OpenBackHistory { target: crate::state::TabTarget, anchor: (f32, f32), sidebar: bool, dark: bool },
+    OpenBackHistory { target: crate::state::TabTarget, anchor: secant_kit::chrome::MenuAnchor, forward: bool, dark: bool },
     FinishBackHistory { request: i32, entry_id: Option<i32> },
     Command(Command),
     /// Switch to this space, as a pick on the rail does.
@@ -754,8 +754,8 @@ impl Host {
         self.state.borrow().devtools_dock.side
     }
 
-    pub(super) fn back_request(&self) -> Option<i32> {
-        self.state.borrow().back_history.menu.as_ref().map(|menu| menu.request)
+    pub(super) fn back_request(&self) -> Option<(i32, bool)> {
+        self.state.borrow().back_history.menu.as_ref().map(|menu| (menu.request, menu.anchor.tracking))
     }
 
     pub(super) fn request(&self, request: RootRequest) {
@@ -2792,7 +2792,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             if bar.back {
                 b = b.on_press(nav_emit(NavVerb::Back));
                 if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
-                    b = b.on_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
+                    b = b.on_hold(super::secant_back_history::hold(host, target, false, cx.theme().dark));
                 }
             }
             El::from(b).key("sidebar-back")
@@ -2801,6 +2801,9 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             let mut b = toolbar_button(cx, Glyph::Forward, "Forward").shortcut(&["⌘", "→"]).compact(true).enabled(bar.forward).focus_stop(false);
             if bar.forward {
                 b = b.on_press(nav_emit(NavVerb::Forward));
+                if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
+                    b = b.on_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
+                }
             }
             El::from(b).key("sidebar-forward")
         };
@@ -2878,7 +2881,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
                     .key(probe_keys::SIDEBAR_NAV_CLUSTER)
                     .gap(1.0)
                     .align(Align::Center)
-                    .children(bar.translation.as_deref().map(|id| super::secant_top_bar::translation_button(cx, host, id, true)))
+                    .children(bar.translation.as_ref().map(|id| super::secant_top_bar::translation_button(cx, host, id, true)))
                     .child(back_btn)
                     .child(fwd_btn)
                     .child(reload_btn),

@@ -141,6 +141,8 @@ pub(super) enum Stage {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
     Close,
+    Cancel,
+    Toggle(Option<String>),
     Back,
     Pick(bool),
     Choose(String),
@@ -158,7 +160,23 @@ pub(super) struct Model {
     pub anchor: Option<[f32; 4]>,
 }
 
+impl Stage {
+    pub(super) fn working(&self) -> bool {
+        matches!(self, Self::Translating(..) | Self::Applying | Self::Restoring)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ButtonState {
+    pub receipt: Option<String>,
+    pub working: bool,
+    pub failed: bool,
+    pub completed_at: Option<f64>,
+}
+
 pub(crate) struct Panel {
+    pub(super) visible: bool,
+    restore_after_apply: bool,
     document: String,
     pub(super) peek: bool,
     window: u64,
@@ -179,6 +197,12 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    // The job and its one-shot renderer reply belong to this document.
+    // Dismissing the view must not drop either while work is in flight.
+    fn keep_alive(&self) -> bool {
+        self.model.stage.working() || self.refresh.is_some()
+    }
+
     fn run(&mut self, translate: bool) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -261,10 +285,29 @@ impl Panel {
 }
 
 impl crate::state::WindowState {
-    pub(super) fn translation_button(&self, peek: bool) -> Option<String> {
-        self.translation.as_ref().filter(|(_, p)| *p == peek).map(|(id, _)| id.clone()).or_else(|| {
-            self.translation_panel.as_ref().filter(|p| p.peek == peek && !p.document.is_empty()).map(|_| String::new())
+    pub(super) fn translation_button(&self, peek: bool) -> Option<ButtonState> {
+        let receipt = self.translation.as_ref().filter(|(_, p)| *p == peek).map(|(id, _)| id.clone());
+        let panel = self.translation_panel.as_ref().filter(|p| p.peek == peek && !p.document.is_empty());
+        if receipt.is_none() && panel.is_none() {
+            return None;
+        }
+        Some(ButtonState {
+            completed_at: receipt.as_ref().and(self.translation_completed_at),
+            receipt,
+            working: panel.is_some_and(Panel::keep_alive),
+            failed: panel.is_some_and(|p| p.model.stage == Stage::Failed),
         })
+    }
+
+    pub(super) fn dismiss_translation(&mut self) {
+        if let Some(panel) = &mut self.translation_panel && panel.visible {
+            if panel.keep_alive() {
+                panel.visible = false;
+                panel.model.picker = None;
+            } else {
+                self.translation_panel = None;
+            }
+        }
     }
 }
 
@@ -274,6 +317,9 @@ impl BrowserFrame {
         let next = (!receipt.is_empty()).then_some((receipt, peek));
         let changed = state.translation != next;
         state.translation = next;
+        if changed {
+            state.translation_completed_at = None;
+        }
         let translated = state.translation.is_some();
         let Some(panel) = &mut state.translation_panel else { return };
         if panel.document == document && panel.peek == peek {
@@ -283,11 +329,21 @@ impl BrowserFrame {
             if panel.model.stage == Stage::Applying && translated {
                 panel.model.applied = Some(panel.model.pair.clone());
                 panel.model.stage = Stage::Translated;
+                if panel.restore_after_apply {
+                    drop(state);
+                    self.translation_action(Action::Restore);
+                    return;
+                }
+                if !panel.visible {
+                    state.translation_panel = None;
+                }
+                state.translation_completed_at = Some(super::host_now());
                 return;
             }
         }
-        drop(state);
-        self.close_transient_ui();
+        // Navigation, switching the presented document, or a restore invalidates
+        // even a hidden job. Never close an unrelated menu opened since.
+        state.translation_panel = None;
     }
 
     pub(crate) fn open_translation(&mut self, window: u64, parent: *mut c_void, json: String, reply: Reply) {
@@ -316,6 +372,8 @@ impl BrowserFrame {
         }
         self.close_transient_ui();
         let mut panel = Panel {
+            visible: true,
+            restore_after_apply: false,
             window,
             parent,
             document: input.document,
@@ -331,13 +389,42 @@ impl BrowserFrame {
         } else {
             panel.run(false);
         }
+        // The overlay publishes just the panel's input rectangle. A transient
+        // window-wide mouse intercept would also swallow page clicks and scrolls.
         self.state.borrow_mut().translation_panel = Some(panel);
-        self.emit(HostEvent::TransientUiOpened);
     }
 
     pub(super) fn translation_action(&mut self, action: Action) {
         let mut state = self.state.borrow_mut();
+        if let Action::Toggle(receipt) = action {
+            if let Some(panel) = &state.translation_panel {
+                if panel.visible {
+                    state.dismiss_translation();
+                } else {
+                    drop(state);
+                    self.close_transient_ui();
+                    if let Some(panel) = &mut self.state.borrow_mut().translation_panel {
+                        panel.visible = true;
+                    }
+                }
+            } else if receipt.is_some() {
+                drop(state);
+                self.emit(HostEvent::TranslatePage { receipt, refresh: false });
+            }
+            return;
+        }
         let Some(panel) = &mut state.translation_panel else { return };
+        if action == Action::Cancel {
+            if panel.model.stage == Stage::Applying {
+                // The renderer already owns the reply. Undo only after its
+                // receipt arrives, against the same document.
+                panel.restore_after_apply = true;
+                panel.visible = false;
+            } else if matches!(panel.model.stage, Stage::Translating(..)) || panel.refresh == Some(Action::Submit) {
+                state.translation_panel = None;
+            }
+            return;
+        }
         let model = &mut panel.model;
         if panel.refresh.is_some() && !matches!(action, Action::Close | Action::Back) {
             return;
@@ -389,8 +476,7 @@ impl BrowserFrame {
             Action::Submit if model.stage == Stage::Translated => (),
             _ => return,
         }
-        drop(state);
-        self.close_transient_ui();
+        state.dismiss_translation();
     }
 }
 

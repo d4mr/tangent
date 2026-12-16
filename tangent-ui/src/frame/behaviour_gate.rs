@@ -3872,6 +3872,66 @@ fn history_without_more_has_no_button() {
 }
 
 #[test]
+fn translation_survives_page_input_and_dismissal_until_cancel_or_confirmation() {
+    use super::translation::{Reply, Stage};
+    use std::ffi::{c_char, c_void};
+    extern "C" fn reply(_: *mut c_void, _: *const c_char) {}
+    let mut driver = SecantDriver::mount_product(png_seed);
+    let respond = |driver: &mut SecantDriver, json: &str| {
+        driver.state.borrow_mut().translation_panel.as_mut().unwrap().fixture_response(json);
+        driver.settle();
+    };
+    let click = |driver: &mut SecantDriver, key: &str| {
+        let [x, y, w, h] = driver.rect_of_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        let (x, y) = (x + w / 2., y + h / 2.);
+        driver.mouse(2, x, y, u32::MAX, 0, 0);
+        driver.mouse(0, x, y, 0, 0, 1);
+        driver.mouse(1, x, y, 0, 0, 1);
+    };
+    for cancel in [true, false] {
+        let snapshot = r#"{"document":"one","strings":["Hello"]}"#;
+        driver.frame.open_translation(0, std::ptr::null_mut(), snapshot.into(), Reply::new(std::ptr::null_mut(), reply));
+        respond(&mut driver, r#"{"status":"ready","pair":{"source":"en","target":"nl"},"languages":[{"id":"en","name":"English"},{"id":"nl","name":"Dutch"}]}"#);
+        driver.settle();
+        click(&mut driver, "translation-primary");
+        assert!(driver.rect_of_key("translation-busy").is_some());
+        click(&mut driver, "translation-target");
+        assert!(driver.rect_of_key("translation-languages").is_none());
+        assert!(!driver.scroll(3, 640., 460., 0., -12.));
+        assert!(!driver.mouse(0, 640., 460., 0, 0, 1));
+        driver.mouse(1, 640., 460., 0, 0, 1);
+        assert!(driver.rect_of_key("translation-panel").is_some());
+        click(&mut driver, "translation-close");
+        assert!(driver.rect_of_key("translation-panel").is_none());
+        assert!(driver.rect_of_key("translation-busy").is_some());
+        respond(&mut driver, r#"{"status":"progress","completed":1}"#);
+        if cancel {
+            click(&mut driver, "page-translation");
+            assert!(driver.rect_of_key("translation-panel").is_some());
+            click(&mut driver, "translation-primary");
+            assert!(driver.state.borrow().translation_panel.is_none());
+            assert!(driver.rect_of_key("page-translation").is_none());
+        }
+    }
+    respond(&mut driver, r#"{"status":"result","values":["Hallo"]}"#);
+    assert_eq!(driver.state.borrow().translation_panel.as_ref().unwrap().model.stage, Stage::Applying);
+    assert!(driver.rect_of_key("translation-busy").is_some());
+    assert!(driver.rect_of_key("translation-check").is_none());
+    driver.frame.project_translation("one".into(), "receipt".into(), false);
+    // Match the driver's fast-forwarded frame clock.
+    driver.state.borrow_mut().translation_completed_at = Some(driver.now());
+    driver.settle();
+    assert!(driver.rect_of_key("translation-panel").is_none());
+    assert!(driver.rect_of_key("translation-check").is_some());
+    driver.dwell(1500);
+    assert!(driver.rect_of_key("translation-check").is_none());
+    assert!(driver.rect_of_key("page-translation").is_some());
+    driver.frame.project_translation("other".into(), String::new(), false);
+    driver.settle();
+    assert!(driver.rect_of_key("page-translation").is_none());
+}
+
+#[test]
 fn translation_panel_tracks_the_icon_and_waits_for_the_renderer() {
     use super::translation::{Reply, Stage};
     use std::ffi::{c_char, c_void};

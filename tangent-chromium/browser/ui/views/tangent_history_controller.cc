@@ -35,26 +35,28 @@ TangentHistoryController::TangentHistoryController(TangentBrowserView* view)
 
 TangentHistoryController::~TangentHistoryController() = default;
 
-base::ListValue TangentHistoryController::BackEntries(
+base::ListValue TangentHistoryController::NavigationEntries(
     content::WebContents* page,
     int request,
-    bool dark_background) {
-  back_page_.reset();
-  back_ids_.clear();
+    bool dark_background,
+    bool forward) {
+  nav_page_.reset();
+  nav_ids_.clear();
   base::ListValue rows;
   if (!page || TangentContentEngine::IsCarrier(page)) {
     return rows;
   }
   auto& nav = page->GetController();
   auto* current = nav.GetLastCommittedEntry();
-  if (!current || !nav.CanGoBack()) {
+  if (!current || !(forward ? nav.CanGoForward() : nav.CanGoBack())) {
     return rows;
   }
-  back_page_ = page->GetWeakPtr();
-  back_request_ = request;
-  back_origin_ = current->GetUniqueID();
-  for (int i = nav.GetLastCommittedEntryIndex() - 1;
-       i >= 0 && rows.size() < 10; --i) {
+  nav_page_ = page->GetWeakPtr();
+  nav_request_ = request;
+  nav_origin_ = current->GetUniqueID();
+  nav_step_ = forward ? 1 : -1;
+  for (int i = nav.GetLastCommittedEntryIndex() + nav_step_;
+       i >= 0 && i < nav.GetEntryCount() && rows.size() < 10; i += nav_step_) {
     auto* entry = nav.GetEntryAtIndex(i);
     if (!entry) {
       break;
@@ -68,31 +70,33 @@ base::ListValue TangentHistoryController::BackEntries(
       const auto png = FaviconPngForAppearance(favicon.image, dark_background);
       row.Set("icon", base::HexEncode(png));
     }
-    back_ids_.push_back(entry->GetUniqueID());
+    nav_ids_.push_back(entry->GetUniqueID());
     rows.Append(std::move(row));
   }
   return rows;
 }
 
-void TangentHistoryController::ChooseBackEntry(content::WebContents* page,
-                                              int request,
-                                              int entry_id) {
-  if (request != back_request_ || !back_page_) {
+void TangentHistoryController::ChooseNavigationEntry(
+    content::WebContents* page,
+    int request,
+    int entry_id) {
+  if (request != nav_request_ || !nav_page_) {
     return;
   }
-  const auto source = back_page_;
-  back_page_.reset();
+  const auto source = nav_page_;
+  nav_page_.reset();
   if (source.get() != page) {
     return;
   }
   auto& nav = page->GetController();
   auto* current = nav.GetLastCommittedEntry();
-  if (!current || current->GetUniqueID() != back_origin_) {
+  if (!current || current->GetUniqueID() != nav_origin_) {
     return;
   }
   int index = nav.GetLastCommittedEntryIndex();
-  for (int offered : back_ids_) {
-    if (--index < 0) {
+  for (int offered : nav_ids_) {
+    index += nav_step_;
+    if (index < 0 || index >= nav.GetEntryCount()) {
       return;
     }
     if (offered == entry_id) {

@@ -84,7 +84,7 @@ struct BarFacts {
     address: String,
     marker: Option<KitMarker>,
     zoom: i32,
-    translation: Option<String>,
+    translation: Option<super::translation::ButtonState>,
     copied_ago: Option<f64>,
 }
 
@@ -315,7 +315,7 @@ fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -
     });
     // With no right cluster, a mirror of the nav cluster keeps the address
     // centred; the zoom chip sits at its trailing edge, inside its width.
-    let translation = facts.translation.as_deref().map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
+    let translation = facts.translation.as_ref().map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
     let mirror = row().key("peek-mirror").width(92.0).height(28.0).align(Align::Center).justify(Justify::End).children(translation).children(zoom);
     row()
         .key("peek-toolbar")

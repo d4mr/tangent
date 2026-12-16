@@ -1609,6 +1609,7 @@ pub struct WindowState {
     pub zoom_percent: i32,
     /// Opaque document receipt and whether the translated page is a Peek.
     pub translation: Option<(String, bool)>,
+    pub(crate) translation_completed_at: Option<f64>,
     pub(crate) translation_panel: Option<crate::frame::translation::Panel>,
     /// Whether that page is the attached Peek's (host-pushed with the
     /// percent): its indicator is then the Peek bar's, and the window bar,
@@ -1940,6 +1941,7 @@ impl WindowState {
             zoom_percent: 100,
             translation: None,
             translation_panel: None,
+            translation_completed_at: None,
             zoom_on_peek: false,
             page_engine: PageEngine::Chromium,
             about_open: false,

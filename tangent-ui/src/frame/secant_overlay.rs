@@ -343,7 +343,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -1320,8 +1320,7 @@ impl OverlayRoot {
             .map(|[x, _, w, _]| x + w / 2.0);
         // A card's field (or the About sheet)
         // holds the keyboard so Chromium yields focus from the page while open.
-        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some()
-            || self.ui.rect_of_key(super::secant_translation::PANEL).is_some();
+        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
         let on_field = self.ui.focused_key().is_some_and(|key| {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
                 || key == super::secant_extensions::SEARCH_FIELD
@@ -1609,12 +1608,12 @@ impl OverlayRoot {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
         let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) else { return false };
-        if let Some(request) = self.sidebar.as_ref().and_then(|host| host.back_request()) {
+        if let Some((request, tracking)) = self.sidebar.as_ref().and_then(|host| host.back_request()) {
             // Offer the release to the row first. A release in the gap, outside
             // the menu or before the projection arrives ends the hold too.
             self.ui.input(input);
             self.settle(true);
-            if kind == 1 && button == 0 && let Some(host) = &self.sidebar {
+            if tracking && kind == 1 && button == 0 && let Some(host) = &self.sidebar {
                 host.request(secant_sidebar::RootRequest::FinishBackHistory { request, entry_id: None });
             }
             return true;
@@ -1791,7 +1790,7 @@ impl OverlayRoot {
     /// key-down is offered as typed text.
     pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
         if is_down && matches!(name, "escape" | "tab-selection-escape")
-            && let Some(host) = &self.sidebar && let Some(request) = host.back_request()
+            && let Some(host) = &self.sidebar && let Some((request, _)) = host.back_request()
         {
             host.request(secant_sidebar::RootRequest::FinishBackHistory { request, entry_id: None });
             return true;

@@ -344,6 +344,7 @@ pub enum HostEvent {
     },
     NavHistory {
         target: TabTarget,
+        forward: bool,
         request: i32,
         dark: bool,
         #[serde(skip_serializing_if = "Option::is_none")]

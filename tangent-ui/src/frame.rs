@@ -509,8 +509,8 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command),
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space),
             secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate),
-            secant_sidebar::RootRequest::OpenBackHistory { target, anchor, sidebar, dark } => {
-                self.open_back_history(target, anchor, sidebar, dark);
+            secant_sidebar::RootRequest::OpenBackHistory { target, anchor, forward, dark } => {
+                self.open_back_history(target, anchor, forward, dark);
             }
             secant_sidebar::RootRequest::FinishBackHistory { request, entry_id } => {
                 self.finish_back_history(request, entry_id);
@@ -1564,9 +1564,9 @@ impl BrowserFrame {
 
     /// Closes the transient UI without a word to the host about the popup.
     fn end_transient_ui(&mut self) {
-        let translation = self.state.borrow_mut().translation_panel.take();
+        self.state.borrow_mut().dismiss_translation();
         let back_history = self.state.borrow_mut().back_history.menu.take();
-        let was_open = self.site_menu.close() || self.extension_popup.is_some() || translation.is_some() || back_history.is_some();
+        let was_open = self.site_menu.close() || self.extension_popup.is_some() || back_history.is_some();
         self.extension_pending_id = None;
         self.extension_popup = None;
         self.extension_popup_placed.close();
@@ -2338,7 +2338,7 @@ impl BrowserFrame {
             && !overview_visible
             && !slide_live
             && !self.site_menu.is_open()
-            && self.state.borrow().translation_panel.is_none()
+            && !self.state.borrow().translation_panel.as_ref().is_some_and(|p| p.visible)
             && !palette_open
             && !history_open
             && !theme_open

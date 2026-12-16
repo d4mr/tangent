@@ -108,7 +108,7 @@ pub(crate) struct TopBarModel {
     pub marker_interactive: bool,
     /// The page's zoom in percent; the chip shows when it is not 100.
     pub zoom: i32,
-    pub translation: Option<String>,
+    pub translation: Option<super::translation::ButtonState>,
     pub pinned: Vec<Pinned>,
     pub surface: StripSurface,
     /// True when the strip caps the empty-space Landing card (as opposed to
@@ -683,17 +683,47 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
 
 pub(crate) const TRANSLATION_BUTTON: &str = "page-translation";
 
-pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, receipt: &str, compact: bool) -> El {
+pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, status: &super::translation::ButtonState, compact: bool) -> El {
+    use super::secant_about::{Mark, mark};
+    use secant::motion;
     let host = host.clone();
-    let receipt = receipt.to_owned();
-    toolbar_button(cx, Glyph::Translate, if receipt.is_empty() { "Translate page" } else { "Page translated • Change language or show original" })
+    let receipt = status.receipt.clone();
+    let label = if status.working {
+        "Translation in progress"
+    } else if status.failed {
+        "Translation failed • Try again"
+    } else if receipt.is_some() {
+        "Page translated • Change language or show original"
+    } else {
+        "Translate page"
+    };
+    let button = toolbar_button(cx, Glyph::Translate, label)
         .key(TRANSLATION_BUTTON)
         .active(true)
         .compact(compact)
         .on_press(move |_| {
-            host.emit(HostEvent::TranslatePage { receipt: Some(receipt.clone()), refresh: false });
-        })
-        .into()
+            host.request(RootRequest::Translation(super::translation::Action::Toggle(receipt.clone())));
+        });
+    // The check belongs to the renderer receipt, never the last progress event.
+    let until = status.completed_at.map(|at| at + 1.15).filter(|end| *end > cx.now());
+    cx.rebuild_at("translation-check", until);
+    let badge = if status.working {
+        Some(secant_kit::chrome::loader(12.).key("translation-busy"))
+    } else if status.failed {
+        Some(text("!").font_size(11.).weight(700.).ink(Ink::Primary))
+    } else if until.is_some() {
+        Some(mark(Mark::Check, 12., Ink::Accent).key("translation-check")
+            .enter(|s| s.scale(0.45).opacity(0.)).animate_look(motion::BOUNCY))
+    } else {
+        None
+    };
+    El::from(button).children(badge.map(|symbol| {
+        row().key("translation-status").size(14., 14.).right(-1.).bottom(-1.)
+            .radius(7.).fill(Paint::Raw(cx.theme().surface, 1.)).pass_through()
+            .align(Align::Center).justify(Justify::Center)
+            .exit(|s| s.opacity(0.)).animate_look(motion::SNAPPY)
+            .child(symbol)
+    }))
 }
 
 /// The bar for `model`, its presses acting through `host`: the gutter and
@@ -746,6 +776,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     }
     if model.forward {
         bar = bar.on_forward(nav(host, NavVerb::Forward));
+        if let Some(target) = model.active_tab.clone().filter(|_| !model.webkit) {
+            bar = bar.on_forward_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
+        }
     }
     bar = bar.surface(model.surface).recede(model.recede);
     if let Some((text, ago)) = &model.notice {
@@ -927,7 +960,8 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
             .on_back_hold(super::secant_back_history::hold(host, model.target.clone(), false, cx.theme().dark));
     }
     if model.forward {
-        bar = bar.on_forward(pane_nav(NavVerb::Forward));
+        bar = bar.on_forward(pane_nav(NavVerb::Forward))
+            .on_forward_hold(super::secant_back_history::hold(host, model.target.clone(), true, cx.theme().dark));
     }
     // Reload (Stop while it loads) where the shown bar has it: one button,
     // live, never a dead one beside a second on hover.
@@ -1239,9 +1273,9 @@ mod tests {
             });
             let [left, top, width, height] = cx.rect_of_key("back-history-menu-item-1").unwrap();
             assert!(top > y && left >= 0.);
-            if name == "sidebar-back" {
-                assert!(left + width <= 320.);
-            }
+            let [mx, my, mw, _] = cx.rect_of_key("back-history-menu").unwrap();
+            assert!(mx < x && x < mx + mw && (my - y - h / 2. - 1.).abs() < 1.);
+            assert!((mx + 92. - x).abs() < 1., "{name}: {mx} {x}");
             let (px, py) = (left + width / 2., top + height / 2.);
             cx.mouse(2, px, py, 0, 0, 1);
             cx.mouse(1, px, py, 0, 0, 1);
@@ -1273,6 +1307,60 @@ mod tests {
                 cx.mouse(1, x, y, 0, 0, 1);
                 assert!(cx.rect_of_key("back-history-menu").is_none());
                 assert!(!take_events().iter().any(|e| e.contains("nav_")));
+            }
+        }
+    }
+
+    #[test]
+    fn history_opens_on_pull_and_context_click_in_both_directions() {
+        fn seed(state: &mut WindowState) {
+            let mut active = tab(1);
+            state.can_go_back = true;
+            state.can_go_forward = true;
+            state.url_text = active.url.clone();
+            active.can_go_back = true;
+            active.can_go_forward = true;
+            state.tabs = vec![active];
+            state.active_tab_id = Some(key(1));
+        }
+        fn sidebar(state: &mut WindowState) {
+            seed(state);
+            state.sidebar_url_bar = true;
+            state.sidebar_width = 420.0.into();
+        }
+        for (layout, prefix) in [(seed as fn(&mut WindowState), ""), (sidebar, "sidebar-")] {
+            for direction in ["back", "forward"] {
+                let mut cx = SecantDriver::mount_product(layout);
+                let [x, y, w, h] = cx.rect_of_key(&format!("{prefix}{direction}")).unwrap();
+                let (px, py) = (x + 6., y + h - 2.);
+                for button in [0, 1] {
+                    take_events();
+                    cx.mouse(0, px, py, button, 0, 1);
+                    if button == 0 {
+                        cx.mouse(2, px, py + 9., 0, 0, 1);
+                    } else {
+                        cx.mouse(1, px, py, 1, 0, 1);
+                    }
+                    let events = take_events();
+                    let nav: Vec<_> = events.iter().filter(|s| s.contains("nav_")).collect();
+                    assert_eq!(nav.len(), 1, "{prefix}{direction} {button}: {events:?}");
+                    assert!(nav[0].contains("nav_history") && nav[0].contains(&format!(r#""forward":{}"#, direction == "forward")));
+                    cx.host(|state| {
+                        let history = &mut state.back_history;
+                        let request = history.menu.as_ref().unwrap().request;
+                        assert!(history.receive(request, r#"[{"id":11,"title":"Destination"}]"#));
+                    });
+                    let [mx, my, _, _] = cx.rect_of_key("back-history-menu").unwrap();
+                    assert!((mx + 92. - x - w / 2.).abs() < 1. && (my - y - h - 1.).abs() < 1.);
+                    let [l, t, _, _] = cx.rect_of_key("back-history-menu-item-0").unwrap();
+                    cx.mouse(2, l + 26., t + 12., 0, 0, 1);
+                    if button == 1 {
+                        cx.mouse(0, l + 26., t + 12., 0, 0, 1);
+                    }
+                    cx.mouse(1, l + 26., t + 12., 0, 0, 1);
+                    let events = take_events();
+                    assert_eq!(events.iter().filter(|s| s.contains(r#""entry_id":11"#)).count(), 1, "{prefix}{direction} {button}: {events:?}");
+                }
             }
         }
     }

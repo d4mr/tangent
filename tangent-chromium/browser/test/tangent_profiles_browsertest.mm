@@ -396,16 +396,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectSpace(space);
   SelectTab(tab);
   TangentHistoryController history(view_);
-  const auto rows = history.BackEntries(page, 1, true);
+  const auto rows = history.NavigationEntries(page, 1, true, false);
   ASSERT_EQ(rows.size(), 2u);
   const auto& earlier = rows[1].GetDict();
   ASSERT_TRUE(earlier.FindString("title"));
   EXPECT_EQ(*earlier.FindString("title"), "First");
   const auto id = earlier.FindInt("id");
   ASSERT_TRUE(id);
-  auto send = [&](int request, std::optional<int> choice) {
+  auto send = [&](int request, std::optional<int> choice, bool forward = false) {
     base::DictValue event;
     event.Set("type", "nav_history");
+    event.Set("forward", forward);
     event.Set("target", TabTargetJson(tab));
     event.Set("request", request);
     if (choice) {
@@ -425,6 +426,20 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   send(2, id);
   ASSERT_TRUE(base::test::RunUntil([&] { return page->GetLastCommittedURL() == first; }));
   EXPECT_EQ(page->GetController().GetLastCommittedEntryIndex(), 0);
+  const auto forward = history.NavigationEntries(page, 3, true, true);
+  ASSERT_EQ(forward.size(), 2u);
+  EXPECT_EQ(forward[0].GetDict().FindInt("id"), rows[0].GetDict().FindInt("id"));
+  const auto last = forward[1].GetDict().FindInt("id");
+  ASSERT_TRUE(last);
+  send(3, std::nullopt, true);
+  send(3, id, true);  // The current entry was never offered.
+  EXPECT_FALSE(page->GetController().GetPendingEntry());
+  send(4, std::nullopt, true);
+  send(4, last, true);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return page->GetController().GetLastCommittedEntryIndex() == 2;
+  }));
+  EXPECT_EQ(page->GetLastCommittedURL(), GURL("data:text/html,third"));
   EXPECT_TRUE(service_->Resolve(TabTarget(other)));
   ExpectSystemInvariants();
 }
