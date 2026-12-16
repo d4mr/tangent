@@ -30,7 +30,7 @@ class Collector extends Log {
 }
 
 /** `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
-export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string; stopped?: Stopped[] }
+export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string; stopped?: Stopped[]; closed?: boolean }
 
 /** The server to test: the one at SYNC_SERVER if that's set. */
 export async function findServer(): Promise<TestServer> {
@@ -59,11 +59,14 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
         ACCOUNTS: { className: "AccountObject", useSQLite: true },
         ADDRESSES: { className: "AddressObject", useSQLite: true },
       },
+      r2Buckets: ["BACKUPS"],
+      workflows: { RESTORE: { name: "restore", className: "Restore" } },
       ...(options.real && { email: { send_email: [{ name: "EMAIL" }] } }),
       ratelimits: { NETWORK_LIMIT: { namespace_id: "1", simple: { limit: options.networkLimit ?? 1_000_000, period: 60 } } },
       bindings: {
         SERVER_SECRET: secret, SECRET_CHECK: options.secretCheck ?? (secret.length < 32 ? "" : new Secrets(secret).check()), EMAIL_FROM: "sync@example.com",
         STOPPED_VERSIONS: options.stopped ?? [], STORE_LIMIT_MB: options.storeLimit ?? 500, EVEN_ANSWER_MS: options.evenAnswer ?? 0,
+        BACKUP_AFTER_MINUTES: 24 * 60, CLOSED: options.closed ?? false,
       },
     }],
   }));

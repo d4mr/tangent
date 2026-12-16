@@ -2,6 +2,7 @@
 // configuration can turn it on in a real server.
 import { cloudflareMailer, type Letter } from "../src/mail.ts";
 import type { Env } from "../src/object.ts";
+import type { Order } from "../src/restore.ts";
 import type { Upload } from "../src/store.ts";
 import { Secrets } from "../src/secrets.ts";
 import type { Stopped } from "../src/versions.ts";
@@ -13,6 +14,8 @@ let ahead = 0;
 let mailBroken: string | null = null;
 let crashIn = 0;
 let failing = false;
+let bucketBroken = false;
+let closed: boolean | null = null;
 let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
 
@@ -27,6 +30,16 @@ const post = {
 };
 const mailer = () => cloudflareMailer(post, "sync@example.com");
 
+export { Restore } from "../src/restore.ts";
+
+/** A bucket that can't be reached while `bucketBroken` is set. */
+const bucket = (real: R2Bucket) => new Proxy(real, {
+  get: (target, name) => (...input: unknown[]) => {
+    if (bucketBroken) throw new Error("no bucket today");
+    return (target as any)[name](...input);
+  },
+});
+
 export class AddressObject extends Address {
   override now = now;
   override mailer = mailer;
@@ -34,6 +47,10 @@ export class AddressObject extends Address {
 
   async cleanUp() {
     await this.alarm();
+  }
+
+  async lose() {
+    await this.ctx.storage.deleteAll();
   }
 
   async inspect() {
@@ -47,6 +64,10 @@ export class AccountObject extends Account {
   override setAlarm = (time: number) => this.ctx.storage.setAlarm(time - ahead);
   #instance = crypto.randomUUID();
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, BACKUPS: bucket(env.BACKUPS) });
+  }
+
   /** `crashIn = 2` restarts the object instead of its second transaction from now. */
   override transaction<T>(work: () => T): T {
     if (crashIn > 0 && --crashIn === 0) this.ctx.abort("crash for a test");
@@ -57,10 +78,23 @@ export class AccountObject extends Account {
   /** Runs the alarm until it's set for later. */
   async runAlarm(): Promise<number> {
     for (let runs = 1; ; runs++) {
+      await this.ctx.storage.deleteAlarm(); // as Cloudflare does before it runs one
       await this.alarm();
       const next = await this.ctx.storage.getAlarm();
       if (next === null || next > Date.now() || runs > 500) return runs;
     }
+  }
+
+  /** Loses everything, as if Cloudflare had. */
+  async lose() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.ctx.abort("everything is gone for a test");
+  }
+
+  /** Removes the uploads after this one, and leaves the rest as it is. */
+  async damage(after: number) {
+    this.ctx.storage.sql.exec("DELETE FROM upload WHERE id > (SELECT slot * 1099511627776 + ? FROM store WHERE state = 'current')", after);
   }
 
   async inspect() {
@@ -95,7 +129,23 @@ const tables = (ctx: DurableObjectState) =>
 const facts = (ctx: DurableObjectState, table: string) =>
   tables(ctx).includes(table) ? JSON.parse(String(ctx.storage.sql.exec(`SELECT facts FROM ${table}`).one().facts)) : null;
 
-async function hook(name: string, input: any, env: Env): Promise<unknown> {
+/** Puts a backup with these uploads into the bucket, and then the account is restored from it like any other. */
+async function restore(account: DurableObjectStub<AccountObject>, env: Env, { account: id, key, uploads }: { account: string; key: number; uploads: Upload[] }) {
+  const last = uploads.at(-1)!.n;
+  const moment = now() + 1000;
+  const at = new Date(moment).toISOString();
+  await env.BACKUPS.put(`${id}/store/${at}/${at}/${key}/0-${last}-${last}`, uploads.map((upload) => JSON.stringify([upload])).join("\n"));
+  const run = crypto.randomUUID();
+  for (let tries = 0; tries < 20; tries++) {
+    const outcome = await account.restore(run, id, moment);
+    if (outcome === "restored") return outcome;
+    if (outcome !== null) throw new Error(outcome);
+    await account.runAlarm();
+  }
+  throw new Error("the restore doesn't end");
+}
+
+async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Order> }): Promise<unknown> {
   const account = () => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(input.account)) as unknown as DurableObjectStub<AccountObject>;
   const address = () =>
     env.ADDRESSES.get(env.ADDRESSES.idFromName(Secrets.of(env).addressName(input.email))) as unknown as DurableObjectStub<AddressObject>;
@@ -110,7 +160,15 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
     case "address-alarm": return address().cleanUp();
     case "inspect": return account().inspect();
     case "inspect-address": return address().inspect();
-    case "restore": return account().restoreStore(input.key, input.uploads as Upload[]);
+    case "restore": return restore(account(), env, input);
+    case "damage": return account().damage(input.after);
+    case "lose": return account().lose().catch(() => null);
+    case "lose-address": return address().lose();
+    case "break-bucket": return (bucketBroken = input.broken);
+    case "close": return (closed = input.closed);
+    case "ask-restore": return account().restore(input.run, input.account, input.moment);
+    case "start-restore": return (await env.RESTORE.create({ params: input.params })).id;
+    case "restore-status": return (await env.RESTORE.get(input.id)).status();
     case "rows-written": return account().rowsWritten(input.input);
     default: throw new Error("no such hook");
   }
@@ -119,7 +177,7 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (!pathname.startsWith("/test/")) return server.fetch(request, { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS });
+    if (!pathname.startsWith("/test/")) return server.fetch(request, { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS, CLOSED: closed ?? env.CLOSED });
     return Response.json((await hook(pathname.slice(6), await request.json(), env)) ?? null);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env & { RESTORE: Workflow<Order> }>;

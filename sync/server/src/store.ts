@@ -148,26 +148,15 @@ export class Stores {
     }
   }
 
-  /** Makes a checked new store the current one. All others are removed. */
+  /** Makes a checked new store the current one. All others are removed. It's always newer than the one before, because backups are told apart by that. */
   switchTo(store: Store, now: number): void {
+    const made = Math.max(now, this.current().made + 1);
     this.#db.run("UPDATE store SET state = 'gone', device = NULL");
-    this.#db.run("UPDATE store SET state = 'current', made = ? WHERE slot = ?", now, store.slot);
+    this.#db.run("UPDATE store SET state = 'current', made = ? WHERE slot = ?", made, store.slot);
   }
 
-  /** Puts a backup in place of the current store. It gets a new ID (section 9.1). */
-  restore(key: number, uploads: Upload[], now: number): Store {
-    const store = this.#add(key, "new", null, now);
-    let total = 0;
-    for (const upload of uploads) {
-      const body = JSON.stringify([upload]);
-      this.#insert(store, [upload], body, (total += body.length));
-    }
-    this.switchTo(store, now);
-    return store;
-  }
-
-  create(now: number): Store {
-    return this.#add(1, "current", null, now);
+  create(key: number, now: number): Store {
+    return this.#add(key, "current", null, now);
   }
 
   #add(key: number, state: Store["state"], device: string | null, now: number): Store {
@@ -177,6 +166,51 @@ export class Stores {
     const id = randomId();
     this.#db.run("INSERT INTO store VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0)", slot, id, key, state, device, now);
     return { slot, id, key, state, device, made: now, merged: 0, merge_from: 0, merge_to: 0 };
+  }
+
+  // Backups (section 9.3)
+
+  /** When the first upload after this one was stored. */
+  firstAfter(store: Store, after: number): number | null {
+    const base = store.slot * SPAN;
+    const [row] = this.#db.all<{ at: number }>("SELECT at FROM upload WHERE id > ? AND id < ? ORDER BY id LIMIT 1", base + after, base + SPAN);
+    return row?.at ?? null;
+  }
+
+  /** The last upload that one step can read after this one. */
+  reach(store: Store, after: number): number {
+    return this.#rows(store, after, SPAN - 1, this.#sizes.step).at(-1)?.n ?? after;
+  }
+
+  /** The rows with the uploads after one up to another, as they're stored. There can be other uploads in the first and the last one. */
+  rows(store: Store, after: number, to: number): string[] {
+    if (to === after) return [];
+    const base = store.slot * SPAN;
+    return this.#db
+      .all<{ body: string }>(
+        "SELECT body FROM upload WHERE id > ? AND id <= (SELECT min(id) FROM upload WHERE id >= ? AND id < ?) ORDER BY id",
+        base + after, base + to, base + SPAN)
+      .map(({ body }) => body);
+  }
+
+  /** An empty store to write a backup to. No device can use it before it's switched to, and like other new ones it's gone after a day. */
+  prepare(key: number, now: number): Store {
+    return this.#add(key, "new", null, now);
+  }
+
+  prepared(id: string): Store | undefined {
+    return this.#db.all<Store>("SELECT * FROM store WHERE id = ? AND state = 'new' AND device IS NULL", id)[0];
+  }
+
+  /** Adds uploads from a backup as one row, with their own numbers and times. */
+  append(store: Store, uploads: Upload[]): void {
+    if (uploads.length === 0) return;
+    const body = JSON.stringify(uploads);
+    this.#insert(store, uploads, body, this.last(store).total + body.length);
+  }
+
+  drop(store: Store): void {
+    this.#db.run("UPDATE store SET state = 'gone' WHERE slot = ?", store.slot);
   }
 
   // Rows
@@ -244,6 +278,8 @@ export class Stores {
 
   /** One step of the job. Each one leaves a correct store, so it doesn't matter if the next never comes. */
   tidy(now: number): void {
+    // The alarm also runs for other reasons, and merging costs less when there's a week of uploads to merge.
+    if ((this.due(now) ?? Infinity) > now) return;
     this.#db.run("UPDATE store SET state = 'gone' WHERE state = 'new' AND made <= ?", now - NEW_STORE_LASTS);
     const [gone] = this.#db.all<Store>("SELECT * FROM store WHERE state = 'gone' LIMIT 1");
     if (gone) this.#remove(gone);

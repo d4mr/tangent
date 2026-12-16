@@ -58,6 +58,14 @@ export class AddressRules {
     return right ? "claimed" : "wrong";
   }
 
+  /** Gives the address back to an account that was lost and restored. Returns false if another one has it. */
+  reclaim(account: string): boolean {
+    const facts = this.#read();
+    if (facts.account !== null && facts.account !== account) return false;
+    this.#save({ ...facts, account });
+    return true;
+  }
+
   release(account: string): void {
     const facts = this.#read();
     if (facts.account === account) this.#save({ ...facts, account: null });

@@ -2,7 +2,7 @@
 import { createCipheriv, createDecipheriv, createHmac, createHash, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { SETTINGS } from "./wire.ts";
 
-type Label = "addresses" | "check" | "codes" | "locks" | "logins" | "nobody" | "salts";
+type Label = "addresses" | "backups" | "check" | "codes" | "locks" | "logins" | "nobody" | "salts";
 
 export const randomId = () => randomBytes(16).toString("base64url");
 export const randomToken = () => randomBytes(32).toString("base64url");

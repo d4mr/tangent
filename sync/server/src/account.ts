@@ -74,6 +74,10 @@ interface Facts {
   ticket: { hash: string; undo: boolean; device: NewDevice; until: number } | null;
 }
 
+/** What a backup keeps of an account. Devices aren't in it: after everything was lost they're all signed out, and none is known (section 9.3). */
+type Kept = Omit<Facts, keyof typeof NOBODY>;
+const NOBODY = { devices: [], request: null, codes: {}, codesSent: NONE, ticket: null } satisfies Partial<Facts>;
+
 /** Who makes a call: a signed-in device, or someone who names an address. `wait` is how long strangers have to wait for this address. */
 type Caller = { who: Credential } | { email: string; wait: number };
 
@@ -109,18 +113,22 @@ export class AccountRules {
     input: { account: string; email: string; password: NewPassword; recovery: NewRecovery; keyProof: string; device: NewDevice },
     now: number,
   ): object {
+    const { account: id, device } = input;
+    this.#make({
+      ...NOBODY, id, email: input.email, key: 1, keyProof: this.#hash(id, "key", input.keyProof),
+      password: this.#sealed(id, "password", input.password), previous: null,
+      recovery: this.#sealed(id, "recovery", input.recovery), oldKeys: [],
+      devices: [firstSeen({ ...device, token: sha256(device.token) }, now)], resetWait: 0, eraseAt: null,
+    }, now);
+    return { store: this.stores.current().id, now };
+  }
+
+  #make(a: Facts, now: number): void {
     for (const table of TABLES) this.#db.run(table);
     this.#db.run("CREATE TABLE account (one INTEGER PRIMARY KEY, facts TEXT NOT NULL)");
     this.#db.run("CREATE TABLE mail (id INTEGER PRIMARY KEY, until INTEGER NOT NULL, letter TEXT NOT NULL)");
-    const { account: id, device } = input;
-    this.#save({
-      id, email: input.email, key: 1, keyProof: this.#hash(id, "key", input.keyProof),
-      password: this.#sealed(id, "password", input.password), previous: null,
-      recovery: this.#sealed(id, "recovery", input.recovery), oldKeys: [],
-      devices: [firstSeen({ ...device, token: sha256(device.token) }, now)],
-      resetWait: 0, request: null, eraseAt: null, codes: {}, codesSent: NONE, ticket: null,
-    });
-    return { store: this.stores.create(now).id, now };
+    this.#save(a);
+    this.stores.create(a.key, now);
   }
 
   /** The letter for `POST /v1/codes`. There is always one, so that asking takes the same time with and without an account. */
@@ -353,6 +361,21 @@ export class AccountRules {
   erasable(now: number): { id: string; email: string } | null {
     const a = this.exists() ? this.#read() : null;
     return a?.eraseAt != null && a.eraseAt <= now ? { id: a.id, email: a.email } : null;
+  }
+
+  /** What a backup needs to know of the account. */
+  record(): { id: string; text: string } | null {
+    if (!this.exists()) return null;
+    const a = this.#read();
+    const kept = Object.fromEntries(Object.entries(a).filter(([name]) => !(name in NOBODY)));
+    return { id: a.id, text: JSON.stringify(kept) };
+  }
+
+  addressIn = (record: string) => (JSON.parse(record) as Kept).email;
+
+  /** Makes a lost account again from its record, with an empty store. Only after the address was claimed for it. */
+  revive(record: string, now: number): void {
+    this.#make({ ...(JSON.parse(record) as Kept), ...NOBODY }, now);
   }
 
   /** What open sockets depend on. */

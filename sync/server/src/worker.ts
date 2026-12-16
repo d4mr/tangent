@@ -11,6 +11,7 @@ import {
 
 export { AccountObject } from "./account-object.ts";
 export { AddressObject } from "./address-object.ts";
+export { Restore } from "./restore.ts";
 
 interface Call { env: Env; request: Request; url: URL; body: Fields }
 type Handler = (call: Call) => Promise<Reply>;
@@ -18,6 +19,7 @@ type Handler = (call: Call) => Promise<Reply>;
 /** What a stopped version can't do any more. Its person can still sign in, sign devices out and erase the account. */
 const SYNCING = ["GET /v1/records", "POST /v1/records", "POST /v1/stores", "POST /v1/stores/switch"];
 const NETWORK_WAIT = 60;
+const UNAVAILABLE: Reply = { status: 503, body: { error: "unavailable", message: "Something went wrong. Try again later." } };
 const MAX_NUMBER = Number.MAX_SAFE_INTEGER;
 
 const accountObject = (env: Env, id: string) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id));
@@ -231,6 +233,7 @@ const calls: Record<string, Handler> = {
 
 export default {
   async fetch(request, env) {
+    if (env.CLOSED) return respond(UNAVAILABLE);
     const url = new URL(request.url);
     const name = `${request.method} ${url.pathname}`;
     try {
@@ -247,7 +250,7 @@ export default {
     } catch (error) {
       if (error instanceof Refusal) return respond(error.reply);
       report(calls[name] ? name : "a call", error);
-      return respond({ status: 503, body: { error: "unavailable", message: "Something went wrong. Try again later." } });
+      return respond(UNAVAILABLE);
     }
   },
 } satisfies ExportedHandler<Env>;

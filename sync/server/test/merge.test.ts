@@ -3,30 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HISTORY, Stores, TABLES, type Upload } from "../src/store.ts";
 import { DAY, MIB } from "../src/db.ts";
-import type { SyncRecord } from "../src/wire.ts";
+import { DAYS, expired, random, stateAt } from "./histories.ts";
 import { openDb } from "./sqlite.ts";
-
-/** Mulberry32, so that a failure can be repeated. */
-function random(seed: number) {
-  const next = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  };
-  const below = (limit: number) => Math.floor(next() * limit);
-  return { next, below, pick: <T>(list: T[]) => list[below(list.length)]! };
-}
-
-const DAYS = [0, 0, 0, 0, 5, 30, 90, 400];
-const expired = (record: SyncRecord, at: number, now: number) => record.days > 0 && at + record.days * DAY <= now;
-
-/** What a device has after processing everything up to a moment, without what's past its days by now. */
-function stateAt(uploads: Upload[], moment: number, now: number): Map<string, string> {
-  const state = new Map<string, { record: SyncRecord; at: number }>();
-  for (const { at, records } of uploads) if (at <= moment) for (const record of records) state.set(record.id, { record, at });
-  return new Map([...state].filter(([, { record, at }]) => !expired(record, at, now)).map(([id, { record }]) => [id, record.sealed]));
-}
 
 function setUp(sizes?: { answer: number; row: number; step: number }, limit = 1e9) {
   const db = openDb();
@@ -67,7 +45,7 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
   let steps = 0;
   let dropped = 0;
   let sliced = 0;
-  const rounds = Number(process.env.MERGE_ROUNDS ?? 400);
+  const rounds = Number(process.env.MERGE_ROUNDS ?? 600);
   const firstSeed = Number(process.env.MERGE_SEED ?? 1);
   for (let seed = firstSeed; seed < firstSeed + rounds; seed++) {
     const { next, below, pick } = random(seed);
@@ -78,7 +56,7 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
     const ids = Array.from({ length: 4 + below(20) }, (_, index) => ({ id: `id${index}`, days: forEver ? 0 : pick(DAYS) }));
     const history: Upload[] = [];
     let now = 1_765_843_200_000;
-    stores.create(now);
+    stores.create(1, now);
     try {
       for (let event = 0; event < 60; event++) {
         const kind = next();
@@ -126,14 +104,14 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
     }
   }
   t.diagnostic(`${rounds} histories, ${steps} steps of the job, ${dropped} old records dropped, ${sliced} times looked at in the middle of a merge`);
-  if (rounds >= 400) for (const each of [steps, dropped, sliced]) assert.ok(each > 100);
+  if (rounds >= 600) for (const each of [steps, dropped, sliced]) assert.ok(each > 100);
 });
 
 test("at real sizes: rows of at most 1 MiB, in steps that read a bounded amount", (t) => {
   const context = setUp();
   const { db, stores } = context;
   const start = 1_765_843_200_000;
-  stores.create(start);
+  stores.create(1, start);
   const history: Upload[] = [];
   const { below } = random(7);
   for (let n = 0; n < 1200; n++) {
@@ -156,7 +134,7 @@ test("at real sizes: rows of at most 1 MiB, in steps that read a bounded amount"
 test("a merge ends although the upload it was to end with is gone", () => {
   const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500 });
   const start = 1_765_843_200_000;
-  const store = stores.create(start);
+  const store = stores.create(1, start);
   const upload = (size: number, days: number, at = start) =>
     stores.upload(store, stores.last(store).n, [{ id: `id${stores.last(store).n}`, days, sealed: "x".repeat(size) }], at);
   for (let n = 0; n < 3; n++) upload(800, 0);
@@ -179,7 +157,7 @@ test("a merge ends although the upload it was to end with is gone", () => {
 test("removed and unused stores go away in steps", () => {
   const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500 });
   const now = 1_765_843_200_000;
-  const first = stores.create(now);
+  const first = stores.create(1, now);
   const fill = (store = first) => {
     for (let n = 0; n < 30; n++) stores.upload(store, n, [{ id: `id${n}`, days: 0, sealed: "x".repeat(100) }], now);
   };
@@ -207,7 +185,7 @@ test("removed and unused stores go away in steps", () => {
 test("the limit counts what is stored, and merging makes room", () => {
   const { stores } = setUp(undefined, 3000);
   const now = 1_765_843_200_000;
-  stores.create(now);
+  stores.create(1, now);
   const upload = (n: number, at: number) => stores.upload(stores.current(), n, [{ id: "same", days: 0, sealed: "x".repeat(800) }], at);
   for (let n = 0; n < 3; n++) upload(n, now);
   assert.throws(() => upload(3, now), /full/);

@@ -1,5 +1,6 @@
 import { AccountRules } from "./account.ts";
 import type { Claim } from "./address.ts";
+import { Backups } from "./backup.ts";
 import { credential, respond, socketCredential } from "./http.ts";
 import type { Letter } from "./mail.ts";
 import { SyncObject, type Env } from "./object.ts";
@@ -23,10 +24,15 @@ interface Socket { device: string; store: string }
 
 /**
  * One account with everything it stores, named by the account ID. The rules decide. This file runs each call in one transaction, and after that
- * brings sockets, emails and the alarm in line with what's stored.
+ * brings sockets, emails and the alarm in line with what's stored. The alarm also writes the backups.
  */
 export class AccountObject extends SyncObject {
   #rules = new AccountRules(this.db, this.secrets, this.env.STORE_LIMIT_MB * MIB);
+  #backups = new Backups({
+    db: this.db, rules: this.#rules, secrets: this.secrets, bucket: this.env.BACKUPS, wait: this.env.BACKUP_AFTER_MINUTES * MINUTE,
+    transaction: (work) => this.transaction(work),
+    claim: async (email, account) => await this.#address(email).reclaim(account),
+  });
   #sending: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -69,7 +75,10 @@ export class AccountObject extends SyncObject {
       return { n: stored.upload.n, now };
     });
     if (stored?.current) this.#push(input.who, input.store, stored.upload);
-    if (stored) await this.wakeBy(this.#rules.stores.dueFor(stored.upload));
+    if (stored) {
+      const { upload, current } = stored;
+      await this.wakeBy(Math.min(this.#rules.stores.dueFor(upload), current ? this.#backups.dueFor(upload) : Infinity));
+    }
     return reply;
   }
 
@@ -81,7 +90,10 @@ export class AccountObject extends SyncObject {
       if (this.#rules.exists()) return this.#run(() => this.#rules.created(input, this.now()));
       const claim = await this.#address(input.email).claim(input.email, input.account, "sign-up", input.code);
       if (claim === "wrong") return wrongProof().reply;
-      return claim === "claimed" ? this.#run(() => this.#rules.create(input, this.now())) : claim;
+      if (claim !== "claimed") return claim;
+      const reply = this.#run(() => this.#rules.create(input, this.now()));
+      await this.#catchUp();
+      return reply;
     });
   }
 
@@ -127,13 +139,29 @@ export class AccountObject extends SyncObject {
   protected override async onAlarm(): Promise<void> {
     if (await this.#erase()) return;
     this.transaction(() => this.#rules.tidy(this.now()));
+    const backedUp = await this.#backUp();
     await this.#catchUp();
+    if (!backedUp) await this.setAlarm(this.now() + RETRY);
   }
 
-  /** For operators: replaces the store with a backup. It isn't reachable over HTTP. */
-  async restoreStore(key: number, uploads: Upload[]): Promise<void> {
-    this.transaction(() => this.#rules.stores.restore(key, uploads, this.now()));
+  /** For operators, through the workflow in restore.ts. It isn't reachable over HTTP. See `Backups.restore`. */
+  async restore(run: string, account: string, moment: number): Promise<string | null> {
+    const outcome = this.transaction(() => this.#backups.restore(run, account, moment, this.now()));
     await this.#catchUp();
+    return outcome;
+  }
+
+  /** One step of writing backups or putting one back. Returns false if it has to be tried again, such as when the bucket can't be reached. */
+  async #backUp(): Promise<boolean> {
+    try {
+      const step = () => this.#backups.step(this.now());
+      // Making a lost account again claims its address.
+      await (this.#rules.exists() ? step() : this.#alone(step));
+      return true;
+    } catch (error) {
+      report("a backup", error);
+      return false;
+    }
   }
 
   #call([call, input]: Named<Reads | Changes>): object {
@@ -162,8 +190,8 @@ export class AccountObject extends SyncObject {
       if (!live?.devices.has(device)) socket.close(SIGNED_OUT, "signed_out");
       else if (store !== live.store) socket.close(STORE_CHANGED, "store_changed");
     }
-    const due = this.#rules.due(this.now());
-    if (due !== null) await this.wakeBy(due);
+    const due = Math.min(this.#rules.due(this.now()) ?? Infinity, this.#backups.due(this.now()) ?? Infinity);
+    if (due < Infinity) await this.wakeBy(due);
     this.#sending = this.#sending.then(() => this.#sendLetters());
     this.ctx.waitUntil(this.#sending);
   }
@@ -189,12 +217,13 @@ export class AccountObject extends SyncObject {
     }
   }
 
-  /** Erases everything once its time has come. Drops the claim first, so that this can be repeated if it fails. */
+  /** Erases everything once its time has come, backups too. The account itself goes last, so that this can be repeated if it fails. */
   #erase(): Promise<boolean> {
     return this.#alone(async () => {
       const account = this.#rules.erasable(this.now());
       if (!account) return false;
       try {
+        await this.#backups.erase(account.id);
         await this.#address(account.email).release(account.id);
       } catch (error) {
         report("erasing an account", error);

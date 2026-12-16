@@ -34,6 +34,10 @@ export class AddressObject extends SyncObject {
     return this.transaction(() => this.#rules.claim(this.secrets.addressName(email), account, purpose, digits, this.now()));
   }
 
+  reclaim(account: string): boolean {
+    return this.transaction(() => this.#rules.reclaim(account));
+  }
+
   async release(account: string): Promise<void> {
     this.transaction(() => this.#rules.release(account));
     await this.#cleanUpLater();

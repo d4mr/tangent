@@ -14,7 +14,10 @@ before(async () => {
   server = await startServer({});
   client = new Client(server);
 });
-beforeEach(() => server.hook("clock", { ahead: 0 }));
+beforeEach(async () => {
+  await server.hook("clock", { ahead: 0 });
+  await server.hook("break-mail", { code: null });
+});
 after(() => server.stop());
 
 const pause = (time: number) => new Promise((done) => setTimeout(done, time));
@@ -192,9 +195,8 @@ describe("the alarm", () => {
 
   test("runs by itself, merges old uploads and is set for the next time", async () => {
     const account = await client.signUp();
-    assert.equal((await inspect(account)).alarm, null);
     const same = bytes(16);
-    const at = Date.now() - 37 * DAY + 400;
+    const at = Date.now() - 37 * DAY + 1500;
     const uploads = [1, 2, 3].map((n) => ({ n, at: at + n, records: [record(156, { id: same }), record()] }));
     const recent = { n: 4, at: Date.now() - DAY, records: [record(156, { id: same })] };
     await server.hook("restore", { account: account.id, key: 1, uploads: [...uploads, recent] });
@@ -202,11 +204,14 @@ describe("the alarm", () => {
     await until(async () => (await inspect(account)).uploads.length === 2);
     const { uploads: left } = ok(await account.download());
     assert.deepEqual(left.map(({ n, records }: any) => [n, records.length]), [[1, 1], [2, 1], [3, 2], [4, 1]]);
-    assert.ok(Math.abs((await inspect(account)).alarm - (recent.at + 37 * DAY)) < 1000);
+    // Next is the last upload's turn. Until then there's only the backup of the new store, a day after it was made.
+    const { alarm } = await inspect(account);
+    assert.ok(alarm > Date.now() + 0.99 * DAY && alarm < recent.at + 37 * DAY);
   });
 
   test("is set once and not for every upload, which each write one row", async () => {
     const account = await client.signUp();
+    await server.hook("alarm", { account: account.id }); // The account itself is in the bucket then.
     const upload = (after: number) => server.hook("rows-written", {
       account: account.id,
       input: { who: { id: account.device.id, token: account.device.token }, store: account.store, key: 1, after, records: [record(), record()] },
@@ -217,7 +222,7 @@ describe("the alarm", () => {
       assert.equal(written, 1);
     }
     const { alarm } = await inspect(account);
-    assert.ok(Math.abs(alarm - Date.now() - 37 * DAY) < 5000);
+    assert.ok(Math.abs(alarm - Date.now() - DAY) < 5000);
     await upload(3);
     assert.equal((await inspect(account)).alarm, alarm);
   });
@@ -229,6 +234,7 @@ describe("the alarm", () => {
     ok(await account.as(account.device, "POST", "/v1/account/password", {
       proofs: { password: account.password.login }, password, key_proof: account.keyProof,
     }));
+    await server.hook("alarm", { account: account.id });
     const { mail, alarm } = await inspect(account);
     assert.equal(mail.length, 1);
     assert.ok(!JSON.stringify(mail).includes(account.email.split("@")[0]!));

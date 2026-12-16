@@ -11,10 +11,14 @@ interface Server {
   from: string;
   /** `npm run secret` prints it. Nothing works with any other secret. */
   secretCheck: string;
+  /** The bucket for its backups. Nothing else belongs in it. */
+  bucket: string;
   /** Any number that no other Worker of the Cloudflare account uses. */
   limitNumber: string;
   /** For emergencies. README.md says how. */
   stopped: Stopped[];
+  /** Answers no calls, while everything is being restored. */
+  closed: boolean;
 }
 
 /** The servers that `--mode` can name. No account or secret belongs in this file. README.md says where they go. */
@@ -24,12 +28,17 @@ const SERVERS: Record<string, Server> = {
     domain: "sync-stg.tangent.place",
     from: "sync@sync-stg.tangent.place",
     secretCheck: "7uPVLqXZKAZ45pln",
+    bucket: "tangent-sync-backups-staging",
     limitNumber: "31702",
     stopped: [],
+    closed: false,
   },
 };
 
-/** After a server's name in `--mode`: its emails go straight to the test mailbox, and one network can make the calls of many. */
+/**
+ * After a server's name in `--mode`: its emails go straight to the test mailbox, one network can make the calls of many, and backups are written
+ * after a minute.
+ */
 const TESTING = "-testing";
 
 export default defineConfig(({ mode = "" }) => {
@@ -50,10 +59,12 @@ export default defineConfig(({ mode = "" }) => {
       exports: {
         AccountObject: exports.durableObject({ storage: "sqlite" }),
         AddressObject: exports.durableObject({ storage: "sqlite" }),
+        Restore: exports.workflow({ name: `${server.name}-restore` }),
       },
       env: {
         ACCOUNTS: bindings.durableObject({ worker: server.name, exportName: "AccountObject" }),
         ADDRESSES: bindings.durableObject({ worker: server.name, exportName: "AddressObject" }),
+        BACKUPS: bindings.r2({ name: server.bucket }),
         EMAIL: testing
           ? bindings.worker({ worker: mailbox.worker.name, exportName: "Outbox" })
           : bindings.sendEmail({ allowedSenderAddresses: [server.from] }),
@@ -63,6 +74,8 @@ export default defineConfig(({ mode = "" }) => {
         EMAIL_FROM: bindings.text(server.from),
         STOPPED_VERSIONS: bindings.json<Stopped[]>(server.stopped),
         STORE_LIMIT_MB: bindings.json(500),
+        BACKUP_AFTER_MINUTES: bindings.json(testing ? 1 : 24 * 60),
+        CLOSED: bindings.json(server.closed),
         EVEN_ANSWER_MS: bindings.json(700),
       },
     },

@@ -12,6 +12,8 @@ import { Refusal, type Reply } from "./wire.ts";
 export interface Env {
   ACCOUNTS: DurableObjectNamespace<AccountObject>;
   ADDRESSES: DurableObjectNamespace<AddressObject>;
+  /** Where backups go. Nobody else can read it. */
+  BACKUPS: R2Bucket;
   EMAIL: SendEmail;
   NETWORK_LIMIT: RateLimit;
   SERVER_SECRET: string;
@@ -22,6 +24,10 @@ export interface Env {
   STOPPED_VERSIONS: Stopped[];
   /** How much an account's store can hold. */
   STORE_LIMIT_MB: number;
+  /** How long an upload can wait for its backup. */
+  BACKUP_AFTER_MINUTES: number;
+  /** While everything is being restored: no call is answered, so that nobody signs up again with an address that comes back. */
+  CLOSED: boolean;
   /** Answers that could show whether an address has an account take at least this long. */
   EVEN_ANSWER_MS: number;
 }
