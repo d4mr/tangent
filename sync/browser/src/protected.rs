@@ -1,6 +1,7 @@
 //! Private model exchange. Only the native owner of a store participates.
 //! Do not carry these values through a UI snapshot, the general JSON request
 //! interface, the Chromium "shown" table, or a diagnostics callback.
+mod native;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use tangent_sync::{Choice, Cookie, Engine, Error, Jar, Key, cookies};
@@ -271,7 +272,7 @@ impl Profile<'_> {
                     .all(|k| row.rest.get(*k).is_some_and(Value::is_boolean))
                 && matches!(
                     row.rest.get("same_site").and_then(Value::as_str),
-                    Some("none" | "strict" | "lax")
+                    Some("none" | "strict" | "lax" | "unspecified")
                 )
         })
     }
@@ -279,10 +280,12 @@ impl Profile<'_> {
     fn allows(&self, site: &str) -> bool {
         let choice = self.engine.choice();
         cookies::KINDS.iter().all(|k| choice.kinds.contains(*k))
-            && !choice
-                .without_sites
-                .get(self.shared)
-                .is_some_and(|s| s.contains(site))
+            && ![self.shared, "*"].iter().any(|id| {
+                choice
+                    .without_sites
+                    .get(*id)
+                    .is_some_and(|s| s.contains(site))
+            })
             && site.len() <= 253
             && site.contains('.')
             && site.split('.').all(|s| {

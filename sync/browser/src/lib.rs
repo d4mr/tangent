@@ -90,7 +90,7 @@ impl Browser {
         let op = field(&input, "op")?;
         if op == "tick" {
             let running = self.running.as_mut().ok_or(Error::SignedOut)?;
-            return running.tick(input);
+            return running.tick(input, self.stores.clone());
         }
         // The computer woke up, or the network changed. Otherwise the next try
         // can be 15 minutes away, and timers don't run while a Mac sleeps.
@@ -254,7 +254,6 @@ impl Browser {
                 }
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
-                catalog.lock().unwrap().stores = self.stores.clone();
                 let live = Live::start(engine, network.clone(), Pace::default());
                 self.running = Some(Running {
                     network,
@@ -270,7 +269,11 @@ impl Browser {
 }
 
 impl Running {
-    fn tick(&mut self, input: Value) -> Result<Value, Error> {
+    fn tick(
+        &mut self,
+        input: Value,
+        stores: Option<Arc<Mutex<dyn protected::Stores>>>,
+    ) -> Result<Value, Error> {
         if let State::AskAboutDeletes(question) = &*self.network.state.lock().unwrap() {
             if self
                 .review
@@ -305,7 +308,10 @@ impl Running {
                 _ => "Sync needs attention.",
             };
             let result = if matches!(state, State::UpToDate | State::Syncing | State::Offline) {
-                catalog.lock().unwrap().exchange(engine, &input)
+                catalog
+                    .lock()
+                    .unwrap()
+                    .exchange(engine, &input, stores.as_ref())
             } else {
                 Ok(json!({}))
             };

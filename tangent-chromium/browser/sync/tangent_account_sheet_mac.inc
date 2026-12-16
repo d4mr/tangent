@@ -16,7 +16,8 @@
      password:(NSString*)password
          code:(NSString*)code;
 - (void)devicesRemovingOthersWithPassword:(NSString*)password;
-- (void)confirmDeletions:(NSString*)token;
+- (void)resolveDeletions:(NSString*)token undo:(BOOL)undo;
+- (void)updateCookies:(BOOL)enabled except:(NSString*)sites;
 - (void)signOut;
 @end
 
@@ -66,8 +67,8 @@ NSColor* AccountColor(unsigned light, unsigned dark) {
 }
 
 NSImage* LoadAccountArt(const unsigned char* bytes, NSUInteger length) {
-  NSImage* image = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes
-                                                                length:length]];
+  NSImage* image =
+      [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
   image.size = NSMakeSize(kSheetWidth, kPanelHeight + 14 * kRowHeight);
   return image;
 }
@@ -179,7 +180,8 @@ void DrawControl(NSView* view,
 }
 - (void)drawRect:(NSRect)dirty {
   BOOL close = self.action == @selector(cancelOperation:);
-  BOOL link = self.action == @selector(goBack:) || self.action == @selector(forgot:);
+  BOOL link =
+      self.action == @selector(goBack:) || self.action == @selector(forgot:);
   BOOL destructive = self.action == @selector(signOut:) ||
                      self.action == @selector(confirmSignOut:) ||
                      self.action == @selector(deleteEverywhere:);
@@ -220,6 +222,8 @@ void DrawControl(NSView* view,
                             lab:(BOOL)lab;
 @property(nonatomic, readonly) BOOL showingStatus;
 @property(nonatomic, copy) NSDictionary* deletions;
+@property(nonatomic) BOOL cookies;
+@property(nonatomic, copy) NSArray<NSString*>* excludedSites;
 - (void)showDevices:(NSArray*)devices;
 - (void)showEmail;
 - (void)showCode:(NSString*)preview;
@@ -260,6 +264,7 @@ void DrawControl(NSView* view,
   if (self) {
     _actions = actions;
     _lab = lab;
+    _cookies = YES;
     _email = lab ? @"demo@example.test" : @"";
     self.releasedWhenClosed = NO;
     self.hidesOnDeactivate = NO;
@@ -416,7 +421,9 @@ void DrawControl(NSView* view,
                                     (action == @selector(next:) && !_password)
                                 ? 2
                                 : 3);
-    NSString* label = action == @selector(removeOthers:) ? @""
+    NSString* label = (action == @selector(removeOthers:) ||
+                       action == @selector(saveCookies:))
+                          ? @""
                       : _recovering
                           ? @"Reset"
                           : [NSString stringWithFormat:@"%ld of 3", (long)step];
@@ -451,12 +458,48 @@ void DrawControl(NSView* view,
   [self makeFirstResponder:self.initialFirstResponder];
 }
 
+- (void)cookieSwitch {
+  NSButton* check =
+      [NSButton checkboxWithTitle:@"Sync cookies to stay signed in"
+                           target:self
+                           action:@selector(toggleCookies:)];
+  check.state = self.cookies ? NSControlStateValueOn : NSControlStateValueOff;
+  check.frame = NSMakeRect(kInset, _y, kColumn, 24);
+  [self.contentView addSubview:check];
+  _y += 34;
+}
+
+- (void)toggleCookies:(NSButton*)button {
+  self.cookies = button.state == NSControlStateValueOn;
+}
+
+- (void)manageCookies:(id)sender {
+  [self start:@"Passwords, payments and cookies"
+       detail:
+           @"Save to sync passwords and payment methods across your regular "
+           @"profiles. Security codes stay on this Mac. Exclude sites to keep "
+           @"their sign-ins separate on this device."];
+  [self cookieSwitch];
+  _first = [self field:@"Excluded sites, separated by commas"
+           placeholder:@"example.com, example.org"
+                secure:NO];
+  _first.stringValue =
+      [self.excludedSites componentsJoinedByString:@", "] ?: @"";
+  [self finish:@"Save" action:@selector(saveCookies:) back:nil];
+}
+
+- (void)saveCookies:(id)sender {
+  _primary.enabled = NO;
+  [_actions updateCookies:self.cookies except:_first.stringValue];
+}
+
 - (void)showEmail {
   [self clearDraft];
   [self start:@"Tangent Sync"
        detail:
            @"Sync all regular profiles, including spaces, bookmarks, tabs, "
-           @"90 days of history, saved addresses, contact suggestions, search "
+           @"90 days of history, passwords, addresses, payment methods, "
+           @"contact suggestions, search "
            @"shortcuts, dictionary, "
            @"site permissions "
            @"and extension settings. Private windows stay out of sync."];
@@ -466,6 +509,7 @@ void DrawControl(NSView* view,
     _first.contentType = NSTextContentTypeEmailAddress;
   _first.stringValue = _email;
   _y += 12;
+  [self cookieSwitch];
   [self text:_lab
                  ? @"Local test only. Use a disposable profile and sample data."
                  : @"Your data is encrypted on this Mac. Keychain saves your "
@@ -473,7 +517,9 @@ void DrawControl(NSView* view,
         size:13
       weight:NSFontWeightRegular
        muted:YES];
-  [self finish:@"Create account" action:@selector(send:) back:@"Sign in instead"];
+  [self finish:@"Create account"
+        action:@selector(send:)
+          back:@"Sign in instead"];
   _back.action = @selector(existing:);
 }
 
@@ -521,17 +567,23 @@ void DrawControl(NSView* view,
   _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
-  _first.font = [NSFont monospacedDigitSystemFontOfSize:16
-                                                 weight:NSFontWeightMedium];
+  _first.font =
+      [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium];
   [self finish:@"Continue"
         action:@selector(next:)
           back:@"Change email or resend"];
 }
 
 - (void)showPassword {
-  [self start:_recovering ? @"Reset password" : @"Create a password"
-       detail:_recovering ? @"Use at least 15 characters. Resetting signs out other devices." : @"Use at least 15 characters. You’ll also get a recovery key."];
-  _first = [self field:@"Password" placeholder:@"At least 15 characters" secure:YES];
+  [self
+       start:_recovering ? @"Reset password" : @"Create a password"
+      detail:
+          _recovering
+              ? @"Use at least 15 characters. Resetting signs out other "
+                @"devices."
+              : @"Use at least 15 characters. You’ll also get a recovery key."];
+  _first =
+      [self field:@"Password" placeholder:@"At least 15 characters" secure:YES];
   _y += 13;
   _confirm =
       [self field:@"Confirm password" placeholder:@"Enter it again" secure:YES];
@@ -554,6 +606,10 @@ void DrawControl(NSView* view,
               rect:NSMakeRect(kInset, _y, kColumn, 40)];
       _y += 50;
     }
+    [self button:@"Passwords, payments and cookies…"
+          action:@selector(manageCookies:)
+            rect:NSMakeRect(kInset, _y, kColumn, 40)];
+    _y += 50;
     [self button:@"Devices and open tabs"
           action:@selector(devices:)
             rect:NSMakeRect(kInset, _y, kColumn, 40)];
@@ -584,24 +640,37 @@ void DrawControl(NSView* view,
 // A later question, even with identical counts, needs a separate decision.
 - (void)reviewDeletions:(id)sender {
   [self start:@"Delete on all devices?"
-       detail:@"These changes were made on this Mac. Uploads will stay "
-              @"paused if you decide later."];
+       detail:
+           @"These changes were made on this Mac. Uploads will stay "
+           @"paused if you decide later."];
   NSDictionary* labels = @{
     @"item" : @"Bookmarks, folders and saved tabs",
-    @"profile" : @"Profiles", @"space" : @"Spaces",
-    @"address" : @"Addresses", @"form" : @"Contact suggestions",
-    @"extension" : @"Extensions", @"extension-data" : @"Extension data",
-    @"word" : @"Dictionary words", @"permission" : @"Site permissions",
-    @"setting" : @"Settings", @"site-setting" : @"Site settings",
+    @"profile" : @"Profiles",
+    @"space" : @"Spaces",
+    @"address" : @"Addresses",
+    @"form" : @"Contact suggestions",
+    @"extension" : @"Extensions",
+    @"extension-data" : @"Extension data",
+    @"word" : @"Dictionary words",
+    @"permission" : @"Site permissions",
+    @"setting" : @"Settings",
+    @"site-setting" : @"Site settings",
+    @"password" : @"Saved passwords",
+    @"card" : @"Payment cards",
+    @"iban" : @"Bank accounts",
     @"search" : @"Search shortcuts"
   };
   NSMutableString* text = [NSMutableString string];
   for (NSDictionary* count in self.deletions[@"counts"]) {
     NSString* kind = count[@"kind"];
-    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n",
-                       labels[kind] ?: kind, count[@"deleting"], count[@"left"]];
+    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n", labels[kind] ?: kind,
+                       count[@"deleting"], count[@"left"]];
   }
   [self showList:text];
+  [self button:@"Bring them back"
+        action:@selector(restoreDeletions:)
+          rect:NSMakeRect(kInset, _y, kColumn, 40)];
+  _y += 50;
   [self button:@"Delete on all devices"
         action:@selector(deleteEverywhere:)
           rect:NSMakeRect(kInset, _y, kColumn, 40)];
@@ -610,6 +679,14 @@ void DrawControl(NSView* view,
 }
 
 - (void)deleteEverywhere:(id)sender {
+  [self resolveDeletions:NO];
+}
+
+- (void)restoreDeletions:(id)sender {
+  [self resolveDeletions:YES];
+}
+
+- (void)resolveDeletions:(BOOL)undo {
   NSString* token = self.deletions[@"token"];
   if (!token)
     return;
@@ -617,7 +694,7 @@ void DrawControl(NSView* view,
   [self showMessage:@"Tangent Sync"
              detail:@"Checking for newer changes…"
        allowSignOut:NO];
-  [_actions confirmDeletions:token];
+  [_actions resolveDeletions:token undo:undo];
 }
 
 - (void)devices:(id)sender {
@@ -693,6 +770,8 @@ void DrawControl(NSView* view,
     _back.enabled = YES;
     _first.enabled = YES;
   }
+  if (_primary.action == @selector(saveCookies:))
+    _primary.enabled = YES;
   _error.stringValue = message;
   [self makeFirstResponder:_first];
   NSAccessibilityPostNotification(_error,
@@ -741,8 +820,10 @@ void DrawControl(NSView* view,
   }
   _code = [code copy];
   if (_recovering) {
-    [self start:@"Use your recovery key" detail:@"Enter the key you saved when you created your account."];
-    _first = [self field:@"Recovery key" placeholder:@"Recovery key" secure:YES];
+    [self start:@"Use your recovery key"
+         detail:@"Enter the key you saved when you created your account."];
+    _first =
+        [self field:@"Recovery key" placeholder:@"Recovery key" secure:YES];
     [self finish:@"Continue" action:@selector(readKey:) back:@"Cancel reset"];
   } else if (_password) {
     NSString* password = _password;
@@ -791,8 +872,9 @@ void DrawControl(NSView* view,
 
 - (void)signOut:(id)sender {
   [self start:@"Sign out of this Mac?"
-       detail:@"Sync will stop. Your local data will stay on this Mac. Restart "
-              @"Tangent before signing in again."];
+       detail:
+           @"Sync will stop. Your local data will stay on this Mac. Restart "
+           @"Tangent before signing in again."];
   [self button:@"Sign out"
         action:@selector(confirmSignOut:)
           rect:NSMakeRect(kInset, _y, kColumn, 40)];

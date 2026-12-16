@@ -1316,6 +1316,12 @@ uint8_t tangent_gpui_account_service(void);
 void tangent_gpui_sync_request(const uint8_t* input, size_t length,
                                void* context,
                                void (*reply)(void*, const uint8_t*, size_t));
+/* Authenticated account coordinator only. The separate owner buffer never
+ * enters UI state, ordinary request results or diagnostic snapshots. */
+void tangent_gpui_sync_models(
+    const uint8_t* input, size_t length, const uint8_t* owner, size_t owner_len,
+    void* context, void (*reply)(void*, const uint8_t*, size_t),
+    void* owner_context, void (*effects)(void*, const uint8_t*, size_t));
 uint32_t tangent_gpui_command_binding_count(void);
 bool tangent_gpui_command_binding_at(uint32_t index,
                                      TangentCommandBindingInfo* out);
@@ -1598,6 +1604,7 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_begin_saved_tab_rename) \
   X(window_open_palette) \
   X(window_close_palette) \
+  X(sync_models) \
   X(sync_request) \
   X(account_service) \
   X(command_binding_count) \

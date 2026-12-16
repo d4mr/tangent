@@ -1,0 +1,291 @@
+// Copyright 2026 The Tangent Authors
+// Only the default jar of a participating regular profile. Group by eTLD+1,
+// including private registries. Reject an entire sign-in if it cannot be
+// represented safely, and validate all writes before removing anything.
+namespace {
+using Cookie = net::CanonicalCookie;
+using SameSite = net::CookieSameSite;
+
+NSString* AccountSite(std::string_view host) {
+  const auto site = net::registry_controlled_domains::GetDomainAndRegistry(
+      host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  return site.empty() ? nil : SysUTF8ToNSString(site);
+}
+
+NSArray* ParseExceptions(NSString* sites) {
+  NSMutableOrderedSet* result = [NSMutableOrderedSet orderedSet];
+  for (NSString* raw in [sites componentsSeparatedByString:@","]) {
+    NSString* item = [raw
+        stringByTrimmingCharactersInSet:NSCharacterSet
+                                            .whitespaceAndNewlineCharacterSet];
+    if (!item.length)
+      continue;
+    GURL url("https://" + SysNSStringToUTF8(item));
+    if (!url.is_valid() || url.has_username() || url.has_password() ||
+        url.has_port() || url.has_query() || url.has_ref() || url.path() != "/")
+      return nil;
+    auto* site = AccountSite(url.host());
+    if (!site)
+      return nil;
+    [result addObject:site];
+  }
+  return result.array;
+}
+
+bool SiteAllowed(Profile* profile, const GURL& url) {
+  auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
+  return map && url.is_valid() && url.SchemeIs("https") &&
+         map->GetContentSetting(url, url, ContentSettingsType::COOKIES) ==
+             CONTENT_SETTING_ALLOW;
+}
+
+NSDictionary* AccountCookie(const Cookie& c) {
+  if (c.IsPartitioned() || !base::IsStringUTF8(c.Value()) ||
+      !base::IsStringUTF8(c.Name()) || !base::IsStringUTF8(c.Path()))
+    return nil;
+  NSString* mode = @"unspecified";
+  if (c.SameSite() == SameSite::STRICT_MODE)
+    mode = @"strict";
+  if (c.SameSite() == SameSite::LAX_MODE)
+    mode = @"lax";
+  if (c.SameSite() == SameSite::NO_RESTRICTION)
+    mode = @"none";
+  NSMutableDictionary* row = [@{
+    @"domain" : SysUTF8ToNSString(c.Domain()),
+    @"path" : SysUTF8ToNSString(c.Path()),
+    @"name" : SysUTF8ToNSString(c.Name()),
+    @"value" : SysUTF8ToNSString(c.Value()),
+    @"host_only" : @(c.IsHostCookie()),
+    @"secure" : @(c.SecureAttribute()),
+    @"http_only" : @(c.IsHttpOnly()),
+    @"same_site" : mode
+  } mutableCopy];
+  if (c.IsPersistent())
+    row[@"expires"] =
+        @((c.ExpiryDate() - base::Time::UnixEpoch()).InMilliseconds());
+  return row;
+}
+
+std::unique_ptr<Cookie> CheckedCookie(Profile* profile,
+                                      NSString* site,
+                                      NSDictionary* row,
+                                      GURL& url) {
+  auto domain = SysNSStringToUTF8(row[@"domain"]);
+  auto host = domain.starts_with(".") ? domain.substr(1) : domain;
+  url = GURL("https://" + host + "/");
+  if (url.host() != host || ![AccountSite(host) isEqual:site] ||
+      !SiteAllowed(profile, url))
+    return nullptr;
+  auto now = base::Time::Now();
+  auto expires = row[@"expires"]
+                     ? base::Time::UnixEpoch() +
+                           base::Milliseconds([row[@"expires"] longLongValue])
+                     : base::Time();
+  auto mode = SameSite::UNSPECIFIED;
+  if ([row[@"same_site"] isEqual:@"none"])
+    mode = SameSite::NO_RESTRICTION;
+  if ([row[@"same_site"] isEqual:@"lax"])
+    mode = SameSite::LAX_MODE;
+  if ([row[@"same_site"] isEqual:@"strict"])
+    mode = SameSite::STRICT_MODE;
+  net::CookieInclusionStatus status;
+  auto cookie = Cookie::CreateSanitizedCookie(
+      url, SysNSStringToUTF8(row[@"name"]), SysNSStringToUTF8(row[@"value"]),
+      [row[@"host_only"] boolValue] ? "" : domain,
+      SysNSStringToUTF8(row[@"path"]), now, expires, now,
+      [row[@"secure"] boolValue], [row[@"http_only"] boolValue], mode,
+      net::COOKIE_PRIORITY_DEFAULT, std::nullopt, &status);
+  if (!cookie || !status.IsInclude() || ![AccountCookie(*cookie) isEqual:row])
+    return nullptr;
+  return cookie;
+}
+
+class AccountCookies final : public network::mojom::CookieChangeListener {
+ public:
+  explicit AccountCookies(NSArray* exclusions)
+      : excluded_([NSSet setWithArray:exclusions]) {}
+  void Read(Profile* profile, NSMutableDictionary* model) {
+    auto* partition = profile->GetDefaultStoragePartition();
+    auto* jar = partition->GetCookieManagerForBrowserProcess();
+    if (!jar)
+      return;
+    if (!receiver_.is_bound()) {
+      jar->AddGlobalChangeListener(receiver_.BindNewPipeAndPassRemote());
+      receiver_.set_disconnect_handler(
+          base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
+    }
+    if (!ready_) {
+      if (!reading_ && (dirty_ || base::TimeTicks::Now() >= next_)) {
+        reading_ = true;
+        dirty_ = false;
+        jar->GetAllCookies(base::BindOnce(&AccountCookies::Loaded,
+                                          weak_.GetWeakPtr(),
+                                          profile->GetWeakPtr(), version_));
+      }
+      return;
+    }
+    NSMutableSet* blocked = [bound_ mutableCopy];
+    NSMutableDictionary* sites = [NSMutableDictionary dictionary];
+    for (const auto& cookie : cookies_) {
+      if (cookie.IsPartitioned())
+        continue;
+      NSString* site = AccountSite(cookie.DomainWithoutDot());
+      if (!site || [excluded_ containsObject:site] ||
+          [blocked containsObject:site])
+        continue;
+      NSDictionary* row = AccountCookie(cookie);
+      if (!row ||
+          !SiteAllowed(profile,
+                       GURL("https://" + cookie.DomainWithoutDot() + "/"))) {
+        [blocked addObject:site];
+        [sites removeObjectForKey:site];
+        continue;
+      }
+      if (!sites[site])
+        sites[site] = [NSMutableArray array];
+      [sites[site] addObject:row];
+    }
+    NSMutableDictionary* gone = [NSMutableDictionary dictionary];
+    for (NSString* site in removed_) {
+      if (![blocked containsObject:site] && ![excluded_ containsObject:site])
+        gone[site] = [removed_[site] copy];
+    }
+    model[@"sites"] = sites;
+    model[@"blocked"] = blocked.allObjects;
+    model[@"removedCookies"] = gone;
+    model[@"cookieVersion"] = @(version_);
+  }
+
+  void Apply(Profile* profile, NSDictionary* before, NSDictionary* reply) {
+    if (!ready_ || !before[@"sites"] ||
+        [before[@"cookieVersion"] unsignedLongLongValue] != version_)
+      return;
+    ready_ = false;
+    next_ = base::TimeTicks::Now() + base::Seconds(5);
+    if (!reply[@"observed"][@"cookies"]) {
+      dirty_ = true;
+      cookies_.clear();
+      return;
+    }
+    [removed_ removeAllObjects];
+    auto* jar = profile->GetDefaultStoragePartition()
+                    ->GetCookieManagerForBrowserProcess();
+    for (NSString* site in reply[@"cookies"]) {
+      if (!jar || [excluded_ containsObject:site] ||
+          [before[@"blocked"] containsObject:site] ||
+          ![AccountSite(SysNSStringToUTF8(site)) isEqual:site])
+        continue;
+      NSDictionary* change = reply[@"cookies"][site];
+      std::vector<std::pair<GURL, std::unique_ptr<Cookie>>> writes;
+      bool valid = true;
+      for (NSDictionary* row in change[@"set"]) {
+        GURL url;
+        auto cookie = CheckedCookie(profile, site, row, url);
+        if (!cookie) {
+          valid = false;
+          break;
+        }
+        writes.emplace_back(url, std::move(cookie));
+      }
+      if (!valid)
+        continue;
+      dirty_ = true;
+      for (const auto& c : cookies_) {
+        if (c.IsPartitioned() ||
+            ![AccountSite(c.DomainWithoutDot()) isEqual:site] ||
+            !SiteAllowed(profile,
+                         GURL("https://" + c.DomainWithoutDot() + "/")))
+          continue;
+        bool remove = [change[@"clear"] boolValue];
+        for (NSDictionary* row in change[@"remove"]) {
+          if (c.Domain() == SysNSStringToUTF8(row[@"domain"]) &&
+              c.Path() == SysNSStringToUTF8(row[@"path"]) &&
+              c.Name() == SysNSStringToUTF8(row[@"name"]))
+            remove = true;
+        }
+        if (remove)
+          jar->DeleteCanonicalCookie(c, base::DoNothing());
+      }
+      for (auto& [url, cookie] : writes) {
+        jar->SetCanonicalCookie(*cookie, url,
+                                net::CookieOptions::MakeAllInclusive(),
+                                base::DoNothing());
+      }
+    }
+    cookies_.clear();
+  }
+
+ private:
+  void Disconnected() {
+    receiver_.reset();
+    weak_.InvalidateWeakPtrs();
+    reading_ = ready_ = false;
+    dirty_ = true;
+    ++version_;
+    cookies_.clear();
+  }
+  void Loaded(base::WeakPtr<Profile> profile,
+              uint64_t version,
+              const net::CookieList& list) {
+    if (!profile || version != version_) {
+      reading_ = false;
+      dirty_ = true;
+      return;
+    }
+    cookies_ = list;
+    auto* manager =
+        profile->GetDefaultStoragePartition()->GetDeviceBoundSessionManager();
+    if (manager)
+      manager->GetAllSessions(base::BindOnce(&AccountCookies::Checked,
+                                             weak_.GetWeakPtr(), version));
+    else
+      Checked(version, {});
+  }
+  void Checked(
+      uint64_t version,
+      const std::vector<net::device_bound_sessions::SessionKey>& sessions) {
+    reading_ = false;
+    if (version_ != version) {
+      dirty_ = true;
+      cookies_.clear();
+      return;
+    }
+    bound_ = [NSMutableSet set];
+    for (const auto& session : sessions) {
+      if (auto* site = AccountSite(session.site.GetURL().host()))
+        [bound_ addObject:site];
+    }
+    ready_ = true;
+  }
+  void OnCookieChange(const net::CookieChangeInfo& info) override {
+    if (info.cookie.IsPartitioned())
+      return;
+    NSString* site = AccountSite(info.cookie.DomainWithoutDot());
+    if (!site || [excluded_ containsObject:site])
+      return;
+    ++version_;
+    ready_ = false;
+    dirty_ = true;
+    cookies_.clear();
+    if (info.cause != net::CookieChangeCause::EXPLICIT &&
+        info.cause != net::CookieChangeCause::EXPIRED_OVERWRITE)
+      return;
+    NSMutableDictionary* row = [AccountCookie(info.cookie) mutableCopy];
+    if (!row)
+      return;
+    row[@"value"] = @"";
+    if (!removed_[site])
+      removed_[site] = [NSMutableArray array];
+    [removed_[site] addObject:row];
+  }
+  NSSet* excluded_;
+  NSMutableSet* bound_;
+  NSMutableDictionary* removed_ = [NSMutableDictionary dictionary];
+  mojo::Receiver<network::mojom::CookieChangeListener> receiver_{this};
+  net::CookieList cookies_;
+  uint64_t version_ = 0;
+  bool reading_ = false, ready_ = false, dirty_ = true;
+  base::TimeTicks next_;
+  base::WeakPtrFactory<AccountCookies> weak_{this};
+};
+}  // namespace

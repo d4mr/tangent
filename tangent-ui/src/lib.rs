@@ -3453,6 +3453,48 @@ pub extern "C" fn tangent_gpui_account_service() -> u8 {
     }
 }
 
+static ACCOUNT: std::sync::Mutex<Option<tangent_sync_browser::Browser>> = std::sync::Mutex::new(None);
+
+/// Private account coordinator, on the same serial queue as sync_request.
+///
+/// # Safety
+/// Input buffers must be readable for their stated lengths. Each callback
+/// must consume its borrowed slice before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_sync_models(
+    input: *const u8,
+    length: usize,
+    owner: *const u8,
+    owner_len: usize,
+    context: *mut c_void,
+    reply: extern "C" fn(*mut c_void, *const u8, usize),
+    owner_context: *mut c_void,
+    effects: extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    let result = ffi_guard(
+        "sync_models",
+        || None,
+        || {
+            if input.is_null() || owner.is_null() || length > 16 << 20 || owner_len > 64 << 20 {
+                return None;
+            }
+            let request = serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, length) }).ok()?;
+            let private = serde_json::from_slice(unsafe { std::slice::from_raw_parts(owner, owner_len) }).ok()?;
+            let mut account = ACCOUNT.lock().ok()?;
+            if account.is_none() {
+                *account = tangent_sync_browser::Browser::new(commands::sync_origin()?);
+            }
+            let (status, writes) = account.as_mut()?.native_request(request, private);
+            Some((serde_json::to_vec(&status).ok()?, serde_json::to_vec(&writes).ok()?))
+        },
+    );
+    if let Some((bytes, mut private)) = result {
+        reply(context, bytes.as_ptr(), bytes.len());
+        effects(owner_context, private.as_ptr(), private.len());
+        private.fill(0);
+    }
+}
+
 /// Serial account queue only. The reply borrows the output for this call.
 /// No window handle, UI state, or event queue participates in sync.
 #[unsafe(no_mangle)]
@@ -3462,9 +3504,7 @@ pub unsafe extern "C" fn tangent_gpui_sync_request(
     context: *mut c_void,
     reply: extern "C" fn(*mut c_void, *const u8, usize),
 ) {
-    use std::sync::Mutex;
     use tangent_sync_browser::Browser;
-    static ACCOUNT: Mutex<Option<Browser>> = Mutex::new(None);
     let result = ffi_guard(
         "sync_request",
         || None,
@@ -4152,8 +4192,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3312_d39b_6a6f_cd37,
     0xaa60_48eb_a93d_27f2,
-    0x9bc6_27dc_31d1_d08f,
-    0x9a0c_60ee_2942_324f,
+    0x6987_507a_8f59_9a49,
+    0x04d5_6dd0_8d6d_2d5e,
 ];
 
 #[cfg(test)]

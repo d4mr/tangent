@@ -5,6 +5,26 @@
 #import <Security/Security.h>
 
 #include <cmath>
+#include <set>
+#include "base/strings/string_util.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/data_model/payments/iban.h"
+#include "components/password_manager/core/browser/password_store/password_store_change.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/common/password_manager_pref_names.h"
+#include "content/public/browser/storage_partition.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_change_dispatcher.h"
+#include "net/cookies/cookie_options.h"
+#include "net/device_bound_sessions/session_key.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "services/network/public/mojom/device_bound_sessions.mojom.h"
 
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
@@ -67,6 +87,7 @@
 #include "extensions/browser/management_policy.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "net/base/network_change_notifier.h"
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -142,6 +163,46 @@ NSDictionary* Request(NSDictionary* input) {
              : @{@"error" : @"Tangent couldn’t reach the sync engine."};
 }
 
+// Only the authenticated coordinator can supply this second, private buffer.
+// No path from LabRequestForTesting or the ordinary request API reaches it.
+NSDictionary* ProtectedRequest(NSDictionary* request,
+                               NSDictionary* owner,
+                               NSDictionary* __strong* effects) {
+  if (!owner)
+    return Request(request);
+  NSData* input = [NSJSONSerialization dataWithJSONObject:request
+                                                  options:0
+                                                    error:nil];
+  NSData* models = [NSJSONSerialization dataWithJSONObject:owner
+                                                   options:0
+                                                     error:nil];
+  NSMutableData* output = [NSMutableData data];
+  NSMutableData* writes = [NSMutableData data];
+  auto collect = [](void* context, const uint8_t* bytes, size_t count) {
+    [(__bridge NSMutableData*)context appendBytes:bytes length:count];
+  };
+  if (input && models) {
+    tangent::gpui_bridge_internal::g_api.sync_models(
+        static_cast<const uint8_t*>(input.bytes), input.length,
+        static_cast<const uint8_t*>(models.bytes), models.length,
+        (__bridge void*)output, collect, (__bridge void*)writes, collect);
+  }
+  id result = output.length ? [NSJSONSerialization JSONObjectWithData:output
+                                                              options:0
+                                                                error:nil]
+                            : nil;
+  id pending = writes.length ? [NSJSONSerialization JSONObjectWithData:writes
+                                                               options:0
+                                                                 error:nil]
+                             : nil;
+  [writes resetBytesInRange:NSMakeRange(0, writes.length)];
+  if (effects && [pending isKindOfClass:NSDictionary.class])
+    *effects = pending;
+  return [result isKindOfClass:NSDictionary.class]
+             ? result
+             : @{@"error" : @"Couldn’t sync protected data."};
+}
+
 // Only the serial account queue reads or writes this secret. The lab never
 // reads a real Keychain item or persists a token.
 NSDictionary* ReadAccount(NSDictionary* key) {
@@ -179,8 +240,16 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 // The snapshot consumes the profile adapters above.
 #include "tangent/browser/sync/browser_models_mac.inc"
+#include "tangent/browser/sync/protected_cookies_mac.inc"
+#include "tangent/browser/sync/protected_models_mac.inc"
 
 namespace {
+struct ProfileStores {
+  std::unique_ptr<AccountPasswords> passwords;
+  std::unique_ptr<AccountPayments> payments;
+  std::unique_ptr<AccountCookies> cookies;
+};
+
 // Load regular profiles one at a time without creating a browser or a tab.
 // Release the pin before Chromium retires a profile or its manager.
 class SyncProfiles : public ProfileManagerObserver {
@@ -207,7 +276,71 @@ class SyncProfiles : public ProfileManagerObserver {
     }
     return true;
   }
+  // Called only after Snapshot has admitted the entire set of profiles.
+  NSDictionary* ReadStores(NSDictionary* record) {
+    if (!record[@"protected"])
+      return nil;
+    NSMutableDictionary* models = [NSMutableDictionary dictionary];
+    for (auto* entry : VisibleProfiles(Manager())) {
+      auto path = entry->GetPath();
+      auto* profile = Manager()->GetProfileByPath(path);
+      if (!profile || !pins_.contains(path) || !profile->IsRegularProfile() ||
+          profile->IsOffTheRecord() || tangent::ProfileDeletionPending(path))
+        continue;
+      auto& owner = stores_[path];
+      NSMutableDictionary* model = [NSMutableDictionary dictionary];
+      if (PasswordPolicy(profile)) {
+        if (!owner.passwords)
+          owner.passwords = std::make_unique<AccountPasswords>(profile);
+        owner.passwords->Read(model);
+      } else
+        owner.passwords.reset();
+      auto* data =
+          autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+      if (data && data->IsDataLoaded() &&
+          data->payments_data_manager().IsAutofillPaymentMethodsEnabled()) {
+        if (!owner.payments)
+          owner.payments =
+              std::make_unique<AccountPayments>(data->payments_data_manager());
+        owner.payments->Read(model);
+      } else
+        owner.payments.reset();
+      if ([record[@"protected"][@"cookies"] boolValue]) {
+        if (!owner.cookies)
+          owner.cookies =
+              std::make_unique<AccountCookies>(record[@"protected"][@"except"]);
+        owner.cookies->Read(profile, model);
+      }
+      models[SysUTF8ToNSString(path.BaseName().value())] = model;
+    }
+    return @{@"account" : record[@"account"], @"models" : models};
+  }
+  void ApplyStores(NSDictionary* before, NSDictionary* effects) {
+    if (!before || !Manager())
+      return;
+    for (auto* entry : VisibleProfiles(Manager())) {
+      auto path = entry->GetPath();
+      NSString* id = SysUTF8ToNSString(path.BaseName().value());
+      NSDictionary* model = before[@"models"][id];
+      auto* profile = Manager()->GetProfileByPath(path);
+      auto it = stores_.find(path);
+      if (!model || !profile || it == stores_.end() ||
+          !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
+          tangent::ProfileDeletionPending(path) ||
+          syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
+        continue;
+      auto& owner = it->second;
+      if (owner.passwords && PasswordPolicy(profile))
+        owner.passwords->Apply(model, effects[id]);
+      if (owner.payments)
+        owner.payments->Apply(model, effects[id]);
+      if (owner.cookies)
+        owner.cookies->Apply(profile, model, effects[id]);
+    }
+  }
+  void ClearStores() { stores_.clear(); }
   void Clear() {
+    ClearStores();
     weak_factory_.InvalidateWeakPtrs();
     loading_ = false;
     observation_.Reset();
@@ -217,6 +350,7 @@ class SyncProfiles : public ProfileManagerObserver {
     if (profile->IsRegularProfile() && !profile->IsOffTheRecord())
       [removedProfiles
           addObject:SysUTF8ToNSString(profile->GetPath().BaseName().value())];
+    stores_.erase(profile->GetPath());
     pins_.erase(profile->GetPath());
   }
   void OnProfileManagerDestroying() override { Clear(); }
@@ -237,6 +371,7 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   bool loading_ = false;
   std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>> pins_;
+  std::map<base::FilePath, ProfileStores> stores_;
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{
       this};
   base::WeakPtrFactory<SyncProfiles> weak_factory_{this};
@@ -257,7 +392,27 @@ enum class Phase {
 @property(nonatomic) BOOL lab;
 - (void)restore:(NSString*)directory;
 - (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
+- (void)wake:(NSNotification*)event;
 @end
+
+namespace {
+class AccountNetworkObserver final
+    : public net::NetworkChangeNotifier::NetworkChangeObserver {
+ public:
+  explicit AccountNetworkObserver(TangentAccount* owner) : owner_(owner) {
+    net::NetworkChangeNotifier::AddNetworkChangeObserver(this);
+  }
+  ~AccountNetworkObserver() override {
+    net::NetworkChangeNotifier::RemoveNetworkChangeObserver(this);
+  }
+  void OnNetworkChanged(net::NetworkChangeNotifier::ConnectionType) override {
+    [owner_ wake:nil];
+  }
+
+ private:
+  __weak TangentAccount* owner_;
+};
+}  // namespace
 
 @implementation TangentAccount {
   dispatch_queue_t _queue;
@@ -272,6 +427,7 @@ enum class Phase {
   NSTimer* _timer;
   NSUInteger _generation;
   SyncProfiles _profiles;
+  std::unique_ptr<AccountNetworkObserver> _network;
 }
 @synthesize sheet = _sheet;
 @synthesize lab = _lab;
@@ -284,6 +440,12 @@ enum class Phase {
   TangentAccountSheet* sheet =
       [[TangentAccountSheet alloc] initWithActions:self lab:self.lab];
   self.sheet = sheet;
+  if (_record[@"protected"]) {
+    sheet.cookies = [_record[@"protected"][@"cookies"] boolValue];
+    sheet.excludedSites = _record[@"protected"][@"except"];
+  } else if (_record[@"session"]) {
+    sheet.cookies = NO;
+  }
   if (reason)
     [sheet showMessage:@"Tangent Account" detail:reason allowSignOut:NO];
   else
@@ -395,6 +557,8 @@ enum class Phase {
   _status = @"Signing in…";
   TangentAccountSheet* sheet = self.sheet;
   NSDictionary* previous = _record;
+  NSDictionary* choices =
+      @{@"cookies" : @(sheet.cookies), @"except" : sheet.excludedSites ?: @[]};
   dispatch_async(_queue, ^{
     NSDictionary* result = Request(@{
       @"op" : operation,
@@ -415,6 +579,7 @@ enum class Phase {
       } else {
         next = @{
           @"session" : session,
+          @"protected" : choices,
           @"email" : email,
           @"account" : session[@"account"],
           @"device" : session[@"device"]
@@ -473,7 +638,21 @@ enum class Phase {
   [self authenticate:@"login" email:email password:password code:code key:nil];
 }
 
+- (void)wake:(NSNotification*)event {
+  if (_phase != Phase::kRunning || !_started)
+    return;
+  dispatch_async(_queue, ^{
+    Request(@{@"op" : @"wake"});
+  });
+}
+
 - (void)start {
+  _network = std::make_unique<AccountNetworkObserver>(self);
+  [NSWorkspace.sharedWorkspace.notificationCenter
+      addObserver:self
+         selector:@selector(wake:)
+             name:NSWorkspaceDidWakeNotification
+           object:nil];
   removedSpaces = [NSMutableOrderedSet orderedSet];
   removedProfiles = [NSMutableOrderedSet orderedSet];
   _phase = Phase::kRunning;
@@ -490,9 +669,16 @@ enum class Phase {
     @"directory" : _directory,
     @"session" : _record[@"session"]
   };
+  NSDictionary* choices = _record[@"protected"];
+  NSDictionary* owner = choices ? @{
+    @"account" : _record[@"account"],
+    @"cookies" : choices[@"cookies"],
+    @"except" : choices[@"except"]
+  }
+                                : nil;
   NSUInteger generation = ++_generation;
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(request);
+    NSDictionary* result = ProtectedRequest(request, owner, nullptr);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
@@ -534,6 +720,7 @@ enum class Phase {
   if (!facts) {
     if (_started) {
       _started = NO;
+      _profiles.ClearStores();
       dispatch_async(_queue, ^{
         Request(@{@"op" : @"stop"});
       });
@@ -548,8 +735,10 @@ enum class Phase {
     return;
   }
   NSUInteger generation = _generation;
+  NSDictionary* owner = _profiles.ReadStores(_record);
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(facts);
+    NSDictionary* effects = nil;
+    NSDictionary* result = ProtectedRequest(facts, owner, &effects);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
@@ -573,6 +762,7 @@ enum class Phase {
         self->_status = nil;
       }
       [self updateStatus:message];
+      self->_profiles.ApplyStores(owner, effects);
       Apply(facts, result);
       [self schedule];
     });
@@ -607,7 +797,49 @@ enum class Phase {
   });
 }
 
-- (void)confirmDeletions:(NSString*)token {
+- (void)updateCookies:(BOOL)enabled except:(NSString*)sites {
+  NSArray* exclusions = ParseExceptions(sites);
+  if (!exclusions) {
+    [self.sheet showError:@"Enter domains separated by commas."];
+    return;
+  }
+  if (!_record[@"session"] || _phase == Phase::kStopping)
+    return;
+  NSMutableDictionary* next = [_record mutableCopy];
+  next[@"protected"] = @{@"cookies" : @(enabled), @"except" : exclusions};
+  NSUInteger generation = ++_generation;
+  [_timer invalidate];
+  _profiles.ClearStores();
+  _phase = Phase::kPaused;
+  _started = NO;
+  _deletions = nil;
+  [self.sheet showMessage:@"Tangent Sync"
+                   detail:@"Saving sync choices…"
+             allowSignOut:NO];
+  dispatch_async(_queue, ^{
+    Request(@{@"op" : @"stop"});
+    bool saved = !self->_key || Store(self->_key, next);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != self->_generation)
+        return;
+      if (!saved) {
+        self->_status =
+            @"Sync paused. Unlock Keychain and save your choices again.";
+        [self showStatus];
+        return;
+      }
+      self->_record = next;
+      self.sheet.cookies = enabled;
+      self.sheet.excludedSites = exclusions;
+      self->_phase = Phase::kRunning;
+      self->_status = @"Connecting…";
+      [self showStatus];
+      [self tick];
+    });
+  });
+}
+
+- (void)resolveDeletions:(NSString*)token undo:(BOOL)undo {
   TangentAccountSheet* sheet = self.sheet;
   if (!_started || ![_deletions[@"token"] isEqual:token] || !Snapshot()) {
     [sheet showMessage:@"Review needed"
@@ -618,16 +850,22 @@ enum class Phase {
   }
   NSUInteger generation = _generation;
   dispatch_async(_queue, ^{
-    NSDictionary* reply = Request(@{@"op" : @"confirm-deletes", @"token" : token});
+    NSDictionary* reply = Request(@{
+      @"op" : undo ? @"undo-deletes" : @"confirm-deletes",
+      @"token" : token
+    });
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation || sheet != self.sheet)
         return;
-      [sheet showMessage:@"Tangent Sync"
-                  detail:[reply[@"accepted"] boolValue]
-                             ? @"Confirmed. Sync will resume automatically."
-                             : @"The changes have been updated. Open Tangent "
-                               @"Account again to review them."
-            allowSignOut:NO];
+      [sheet
+           showMessage:@"Tangent Sync"
+                detail:
+                    [reply[@"accepted"] boolValue]
+                        ? (undo ? @"Restoring the items on this Mac."
+                                : @"Confirmed. Sync will resume automatically.")
+                        : @"The changes have been updated. Open Tangent "
+                          @"Account again to review them."
+          allowSignOut:NO];
     });
   });
 }
@@ -637,6 +875,11 @@ enum class Phase {
     return;
   ++_generation;
   _phase = Phase::kStopping;
+  _network.reset();
+  [NSWorkspace.sharedWorkspace.notificationCenter
+      removeObserver:self
+                name:NSWorkspaceDidWakeNotification
+              object:nil];
   _deletions = nil;
   [_timer invalidate];
   _profiles.Clear();
@@ -649,8 +892,11 @@ enum class Phase {
       @"session" : record[@"session"],
       @"email" : record[@"email"]
     });
-    NSDictionary* remaining =
-        @{@"device" : record[@"device"], @"account" : record[@"account"]};
+    NSMutableDictionary* remaining =
+        [@{@"device" : record[@"device"], @"account" : record[@"account"]}
+            mutableCopy];
+    if (record[@"protected"])
+      remaining[@"protected"] = record[@"protected"];
     NSString* error = result[@"error"];
     if (!error && self->_key && !Store(self->_key, remaining))
       error = @"Couldn’t clear the session from Keychain. Retry sign-out.";

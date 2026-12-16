@@ -56,12 +56,14 @@ pub struct Choice {
     /// Spaces only make sense with `profile`, and items with both.
     pub kinds: BTreeSet<String>,
     /// The sites in each profile whose cookies and sign-ins aren't shared (8.2).
+    /// The reserved key '*' applies to every profile, including profiles created later.
     pub without_sites: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Choice {
     pub(crate) fn wants(&self, key: &Key) -> bool {
-        let site = || self.without_sites.get(&key.profile).is_some_and(|sites| cookies::KINDS.contains(&key.kind.as_str()) && sites.contains(key.part(0)));
+        let site = || cookies::KINDS.contains(&key.kind.as_str())
+            && [key.profile.as_str(), "*"].iter().any(|p| self.without_sites.get(*p).is_some_and(|sites| sites.contains(key.part(0))));
         self.kinds.contains(&key.kind) && !site()
     }
 }
@@ -845,7 +847,7 @@ impl Engine {
             return Ok(());
         }
         // Which site a record belongs to is only inside it. One that can't be read is never sent anyway.
-        let of_sites = "profile IN (SELECT key FROM json_each(?1)) AND kind IN (SELECT value FROM json_each(?2))";
+        let of_sites = "(profile IN (SELECT key FROM json_each(?1)) OR EXISTS (SELECT 1 FROM json_each(?1) WHERE key = '*')) AND kind IN (SELECT value FROM json_each(?2))";
         let rows = self.rows(of_sites, [json!(self.choice.without_sites).to_string(), json!(cookies::KINDS).to_string()])?;
         let mut unwanted = Vec::new();
         for (id, kind, sealed) in rows {

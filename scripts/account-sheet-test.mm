@@ -10,6 +10,7 @@
 @property(nonatomic) int enables;
 @property(nonatomic) int stops;
 @property(nonatomic) int approvals;
+@property(nonatomic) int restorations;
 @end
 
 @implementation TestAccountActions
@@ -40,9 +41,15 @@
 - (void)devicesRemovingOthersWithPassword:(NSString*)password {
   assert(!password || [password isEqual:@"test secret"]);
 }
-- (void)confirmDeletions:(NSString*)token {
+- (void)resolveDeletions:(NSString*)token undo:(BOOL)undo {
   assert([token isEqual:@"sample-review"]);
-  self.approvals++;
+  if (undo)
+    self.restorations++;
+  else
+    self.approvals++;
+}
+- (void)updateCookies:(BOOL)enabled except:(NSString*)sites {
+  assert(!enabled && [sites isEqual:@"example.test"]);
 }
 - (void)signOut {
   self.stops++;
@@ -219,11 +226,29 @@ static void Exercise(NSString* directory, BOOL lab) {
   Capture(panel, directory, @"deletions");
   assert(!panel.showingStatus);
   press(@"primary");
-  assert(!host.approvals);
+  assert(!host.approvals && !host.restorations);
+  NSDictionary* pending = panel.deletions;
+  [panel reviewDeletions:nil];
+  [panel restoreDeletions:nil];
+  [panel deleteEverywhere:nil];
+  assert(host.restorations == 1 && !host.approvals);
+  panel.deletions = pending;
   [panel reviewDeletions:nil];
   [panel deleteEverywhere:nil];
   [panel deleteEverywhere:nil];
   assert(host.approvals == 1);
+  panel.excludedSites = @[ @"example.test" ];
+  [panel manageCookies:nil];
+  NSButton* box = nil;
+  for (NSView* view in panel.contentView.subviews) {
+    if ([view isKindOfClass:NSButton.class] &&
+        [((NSButton*)view).title isEqual:@"Sync cookies to stay signed in"])
+      box = (NSButton*)view;
+  }
+  assert(box && box.state == NSControlStateValueOn);
+  [box performClick:nil];
+  assert(!panel.cookies);
+  press(@"primary");
   [panel showDevices:@[
     @{@"name" : @"Laptop",
       @"current" : @YES},

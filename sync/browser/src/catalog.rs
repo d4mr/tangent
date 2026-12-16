@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 type Entries = Vec<(String, Value)>;
 
 pub struct Catalog {
-    pub(crate) stores: Option<Arc<Mutex<dyn protected::Stores>>>,
     bridge: Bridge,
     addresses: std::collections::HashMap<String, crate::addresses::Addresses>,
     bookmarks: std::collections::HashMap<String, crate::bookmarks::Bookmarks>,
@@ -125,7 +124,6 @@ impl Catalog {
              ) WITHOUT ROWID",
         )?;
         Ok(Self {
-            stores: None,
             bridge: Bridge::open(engine, &device, version)?,
             pending: vec![],
             addresses: Default::default(),
@@ -133,7 +131,12 @@ impl Catalog {
         })
     }
 
-    pub fn exchange(&mut self, engine: &mut Engine, snapshot: &Value) -> Result<Value, Error> {
+    pub fn exchange(
+        &mut self,
+        engine: &mut Engine,
+        snapshot: &Value,
+        stores: Option<&Arc<Mutex<dyn protected::Stores>>>,
+    ) -> Result<Value, Error> {
         let profiles = entries(snapshot, "profile")?;
         let spaces = entries(snapshot, "space")?;
         if profiles.is_empty() {
@@ -284,7 +287,7 @@ impl Catalog {
             let Some(values) = prefs[id].as_object() else {
                 continue;
             };
-            if let Some(stores) = &self.stores
+            if let Some(stores) = stores
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
                 && !engine.must_read_everything(at)?
             {
