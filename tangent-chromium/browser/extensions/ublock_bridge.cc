@@ -792,7 +792,11 @@ void UBlockBridge::OnPortMessage(uint64_t generation,
   pending_requests_.erase(it);
   const base::Value* msg = parsed->Find("msg");
   if (cb) {
-    std::move(cb).Run(msg ? *msg : base::Value());
+    if (msg) {
+      std::move(cb).Run(*msg);
+    } else {
+      std::move(cb).Run(base::Value());
+    }
   }
 }
 
