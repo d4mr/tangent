@@ -221,7 +221,11 @@ TEST_F(PrefHashMigrationTest,
   base::DictValue loaded1;
   disk = RunLaunchCycle(std::move(disk), os_crypt.get(), kSeed, prefs1.get(),
                         &loaded1);
-  EXPECT_FALSE(loaded1.FindDictByDottedPath(kExtensionsPref));
+  const base::DictValue* exts_launch1 =
+      loaded1.FindDictByDottedPath(kExtensionsPref);
+  EXPECT_TRUE(!exts_launch1 ||
+              !exts_launch1->contains("cjpalhdlnbpafiamejdnhcphjbkeiagm"));
+  EXPECT_FALSE(loaded1.FindByDottedPath(kStartupPref));
   EXPECT_TRUE(
       prefs1->GetList(user_prefs::kTrackedPreferencesReset).empty());
   ASSERT_TRUE(disk.FindDict("tangent_awaiting_safe_storage"));

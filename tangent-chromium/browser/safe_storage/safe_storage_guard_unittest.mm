@@ -46,7 +46,7 @@ class ScriptedKeychain : public crypto::apple::FakeKeychainV2 {
     if (finds_.empty()) {
       return base::unexpected(errSecItemNotFound);
     }
-    base::expected<std::string, OSStatus> next = std::move(finds_.front());
+    base::expected<std::string, OSStatus> next = finds_.front();
     if (finds_.size() > 1) {
       finds_.pop_front();
     }

@@ -15,6 +15,7 @@
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/path_service.h"
 #include "base/process/process.h"
@@ -73,7 +74,7 @@ Presence ProbeMarker(const base::FilePath& root, const ProfileMarker& marker) {
 }
 
 bool SurelyHoldsNoProfileData(const base::FilePath& profile_dir) {
-  constexpr ProfileMarker kMarkers[] = {
+  const ProfileMarker kMarkers[] = {
       {{}, chrome::kPreferencesFilename},
       {{}, chrome::kSecurePreferencesFilename},
       {{}, chrome::kCookieFilename},

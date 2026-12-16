@@ -27,7 +27,7 @@ if (is_mac) {
     testonly = true
 
     sources = [
-      "pref_hash_migration_unittest.cc",
+      "pref_hash_migration_unittest.mm",
       "safe_storage_guard_unittest.mm",
     ]
 
