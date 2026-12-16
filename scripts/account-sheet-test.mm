@@ -36,6 +36,9 @@
   assert([key isEqual:@"synthetic recovery key"]);
   [self enableSync:email code:code password:password];
 }
+- (void)devicesRemovingOthersWithPassword:(NSString*)password {
+  assert(!password || [password isEqual:@"test secret"]);
+}
 - (void)signOut {
   self.stops++;
 }
@@ -199,6 +202,23 @@ static void Exercise(NSString* directory, BOOL lab) {
           allowSignOut:YES];
     Capture(panel, directory, name);
   };
+  [panel showDevices:@[
+    @{@"name" : @"Laptop",
+      @"current" : @YES},
+    @{
+      @"name" : @"Home",
+      @"tabs" : @[ @{
+        @"space" : @"Travel",
+        @"title" : @"Trip",
+        @"url" : @"https://example.com/"
+      } ]
+    }
+  ]];
+  Capture(panel, directory, @"devices");
+  [panel confirmOthers:nil];
+  field(@"first").stringValue = @"test secret";
+  press(@"primary");
+  assert(![panel valueForKey:@"first"]);
   status(@"connecting", @"Connecting to sync…",
          @"Tangent is connecting your profiles.");
   status(@"locked", @"Your data is locked",

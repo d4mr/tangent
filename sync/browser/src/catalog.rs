@@ -28,6 +28,56 @@ fn entries(snapshot: &Value, part: &str) -> Result<Entries, Error> {
     serde_json::from_value(snapshot[part].clone()).map_err(|_| Error::Broken("invalid catalog"))
 }
 
+// Accept only themes which can round-trip through WorkspaceState.
+fn theme(value: &Value) -> Option<Value> {
+    let colors = value["colors"].as_array()?;
+    if colors.len() > 3
+        || colors.iter().any(|v| {
+            !v.as_str().is_some_and(|s| {
+                s.len() == 7
+                    && s.starts_with('#')
+                    && s.bytes()
+                        .skip(1)
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        })
+    {
+        return None;
+    }
+    let appearance = value["appearance"]
+        .as_str()
+        .filter(|s| matches!(*s, "light" | "dark"))?;
+    let percent = |key: &str| value[key].as_u64().filter(|n| *n <= 100);
+    Some(
+        json!({"colors":colors,"appearance":appearance,"grain":percent("grain")?,"translucency":percent("translucency")?}),
+    )
+}
+
+fn setting(
+    name: &str,
+    value: &Value,
+    local: &serde_json::Map<String, Value>,
+) -> Option<(String, Value)> {
+    let (pref, _) = settings::to_pref(name, value, None)?;
+    let current = local.get(&pref)?;
+    let (pref, next) = settings::to_pref(name, value, Some(current))?;
+    let allowed = match pref.as_str() {
+        "session.restore_on_startup" | "profile.cookie_controls_mode" => {
+            current.is_i64() && next.is_i64()
+        }
+        "intl.selected_languages" => {
+            current.is_string()
+                && next.as_str().is_some_and(|s| {
+                    s.len() <= 1024
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b','))
+                })
+        }
+        _ => current.is_boolean() && next.is_boolean(),
+    };
+    allowed.then_some((pref, next))
+}
+
 impl Catalog {
     pub fn open(engine: &mut Engine, version: &str) -> Result<Self, Error> {
         let device = engine.session().device.id.text();
@@ -96,6 +146,7 @@ impl Catalog {
             return join(bridge, engine, &[""], at);
         }
 
+        crate::devices::publish(engine, bridge, snapshot, &spaces, at)?;
         let mut actions = vec![];
         let mut deferred = false;
         for part in ["profile", "space"] {
@@ -113,12 +164,20 @@ impl Catalog {
                     continue;
                 };
                 let local = given.local.clone().unwrap_or_else(|| given.name.clone());
-                let expected = if part == "profile" {
+                let mut expected = if part == "profile" {
                     json!({"title":title})
                 } else {
                     json!({"title":title, "profile":value["profile"], "icon":value["icon"].as_str().unwrap_or("")})
                 };
                 let current = find(part, &local);
+                if part == "space" {
+                    // Older peers may omit the theme. Keep the local choice.
+                    if let Some(t) =
+                        theme(&value["theme"]).or_else(|| current?.get("theme").cloned())
+                    {
+                        expected["theme"] = t;
+                    }
+                }
                 if given.local.is_none() && current.is_some() {
                     deferred = true;
                     continue;
@@ -190,10 +249,8 @@ impl Catalog {
                 let mapped = given
                     .value
                     .as_ref()
-                    .and_then(|v| settings::to_pref(&given.name, v, None));
-                let Some((local, expected)) =
-                    mapped.filter(|(p, v)| values.contains_key(p) && v.is_boolean())
-                else {
+                    .and_then(|v| setting(&given.name, v, values));
+                let Some((local, expected)) = mapped else {
                     bridge.passed(engine, id, "setting", &given)?;
                     continue;
                 };
@@ -238,5 +295,25 @@ fn join(
     match bridge.join(engine, profiles, at) {
         Ok(()) | Err(Error::Broken("finish syncing first")) => Ok(json!({"joining":true})),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_round_trippable_settings() {
+        let prefs = json!({"session.restore_on_startup":6,"intl.selected_languages":"en","enable_do_not_track":true});
+        let prefs = prefs.as_object().unwrap();
+        assert_eq!(setting("startup", &json!("restore"), prefs).unwrap().1, 6);
+        assert!(setting("startup", &json!("bad"), prefs).is_none());
+        assert!(setting("languages", &json!(["en", "de-DE"]), prefs).is_some());
+        assert!(setting("languages", &json!(["en,fr"]), prefs).is_none());
+        assert!(setting("do-not-track", &json!(0), prefs).is_none());
+        assert!(setting("https-only", &json!(true), prefs).is_none());
+        let mut t = json!({"colors":["#010abc"],"grain":15,"appearance":"dark","translucency":40});
+        assert_eq!(theme(&t), Some(t.clone()));
+        t["grain"] = json!(101);
+        assert!(theme(&t).is_none());
     }
 }

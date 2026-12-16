@@ -13,12 +13,18 @@ ProfileManager* Manager() {
 }
 
 // A remote key cannot extend this list. Skip managed and unknown preferences.
-constexpr const char* kSettings[] = {
-    "search.suggest_enabled",   "download.prompt_for_download",
-    "enable_do_not_track",      "browser.enable_spellchecking",
-    "translate.enabled",        "credentials_enable_service",
-    "autofill.profile_enabled", "autofill.credit_card_enabled",
-    "https_only_mode_enabled"};
+constexpr const char* kSettings[] = {"search.suggest_enabled",
+                                     "download.prompt_for_download",
+                                     "enable_do_not_track",
+                                     "browser.enable_spellchecking",
+                                     "translate.enabled",
+                                     "credentials_enable_service",
+                                     "autofill.profile_enabled",
+                                     "autofill.credit_card_enabled",
+                                     "https_only_mode_enabled",
+                                     "session.restore_on_startup",
+                                     "profile.cookie_controls_mode",
+                                     "intl.selected_languages"};
 
 NSDictionary* Snapshot() {
   auto* manager = Manager();
@@ -40,8 +46,15 @@ NSDictionary* Snapshot() {
     NSMutableDictionary* values = [NSMutableDictionary dictionary];
     for (auto* name : kSettings) {
       const auto* pref = profile->GetPrefs()->FindPreference(name);
-      if (pref && pref->IsUserModifiable() && pref->GetValue()->is_bool())
-        values[SysUTF8ToNSString(name)] = @(pref->GetValue()->GetBool());
+      if (!pref || !pref->IsUserModifiable())
+        continue;
+      const auto& value = *pref->GetValue();
+      if (value.is_bool())
+        values[SysUTF8ToNSString(name)] = @(value.GetBool());
+      else if (value.is_int())
+        values[SysUTF8ToNSString(name)] = @(value.GetInt());
+      else if (value.is_string())
+        values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
     }
     prefs[key] = values;
     if (auto* model = SyncBookmarks::Get(profile))
@@ -50,6 +63,7 @@ NSDictionary* Snapshot() {
   if (!profiles.count)
     return nil;
   NSMutableArray* spaces = [NSMutableArray array];
+  NSMutableDictionary* tabs = [NSMutableDictionary dictionary];
   for (const auto& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     if (space.lifetime != tangent::workspace::SpaceLifetime::kDurable)
@@ -57,11 +71,44 @@ NSDictionary* Snapshot() {
     NSString* home = SysUTF8ToNSString(space.profile_key.value());
     if (!prefs[home])
       return nil;
+    auto* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+        space.id.value());
+    if (host && host->GetProfile()->IsRegularProfile() &&
+        !host->GetProfile()->IsOffTheRecord() &&
+        host->GetProfile()->GetPath().BaseName().value() ==
+            space.profile_key.value()) {
+      auto* strip = host->tab_strip_model();
+      NSMutableArray* pages = [NSMutableArray array];
+      for (int index = 0; index < strip->count(); ++index) {
+        auto* page = strip->GetWebContentsAt(index);
+        if (!page || page->GetBrowserContext() != host->GetProfile())
+          continue;
+        const GURL& url = page->GetLastCommittedURL();
+        if (!url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+            url.has_password() || url.spec().size() > 8192)
+          continue;
+        [pages addObject:@{
+          @"url" : SysUTF8ToNSString(url.spec()),
+          @"title" : base::SysUTF16ToNSString(page->GetTitle()),
+          @"active" : @(index == strip->active_index())
+        }];
+      }
+      tabs[SysUTF8ToNSString(space.id.value())] = pages;
+    }
+    NSMutableArray* colors = [NSMutableArray array];
+    for (const auto& color : space.theme_colors)
+      [colors addObject:SysUTF8ToNSString(color)];
     [spaces addObject:@[
       SysUTF8ToNSString(space.id.value()), @{
         @"profile" : home,
         @"title" : SysUTF8ToNSString(space.name),
-        @"icon" : SysUTF8ToNSString(space.icon)
+        @"icon" : SysUTF8ToNSString(space.icon),
+        @"theme" : @{
+          @"colors" : colors,
+          @"appearance" : space.theme_appearance ? @"light" : @"dark",
+          @"grain" : @(std::lround(space.theme_grain * 100)),
+          @"translucency" : @(std::lround(space.theme_translucency * 100))
+        }
       }
     ]];
   }
@@ -69,6 +116,7 @@ NSDictionary* Snapshot() {
     @"op" : @"tick",
     @"profile" : profiles,
     @"space" : spaces,
+    @"tabs" : tabs,
     @"bookmarks" : marks,
     @"prefs" : prefs
   };
@@ -113,11 +161,23 @@ void Apply(NSDictionary* before, NSDictionary* result) {
       NSString* name = action[@"key"];
       if (!before[@"prefs"][key][name])
         continue;
-      auto* profile = manager->GetProfileByPath(
-          manager->user_data_dir().AppendASCII(id_string));
-      if (profile && profile->IsRegularProfile() && !profile->IsOffTheRecord())
-        profile->GetPrefs()->SetBoolean(SysNSStringToUTF8(name),
-                                        [action[@"value"] boolValue]);
+      auto* profile = participant(key);
+      if (!profile)
+        continue;
+      auto* prefs = profile->GetPrefs();
+      const auto path = SysNSStringToUTF8(name);
+      const auto* pref = prefs->FindPreference(path);
+      if (!pref || !pref->IsUserModifiable())
+        continue;
+      id next = action[@"value"];
+      if (pref->GetValue()->is_bool() && [next isKindOfClass:NSNumber.class])
+        prefs->SetBoolean(path, [next boolValue]);
+      else if (pref->GetValue()->is_string() &&
+               [next isKindOfClass:NSString.class])
+        prefs->SetString(path, SysNSStringToUTF8(next));
+      else if (pref->GetValue()->is_int() &&
+               [next isKindOfClass:NSNumber.class])
+        prefs->SetInteger(path, [next intValue]);
       continue;
     }
     NSDictionary* value = action[@"value"];
@@ -156,6 +216,19 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         workspace->RenameSpace(id_string, title);
       else if (![current[@"icon"] isEqual:value[@"icon"]])
         workspace->SetSpaceIcon(id_string, icon);
+      else if (NSDictionary* theme = value[@"theme"];
+               theme && ![theme isEqual:current[@"theme"]]) {
+        std::vector<std::string> colors;
+        for (NSString* color in theme[@"colors"])
+          colors.push_back(SysNSStringToUTF8(color));
+        const double grain = [theme[@"grain"] doubleValue] / 100;
+        const double translucency = [theme[@"translucency"] doubleValue] / 100;
+        const int appearance = [theme[@"appearance"] isEqual:@"light"] ? 1 : 0;
+        if (tangent::workspace::WorkspaceState::IsValidSpaceTheme(
+                colors, grain, appearance, translucency))
+          workspace->SetSpaceTheme(id_string, std::move(colors), grain,
+                                   appearance, translucency);
+      }
       return;
     }
   }

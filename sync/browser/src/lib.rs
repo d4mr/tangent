@@ -2,6 +2,7 @@
 //! serial background queue. Only the Live thread touches the engine and bridge.
 mod bookmarks;
 mod catalog;
+mod devices;
 mod network;
 
 use std::path::Path;
@@ -78,7 +79,7 @@ impl Browser {
             }
             return Ok(json!({}));
         }
-        if self.running.is_some() {
+        if self.running.is_some() && !matches!(op, "devices" | "revoke-others") {
             return Err(Error::Broken("stop first"));
         }
         let network = Arc::new(Network::new(&self.origin));
@@ -137,6 +138,26 @@ impl Browser {
                     result => Ok(json!({"session":result?})),
                 }
             }
+            "devices" | "revoke-others" => {
+                let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+                let session = session()?;
+                if op == "revoke-others" {
+                    let proofs = Proofs {
+                        password: Some(field(&input, "password")?),
+                        ..Default::default()
+                    };
+                    account.sign_out(Some(&session), Who::Others, email, &proofs)?;
+                }
+                let devices=account.info(&session)?.devices.into_iter().map(|d|json!({
+                    "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[]
+                })).collect();
+                let (send, recv) = mpsc::sync_channel(1);
+                running.live.with(When::AtOnce, move |engine| {
+                    let _ = send.send(devices::list(engine, devices));
+                });
+                recv.recv_timeout(Duration::from_secs(25))
+                    .map_err(|_| Error::Later(None))?
+            }
             "revoke" => {
                 let session = session()?;
                 match account.sign_out(
@@ -156,23 +177,7 @@ impl Browser {
                 let db = Connection::open(path.join(format!("{}.sqlite", session.account.hex())))?;
                 let mut choice = Choice::default();
                 choice.kinds.extend(
-                    [
-                        "profile",
-                        "space",
-                        "setting",
-                        "item",
-                        "device",
-                        "tabs",
-                        "word",
-                        "search",
-                        "permission",
-                        "site-setting",
-                        "extension",
-                        "extension-data",
-                        "visit",
-                        "visits-deleted",
-                    ]
-                    .map(String::from),
+                    ["profile", "space", "setting", "item", "device", "tabs"].map(String::from),
                 );
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
@@ -282,6 +287,10 @@ mod tests {
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
+        first["tabs"] =
+            json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
+        first["space"][0][1]["theme"] =
+            json!({"colors":["#123456"],"grain":25,"translucency":0,"appearance":"light"});
         first["bookmarks"] = json!({&home:{"rows":[
             [folder,{"title":"Class","parent":"0bc5d13f-2cba-5d74-951f-3f233fe6c908","meta":{}}],
             [saved,{"title":"Reference","url":"https://example.org/","parent":folder,"meta":{"tangent.icon":"📗"}}]
@@ -379,6 +388,16 @@ mod tests {
                 && first["space"][0][1]["title"] == "Books"
                 && first["prefs"][&home][PREF] == false
         });
+        assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
+        let devices = call(&mut b, json!({"op":"devices","session":signed["session"]}));
+        assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
+        assert!(
+            devices["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["current"] == false && d["tabs"][0]["title"] == "Lesson")
+        );
         assert_eq!(first["prefs"][&work][PREF], false);
         until(|| settled(&mut a, &first));
         // A stored row disappearing is neither a request to create it again
@@ -390,6 +409,12 @@ mod tests {
             assert_eq!(reply["actions"], json!([]));
         }
         until(|| settled(&mut b, &second));
+        let remaining = call(
+            &mut a,
+            json!({"op":"revoke-others","session":created["session"],"email":EMAIL,"password":PASSWORD}),
+        );
+        assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(remaining["devices"][0]["current"], true);
         call(&mut b, json!({"op":"stop"}));
         call(
             &mut b,

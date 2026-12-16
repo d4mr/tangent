@@ -15,6 +15,7 @@
 - (void)login:(NSString*)email
      password:(NSString*)password
          code:(NSString*)code;
+- (void)devicesRemovingOthersWithPassword:(NSString*)password;
 - (void)signOut;
 @end
 
@@ -216,6 +217,7 @@ void DrawControl(NSView* view,
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab;
 @property(nonatomic, readonly) BOOL showingStatus;
+- (void)showDevices:(NSArray*)devices;
 - (void)showEmail;
 - (void)showCode:(NSString*)preview;
 - (void)showError:(NSString*)error;
@@ -405,9 +407,16 @@ void DrawControl(NSView* view,
 
 - (void)finish:(NSString*)title action:(SEL)action back:(NSString*)back {
   if (_first) {
-    NSInteger step =
-        action == @selector(send:) ? 1 : (action == @selector(login:) || (action == @selector(next:) && !_password) ? 2 : 3);
-    NSString* label = _recovering ? @"Reset" : [NSString stringWithFormat:@"%ld of 3", (long)step];
+    NSInteger step = action == @selector(send:)
+                         ? 1
+                         : (action == @selector(login:) ||
+                                    (action == @selector(next:) && !_password)
+                                ? 2
+                                : 3);
+    NSString* label = action == @selector(removeOthers:) ? @""
+                      : _recovering
+                          ? @"Reset"
+                          : [NSString stringWithFormat:@"%ld of 3", (long)step];
     NSTextField* progress = [NSTextField labelWithString:label];
     progress.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
     progress.alignment = NSTextAlignmentRight;
@@ -443,7 +452,8 @@ void DrawControl(NSView* view,
   [self clearDraft];
   [self start:@"Tangent Sync"
        detail:
-           @"Sync spaces, bookmarks, saved tabs and settings across all "
+           @"Sync spaces, bookmarks, open and saved tabs, and settings across "
+           @"all "
            @"regular profiles. Private windows stay out of sync."];
   _first =
       [self field:@"Email address" placeholder:@"you@example.com" secure:NO];
@@ -533,6 +543,10 @@ void DrawControl(NSView* view,
   [self start:title detail:detail];
   _showingStatus = allow;
   if (allow) {
+    [self button:@"Devices and open tabs"
+          action:@selector(devices:)
+            rect:NSMakeRect(kInset, _y, kColumn, 40)];
+    _y += 50;
     [self button:@"Sign out of this Mac"
           action:@selector(signOut:)
             rect:NSMakeRect(kInset, _y, kColumn, 40)];
@@ -540,6 +554,66 @@ void DrawControl(NSView* view,
   }
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
+- (void)devices:(id)sender {
+  [self showMessage:@"Devices"
+             detail:@"Checking signed-in devices…"
+       allowSignOut:NO];
+  [_actions devicesRemovingOthersWithPassword:nil];
+}
+
+- (void)showDevices:(NSArray*)devices {
+  [self start:@"Devices" detail:@"Signed-in devices and their open tabs"];
+  NSMutableString* text = [NSMutableString string];
+  for (NSDictionary* device in devices) {
+    [text appendFormat:@"%@%@\n", device[@"name"],
+                       [device[@"current"] boolValue] ? @" (this Mac)" : @""];
+    for (NSDictionary* tab in device[@"tabs"])
+      [text appendFormat:@"  %@  ·  %@\n  %@\n", tab[@"space"], tab[@"title"],
+                         tab[@"url"]];
+    [text appendString:@"\n"];
+  }
+  NSScrollView* scroll = [NSTextView scrollableTextView];
+  scroll.frame = NSMakeRect(kInset, _y, kColumn, 160);
+  scroll.drawsBackground = NO;
+  NSTextView* list = (NSTextView*)scroll.documentView;
+  list.editable = NO;
+  list.drawsBackground = NO;
+  list.font = [NSFont systemFontOfSize:13];
+  list.string = text;
+  list.textColor = AccountColor(0x26273c, 0xf1f1fd);
+  [self.contentView addSubview:scroll];
+  _y += 174;
+  if (devices.count > 1) {
+    [self button:@"Sign out other devices…"
+          action:@selector(confirmOthers:)
+            rect:NSMakeRect(kInset, _y, kColumn, 40)];
+    _y += 50;
+  }
+  [self finish:@"Done" action:@selector(done:) back:nil];
+}
+
+- (void)confirmOthers:(id)sender {
+  [self start:@"Sign out other devices?"
+       detail:
+           @"Enter your password to keep only this Mac signed in. Local data "
+           @"on other devices will remain."];
+  _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
+  [self finish:@"Sign out other devices"
+        action:@selector(removeOthers:)
+          back:@"Cancel"];
+  _back.action = @selector(devices:);
+}
+
+- (void)removeOthers:(id)sender {
+  NSString* secret = [_first.stringValue copy];
+  if (!secret.length)
+    return;
+  [self showMessage:@"Devices"
+             detail:@"Signing out other devices…"
+       allowSignOut:NO];
+  [_actions devicesRemovingOthersWithPassword:secret];
+}
+
 - (void)done:(id)sender {
   [self cancelOperation:sender];
 }

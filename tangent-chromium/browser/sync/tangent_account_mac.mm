@@ -4,6 +4,8 @@
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
 
+#include <cmath>
+
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -17,10 +19,13 @@
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/service/sync_prefs.h"
+#include "content/public/browser/web_contents.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -491,6 +496,34 @@ enum class Phase {
                              : result[@"error"] ?: result[@"status"]];
       Apply(facts, result);
       [self schedule];
+    });
+  });
+}
+
+- (void)devicesRemovingOthersWithPassword:(NSString*)password {
+  NSDictionary* record = _record;
+  TangentAccountSheet* sheet = self.sheet;
+  if (!_started || !record[@"session"]) {
+    [sheet showMessage:@"Devices"
+                detail:@"Connect to sync to check your devices."
+          allowSignOut:NO];
+    return;
+  }
+  NSUInteger generation = _generation;
+  dispatch_async(_queue, ^{
+    NSDictionary* result = Request(@{
+      @"op" : password ? @"revoke-others" : @"devices",
+      @"password" : password ?: NSNull.null,
+      @"email" : record[@"email"],
+      @"session" : record[@"session"]
+    });
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != self->_generation || sheet != self.sheet)
+        return;
+      if (result[@"error"])
+        [sheet showMessage:@"Devices" detail:result[@"error"] allowSignOut:NO];
+      else
+        [sheet showDevices:result[@"devices"]];
     });
   });
 }
