@@ -179,6 +179,19 @@ impl Mac {
         self.live().with(when, move |e| e.edit(key, value, now).unwrap());
     }
 
+    /// It's connected, has sent everything and makes no more calls. After a socket opens, and after an upload, it looks once more.
+    fn settle(&self) {
+        let calls = || self.computer.calls.load(Relaxed);
+        let (mut last, mut since) = (calls(), Instant::now());
+        until("it has nothing to do", ms(10_000), || {
+            let busy = self.computer.state() != Some(State::UpToDate) || self.computer.sockets.load(Relaxed) == 0 || self.ask(|e| e.waiting().unwrap()) > 0;
+            if busy || calls() != last {
+                (last, since) = (calls(), Instant::now());
+            }
+            since.elapsed() > ms(400)
+        });
+    }
+
     fn ask<T: Send + 'static>(&self, question: impl FnOnce(&mut Engine) -> T + Send + 'static) -> T {
         let (to, answer) = channel();
         self.live().with(When::AtOnce, move |e| to.send(question(e)).unwrap());
@@ -225,9 +238,7 @@ fn changes_arrive_by_themselves() {
     let server = &Arc::new(Server::start());
     let sessions = sessions(server, 2);
     let [a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
-    let up_to_date = |m: &Mac| m.computer.state() == Some(State::UpToDate) && m.computer.sockets.load(Relaxed) == 1;
-    until("both connect", ms(5000), || up_to_date(&a) && up_to_date(&b));
-    std::thread::sleep(ms(200));
+    [&a, &b].into_iter().for_each(Mac::settle);
 
     // At once, over the socket and without a call from the one that receives it.
     let calls = b.computer.calls.load(Relaxed);
@@ -244,6 +255,7 @@ fn changes_arrive_by_themselves() {
     assert!(a.computer.calls.load(Relaxed) - calls <= 12, "{} calls", a.computer.calls.load(Relaxed) - calls);
 
     // History waits a little, and goes along with something urgent.
+    a.settle();
     a.edit(When::Soon, "visit", "1", json!({}));
     std::thread::sleep(ms(400));
     assert_eq!(b.has("visit", "1"), None);
@@ -370,8 +382,7 @@ fn stopping_at_once_sends_nothing_more() {
     let sessions = sessions(server, 2);
     let [a, mut b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
     for (i, far) in [0, 0, 40, 40, 40, 70, 70, 300].into_iter().enumerate() {
-        until("it has nothing to do", ms(5000), || b.computer.state() == Some(State::UpToDate) && b.ask(|e| e.waiting().unwrap()) == 0);
-        std::thread::sleep(ms(300));
+        b.settle();
         b.computer.far.store(far, Relaxed);
         let (name, before) = (format!("unsent {i}"), b.computer.calls.load(Relaxed));
         b.edit(When::AtOnce, "item", &name, json!(i));
@@ -388,6 +399,19 @@ fn stopping_at_once_sends_nothing_more() {
         b.computer.far.store(0, Relaxed);
         b.run(db);
         until("the next start sends it", ms(3000), || a.has("item", &name).is_some());
+    }
+    // The answer to its first look arrives right after the stop. Next it would open its socket.
+    b.settle();
+    for _ in 0..4 {
+        let db = b.live.take().unwrap().stop(Duration::ZERO);
+        b.computer.far.store(30, Relaxed);
+        let (calls, sockets) = (b.computer.calls.load(Relaxed), b.computer.sockets.load(Relaxed));
+        b.run(db);
+        until("it looks what's new", ms(1000), || b.computer.calls.load(Relaxed) > calls);
+        let db = b.live.take().unwrap().stop(Duration::ZERO);
+        std::thread::sleep(ms(300));
+        assert_eq!(b.computer.sockets.load(Relaxed), sockets, "a socket after the stop");
+        b.run(db);
     }
 }
 
