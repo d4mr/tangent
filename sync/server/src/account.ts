@@ -291,7 +291,7 @@ export class AccountRules {
     const { device } = this.#signedIn(who, now);
     const store = id === null ? this.stores.current() : this.stores.find(id, device.id, now);
     const { last, more, uploads } = this.stores.download(store, after);
-    return { store: store.id, key: store.key, last, now, more, uploads };
+    return { store: store.id, key: store.key, since: store.made, last, now, more, uploads };
   }
 
   upload(
@@ -331,7 +331,7 @@ export class AccountRules {
       this.#mayReplace(a, device, input.newKey.proofs, NEEDS.replace, now);
       this.#replaceMasterKey(a, store.key, device, input.newKey, now);
     }
-    this.stores.switchTo(store);
+    this.stores.switchTo(store, now);
     return { now };
   }
 

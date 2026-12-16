@@ -17,11 +17,14 @@ cargo_test() { (cd client && nice cargo test --release --quiet "$@"); }
 [ -d server/node_modules ] || (cd server && npm ci --silent)
 
 quick() {
-  say "Library: its own tests, then ${1} histories of devices and ${2} of cookies"
+  say "Library: its own tests, then ${1} histories of devices, ${2} of cookies and $((${1} / 5)) that go back to every earlier moment"
   cargo_test --lib
   RUNS="$1" cargo_test --test random
   cargo_test --test speed
   RUNS="$2" cargo_test --test cookies
+  RUNS="$((${1} / 5))" cargo_test --test history
+  say "Library: deleted profiles and spaces, in every order of ${5} steps"
+  STEPS="$5" cargo_test --test orders
   say "Browsers: ${4} histories of Chromium's data, with crashes, lost files and an older version"
   (cd chromium && RUNS="$4" nice cargo test --release --quiet)
   say "Known values, in a second implementation"
@@ -53,9 +56,9 @@ against() {
 }
 
 case "${1:-quick}" in
-  quick) quick 3000 2000 10 600 ;;
+  quick) quick 3000 2000 10 600 4 ;;
   long)
-    quick 100000 50000 200 40000
+    quick 100000 50000 200 40000 5
     say "The rules as models"
     for rules in account_rules sync_rules; do nice python3 "../docs/sync-protocol/$rules.py"; done
     say "Breaking each rule on purpose"

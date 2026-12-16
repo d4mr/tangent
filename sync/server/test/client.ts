@@ -23,7 +23,7 @@ export class Client {
 
   async send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
     const response = await fetch(this.server.url + path, {
-      method, headers: { "content-type": "application/json", ...headers },
+      method, headers: { "content-type": "application/json", "sync-app": "Test/1.0.0", ...headers },
       ...(body !== undefined && { body: typeof body === "string" ? body : JSON.stringify(body) }),
     });
     assert.equal(response.headers.get("cache-control"), "no-store");
@@ -127,7 +127,7 @@ export function ok(answer: Answer): any {
 }
 
 const STATUS: Record<string, number> = {
-  bad_request: 400, signed_out: 401, wrong_proof: 403, code_needed: 403, must_wait: 403, behind: 409, store_changed: 409, taken: 409,
+  bad_request: 400, signed_out: 401, wrong_proof: 403, code_needed: 403, must_wait: 403, update_needed: 403, behind: 409, store_changed: 409, taken: 409,
   too_large: 413, full: 413, slow_down: 429,
 };
 

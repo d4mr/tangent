@@ -53,6 +53,11 @@ pub fn days(kind: &str) -> u16 {
     }
 }
 
+/// Once deleted, these never come back (5.3).
+pub fn stays_deleted(kind: &str) -> bool {
+    matches!(kind, "profile" | "space")
+}
+
 /// A new random ID, as records write it.
 pub fn new_id() -> String {
     let hex = Bytes(random::<16>()).hex();

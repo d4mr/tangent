@@ -14,6 +14,7 @@ export interface Store {
   state: "current" | "new" | "gone";
   /** For a new store, the device that may write to it. */
   device: string | null;
+  /** For the current store: when it became that. Nothing from before can be rebuilt. */
   made: number;
   /** Up to this upload, only the newest record of each ID is left. */
   merged: number;
@@ -138,9 +139,9 @@ export class Stores {
   }
 
   /** Makes a checked new store the current one. All others are removed. */
-  switchTo(store: Store): void {
+  switchTo(store: Store, now: number): void {
     this.#db.run("UPDATE store SET state = 'gone', device = NULL");
-    this.#db.run("UPDATE store SET state = 'current' WHERE slot = ?", store.slot);
+    this.#db.run("UPDATE store SET state = 'current', made = ? WHERE slot = ?", now, store.slot);
   }
 
   /** Puts a backup in place of the current store. It gets a new ID (section 9.1). */
@@ -151,7 +152,7 @@ export class Stores {
       const body = JSON.stringify([upload]);
       this.#insert(store, [upload], body, (total += body.length));
     }
-    this.switchTo(store);
+    this.switchTo(store, now);
     return store;
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Breaks one rule at a time in a copy of this crate, and checks that the random tests notice.
 
-    tests/break_rules.py [cookies|random|live]
+    tests/break_rules.py [cookies|random|orders|history|live]
 
 `sync/check.sh long` runs it. If a rule's code changed, change its line here too.
 """
@@ -24,6 +24,7 @@ COOKIES = [
     ('own snapshot overrides arrived cookies', 'cookies.rs', '!= Some(&new) && !waiting.contains(&key) {', '!= Some(&new) {'),
     ('clearing cookies signs out everywhere', 'cookies.rs', 'state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };\n            return self.save(Vec::new(), site, &state, now);', 'return self.signed_out(site, now);'),
     ('cookies keep one shared ID', 'cookies.rs', 'let id = new_id();', 'let id = String::from("1");'),
+    ('a lost cookie counts as deleted', 'cookies.rs', 'if removed.contains(&key) {', 'if removed.contains(&key) || true {'),
     ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
 ]
 ENGINE = [
@@ -40,6 +41,13 @@ ENGINE = [
     ('old local version wins over deletion after joining', 'engine.rs', 'let time = self.now.max(theirs.map_or(1, |t| t.time + 1));', 'let time = self.now.max(1);'),
 ]
 
+ORDERS = [
+    ("a deleted profile comes back", "engine.rs", "if stays_deleted(kind) && gone != theirs.deleted { gone } else { time > theirs.time }", "time > theirs.time"),
+    ("the last profile is deleted before there's a new one", "engine.rs", " AND EXISTS(SELECT 1 FROM items WHERE kind = 'profile' AND NOT gone)", ""),
+    ("what was unsent in a deleted profile is sent", "engine.rs", "        empty(tx, session, &c.key.name)?;\n", ""),
+    ("what others add to a deleted profile stays", "engine.rs", "return put(tx, &self.session, &gone_with_profile(&theirs), !theirs.deleted, false);", "return put(tx, &self.session, &theirs, false, false);"),
+]
+
 LIVE = [
     ("a dead connection isn't noticed", "live.rs", "if open.asked || open.since.is_none() {", "if open.since.is_none() {"),
     ("a closed socket isn't opened again", "live.rs", "FromSocket::Closed => self.lost_socket(),", "FromSocket::Closed => self.due = None,"),
@@ -53,6 +61,20 @@ LIVE = [
     ("quitting forgets the last change", "live.rs", "while !self.signed_out && self.engine", "while false && self.engine"),
     ("quitting waits for a server that hangs", "live.rs", ".is_some_and(|end| Instant::now() > end)", ".is_some_and(|_| false)"),
     ("keeps calling after it was signed out", "live.rs", "(self.signed_out, self.socket) = (true, None);", "self.socket = None;"),
+    ("a stopped version keeps its socket", "live.rs", "self.socket = None;\n                self.set_state(State::Stopped);", "self.set_state(State::Stopped);"),
+    ("a stopped version keeps calling", "live.rs", "self.not_before = Some(Instant::now() + self.pace.look);\n                return self.sync_within(self.pace.look);", "return self.sync_within(self.pace.retry);"),
+]
+
+HISTORY = [
+    ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
+    ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
+    ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
+    ("a deleted profile can be edited", "engine.rs", "return Ok(()); // the browser will learn that it was deleted", ""),
+    ("a deleted profile comes back under its old ID", "engine.rs", "new.insert(key.clone(), new_id());", ""),
+    ("what's in a space doesn't follow it when it comes back", "engine.rs", 'value["parent"] = json!(format!("space:{id}"));', "let _ = id;"),
+    ("joining brings a deleted profile back", "join.rs", "profiles.insert(key.name.clone(), new_id());", ""),
+    ("what goes with a profile needs another question", "engine.rs", "json!(self.deleted_profiles()?).to_string()", 'String::from("[]")'),
+    ("what is brought back isn't sent", "engine.rs", "put(&tx, &self.session, &version, true, true)?;", "put(&tx, &self.session, &version, false, true)?;"),
 ]
 
 crate = pathlib.Path(__file__).resolve().parent.parent
@@ -89,7 +111,7 @@ for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests", "exampl
     part = crate / name
     shutil.copytree(part, copy / name, dirs_exist_ok=True) if part.is_dir() else shutil.copy(part, copy / name)
 bad = 0
-for test, rules in {"cookies": COOKIES, "random": ENGINE, "live": LIVE}.items():
+for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "live": LIVE}.items():
     if sys.argv[1:] and test not in sys.argv[1:]:
         continue
     for name, file, code, broken in rules:

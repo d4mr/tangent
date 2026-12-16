@@ -4,7 +4,7 @@
 //! transaction. So the process can end at any moment, and [`Engine::open`] continues from there.
 //! Contents stay sealed on disk with the same key as on the server.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::account::Session;
 use crate::crypto::Master;
 use crate::join;
-use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days};
+use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, new_id, stays_deleted};
 use crate::wire::{Blob, Bytes, Error, Page, Record, Transport, Upload, call};
 
 const DAY: i64 = 86_400_000;
@@ -42,7 +42,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn wants(&self, key: &Key) -> bool {
+    pub(crate) fn wants(&self, key: &Key) -> bool {
         self.kinds.contains(&key.kind) && !self.without_profiles.contains(&key.profile)
     }
 }
@@ -59,6 +59,7 @@ pub struct Engine {
 
 struct Own {
     time: i64,
+    gone: bool,
     waiting: bool,
     sealed: Vec<u8>,
 }
@@ -123,17 +124,83 @@ impl Engine {
     }
 
     pub fn delete(&mut self, key: Key, now: i64) -> Result<(), Error> {
-        self.change(key, now, |old| {
-            let parent = |c: &Contents| c.value.as_ref()?.get("parent")?.as_str().map(String::from).or_else(|| c.parent.clone());
-            Change::Deleted(old.and_then(parent))
-        })
+        self.change(key, now, deleted)
+    }
+
+    /// Saves these as new edits, in this order, as if another device had made them: they also arrive in this browser. `None` deletes. For what
+    /// [`Engine::compare`] and [`Engine::lost_edits`] found. The person just asked for it, so a question about many deletions isn't needed.
+    ///
+    /// Returns what each is called now. A deleted profile or space comes back under a new ID, and what was in a deleted profile that doesn't
+    /// come back goes to the first one (5.7).
+    pub fn put_back(&mut self, chosen: Vec<(Key, Option<Value>)>, now: i64) -> Result<Vec<Key>, Error> {
+        let mut new: HashMap<Key, String> = HashMap::new();
+        for (key, _) in chosen.iter().filter(|(key, value)| value.is_some() && stays_deleted(&key.kind)) {
+            if self.is_closed(key)? {
+                new.insert(key.clone(), new_id());
+            }
+        }
+        let order = |c: &Contents| (c.value.as_ref().and_then(|v| v["order"].as_str()).unwrap_or("").to_string(), c.key.name.clone());
+        let first = self.list("profile", "")?.into_iter().min_by_key(order).map(|c| c.key.name);
+        let home = |profile: &str| -> Result<Option<String>, Error> {
+            let key = Key::new("profile", "", profile);
+            Ok(if let Some(id) = new.get(&key) { Some(id.clone()) } else if self.is_closed(&key)? { first.clone() } else { None })
+        };
+        let mut now = self.corrected(now)?;
+        let mut names = Vec::new();
+        let tx = self.db.unchecked_transaction()?;
+        for (mut key, mut value) in chosen {
+            let before = key.clone();
+            if let Some(id) = new.get(&key) {
+                key.name.clone_from(id);
+            }
+            if let Some(id) = home(&key.profile)? {
+                key.profile = id;
+            }
+            if let Some(value) = value.as_mut().filter(|_| matches!(key.kind.as_str(), "space" | "item")) {
+                if let Some(id) = value["profile"].as_str().map(&home).transpose()?.flatten() {
+                    value["profile"] = json!(id);
+                }
+                let space = value["parent"].as_str().and_then(|p| p.strip_prefix("space:"));
+                if let Some(id) = space.and_then(|s| new.get(&Key::new("space", "", s))) {
+                    value["parent"] = json!(format!("space:{id}"));
+                }
+            }
+            if !self.is_closed(&key)? {
+                let version = self.version(key.clone(), now, |old| value.map_or_else(|| deleted(old), Change::Value))?;
+                now = now.max(version.time) + 1;
+                put(&tx, &self.session, &version, true, true)?;
+            }
+            if key != before {
+                tx.execute("DELETE FROM lost WHERE id = ?", [before.id(&self.session.master).0])?; // it's back, under another name
+            }
+            names.push(key);
+        }
+        tx.commit()?;
+        Ok(names)
     }
 
     fn change(&mut self, key: Key, now: i64, how: impl FnOnce(Option<&Contents>) -> Change) -> Result<(), Error> {
+        if self.is_closed(&key)? {
+            return Ok(()); // the browser will learn that it was deleted
+        }
         let new = self.version(key, self.corrected(now)?, how)?;
         let tx = self.db.transaction()?;
         put(&tx, &self.session, &new, true, false)?;
         Ok(tx.commit()?)
+    }
+
+    /// Whether this can't change any more, because it's a deleted profile or space, or in a deleted profile (5.3).
+    fn is_closed(&self, key: &Key) -> Result<bool, Error> {
+        let gone = |key: &Key| Ok::<_, Error>(own(&self.db, &key.id(&self.session.master))?.is_some_and(|o| o.gone));
+        Ok(stays_deleted(&key.kind) && gone(key)? || self.is_deleted_profile(&key.profile)?)
+    }
+
+    fn is_deleted_profile(&self, name: &str) -> Result<bool, Error> {
+        Ok(!name.is_empty() && self.is_closed(&Key::new("profile", "", name))?)
+    }
+
+    fn deleted_profiles(&self) -> Result<HashSet<String>, Error> {
+        Ok(self.select("kind = 'profile' AND gone", [])?.into_iter().map(|c| c.key.name).collect())
     }
 
     /// Several edits and `also` in one transaction. They're sent in this order, so nobody sees a later one without the earlier ones.
@@ -146,6 +213,9 @@ impl Engine {
         let mut now = self.corrected(now)?;
         let mut new = Vec::new();
         for (key, value) in edits {
+            if self.is_closed(&key)? {
+                continue;
+            }
             let version = self.version(key, now, |_| Change::Value(value))?;
             now = now.max(version.time) + 1;
             new.push(version);
@@ -201,11 +271,11 @@ impl Engine {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
-        let account = self.select("NOT gone", [])?;
+        let account = self.select("NOT gone OR kind IN ('profile', 'space')", [])?;
         let own = join::rename(own, &account);
         let mut new = Vec::new();
         for (key, value, time) in &own {
-            if self.get(key)?.is_none_or(|c| c.deleted || days(&key.kind) == 0) {
+            if !self.is_closed(key)? && self.get(key)?.is_none_or(|c| c.deleted || days(&key.kind) == 0) {
                 let time = if days(&key.kind) == 0 { 0 } else { (*time).max(1) };
                 new.push(Contents::new(key.clone(), time, value.clone()));
             }
@@ -243,11 +313,6 @@ impl Engine {
         self.select("kind = ?1 AND profile = ?2 AND NOT gone", params![kind, profile])
     }
 
-    /// Everything in a profile, of any kind.
-    pub fn list_profile(&self, profile: &str) -> Result<Vec<Contents>, Error> {
-        self.select("profile = ?1 AND NOT gone", params![profile])
-    }
-
     /// Deletions too, because folders need them (8.1).
     pub fn list_with_deletions(&self, kind: &str, profile: &str) -> Result<Vec<Contents>, Error> {
         self.select("kind = ?1 AND profile = ?2", params![kind, profile])
@@ -262,21 +327,19 @@ impl Engine {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE fresh)", [], |r| r.get(0))?)
     }
 
-    /// The browser lost what it had of this kind, or of all kinds, so everything counts as arrived again.
-    pub fn arrive_again(&mut self, kind: Option<&str>, profile: &str) -> Result<(), Error> {
-        self.db.execute("UPDATE items SET fresh = 1 WHERE profile = ?1 AND (?2 IS NULL OR kind = ?2)", params![profile, kind])?;
+    /// The browser lost what it had of this kind, so everything counts as arrived again.
+    pub fn arrive_again(&mut self, kind: &str, profile: &str) -> Result<(), Error> {
+        if !self.is_deleted_profile(profile)? {
+            self.db.execute("UPDATE items SET fresh = 1 WHERE profile = ? AND kind = ?", [profile, kind])?;
+        }
         Ok(())
     }
 
     /// The browser shows something else than this record, for example because an edit was combined with one from another device.
     pub fn arrive_again_one(&mut self, key: &Key) -> Result<(), Error> {
-        self.db.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
-        Ok(())
-    }
-
-    /// This profile is gone, so nobody will show what still arrives in it.
-    pub fn applied_all(&mut self, profile: &str) -> Result<(), Error> {
-        self.db.execute("UPDATE items SET fresh = 0 WHERE fresh AND profile = ?", [profile])?;
+        if !self.is_deleted_profile(&key.profile)? {
+            self.db.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
+        }
         Ok(())
     }
 
@@ -289,11 +352,30 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    /// Edits made here that lost against a later one before they were ever sent (5.4), from the last 30 days.
+    /// Edits made here that lost against a later one before they were ever sent (5.4), from the last 30 days. Without those that the item has
+    /// again by now.
     pub fn lost_edits(&self) -> Result<Vec<Contents>, Error> {
         let mut rows = self.db.prepare("SELECT id, sealed FROM lost ORDER BY at")?;
         let rows = rows.query_map([], |r| Ok((Bytes(r.get(0)?), r.get::<_, Vec<u8>>(1)?)))?;
-        rows.filter_map(|r| r.map(|(id, sealed)| self.unseal_any(&id, sealed)).transpose()).map(|r| r.map_err(Error::from)).collect()
+        let mut lost = Vec::new();
+        for row in rows {
+            let (id, sealed) = row?;
+            let Some(edit) = self.unseal_any(&id, sealed) else { continue };
+            if self.get(&edit.key)?.is_none_or(|c| c.value != edit.value) {
+                lost.push(edit);
+            }
+        }
+        Ok(lost)
+    }
+
+    /// Has a newer app written the latest version of this?
+    pub(crate) fn is_newer(&self, key: &Key) -> Result<bool, Error> {
+        let id = key.id(&self.session.master);
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM newer WHERE id = ?)", [id.0], |r| r.get(0))?)
+    }
+
+    pub(crate) fn choice(&self) -> &Choice {
+        &self.choice
     }
 
     pub fn waiting(&self) -> Result<i64, Error> {
@@ -375,14 +457,7 @@ impl Engine {
     }
 
     fn page(&self, net: &dyn Transport, store: Option<Bytes<16>>, after: u64, now: &dyn Fn() -> i64) -> Result<Page, Error> {
-        let store = store.map(|s| format!("&store={}", s.text())).unwrap_or_default();
-        let path = format!("/v1/records?after={after}{store}");
-        let page: Page = call(net, "GET", &path, Some(&self.session.credential()), None)?;
-        let ordered = page.uploads.iter().map(|u| u.n).is_sorted_by(|a, b| a < b);
-        let inside = page.uploads.iter().all(|u| u.n > after && u.n <= page.last);
-        if !ordered || !inside || (page.more && page.uploads.is_empty()) {
-            return Err(Error::Broken("uploads are out of order"));
-        }
+        let page = page(net, &self.session, store, after)?;
         set(&self.db, "clock", page.now - now())?;
         Ok(page)
     }
@@ -418,7 +493,7 @@ impl Engine {
         }
         let now = now();
         let corrected = self.corrected(now)?;
-        let taker = self.taker(corrected);
+        let mut taker = self.taker(corrected)?;
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM newer", [])?;
         for record in whole.records.values() {
@@ -485,7 +560,7 @@ impl Engine {
     }
 
     fn take_uploads(&mut self, uploads: &[Upload], position: u64, now: i64) -> Result<(), Error> {
-        let taker = self.taker(self.corrected(now)?);
+        let mut taker = self.taker(self.corrected(now)?)?;
         let tx = self.db.transaction()?;
         for record in uploads.iter().flat_map(|u| &u.records) {
             if taker.reads(record) && own(&tx, &record.id)?.is_some_and(|m| m.time == 0) {
@@ -500,27 +575,36 @@ impl Engine {
     }
 
     fn next_batch(&self) -> Result<Vec<(i64, Record)>, Error> {
-        let mut rows = self.db.prepare(
-            "SELECT id, kind, time, sealed FROM items WHERE waiting AND id NOT IN (SELECT id FROM newer) ORDER BY time, id",
-        )?;
-        let mut rows = rows.query([])?;
         let (mut batch, mut size) = (Vec::new(), 0);
-        while let Some(r) = rows.next()? {
-            let (kind, sealed): (String, Vec<u8>) = (r.get(1)?, r.get(3)?);
-            size += sealed.len() + 100;
-            if size > UPLOAD && !batch.is_empty() {
-                break;
+        // Deleted spaces and profiles come after what was in them, and there must always be a profile (5.3).
+        for part in [
+            "NOT (gone AND kind IN ('space', 'profile'))",
+            "gone AND kind = 'space'",
+            "gone AND kind = 'profile' AND EXISTS(SELECT 1 FROM items WHERE kind = 'profile' AND NOT gone)",
+        ] {
+            let mut rows = self.db.prepare(&format!(
+                "SELECT id, kind, time, sealed FROM items WHERE waiting AND id NOT IN (SELECT id FROM newer) AND {part} ORDER BY time, id",
+            ))?;
+            let mut rows = rows.query([])?;
+            while let Some(r) = rows.next()? {
+                let (kind, sealed): (String, Vec<u8>) = (r.get(1)?, r.get(3)?);
+                size += sealed.len() + 100;
+                if size > UPLOAD && !batch.is_empty() {
+                    return Ok(batch);
+                }
+                batch.push((r.get(2)?, Record { id: Bytes(r.get(0)?), days: days(&kind), format: self.format, sealed: Blob(sealed) }));
             }
-            batch.push((r.get(2)?, Record { id: Bytes(r.get(0)?), days: days(&kind), format: self.format, sealed: Blob(sealed) }));
         }
         Ok(batch)
     }
 
     fn many_deletes(&self) -> Result<Option<Progress>, Error> {
+        let with_profile = json!(self.deleted_profiles()?).to_string();
         let found = self.db.query_row(
             "SELECT kind, sum(gone AND waiting) AS deleting, sum(NOT gone) AS left FROM items
-             WHERE kind IN ('item', 'password', 'space', 'profile') GROUP BY kind HAVING deleting >= ? AND deleting > left",
-            [MANY],
+             WHERE kind IN ('item', 'password', 'space', 'profile') AND profile NOT IN (SELECT value FROM json_each(?2))
+             GROUP BY kind HAVING deleting >= ?1 AND deleting > left",
+            params![MANY, with_profile],
             |r| Ok(Progress::AskAboutDeletes { kind: r.get(0)?, deleting: r.get(1)?, left: r.get(2)? }),
         );
         Ok(found.optional()?)
@@ -574,7 +658,7 @@ impl Engine {
             all.insert(c.key.clone(), c);
         }
         for c in self.select("time != 0", [])? {
-            if all.get(&c.key).is_none_or(|theirs| c.time > theirs.time) {
+            if all.get(&c.key).is_none_or(|theirs| wins(&c.key.kind, (c.deleted, c.time), theirs)) {
                 all.insert(c.key.clone(), c);
             }
         }
@@ -651,9 +735,9 @@ impl Engine {
 
     // ---- Small helpers ----
 
-    fn taker(&self, now: i64) -> Taker {
-        let blind_to_newer = self.up_to_date;
-        Taker { session: self.session.clone(), choice: self.choice.clone(), format: self.format, blind_to_newer, now }
+    fn taker(&self, now: i64) -> Result<Taker, Error> {
+        let (blind_to_newer, deleted_profiles) = (self.up_to_date, self.deleted_profiles()?);
+        Ok(Taker { session: self.session.clone(), choice: self.choice.clone(), format: self.format, blind_to_newer, now, deleted_profiles })
     }
 
     fn remember_choice(&mut self) -> Result<(), Error> {
@@ -674,7 +758,7 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    fn select(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<Contents>, Error> {
+    pub(crate) fn select(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<Contents>, Error> {
         let mut rows = self.db.prepare(&format!("SELECT id, kind, sealed FROM items WHERE {filter} ORDER BY time, id"))?;
         let rows = rows.query_map(params, |r| Ok((Bytes(r.get(0)?), r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?;
         rows.filter_map(|r| r.map(|(id, kind, sealed)| self.unseal(&id, &kind, sealed)).transpose()).map(|r| r.map_err(Error::from)).collect()
@@ -713,6 +797,7 @@ struct Taker {
     format: u32,
     blind_to_newer: bool,
     now: i64,
+    deleted_profiles: HashSet<String>,
 }
 
 impl Taker {
@@ -720,7 +805,7 @@ impl Taker {
         record.format <= self.format || self.blind_to_newer
     }
 
-    fn take(&self, tx: &Transaction, record: &Record) -> Result<(), Error> {
+    fn take(&mut self, tx: &Transaction, record: &Record) -> Result<(), Error> {
         if !self.reads(record) {
             tx.execute("INSERT OR IGNORE INTO newer VALUES (?)", [record.id.0])?;
             return Ok(());
@@ -739,7 +824,7 @@ impl Taker {
         }
         let mine = own(tx, &record.id)?;
         match &mine {
-            Some(m) if m.time > theirs.time => {
+            Some(m) if wins(&theirs.key.kind, (m.gone, m.time), &theirs) => {
                 tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [record.id.0])?;
                 return Ok(());
             }
@@ -753,15 +838,26 @@ impl Taker {
             }
             _ => {}
         }
+        if self.deleted_profiles.contains(&theirs.key.profile) {
+            return put(tx, &self.session, &gone_with_profile(&theirs), !theirs.deleted, false);
+        }
+        if theirs.deleted && theirs.key.kind == "profile" {
+            let unsent = "INSERT INTO lost SELECT id, sealed, ? FROM items WHERE profile = ? AND NOT gone AND (waiting OR time = 0)";
+            tx.execute(unsent, params![self.now, theirs.key.name])?;
+            self.deleted_profiles.insert(theirs.key.name.clone());
+        }
         if record.days != days(&theirs.key.kind) {
             return put(tx, &self.session, &theirs, false, true); // the local copy is always sealed the usual way
         }
-        put_sealed(tx, &theirs, record, false, true)
+        put_sealed(tx, &self.session, &theirs, record, false, true)
     }
 
     /// Own data that never synced, next to what the account has (5.5).
     fn join(&self, tx: &Transaction, id: &Bytes<16>, theirs: Option<&Contents>) -> Result<(), Error> {
         let Some(mine) = own(tx, id)?.and_then(|o| self.open_own(id, o.sealed)) else { return Ok(()) };
+        if stays_deleted(&mine.key.kind) && theirs.is_some_and(|t| t.deleted) {
+            return Ok(()); // deleted after this device joined it
+        }
         // Their deletion can be dated in the future, by a device whose clock is wrong.
         let time = self.now.max(theirs.map_or(1, |t| t.time + 1));
         match theirs.and_then(|t| t.value.as_ref()) {
@@ -789,24 +885,72 @@ impl Taker {
     }
 }
 
-fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
-    let row = |r: &rusqlite::Row| Ok(Own { time: r.get(0)?, waiting: r.get(1)?, sealed: r.get(2)? });
-    Ok(db.query_row("SELECT time, waiting, sealed FROM items WHERE id = ?", [id.0], row).optional()?)
+/// Whether this device's version of an item wins against one from the account (5.3).
+fn wins(kind: &str, (gone, time): (bool, i64), theirs: &Contents) -> bool {
+    if stays_deleted(kind) && gone != theirs.deleted { gone } else { time > theirs.time }
 }
 
+/// What becomes of a record in a deleted profile (5.3). The same on every device, so that only one has to send it.
+fn gone_with_profile(c: &Contents) -> Contents {
+    if c.deleted { c.clone() } else { Contents { rest: c.rest.clone(), ..Contents::deletion(c.key.clone(), c.time + 1, None) } }
+}
+
+/// One part of a download (7.3).
+pub(crate) fn page(net: &dyn Transport, session: &Session, store: Option<Bytes<16>>, after: u64) -> Result<Page, Error> {
+    let store = store.map(|s| format!("&store={}", s.text())).unwrap_or_default();
+    let path = format!("/v1/records?after={after}{store}");
+    let page: Page = call(net, "GET", &path, Some(&session.credential()), None)?;
+    let ordered = page.uploads.iter().map(|u| u.n).is_sorted_by(|a, b| a < b);
+    let inside = page.uploads.iter().all(|u| u.n > after && u.n <= page.last);
+    if !ordered || !inside || (page.more && page.uploads.is_empty()) {
+        return Err(Error::Broken("uploads are out of order"));
+    }
+    Ok(page)
+}
+
+/// A deletion says where the item was.
+fn deleted(old: Option<&Contents>) -> Change {
+    let parent = |c: &Contents| c.value.as_ref()?.get("parent")?.as_str().map(String::from).or_else(|| c.parent.clone());
+    Change::Deleted(old.and_then(parent))
+}
+
+fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
+    let row = |r: &rusqlite::Row| Ok(Own { time: r.get(0)?, gone: r.get(1)?, waiting: r.get(2)?, sealed: r.get(3)? });
+    Ok(db.query_row("SELECT time, gone, waiting, sealed FROM items WHERE id = ?", [id.0], row).optional()?)
+}
+
+/// Every change to an item, from here or elsewhere, ends up in `put_sealed`.
 fn put(tx: &Transaction, session: &Session, c: &Contents, waiting: bool, fresh: bool) -> Result<(), Error> {
     let record = c.seal(&session.account.0, &session.master);
     if record.sealed.0.len() > MAX_SEALED {
         return Err(Error::Local("an item is too large to sync".into()));
     }
-    put_sealed(tx, c, &record, waiting, fresh)
+    put_sealed(tx, session, c, &record, waiting, fresh)
 }
 
-fn put_sealed(tx: &Transaction, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
+fn put_sealed(tx: &Transaction, session: &Session, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
+    if c.deleted && c.key.kind == "profile" {
+        empty(tx, session, &c.key.name)?;
+    }
     tx.execute(
         "INSERT OR REPLACE INTO items(id, kind, profile, time, gone, waiting, fresh, sealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         params![record.id.0, c.key.kind, c.key.profile, c.time, c.deleted, waiting, fresh, record.sealed.0],
     )?;
+    Ok(())
+}
+
+/// A deleted profile takes along what's in it (5.3). Nobody shows that any more.
+fn empty(tx: &Transaction, session: &Session, profile: &str) -> Result<(), Error> {
+    tx.execute("DELETE FROM items WHERE profile = ? AND time = 0", [profile])?; // the account may not even have it
+    tx.execute("UPDATE items SET fresh = 0 WHERE profile = ? AND fresh", [profile])?;
+    let mut rows = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone")?;
+    let rows: Vec<([u8; 16], String, Vec<u8>)> = rows.query_map([profile], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    for (id, kind, sealed) in rows {
+        let record = Record { id: Bytes(id), days: days(&kind), format: FORMAT, sealed: Blob(sealed) };
+        if let Ok(c) = Contents::open(&record, &session.account.0, &session.master) {
+            put(tx, session, &gone_with_profile(&c), true, false)?;
+        }
+    }
     Ok(())
 }
 

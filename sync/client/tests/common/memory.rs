@@ -36,6 +36,7 @@ pub type Log = Vec<(u64, i64, Vec<Record>)>;
 pub struct Store {
     pub id: Bytes<16>,
     pub key: u32,
+    pub since: i64,
     pub last: u64,
     pub log: Log,
 }
@@ -68,7 +69,7 @@ impl Server {
             .map(|(n, at, records)| json!({"n": n, "at": at, "records": records.iter().filter(|r| alive(r, *at)).collect::<Vec<_>>()}))
             .collect();
         let more = new.len() > 3;
-        json!({"store": store.id, "key": store.key, "last": store.last, "now": self.now, "more": more, "uploads": new[..new.len().min(3)]})
+        json!({"store": store.id, "key": store.key, "since": store.since, "last": store.last, "now": self.now, "more": more, "uploads": new[..new.len().min(3)]})
     }
 
     pub fn upload(&mut self, body: &Value) -> Value {
@@ -99,7 +100,7 @@ impl Server {
         let to: Bytes<16> = serde_json::from_value(body["to"].clone()).unwrap();
         let new = self.next.remove(&to).unwrap();
         assert_eq!(body["last"], new.last);
-        self.store = new;
+        self.store = Store { since: self.now, ..new };
         self.next.clear();
         json!({})
     }
@@ -140,7 +141,7 @@ impl Transport for Net {
             (_, "/v1/records") => s.upload(&body),
             (_, "/v1/stores") => {
                 let id = Bytes(random());
-                s.next.insert(id, Store { id, key: body["key"].as_u64().unwrap() as u32, last: 0, log: Vec::new() });
+                s.next.insert(id, Store { id, key: body["key"].as_u64().unwrap() as u32, since: s.now, last: 0, log: Vec::new() });
                 json!({"store": id})
             }
             (_, "/v1/stores/switch") => s.switch(&body),
@@ -155,7 +156,7 @@ impl Transport for Net {
 
 impl Net {
     pub fn new(key: u32, seed: u64) -> Self {
-        let store = Store { id: Bytes(random()), key, last: 0, log: Vec::new() };
+        let store = Store { id: Bytes(random()), key, since: START, last: 0, log: Vec::new() };
         Net(RefCell::new(Server { now: START, store, next: HashMap::new(), late: Vec::new(), faults: true, dice: Dice(seed), overwritten: false }))
     }
 }

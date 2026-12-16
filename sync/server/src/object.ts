@@ -5,6 +5,7 @@ import type { AddressObject } from "./address-object.ts";
 import type { Db } from "./db.ts";
 import { cloudflareMailer, type Mailer } from "./mail.ts";
 import { Secrets } from "./secrets.ts";
+import type { Stopped } from "./versions.ts";
 
 export interface Env {
   ACCOUNTS: DurableObjectNamespace<AccountObject>;
@@ -15,6 +16,8 @@ export interface Env {
   /** Which secret that must be. It isn't secret itself. */
   SECRET_CHECK: string;
   EMAIL_FROM: string;
+  /** Versions that can't sync any more, because they damage data. */
+  STOPPED_VERSIONS: Stopped[];
   /** How much an account's store can hold. */
   STORE_LIMIT_MB: number;
   /** Answers that could show whether an address has an account take at least this long. */

@@ -189,7 +189,7 @@ test("removed and unused stores go away in steps", () => {
   const next = stores.make(1, "mac", now);
   fill(next);
   assert.equal(stores.due(now), now + DAY);
-  stores.switchTo(stores.checkSwitch(first.id, 30, next.id, 30, "mac", now));
+  stores.switchTo(stores.checkSwitch(first.id, 30, next.id, 30, "mac", now), now);
   let steps = 0;
   for (; (stores.due(now) ?? Infinity) <= now; steps++) db.transaction(() => stores.tidy(now));
   assert.ok(steps > 10);

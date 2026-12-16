@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { Secrets } from "../src/secrets.ts";
+import type { Stopped } from "../src/versions.ts";
 
 export interface Answer { status: number; body: any; headers: Headers }
 export interface Hooks { (name: string, input: object): Promise<any> }
@@ -28,7 +29,7 @@ class Collector extends Log {
 }
 
 /** `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
-export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string }
+export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string; stopped?: Stopped[] }
 
 /** The server to test: the one at SYNC_SERVER if that's set. */
 export async function findServer(): Promise<TestServer> {
@@ -61,7 +62,7 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
       ratelimits: { NETWORK_LIMIT: { namespace_id: "1", simple: { limit: options.networkLimit ?? 1_000_000, period: 60 } } },
       bindings: {
         SERVER_SECRET: secret, SECRET_CHECK: options.secretCheck ?? (secret.length < 32 ? "" : new Secrets(secret).check()), EMAIL_FROM: "sync@example.com",
-        STORE_LIMIT_MB: options.storeLimit ?? 500, EVEN_ANSWER_MS: options.evenAnswer ?? 0,
+        STOPPED_VERSIONS: options.stopped ?? [], STORE_LIMIT_MB: options.storeLimit ?? 500, EVEN_ANSWER_MS: options.evenAnswer ?? 0,
       },
     }],
   }));

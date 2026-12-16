@@ -4,12 +4,14 @@ import type { Letter, Mailer } from "../src/mail.ts";
 import type { Env } from "../src/object.ts";
 import type { Upload } from "../src/store.ts";
 import { Secrets } from "../src/secrets.ts";
+import type { Stopped } from "../src/versions.ts";
 import server, { AccountObject as Account, AddressObject as Address } from "../src/worker.ts";
 
 // Miniflare runs the Worker and its objects in one isolate, so they share these.
 let ahead = 0;
 let mailBroken = false;
 let crashIn = 0;
+let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
 
 const now = () => Date.now() + ahead;
@@ -96,6 +98,7 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
     case "clock": return (ahead = input.ahead);
     case "break-mail": return (mailBroken = input.broken);
     case "crash": return (crashIn = input.in);
+    case "stop": return (stopped = input.versions);
     case "alarm": return account().runAlarm();
     case "address-alarm": return address().cleanUp();
     case "inspect": return account().inspect();
@@ -109,7 +112,7 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (!pathname.startsWith("/test/")) return server.fetch(request, env);
+    if (!pathname.startsWith("/test/")) return server.fetch(request, { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS });
     return Response.json((await hook(pathname.slice(6), await request.json(), env)) ?? null);
   },
 } satisfies ExportedHandler<Env>;

@@ -2,6 +2,7 @@
 import { bearer, credential, maybeBearer, network, readBody, respond, socketCredential } from "./http.ts";
 import { report, type Env } from "./object.ts";
 import { Secrets } from "./secrets.ts";
+import { appOf, checkVersion } from "./versions.ts";
 import {
   Refusal, badRequest, bytes, bytesLength, code, email, newDevice, newPassword, newRecovery, oldKeys, proofs, records, slowDown, taken, whole,
   wrongProof, type Fields, type Reply,
@@ -13,6 +14,8 @@ export { AddressObject } from "./address-object.ts";
 interface Call { env: Env; request: Request; url: URL; body: Fields }
 type Handler = (call: Call) => Promise<Reply>;
 
+/** What a stopped version can't do any more. Its person can still sign in, sign devices out and erase the account. */
+const SYNCING = ["GET /v1/records", "POST /v1/records", "POST /v1/stores", "POST /v1/stores/switch"];
 const NETWORK_WAIT = 60;
 const MAX_NUMBER = Number.MAX_SAFE_INTEGER;
 
@@ -236,6 +239,8 @@ export default {
       }
       const handler = calls[name];
       if (!handler) throw badRequest("There is no such call.", 404);
+      const app = appOf(request);
+      if (SYNCING.includes(name)) checkVersion(app, env.STOPPED_VERSIONS);
       const body = request.method === "POST" ? await readBody(request) : {};
       return respond(await handler({ env, request, url, body }));
     } catch (error) {

@@ -268,7 +268,8 @@ describe("a restored store", () => {
     const account = await client.signUp();
     const phone = await account.addDevice();
     ok(await account.upload(0, [record()]));
-    const { uploads } = ok(await account.download());
+    const before = ok(await account.download());
+    const { uploads } = before;
     ok(await account.upload(1, [record()]));
     ok(await account.as(account.device, "POST", "/v1/devices/sign-out", { devices: [phone.id], proofs: { password: account.password.login } }));
     const { closed } = await openSocket(account);
@@ -278,6 +279,8 @@ describe("a restored store", () => {
     assert.deepEqual((await inspect(account)).facts, facts);
     const restored = ok(await account.download());
     assert.notEqual(restored.store, account.store);
+    // Nobody can go back to before this, because the numbers and times are those of another store.
+    assert.ok(restored.since > before.since && restored.since >= uploads.at(-1).at);
     assert.deepEqual([restored.last, restored.uploads], [1, uploads]);
     fails(await account.download(0, { store: account.store }), "store_changed");
     fails(await account.upload(2, [record()]), "store_changed");
@@ -397,19 +400,50 @@ describe("a server of its own", { concurrency: true }, () => {
       }));
     }));
 
+  test("can stop a version of an app, which then only manages the account", () =>
+    using({ stopped: [{ app: "Tangent", from: "1.2.0", before: "1.10.1" }, { app: "Other", before: "0.0.2" }] }, async (client) => {
+      const account = await client.signUp();
+      const call = (app: string, method: string, path: string, body?: object) =>
+        client.send(method, path, body, { ...account.headers(), "sync-app": app });
+      const read = (app: string) => call(app, "GET", "/v1/records?after=0");
+      for (const app of ["Tangent/1.2.0", "Tangent/1.3.7", "Tangent/1.9.99", "Tangent/1.10.0", "tangent/1.3.0", "Other/0.0.1"]) fails(await read(app), "update_needed");
+      for (const app of ["Tangent/1.1.99", "Tangent/1.10.1", "Tangent/1.11.0", "Tangent/2.0.0", "Tangents/1.3.0", "Other/0.0.2", "New/1.3.0"]) ok(await read(app));
+      for (const app of ["", "Tangent", "Tangent/1.2", "Tangent/1.2.0 beta", "Tangent/one"]) fails(await read(app), "bad_request");
+
+      const old = "Tangent/1.3.0";
+      const upload = { store: account.store, key: 1, after: 0, records: [record()] };
+      const rotate = { from: account.store, to: bytes(16), after: 0, last: 0 };
+      for (const [path, body] of [["/v1/records", upload], ["/v1/stores", { key: 1 }], ["/v1/stores/switch", rotate]] as const)
+        fails(await call(old, "POST", path, body), "update_needed");
+      assert.deepEqual(ok(await read("Tangent/2.0.0")).uploads, []);
+
+      const phone = newDevice();
+      const proofs = { password: account.password.login, recovery: account.recovery.login };
+      ok(await call(old, "GET", "/v1/account"));
+      ok(await call(old, "POST", "/v1/sign-in", { email: account.email, proofs, device: phone }));
+      ok(await call(old, "POST", "/v1/devices/sign-out", { devices: [phone.id], proofs: { password: proofs.password } }));
+      ok(await call(old, "POST", "/v1/account/erase", { proofs }));
+    }));
+
+  test("with a wrong entry about versions doesn't look as if it worked", () =>
+    using({ stopped: [{ app: "Tangent", before: "1,2,0" as "1.2.0" }] }, async (client) => {
+      const account = await client.signUp();
+      assert.equal((await client.send("GET", "/v1/records?after=0", undefined, { ...account.headers(), "sync-app": "Tangent/1.0.0" })).status, 503);
+    }));
+
   for (const [what, options] of Object.entries({
     "without a proper secret": { secret: "too short" },
     "with another secret than the configuration says": { secretCheck: new Secrets("the secret that the accounts were made with").check() },
     "if the configuration doesn't say which secret": { secretCheck: "" },
   }))
     test(`${what} does nothing`, () =>
-      using(options, async (client, { url }) => {
+      using(options, async (client) => {
         for (const path of ["/v1/codes", "/v1/salts"]) {
           const { status, body } = await client.post(path, { email: newEmail(), for: "sign-up" });
           assert.deepEqual([status, body.error], [503, "unavailable"]);
         }
         const authorization = `Bearer ${[bytes(16), bytes(16), bytes(32)].join(".")}`;
-        assert.equal((await fetch(`${url}/v1/account`, { headers: { authorization } })).status, 503);
+        assert.equal((await client.send("GET", "/v1/account", undefined, { authorization })).status, 503);
       }));
 });
 

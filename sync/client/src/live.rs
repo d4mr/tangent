@@ -42,8 +42,10 @@ pub enum State {
     SignedOut,
     /// Ask the person, then call [`Live::confirm_deletes`].
     AskAboutDeletes { kind: String, deleting: i64, left: i64 },
-    /// Some data was written by a newer version of the app.
+    /// Some data was written by a newer version of the app. Everything else syncs.
     UpdateNeeded,
+    /// This version of the app can't sync any more. Ask for an update. What changes meanwhile is sent after it.
+    Stopped,
     Full,
     Trouble(String),
 }
@@ -313,7 +315,7 @@ impl Running {
 
     fn step(&mut self) {
         (self.due, self.not_before) = (None, None);
-        if self.engine.waiting().is_ok_and(|n| n > 0) {
+        if self.state != Some(State::Stopped) && self.engine.waiting().is_ok_and(|n| n > 0) {
             self.set_state(State::Syncing);
         }
         let host = self.host.clone();
@@ -330,6 +332,13 @@ impl Running {
             Err(Error::SignedOut) => {
                 (self.signed_out, self.socket) = (true, None);
                 return self.set_state(State::SignedOut);
+            }
+            Err(Error::Stopped) => {
+                self.socket = None;
+                self.set_state(State::Stopped);
+                // It asks again now and then, in case the server changes its mind.
+                self.not_before = Some(Instant::now() + self.pace.look);
+                return self.sync_within(self.pace.look);
             }
             Err(why) => {
                 self.failures += 1;

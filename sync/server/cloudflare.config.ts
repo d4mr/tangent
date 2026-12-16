@@ -1,5 +1,6 @@
 import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+import type { Stopped } from "./src/versions.ts";
 
 // No account, address or secret belongs in this file. README.md says where they go.
 const name = "tangent-sync-server";
@@ -25,6 +26,8 @@ export default defineConfig({
       // `npm run secret` prints it. Nothing works with any other secret.
       SECRET_CHECK: bindings.text(""),
       EMAIL_FROM: bindings.text("sync@example.com"),
+      // For emergencies. README.md says how.
+      STOPPED_VERSIONS: bindings.json<Stopped[]>([]),
       STORE_LIMIT_MB: bindings.json(500),
       EVEN_ANSWER_MS: bindings.json(700),
     },

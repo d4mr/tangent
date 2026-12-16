@@ -120,7 +120,8 @@ fn history(seed: u64) -> Result<(), String> {
             885..910 => backup = Some(net.0.borrow().store.clone()),
             910..916 => {
                 if let Some(old) = &backup {
-                    net.0.borrow_mut().store = Store { id: Bytes(random()), ..Store::clone(old) };
+                    let mut server = net.0.borrow_mut();
+                    server.store = Store { id: Bytes(random()), since: server.now, ..Store::clone(old) };
                 }
             }
             916..930 => net.0.borrow_mut().merge(),

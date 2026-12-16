@@ -267,9 +267,10 @@ struct Browser {
     running: BTreeSet<(String, Type)>,
     on: bool,
     joining: bool,
-    next_folder: usize,
     /// A version that only knows the setting `s0`.
     old: bool,
+    /// The account's names of the profiles and spaces that the person deleted here.
+    deleted: Vec<String>,
 }
 
 impl Browser {
@@ -278,10 +279,10 @@ impl Browser {
         let bridge = Bridge::open(&mut engine, &session.device.id.text(), "1").unwrap();
         let mut b = Browser {
             engine: Some(engine), bridge, session, spaces: Vec::new(), names: Vec::new(), profiles: BTreeMap::new(), stored: BTreeMap::new(),
-            confirm: Vec::new(), running: BTreeSet::new(), on: false, joining: false, next_folder: 0, old: false,
+            confirm: Vec::new(), running: BTreeSet::new(), on: false, joining: false, old: false, deleted: Vec::new(),
         };
-        b.new_profile("Default", "Personal");
-        b.spaces.push((new_id(), "Home".into(), "Default".into()));
+        let first = b.new_profile("Personal");
+        b.spaces.push((new_id(), "Home".into(), first));
         b
     }
 
@@ -289,15 +290,16 @@ impl Browser {
         self.session.device.id.text()
     }
 
-    fn new_profile(&mut self, folder: &str, title: &str) {
-        self.names.push((folder.into(), title.into()));
-        self.profiles.insert(folder.into(), Profile::default());
-        self.stored.insert(folder.into(), Profile::default());
+    fn new_profile(&mut self, title: &str) -> String {
+        let id = new_id();
+        self.add_profile(&id, title);
+        id
     }
 
-    fn free_folder(&mut self) -> String {
-        self.next_folder += 1;
-        format!("Profile {}", self.next_folder)
+    fn add_profile(&mut self, id: &str, title: &str) {
+        self.names.push((id.into(), title.into()));
+        self.profiles.insert(id.into(), Profile::default());
+        self.stored.insert(id.into(), Profile::default());
     }
 
     fn store(&mut self) {
@@ -474,16 +476,14 @@ impl Browser {
 
     fn take_profiles(&mut self, risk: &mut impl FnMut() -> Result<(), Crash>) -> Result<(), Crash> {
         for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "profile").unwrap() {
-            let local = given.local.clone().unwrap_or_else(|| self.free_folder());
+            let local = given.local.clone().unwrap_or(given.name.clone());
             match &given.value {
                 Some(value) => {
                     let title = value["title"].as_str().unwrap_or("").to_string();
                     if let Some(p) = self.names.iter_mut().find(|p| p.0 == local) {
                         p.1 = title;
                     } else {
-                        self.bridge.taken(self.engine.as_mut().unwrap(), "", "profile", &given.name, &local, None).unwrap();
-                        risk()?; // It's known by a name that no folder has, and then it looks deleted.
-                        self.new_profile(&local, &title);
+                        self.add_profile(&local, &title);
                     }
                 }
                 None => self.drop_profile(&local),
@@ -496,12 +496,15 @@ impl Browser {
         Ok(())
     }
 
-    /// Its spaces move to the first of the others.
+    /// Its spaces move to the first of the others. If it's the last one, that's a new one.
     fn drop_profile(&mut self, local: &str) {
-        self.running.retain(|r| r.0 != local);
-        if self.names.len() == 1 {
-            return; // Two devices deleted one each. This one stays and will be new to the account.
+        if !self.profiles.contains_key(local) {
+            return;
         }
+        if self.names.len() == 1 {
+            self.new_profile("Personal");
+        }
+        self.running.retain(|r| r.0 != local);
         self.names.retain(|p| p.0 != local);
         let moving: Vec<String> = self.spaces.iter().filter(|s| s.2 == local).map(|s| s.0.clone()).collect();
         for space in moving {
@@ -711,7 +714,7 @@ impl Browser {
                 (_, Some(i)) => {
                     let id = self.spaces[i].0.clone();
                     self.drop_space(&id);
-                    self.bridge.removed(self.engine.as_mut().unwrap(), "", "space", &id, now).unwrap();
+                    self.removed("space", &id, now);
                 }
             },
             18 => {
@@ -730,16 +733,20 @@ impl Browser {
             }
             _ => match dice.roll(4) {
                 0 | 1 if folders.len() < 4 => {
-                    let folder = self.free_folder();
-                    self.new_profile(&folder, &format!("P{}", dice.roll(3)));
+                    self.new_profile(&format!("P{}", dice.roll(3)));
                 }
-                2 if folders.len() > 1 => {
+                2 => {
                     self.drop_profile(&of);
-                    self.bridge.removed(self.engine.as_mut().unwrap(), "", "profile", &of, now).unwrap();
+                    self.removed("profile", &of, now);
                 }
                 _ => self.names.iter_mut().find(|p| p.0 == of).unwrap().1 = text,
             },
         }
+    }
+
+    fn removed(&mut self, part: &str, local: &str, now: i64) {
+        self.deleted.extend(self.bridge.shared(self.engine.as_ref().unwrap(), part, local).unwrap());
+        self.bridge.removed(self.engine.as_mut().unwrap(), "", part, local, now).unwrap();
     }
 
     fn trace(&self) -> String {
@@ -886,6 +893,10 @@ eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
     }
     let same = |browsers: &[Browser], what: &str| {
         let view = browsers[0].view();
+        let shown = view.to_string();
+        if let Some(back) = browsers.iter().flat_map(|b| &b.deleted).find(|d| shown.contains(*d)) {
+            return Err(format!("{back} was deleted and is back"));
+        }
         let other = browsers[1..].iter().find_map(|b| difference(&view, &b.view(), String::new()));
         other.map_or(Ok(view), |d| Err(format!("{what}: {d}")))
     };
@@ -927,7 +938,9 @@ fn browsers_agree() {
         for t in 0..6 {
             let failed = &failed;
             all.spawn(move || {
-                for seed in (first..first + runs).filter(|s| s % 6 == t) {
+                // The first ones once failed: a profile deleted while another device moved a space into it, renamed it or brought it back.
+                let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| first == 0);
+                for seed in again.chain(first..first + runs).filter(|s| s % 6 == t) {
                     let why = match std::panic::catch_unwind(|| history(seed)) {
                         Ok(Ok(())) => continue,
                         Ok(Err(why)) => why,

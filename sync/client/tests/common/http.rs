@@ -103,6 +103,12 @@ impl Server {
 
 impl Transport for Server {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        self.call_as("Test/1.0.0", method, path, credential, body)
+    }
+}
+
+impl Server {
+    pub fn call_as(&self, app: &str, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
         let lost = |percent| self.faults.lock().unwrap().as_mut().is_some_and(|d| d.chance(percent));
         if lost(4.0) {
             return Err(NoAnswer);
@@ -110,8 +116,8 @@ impl Transport for Server {
         let url = format!("{}{path}", self.url);
         let auth = credential.map(|c| format!("Bearer {c}"));
         let sent = match method {
-            "GET" => auth.iter().fold(self.http.get(url), |r, a| r.header("Authorization", a)).call(),
-            _ => auth.iter().fold(self.http.post(url), |r, a| r.header("Authorization", a)).content_type("application/json").send(body.unwrap_or(b"{}")),
+            "GET" => auth.iter().fold(self.http.get(url).header("Sync-App", app), |r, a| r.header("Authorization", a)).call(),
+            _ => auth.iter().fold(self.http.post(url).header("Sync-App", app), |r, a| r.header("Authorization", a)).content_type("application/json").send(body.unwrap_or(b"{}")),
         };
         let mut answer = sent.map_err(|_| NoAnswer)?;
         let body = answer.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|_| NoAnswer)?;

@@ -204,7 +204,8 @@ mod tests {
     fn everything_about_an_item_survives() {
         let link = json!({"type": "link", "title": "Ä title", "url": "https://a.example/", "icon": "phosphor:cat", "favicon": "iVBORw0", "added": 1_765_843_200_000_i64});
         let split = json!({"type": "folder", "title": "", "split": "side-by-side", "share": 3333, "added": 5});
-        for value in [link, split, json!({"type": "folder", "title": ".."}), json!({"type": "folder", "split": "stacked"})] {
+        let stacked = json!({"type": "folder", "split": "stacked"});
+        for value in [link, split, stacked, json!({"type": "folder", "title": ".."})] {
             let mut sent = item(value);
             sent.tab = Some("a tab".into());
             let got = back(&sent);

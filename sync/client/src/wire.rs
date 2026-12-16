@@ -77,6 +77,8 @@ pub struct Record {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Upload {
     pub n: u64,
+    /// When the server stored it.
+    pub at: i64,
     pub records: Vec<Record>,
 }
 
@@ -84,6 +86,8 @@ pub struct Upload {
 pub struct Page {
     pub store: Bytes<16>,
     pub key: u32,
+    /// When this store became the current one. What was before it can't be brought back.
+    pub since: i64,
     pub last: u64,
     pub now: i64,
     pub more: bool,
@@ -97,6 +101,9 @@ pub struct Answer {
 }
 
 /// The network. `Err` means no answer arrived, so the call may or may not have happened.
+///
+/// Every call has the header `Sync-App` with the app's name and version, such as `Tangent/1.2.0`, and `Authorization: Bearer <credential>` if there
+/// is one.
 pub trait Transport {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer>;
 }
@@ -110,6 +117,8 @@ pub enum Error {
     Later(Option<u64>),
     /// This device was signed out. Ask for the password and keep everything.
     SignedOut,
+    /// The server doesn't let this version of the app sync any more (9.4). Ask for an update and keep everything.
+    Stopped,
     /// Something the person typed is wrong.
     WrongProof,
     /// The password is right. A code was sent to the account's address.
@@ -151,6 +160,7 @@ pub fn call<T: DeserializeOwned>(
     Err(match (answer.status, refusal["error"].as_str().unwrap_or("")) {
         (401, _) => Error::SignedOut,
         (403, "code_needed") => Error::CodeNeeded,
+        (403, "update_needed") => Error::Stopped,
         (403, "must_wait") => Error::MustWait(refusal["until"].as_i64().unwrap_or(0)),
         (403, _) => Error::WrongProof,
         (409, "behind") => Error::Behind,

@@ -452,9 +452,10 @@ describe("records", () => {
     const second = [{ ...record(), extra: "dropped" }];
     assert.equal(ok(await account.upload(1, second)).n, 2);
     const all = ok(await account.download());
+    assert.ok(all.since > 0 && all.since <= now);
     const { extra: _, ...stored } = second[0]!;
     assert.deepEqual({ ...all, now: 0 }, {
-      store: account.store, key: 1, last: 2, now: 0, more: false,
+      store: account.store, key: 1, since: all.since, last: 2, now: 0, more: false,
       uploads: [{ n: 1, at: now, records: first }, { n: 2, at: all.uploads[1].at, records: [stored] }],
     });
     assert.deepEqual(ok(await account.download(1, { store: account.store })).uploads, [all.uploads[1]]);
@@ -521,7 +522,7 @@ describe("records", () => {
     ok(await post(body(1024 * 1024)));
     // Without a length in advance the server has to count.
     const stream = new Blob([body(1024 * 1024 + 1)]).stream();
-    const response = await fetch(`${server.url}/v1/records`, { method: "POST", headers: account.headers(), body: stream, duplex: "half" } as RequestInit);
+    const response = await fetch(`${server.url}/v1/records`, { method: "POST", headers: { "sync-app": "Test/1.0.0", ...account.headers() }, body: stream, duplex: "half" } as RequestInit);
     assert.equal(response.status, 413);
     assert.equal(((await response.json()) as any).error, "too_large");
   });

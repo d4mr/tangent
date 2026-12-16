@@ -1,0 +1,267 @@
+//! Going back to earlier moments, after random histories of two devices.
+//!     RUNS=10000 cargo test --release --test history
+//!     SEED=7 cargo test --release --test history      repeats one history
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+
+use common::{DAY, Dice, HOUR, Net};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tangent_sync::crypto::{Master, random};
+use tangent_sync::history::{History, together};
+use tangent_sync::wire::Bytes;
+use tangent_sync::{Choice, Device, Engine, Error, Key, Progress, Session};
+
+const KINDS: [&str; 5] = ["profile", "space", "item", "password", "visit"];
+type State = BTreeMap<Key, Value>;
+
+fn session(number: u32) -> Session {
+    serde_json::from_value(json!({
+        "account": Bytes::<16>(random()), "device": Device::new("Mac"), "master": Master::new(number), "old": [],
+    }))
+    .unwrap()
+}
+
+/// What doesn't end by itself.
+fn state(e: &Engine) -> State {
+    let lists = KINDS[..4].iter().flat_map(|k| ["", "p"].into_iter().flat_map(|p| e.list(k, p).unwrap()));
+    lists.map(|c| (c.key, c.value.unwrap())).collect()
+}
+
+fn sync(e: &mut Engine, net: &Net) {
+    for _ in 0..1000 {
+        if matches!(e.sync(net, true, &|| net.0.borrow().now), Ok(Progress::Idle)) {
+            return;
+        }
+    }
+    panic!("it never finishes");
+}
+
+fn one(seed: u64) -> Result<(), String> {
+    let mut dice = Dice(seed);
+    let net = Net::new(1, seed + 1_000_000);
+    let first = session(1);
+    let open = |s: &Session| {
+        let choice = Choice { kinds: KINDS.map(String::from).into(), ..Default::default() };
+        Engine::open(Connection::open_in_memory().unwrap(), s.clone(), choice).unwrap()
+    };
+    let mut macs = [open(&first), open(&first)];
+    macs[0].edit(Key::new("profile", "", "kept"), json!({"n": 0}), net.0.borrow().now).unwrap(); // there's always one
+    macs.iter_mut().for_each(|e| sync(e, &net));
+    let mut moments: Vec<(i64, State)> = Vec::new();
+    for step in 0..60 {
+        let most = if dice.chance(30.0) { 3 * DAY } else { HOUR };
+        net.0.borrow_mut().now += 1 + dice.roll(most as usize) as i64;
+        let (who, now) = (dice.roll(2), net.0.borrow().now);
+        for _ in 0..dice.roll(6) {
+            let kind = KINDS[dice.roll(KINDS.len())];
+            let key = Key::new(kind, if matches!(kind, "password" | "visit") { "p" } else { "" }, &dice.roll(5).to_string());
+            let parent = ["space:", "item:"][dice.roll(2)].to_string() + &dice.roll(5).to_string();
+            let value = json!({"n": step, "parent": parent, "profile": dice.roll(5).to_string()});
+            if dice.chance(35.0) { macs[who].delete(key, now).unwrap() } else { macs[who].edit(key, value, now).unwrap() }
+        }
+        if dice.chance(20.0) {
+            net.0.borrow_mut().merge();
+        }
+        if dice.chance(2.0) {
+            sync(&mut macs[who], &net);
+            if let Ok(next) = macs[who].replace_master_key(&net, &|| now, |_| json!({})) {
+                macs = [open(&next), open(&next)];
+                macs.iter_mut().for_each(|e| sync(e, &net));
+            } else if net.0.borrow().store.key != macs[who].session().master.number {
+                return Ok(()); // It switched, but the answer got lost. The password opens the new key, which this test doesn't have.
+            }
+        }
+        if dice.chance(80.0) {
+            sync(&mut macs[who], &net);
+            moments.push((now, state(&macs[who])));
+        }
+    }
+    net.0.borrow_mut().now += 1;
+    (0..3).for_each(|i| sync(&mut macs[i % 2], &net));
+    let now = net.0.borrow().now;
+    let history = loop {
+        match History::read(&net, macs[0].session()) {
+            Ok(history) => break history,
+            Err(Error::Later(_)) => {}
+            Err(why) => return Err(format!("{why:?}")),
+        }
+    };
+    if history.since() < now - 30 * DAY || history.since() > now {
+        return Err("it goes back too far, or not at all".into());
+    }
+    if history.moments().iter().any(|m| m.at <= history.since() || m.at > now || m.changed + m.deleted == 0) {
+        return Err("a moment when nothing happened".into());
+    }
+
+    for (at, then) in &moments {
+        let found = macs[0].compare(&history, *at);
+        if *at < history.since() {
+            found.err().ok_or("it went back further than it can")?;
+            continue;
+        }
+        let (found, current) = (found.unwrap(), state(&macs[0]));
+        for d in &found {
+            if (d.then.as_ref(), d.now.as_ref()) != (then.get(&d.key), current.get(&d.key)) || d.then == d.now {
+                return Err(format!("{at}: {d:?} isn't a difference"));
+            }
+        }
+        let different = then.iter().filter(|(k, v)| current.get(k) != Some(v)).count() + current.keys().filter(|k| !then.contains_key(k)).count();
+        if found.len() != different {
+            return Err(format!("{at}: {} of {different} differences", found.len()));
+        }
+    }
+
+    // Back to one of them: all of it, or a part with what belongs to it.
+    let possible: Vec<_> = moments.iter().filter(|(at, _)| *at >= history.since()).collect();
+    if possible.is_empty() {
+        return Ok(());
+    }
+    let (at, then) = possible[dice.roll(possible.len())];
+    let found = macs[0].compare(&history, *at).unwrap();
+    let all = dice.chance(50.0);
+    let chosen: Vec<Key> = found.iter().filter(|_| all || dice.chance(30.0)).map(|d| d.key.clone()).collect();
+    let back = together(&found, &chosen);
+    if back.iter().any(|(key, value)| value.as_ref() != then.get(key)) {
+        return Err("something comes back as something else".into());
+    }
+    if chosen.iter().any(|k| !back.iter().any(|(b, _)| b == k)) {
+        return Err("something that was chosen is missing".into());
+    }
+
+    // Deleted profiles and spaces get new IDs, and what was in a deleted profile is in the new one, or else in the first.
+    let mut expected = state(&macs[0]);
+    let deleted = |kind: &str, name: &str| macs[0].get(&Key::new(kind, "", name)).unwrap().is_some_and(|c| c.deleted);
+    let first = expected.keys().find(|k| k.kind == "profile").unwrap().name.clone();
+    let was_deleted: Vec<bool> = back.iter().map(|(key, _)| deleted(&key.kind, &key.name)).collect();
+    let dead: Vec<String> = (0..5).map(|n| n.to_string()).filter(|n| deleted("profile", n)).collect();
+    let names = macs[0].put_back(back.clone(), now).unwrap();
+    let mut new: HashMap<Key, String> = HashMap::new();
+    for (((key, value), name), was_deleted) in back.iter().zip(&names).zip(was_deleted) {
+        let comes_back = value.is_some() && was_deleted && matches!(key.kind.as_str(), "profile" | "space");
+        if comes_back == (key.name == name.name) {
+            return Err(format!("{key:?} is now {name:?}"));
+        }
+        new.insert(key.clone(), name.name.clone());
+    }
+    for ((key, value), name) in back.iter().zip(&names) {
+        let Some(mut value) = value.clone() else {
+            expected.remove(key);
+            continue;
+        };
+        if matches!(key.kind.as_str(), "space" | "item") {
+            let profile = value["profile"].as_str().unwrap().to_string();
+            let home = if dead.contains(&profile) { new.get(&Key::new("profile", "", &profile)).unwrap_or(&first) } else { &profile };
+            value["profile"] = json!(home);
+            if let Some(space) = value["parent"].as_str().unwrap().strip_prefix("space:").and_then(|s| new.get(&Key::new("space", "", s))) {
+                value["parent"] = json!(format!("space:{space}"));
+            }
+        }
+        expected.insert(name.clone(), value);
+    }
+    let numbers = |state: &State| {
+        let mut all: Vec<String> = state.iter().map(|(key, value)| format!("{} {}", key.kind, value["n"])).collect();
+        all.sort();
+        all
+    };
+    if all && numbers(&expected) != numbers(then) {
+        return Err("not everything is back".into());
+    }
+    let arrived: Vec<Key> = ["", "p"].iter().flat_map(|p| macs[0].arrived(&KINDS, p).unwrap()).map(|c| c.key).collect();
+    if names.iter().any(|key| !arrived.contains(key)) {
+        return Err("the browser isn't told".into());
+    }
+    macs.iter_mut().for_each(|e| sync(e, &net));
+    if macs.iter().any(|e| state(e) != expected) {
+        return Err(format!("going back to {at} doesn't reach every device"));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_moment_can_be_brought_back() {
+    let number = |name| std::env::var(name).ok().and_then(|r| r.parse::<u64>().ok());
+    let seeds = number("SEED").map_or(0..number("RUNS").unwrap_or(1000), |s| s..s + 1);
+    let (mut wrong, count) = (0, seeds.end - seeds.start);
+    for seed in seeds {
+        if let Err(why) = one(seed) {
+            wrong += 1;
+            if wrong <= 5 {
+                println!("{seed}: {why}");
+            }
+        }
+    }
+    assert_eq!(wrong, 0, "of {count} histories");
+}
+
+/// Two devices with the same account, and the time.
+fn two() -> ([Engine; 2], Net) {
+    let (session, net) = (session(1), Net::new(1, 0));
+    net.0.borrow_mut().faults = false;
+    let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), Choice { kinds: KINDS.map(String::from).into(), ..Default::default() }).unwrap();
+    let mut macs = [open(), open()];
+    let now = net.0.borrow().now;
+    macs[0].edit(Key::new("profile", "", "first"), json!({"title": "First"}), now).unwrap();
+    macs[0].edit(Key::new("profile", "", "gone"), json!({"title": "Gone"}), now).unwrap();
+    macs.iter_mut().for_each(|e| sync(e, &net));
+    net.0.borrow_mut().now += HOUR;
+    (macs, net)
+}
+
+#[test]
+fn what_was_added_to_a_deleted_profile_can_be_kept() {
+    let ([mut a, mut b], net) = two();
+    let (now, password) = (net.0.borrow().now, |profile: &str| Key::new("password", profile, "site"));
+    a.delete(Key::new("profile", "", "gone"), now).unwrap();
+    sync(&mut a, &net);
+    b.edit(password("gone"), json!({"password": "x"}), now + 1).unwrap();
+    sync(&mut b, &net);
+    assert!(b.list("password", "gone").unwrap().is_empty());
+    b.edit(password("gone"), json!({"password": "y"}), now + 2).unwrap();
+    assert!(b.get(&password("gone")).unwrap().unwrap().deleted, "nothing new gets into it");
+
+    let lost: Vec<_> = b.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
+    assert_eq!(lost, [(password("gone"), Some(json!({"password": "x"})))]);
+    assert_eq!(b.put_back(lost, now + 3).unwrap(), [password("first")]);
+    assert!(b.lost_edits().unwrap().is_empty());
+    [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
+    assert_eq!(a.get(&password("first")).unwrap().unwrap().value, Some(json!({"password": "x"})));
+}
+
+#[test]
+fn a_device_that_still_has_a_deleted_profile_joins_with_a_new_one() {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    a.edit(Key::new("profile", "", "second"), json!({"title": "Second"}), now).unwrap(); // with only one, that would be the same as theirs
+    a.edit(Key::new("space", "", "space"), json!({"title": "Space", "profile": "gone"}), now).unwrap();
+    a.delete(Key::new("space", "", "space"), now + 1).unwrap();
+    a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
+    [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+    let own = vec![
+        (Key::new("profile", "", "gone"), json!({"title": "Mine"}), 0),
+        (Key::new("space", "", "space"), json!({"title": "Space", "profile": "gone"}), 0),
+        (Key::new("item", "", "link"), json!({"type": "link", "title": "a", "parent": "space:space", "profile": "gone"}), 0),
+        (Key::new("password", "gone", "site"), json!({"password": "x"}), 0),
+    ];
+    let names = b.join(own, now).unwrap();
+    [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
+    let (profile, space) = (&names[0].name, &names[1].name);
+    assert!(profile != "gone" && space != "space");
+    assert_eq!(a.list("profile", "").unwrap().len(), 3);
+    assert_eq!(a.get(&names[1]).unwrap().unwrap().value.unwrap()["profile"], *profile);
+    assert_eq!(a.get(&names[2]).unwrap().unwrap().value.unwrap()["parent"], format!("space:{space}"));
+    assert_eq!(a.list("password", profile).unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_a_profile_asks_nothing_more() {
+    let ([mut a, _], net) = two();
+    let now = net.0.borrow().now;
+    (0..50).for_each(|i| a.edit(Key::new("password", "gone", &i.to_string()), json!({"password": i}), now).unwrap());
+    sync(&mut a, &net);
+    a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
+    assert_eq!(a.sync(&net, false, &|| net.0.borrow().now).unwrap(), Progress::Idle);
+    assert_eq!(a.waiting().unwrap(), 0);
+}

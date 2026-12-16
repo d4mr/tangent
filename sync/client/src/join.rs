@@ -11,10 +11,12 @@ use crate::wire::Bytes;
 
 type Own = (Key, Value, i64);
 
-/// The device's own records, under the account's IDs where both have the same thing.
+/// The device's own records, under the account's IDs where both have the same thing. `account` also has deleted profiles and spaces.
 pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
     // What already has the account's ID, for example because this device joined before, is never anything else.
     let ids: HashSet<&Key> = account.iter().filter(|c| !c.deleted).map(|c| &c.key).collect();
+    // The ID of a deleted profile or space is never used again.
+    let deleted: HashSet<&Key> = account.iter().filter(|c| c.deleted).map(|c| &c.key).collect();
     let mut taken: HashSet<Key> = own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned().collect();
     let theirs = |kind: &'static str| account.iter().filter(move |c| c.key.kind == kind && !c.deleted);
     let same = |a: &Value, b: &Contents, fields: &[&str]| b.value.as_ref().is_some_and(|b| fields.iter().all(|f| a[f] == b[f]));
@@ -26,6 +28,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
         if let Some(c) = found {
             taken.insert(c.key.clone());
             profiles.insert(key.name.clone(), c.key.name.clone());
+        } else if deleted.contains(key) {
+            profiles.insert(key.name.clone(), new_id());
         }
     }
     for (key, value, _) in &mut own {
@@ -42,6 +46,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
         if let Some(c) = theirs("space").find(|c| same(value, c, &["title", "profile"]) && !taken.contains(&c.key)) {
             taken.insert(c.key.clone());
             spaces.insert(key.name.clone(), c.key.name.clone());
+        } else if deleted.contains(key) {
+            spaces.insert(key.name.clone(), new_id());
         }
     }
 

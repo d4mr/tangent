@@ -28,6 +28,7 @@ export const codeNeeded = (letter: Letter) =>
   new Refusal(403, "code_needed", "We sent you a code by email.", {}, { letter });
 export const mustWait = (until: number) =>
   new Refusal(403, "must_wait", "This isn't possible yet, to protect the account.", { until });
+export const updateNeeded = () => new Refusal(403, "update_needed", "This version can't sync any more. Please update the app.");
 export const behind = (last: number) => new Refusal(409, "behind", "Download first.", { last });
 export const storeChanged = () => new Refusal(409, "store_changed", "Read everything again.");
 export const taken = () => new Refusal(409, "taken", "This address can't be used.");

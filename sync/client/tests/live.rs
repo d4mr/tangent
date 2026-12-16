@@ -49,6 +49,8 @@ struct Inner {
     slow: AtomicUsize,
     calls: AtomicUsize,
     sockets: AtomicUsize,
+    /// The last part of the app's version.
+    version: AtomicUsize,
     news: Mutex<Vec<News>>,
 }
 
@@ -62,8 +64,8 @@ impl Deref for Computer {
 impl Computer {
     fn new(server: &Arc<Server>) -> Computer {
         let [offline, hanging, cut, skip] = [(); 4].map(|_| AtomicBool::new(false));
-        let [slow, calls, sockets] = [(); 3].map(|_| AtomicUsize::new(0));
-        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, calls, sockets, news: Mutex::new(Vec::new()) }))
+        let [slow, calls, sockets, version] = [(); 4].map(|_| AtomicUsize::new(0));
+        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, calls, sockets, version, news: Mutex::new(Vec::new()) }))
     }
 
     fn pump(&self, credential: &str, line: &Line, texts: &Receiver<String>) {
@@ -111,7 +113,10 @@ impl Transport for Computer {
         if self.hanging.load(Relaxed) {
             std::thread::sleep(Duration::from_secs(20));
         }
-        if self.offline.load(Relaxed) { Err(NoAnswer) } else { self.server.call(method, path, credential, body) }
+        if self.offline.load(Relaxed) {
+            return Err(NoAnswer);
+        }
+        self.server.call_as(&format!("Test/1.0.{}", self.version.load(Relaxed)), method, path, credential, body)
     }
 }
 
@@ -352,6 +357,50 @@ fn a_lost_network_comes_back() {
     b.session = account.sign_in(EMAIL, &Proofs { code: Some(&server.code(EMAIL)), ..proofs }, device).unwrap();
     b.run(db);
     until("what it changed meanwhile arrives", ms(3000), || a.has("item", "while signed out").is_some());
+}
+
+/// A version that damages data is stopped. It keeps working by itself, and what changed meanwhile is sent after the update.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn a_stopped_version_waits_for_its_update() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, mut b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    a.computer.version.store(1, Relaxed);
+    let state = |m: &Mac| m.computer.state();
+    until("both connect", ms(5000), || [&a, &b].iter().all(|m| state(m) == Some(State::UpToDate) && m.computer.sockets.load(Relaxed) == 1));
+
+    let stop = |versions: Value| server.hook("stop", json!({"versions": versions}));
+    stop(json!([{"app": "Test", "before": "1.0.1"}]));
+    b.edit(When::AtOnce, "item", "first", json!(1));
+    until("it notices with its next call", ms(1000), || state(&b) == Some(State::Stopped));
+    let (calls, news) = (b.computer.calls.load(Relaxed), b.computer.news.lock().unwrap().len());
+    b.edit(When::AtOnce, "item", "second", json!(2));
+    a.edit(When::AtOnce, "item", "other", json!(3));
+    std::thread::sleep(ms(800));
+    assert_eq!((b.has("item", "first"), b.has("item", "second")), (Some(json!(1)), Some(json!(2))), "it still works by itself");
+    assert_eq!(b.has("item", "other"), None, "its socket is closed");
+    assert_eq!((a.has("item", "first"), a.has("item", "second"), state(&a)), (None, None, Some(State::UpToDate)));
+    assert_eq!(b.computer.calls.load(Relaxed), calls, "it leaves the server alone");
+    assert_eq!(b.computer.news.lock().unwrap().len(), news, "and says it once");
+
+    let db = b.live.take().unwrap().stop(ms(300));
+    b.run(db);
+    until("starting it again changes nothing", ms(1000), || b.computer.news.lock().unwrap().len() > news);
+    assert_eq!(state(&b), Some(State::Stopped));
+    let db = b.live.take().unwrap().stop(ms(300));
+    b.computer.version.store(1, Relaxed);
+    b.run(db);
+    until("the update sends and gets everything", ms(3000), || a.has("item", "second").is_some() && a.has("item", "first").is_some() && b.has("item", "other").is_some());
+    until("it's connected", ms(1000), || state(&b) == Some(State::UpToDate));
+
+    // Stopped by mistake: it goes on without an update.
+    stop(json!([{"app": "Test", "before": "1.0.2"}]));
+    b.edit(When::AtOnce, "item", "third", json!(3));
+    until("it's stopped", ms(1000), || state(&b) == Some(State::Stopped));
+    stop(json!([]));
+    b.live().wake();
+    until("it goes on", ms(1000), || a.has("item", "third").is_some() && state(&b) == Some(State::UpToDate));
 }
 
 /// Networks come and go, sockets break, calls get lost and apps quit. Left alone, all devices end up the same.
