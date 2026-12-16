@@ -3,10 +3,115 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/task/single_thread_task_runner.h"
+#include "base/threading/thread_restrictions.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 
 namespace tangent::presentation_test {
+
+// Launched twice by scripts/test-sync-pair.py. Both processes use the same
+// in-memory worker but separate test profiles, devices and sync databases.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, DISABLED_SyncPair) {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  auto path = command->GetSwitchValuePath("tangent-sync-test-dir");
+  ASSERT_TRUE(path.IsAbsolute());
+  const bool peer = command->HasSwitch("tangent-sync-peer");
+  auto* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  ASSERT_TRUE(model);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return model->loaded() &&
+           [account::SnapshotForTesting()[@"bookmarks"] count] == 1;
+  }));
+  auto wait = [] {
+    base::RunLoop loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, loop.QuitClosure(), base::Milliseconds(100));
+    loop.Run();
+  };
+  auto call = [](NSDictionary* input) {
+    NSDictionary* output = account::LabRequestForTesting(input);
+    EXPECT_TRUE(output && !output[@"error"])
+        << base::SysNSStringToUTF8(input[@"op"]);
+    return output;
+  };
+  NSString* email = @"pair@example.com";
+  NSDictionary* device = call(@{@"op" : @"device"})[@"device"];
+  ASSERT_TRUE(device);
+  NSMutableDictionary* auth = [@{
+    @"op" : peer ? @"login" : @"create",
+    @"email" : email,
+    @"device" : device,
+    @"password" : @"a long synthetic test passphrase"
+  } mutableCopy];
+  if (peer) {
+    ASSERT_TRUE([call(auth)[@"needsCode"] boolValue]);
+  } else {
+    ASSERT_TRUE(call(@{@"op" : @"code", @"email" : email}));
+    model->AddURL(model->bookmark_bar_node(), 0, u"Original",
+                  GURL("https://example.org/"));
+  }
+  base::ScopedAllowBlockingForTesting allow;
+  ASSERT_TRUE(base::WriteFile(path.AppendASCII("requested"), "1"));
+  std::string code;
+  for (int i = 0; i < 100 && code.size() != 6; i++) {
+    wait();
+    base::ReadFileToString(path.AppendASCII("code"), &code);
+  }
+  ASSERT_EQ(code.size(), 6u);
+  auth[@"code"] = base::SysUTF8ToNSString(code);
+  auto* session = call(auth)[@"session"];
+  ASSERT_TRUE(session);
+  ASSERT_TRUE(call(@{
+    @"op" : @"start",
+    @"session" : session,
+    @"directory" : base::SysUTF8ToNSString(path.value())
+  }));
+  bool renamed = false;
+  bool finished = false;
+  int connected = 0;
+  for (int i = 0; i < 450 && !finished; i++) {
+    @autoreleasepool {
+      wait();
+      NSDictionary* facts = account::SnapshotForTesting();
+      if (!facts)
+        continue;
+      auto* result = call(facts);
+      ASSERT_TRUE(result && !result[@"error"]);
+      account::ApplyForTesting(facts, result);
+      if ([result[@"status"] isEqual:@"Connected"] && result[@"actions"] &&
+          [result[@"actions"] count] == 0 && ++connected == 5 && !peer) {
+        ASSERT_TRUE(base::WriteFile(path.AppendASCII("ready"), "1"));
+      }
+      const bookmarks::BookmarkNode* found = nullptr;
+      for (const auto& item : model->bookmark_bar_node()->children()) {
+        if (item->url() == GURL("https://example.org/"))
+          found = item.get();
+      }
+      constexpr auto source = bookmarks::metrics::BookmarkEditSource::kOther;
+      if (peer && !renamed && found && found->GetTitle() == u"Original") {
+        model->SetTitle(found, u"Edited on peer", source);
+        renamed = true;
+      } else if (!peer && !renamed && found &&
+                 found->GetTitle() == u"Edited on peer") {
+        model->Remove(found, source, FROM_HERE);
+        renamed = true;
+      } else if (renamed && !found) {
+        if (peer) {
+          ASSERT_TRUE(base::WriteFile(path.AppendASCII("done"), "1"));
+          finished = true;
+        } else {
+          finished = base::PathExists(path.DirName().AppendASCII("b/done"));
+        }
+      }
+    }
+  }
+  call(@{@"op" : @"stop"});
+  EXPECT_TRUE(renamed);
+  EXPECT_TRUE(finished);
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncAppliesOnlyCurrentRegularProfileFacts) {

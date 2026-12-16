@@ -1,5 +1,6 @@
 //! One account per browser process. The native coordinator calls this on a
 //! serial background queue. Only the Live thread touches the engine and bridge.
+mod bookmarks;
 mod catalog;
 mod network;
 
@@ -137,9 +138,25 @@ impl Browser {
                 let session = session()?;
                 let db = Connection::open(path.join(format!("{}.sqlite", session.account.hex())))?;
                 let mut choice = Choice::default();
-                choice
-                    .kinds
-                    .extend(["profile", "space", "setting"].map(String::from));
+                choice.kinds.extend(
+                    [
+                        "profile",
+                        "space",
+                        "setting",
+                        "item",
+                        "device",
+                        "tabs",
+                        "word",
+                        "search",
+                        "permission",
+                        "site-setting",
+                        "extension",
+                        "extension-data",
+                        "visit",
+                        "visits-deleted",
+                    ]
+                    .map(String::from),
+                );
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
                 let live = Live::start(engine, network.clone(), Pace::default());
@@ -203,7 +220,7 @@ mod tests {
     const PREF: &str = "enable_do_not_track";
 
     fn call(b: &mut Browser, input: Value) -> Value {
-        let output = b.request(input);
+        let output = b.handle(input).unwrap();
         assert!(output["error"].is_null(), "{}", output["error"]);
         output
     }
@@ -245,6 +262,12 @@ mod tests {
         );
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
+        let folder = tangent_sync::new_id();
+        let saved = tangent_sync::new_id();
+        first["bookmarks"] = json!({&home:{"rows":[
+            [folder,{"title":"Class","parent":"0bc5d13f-2cba-5d74-951f-3f233fe6c908","meta":{}}],
+            [saved,{"title":"Reference","url":"https://example.org/","parent":folder,"meta":{"tangent.icon":"📗"}}]
+        ]}});
         let settled = |browser: &mut Browser, facts: &Value| {
             let r = call(browser, facts.clone());
             r["status"] == "Connected" && r["actions"] == json!([]) && r["order"] == json!([space])
@@ -265,6 +288,7 @@ mod tests {
         );
         let local = tangent_sync::new_id();
         let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
+        second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
             until(|| {
@@ -282,6 +306,14 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
+                    "item" => {
+                        assert_eq!(action["id"], local);
+                        assert_eq!(action["rows"][&saved]["parent"], folder);
+                        second["bookmarks"][&local]["rows"] = json!([
+                            [folder, action["rows"][&folder]],
+                            [saved, action["rows"][&saved]]
+                        ]);
+                    }
                     "space" => {
                         assert_eq!(action["value"]["profile"], local);
                         second["space"] = json!([[space, action["value"]]]);
@@ -293,15 +325,22 @@ mod tests {
                     _ => panic!("unexpected action"),
                 }
             }
-            second["prefs"][&local][PREF] == true && second["space"][0][1]["title"] == "School"
+            second["bookmarks"][&local]["rows"][1][1]["title"] == "Reference"
+                && second["prefs"][&local][PREF] == true
+                && second["space"][0][1]["title"] == "School"
         });
         until(|| settled(&mut b, &second));
+        second["bookmarks"][&local]["rows"][1][1]["title"] = json!("Documentation");
         second["space"][0][1]["title"] = json!("Books");
         second["prefs"][&local][PREF] = json!(false);
         call(&mut b, second.clone());
         until(|| {
             let reply = call(&mut a, first.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
+                if action["part"] == "item" {
+                    assert_eq!(action["id"], home);
+                    first["bookmarks"][&home]["rows"][1][1] = action["rows"][&saved].clone();
+                }
                 if action["part"] == "space" {
                     first["space"][0][1] = action["value"].clone();
                 }
@@ -310,7 +349,9 @@ mod tests {
                     first["prefs"][&home][PREF] = action["value"].clone();
                 }
             }
-            first["space"][0][1]["title"] == "Books" && first["prefs"][&home][PREF] == false
+            first["bookmarks"][&home]["rows"][1][1]["title"] == "Documentation"
+                && first["space"][0][1]["title"] == "Books"
+                && first["prefs"][&home][PREF] == false
         });
         assert_eq!(first["prefs"][&work][PREF], false);
         until(|| settled(&mut a, &first));

@@ -11,6 +11,7 @@ type Entries = Vec<(String, Value)>;
 
 pub struct Catalog {
     bridge: Bridge,
+    bookmarks: std::collections::HashMap<String, crate::bookmarks::Bookmarks>,
     pending: Vec<Receipt>,
 }
 
@@ -35,11 +36,15 @@ impl Catalog {
         engine.db().execute_batch(
             "CREATE TABLE IF NOT EXISTS browser_creating(
                 part TEXT, local TEXT, PRIMARY KEY(part, local)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS browser_bookmarks(
+                profile TEXT PRIMARY KEY, number INTEGER NOT NULL, positions TEXT NOT NULL
              ) WITHOUT ROWID",
         )?;
         Ok(Self {
             bridge: Bridge::open(engine, &device, version)?,
             pending: vec![],
+            bookmarks: Default::default(),
         })
     }
 
@@ -149,6 +154,7 @@ impl Catalog {
         }
 
         let mut joining = vec![];
+        let mut observed = vec![];
         for (id, _) in &profiles {
             let Some(values) = prefs[id].as_object() else {
                 continue;
@@ -158,7 +164,23 @@ impl Catalog {
                 .filter_map(|(key, v)| settings::to_record(key, v))
                 .collect();
             bridge.offer(engine, id, "setting", offered, at)?;
-            if !bridge.joined(engine, id, "setting")? {
+            let mut needs_join = !bridge.joined(engine, id, "setting")?;
+            if let Some(model) = snapshot["bookmarks"].get(id) {
+                use crate::bookmarks::Outcome;
+                match self.bookmarks.entry(id.clone()).or_default().exchange(
+                    bridge,
+                    engine,
+                    id,
+                    model,
+                    at,
+                    &mut actions,
+                )? {
+                    Outcome::Joining => needs_join = true,
+                    Outcome::Observed => observed.push(id),
+                    Outcome::Retry => deferred = true,
+                }
+            }
+            if needs_join {
                 joining.push(id.as_str());
                 continue;
             }
@@ -201,7 +223,9 @@ impl Catalog {
             join(bridge, engine, &joining, at)?;
         }
         let order = bridge.order(engine, "space")?;
-        Ok(json!({"actions":actions,"order":order,"deferred":deferred}))
+        Ok(
+            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed}),
+        )
     }
 }
 

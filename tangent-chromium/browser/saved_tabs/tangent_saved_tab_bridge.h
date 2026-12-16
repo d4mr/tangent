@@ -166,6 +166,11 @@ class TangentSavedTabBridge final
   ~TangentSavedTabBridge() override;
 
   State state() const { return state_; }
+  // Sync can request only the existing canonical folder gateways. The
+  // caller checks the space's current profile before requesting a root.
+  void EnsureSyncFolder(const std::optional<base::Uuid>& space,
+                        const std::string& title);
+
   bool ready() const { return state_ == State::kReady; }
 
   void AddObserver(Observer* observer);

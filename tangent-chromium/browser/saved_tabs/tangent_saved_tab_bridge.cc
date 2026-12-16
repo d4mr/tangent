@@ -2535,6 +2535,16 @@ TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupSpaceFolder(
                            space_id.AsLowercaseString());
 }
 
+void TangentSavedTabBridge::EnsureSyncFolder(
+    const std::optional<base::Uuid>& space, const std::string& title) {
+  if (!ready() || IsFavoriteTransactionProjectionSuppressed())
+    return;
+  if (space)
+    EnsureSpaceFolder(*space, title);
+  else
+    EnsureFavoritesFolder();
+}
+
 const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureRoot() {
   FolderLookup lookup = LookupRoot();
   if (lookup.state == LookupState::kConflict) {

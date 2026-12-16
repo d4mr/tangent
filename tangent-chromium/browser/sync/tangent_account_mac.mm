@@ -9,16 +9,20 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/supports_user_data.h"
 #include "base/uuid.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/service/sync_prefs.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -114,6 +118,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 }
 }  // namespace
 
+#include "tangent/browser/sync/bookmarks_mac.inc"
 #include "tangent/browser/sync/browser_models_mac.inc"
 
 namespace {
@@ -516,6 +521,24 @@ enum class Phase {
 namespace tangent::account {
 namespace {
 TangentAccount* coordinator;
+}
+
+NSDictionary* LabRequestForTesting(NSDictionary* input) {
+  CHECK_IS_TEST();
+#if !defined(OFFICIAL_BUILD)
+  if (!coordinator &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch("tangent-sync-lab") &&
+      tangent::gpui_bridge_internal::g_api.account_service() == 2) {
+    static dispatch_queue_t requests =
+        dispatch_queue_create("tangent.test.sync", DISPATCH_QUEUE_SERIAL);
+    __block NSDictionary* result = nil;
+    dispatch_sync(requests, ^{
+      result = Request(input);
+    });
+    return result;
+  }
+#endif
+  return nil;
 }
 
 NSDictionary* SnapshotForTesting() {

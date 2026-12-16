@@ -26,6 +26,7 @@ NSDictionary* Snapshot() {
       TangentWorkspaceService::GetInstance()->catalog_authority_unestablished())
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
+  NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
   for (auto* entry : VisibleProfiles(manager)) {
     Profile* profile = manager->GetProfileByPath(entry->GetPath());
@@ -43,6 +44,8 @@ NSDictionary* Snapshot() {
         values[SysUTF8ToNSString(name)] = @(pref->GetValue()->GetBool());
     }
     prefs[key] = values;
+    if (auto* model = SyncBookmarks::Get(profile))
+      marks[key] = model->Read();
   }
   if (!profiles.count)
     return nil;
@@ -66,6 +69,7 @@ NSDictionary* Snapshot() {
     @"op" : @"tick",
     @"profile" : profiles,
     @"space" : spaces,
+    @"bookmarks" : marks,
     @"prefs" : prefs
   };
 }
@@ -77,12 +81,34 @@ void Apply(NSDictionary* before, NSDictionary* result) {
     return;
   auto* manager = Manager();
   auto* workspace = TangentWorkspaceService::GetInstance();
+  auto participant = [&](NSString* key) -> Profile* {
+    if (!UUID(key) || !before[@"prefs"][key])
+      return nullptr;
+    auto* profile = manager->GetProfileByPath(
+        manager->user_data_dir().AppendASCII(SysNSStringToUTF8(key)));
+    return profile && profile->IsRegularProfile() && !profile->IsOffTheRecord()
+               ? profile
+               : nullptr;
+  };
+  for (NSString* key in result[@"observedBookmarks"]) {
+    if (auto* profile = participant(key)) {
+      if (auto* model = SyncBookmarks::Get(profile))
+        model->Observed(before[@"bookmarks"][key][@"removed"]);
+    }
+  }
   for (NSDictionary* action in result[@"actions"]) {
     NSString* part = action[@"part"];
     NSString* key = action[@"id"];
     if (!UUID(key))
       continue;
     const auto id_string = SysNSStringToUTF8(key);
+    if ([part isEqual:@"item"] || [part isEqual:@"roots"]) {
+      if (auto* profile = participant(key)) {
+        if (auto* model = SyncBookmarks::Get(profile))
+          model->Apply(profile, action, before[@"space"]);
+      }
+      continue;
+    }
     if ([part isEqual:@"setting"]) {
       NSString* name = action[@"key"];
       if (!before[@"prefs"][key][name])
