@@ -5,6 +5,7 @@
 
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
@@ -82,6 +83,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
   ASSERT_TRUE(data);
   ASSERT_TRUE(base::test::RunUntil([&] { return data->IsDataLoaded(); }));
+  auto password_store = ProfilePasswordStoreFactory::GetForProfile(
+      profile, ServiceAccessType::EXPLICIT_ACCESS);
+  ASSERT_TRUE(password_store);
+  ASSERT_TRUE(data->payments_data_manager().IsAutofillPaymentMethodsEnabled());
   AccountPasswords logins(profile);
   AccountPayments payments(data->payments_data_manager());
   AccountCookies cookies(@[ @"excluded.test" ]);
@@ -95,12 +100,26 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     cookies.Read(profile, model);
     return model;
   };
+  // Poll like the production coordinator. A no-op owner may have nothing
+  // left to notify after a transient startup error.
+  base::RepeatingTimer tick;
+  tick.Start(FROM_HERE, base::Milliseconds(100), base::DoNothing());
   NSDictionary* before = nil;
+  auto until = base::TimeTicks::Now() + base::Seconds(6);
   ASSERT_TRUE(base::test::RunUntil([&] {
     before = read();
+    if (base::TimeTicks::Now() > until)
+      return true;
     return before[@"password"] && before[@"card"] && before[@"iban"] &&
            before[@"sites"];
   }));
+  EXPECT_TRUE(before[@"password"])
+      << "Store status " << static_cast<int>(password_store->GetError());
+  EXPECT_TRUE(before[@"card"]);
+  EXPECT_TRUE(before[@"iban"]);
+  EXPECT_TRUE(before[@"sites"]);
+  if (HasFailure())
+    return;
   auto* card = base::SysUTF8ToNSString(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
   auto* iban = base::SysUTF8ToNSString(
@@ -162,14 +181,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   payments.Apply(before, actions);
   cookies.Apply(profile, before, actions);
   NSDictionary* after = nil;
+  until = base::TimeTicks::Now() + base::Seconds(6);
   ASSERT_TRUE(base::test::RunUntil([&] {
     after = read();
+    if (base::TimeTicks::Now() > until)
+      return true;
     return [after[@"password"][@"rows"][name] isEqual:login] &&
            [after[@"card"][@"rows"][card] isEqual:payment] &&
            [[after[@"iban"][@"rows"] allValues] containsObject:bank] &&
            [after[@"sites"][@"example.test"]
                isEqual:site(@"example.test")[@"set"]];
   }));
+  EXPECT_TRUE([after[@"password"][@"rows"][name] isEqual:login]);
+  EXPECT_TRUE([after[@"card"][@"rows"][card] isEqual:payment]);
+  EXPECT_TRUE([[after[@"iban"][@"rows"] allValues] containsObject:bank]);
+  EXPECT_TRUE(
+      [after[@"sites"][@"example.test"] isEqual:site(@"example.test")[@"set"]]);
   EXPECT_FALSE(after[@"sites"][@"excluded.test"]);
   EXPECT_FALSE(after[@"sites"][@"other.test"]);
   NSDictionary* ordinary = account::SnapshotForTesting();

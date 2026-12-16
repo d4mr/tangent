@@ -258,6 +258,12 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       return;
     }
     cookies_ = list;
+    // Chromium may hand out a Mojo endpoint even when the corresponding
+    // service is disabled. In that case it can never answer GetAllSessions.
+    if (!base::FeatureList::IsEnabled(net::features::kDeviceBoundSessions)) {
+      Checked(version, {});
+      return;
+    }
     auto* manager =
         profile->GetDefaultStoragePartition()->GetDeviceBoundSessionManager();
     if (manager)
