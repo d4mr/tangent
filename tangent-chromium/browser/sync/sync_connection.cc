@@ -191,7 +191,7 @@ void SyncConnection::Fetch() {
           base::BindOnce(&SyncConnection::Fetched, weak_.GetWeakPtr())));
 }
 
-void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
+void SyncConnection::Fetched(syncer::CommitRequestDataList&& changes, bool more) {
   if (!channel_->Active()) {
     return Stop();
   }

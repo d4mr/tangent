@@ -83,7 +83,7 @@ class SyncConnection final : public syncer::CommitQueue {
   void Send(Request request, int64_t marker = 0, const Batch& data = {});
   void Receive(Reply reply, int64_t number, Batch data);
   void Fetch();
-  void Fetched(syncer::CommitRequestDataList changes, bool more);
+  void Fetched(syncer::CommitRequestDataList&& changes, bool more);
   void Confirm(int64_t number, const Batch& later);
   bool Give(int64_t number, const Batch& data);
   void Fail(std::string error);
