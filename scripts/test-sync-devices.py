@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,9 +56,15 @@ class Server:
             f"{self.hooks}/mail", json.dumps({"to": self.email}).encode(),
             {"authorization": f"Bearer {self.key}", "user-agent": "Tangent-tests/1"},
         )
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return [code for mail in json.load(response)
-                    for code in re.findall(r"(?m)^([0-9]{6})$", mail["text"])]
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                mails = json.load(response)
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code < 500:
+                raise
+            return []  # out of reach for now, so ask again
+        return [code for mail in mails
+                for code in re.findall(r"(?m)^([0-9]{6})$", mail["text"])]
 
     def answer(self, what):
         """None: not yet."""
