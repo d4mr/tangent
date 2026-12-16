@@ -737,7 +737,17 @@ impl Bridge {
                 wanted.insert(name.clone());
                 // Its folder was made here and comes next.
                 let unknown = value["parent"].as_str().and_then(|p| p.strip_prefix("item:")).is_some_and(|folder| !records.contains_key(folder));
-                let id = row.map_or(name.as_str(), |k| &k.called);
+                // A join can give this UUID to a different record. Its live tab stays with that record.
+                let local;
+                let id = if let Some(row) = row {
+                    row.called.as_str()
+                } else if self.item_name(engine, name)? != *name {
+                    local = new_id();
+                    engine.db().execute("INSERT INTO app_renamed VALUES (?, ?)", [&local, name])?;
+                    &local
+                } else {
+                    name
+                };
                 if unknown && row.is_some() {
                     continue;
                 }
@@ -980,19 +990,19 @@ impl Bridge {
                 Ok(())
             };
         };
-        match self.given.remove(&[profile, part, name].map(String::from)) {
-            Some((t, Some(value))) if t == time => {
-                self.show(engine, profile, part, local, name, Some(value.to_string().as_bytes()), 0, local, None)?;
-            }
-            Some((t, None)) if t == time => {
-                self.forget(engine, profile, part, local)?;
-                if part == "profile" {
-                    self.forget_profile(engine, local)?;
-                }
-            }
-            _ => return Ok(()), // there's a newer one by now
+        let Some((given, value)) = self.given.remove(&[profile, part, name].map(String::from)) else { return Ok(()) };
+        if time != given {
+            return Ok(());
         }
-        self.done_with(engine, profile, part, name, time)
+        if let Some(value) = &value {
+            self.show(engine, profile, part, local, name, Some(value.to_string().as_bytes()), 0, local, None)?;
+        } else {
+            self.forget(engine, profile, part, local)?;
+            if part == "profile" {
+                self.forget_profile(engine, local)?;
+            }
+        }
+        self.done_with(engine, profile, part, name, time, &value)
     }
 
     /// Instead of [`Bridge::taken`]: this version of the browser doesn't know this setting, or can't use such a value. It stays in the account
@@ -1007,13 +1017,17 @@ impl Bridge {
         } else {
             self.forget(engine, profile, part, local)?;
         }
-        self.done_with(engine, profile, part, &given.name, given.time)
+        self.done_with(engine, profile, part, &given.name, given.time, &given.value)
     }
 
-    fn done_with(&self, engine: &mut Engine, profile: &str, part: &str, name: &str, time: i64) -> Result<(), Error> {
+    fn done_with(&self, engine: &mut Engine, profile: &str, part: &str, name: &str, time: i64, value: &Option<Value>) -> Result<(), Error> {
         let shared = if profile.is_empty() { String::new() } else { self.shared(engine, "profile", profile)?.unwrap_or_default() };
         let record = engine.get(&Key::new(kind(part), &shared, name))?;
-        engine.applied(&record.map(|r| Contents { time, ..r }).into_iter().collect::<Vec<_>>())
+        // The server wins ties, so two different records can have the same time.
+        if let Some(record) = record.filter(|r| r.time == time && &r.value == value) {
+            engine.applied(&[record])?;
+        }
+        Ok(())
     }
 
     /// All profiles or spaces that are here, in the account's order. The browser then shows them like that.
