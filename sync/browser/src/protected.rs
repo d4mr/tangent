@@ -323,7 +323,7 @@ pub enum SiteEvent<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::common::{Net, START};
     use rusqlite::Connection;
@@ -394,6 +394,62 @@ mod tests {
     }
     fn fixture() -> Cookie {
         serde_json::from_value(json!({"domain":"example.test","path":"/","name":"theme","value":"blue","secure":true,"http_only":false,"host_only":true,"same_site":"lax"})).unwrap()
+    }
+
+    /// A pair of synthetic store owners for the browser + local Worker test.
+    /// A receipt requires a second exchange, as for an async platform write.
+    #[derive(Default)]
+    pub(crate) struct Model {
+        pub(crate) sending: Option<String>,
+        pub(crate) received: Option<String>,
+        sent: bool,
+        pending: BTreeSet<&'static str>,
+        confirmed: BTreeSet<&'static str>,
+    }
+
+    impl Model {
+        pub(crate) fn settled(&self) -> bool {
+            self.confirmed.len() == 4
+        }
+    }
+
+    impl Stores for Model {
+        fn grants(&self, _: &[u8; 16]) -> Grants {
+            all_kinds()
+        }
+        fn exchange(&mut self, local: &str, p: &mut Profile<'_>) -> Result<(), Error> {
+            if let Some(sending) = &self.sending {
+                if local == sending && !self.sent {
+                    for record in records() {
+                        p.changed(record)?;
+                    }
+                    p.site("example.test", SiteEvent::Join(&[fixture()]))?;
+                    self.sent = true;
+                }
+                return Ok(());
+            }
+            let mut confirm = |kind| {
+                assert_eq!(self.received.get_or_insert_with(|| local.into()), local);
+                if self.pending.insert(kind) {
+                    return false;
+                }
+                self.confirmed.insert(kind);
+                true
+            };
+            for edit in records() {
+                p.receive(edit.kind, |name, value| {
+                    assert!(name == edit.name && value == edit.value.as_ref());
+                    confirm(edit.kind.wire())
+                })?;
+            }
+            p.receive_sites(
+                |_| false,
+                |change| {
+                    assert!(change.site == "example.test" && change.set == [fixture()]);
+                    confirm("cookie")
+                },
+            )
+        }
     }
 
     #[test]

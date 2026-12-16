@@ -359,7 +359,10 @@ mod tests {
             running: None,
             stores: None,
         };
-        let (mut a, mut b) = (browser(), browser());
+        let sending = Arc::new(Mutex::new(protected::tests::Model::default()));
+        let receiving = Arc::new(Mutex::new(protected::tests::Model::default()));
+        let mut a = browser().with_stores(sending.clone());
+        let mut b = browser().with_stores(receiving.clone());
         let device = call(&mut a, json!({"op":"device"}));
         call(&mut a, json!({"op":"code","email":email}));
         let created = call(
@@ -378,6 +381,7 @@ mod tests {
             tangent_sync::new_id(),
             tangent_sync::new_id(),
         );
+        sending.lock().unwrap().sending = Some(home.clone());
         let extension = "abcdefghijklmnopabcdefghijklmnop";
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
@@ -500,6 +504,15 @@ mod tests {
             .unwrap()
             .remove("receipt");
         until(|| settled(&mut b, &second));
+        until(|| {
+            let response = call(&mut b, second.clone());
+            let text = response.to_string();
+            for private in ["synthetic-only-secret", "4242424242424242", "GB82WEST12345698765432"] {
+                assert!(!text.contains(private));
+            }
+            receiving.lock().unwrap().settled()
+        });
+        assert_eq!(receiving.lock().unwrap().received.as_ref(), Some(&local));
         second["space"][0][1]["title"] = json!("Books");
         second["prefs"][&local][PREF] = json!(false);
         call(&mut b, second.clone());
