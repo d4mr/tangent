@@ -29,3 +29,8 @@ licenses, in tangent-chromium/THIRD_PARTY_NOTICES.txt.
 It does not cover Tangent's name, logo, icons and artwork. The logos in
 tangent-ui/assets/search and tangent-ui/assets/onboarding/arc-logo.png belong
 to their owners and only identify them.
+
+Exception: tangent-chromium/packaging/extensions/ublock-origin/ bundles the
+third-party uBlock Origin extension and its integration overlay under the GNU
+General Public License v3.0 or later (GPL-3.0-or-later); see that directory's
+LICENSE and README.md.

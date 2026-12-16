@@ -1,0 +1,37 @@
+uBlock Origin — Tangent Browser Modifications Notice (GPLv3 §5(a))
+==================================================================
+
+Upstream software: uBlock Origin 1.77.4
+Upstream copyright: Copyright (C) 2014-present Raymond Hill and contributors
+Upstream license: GNU General Public License v3.0 or later (see LICENSE.txt)
+Upstream source: https://github.com/gorhill/uBlock (tag 1.77.4)
+
+Modified by: Tangent contributors
+Modification date: 2026-12-16
+
+Summary of modifications applied during Tangent Browser packaging:
+1. manifest.json
+   - Embedded the CRX3 public key ("key") for stable component extension ID
+     fkgkibajhfbepljeaefdnfnegdcjomkh and removed "update_url".
+   - Added the "dns" permission so uBlock Origin can call browser.dns.resolve.
+   - Added 'wasm-unsafe-eval' to content_security_policy for uBlock Origin's
+     WASM filtering modules under Chromium's component-extension loader.
+2. js/vapi-background-dns.js (added)
+   - Adapted from gorhill/uBlock@1.77.4 platform/firefox/vapi-background-ext.js
+     to enable CNAME uncloaking, pre-request IP matching, and startup network
+     suspension using Tangent's browser.dns.resolve and async blocking
+     webRequest Promise support.
+3. js/vapi-background-ext.js (modified)
+   - Imported enableChromiumDNS from ./vapi-background-dns.js and wired
+     vAPI.Net when browser.dns.resolve and Promise-returning blocking
+     webRequest listeners are exposed.
+4. js/contentscript.js (modified)
+   - Wired vAPI.domSurveyor to prefer Tangent's isolated-world
+     window.__tangentObserveSelectorTokens native selector-token observer when
+     available, with automatic fallback to MutationObserver.
+
+Corresponding Source (GPLv3 §6):
+This modified uBlock Origin component is licensed under GPL-3.0-or-later.
+Upstream source is at https://github.com/gorhill/uBlock (tag 1.77.4), and
+Tangent's overlay and staging scripts are distributed in the Tangent Browser
+source repository under tangent-chromium/packaging/extensions/ublock-origin/.

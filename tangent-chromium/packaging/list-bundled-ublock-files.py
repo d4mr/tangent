@@ -17,7 +17,7 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path
 
-EXTRA_FILES = ("js/vapi-background-dns.js",)
+EXTRA_FILES = ("TANGENT-MODIFICATIONS.txt", "js/vapi-background-dns.js")
 
 
 def list_crx_files(crx_path: Path) -> list[str]:

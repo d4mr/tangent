@@ -39,82 +39,6 @@ class BundledExtensionError(RuntimeError):
 
 
 VAPI_EXT_IMPORT_ANCHOR = "/******************************************************************************/\n"
-VAPI_EXT_DNS_HOOK = """
-/******************************************************************************/
-
-// Tangent: enable CNAME uncloaking, pre-request IP resolution, and startup
-// request suspension when browser.dns.resolve and Promise-returning blocking
-// webRequest listeners are exposed by the browser.
-if (
-    typeof browser.dns?.resolve === 'function' &&
-    browser.webRequest?.onBeforeRequest?.supportsBlockingPromises === true
-) {
-    vAPI.Net = enableChromiumDNS(vAPI.Net);
-}
-"""
-
-CONTENTSCRIPT_SURVEYOR_START_OLD = """        addPendingList(qsa(document, '[id],[class]'));
-        if ( hasPendingNodes() ) {
-            surveyTimer.start();
-        }
-        domObserver = new MutationObserver(onDomChanged);
-        domObserver.observe(document, {
-            attributeFilter: [ 'class', 'id' ],
-            attributes: true,
-            childList: true,
-            subtree: true
-        });"""
-
-CONTENTSCRIPT_SURVEYOR_START_NEW = """        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {
-            self.__tangentObserveSelectorTokens((ids, classes) => {
-                if ( stopped ) { return false; }
-                domChanged = true;
-                let added = false;
-                for ( let i = 0; i < ids.length; i++ ) {
-                    const hash = hashFromStr(0x23 /* '#' */, ids[i]);
-                    if ( queriedHashes.has(hash) ) { continue; }
-                    queriedHashes.add(hash);
-                    newHashes.add(hash);
-                    added = true;
-                }
-                for ( let i = 0; i < classes.length; i++ ) {
-                    const hash = hashFromStr(0x2E /* '.' */, classes[i]);
-                    if ( queriedHashes.has(hash) ) { continue; }
-                    queriedHashes.add(hash);
-                    newHashes.add(hash);
-                    added = true;
-                }
-                if ( added || hasPendingNodes() ) {
-                    surveyTimer.start();
-                }
-                return true;
-            });
-            return;
-        }
-        addPendingList(qsa(document, '[id],[class]'));
-        if ( hasPendingNodes() ) {
-            surveyTimer.start();
-        }
-        domObserver = new MutationObserver(onDomChanged);
-        domObserver.observe(document, {
-            attributeFilter: [ 'class', 'id' ],
-            attributes: true,
-            childList: true,
-            subtree: true
-        });"""
-
-CONTENTSCRIPT_SURVEYOR_STOP_OLD = """        if ( domObserver ) {
-            domObserver.disconnect();
-            domObserver = undefined;
-        }"""
-
-CONTENTSCRIPT_SURVEYOR_STOP_NEW = """        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {
-            self.__tangentObserveSelectorTokens(null);
-        }
-        if ( domObserver ) {
-            domObserver.disconnect();
-            domObserver = undefined;
-        }"""
 
 
 def _read_varint(buf: bytes, offset: int) -> tuple[int, int]:
@@ -297,7 +221,7 @@ def _patch_manifest(raw: bytes, public_key_b64: str) -> bytes:
     return (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _patch_vapi_background_ext(raw: bytes) -> bytes:
+def _patch_vapi_background_ext(raw: bytes, hook_js: str) -> bytes:
     text = raw.decode("utf-8")
     if "enableChromiumDNS" in text:
         return raw
@@ -305,32 +229,32 @@ def _patch_vapi_background_ext(raw: bytes) -> bytes:
         raise BundledExtensionError("vapi-background-ext.js missing expected header anchor")
     text = text.replace(
         VAPI_EXT_IMPORT_ANCHOR,
+        "// Tangent (modified 2026-12-16, GPL-3.0-or-later; see TANGENT-MODIFICATIONS.txt)\n"
         "import { enableChromiumDNS } from './vapi-background-dns.js';\n\n"
         + VAPI_EXT_IMPORT_ANCHOR,
         1,
     )
-    text = text.rstrip() + "\n" + VAPI_EXT_DNS_HOOK
+    text = text.rstrip() + "\n\n" + hook_js.lstrip()
+    if not text.endswith("\n"):
+        text += "\n"
     return text.encode("utf-8")
 
 
-def _patch_contentscript(raw: bytes) -> bytes:
+def _apply_patch_spec(raw: bytes, spec: dict) -> bytes:
     text = raw.decode("utf-8")
-    if "__tangentObserveSelectorTokens" in text:
+    guard = spec.get("guard_substring")
+    if guard and guard in text:
         return raw
-    if text.count(CONTENTSCRIPT_SURVEYOR_START_OLD) != 1:
-        raise BundledExtensionError(
-            "contentscript.js missing unique domSurveyor start anchor"
-        )
-    if text.count(CONTENTSCRIPT_SURVEYOR_STOP_OLD) != 1:
-        raise BundledExtensionError(
-            "contentscript.js missing unique domSurveyor stop anchor"
-        )
-    text = text.replace(
-        CONTENTSCRIPT_SURVEYOR_START_OLD, CONTENTSCRIPT_SURVEYOR_START_NEW, 1
-    )
-    text = text.replace(
-        CONTENTSCRIPT_SURVEYOR_STOP_OLD, CONTENTSCRIPT_SURVEYOR_STOP_NEW, 1
-    )
+    target = spec.get("target", "<unknown>")
+    for entry in spec.get("replacements", []):
+        old = entry["old"]
+        new = entry["new"]
+        name = entry.get("name", "unnamed")
+        if text.count(old) != 1:
+            raise BundledExtensionError(
+                f"{target} missing unique patch anchor ({name})"
+            )
+        text = text.replace(old, new, 1)
     return text.encode("utf-8")
 
 
@@ -349,8 +273,15 @@ def stage_bundled_extension(
     if overlay_dir is None:
         overlay_dir = manifest_path.parent / "overlay"
     dns_overlay = overlay_dir / "vapi-background-dns.js"
-    if not dns_overlay.is_file():
-        raise BundledExtensionError(f"missing uBlock DNS overlay: {dns_overlay}")
+    ext_hook_path = overlay_dir / "vapi-background-ext.hook.js"
+    cs_patch_path = overlay_dir / "contentscript-surveyor.patch.json"
+    mod_notice_path = overlay_dir / "TANGENT-MODIFICATIONS.txt"
+    for required in (dns_overlay, ext_hook_path, cs_patch_path, mod_notice_path):
+        if not required.is_file():
+            raise BundledExtensionError(f"missing uBlock overlay file: {required}")
+
+    ext_hook_js = ext_hook_path.read_text(encoding="utf-8")
+    cs_patch_spec = json.loads(cs_patch_path.read_text(encoding="utf-8"))
 
     output_dir = output_dir.absolute()
     ext_dir = output_dir / "ublock-origin"
@@ -368,12 +299,15 @@ def stage_bundled_extension(
             if rel == "manifest.json":
                 payload = _patch_manifest(payload, verified["public_key_b64"])
             elif rel == "js/vapi-background-ext.js":
-                payload = _patch_vapi_background_ext(payload)
+                payload = _patch_vapi_background_ext(payload, ext_hook_js)
             elif rel == "js/contentscript.js":
-                payload = _patch_contentscript(payload)
+                payload = _apply_patch_spec(payload, cs_patch_spec)
             _atomic_write_bytes(ext_dir / rel, payload)
 
     _atomic_write_bytes(ext_dir / "js/vapi-background-dns.js", dns_overlay.read_bytes())
+    _atomic_write_bytes(
+        ext_dir / "TANGENT-MODIFICATIONS.txt", mod_notice_path.read_bytes()
+    )
 
     runtime_manifest = {
         "extensions": [

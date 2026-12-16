@@ -82,12 +82,16 @@ class StageBundledExtensionsTest(unittest.TestCase):
             self.assertNotIn("update_url", staged_manifest)
 
             self.assertTrue((ext_dir / "js/vapi-background-dns.js").is_file())
+            self.assertTrue((ext_dir / "TANGENT-MODIFICATIONS.txt").is_file())
+            self.assertTrue((ext_dir / "LICENSE.txt").is_file())
             vapi_ext = (ext_dir / "js/vapi-background-ext.js").read_text(encoding="utf-8")
             self.assertIn("enableChromiumDNS", vapi_ext)
             self.assertIn("supportsBlockingPromises", vapi_ext)
+            self.assertIn("TANGENT-MODIFICATIONS.txt", vapi_ext)
 
             cs = (ext_dir / "js/contentscript.js").read_text(encoding="utf-8")
             self.assertIn("__tangentObserveSelectorTokens", cs)
+            self.assertIn("TANGENT-MODIFICATIONS.txt", cs)
 
             runtime = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(runtime["extensions"]), 1)

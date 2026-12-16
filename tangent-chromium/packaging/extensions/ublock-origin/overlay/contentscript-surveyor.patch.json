@@ -1,0 +1,19 @@
+{
+  "license": "GPL-3.0-or-later",
+  "copyright": "Original uBlock Origin Copyright (C) 2014-present Raymond Hill; Modifications Copyright (C) 2026 The Tangent Authors",
+  "modified_date": "2026-12-16",
+  "target": "js/contentscript.js",
+  "guard_substring": "__tangentObserveSelectorTokens",
+  "replacements": [
+    {
+      "name": "domSurveyor start",
+      "old": "        addPendingList(qsa(document, '[id],[class]'));\n        if ( hasPendingNodes() ) {\n            surveyTimer.start();\n        }\n        domObserver = new MutationObserver(onDomChanged);\n        domObserver.observe(document, {\n            attributeFilter: [ 'class', 'id' ],\n            attributes: true,\n            childList: true,\n            subtree: true\n        });",
+      "new": "        // Tangent (modified 2026-12-16, GPL-3.0-or-later; see TANGENT-MODIFICATIONS.txt):\n        // Use Blink's isolated-world selector-token observer when available.\n        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {\n            self.__tangentObserveSelectorTokens((ids, classes) => {\n                if ( stopped ) { return false; }\n                domChanged = true;\n                let added = false;\n                for ( let i = 0; i < ids.length; i++ ) {\n                    const hash = hashFromStr(0x23 /* '#' */, ids[i]);\n                    if ( queriedHashes.has(hash) ) { continue; }\n                    queriedHashes.add(hash);\n                    newHashes.add(hash);\n                    added = true;\n                }\n                for ( let i = 0; i < classes.length; i++ ) {\n                    const hash = hashFromStr(0x2E /* '.' */, classes[i]);\n                    if ( queriedHashes.has(hash) ) { continue; }\n                    queriedHashes.add(hash);\n                    newHashes.add(hash);\n                    added = true;\n                }\n                if ( added || hasPendingNodes() ) {\n                    surveyTimer.start();\n                }\n                return true;\n            });\n            return;\n        }\n        addPendingList(qsa(document, '[id],[class]'));\n        if ( hasPendingNodes() ) {\n            surveyTimer.start();\n        }\n        domObserver = new MutationObserver(onDomChanged);\n        domObserver.observe(document, {\n            attributeFilter: [ 'class', 'id' ],\n            attributes: true,\n            childList: true,\n            subtree: true\n        });"
+    },
+    {
+      "name": "domSurveyor stop",
+      "old": "        if ( domObserver ) {\n            domObserver.disconnect();\n            domObserver = undefined;\n        }",
+      "new": "        // Tangent (modified 2026-12-16): detach native selector-token observer.\n        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {\n            self.__tangentObserveSelectorTokens(null);\n        }\n        if ( domObserver ) {\n            domObserver.disconnect();\n            domObserver = undefined;\n        }"
+    }
+  ]
+}

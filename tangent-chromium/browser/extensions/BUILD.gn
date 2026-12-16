@@ -12,7 +12,10 @@ if (is_mac) {
     inputs = [
       "//tangent/packaging/extensions/ublock-origin/manifest.json",
       _ublock_crx,
+      "//tangent/packaging/extensions/ublock-origin/overlay/TANGENT-MODIFICATIONS.txt",
+      "//tangent/packaging/extensions/ublock-origin/overlay/contentscript-surveyor.patch.json",
       "//tangent/packaging/extensions/ublock-origin/overlay/vapi-background-dns.js",
+      "//tangent/packaging/extensions/ublock-origin/overlay/vapi-background-ext.hook.js",
     ]
     outputs = [ "$root_out_dir/bundled_extensions/manifest.json" ]
     foreach(_rel, ublock_origin_files) {

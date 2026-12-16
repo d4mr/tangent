@@ -19,6 +19,7 @@
     Home: https://github.com/gorhill/uBlock
 */
 
+// Modified 2026-12-16 by The Tangent Authors (see TANGENT-MODIFICATIONS.txt).
 // Adapted from gorhill/uBlock@1.77.4 platform/firefox/vapi-background-ext.js
 // to enable CNAME uncloaking, pre-request IP resolution, and async request
 // suspension on Chromium builds exposing browser.dns.resolve + blocking
