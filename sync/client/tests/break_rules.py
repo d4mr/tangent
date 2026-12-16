@@ -14,6 +14,7 @@ import sys
 
 # What breaks, the file, the code, and the broken code.
 COOKIES = [
+    ("starting again counts as joining", "cookies.rs", "cookies.is_empty() || known.contains(site) ||", "cookies.is_empty() || self.site(site)?.sign_in.is_some() ||"),
     ('joining replaces cookies', 'cookies.rs', '} else if over || (next.sign_in.is_none() && !has_cookies(&site)) {', '} else {'),
     ('joining ignores the current sign-in', 'cookies.rs', 'match self.current(site, &ended)? {', 'match None::<SignIn> {'),
     ('joining later follows older sign-ins', 'cookies.rs', 'moved: c.time.max(self.engine.corrected(now)?), ..state', 'moved: 0 * c.time, ..state'),

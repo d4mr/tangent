@@ -702,6 +702,11 @@ pub(crate) mod tests {
         out["signedOutSites"] = json!(["example.test"]);
         let given = step(out, quiet("cleo"));
         assert_eq!((&given["clear"], &given["set"]), (&json!(true), &json!([])));
+        // The other browser was closed. Its own cookies are no news when it starts.
+        let mut starts = jar("bob");
+        starts["doneCookies"] = json!([given]);
+        let given = step(later(jar("dora"), "signedInSites"), starts);
+        assert_eq!((&given["clear"], &given["set"]), (&json!(true), &json!([session("dora")])));
     }
 
     /// What sync wrote and the site or the person changed before anyone read it

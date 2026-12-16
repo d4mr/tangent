@@ -328,11 +328,9 @@ fn exchange_sites(
             p.site(&site, SiteEvent::SignedOut)?;
             continue;
         }
-        if !set.is_empty() && (first || !previously.contains(&site)) {
+        if !set.is_empty() && !previously.contains(&site) {
             p.site(&site, SiteEvent::Join(set))?;
-            if !previously.contains(&site) {
-                continue;
-            }
+            continue;
         }
         p.site(&site, SiteEvent::Changed(set, gone))?;
     }

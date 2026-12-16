@@ -131,6 +131,16 @@ impl Mac {
         let session = engine.session().clone();
         self.engine = Some(Engine::open(engine.close(), session, choice()).unwrap());
     }
+
+    /// An app tells what's there whenever it starts. Only what's new counts.
+    fn starts_again(&mut self, now: i64) {
+        self.restart();
+        let sites = BTreeMap::from([(SITE.to_string(), self.all())]);
+        match self.jar().join(&sites, now) {
+            Ok(()) | Err(Error::Broken("finish syncing first")) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
 }
 
 fn choice() -> Choice {
@@ -222,7 +232,7 @@ fn history(seed: u64) -> Result<(), String> {
                 }
             }
             50..62 => mac.report(now)?,
-            62..66 => mac.restart(),
+            62..66 => mac.starts_again(now),
             66..70 if !mac.browser.is_empty() => {
                 // After an update the browser can't read some of them, or any.
                 let id = mac.sign_ins().pop_first().unwrap();

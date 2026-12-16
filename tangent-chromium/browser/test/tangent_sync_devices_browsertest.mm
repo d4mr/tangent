@@ -98,7 +98,11 @@ std::unique_ptr<net::test_server::HttpResponse> Site(
   } else if (path == "/out") {
     response->AddCustomHeader("Set-Cookie",
                               "sid=; Secure; HttpOnly; Path=/; Max-Age=0");
-  } else if (path != "/home") {
+    response->set_content("<p>You signed out.</p>");
+  } else if (path == "/home") {
+    // Chromium ignores pages without any content, also after a sign-in.
+    response->set_content("<p>Welcome.</p>");
+  } else {
     return nullptr;
   }
   return response;

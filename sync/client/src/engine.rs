@@ -887,8 +887,8 @@ impl Engine {
         let sites: Vec<Key> = rows.query_map([], |r| Ok(Key { kind: "sign-in".into(), profile: r.get(0)?, name: r.get(1)? }))?.collect::<Result<_, _>>()?;
         drop(rows);
         for site in sites.iter().filter(|s| !self.choice.wants(s)) {
-            // Someone else can be signed in there by the time it's shared again.
-            tx.execute("UPDATE sites SET sign_in = NULL, switching = 0 WHERE profile = ? AND site = ?", [&site.profile, &site.name])?;
+            // Someone else can be signed in there by the time it's shared again. Then it joins like a new one.
+            tx.execute("DELETE FROM sites WHERE profile = ? AND site = ?", [&site.profile, &site.name])?;
         }
         let mut rows = tx.prepare("SELECT DISTINCT kind, profile FROM items")?;
         let have: Vec<Key> = rows.query_map([], |r| Ok(Key { kind: r.get(0)?, profile: r.get(1)?, name: String::new() }))?.collect::<Result<_, _>>()?;

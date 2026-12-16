@@ -63,8 +63,7 @@ struct Site {
     switching: bool,
 }
 
-/// The cookies of one profile. Nothing happens here to sites in [`crate::Choice::without_sites`]. When one is shared again, finish syncing and
-/// then call [`Jar::join`] for it.
+/// The cookies of one profile. Nothing happens here to sites in [`crate::Choice::without_sites`]. One that's shared again joins again.
 pub struct Jar<'e> {
     engine: &'e mut Engine,
     profile: &'e str,
@@ -79,21 +78,21 @@ impl<'e> Jar<'e> {
         self.engine.choice().wants(&Key::new("sign-in", self.profile, site))
     }
 
-    /// Rule 1. Cookie sync was just turned on, and these sites have cookies here. Needs a finished full read.
+    /// Rule 1. These sites have cookies here. Only those that sync hasn't had to do with yet join: when cookie sync was just turned on, or when
+    /// the site is new here. So call it with everything whenever the browser starts. Needs a finished full read.
     pub fn join(&mut self, sites: &BTreeMap<String, Vec<Cookie>>, now: i64) -> Result<(), Error> {
         if self.engine.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
-        let ended = self.ended()?;
-        for (site, cookies) in sites.iter().filter(|(_, c)| !c.is_empty()) {
-            let state = self.site(site)?;
-            if !self.is_shared(site) || state.sign_in.is_some() {
+        let (ended, known) = (self.ended()?, self.sites()?);
+        for (site, cookies) in sites {
+            if cookies.is_empty() || known.contains(site) || !self.is_shared(site) {
                 continue;
             }
             match self.current(site, &ended)? {
                 None => self.begin(site, cookies, "sign-in-joined", now)?,
                 // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
-                Some(c) => self.save(Vec::new(), site, &Site { moved: c.time.max(self.engine.corrected(now)?), ..state }, now)?,
+                Some(c) => self.save(Vec::new(), site, &Site { moved: c.time.max(self.engine.corrected(now)?), ..Site::default() }, now)?,
             }
         }
         Ok(())
@@ -106,6 +105,9 @@ impl<'e> Jar<'e> {
 
     /// Rule 5.
     pub fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
+        if !self.is_shared(site) {
+            return Ok(());
+        }
         let ended = self.site(site)?.sign_in.map(|id| (Key::of("sign-in-ended", self.profile, &[site, &id]), json!(true)));
         let moved = self.engine.corrected(now)?;
         self.save(ended.into_iter().collect(), site, &Site { sign_in: None, moved, switching: false }, now)
