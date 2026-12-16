@@ -3212,26 +3212,28 @@ mod drag_drop_tests {
         hover_at(&mut root, &paint, header, 0.1);
         let ui = root.ui();
         assert!(ui.rect_of_key(flyouts::PANEL).is_some());
-        assert_ne!(ui.focused_key(), Some(flyouts::FIELD));
-        assert!(ui.rect_of_key("folder-result-1").is_some());
+        assert_eq!(ui.focused_key(), Some(flyouts::FIELD));
+        let [_, first_y, _, _] = ui.rect_of_key("folder-result-0").unwrap();
+        let [_, last_y, _, last_h] = ui.rect_of_key("folder-result-1").unwrap();
         assert!(ui.rect_of_key("folder-result-2").is_none());
-        let field = ui.rect_of_key(flyouts::FIELD).unwrap();
-        hover_at(&mut root, &paint, field, 0.8);
-        let [x, y, w, h] = field;
-        for down in [true, false] {
-            root.ui().input(Input::PointerButton {
-                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
-            });
-        }
-        root.layout(paint.clone(), 1028.0, 800.0, 1.48);
+        let [_, rule_y, _, rule_h] = ui.rect_of_key("folder-search-divider").unwrap();
+        let [_, panel_y, _, panel_h] = ui.rect_of_key(flyouts::PANEL).unwrap();
+        assert_eq!(first_y - (rule_y + rule_h), 4.0);
+        assert_eq!(panel_y + panel_h - (last_y + last_h), 6.0);
+        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(true))));
+        // Type as soon as the panel opens, with the pointer still on the folder.
         root.ui().input(Input::Commit { text: "!".to_string() });
-        root.layout(paint.clone(), 1028.0, 800.0, 1.49);
+        root.layout(paint.clone(), 1028.0, 800.0, 0.76);
+        // Crossing into the panel must not select the query again.
+        let field = root.ui().rect_of_key(flyouts::FIELD).unwrap();
+        hover_at(&mut root, &paint, field, 0.8);
+        assert_eq!(root.ui().focused_field_selection_utf16(), Some((1, 0)));
         // Let the shell settle from two results down to one empty row.
         root.layout(paint.clone(), 1028.0, 800.0, 2.0);
         let [px, py, pw, ph] = root.ui().rect_of_key(flyouts::PANEL).unwrap();
         let [mx, my, mw, mh] = root.ui().rect_of_key("folder-empty-message").unwrap();
         assert!((mx + mw / 2.0 - (px + pw / 2.0 + 10.5)).abs() < 2.0);
-        assert!((my + mh / 2.0 - (py + ph - 29.5)).abs() < 2.0);
+        assert!((my + mh / 2.0 - (py + ph - 28.0)).abs() < 2.0);
         assert!(root.ui().rect_of_key("folder-result-0").is_none());
         root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
         root.layout(paint.clone(), 1028.0, 800.0, 2.01);
@@ -3239,7 +3241,6 @@ mod drag_drop_tests {
         root.ui().input(Input::KeyDown { key: secant::Key::Backspace, modifiers: Modifiers::NONE, repeat: false });
         root.ui().input(Input::Commit { text: "EXAMPLE.COM/4".to_string() });
         root.layout(paint.clone(), 1028.0, 800.0, 2.02);
-        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(true))));
         assert!(root.ui().rect_of_key("folder-result-0").is_some());
         assert!(root.ui().rect_of_key("folder-result-1").is_none());
         root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });

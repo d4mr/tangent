@@ -48,8 +48,14 @@ pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
             });
         }
         act.after(TIMER, delay, move |act| {
-            if act.read::<Hover>().target.as_ref() == Some(&target) {
+            let hover = act.read::<Hover>();
+            if !hover.open && hover.target.as_ref() == Some(&target) {
                 act.update::<Hover>(|h| h.open = true);
+                // Crossing into the panel also starts a dwell. Only the first
+                // one should focus the field and select its contents.
+                if matches!(target, Trigger::Folder(_)) {
+                    act.focus_key(FIELD);
+                }
             }
         });
     } else if act.read::<Hover>().target.as_ref() == Some(&target) {
@@ -124,6 +130,9 @@ pub(crate) fn follow_layout(ui: &mut Ui) {
     }
 }
 
+const PANEL_PADDING: f32 = 6.0;
+const RESULT_HEIGHT: f32 = 44.0;
+
 fn shell(cx: &Cx, target: Trigger) -> El {
     let dark = cx.theme().dark;
     column()
@@ -144,7 +153,7 @@ fn shell(cx: &Cx, target: Trigger) -> El {
             Paint::black(0.13)
         })
         .shadow(Shadow::drop(6.0, 24.0).paint(Paint::black(if dark { 0.42 } else { 0.19 })))
-        .padding(6.0)
+        .padding(PANEL_PADDING)
         .clip()
         .on_hover(move |act, over| hover(act, target.clone(), over))
         .on_press_outside(dismiss)
@@ -157,7 +166,7 @@ fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
     let g = glaze(cx);
     row()
         .fill_width()
-        .height(44.0)
+        .height(RESULT_HEIGHT)
         .padding_xy(8.0, 0.0)
         .gap(9.0)
         .radius(8.0)
@@ -368,7 +377,7 @@ fn folder(
         virtual_list(
             cx,
             format!("folder-results-{}", revision.get(cx)),
-            VirtualList::uniform(count, 44.0),
+            VirtualList::uniform(count, RESULT_HEIGHT),
             |cx, i| {
                 let link = links[i];
                 let target = link.target();
@@ -437,7 +446,12 @@ fn folder(
             act.blur();
             dismiss(act);
         });
-    let height = (50.0 + 44.0 * count.clamp(1, 6) as f32).min((bounds.1 - 16.0).max(50.0));
+    const SEARCH_HEIGHT: f32 = 34.0;
+    const DIVIDER_HEIGHT: f32 = 1.0;
+    const RESULTS_GAP: f32 = 4.0;
+    let fixed = 2.0 * PANEL_PADDING + SEARCH_HEIGHT + DIVIDER_HEIGHT + RESULTS_GAP;
+    let height =
+        (fixed + RESULT_HEIGHT * count.clamp(1, 6) as f32).min((bounds.1 - 16.0).max(fixed));
     let width = (bounds.0 - 16.0).clamp(1.0, 288.0);
     Some(
         shell(cx, Trigger::Folder(key.clone()))
@@ -448,7 +462,7 @@ fn folder(
             .label("Folder search")
             .child(
                 row()
-                    .height(34.0)
+                    .height(SEARCH_HEIGHT)
                     .fill_width()
                     .align(Align::Center)
                     .gap(8.0)
@@ -462,8 +476,10 @@ fn folder(
                     .child(field),
             )
             .child(
-                el().fill_width()
-                    .height(1.0)
+                el().key("folder-search-divider")
+                    .fill_width()
+                    .height(DIVIDER_HEIGHT)
+                    .margin_sides([0.0, 0.0, 0.0, RESULTS_GAP])
                     .fill(glaze(cx).rule)
                     .decorative(),
             )
