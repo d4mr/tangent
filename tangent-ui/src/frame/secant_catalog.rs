@@ -102,11 +102,10 @@ pub(crate) struct Cell {
     pub height: f32,
 }
 
-/// A titled group of previews, all `width` wide.
+/// One page's previews, all `width` wide; the page's title and note are
+/// its [`CatalogPage`]'s.
 pub(crate) struct Section {
     pub key: &'static str,
-    pub title: &'static str,
-    pub note: &'static str,
     pub width: f32,
     pub cells: Vec<Cell>,
 }
@@ -114,61 +113,115 @@ pub(crate) struct Section {
 /// What a press on a preview says.
 pub(crate) type Say = Rc<dyn Fn(&mut Act, String)>;
 
-/// The catalog's sections, after the prompt cards.
-pub(crate) fn sections(cx: &mut Cx, facts: &CatalogFacts, sandbox: &Rc<Host>, say: &Say) -> Vec<Section> {
-    let dark = cx.theme().dark;
-    let sheets = |group: Group| -> Vec<Cell> {
-        sheets()
-            .into_iter()
-            .filter(|sheet| sheet.group == group)
-            .map(|sheet| Cell { name: sheet.name.to_string(), height: sheet.estimated_height(), element: sheet_element(&sheet, dark, say) })
-            .collect()
-    };
-    vec![
-        Section {
-            key: "catalog-account",
-            title: "Tangent Account",
-            note: "The native account sheet, drawn from its own artwork and copy in its fixed palette. Fields take no text and nothing is sent.",
-            width: SHEET_W,
-            cells: sheets(Group::Account),
-        },
-        Section {
-            key: "catalog-sync",
-            title: "Sync status, review and devices",
-            note: "The same sheet once signed in: status, paused deletions waiting for review, and devices.",
-            width: SHEET_W,
-            cells: sheets(Group::Sync),
-        },
-        Section {
-            key: "catalog-notices",
-            title: "Window notices",
-            note: "Real chrome elements on a host of the gallery's own: their presses reach no window.",
-            width: SHEET_W,
-            cells: vec![Cell { name: "Profile Rebind Notice".into(), height: NOTICE_H, element: rebind_cell(cx, facts, sandbox) }],
-        },
-    ]
+/// The catalog's pages, after the prompt cards: each is one entry in the
+/// gallery's rail, and only the page shown is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogPage {
+    /// Creating an account and signing in.
+    SignIn,
+    /// Resetting a password with the recovery key.
+    Recovery,
+    /// Signing out, and an account sheet with no sync behind it.
+    SignedOut,
+    /// The signed-in sheet's status lines.
+    Status,
+    /// Paused uploads, the deletion question and each way it ends.
+    Deletions,
+    /// Signed-in devices and signing them out.
+    Devices,
+    /// The Autofill manager.
+    Autofill,
+    /// Notices hung over the window.
+    Notices,
 }
 
-pub(crate) fn autofill(cx: &mut Cx, sandbox: &Rc<Host>, room: f32) -> Section {
+impl CatalogPage {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::SignIn => "Sign up and sign in",
+            Self::Recovery => "Recovery",
+            Self::SignedOut => "Signed out and unavailable",
+            Self::Status => "Status",
+            Self::Deletions => "Deletion review",
+            Self::Devices => "Devices",
+            Self::Autofill => "Autofill",
+            Self::Notices => "Window notices",
+        }
+    }
+
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Self::SignIn => "The native Tangent Account sheet, drawn from its own artwork and copy. Fields take no text and nothing is sent.",
+            Self::Recovery => "Resetting a forgotten password with the recovery key saved at sign-up.",
+            Self::SignedOut => "Signing out of this Mac, and the sheet when sync is off or Keychain is locked.",
+            Self::Status => "What the signed-in sheet says while sync runs, and when it needs attention.",
+            Self::Deletions => "Uploads pause before deletions reach other devices. The review, and each way it ends.",
+            Self::Devices => "Signed-in devices with their open tabs, and signing the others out.",
+            Self::Autofill => "Try the manager with sample records. Unlock and reveal actions stay in this gallery.",
+            Self::Notices => "Real chrome elements on a host of the gallery's own: their presses reach no window.",
+        }
+    }
+
+    /// How many previews the page shows, without building them.
+    pub(crate) fn count(self) -> usize {
+        match self {
+            Self::Autofill => AUTOFILL_CELLS.len(),
+            Self::Notices => 1,
+            page => sheets().iter().filter(|sheet| sheet.page == page).count(),
+        }
+    }
+}
+
+/// One page of the catalog, built for `room` points of width.
+pub(crate) fn section(cx: &mut Cx, page: CatalogPage, facts: &CatalogFacts, sandbox: &Rc<Host>, say: &Say, room: f32) -> Section {
+    let dark = cx.theme().dark;
+    let (width, cells) = match page {
+        CatalogPage::Autofill => return autofill(cx, sandbox, room),
+        CatalogPage::Notices => (SHEET_W, vec![Cell { name: "Profile Rebind Notice".into(), height: NOTICE_H, element: rebind_cell(cx, facts, sandbox) }]),
+        page => (
+            SHEET_W,
+            sheets()
+                .into_iter()
+                .filter(|sheet| sheet.page == page)
+                .map(|sheet| Cell { name: sheet.name.to_string(), height: sheet.estimated_height(), element: sheet_element(&sheet, dark, say) })
+                .collect(),
+        ),
+    };
+    Section { key: page.key(), width, cells }
+}
+
+impl CatalogPage {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 8] = [Self::SignIn, Self::Recovery, Self::SignedOut, Self::Status, Self::Deletions, Self::Devices, Self::Autofill, Self::Notices];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::SignIn => "catalog-sign-in",
+            Self::Recovery => "catalog-recovery",
+            Self::SignedOut => "catalog-signed-out",
+            Self::Status => "catalog-status",
+            Self::Deletions => "catalog-deletions",
+            Self::Devices => "catalog-devices",
+            Self::Autofill => "catalog-autofill",
+            Self::Notices => "catalog-notices",
+        }
+    }
+}
+
+/// The Autofill manager's previews: heading, category and status.
+const AUTOFILL_CELLS: [(&str, &str, &str); 4] =
+    [("Locked", "passwords", "locked"), ("Saved passwords", "passwords", "ready"), ("Saved addresses", "addresses", "ready"), ("Payment methods", "payments", "ready")];
+
+fn autofill(cx: &mut Cx, sandbox: &Rc<Host>, room: f32) -> Section {
     let width = room.clamp(300.0, 1100.0);
     let height = 540.0;
-    let cells = [
-        ("Locked", "passwords", "locked"),
-        ("Saved passwords", "passwords", "ready"),
-        ("Saved addresses", "addresses", "ready"),
-        ("Payment methods", "payments", "ready"),
-    ].into_iter().map(|(name, category, status)| Cell {
+    let cells = AUTOFILL_CELLS.into_iter().map(|(name, category, status)| Cell {
         name: name.into(),
         height,
         element: super::secant_saved_data::preview(cx, sandbox, category, status, width, height),
     }).collect();
-    Section {
-        key: "catalog-autofill",
-        title: "Autofill",
-        note: "Try the manager with sample records. Unlock and reveal actions stay in this gallery.",
-        width,
-        cells,
-    }
+    let page = CatalogPage::Autofill;
+    Section { key: page.key(), width, cells }
 }
 
 // --- Window notices -----------------------------------------------------------
@@ -364,12 +417,6 @@ fn well(dark: bool, placeholder: &str, code: bool, focused: bool) -> El {
 
 // --- The sheet's states ------------------------------------------------------------
 
-/// Which section a sheet is shown in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
-    Account,
-    Sync,
-}
 
 /// What the sheet stacks under its title, in its order.
 #[derive(Clone, Debug, PartialEq)]
@@ -390,7 +437,7 @@ enum Block {
 /// One state of the sheet, as the sheet would show it.
 #[derive(Clone, Debug, PartialEq)]
 struct Sheet {
-    group: Group,
+    page: CatalogPage,
     name: &'static str,
     title: String,
     detail: String,
@@ -404,9 +451,9 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn new(group: Group, name: &'static str, title: impl Into<String>, detail: impl Into<String>) -> Self {
+    fn new(page: CatalogPage, name: &'static str, title: impl Into<String>, detail: impl Into<String>) -> Self {
         Sheet {
-            group,
+            page,
             name,
             title: title.into(),
             detail: detail.into(),
@@ -420,13 +467,12 @@ impl Sheet {
     }
 
     /// `-showMessage:detail:allowSignOut:`.
-    fn message(group: Group, name: &'static str, title: impl Into<String>, detail: impl Into<String>, signed_in: bool, deletions: bool) -> Self {
-        let mut sheet = Sheet::new(group, name, title, detail);
+    fn message(page: CatalogPage, name: &'static str, title: impl Into<String>, detail: impl Into<String>, signed_in: bool, deletions: bool) -> Self {
+        let mut sheet = Sheet::new(page, name, title, detail);
         if signed_in {
             if deletions {
                 sheet.body.push(Block::Button { label: "Review deletions…", danger: false });
             }
-            sheet.body.push(Block::Button { label: "Passwords, payments and cookies…", danger: false });
             sheet.body.push(Block::Button { label: "Devices and open tabs", danger: false });
             sheet.body.push(Block::Button { label: "Sign out of this Mac", danger: true });
         }
@@ -527,95 +573,94 @@ fn device_list() -> String {
 
 /// Every state the catalog shows, with sample values only.
 fn sheets() -> Vec<Sheet> {
-    use Group::{Account, Sync};
+    use CatalogPage::{Deletions, Devices, Recovery, SignIn, SignedOut, Status};
     let email_field = |focused| Block::Field { name: "Email address", placeholder: "you@example.com", code: false, focused };
     let password = |focused| Block::Field { name: "Password", placeholder: "At least 15 characters", code: false, focused };
     let confirm = Block::Field { name: "Confirm password", placeholder: "Enter it again", code: false, focused: false };
     let account_password = |focused| Block::Field { name: "Password", placeholder: "Account password", code: false, focused };
-    let signup_detail = "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync.";
+    let signup_detail = "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, saved addresses, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync.";
     let signup_note = Block::Note("Your data is encrypted on this Mac. Keychain saves your session.".into());
     let recovery_key = "SAMPLE-0000-0000-0000-0000-0000";
     vec![
         // Signing up and in.
-        Sheet::new(Account, "Sign Up · Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note.clone()])
+        Sheet::new(SignIn, "Sign Up · Email", "Tangent Sync", signup_detail)
+            .body(vec![email_field(true), Block::Gap(12.0), signup_note.clone()])
             .progress("1 of 3")
             .finish("Create account", Some("Sign in instead")),
-        Sheet::new(Account, "Sign Up · Invalid Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note])
+        Sheet::new(SignIn, "Sign Up · Invalid Email", "Tangent Sync", signup_detail)
+            .body(vec![email_field(true), Block::Gap(12.0), signup_note])
             .progress("1 of 3")
             .error("Enter a valid email address.")
             .finish("Create account", Some("Sign in instead")),
-        Sheet::new(Account, "Sign Up · Code", "Check your email", fill("We sent a code to %@. Enter it within the time shown in the email.", &[SAMPLE_EMAIL]))
+        Sheet::new(SignIn, "Sign Up · Code", "Check your email", fill("We sent a code to %@. Enter it within the time shown in the email.", &[SAMPLE_EMAIL]))
             .body(vec![Block::Field { name: "Sign-in code", placeholder: "6 digits", code: true, focused: true }])
             .progress("2 of 3")
             .finish("Continue", Some("Change email or resend")),
-        Sheet::new(Account, "Sign Up · Password", "Create a password", "Use at least 15 characters. You’ll also get a recovery key.")
+        Sheet::new(SignIn, "Sign Up · Password", "Create a password", "Use at least 15 characters. You’ll also get a recovery key.")
             .body(vec![password(true), Block::Gap(13.0), confirm.clone(), Block::Gap(14.0)])
             .progress("3 of 3")
             .error("The passwords don’t match. Try again.")
             .finish("Turn on sync", Some("Back to code")),
         Sheet::message(
-            Account,
+            SignIn,
             "Recovery Key Shown Once",
             "Save your recovery key",
             fill("Keep this key somewhere safe. It can help you regain access to your account.\n\n%@\n\n%@", &[recovery_key, "Connecting…"]),
             false,
             false,
         ),
-        Sheet::new(Account, "Sign In · Password", "Sign in", SAMPLE_EMAIL)
+        Sheet::new(SignIn, "Sign In · Password", "Sign in", SAMPLE_EMAIL)
             .body(vec![account_password(true), Block::Forgot])
             .progress("2 of 3")
             .finish("Sign in", Some("Back")),
         // Recovery.
-        Sheet::new(Account, "Recovery · Key", "Use your recovery key", "Enter the key you saved when you created your account.")
+        Sheet::new(Recovery, "Recovery · Key", "Use your recovery key", "Enter the key you saved when you created your account.")
             .body(vec![Block::Field { name: "Recovery key", placeholder: "Recovery key", code: false, focused: true }])
             .progress("Reset")
             .finish("Continue", Some("Cancel reset")),
-        Sheet::new(Account, "Recovery · New Password", "Reset password", "Use at least 15 characters. Resetting signs out other devices.")
+        Sheet::new(Recovery, "Recovery · New Password", "Reset password", "Use at least 15 characters. Resetting signs out other devices.")
             .body(vec![password(true), Block::Gap(13.0), confirm, Block::Gap(14.0)])
             .progress("Reset")
             .finish("Reset password", Some("Back to code")),
         // Signing out, and no account at all.
-        Sheet::new(Account, "Sign Out · Confirm", "Sign out of this Mac?", "Sync will stop. Your local data will stay on this Mac. Restart Tangent before signing in again.")
+        Sheet::new(SignedOut, "Sign Out · Confirm", "Sign out of this Mac?", "Sync will stop. Your local data will stay on this Mac. Restart Tangent before signing in again.")
             .body(vec![Block::Button { label: "Sign out", danger: true }])
             .finish("Cancel", None),
-        Sheet::message(Account, "Sign Out · Done", "Tangent Sync", "Signed out. Your local data stays on this Mac. Restart Tangent to sign in again.", false, false),
-        Sheet::message(Account, "Unavailable", "Tangent Account", "Sync isn’t configured in this build. Your profiles, spaces and bookmarks stay on this Mac.", false, false),
-        Sheet::message(Account, "Session Locked", "Tangent Sync", "Couldn’t read the session. Unlock Keychain and restart Tangent.", false, false),
+        Sheet::message(SignedOut, "Sign Out · Done", "Tangent Sync", "Signed out. Your local data stays on this Mac. Restart Tangent to sign in again.", false, false),
+        Sheet::message(SignedOut, "Unavailable", "Tangent Account", "Sync isn’t configured in this build. Your profiles, spaces and bookmarks stay on this Mac.", false, false),
+        Sheet::message(SignedOut, "Session Locked", "Tangent Sync", "Couldn’t read the session. Unlock Keychain and restart Tangent.", false, false),
         // Signed in: status and recovery from trouble.
-        Sheet::message(Sync, "Status · Connected", "Tangent Sync", "Connected", true, false),
-        Sheet::message(Sync, "Status · Offline", "Tangent Sync", "Offline. Sync will retry automatically.", true, false),
+        Sheet::message(Status, "Status · Connected", "Tangent Sync", "Connected", true, false),
+        Sheet::message(Status, "Status · Offline", "Tangent Sync", "Offline. Sync will retry automatically.", true, false),
         Sheet::message(
-            Sync,
+            Status,
             "Status · Removed Elsewhere",
             "Tangent Sync",
             fill("“%@” was removed on another device. %@", &["Work", "Review its tabs and remove the space from the sidebar to continue."]),
             true,
             false,
         ),
-        Sheet::message(Sync, "Status · Kept Local Data", "Tangent Sync", "Some changes couldn’t be applied. Local data was kept.", true, false),
-        Sheet::message(Sync, "Status · Update Needed", "Tangent Sync", "Update Tangent to resume syncing.", true, false),
-        Sheet::message(Sync, "Status · Signed Out Remotely", "Tangent Sync", "Signed out remotely. Sign in again.", true, false),
+        Sheet::message(Status, "Status · Kept Local Data", "Tangent Sync", "Some changes couldn’t be applied. Local data was kept.", true, false),
+        Sheet::message(Status, "Status · Update Needed", "Tangent Sync", "Update Tangent to resume syncing.", true, false),
+        Sheet::message(Status, "Status · Signed Out Remotely", "Tangent Sync", "Signed out remotely. Sign in again.", true, false),
         // The deletion review (a2acea97): paused uploads, the question, and
         // each way it ends.
-        Sheet::message(Sync, "Deletions · Uploads Paused", "Tangent Sync", "Uploads paused. Review the changes before deleting data on other devices.", true, true),
-        Sheet::new(Sync, "Deletions · Review", "Delete on all devices?", "These changes were made on this Mac. Uploads will stay paused if you decide later.")
+        Sheet::message(Deletions, "Deletions · Uploads Paused", "Tangent Sync", "Uploads paused. Review the changes before deleting data on other devices.", true, true),
+        Sheet::new(Deletions, "Deletions · Review", "Delete on all devices?", "These changes were made on this Mac. Uploads will stay paused if you decide later.")
             .body(vec![
                 Block::List(deletion_list(&[(DELETION_LABELS[0], 2, 0), (DELETION_LABELS[1], 1, 3), (DELETION_LABELS[2], 4, 0), (DELETION_LABELS[3], 12, 0)])),
-                Block::Button { label: "Bring them back", danger: false },
                 Block::Button { label: "Delete on all devices", danger: true },
             ])
             .finish("Decide later", None),
-        Sheet::message(Sync, "Deletions · Checking", "Tangent Sync", "Checking for newer changes…", false, false),
-        Sheet::message(Sync, "Deletions · Confirmed", "Tangent Sync", "Confirmed. Sync will resume automatically.", false, false),
-        Sheet::message(Sync, "Deletions · Changed Meanwhile", "Tangent Sync", "The changes have been updated. Open Tangent Account again to review them.", false, false),
-        Sheet::message(Sync, "Deletions · Stale Review", "Review needed", "Sync changed while you were reviewing. Open Tangent Account again to see the latest changes.", false, false),
+        Sheet::message(Deletions, "Deletions · Checking", "Tangent Sync", "Checking for newer changes…", false, false),
+        Sheet::message(Deletions, "Deletions · Confirmed", "Tangent Sync", "Confirmed. Sync will resume automatically.", false, false),
+        Sheet::message(Deletions, "Deletions · Changed Meanwhile", "Tangent Sync", "The changes have been updated. Open Tangent Account again to review them.", false, false),
+        Sheet::message(Deletions, "Deletions · Stale Review", "Review needed", "Sync changed while you were reviewing. Open Tangent Account again to see the latest changes.", false, false),
         // Devices.
-        Sheet::new(Sync, "Devices", "Devices", "Signed-in devices and their open tabs")
+        Sheet::new(Devices, "Devices", "Devices", "Signed-in devices and their open tabs")
             .body(vec![Block::List(device_list()), Block::Button { label: "Sign out other devices…", danger: false }]),
-        Sheet::message(Sync, "Devices · Checking", "Devices", "Checking signed-in devices…", false, false),
-        Sheet::new(Sync, "Devices · Sign Out Others", "Sign out other devices?", "Enter your password to keep only this Mac signed in. Local data on other devices will remain.")
+        Sheet::message(Devices, "Devices · Checking", "Devices", "Checking signed-in devices…", false, false),
+        Sheet::new(Devices, "Devices · Sign Out Others", "Sign out other devices?", "Enter your password to keep only this Mac signed in. Local data on other devices will remain.")
             .body(vec![account_password(true)])
             .progress("")
             .finish("Sign out other devices", Some("Cancel")),
@@ -859,6 +904,15 @@ mod tests {
         assert!(!native(&copy, "We sent a code to demo@example.test. Enter it soon."));
     }
 
+    /// Every sheet is on a page, and each page's count is what it builds.
+    #[test]
+    fn every_page_counts_what_it_shows() {
+        let total: usize = CatalogPage::ALL.into_iter().filter(|page| !matches!(page, CatalogPage::Autofill | CatalogPage::Notices)).map(CatalogPage::count).sum();
+        assert_eq!(total, sheets().len());
+        assert!(CatalogPage::ALL.into_iter().all(|page| page.count() > 0), "no empty page");
+        assert_eq!(CatalogPage::Deletions.count(), sheets().iter().filter(|sheet| sheet.name.starts_with("Deletions")).count());
+    }
+
     /// Every state the deletion review can reach is shown.
     #[test]
     fn the_deletion_review_is_covered() {
@@ -894,7 +948,7 @@ mod tests {
         let facts = CatalogFacts::capture(&if dark { crate::theme::Theme::default_dark() } else { crate::theme::Theme::resolve(&crate::theme::SpaceTheme::preset_sand()) });
         let spec = PALETTES[0].spec(if dark { Appearance::Dark } else { Appearance::Light });
         let mut ui = Ui::new(spec, move |cx| {
-            let sections = sections(cx, &facts, &view_sandbox, &say);
+            let sections: Vec<Section> = CatalogPage::ALL.into_iter().filter(|page| *page != CatalogPage::Autofill).map(|page| section(cx, page, &facts, &view_sandbox, &say, SHEET_W)).collect();
             column().width(SHEET_W).gap(20.0).scroll().fill_height().children(sections.into_iter().flat_map(|section| section.cells.into_iter().map(|cell| cell.element)))
         });
         ui.frame_at(SHEET_W, 40_000.0, 10.0);

@@ -78,6 +78,16 @@ phosphor_names! {
     LIST_CHECKS = "list-checks",
     TERMINAL = "terminal",
     FILE_TEXT = "file-text",
+    BLUETOOTH = "bluetooth",
+    APP_WINDOW = "app-window",
+    USER_PLUS = "user-plus",
+    LIFEBUOY = "lifebuoy",
+    SIGN_OUT = "sign-out",
+    CLOUD_CHECK = "cloud-check",
+    TRASH = "trash",
+    DEVICES = "devices",
+    ID_CARD = "identification-card",
+    BELL = "bell",
 }
 
 /// A Phosphor icon at `size` in `ink`; a name the kit lacks leaves its room

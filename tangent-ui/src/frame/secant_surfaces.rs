@@ -36,7 +36,8 @@ use secant::theme::Theme;
 use secant_kit::chrome::{Glyph, LOADER_PERIOD, glyph};
 use secant_kit::{Kit, Material, Themed};
 
-use super::secant_about::{Craft, Mark, live_dot, mark, raised, recessed, rule};
+use super::secant_about::{Craft, Mark, ico, live_dot, mark, ph, raised, recessed, rule};
+use super::secant_catalog::CatalogPage;
 use super::secant_sidebar::{Host, RootRequest};
 use super::surfaces::{FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
 use crate::extension_refusals::{AlertId, AlertPhase};
@@ -1217,6 +1218,8 @@ pub(crate) const GALLERY_PANEL: &str = "surfaces-gallery-panel";
 /// toolbar is over it: the overlay reports it as the window's drag band.
 pub(crate) const GALLERY_DRAG: &str = "surfaces-drag";
 const GALLERY_DRAG_STRIP: f32 = 14.0;
+/// Each page scrolls from its own top: its scroll's key is this and the
+/// page's slug.
 const GALLERY_SCROLL: &str = "surfaces-gallery-scroll";
 /// What assistive technology calls the gallery.
 const GALLERY_LABEL: &str = "Surface Gallery";
@@ -1234,6 +1237,108 @@ const GALLERY_GAP: f32 = 28.0;
 enum Sample {
     Card(Surface),
     Feedback(FeedbackCard),
+}
+
+/// The gallery's pages, one per entry in its rail. Only the page shown is
+/// built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GalleryPage {
+    #[default]
+    Permissions,
+    Passwords,
+    Choosers,
+    Downloads,
+    PageBars,
+    Catalog(CatalogPage),
+}
+
+impl GalleryPage {
+    /// The rail's groups, in order, under their headings.
+    const GROUPS: [(&'static str, &'static [GalleryPage]); 4] = [
+        ("Prompt cards", &[Self::Permissions, Self::Passwords, Self::Choosers, Self::Downloads, Self::PageBars]),
+        ("Tangent Account", &[Self::Catalog(CatalogPage::SignIn), Self::Catalog(CatalogPage::Recovery), Self::Catalog(CatalogPage::SignedOut)]),
+        ("Sync", &[Self::Catalog(CatalogPage::Status), Self::Catalog(CatalogPage::Deletions), Self::Catalog(CatalogPage::Devices)]),
+        ("Browser", &[Self::Catalog(CatalogPage::Autofill), Self::Catalog(CatalogPage::Notices)]),
+    ];
+
+    #[cfg(test)]
+    fn all() -> impl Iterator<Item = GalleryPage> {
+        Self::GROUPS.into_iter().flat_map(|(_, pages)| pages.iter().copied())
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Permissions => "Permissions",
+            Self::Passwords => "Passwords and sign-in",
+            Self::Choosers => "Device choosers",
+            Self::Downloads => "Downloads and extensions",
+            Self::PageBars => "Page bars and errors",
+            Self::Catalog(page) => page.title(),
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            Self::Permissions => "A site asking for the camera, microphone, notifications and more, open and quiet.",
+            Self::Passwords => "Saving and updating passwords, and signing in to a site or a proxy.",
+            Self::Choosers => "Picking a Bluetooth device for a site, and when Bluetooth is off.",
+            Self::Downloads => "A risky download, adding an extension, and reporting an extension Tangent refused.",
+            Self::PageBars => "Find in page, blocked pop-ups, info bars and a crashed tab.",
+            Self::Catalog(page) => page.note(),
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Permissions => "permissions",
+            Self::Passwords => "passwords",
+            Self::Choosers => "choosers",
+            Self::Downloads => "downloads",
+            Self::PageBars => "page-bars",
+            Self::Catalog(page) => page.key().trim_start_matches("catalog-"),
+        }
+    }
+
+    fn icon(self, ink: Ink) -> El {
+        let name = match self {
+            Self::Permissions => ph::PERMISSIONS,
+            Self::Passwords => ph::PASSWORDS,
+            Self::Choosers => ph::BLUETOOTH,
+            Self::Downloads => ph::DOWNLOADS,
+            Self::PageBars => ph::APP_WINDOW,
+            Self::Catalog(CatalogPage::SignIn) => ph::USER_PLUS,
+            Self::Catalog(CatalogPage::Recovery) => ph::LIFEBUOY,
+            Self::Catalog(CatalogPage::SignedOut) => ph::SIGN_OUT,
+            Self::Catalog(CatalogPage::Status) => ph::CLOUD_CHECK,
+            Self::Catalog(CatalogPage::Deletions) => ph::TRASH,
+            Self::Catalog(CatalogPage::Devices) => ph::DEVICES,
+            Self::Catalog(CatalogPage::Autofill) => ph::ID_CARD,
+            Self::Catalog(CatalogPage::Notices) => ph::BELL,
+        };
+        ico(name, 16.0, ink).decorative()
+    }
+
+    /// The page a prompt sample is shown on.
+    fn of(sample: &Sample) -> Self {
+        match sample {
+            Sample::Feedback(_) => Self::Downloads,
+            Sample::Card(surface) => match &surface.facts {
+                SurfaceFacts::Permission(_) => Self::Permissions,
+                SurfaceFacts::PasswordSave(_) | SurfaceFacts::HttpAuth(_) => Self::Passwords,
+                SurfaceFacts::DeviceChooser(_) => Self::Choosers,
+                SurfaceFacts::DownloadWarning(_) | SurfaceFacts::ExtensionInstall(_) => Self::Downloads,
+                SurfaceFacts::Find(_) | SurfaceFacts::ContentChip(_) | SurfaceFacts::InfoBar(_) | SurfaceFacts::SadTab(_) => Self::PageBars,
+            },
+        }
+    }
+
+    /// How many previews the page shows.
+    fn count(self, gallery: &Gallery) -> usize {
+        match self {
+            Self::Catalog(page) => page.count(),
+            page => gallery.samples.iter().filter(|(_, sample)| Self::of(sample) == page).count(),
+        }
+    }
 }
 
 /// The gallery's own copy of what its samples show, changed by presses on
@@ -1661,10 +1766,12 @@ pub(crate) fn preview_gallery(cx: &mut Cx, host: &Rc<Host>, rect: [f32; 4]) -> E
 /// bar has the pane's top edge and moves the window, and the gallery keeps
 /// only its lower corners and no drag strip of its own.
 ///
-/// After the prompt cards come the catalog's sections
-/// ([`super::secant_catalog`]): the account sheet's states and the window
-/// notices, whose presses go no further than this page either. The
-/// window's own `_host` is never handed to them.
+/// A rail of pages runs down its leading edge, as Settings' does: the
+/// prompt cards by kind, then the catalog's pages
+/// ([`super::secant_catalog`]: the account sheet's states, Autofill and
+/// the window notices), whose presses go no further than this page
+/// either. Only the page shown is built. The window's own `_host` is
+/// never handed to any of them.
 pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32; 4], has_top_bar: bool, catalog: &super::secant_catalog::CatalogFacts) -> El {
     cx.scope("surfaces-gallery", |cx| {
         let craft = Craft::of(cx.theme());
@@ -1679,82 +1786,69 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
         let gallery = state.get(cx);
         let wire = Wire::Gallery(state);
         let [x, y, width, height] = rect;
+        let page_state = cx.state("page", GalleryPage::default);
+        let active = page_state.get(cx);
 
-        // As many columns of the cards' own width as the page holds.
-        let gutter = if width >= 720.0 { 36.0 } else { 16.0 };
-        let room = (width - 2.0 * gutter).max(200.0);
-        let across = (((room + GALLERY_GAP) / (GALLERY_CARD + GALLERY_GAP)).floor() as usize).clamp(1, 4);
-        let card_width = GALLERY_CARD.min(room);
-        let measure = across as f32 * card_width + (across - 1) as f32 * GALLERY_GAP;
-
-        // Each sample goes to the shortest column so far.
-        let mut columns: Vec<(f32, Vec<El>)> = (0..across).map(|_| (0.0, Vec::new())).collect();
-        for (name, sample) in &gallery.samples {
-            let card = match sample {
-                Sample::Card(surface) => card_element(cx, &wire, surface, &gallery.facts),
-                Sample::Feedback(card) => feedback_card(cx, &wire, card),
-            };
-            let cell = column()
-                .fill_width()
-                .gap(9.0)
-                .child(text(*name).font_size(11.5).weight(600.0).letter_spacing(0.2).ink(Ink::Quiet).padding_sides([2.0, 0.0, 0.0, 0.0]))
-                .child(card);
-            let shortest = columns.iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).map_or(0, |(index, _)| index);
-            columns[shortest].0 += sample_height(sample, &gallery.facts);
-            columns[shortest].1.push(cell);
-        }
-        let grid = row()
-            .key("surfaces-gallery-measure")
-            .width(measure)
-            .gap(GALLERY_GAP)
-            .align(Align::Start)
-            .children(columns.into_iter().map(|(_, cells)| column().width(card_width).gap(GALLERY_GAP).children(cells)));
-        let heading = |title: &str, note: &str, width: f32| {
-            column()
-                .width(width)
-                .gap(4.0)
-                .padding_sides([2.0, 0.0, 0.0, 4.0])
-                .child(text(title.to_string()).font_size(17.0).weight(640.0).letter_spacing(-0.2).ink(Ink::Primary))
-                .child(text(note.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Faint).wrap())
+        // The page's plan, as Settings plans its own: a rail of pages (icons
+        // alone on a narrow page), and the room beside it for the previews.
+        let compact = width < super::secant_settings::RAIL_FULL_FROM;
+        let rail_width = if compact { super::secant_settings::RAIL_COMPACT } else { super::secant_settings::RAIL_WIDTH };
+        let detail = width - rail_width;
+        let gutter = (detail * 0.045).clamp(20.0, 44.0).round();
+        let room = (detail - 2.0 * gutter).max(200.0);
+        let cell = |name: &str, element: El| {
+            column().gap(9.0).child(text(name.to_string()).font_size(11.5).weight(600.0).letter_spacing(0.2).ink(Ink::Quiet).padding_sides([2.0, 0.0, 0.0, 0.0])).child(element)
         };
-
-        // The catalog's sections, each in as many columns of its own width
-        // as the page holds.
-        let say: super::secant_catalog::Say = {
-            let sandbox_said = sandbox_said.clone();
-            Rc::new(move |act: &mut Act, words: String| {
-                *sandbox_said.borrow_mut() = None;
-                state.update(act, |gallery| gallery.said = Some(words));
-            })
-        };
-        let mut sections = super::secant_catalog::sections(cx, catalog, &sandbox, &say);
-        sections.push(super::secant_catalog::autofill(cx, &sandbox, room));
-        let sections = sections.into_iter().map(|section| {
-            let across = (((room + GALLERY_GAP) / (section.width + GALLERY_GAP)).floor() as usize).clamp(1, 3);
-            let width = across as f32 * section.width + (across - 1) as f32 * GALLERY_GAP;
+        // Cells go to the shortest of as many columns of `cell_width` as the
+        // room holds.
+        let masonry = |key: &str, cell_width: f32, most: usize, cells: Vec<(f32, El)>| {
+            let across = (((room + GALLERY_GAP) / (cell_width + GALLERY_GAP)).floor() as usize).clamp(1, most);
+            let cell_width = cell_width.min(room);
+            let measure = across as f32 * cell_width + (across - 1) as f32 * GALLERY_GAP;
             let mut columns: Vec<(f32, Vec<El>)> = (0..across).map(|_| (0.0, Vec::new())).collect();
-            for cell in section.cells {
+            for (tall, element) in cells {
                 let shortest = columns.iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).map_or(0, |(index, _)| index);
-                columns[shortest].0 += cell.height;
-                columns[shortest].1.push(
-                    column()
-                        .gap(9.0)
-                        .child(text(cell.name).font_size(11.5).weight(600.0).letter_spacing(0.2).ink(Ink::Quiet).padding_sides([2.0, 0.0, 0.0, 0.0]))
-                        .child(cell.element),
-                );
+                columns[shortest].0 += tall;
+                columns[shortest].1.push(element);
             }
-            column()
-                .key(section.key)
-                .width(width)
-                .gap(16.0)
-                .child(heading(section.title, section.note, width))
-                .child(row().gap(GALLERY_GAP).align(Align::Start).children(columns.into_iter().map(|(_, cells)| column().width(section.width).gap(GALLERY_GAP).children(cells))))
-        });
-        let body = column()
-            .gap(44.0)
-            .align(Align::Center)
-            .child(column().width(measure).gap(16.0).child(heading("Prompt cards", "Chromium's prompts as Tangent draws them over a page.", measure)).child(grid))
-            .children(sections);
+            let grid = row()
+                .key(key.to_string())
+                .width(measure)
+                .gap(GALLERY_GAP)
+                .align(Align::Start)
+                .children(columns.into_iter().map(|(_, cells)| column().width(cell_width).gap(GALLERY_GAP).children(cells)));
+            (grid, measure)
+        };
+
+        let (grid, measure) = match active {
+            GalleryPage::Catalog(page) => {
+                let say: super::secant_catalog::Say = {
+                    let sandbox_said = sandbox_said.clone();
+                    Rc::new(move |act: &mut Act, words: String| {
+                        *sandbox_said.borrow_mut() = None;
+                        state.update(act, |gallery| gallery.said = Some(words));
+                    })
+                };
+                let section = super::secant_catalog::section(cx, page, catalog, &sandbox, &say, room);
+                let cells = section.cells.into_iter().map(|c| (c.height, cell(&c.name, c.element))).collect();
+                masonry(section.key, section.width, 3, cells)
+            }
+            page => {
+                let cells = gallery
+                    .samples
+                    .iter()
+                    .filter(|(_, sample)| GalleryPage::of(sample) == page)
+                    .map(|(name, sample)| {
+                        let card = match sample {
+                            Sample::Card(surface) => card_element(cx, &wire, surface, &gallery.facts),
+                            Sample::Feedback(card) => feedback_card(cx, &wire, card),
+                        };
+                        (sample_height(sample, &gallery.facts), cell(name, card).fill_width())
+                    })
+                    .collect();
+                masonry("surfaces-gallery-measure", GALLERY_CARD, 4, cells)
+            }
+        };
 
         // What the last press would have asked of the host, said in a pill:
         // a sample answers nothing, and this is where that shows.
@@ -1764,9 +1858,11 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
                 .child(text("Last answer").font_size(11.0).ink(Ink::Faint))
                 .child(text(said.clone()).font_size(11.0).weight(550.0).ink(Ink::Primary))
         });
-        let under_header = cx.scroll_edges(GALLERY_SCROLL).unwrap_or_default().before;
-        let roomy = across > 1;
+        let scroll_key = format!("{GALLERY_SCROLL}-{}", active.slug());
+        let under_header = cx.scroll_edges(&scroll_key).unwrap_or_default().before;
+        let roomy = measure > GALLERY_CARD;
         let header = row()
+            .key("surfaces-gallery-header")
             .fill_width()
             .justify(Justify::Center)
             .padding_sides([gutter, if roomy { 26.0 } else { 20.0 }, gutter, if roomy { 18.0 } else { 12.0 }])
@@ -1778,14 +1874,16 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
                         .grow()
                         .min_width(0.0)
                         .gap(5.0)
-                        .child(text("Surfaces").font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
-                        .child(text("Every prompt card, account sheet and notice Tangent draws, with sample data only. Presses stay on this page.").font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                        .child(text(active.title()).font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
+                        .child(text(active.note()).font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
                 )
                 .children(said),
             );
         // With no toolbar over it, the header's bare room moves the window too.
         let header = if has_top_bar { header } else { header.window_drag() };
-        let scroll = column().key(GALLERY_SCROLL).fill_width().grow().align(Align::Center).padding_sides([gutter, 6.0, gutter, 48.0]).scroll().child(body);
+        let scroll = column().key(scroll_key).fill_width().grow().align(Align::Center).padding_sides([gutter, 6.0, gutter, 48.0]).scroll().child(grid);
+        let detail = column().grow().min_width(0.0).fill_height().child(header).child(scroll);
+        let rail = gallery_rail(cx, &craft, compact, rail_width, has_top_bar, active, page_state, &gallery);
 
         let radius = super::secant_settings::PANEL_RADIUS;
         let radii = if has_top_bar { [0.0, 0.0, radius, radius] } else { [radius; 4] };
@@ -1814,14 +1912,100 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
             .fill(Paint::Clear)
             .role(Role::Group)
             .label(GALLERY_LABEL)
-            .child(header)
-            .child(scroll)
+            .child(row().grow().fill_width().child(rail).child(detail))
             .children(drag)
             .child(rim);
         // The stack paints and handles nothing: a press beside the page
         // falls to what is under it.
         stack().fill_width().fill_height().child(page)
     })
+}
+
+/// The gallery's rail of pages, as Settings' rail of sections: the page's
+/// name at its head (moving the window when no toolbar is over it), then
+/// each group under its heading, each page with how many previews it has.
+#[allow(clippy::too_many_arguments)]
+fn gallery_rail(cx: &Cx, craft: &Craft, compact: bool, width: f32, has_top_bar: bool, active: GalleryPage, page: State<GalleryPage>, gallery: &Gallery) -> El {
+    let c = *craft;
+    let item = |which: GalleryPage| {
+        let on = which == active;
+        let plate = on.then(|| raised(el().key("plate").inset(0.0).radius(8.0).squircle(), craft).decorative());
+        let ink = if on { Ink::Primary } else { Ink::Quiet };
+        let face = if compact {
+            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(which.icon(ink))
+        } else {
+            row()
+                .inset(0.0)
+                .padding_xy(10.0, 0.0)
+                .gap(10.0)
+                .align(Align::Center)
+                .child(which.icon(ink))
+                .child(text(which.title()).font_size(13.0).weight(500.0).ink(ink).grow().min_width(0.0).truncate())
+                .child(text(which.count(gallery).to_string()).font_size(11.5).weight(500.0).ink(Ink::Faint).decorative())
+        };
+        let mut item = stack()
+            .key(format!("surfaces-nav-{}", which.slug()))
+            .fill_width()
+            .height(32.0)
+            .radius(8.0)
+            .squircle()
+            .cursor(Cursor::Pointer)
+            .role(Role::Tab)
+            .label(which.title())
+            .press_scale(0.98)
+            .pressed(move |s| s.fill(c.wash.press))
+            .animate_look(motion::SNAPPY)
+            .selected(on)
+            .on_press(move |act| page.set(act, which));
+        if !on {
+            item = item.hover(move |s| s.fill(c.wash.rest));
+        }
+        if compact {
+            // An icon alone is named under the pointer.
+            let theme = cx.theme().clone();
+            item = item.tooltip(move || secant_kit::tooltip(&theme, which.title()).layer(Place::TOOLTIP));
+        }
+        item.children(plate).child(face)
+    };
+
+    let mut nav = column().fill_width().role(Role::TabList).label("Surface groups");
+    for (index, (heading, pages)) in GalleryPage::GROUPS.into_iter().enumerate() {
+        if compact {
+            // No room for a heading: a rule parts the groups instead.
+            if index > 0 {
+                nav = nav.child(row().fill_width().padding_xy(8.0, 9.0).child(el().grow().height(1.0).hairline_sides([true, false, false, false], c.rule())).decorative());
+            }
+        } else {
+            nav = nav.child(
+                row()
+                    .padding_sides([10.0, if index == 0 { 2.0 } else { 18.0 }, 0.0, 7.0])
+                    .child(text(heading).font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
+            );
+        }
+        nav = nav.child(column().fill_width().gap(2.0).children(pages.iter().map(|&which| item(which))));
+    }
+
+    let head = row().key("surfaces-rail-head").fill_width().height(super::secant_settings::RAIL_HEAD).gap(9.0).align(Align::Center);
+    let mark = icon(&glyph(Glyph::Grid)).size(18.0, 18.0).ink(Ink::Primary).decorative();
+    let head = if compact {
+        head.justify(Justify::Center).child(mark)
+    } else {
+        head.padding_xy(8.0, 0.0).child(mark).child(text("Surfaces").font_size(15.0).weight(650.0).letter_spacing(-0.2).ink(Ink::Primary))
+    };
+    let head = if has_top_bar { head } else { head.window_drag() };
+
+    // A shade of the plate, not a colour of its own, as Settings' rail.
+    column()
+        .key("surfaces-rail")
+        .width(width)
+        .fill_height()
+        .padding_sides(if compact { [8.0, super::secant_settings::RAIL_TOP, 8.0, 0.0] } else { [12.0, super::secant_settings::RAIL_TOP, 12.0, 0.0] })
+        .gap(if compact { 8.0 } else { 10.0 })
+        .fill(super::secant_settings::rail_tint(c.dark))
+        .hairline_sides([false, true, false, false], c.rule())
+        .child(head)
+        // A short window scrolls the rail rather than cutting it off.
+        .child(column().key("surfaces-rail-scroll").fill_width().grow().scroll().padding_sides([0.0, 0.0, 0.0, 12.0]).child(nav))
 }
 
 #[cfg(test)]
@@ -1902,27 +2086,70 @@ mod tests {
         assert!(ids.iter().all(|id| *id > SAMPLE_IDS), "far from the host's ids");
     }
 
+    /// Open a page from the rail.
+    fn open(ui: &mut Ui, window: (f32, f32), page: GalleryPage) {
+        press(ui, window, page.title());
+    }
+
     #[test]
     fn the_gallery_builds_clean_in_every_theme() {
         for (name, spec) in themes() {
             let (ui, _) = gallery_in(spec, WINDOW);
             assert!(ui.diagnostics().is_empty(), "{name}: {:?}", ui.diagnostics());
             assert_eq!(ui.rect_of_key(GALLERY_PANEL), Some(island(WINDOW)), "{name}: the gallery is the island");
-            for (heading, _) in samples() {
-                assert!(ui.tree_json().to_string().contains(heading), "{name}: no sample headed {heading:?}");
-            }
-            for label in ["Save password?", "meet.google.com wants to", "Sign in to staging.internal.dev", "Find in page", "installer-unsigned.dmg", "Pop-ups blocked", "Send feedback about uBlock Origin"] {
-                assert!(labelled(&ui, label), "{name}: no card labelled {label:?}");
+            assert!(ui.rect_of_key("surfaces-rail").is_some(), "{name}: the rail");
+            assert!(labelled(&ui, "meet.google.com wants to"), "{name}: the first page is the permissions");
+        }
+    }
+
+    /// Every page opens from the rail, clean, with its own previews only.
+    #[test]
+    fn every_page_opens_from_the_rail() {
+        let window = (1440.0, 1800.0);
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let (mut ui, _) = gallery_in(PALETTES[0].spec(appearance), window);
+            for page in GalleryPage::all() {
+                open(&mut ui, window, page);
+                assert!(ui.diagnostics().is_empty(), "{}: {:?}", page.title(), ui.diagnostics());
+                assert!(ui.rect_of_key(&format!("{GALLERY_SCROLL}-{}", page.slug())).is_some(), "{} is shown", page.title());
+                let tree = ui.tree_json().to_string();
+                for (heading, sample) in samples() {
+                    assert_eq!(tree.contains(&format!("\"{heading}\"")), GalleryPage::of(&sample) == page, "{}: sample {heading:?}", page.title());
+                }
             }
         }
     }
 
+    /// Every sample has a page, and the pages' counts add up.
+    #[test]
+    fn every_sample_has_a_page() {
+        let gallery = Gallery::new();
+        let prompts: usize = GalleryPage::all().filter(|page| !matches!(page, GalleryPage::Catalog(_))).map(|page| page.count(&gallery)).sum();
+        assert_eq!(prompts, gallery.samples.len());
+        assert!(GalleryPage::all().all(|page| page.count(&gallery) > 0), "no empty page");
+        let slugs: std::collections::HashSet<_> = GalleryPage::all().map(GalleryPage::slug).collect();
+        assert_eq!(slugs.len(), GalleryPage::all().count(), "each page has its own key");
+    }
+
     #[test]
     fn the_gallery_fits_its_columns_to_the_page() {
-        let measure = |window: (f32, f32)| gallery_in(PALETTES[0].spec(Appearance::Dark), window).0.rect_of_key("surfaces-gallery-measure").expect("the grid")[2];
-        assert_eq!(measure(WINDOW), 3.0 * GALLERY_CARD + 2.0 * GALLERY_GAP);
-        assert_eq!(measure((1000.0, 800.0)), 2.0 * GALLERY_CARD + GALLERY_GAP);
-        assert_eq!(measure((640.0, 800.0)), GALLERY_CARD);
+        let measure = |window: (f32, f32)| {
+            let (mut ui, _) = gallery_in(PALETTES[0].spec(Appearance::Dark), window);
+            open(&mut ui, window, GalleryPage::Passwords);
+            ui.rect_of_key("surfaces-gallery-measure").expect("the grid")[2]
+        };
+        assert_eq!(measure((2200.0, 900.0)), 4.0 * GALLERY_CARD + 3.0 * GALLERY_GAP);
+        assert_eq!(measure(WINDOW), 2.0 * GALLERY_CARD + GALLERY_GAP);
+        assert_eq!(measure((900.0, 800.0)), GALLERY_CARD);
+    }
+
+    /// A narrow page keeps a rail of icons alone, named under the pointer.
+    #[test]
+    fn a_narrow_page_keeps_an_icon_rail() {
+        let narrow = (700.0, 900.0);
+        let (ui, _) = gallery_in(PALETTES[0].spec(Appearance::Dark), narrow);
+        assert_eq!(ui.rect_of_key("surfaces-rail").expect("the rail")[2], super::super::secant_settings::RAIL_COMPACT);
+        assert!(labelled(&ui, GalleryPage::Catalog(CatalogPage::Deletions).title()), "an icon is still named");
     }
 
     /// A sample acts as its card does, on the gallery alone: the root is
@@ -1935,12 +2162,21 @@ mod tests {
         assert!(!labelled(&ui, "news.ycombinator.com wants to"));
         press(&mut ui, window, quiet);
         assert!(labelled(&ui, "news.ycombinator.com wants to"), "the quiet card opens");
+        open(&mut ui, window, GalleryPage::PageBars);
         press(&mut ui, window, "Continue blocking");
         press(&mut ui, window, "Always allow pop-ups and redirects from open.spotify.com");
         press(&mut ui, window, "Done");
         assert!(!labelled(&ui, "Continue blocking"), "Done closes the bubble");
-        press(&mut ui, window, "Desk Mouse");
+        open(&mut ui, window, GalleryPage::Choosers);
+        press(&mut ui, window, "Travel Mouse");
+        open(&mut ui, window, GalleryPage::Passwords);
         press(&mut ui, window, "Never");
+        // The catalog's sheets answer here too, and a page change keeps
+        // what the samples were left showing.
+        open(&mut ui, window, GalleryPage::Catalog(CatalogPage::Deletions));
+        press(&mut ui, window, "Delete on all devices");
+        open(&mut ui, window, GalleryPage::PageBars);
+        assert!(!labelled(&ui, "Continue blocking"), "the chip stays shut");
         assert!(ui.rect_of_key("surfaces-gallery-said").is_some(), "the gallery says what was answered");
         assert!(host.take_requests().is_empty(), "nothing reaches the root");
     }
@@ -1994,25 +2230,31 @@ mod tests {
     #[ignore = "writes PNGs; run on demand"]
     fn surfaces_gallery_pngs() {
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
-        let window = (1440.0, 1900.0);
+        let window = (1440.0, 1100.0);
         for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            // Every page, as the rail opens it.
             let (mut ui, _) = gallery_in(spec, window);
-            ui.settle(window.0, window.1, 1.0 / 60.0, 60);
-            snapshot(&mut gpu, &ui, window, &format!("surfaces-gallery-{name}"));
-            // The samples after presses: the quiet card open, the chip shut,
-            // the report saved, a field in focus and an answer under the
-            // pointer.
-            let (mut ui, _) = gallery_in(spec, window);
-            for label in ["news.ycombinator.com asked to show notifications", "Done", "Save Report", "Username"] {
-                press(&mut ui, window, label);
+            for page in GalleryPage::all() {
+                open(&mut ui, window, page);
+                ui.settle(window.0, window.1, 1.0 / 60.0, 60);
+                snapshot(&mut gpu, &ui, window, &format!("surfaces-gallery-{}-{name}", page.slug()));
             }
+            // The samples after presses: the quiet card open, the report
+            // saved, and an answer under the pointer.
+            let (mut ui, _) = gallery_in(spec, window);
+            press(&mut ui, window, "news.ycombinator.com asked to show notifications");
+            open(&mut ui, window, GalleryPage::Downloads);
+            press(&mut ui, window, "Save Report");
+            open(&mut ui, window, GalleryPage::Passwords);
             let (x, y) = ui.find_label("Never").expect("the password card's Never");
             ui.input(Input::PointerMove { x, y });
             ui.settle(window.0, window.1, 1.0 / 60.0, 60);
             snapshot(&mut gpu, &ui, window, &format!("surfaces-gallery-states-{name}"));
-            // A narrow page: one column, as a split's pane shows it.
-            let narrow = (620.0, 1500.0);
+            // A narrow page: an icon rail and one column, as a split's pane
+            // shows it.
+            let narrow = (700.0, 1100.0);
             let (mut ui, _) = gallery_in(spec, narrow);
+            open(&mut ui, narrow, GalleryPage::Catalog(CatalogPage::Deletions));
             ui.settle(narrow.0, narrow.1, 1.0 / 60.0, 60);
             snapshot(&mut gpu, &ui, narrow, &format!("surfaces-gallery-narrow-{name}"));
         }

@@ -72,13 +72,13 @@ pub(crate) enum ProfileActionRequest {
 /// Corner radius of the Settings page: the island's own.
 pub(crate) const PANEL_RADIUS: f32 = CARD_RADIUS;
 
-const RAIL_WIDTH: f32 = 220.0;
+pub(super) const RAIL_WIDTH: f32 = 220.0;
 /// The rail as icons alone, on a page narrower than [`RAIL_FULL_FROM`].
-const RAIL_COMPACT: f32 = 52.0;
-const RAIL_FULL_FROM: f32 = 680.0;
+pub(super) const RAIL_COMPACT: f32 = 52.0;
+pub(super) const RAIL_FULL_FROM: f32 = 680.0;
 /// The rail's head (the emblem and the page's name) and the margin over it.
-const RAIL_HEAD: f32 = 36.0;
-const RAIL_TOP: f32 = 18.0;
+pub(super) const RAIL_HEAD: f32 = 36.0;
+pub(super) const RAIL_TOP: f32 = 18.0;
 /// The quiet strip along the top of a page with no toolbar over it: a
 /// press there moves the window. Shallower than every top margin, so it
 /// covers nothing that takes a press.
