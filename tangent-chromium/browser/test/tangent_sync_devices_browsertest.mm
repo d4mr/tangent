@@ -9,15 +9,21 @@
 // are pressed, the coordinator's own timer moves the data, and what arrived is
 // read from Chromium's stores, never from what sync says about them.
 
+#import <Security/Security.h>
+
 #include <cmath>
 #include <functional>
 #include <set>
 
+#include "base/files/file_enumerator.h"
+#include "base/process/process.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
@@ -39,6 +45,7 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
@@ -53,6 +60,7 @@ constexpr auto kOther = bookmarks::metrics::BookmarkEditSource::kOther;
 constexpr char kSchool[] = "5a000000-0000-4000-8000-000000000001";
 constexpr char kOffice[] = "5a000000-0000-4000-8000-000000000002";
 constexpr char kWork[] = "5a000000-0000-4000-8000-000000000003";
+constexpr char kKept[] = "https://kept.test/";
 constexpr char kExtension[] = "abcdefghijklmnopabcdefghijklmnop";
 constexpr char kPassword[] = "a long synthetic test passphrase";
 constexpr char kNewPassword[] = "another long synthetic passphrase";
@@ -143,6 +151,21 @@ class Logins final : public password_manager::PasswordStoreConsumer {
 
 class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
  protected:
+  // Removing the data starts Tangent again, which the script does here. A
+  // request from the last start can do that before the test begins.
+  TangentSyncDevicesTest() {
+    upgrade_util::SetRelaunchChromeBrowserCallbackForTesting(
+        base::BindRepeating([](const base::CommandLine&) {
+          const auto* command = base::CommandLine::ForCurrentProcess();
+          return base::WriteFile(
+              command->GetSwitchValuePath("tangent-sync-test-dir")
+                  .AppendASCII(
+                      "restarting." +
+                      command->GetSwitchValueASCII("tangent-sync-role")),
+              "");
+        }));
+  }
+
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     const auto* command = base::CommandLine::ForCurrentProcess();
@@ -339,6 +362,95 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     Shows(@"Tangent Sync", 120);
     Close();
     Connected(90);
+  }
+
+  // ---- Removing the data of this device ----
+
+  static base::FilePath Folder() {
+    return g_browser_process->profile_manager()->user_data_dir();
+  }
+  static data_removal::Request Removal() {
+    base::ScopedAllowBlockingForTesting allow;
+    return data_removal::Read(Folder());
+  }
+
+  // The files and folders that still tell what was here. Chromium encrypts
+  // some of them, but not the history, names of logins or addresses.
+  std::string Traces(const std::vector<std::string>& signs) {
+    base::ScopedAllowBlockingForTesting allow;
+    std::string found;
+    base::FileEnumerator all(
+        Folder(), true,
+        base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+    for (auto path = all.Next(); !path.empty(); path = all.Next()) {
+      std::string text;
+      if (!all.GetInfo().IsDirectory())
+        base::ReadFileToString(path, &text);
+      for (const auto& sign : signs) {
+        if (path.value().find(sign) != std::string::npos ||
+            text.find(sign) != std::string::npos)
+          found += sign + " is in " + path.value() + "\n";
+      }
+    }
+    return found;
+  }
+  std::vector<std::string> Signs() {
+    auto signs = base::SplitString(
+        File(root_.AppendASCII("signs")).value_or(""), "\n",
+        base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    EXPECT_EQ(signs.size(), 4u);
+    return signs;
+  }
+
+  // Where a device outside the lab would keep its session.
+  static NSDictionary* KeychainItem(const base::FilePath& folder) {
+    return @{
+      (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+      (__bridge id)kSecAttrService : @"Tangent removal test",
+      (__bridge id)kSecAttrAccount : base::SysUTF8ToNSString(folder.value()),
+      (__bridge id)kSecAttrSynchronizable : @NO,
+    };
+  }
+
+  // How many devices the account has.
+  size_t Devices() {
+    Open();
+    Click(@"Devices and open tabs");
+    EXPECT_TRUE(Until([&] {
+      return [Sheet().title isEqual:@"Devices"] &&
+             SheetText().find("(this Mac)") != std::string::npos;
+    }));
+    const std::string all = SheetText();
+    Close();
+    return base::SplitStringUsingSubstr(all, "Tangent on Mac",
+                                        base::KEEP_WHITESPACE,
+                                        base::SPLIT_WANT_ALL)
+               .size() -
+           1;
+  }
+  // Each restart in the lab signs in as a new device and leaves the old one, so
+  // only the difference counts. `before` is with the other one signed in.
+  void OtherIsGone(size_t before) {
+    ASSERT_TRUE(Until(
+        [&] { return File(root_.AppendASCII("restarting.a")).has_value(); },
+        120));
+    EXPECT_GT(before, 1u);
+    EXPECT_EQ(Devices(), before - 1);
+  }
+
+  // Up to the last question. `unsent` is what that page says about changes that
+  // the account doesn't have.
+  void AskToRemove(const std::string& unsent) {
+    Open();
+    Click(@"Sign out of this Mac");
+    Click(@"Remove data from this Mac…");
+    Shows(@"Permanently remove everything?");
+    EXPECT_NE(SheetText().find("You can’t undo this."), std::string::npos);
+    if (unsent.empty())
+      EXPECT_EQ(SheetText().find("sent"), std::string::npos) << SheetText();
+    else
+      EXPECT_NE(SheetText().find(unsent), std::string::npos) << SheetText();
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
   }
 
   // ---- Chromium's stores ----
@@ -1484,6 +1596,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   } else {
     EXPECT_TRUE(Until([&] { return [Says() hasPrefix:kRemote]; }))
         << base::SysNSStringToUTF8(Says());
+    // Nobody else can remove anything from this one.
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
+    EXPECT_FALSE(File(root_.AppendASCII("restarting.b")));
   }
   Meet("signed out the other one");
   // It can come back at once.
@@ -1530,12 +1645,19 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
   // A new password with the recovery key signs out the other device.
   if (a()) {
     Open();
+    {
+      // As if taking it back had failed earlier.
+      base::ScopedAllowBlockingForTesting allow;
+      ASSERT_TRUE(
+          data_removal::Write(Folder(), data_removal::Request::kConfirmed));
+    }
     Click(@"Sign out of this Mac");
-    Click(@"Sign out");
+    Click(@"Keep data on this Mac");
     EXPECT_TRUE(Until([&] {
       return SheetText().find("Signed out.") != std::string::npos;
     })) << SheetText();
     Close();
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
   }
   Meet("a signed out");
   if (!a()) {
@@ -1711,6 +1833,208 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   }
   EXPECT_TRUE(Until([&] { return has(home_); })) << Everything();
   Same("with what the deleted profile had");
+}
+
+// These have new devices and an account of their own.
+//
+// One device signs out and removes its data. It ends without a result, and the
+// script checks that it did. The other one keeps everything.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Remove) {
+  const GURL page("https://zebra-crossing.test/");
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    base::test::TestFuture<Status> added;
+    service_->CreateDetachedSpace(kOffice, kWork, "Office", "📚",
+                                  added.GetCallback());
+    ASSERT_EQ(added.Get(), Status::kOk);
+    ASSERT_TRUE(Until([&] { return Loaded(ProfileWithId(kWork)); }));
+    AddLink(home_, kKept, "kept");
+    SetPassword(ProfileWithId(kWork), "zebra keeper", "secret");
+    History(home_)->AddPage(page, base::Time::Now(), history::SOURCE_BROWSED);
+    SignUp();
+  }
+  Meet("signed up");
+  if (!a())
+    SignIn(kPassword);
+  EXPECT_TRUE(Until([&] {
+    auto* work = ProfileWithId(kWork);
+    return work && Loaded(work) && Space(kOffice) && Link(home_, kKept) &&
+           Passwords(work).contains("zebra keeper") &&
+           Visited(home_, page.spec());
+  })) << Everything();
+  Same("before the removal");
+  const auto before = Everything();
+  const size_t devices = a() ? 0 : Devices();
+  Meet("ready to remove");
+  if (a()) {
+    // Found now, so not finding them later means something.
+    const std::vector<std::string> signs = {profile_key_, kWork,
+                                            std::string(page.host()),
+                                            "zebra keeper"};
+    for (const auto& sign : signs)
+      EXPECT_TRUE(Until([&] { return !Traces({sign}).empty(); })) << sign;
+    Write("signs", base::JoinString(signs, "\n"));
+    ASSERT_FALSE(HasFailure());
+    AskToRemove("");
+    // Return changes nothing. Only the red button does.
+    Next();
+    EXPECT_TRUE(Until([&] { return Sheet() == nil; }));
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
+    AskToRemove("");
+    Click(@"Permanently remove everything");
+    Pause(base::Seconds(120));
+    FAIL() << "It didn't restart: " << SheetText();
+  }
+  OtherIsGone(devices);
+  // Long enough for a deletion to arrive.
+  Pause(base::Seconds(15));
+  Connected();
+  EXPECT_EQ(Everything(), before);
+  EXPECT_EQ(Removal(), data_removal::Request::kNone);
+}
+
+// It starts as new, and gets everything back from the account. Then it removes
+// its data again, with a change that it can't send, and ends halfway.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_New) {
+  if (a()) {
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
+    EXPECT_EQ(Traces(Signs()), "");
+    EXPECT_EQ(g_browser_process->profile_manager()
+                  ->GetProfileAttributesStorage()
+                  .GetAllProfilesAttributes()
+                  .size(),
+              1u);
+    EXPECT_TRUE(Passwords(home_).empty() && Cities(home_).empty() &&
+                Marks(home_)->other_node()->children().empty())
+        << Everything();
+    Open();
+    Shows(@"Tangent Sync");
+    EXPECT_TRUE([Sheet() valueForKey:@"first"] != nil) << SheetText();
+    Close();
+  }
+  if (!a())
+    SignIn(kPassword);
+  const auto before = Everything();
+  Meet("new");
+  if (a())
+    SignIn(kPassword);
+  Same("new device");
+  // The account kept everything, and so did the other device.
+  for (const auto& line : base::SplitString(
+           a() ? "" : before, "\n", base::KEEP_WHITESPACE,
+           base::SPLIT_WANT_NONEMPTY)) {
+    EXPECT_NE(Everything().find(line), std::string::npos) << line;
+  }
+  EXPECT_TRUE(Until([&] {
+    auto* work = ProfileWithId(kWork);
+    return work && Loaded(work) && Space(kOffice) && Link(home_, kKept) &&
+           Passwords(work).contains("zebra keeper");
+  })) << Everything();
+
+  const auto full = Everything();
+  Meet("ready to remove again");
+  if (!a()) {
+    ASSERT_TRUE(Until(
+        [&] { return File(root_.AppendASCII("quit.a")).has_value(); }, 300));
+    Ask("online");
+    Pause(base::Seconds(15));
+    Connected(120);
+    EXPECT_EQ(Everything(), full);
+    return;
+  }
+  const bool offline = Ask("offline") == "done";
+  if (offline) {
+    AddLink(home_, "https://never-sent.test/", "never sent");
+    SetPassword(home_, "never sent", "secret");
+    Pause(base::Seconds(4));
+    EXPECT_NE(Traces({"never sent"}), "");
+    // Either how many, or that it can't tell while the server hangs.
+    AskToRemove("been sent");
+    Click(@"Permanently remove everything");
+    EXPECT_TRUE(Until(
+        [&] { return Removal() == data_removal::Request::kConfirmed; }, 30));
+    EXPECT_NE(SheetText().find("restarts and erases"), std::string::npos)
+        << SheetText();
+    // It can't sign out, so it takes that back and has everything.
+    EXPECT_TRUE(Until(
+        [&] {
+          return SheetText().find("nothing was removed") != std::string::npos;
+        },
+        200))
+        << SheetText();
+    EXPECT_EQ(Removal(), data_removal::Request::kNone);
+    EXPECT_TRUE(Link(home_, "https://never-sent.test/") &&
+                Link(home_, kKept));
+    Click(@"Sign out of this Mac");
+    Click(@"Remove data from this Mac…");
+    Click(@"Permanently remove everything");
+    EXPECT_TRUE(Until(
+        [&] { return Removal() == data_removal::Request::kConfirmed; }, 30));
+  } else {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(
+        data_removal::Write(Folder(), data_removal::Request::kConfirmed));
+  }
+  ASSERT_FALSE(HasFailure());
+  Write("quit.a", "");
+  base::Process::TerminateCurrentProcessImmediately(0);
+}
+
+// Nobody asks again. It goes on with the removal by itself.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Resume) {
+  Pause(base::Seconds(120));
+  FAIL() << "It didn't go on: " << (Sheet() ? SheetText() : "no sheet");
+}
+
+// It's empty again. Then it signs in and goes on with a removal once more, now
+// with a session in the Keychain, which the lab never has by itself. That needs
+// an unlocked Keychain, so it can't run over SSH.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Clean) {
+  const auto item = KeychainItem(root_.AppendASCII("device-a"));
+  if (!a()) {
+    SignIn(kPassword);
+    Meet("empty again");
+    Meet("has a session");
+    const size_t devices = Devices();
+    Meet("counted");
+    OtherIsGone(devices);
+    EXPECT_EQ(SecItemDelete((__bridge CFDictionaryRef)item),
+              errSecItemNotFound);
+    EXPECT_TRUE(Link(home_, kKept)) << Everything();
+    return;
+  }
+  auto signs = Signs();
+  signs.push_back("never sent");
+  EXPECT_EQ(Traces(signs), "");
+  EXPECT_EQ(Removal(), data_removal::Request::kNone);
+  EXPECT_TRUE(Passwords(home_).empty());
+  EXPECT_FALSE(Link(home_, kKept));
+
+  // One at a time, because both get their codes at the same address.
+  Meet("empty again");
+  SignIn(kPassword);
+  NSMutableDictionary* stored = [item mutableCopy];
+  stored[(__bridge id)kSecValueData] = [NSJSONSerialization
+      dataWithJSONObject:[account_ valueForKey:@"record"]
+                 options:0
+                   error:nil];
+  ASSERT_EQ(SecItemAdd((__bridge CFDictionaryRef)stored, nullptr),
+            errSecSuccess);
+  Meet("has a session");
+  Meet("counted");
+  ASSERT_FALSE(HasFailure());
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(
+        data_removal::Write(Folder(), data_removal::Request::kConfirmed));
+  }
+  [account_ setValue:item forKey:@"key"];
+  [account_ performSelector:@selector(restore:)
+                 withObject:item[(__bridge id)kSecAttrAccount]];
+  Pause(base::Seconds(120));
+  FAIL() << "It didn't go on: " << (Sheet() ? SheetText() : "no sheet");
 }
 
 }  // namespace tangent::presentation_test

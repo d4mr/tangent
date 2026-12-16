@@ -27,8 +27,14 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = "http://127.0.0.1:53613"
-# Both browsers start again for each of them, with what they had.
-ROUNDS = ("First", "Again", "Reset")
+# Each part has new devices and an account of its own. The browsers start again
+# for each round, with what they had. An upper case one ends by itself, and
+# leaves this request to remove its data.
+PARTS = {
+    "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
+    "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),
+                ("Resume", "A", "signed out\n"), ("Clean", "Ab", "signed out\n")),
+}
 
 
 class Server:
@@ -39,9 +45,7 @@ class Server:
         self.url = os.environ.get("SYNC_SERVER", LOCAL).rstrip("/")
         self.hooks = os.environ.get("SYNC_HOOKS", f"{self.url}/test")
         self.key = os.environ.get("SYNC_HOOKS_KEY", "")
-        name = secrets.token_hex(8)
-        self.email = os.environ.get("SYNC_EMAILS", "*@example.com").replace("*", name)
-        self.used = 0
+        self.new_account()
         if "SYNC_SERVER" not in os.environ:
             self.process = subprocess.Popen(
                 ["node", "test/local.ts"], cwd=ROOT / "sync/server", text=True,
@@ -50,6 +54,11 @@ class Server:
             )
             if LOCAL not in self.process.stdout.readline():
                 raise RuntimeError("The local server didn't start")
+
+    def new_account(self):
+        name = secrets.token_hex(8)
+        self.email = os.environ.get("SYNC_EMAILS", "*@example.com").replace("*", name)
+        self.used = 0
 
     def codes(self):
         request = urllib.request.Request(
@@ -99,7 +108,7 @@ def answer_questions(root, server):
                 part.rename(done)
 
 
-def run(name, root, args, server, display):
+def run(name, roles, request, root, args, server, display):
     for old in root.glob("*.[ab]*"):
         old.unlink()  # what they told each other in the last round
     browsers = {}
@@ -115,7 +124,7 @@ def run(name, root, args, server, display):
     start = time.monotonic()
     threads = []
     try:
-        for role in "ab":
+        for role in roles.lower():
             directory = root / f"device-{role}"
             directory.mkdir(exist_ok=True)
             browsers[role] = subprocess.Popen(
@@ -150,7 +159,13 @@ def run(name, root, args, server, display):
     good = True
     for role, browser in browsers.items():
         log = (root / f"{name}-{role}.log").read_text()
-        if browser.returncode or "[  PASSED  ] 1 test." not in log:
+        left = root / f"device-{role}/Tangent Removal"
+        if role.upper() in roles:
+            right = (": Failure\n" not in log and "[  PASSED  ]" not in log
+                     and left.exists() and left.read_text() == request)
+        else:
+            right = "[  PASSED  ] 1 test." in log and not left.exists()
+        if browser.returncode or not right:
             good = False
             print(f"\n{name} failed on {role} ({browser.returncode}):")
             failures = re.findall(r"(?ms)^\S+: Failure\n.*?(?=^Stack trace|^\S+: Failure|^\[|\Z)", log)
@@ -164,6 +179,7 @@ def main():
     parser.add_argument("binary", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("library", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--keep", type=Path, help="keep both browsers' data and logs here")
+    parser.add_argument("--only", choices=PARTS, help="run one part")
     args = parser.parse_args()
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
@@ -176,11 +192,15 @@ def main():
     awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
     server = Server()
     try:
-        for name in ROUNDS:
-            print(f"== {name}", flush=True)
-            if not run(name, root, args, server, display):
-                return 1
-        print("Both browsers have the same.")
+        for part in [args.only] if args.only else PARTS:
+            folder = root / part
+            folder.mkdir()
+            server.new_account()
+            for name, roles, request in PARTS[part]:
+                print(f"== {name}", flush=True)
+                if not run(name, roles, request, folder, args, server, display):
+                    return 1
+        print("All rounds passed.")
         return 0
     finally:
         server.stop()

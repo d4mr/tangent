@@ -20,6 +20,7 @@
 - (void)resolveDeletions:(NSString*)token undo:(BOOL)undo;
 - (void)updateCookies:(BOOL)enabled except:(NSString*)sites;
 - (void)signOut;
+- (void)signOutAndRemoveData;
 @end
 
 namespace {
@@ -47,8 +48,10 @@ enum class AccountPart {
   Primary = 2,
   Danger = 5,
   Back = 8,
-  Close = 11
+  Close = 11,
+  Remove = 14
 };
+constexpr int kPartRows = 17;
 
 // What the person calls a kind of data.
 NSString* AccountKind(NSString* kind) {
@@ -110,7 +113,7 @@ NSColor* AccountColor(unsigned light, unsigned dark) {
 NSImage* LoadAccountArt(const unsigned char* bytes, NSUInteger length) {
   NSImage* image =
       [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
-  image.size = NSMakeSize(kSheetWidth, kPanelHeight + 14 * kRowHeight);
+  image.size = NSMakeSize(kSheetWidth, kPanelHeight + kPartRows * kRowHeight);
   return image;
 }
 
@@ -225,14 +228,16 @@ void DrawControl(NSView* view,
 - (void)drawRect:(NSRect)dirty {
   BOOL close = self.action == @selector(cancelOperation:);
   BOOL link = self.link;
+  BOOL remove = self.action == @selector(confirmRemoval:);
   BOOL destructive = self.action == @selector(signOut:) ||
-                     self.action == @selector(confirmSignOut:) ||
+                     self.action == @selector(reviewRemoval:) ||
                      self.action == @selector(erase:) ||
                      self.action == @selector(confirmErase:) ||
                      self.action == @selector(eraseByEmail:) ||
                      self.action == @selector(deleteEverywhere:);
   AccountPart part = close         ? AccountPart::Close
                      : link        ? AccountPart::Back
+                     : remove      ? AccountPart::Remove
                      : destructive ? AccountPart::Danger
                                    : AccountPart::Primary;
   BOOL pressed = self.enabled && self.cell.isHighlighted;
@@ -245,6 +250,8 @@ void DrawControl(NSView* view,
     ink = AccountColor(0x484eac, 0xb8beff);
   if (destructive)
     ink = AccountColor(0xb12a37, 0xffaaaa);
+  if (remove)
+    ink = NSColor.whiteColor;
   if (!self.enabled)
     ink = [ink colorWithAlphaComponent:.75];
   NSDictionary* attrs = @{
@@ -272,6 +279,7 @@ void DrawControl(NSView* view,
 @property(nonatomic, copy) NSArray<NSString*>* excludedSites;
 - (void)showDevices:(NSArray*)devices;
 - (void)showEmail;
+- (void)showRemoval;
 - (void)showCode:(NSString*)preview;
 - (void)showError:(NSString*)error;
 - (void)showMessage:(NSString*)title
@@ -308,6 +316,8 @@ void DrawControl(NSView* view,
   NSButton* _primary;
   NSButton* _closeButton;
   NSButton* _back;
+  // Changes that haven't been sent, when signing out. Nil: nobody knows.
+  NSNumber* _unsent;
 }
 
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
@@ -1458,21 +1468,33 @@ void DrawControl(NSView* view,
 }
 
 - (void)signOut:(id)sender {
-  [self signOutWithUnsent:0];
+  [self showMessage:@"Sign out of this Mac?"
+             detail:@"Checking for changes that haven’t been sent…"
+       allowSignOut:NO];
   NSUInteger page = _page;
   __weak TangentAccountSheet* weak = self;
   [_actions perform:@{@"op" : @"unsent"}
               reply:^(NSDictionary* result) {
                 TangentAccountSheet* sheet = weak;
-                if (sheet && sheet->_page == page && [result[@"count"] longLongValue])
-                  [sheet signOutWithUnsent:[result[@"count"] longLongValue]];
+                if (!sheet || sheet->_page != page)
+                  return;
+                id count = result[@"count"];
+                sheet->_unsent =
+                    [count isKindOfClass:NSNumber.class] ? count : nil;
+                [sheet chooseSignOut];
               }];
 }
 
-- (void)signOutWithUnsent:(long long)count {
-  NSString* detail =
-      @"Sync will stop. Your local data will stay on this Mac.";
-  if (count) {
+- (void)chooseSignOut {
+  NSString* detail = @"Sync stops on this Mac. Keep the data that’s here, or "
+                     @"remove it. Your account and other devices keep theirs.";
+  long long count = _unsent.longLongValue;
+  if (!_unsent) {
+    detail = [detail
+        stringByAppendingString:
+            @"\n\nTangent can’t check whether all changes have been sent. Your "
+            @"other devices may not have the latest ones."];
+  } else if (count) {
     detail = [detail
         stringByAppendingFormat:
             @"\n\n%@ sent yet, so your other devices don’t have %@. Stay "
@@ -1483,17 +1505,102 @@ void DrawControl(NSView* view,
             count == 1 ? @"it" : @"them", count == 1 ? @"it" : @"them"];
   }
   [self start:@"Sign out of this Mac?" detail:detail];
-  [self option:@"Sign out" action:@selector(confirmSignOut:)];
-  [self finish:@"Cancel" action:@selector(done:) back:nil];
+  [self option:@"Remove data from this Mac…" action:@selector(reviewRemoval:)];
+  [self finish:@"Keep data on this Mac"
+        action:@selector(confirmSignOut:)
+          back:@"Cancel"];
+  _back.action = @selector(done:);
 }
 
 - (void)confirmSignOut:(id)sender {
   [self showMessage:@"Signing out…"
              detail:@"Your local data will stay on this Mac."
        allowSignOut:NO];
+  [self hold:@"Signing out…"];
+  [_actions signOut];
+}
+
+// Nothing here may look like an ordinary question: it can't be undone, and some
+// of it is nowhere else. Return and Escape leave everything as it is.
+- (void)reviewRemoval:(id)sender {
+  [self start:@"Permanently remove everything?"
+       detail:
+           @"Every profile and space on this Mac is erased, with its passwords, "
+           @"cookies, history, bookmarks, tabs, extensions and settings."];
+  [self warn:@"You can’t undo this."];
+  [self warn:@"Data that sync never sends is lost for good, such as what "
+             @"extensions and websites store on this Mac, your downloads list, "
+             @"history older than 90 days and cookies you left out of sync."];
+  long long count = _unsent.longLongValue;
+  if (!_unsent)
+    [self warn:@"Changes that haven’t been sent are lost too. Tangent can’t "
+               @"check whether there are any."];
+  else if (count)
+    [self warn:count == 1
+                   ? @"One change hasn’t been sent yet. It’s lost too."
+                   : [NSString stringWithFormat:@"%lld changes haven’t been "
+                                                @"sent yet. They’re lost too.",
+                                                count]];
+  _y += 4;
+  [self text:@"Your account, your other devices and the files in your Downloads "
+             @"folder stay as they are. Tangent restarts as if it were new."
+        size:13
+      weight:NSFontWeightRegular
+       muted:YES];
+  _y += 18;
+  // As large as the main button, which here keeps everything.
+  [self button:@"Permanently remove everything"
+        action:@selector(confirmRemoval:)
+          rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
+  _y += 54;
+  [self finish:@"Cancel" action:@selector(done:) back:nil];
+}
+
+// A line that nobody should miss.
+- (void)warn:(NSString*)text {
+  constexpr CGFloat kIcon = 18, kIndent = 28;
+  NSColor* red = AccountColor(0xb12a37, 0xffaaaa);
+  NSImageView* icon = [NSImageView
+      imageViewWithImage:[NSImage
+                             imageWithSystemSymbolName:
+                                 @"exclamationmark.triangle.fill"
+                              accessibilityDescription:@"Warning"]];
+  icon.symbolConfiguration =
+      [NSImageSymbolConfiguration configurationWithPointSize:14
+                                                      weight:NSFontWeightBold];
+  icon.contentTintColor = red;
+  icon.frame = NSMakeRect(kInset, _y, kIcon, kIcon);
+  [self.contentView addSubview:icon];
+  NSTextField* label = [self text:text
+                             size:14
+                           weight:NSFontWeightSemibold
+                            muted:NO];
+  label.textColor = red;
+  CGFloat top = NSMinY(label.frame), width = kColumn - kIndent;
+  label.preferredMaxLayoutWidth = width;
+  CGFloat height = ceil([label sizeThatFits:NSMakeSize(width, 1000)].height);
+  label.frame = NSMakeRect(kInset - 2 + kIndent, top, width, height);
+  _y = top + MAX(height, kIcon) + 12;
+}
+
+- (void)confirmRemoval:(id)sender {
+  [self showRemoval];
+  [_actions signOutAndRemoveData];
+}
+
+- (void)showRemoval {
+  [self showMessage:@"Removing data from this Mac…"
+             detail:@"Tangent signs out first, and removes nothing if that "
+                    @"fails. Then it restarts and erases everything. If it’s "
+                    @"interrupted, it goes on the next time Tangent opens."
+       allowSignOut:NO];
+  [self hold:@"Removing…"];
+}
+
+// Keeps the page until the coordinator shows another one.
+- (void)hold:(NSString*)title {
   _committing = YES;
   _primary.enabled = _closeButton.enabled = NO;
-  _primary.title = @"Signing out…";
-  [_actions signOut];
+  _primary.title = title;
 }
 @end

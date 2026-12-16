@@ -3,6 +3,8 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
@@ -14,6 +16,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
@@ -35,6 +38,24 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(owner.attachedSheet, sheet);
   [sheet cancelOperation:nil];
   ASSERT_TRUE(base::test::RunUntil([&] { return owner.attachedSheet == nil; }));
+}
+
+// Only sync can sign this Mac out. A start without it takes back a removal that
+// waits for that, and leaves one that's past it to the next start.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StartWithoutSyncTakesBackAConfirmedRemoval) {
+  using data_removal::Request;
+  base::ScopedAllowBlockingForTesting allow;
+  const auto folder = g_browser_process->profile_manager()->user_data_dir();
+  for (const auto& [before, after] :
+       {std::pair(Request::kConfirmed, Request::kNone),
+        std::pair(Request::kSignedOut, Request::kSignedOut)}) {
+    ASSERT_TRUE(data_removal::Write(folder, before));
+    account::Start(0);
+    base::ThreadPoolInstance::Get()->FlushForTesting();
+    EXPECT_EQ(data_removal::Read(folder), after);
+  }
+  EXPECT_TRUE(data_removal::Write(folder, Request::kNone));
 }
 
 // The command and Settings share this one profile-bound route. Opening a

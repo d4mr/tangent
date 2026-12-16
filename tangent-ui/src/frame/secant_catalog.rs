@@ -28,6 +28,7 @@ use std::rc::Rc;
 
 use secant::paint::Fit;
 use secant::prelude::*;
+use secant_kit::chrome::{Glyph, glyph};
 
 use super::secant_rebind_notice::RebindModel;
 use super::secant_sidebar::{Host, RootRequest};
@@ -254,7 +255,7 @@ const PANEL_H: f32 = 212.0;
 const ROW_H: f32 = 52.0;
 
 /// The artwork `secant_account.rs` exports and the sheet embeds: the panel,
-/// then 14 rows of controls, at twice the size.
+/// then 17 rows of controls, at twice the size.
 const ART_LIGHT: &[u8] = include_bytes!("../../../tangent-chromium/browser/sync/account-light.png");
 const ART_DARK: &[u8] = include_bytes!("../../../tangent-chromium/browser/sync/account-dark.png");
 
@@ -268,6 +269,7 @@ enum Part {
     Danger = 5,
     Back = 8,
     Close = 11,
+    Remove = 14,
 }
 
 impl Part {
@@ -386,6 +388,7 @@ fn control(dark: bool, part: Part, width: f32, height: f32, label: &str, enabled
         let (size, weight, ink) = match part {
             Part::Back => (13.0, 500.0, account_color_alpha(dark, 0x484eac, 0xb8beff, alpha)),
             Part::Danger => (14.0, 600.0, account_color_alpha(dark, 0xb12a37, 0xffaaaa, alpha)),
+            Part::Remove => (14.0, 600.0, account_color_alpha(dark, 0xffffff, 0xffffff, alpha)),
             _ => (14.0, 600.0, account_color_alpha(dark, 0xffffff, 0x1a1b23, alpha)),
         };
         control = control.child(
@@ -428,6 +431,10 @@ enum Block {
     Note(String),
     /// A full-width answer under the text (40 points, then 10).
     Button { label: &'static str, danger: bool },
+    /// `-warn:`: a red line with a warning sign.
+    Warn(&'static str),
+    /// The solid red answer of `-reviewRemoval:`, as large as the main one.
+    Remove(&'static str),
     /// "Forgot password?" under the password field.
     Forgot,
     /// `-showList:`: the read-only list.
@@ -491,6 +498,11 @@ impl Sheet {
         self
     }
 
+    fn busy(mut self) -> Self {
+        self.primary_enabled = false;
+        self
+    }
+
     fn progress(mut self, progress: impl Into<String>) -> Self {
         self.progress = Some(progress.into());
         self
@@ -517,6 +529,8 @@ impl Sheet {
                 Block::Gap(gap) => *gap,
                 Block::Note(words) => lines(words, 56.0, 16.0),
                 Block::Button { .. } => 50.0,
+                Block::Warn(words) => lines(words, 44.0, 18.0) + 12.0,
+                Block::Remove(_) => 54.0,
                 Block::Forgot => 36.0,
                 Block::List(_) => 174.0,
             };
@@ -624,10 +638,30 @@ fn sheets() -> Vec<Sheet> {
             .progress("Reset")
             .finish("Reset password", Some("Back to code")),
         // Signing out, and no account at all.
-        Sheet::new(SignedOut, "Sign Out · Confirm", "Sign out of this Mac?", "Sync will stop. Your local data will stay on this Mac. Restart Tangent before signing in again.")
-            .body(vec![Block::Button { label: "Sign out", danger: true }])
-            .finish("Cancel", None),
-        Sheet::message(SignedOut, "Sign Out · Done", "Tangent Sync", "Signed out. Your local data stays on this Mac. Restart Tangent to sign in again.", false, false),
+        Sheet::message(SignedOut, "Sign Out · Checking", "Sign out of this Mac?", "Checking for changes that haven’t been sent…", false, false),
+        Sheet::new(SignedOut, "Sign Out · Keep Or Remove", "Sign out of this Mac?", "Sync stops on this Mac. Keep the data that’s here, or remove it. Your account and other devices keep theirs.")
+            .body(vec![Block::Button { label: "Remove data from this Mac…", danger: true }])
+            .finish("Keep data on this Mac", Some("Cancel")),
+        Sheet::new(
+            SignedOut,
+            "Sign Out · Remove Everything",
+            "Permanently remove everything?",
+            "Every profile and space on this Mac is erased, with its passwords, cookies, history, bookmarks, tabs, extensions and settings.",
+        )
+        .body(vec![
+            Block::Warn("You can’t undo this."),
+            Block::Warn("Data that sync never sends is lost for good, such as what extensions and websites store on this Mac, your downloads list, history older than 90 days and cookies you left out of sync."),
+            Block::Warn("One change hasn’t been sent yet. It’s lost too."),
+            Block::Gap(4.0),
+            Block::Note("Your account, your other devices and the files in your Downloads folder stay as they are. Tangent restarts as if it were new.".into()),
+            Block::Gap(18.0),
+            Block::Remove("Permanently remove everything"),
+        ])
+        .finish("Cancel", None),
+        Sheet::new(SignedOut, "Sign Out · Removing", "Removing data from this Mac…", "Tangent signs out first, and removes nothing if that fails. Then it restarts and erases everything. If it’s interrupted, it goes on the next time Tangent opens.")
+            .finish("Removing…", None)
+            .busy(),
+        Sheet::message(SignedOut, "Sign Out · Done", "Tangent Sync", "Signed out. Your local data stays on this Mac.", false, false),
         Sheet::message(SignedOut, "Unavailable", "Tangent Account", "Sync isn’t configured in this build. Your profiles, spaces and bookmarks stay on this Mac.", false, false),
         Sheet::message(SignedOut, "Session Locked", "Tangent Sync", "Couldn’t read the session. Unlock Keychain and restart Tangent.", false, false),
         // Signed in: status and recovery from trouble.
@@ -704,6 +738,16 @@ fn sheet_element(sheet: &Sheet, dark: bool, say: &Say) -> El {
             Block::Button { label, danger } => {
                 let part = if *danger { Part::Danger } else { Part::Primary };
                 content = content.child(at_inset(control(dark, part, COLUMN, 40.0, label, true, say))).child(gap(10.0));
+            }
+            Block::Warn(words) => {
+                let red = account_color(dark, 0xb12a37, 0xffaaaa);
+                let sign = icon(&glyph(Glyph::TriangleAlert)).size(18.0, 18.0).ink(red).decorative();
+                let line = text(words.to_string()).font_size(14.0).weight(600.0).ink(red).wrap().width(COLUMN - 28.0);
+                content = content.child(at_inset(row().gap(8.0).child(sign).child(line))).child(gap(12.0));
+            }
+            Block::Remove(label) => {
+                let remove = control(dark, Part::Remove, COLUMN + 8.0, ROW_H, label, true, say);
+                content = content.child(stack().size(SHEET_W, 54.0).child(remove.left(INSET - 4.0).top(-4.0)));
             }
             Block::Forgot => {
                 content = content.child(gap(4.0)).child(at_inset(control(dark, Part::Back, COLUMN, 30.0, "Forgot password?", true, say))).child(gap(2.0));
@@ -883,7 +927,7 @@ mod tests {
                 match block {
                     Block::Field { name, placeholder, .. } => shown.extend([name.to_string(), placeholder.to_string()]),
                     Block::Note(words) => shown.push(words.clone()),
-                    Block::Button { label, .. } => shown.push(label.to_string()),
+                    Block::Button { label, .. } | Block::Warn(label) | Block::Remove(label) => shown.push(label.to_string()),
                     Block::Forgot => shown.push("Forgot password?".into()),
                     Block::Gap(_) | Block::List(_) => {}
                 }
@@ -928,12 +972,12 @@ mod tests {
     }
 
     /// The artwork is the sheet's: 444 points wide, a 212-point panel and
-    /// 14 rows of controls at twice the size, cut where the sheet cuts it.
+    /// 17 rows of controls at twice the size, cut where the sheet cuts it.
     #[test]
     fn the_artwork_is_the_sheets() {
         for dark in [false, true] {
             let art = art(dark).expect("the art decodes");
-            assert_eq!((art.width(), art.height()), (888, 2 * (PANEL_H as u32 + 14 * ROW_H as u32)));
+            assert_eq!((art.width(), art.height()), (888, 2 * (PANEL_H as u32 + 17 * ROW_H as u32)));
             let primary = piece(dark, INSET - 4.0, PANEL_H + 2.0 * ROW_H, COLUMN + 8.0, ROW_H).expect("a primary piece");
             assert_eq!((primary.width(), primary.height()), (2 * (COLUMN as u32 + 8), 2 * ROW_H as u32));
             assert!(primary.pixels().iter().skip(3).step_by(4).any(|alpha| *alpha > 0), "the button is drawn");

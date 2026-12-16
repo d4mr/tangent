@@ -1,3 +1,28 @@
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index ca52815..789ea0d 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -209,6 +209,7 @@
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/chrome_browser_application_mac.h"  // nogncheck
+ #include "chrome/browser/shell_integration.h"  // nogncheck
++#include "tangent/browser/sync/data_removal_mac.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_POSIX)
+@@ -958,6 +959,12 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
+ 
+     return process_singleton_result;
+   }
++
++#if BUILDFLAG(IS_MAC)
++  // Tangent: whoever signed out of sync and chose to remove the data gets it
++  // removed here, where nothing has read the folder yet.
++  tangent::data_removal::FinishBeforeStart(user_data_dir);
++#endif
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
 index 59e45f1..dea457d 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc

@@ -19,11 +19,13 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -31,7 +33,9 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/extensions/updater/extension_updater.h"
+#include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
@@ -46,6 +50,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
+#include "chrome/common/chrome_switches.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
@@ -85,6 +90,7 @@
 #include "net/base/network_change_notifier.h"
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
@@ -136,6 +142,12 @@ bool Store(NSDictionary* key, NSDictionary* record) {
   NSData* receipt = nil;
   return status == errSecSuccess && Read(key, &receipt) == errSecSuccess &&
          [bytes isEqualToData:receipt];
+}
+
+bool Forget(NSDictionary* key) {
+  SecItemDelete((__bridge CFDictionaryRef)key);
+  NSData* left = nil;
+  return Read(key, &left) == errSecItemNotFound;
 }
 
 NSDictionary* Request(NSDictionary* input) {
@@ -404,8 +416,26 @@ enum class Phase {
   kSigningIn,
   kRunning,
   kStopping,
+  kRemoving,
   kPaused
 };
+
+// Only the person, on this Mac, can choose to remove the data.
+enum class Leaving { kSignedOutElsewhere, kKeepData, kRemoveData };
+
+// Ends this process at once, because nothing may be added any more. Anything
+// that would hold a normal exit up, like a page that asks to stay, is about to
+// be removed. The next start removes it, and it does so too if this one can't
+// start it.
+[[noreturn]] void RestartToRemoveData() {
+  base::CommandLine command = upgrade_util::GetRelaunchCommandLine(
+      *base::CommandLine::ForCurrentProcess(),
+      browser_shutdown::RestartMode::kRestartLastSession);
+  command.RemoveSwitch(switches::kProfileDirectory);  // it's going away
+  if (!upgrade_util::RelaunchChromeBrowser(command))
+    LOG(ERROR) << "tangent: couldn't restart to remove the data";
+  base::Process::TerminateCurrentProcessImmediately(EXIT_SUCCESS);
+}
 }  // namespace
 
 @interface TangentAccount : NSObject <TangentAccountActions>
@@ -490,6 +520,24 @@ class AccountNetworkObserver final
       }];
 }
 
+// Shows in the last window what happens without anyone having asked just now.
+- (void)presentItself {
+  if (self.sheet)
+    return;
+  auto* view = tangent::surfaces::WindowConfirmation::WindowToAskIn(
+      gfx::NativeWindow());
+  NSWindow* window =
+      view ? view->GetWidget()->GetNativeWindow().GetNativeNSWindow() : nil;
+  if (window.visible)
+    [self presentIn:window unavailable:nil];
+  if (!self.sheet)
+    [self performSelector:_cmd withObject:nil afterDelay:1];
+}
+
+- (base::FilePath)folder {
+  return base::FilePath(base::SysNSStringToUTF8(_directory));
+}
+
 - (void)parentClosing:(NSNotification*)notification {
   NSWindow* parent = notification.object;
   TangentAccountSheet* sheet = self.sheet;
@@ -511,6 +559,8 @@ class AccountNetworkObserver final
         allowSignOut:NO];
     if (self.sheet)
       _recovery = nil;
+  } else if (_phase == Phase::kRemoving) {
+    [self.sheet showRemoval];
   } else if (_phase == Phase::kIdle) {
     [self.sheet showEmail];
     if (_status)
@@ -538,9 +588,15 @@ class AccountNetworkObserver final
     NSDictionary* record = ReadAccount(self->_key);
     if (record && !record[@"device"])
       record = Request(@{@"op" : @"device"});
+    const bool removing = tangent::data_removal::Read([self folder]) ==
+                          tangent::data_removal::Request::kConfirmed;
     dispatch_async(dispatch_get_main_queue(), ^{
       self->_record = record;
-      if (!record[@"device"]) {
+      if (removing) {
+        // Tangent ended before it had signed out.
+        [self leave:Leaving::kRemoveData];
+        [self presentItself];
+      } else if (!record[@"device"]) {
         self->_phase = Phase::kPaused;
         self->_status =
             @"Couldn’t read the session. Unlock Keychain and restart Tangent.";
@@ -844,8 +900,7 @@ class AccountNetworkObserver final
       if (generation != self->_generation)
         return;
       if ([result[@"signedOut"] boolValue]) {
-        [self leave:@"This Mac was signed out. Your local data stays here."
-             revoke:NO];
+        [self leave:Leaving::kSignedOutElsewhere];
         return;
       }
       NSString* message = result[@"error"] ?: result[@"status"];
@@ -872,7 +927,8 @@ class AccountNetworkObserver final
     [self.sheet showError:@"Enter domains separated by commas."];
     return;
   }
-  if (!_record[@"session"] || _phase == Phase::kStopping)
+  if (!_record[@"session"] || _phase == Phase::kStopping ||
+      _phase == Phase::kRemoving)
     return;
   NSMutableDictionary* next = [_record mutableCopy];
   next[@"protected"] = @{@"cookies" : @(enabled), @"except" : exclusions};
@@ -940,16 +996,24 @@ class AccountNetworkObserver final
 }
 
 - (void)signOut {
-  [self leave:@"Signed out. Your local data stays on this Mac." revoke:YES];
+  [self leave:Leaving::kKeepData];
 }
 
-// Ends where one can sign in again at once. If another device or a new password
-// signed this one out, there's no session left to revoke.
-- (void)leave:(NSString*)status revoke:(BOOL)revoke {
-  if (!_record[@"session"] || _phase == Phase::kStopping)
+- (void)signOutAndRemoveData {
+  [self leave:Leaving::kRemoveData];
+}
+
+// Ends where one can sign in again at once, or with a restart that removes the
+// data. If another device or a new password signed this one out, there's no
+// session left to revoke.
+- (void)leave:(Leaving)how {
+  namespace removal = tangent::data_removal;
+  const bool remove = how == Leaving::kRemoveData;
+  if (_phase == Phase::kStopping || _phase == Phase::kRemoving ||
+      (!remove && !_record[@"session"]))
     return;
   ++_generation;
-  _phase = Phase::kStopping;
+  _phase = remove ? Phase::kRemoving : Phase::kStopping;
   _started = NO;
   _network.reset();
   [NSWorkspace.sharedWorkspace.notificationCenter
@@ -963,27 +1027,68 @@ class AccountNetworkObserver final
   NSDictionary* record = _record;
   dispatch_async(_queue, ^{
     Request(@{@"op" : @"stop", @"immediate" : @YES});
-    NSDictionary* result = revoke ? Request(@{
-      @"op" : @"revoke",
-      @"session" : record[@"session"],
-      @"email" : record[@"email"]
-    })
-                                  : @{};
-    NSMutableDictionary* remaining =
-        [@{@"device" : record[@"device"], @"account" : record[@"account"]}
-            mutableCopy];
-    if (record[@"protected"])
-      remaining[@"protected"] = record[@"protected"];
-    NSString* error = result[@"error"];
-    if (!error && self->_key && !Store(self->_key, remaining))
+    NSString* error = nil;
+    if (remove && !record)
+      error = @"Unlock Keychain first.";
+    else if (remove &&
+             !removal::Write([self folder], removal::Request::kConfirmed))
+      error = @"Tangent can’t change its data folder, or other things are in "
+              @"there.";
+    else if (how == Leaving::kKeepData &&
+             !removal::Write([self folder], removal::Request::kNone))
+      // A request that couldn't be taken back earlier would still count.
+      error = @"Tangent can’t change its data folder.";
+    if (!error && how != Leaving::kSignedOutElsewhere && record[@"session"])
+      error = Request(@{
+        @"op" : @"revoke",
+        @"session" : record[@"session"],
+        @"email" : record[@"email"]
+      })[@"error"];
+    const bool signedOut = !error;
+    // To this account, a Mac without data is a new device.
+    NSMutableDictionary* remaining = nil;
+    if (!remove) {
+      remaining =
+          [@{@"device" : record[@"device"], @"account" : record[@"account"]}
+              mutableCopy];
+      if (record[@"protected"])
+        remaining[@"protected"] = record[@"protected"];
+    }
+    if (!error && self->_key &&
+        !(remove ? Forget(self->_key) : Store(self->_key, remaining)))
       error = @"Couldn’t clear the session from Keychain. Retry sign-out.";
+    if (remove && !error &&
+        !removal::Write([self folder], removal::Request::kSignedOut))
+      error = @"Tangent can’t change its data folder.";
+    if (remove && error) {
+      // Signed out, it can only go on. Before that, one confirmation is for one
+      // attempt: it mustn't remove anything later, when the person has long
+      // gone on.
+      NSString* outcome =
+          signedOut ? @"This Mac is signed out, but its data isn’t removed yet. "
+                      @"Tangent goes on the next time it opens.\n\n"
+          : removal::Write([self folder], removal::Request::kNone)
+              ? @"Couldn’t sign out, so nothing was removed from this Mac. "
+                @"Sync is paused until you try again or restart Tangent.\n\n"
+              : @"Couldn’t sign out yet. The next time Tangent opens, it tries "
+                @"again and then removes the data.\n\n";
+      error = [outcome stringByAppendingString:error];
+    } else if (remove) {
+      RestartToRemoveData();
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
+      NSString* status =
+          how == Leaving::kKeepData
+              ? @"Signed out. Your local data stays on this Mac."
+              : @"This Mac was signed out. Your local data stays here.";
       self->_phase = error ? Phase::kPaused : Phase::kIdle;
       self->_status = error ?: status;
       if (!error)
         self->_record = remaining;
       if (error || !self.sheet) {
         [self showStatus];
+        if (remove)
+          [self presentItself];  // nobody may think that it's all gone
         return;
       }
       [self.sheet showMessage:@"Tangent Sync" detail:status allowSignOut:NO];
@@ -1010,16 +1115,28 @@ void ApplyForTesting(NSDictionary* before, NSDictionary* result) {
 
 void Start(uint8_t service) {
   const auto* cmd = base::CommandLine::ForCurrentProcess();
-  if (coordinator || !Manager() || cmd->HasSwitch(syncer::kDisableSync) ||
-      cmd->HasSwitch(syncer::kSyncServiceURL))
+  if (coordinator || !Manager())
     return;
   bool lab = false;
 #if !defined(OFFICIAL_BUILD)
   lab = service == 2 && cmd->HasSwitch("tangent-sync-lab") &&
         !cmd->GetSwitchValuePath("user-data-dir").empty();
 #endif
-  if (service != 1 && !lab)
+  if (cmd->HasSwitch(syncer::kDisableSync) ||
+      cmd->HasSwitch(syncer::kSyncServiceURL) || (service != 1 && !lab)) {
+    // A confirmed removal can't sign out here. It mustn't wait for a start that
+    // can, because the person goes on with this data until then.
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(
+            [](base::FilePath folder) {
+              if (data_removal::Read(folder) ==
+                  data_removal::Request::kConfirmed)
+                data_removal::Write(folder, data_removal::Request::kNone);
+            },
+            Manager()->user_data_dir()));
     return;
+  }
   coordinator = [TangentAccount new];
   coordinator.lab = lab;
   [coordinator restore:SysUTF8ToNSString(Manager()->user_data_dir().value())];

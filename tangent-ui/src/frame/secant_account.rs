@@ -75,6 +75,7 @@ enum Part {
     Danger,
     Back,
     Close,
+    Remove,
 }
 
 fn control(cx: &mut Cx, part: Part) -> El {
@@ -112,6 +113,13 @@ fn control(cx: &mut Cx, part: Part) -> El {
             c.wash.press = red(49);
             c.wash.rim = red(36);
             push_button(&c, Weight::Quiet, 40., el()).width(COLUMN)
+        }
+        Part::Remove => {
+            // Solid red, under white words, in both appearances.
+            c.plate = Paint::rgb8(200, 32, 47);
+            c.plate_hover = Paint::rgb8(218, 43, 58);
+            c.plate_press = Paint::rgb8(168, 22, 36);
+            push_button(&c, Weight::Raised, 44., el()).width(COLUMN)
         }
         Part::Back => {
             c.wash.rest = Paint::Clear;
@@ -155,6 +163,7 @@ fn render_account_controls() {
             Part::Danger,
             Part::Back,
             Part::Close,
+            Part::Remove,
         ] {
             let mut ui = Ui::new(spec, move |cx| control(cx, part));
             ui.frame_at(WIDTH, ROW, 0.);
@@ -188,7 +197,7 @@ fn render_account_controls() {
                 }
             }
         }
-        assert_eq!(sheet.height, 2 * (PANEL as u32 + 14 * ROW as u32));
+        assert_eq!(sheet.height, 2 * (PANEL as u32 + 17 * ROW as u32));
         sheet
             .write_png(dir.join(format!("account-{name}.png")))
             .unwrap();

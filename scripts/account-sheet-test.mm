@@ -12,6 +12,7 @@
 @property(nonatomic) int sends;
 @property(nonatomic) int enables;
 @property(nonatomic) int stops;
+@property(nonatomic) int removals;
 @property(nonatomic) int approvals;
 @property(nonatomic) int restorations;
 @end
@@ -59,6 +60,9 @@
 - (void)signOut {
   self.stops++;
 }
+- (void)signOutAndRemoveData {
+  self.removals++;
+}
 @end
 
 static void Capture(TangentAccountSheet* panel,
@@ -72,7 +76,7 @@ static void Capture(TangentAccountSheet* panel,
   }
   NSImageRep* art = AccountArt(view).representations.firstObject;
   assert(art.pixelsWide == kSheetWidth * 2);
-  assert(art.pixelsHigh == (kPanelHeight + 14 * kRowHeight) * 2);
+  assert(art.pixelsHigh == (kPanelHeight + kPartRows * kRowHeight) * 2);
   if (!directory)
     return;
   NSString* mode = AccountDark(view.effectiveAppearance) ? @"dark" : @"light";
@@ -533,20 +537,75 @@ static void Exercise(NSString* directory, BOOL lab) {
   press(@"primary");
   assert(!host.stops);
   assert(panel.showingStatus);
-  [panel signOut:nil];
-  assert(!panel.showingStatus);
-  assert([host.request isEqual:@{@"op" : @"unsent"}]);
-  void (^unsent)(NSDictionary*) = host.reply;
-  unsent(@{@"count" : @0});
-  Capture(panel, directory, @"signout");
-  unsent(@{@"count" : @3});
-  Capture(panel, directory, @"signoutunsent");
-  assert(!host.stops);
-  [panel confirmSignOut:nil];
-  assert(host.stops == 1);
+  // Signing out: first what hasn't been sent, then keep or remove.
+  auto says = ^(NSString* words) {
+    for (NSView* view in panel.contentView.subviews) {
+      if ([view isKindOfClass:NSTextField.class] &&
+          [((NSTextField*)view).stringValue containsString:words])
+        return true;
+    }
+    return false;
+  };
+  auto leave = ^(NSDictionary* unsent) {
+    status(@"active", @"Sync is active", @"Connected");
+    option(@"Sign out of this Mac");
+    assert(!panel.showingStatus);
+    assert([host.request isEqual:@{@"op" : @"unsent"}]);
+    host.reply(unsent);
+  };
+  struct {
+    NSDictionary* reply;
+    NSString* name;
+    NSString* first;
+    NSString* second;
+  } cases[] = {
+      {@{@"count" : @0}, @"", nil, nil},
+      {@{@"count" : @1}, @"one", @"One change hasn’t been sent yet",
+       @"One change hasn’t been sent yet. It’s lost too."},
+      {@{@"count" : @3}, @"unsent", @"3 changes haven’t been sent yet",
+       @"3 changes haven’t been sent yet. They’re lost too."},
+      {@{@"error" : @"Offline."}, @"unknown",
+       @"can’t check whether all changes have been sent",
+       @"can’t check whether there are any"}};
+  for (const auto& one : cases) {
+    leave(one.reply);
+    Capture(panel, directory, [@"signout" stringByAppendingString:one.name]);
+    assert(one.first ? says(one.first) : !says(@"sent"));
+    // Return keeps the data. Escape and Cancel change nothing.
+    assert([panel.defaultButtonCell.title isEqual:@"Keep data on this Mac"]);
+    option(@"Remove data from this Mac…");
+    Capture(panel, directory, [@"remove" stringByAppendingString:one.name]);
+    assert(says(@"You can’t undo this.") && says(@"lost for good"));
+    assert(one.second ? says(one.second) : !says(@"sent yet"));
+    assert([panel.defaultButtonCell.title isEqual:@"Cancel"]);
+    press(@"primary");
+    assert(!host.stops && !host.removals);
+  }
+  // Closed while it was still checking.
+  status(@"active", @"Sync is active", @"Connected");
+  option(@"Sign out of this Mac");
+  void (^checked)(NSDictionary*) = host.reply;
+  [panel showEmail];
+  checked(@{@"count" : @0});
+  assert([panel.title isEqual:@"Tangent Sync"]);
+  leave(@{@"count" : @0});
+  option(@"Keep data on this Mac");
+  assert(host.stops == 1 && !host.removals);
+  leave(@{@"count" : @0});
+  option(@"Remove data from this Mac…");
+  option(@"Permanently remove everything");
+  assert(host.stops == 1 && host.removals == 1);
+  Capture(panel, directory, @"removing");
+  // It stays until the coordinator has an answer.
+  assert(!panel.defaultButtonCell.enabled);
+  [panel cancelOperation:nil];
+  assert(says(@"restarts and erases everything"));
+  status(@"notremoved", @"Tangent Sync",
+         @"Couldn’t sign out, so nothing was removed from this Mac. Sync is "
+         @"paused until you try again or restart Tangent.\n\nOffline.");
+  option(@"Sign out of this Mac");
   [panel showMessage:@"Tangent Sync"
-              detail:@"Signed out. Local data stays on this Mac. Restart "
-                     @"Tangent before signing in again."
+              detail:@"Signed out. Your local data stays on this Mac."
         allowSignOut:NO];
   Capture(panel, directory, @"signedout");
   [panel showEmail];
