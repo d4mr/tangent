@@ -27,10 +27,11 @@ namespace {
 
 class TangentUBlockBrowserTest : public TangentBrowserTestBase {
  protected:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    TangentBrowserTestBase::SetUpCommandLine(command_line);
-    // Browser tests add --disable-default-apps by default; remove it here so
-    // the real bundled uBlock Origin ExternalProviderImpl runs.
+  void SetUpDefaultCommandLine(base::CommandLine* command_line) override {
+    TangentBrowserTestBase::SetUpDefaultCommandLine(command_line);
+    // InProcessBrowserTest appends --disable-default-apps in
+    // SetUpDefaultCommandLine; remove it here so the real bundled uBlock
+    // Origin ExternalProviderImpl runs.
     command_line->RemoveSwitch(::switches::kDisableDefaultApps);
   }
 };
