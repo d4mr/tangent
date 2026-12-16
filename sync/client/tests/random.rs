@@ -549,3 +549,16 @@ fn the_edit_names_the_version_it_replaces() {
         }
     }
 }
+
+#[test]
+fn a_repeated_value_keeps_the_lost_edit_and_the_delivery() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, choice(false)).unwrap();
+    engine.edit(key(0), json!("current"), START + 2).unwrap();
+    engine.recorded(key(0), Some(json!("older")), 0, START + 1, START + 3).unwrap();
+    let given = engine.arrived(&["password"], "p").unwrap();
+    engine.applied(&given).unwrap();
+    engine.recorded(key(0), Some(json!("current")), 0, START + 2, START + 4).unwrap();
+    assert_eq!(engine.arrived(&["password"], "p").unwrap(), given);
+    assert_eq!(engine.lost_edits().unwrap()[0].value, Some(json!("older")));
+}

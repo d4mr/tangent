@@ -171,14 +171,14 @@ impl Engine {
             None => deleted(old),
         };
         let new = self.at(key, time, old.as_ref(), how);
-        if old.as_ref() == Some(&new) {
-            return Ok(time); // a replay after the answer was lost
-        }
         let closed = self.is_closed(&new.key)?;
         if closed || old.as_ref().is_some_and(|c| !wins(&new.key.kind, (new.deleted, time), c)) {
             let now = self.corrected(now)?;
             let tx = self.db.transaction()?;
-            lose(&tx, &self.session, &new, now)?;
+            // Repeating an answer must not displace an earlier lost edit.
+            if closed || old.as_ref().is_none_or(|c| c.value != new.value) {
+                lose(&tx, &self.session, &new, now)?;
+            }
             if !closed {
                 tx.execute("UPDATE items SET fresh = 1 WHERE id = ?", [new.key.id(&self.session.master).0])?;
             }

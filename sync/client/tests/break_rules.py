@@ -179,7 +179,7 @@ RECORDED = [
     ("a recorded deletion wins a tie", "client/src/engine.rs",
      "!wins(&new.key.kind, (new.deleted, time), c)", "time < c.time"),
     ("a lost edit is forgotten", "client/src/engine.rs",
-     "lose(&tx, &self.session, &new, now)?;\n            if !closed", "if !closed"),
+     "if closed || old.as_ref().is_none_or(|c| c.value != new.value) {", "if false {"),
     ("an advanced marker retires the base of an unsent edit", BRIDGE,
      "params![profile, t.kind(), hash, marker, version]", "params![profile, t.kind(), hash, marker, marker]"),
     ("every version stays forever", BRIDGE, "version <= ? AND version <> ?", "version <= ? AND version <> ? AND 0"),
