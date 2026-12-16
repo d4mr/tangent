@@ -10,19 +10,15 @@
 
 use std::rc::Rc;
 
-use crate::ui_types::Hsla;
 use secant::list::{VirtualList, virtual_list};
 use secant::prelude::*;
-use secant::vector::{Icon, Path};
-use secant_kit::Kit;
-use secant_kit::chrome::{Glyph, glyph, phosphor};
+use secant_kit::chrome::{Glyph, glyph, panel_above, phosphor};
 
-use super::secant_host::paint;
+use super::secant_about::{Craft, ico, raised, recessed};
 use super::secant_sidebar::{Host, RootRequest};
 use super::spaces::{EMOJI_CATEGORIES, ICON_PICKER_CLEAR_LABEL, ICON_PICKER_RESULTS, ICON_PICKER_TITLE, ICON_PICKER_WIDTH, IconCell, IconPickerProjection, IconPress};
-use crate::components::{GlassWeight, MENU_ROW_TEXT, menu_glass};
+use crate::components::MENU_ROW_TEXT;
 use crate::state::IconPickerTab;
-use crate::theme::Theme;
 
 /// The search field.
 pub(crate) const FIELD: &str = "icon-picker-search";
@@ -35,38 +31,6 @@ const GAP: f32 = 4.0;
 /// Held for the scrollbar, so the last column never sits under it.
 const GUTTER: f32 = 10.0;
 
-/// The picker, with the measures it is drawn at.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct IconPickerModel {
-    pub picker: IconPickerProjection,
-    pub radius: f32,
-    pub radius_md: f32,
-    pub radius_xs: f32,
-    pub text: f32,
-    pub accent: Hsla,
-    pub well: Hsla,
-    pub hover: Hsla,
-    pub active: Hsla,
-    pub caret: Hsla,
-}
-
-impl IconPickerModel {
-    pub(crate) fn capture(picker: IconPickerProjection, theme: &Theme) -> Self {
-        Self {
-            picker,
-            radius: theme.radius.panel.into(),
-            radius_md: theme.radius.md.into(),
-            radius_xs: theme.radius.xs.into(),
-            text: theme.text.sidebar_row.into(),
-            accent: theme.accent,
-            well: theme.input_bg,
-            hover: theme.surface_hover,
-            active: theme.surface_active,
-            caret: menu_glass(theme, GlassWeight::Regular).over(theme.frame_base.alpha(1.0)),
-        }
-    }
-}
-
 fn ask(el: El, press: IconPress, host: &Rc<Host>) -> El {
     let host = host.clone();
     el.cursor(Cursor::Pointer)
@@ -75,39 +39,52 @@ fn ask(el: El, press: IconPress, host: &Rc<Host>) -> El {
         .on_press_down(move |_| host.request(RootRequest::IconPicker(press.clone())))
 }
 
-fn segment(model: &IconPickerModel, tab: IconPickerTab, label: &str, host: &Rc<Host>) -> El {
-    let active = model.picker.tab == tab;
-    let hover = paint(model.hover);
-    let mut button = row()
+fn segment(craft: &Craft, selected: IconPickerTab, tab: IconPickerTab, label: &'static str, host: &Rc<Host>) -> El {
+    let active = selected == tab;
+    let plate = active.then(|| {
+        raised(el().inset(0.0).radius(14.0), craft)
+            .shared("icon-picker-selection")
+            .animate(secant::motion::Spring::new(0.22, 0.04))
+            .decorative()
+    });
+    let hover = craft.wash.rest;
+    let button = stack()
         .size(82.0, 28.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .radius(model.radius_xs)
-        .squircle()
+        .radius(14.0)
         .role(Role::Button)
-        .label(label.to_string())
+        .label(label)
         .selected(active)
-        .child(text(label.to_string()).font_size(model.text).ink(if active { Ink::Primary } else { Ink::Faint }).decorative());
-    button = if active { button.fill(paint(model.accent)) } else { button.hover(move |s| s.fill(hover.clone())) };
+        .hover(move |s| s.fill(hover))
+        .children(plate)
+        .child(
+            row().inset(0.0).align(Align::Center).justify(Justify::Center)
+                .child(text(label).font_size(12.0).weight(if active { 600.0 } else { 500.0 })
+                    .ink(if active { Ink::Primary } else { Ink::Quiet }).decorative()),
+        );
     ask(button, IconPress::Tab(tab), host)
 }
 
-fn cell(model: &IconPickerModel, item: &IconCell, host: &Rc<Host>) -> El {
-    let selected = item.value == model.picker.selected;
-    let hover = paint(if selected { model.active } else { model.hover });
-    let mut button = column()
-        .size(CELL, CELL)
+fn tile(craft: &Craft, size: f32, label: &str, selected: bool) -> El {
+    let button = column()
+        .size(size, size)
         .align(Align::Center)
         .justify(Justify::Center)
-        .radius(model.radius_md)
+        .radius(size * 0.29)
         .squircle()
         .role(Role::Button)
-        .label(item.name.to_string())
-        .selected(selected)
-        .hover(move |s| s.fill(hover.clone()));
+        .label(label.to_owned())
+        .selected(selected);
     if selected {
-        button = button.fill(paint(model.active));
+        raised(button, craft)
+    } else {
+        let hover = craft.wash.hover;
+        button.hover(move |s| s.fill(hover))
     }
+}
+
+fn cell(craft: &Craft, picker: &IconPickerProjection, item: &IconCell, host: &Rc<Host>) -> El {
+    let selected = item.value == picker.selected;
+    let button = tile(craft, CELL, item.name, selected);
     let shown = match item.value.strip_prefix("phosphor:") {
         Some(name) => phosphor(name).map_or_else(el, |glyph| icon(&glyph).size(19.0, 19.0).ink(if selected { Ink::Primary } else { Ink::Quiet }).decorative()),
         None => text(item.value.clone()).font_size(20.0).decorative(),
@@ -116,10 +93,10 @@ fn cell(model: &IconPickerModel, item: &IconCell, host: &Rc<Host>) -> El {
 }
 
 /// The results, in rows of as many cells as the panel holds.
-fn grid(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> El {
-    let cells = model.picker.cells.clone();
+fn grid(cx: &mut Cx, craft: &Craft, picker: &IconPickerProjection, host: &Rc<Host>) -> El {
+    let cells = picker.cells.clone();
     if cells.is_empty() {
-        let empty = if model.picker.tab == IconPickerTab::Icons { "No icons found" } else { "No emoji found" };
+        let empty = if picker.tab == IconPickerTab::Icons { "No icons found" } else { "No emoji found" };
         return column()
             .grow()
             .fill_width()
@@ -127,38 +104,24 @@ fn grid(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> El {
             .justify(Justify::Center)
             .role(Role::List)
             .label(ICON_PICKER_RESULTS)
-            .child(text(empty).font_size(model.text).ink(Ink::Faint));
+            .child(text(empty).font_size(13.0).ink(Ink::Faint));
     }
     let width = ICON_PICKER_WIDTH - 2.0 * PAD - GUTTER;
     let columns = (((width + GAP) / (CELL + GAP)).floor() as usize).max(1);
+    let inset = (width + GUTTER - (columns as f32 * (CELL + GAP) - GAP)) / 2.0;
     let rows = cells.len().div_ceil(columns);
-    let key = format!("icon-picker-grid-{:?}-{}-{}", model.picker.tab, model.picker.group, model.picker.reset);
+    let key = format!("icon-picker-grid-{:?}-{}-{}", picker.tab, picker.group, picker.reset);
     let list = VirtualList::uniform(rows, CELL + GAP).key(|i| i as u64);
     let body = virtual_list(cx, key, list, |_, index| {
         let from = index * columns;
         let to = (from + columns).min(cells.len());
-        row().gap(GAP).children(cells[from..to].iter().map(|item| cell(model, item, host)))
+        row().padding_xy(inset, 0.0).gap(GAP).children(cells[from..to].iter().map(|item| cell(craft, picker, item, host)))
     });
     column().grow().fill_width().role(Role::List).label(ICON_PICKER_RESULTS).child(body.fill_width().fill_height())
 }
 
-/// The caret under the panel, pointing at the rail's icon.
-fn caret(model: &IconPickerModel) -> El {
-    let shape = Path::parse("M0 0 L20 0 L10 10 Z").map(|path| Icon::new([0.0, 0.0, 20.0, 10.0], vec![path.fill()]));
-    match shape {
-        Ok(shape) => icon(&shape)
-            .left(model.picker.panel_left + model.picker.pointer_left)
-            .bottom(30.0)
-            .size(20.0, 10.0)
-            .ink(paint(model.caret))
-            .pass_through()
-            .decorative(),
-        Err(_) => el().decorative(),
-    }
-}
-
-pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> El {
-    let picker = &model.picker;
+pub(crate) fn element(cx: &mut Cx, picker: &IconPickerProjection, host: &Rc<Host>) -> El {
+    let craft = Craft::of(cx.theme());
     let query = cx.state(&format!("icon-picker-query-{}", picker.reset), String::new);
     let (edit, submit) = (host.clone(), host.clone());
     let search = field(query)
@@ -170,40 +133,20 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
         .label(picker.placeholder)
         .on_edit(move |_, value| edit.request(RootRequest::IconPicker(IconPress::Query(value.to_string()))))
         .on_submit(move |_| submit.request(RootRequest::IconPicker(IconPress::Submit)));
-    let search = row()
-        .fill_width()
-        .height(crate::components::BUTTON_HEIGHT)
-        .padding_xy(12.0, 0.0)
-        .gap(8.0)
-        .align(Align::Center)
-        .radius(model.radius_md)
-        .squircle()
-        .fill(paint(model.well))
-        .child(icon(&glyph(Glyph::Search)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Faint).decorative())
-        .child(search);
-    let tabs = row()
-        .height(34.0)
-        .padding(3.0)
-        .align(Align::Center)
-        .radius(model.radius_md)
-        .squircle()
-        .fill(paint(model.well))
-        .child(segment(model, IconPickerTab::Icons, "Icon", host))
-        .child(segment(model, IconPickerTab::Emoji, "Emoji", host));
-    let clear_hover = paint(model.hover);
-    let mut clear = column()
+    let search = recessed(
+        row().fill_width().height(34.0).padding_xy(11.0, 0.0).gap(8.0)
+            .align(Align::Center).radius(9.0).squircle(),
+        &craft,
+    )
+    .child(icon(&glyph(Glyph::Search)).size(14.0, 14.0).ink(Ink::Faint).decorative())
+    .child(search);
+    let tabs = recessed(row().height(34.0).padding(3.0).gap(2.0).align(Align::Center).radius(17.0), &craft)
+        .child(segment(&craft, picker.tab, IconPickerTab::Icons, "Icon", host))
+        .child(segment(&craft, picker.tab, IconPickerTab::Emoji, "Emoji", host));
+    let clear = tile(&craft, 30.0, ICON_PICKER_CLEAR_LABEL, false)
         .right(0.0)
         .top(2.0)
-        .size(30.0, 30.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .radius(model.radius_md)
-        .role(Role::Button)
-        .label(ICON_PICKER_CLEAR_LABEL)
-        .hover(move |s| s.fill(clear_hover.clone()));
-    if let Some(trash) = phosphor("trash") {
-        clear = clear.child(icon(&trash).size(18.0, 18.0).ink(Ink::Quiet).decorative());
-    }
+        .child(ico("trash", 16.0, Ink::Quiet));
     let header = stack()
         .fill_width()
         .height(34.0)
@@ -214,37 +157,17 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
         .key(PANEL)
         .role(Role::Dialog)
         .label(ICON_PICKER_TITLE)
-        .left(picker.panel_left)
-        .bottom(40.0 - super::anim::PANEL_RISE * (1.0 - picker.visibility))
         .size(ICON_PICKER_WIDTH, height)
         .padding(PAD)
         .gap(9.0)
         .clip()
-        .radius(model.radius)
-        .squircle()
-        .material(cx, secant_kit::Material::Thick)
-        .floating(cx, 3)
-        .opacity(picker.visibility)
         .child(header)
         .child(search)
-        .child(grid(cx, model, host));
+        .child(grid(cx, &craft, picker, host));
     if picker.tab == IconPickerTab::Emoji {
-        let hover = paint(model.hover);
         let categories = EMOJI_CATEGORIES.iter().map(|(name, group, label)| {
             let active = picker.group == *group;
-            let hover = hover.clone();
-            let mut button = column()
-                .size(29.0, 29.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .radius(model.radius_md)
-                .role(Role::Button)
-                .label(label.to_string())
-                .selected(active)
-                .hover(move |s| s.fill(hover.clone()));
-            if active {
-                button = button.fill(paint(model.active));
-            }
+            let mut button = tile(&craft, 29.0, label, active);
             if let Some(mark) = phosphor(name) {
                 button = button.child(icon(&mark).size(16.0, 16.0).ink(if active { Ink::Primary } else { Ink::Faint }).decorative());
             }
@@ -253,9 +176,15 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
         panel = panel.child(row().fill_width().justify(Justify::Between).align(Align::Center).children(categories));
     }
     let layer = stack().key(LAYER).fill_width().fill_height();
+    let popover = |body| {
+        let left = (picker.anchor_x - ICON_PICKER_WIDTH / 2.0).max(12.0);
+        panel_above(cx, ICON_PICKER_WIDTH, picker.anchor_x - left, body)
+            .left(left)
+            .bottom(31.0 - super::anim::PANEL_RISE * (1.0 - picker.visibility))
+            .opacity(picker.visibility)
+    };
     if !picker.interactive {
-        // Leaving: a picture of itself, as GPUI's.
-        return layer.pass_through().child(panel).child(caret(model).opacity(picker.visibility));
+        return layer.pass_through().child(popover(panel));
     }
     let menu = host.clone();
     let panel = panel
@@ -271,5 +200,5 @@ pub(crate) fn element(cx: &mut Cx, model: &IconPickerModel, host: &Rc<Host>) -> 
     // No backdrop, so a press outside the panel still lands on the row under
     // it. The overlay's root dismisses at the window's level
     // (`OverlayRoot::handle_mouse`).
-    layer.child(panel).child(caret(model).opacity(picker.visibility))
+    layer.child(popover(panel))
 }

@@ -90,7 +90,7 @@ pub(crate) struct OverlayPaint {
     /// The Create a Profile sheet, while it is open.
     pub profile_sheet: Option<super::secant_profile_sheet::ProfileSheetModel>,
     /// The space icon picker, while it is mounted.
-    pub icon_picker: Option<super::secant_icon_picker::IconPickerModel>,
+    pub icon_picker: Option<super::spaces::IconPickerProjection>,
     /// The space theme picker, while it is mounted.
     pub theme_picker: Option<super::secant_theme_picker::ThemePickerModel>,
     /// The window's width in points (the command bar sizes from it).
@@ -321,7 +321,7 @@ impl OverlayPaint {
             facts.rebind_notice.clone().map(|message| super::secant_rebind_notice::RebindModel::capture(message, theme))
         };
         let theme_picker = if state.fullscreen { None } else { facts.theme_picker.clone().map(|picker| super::secant_theme_picker::ThemePickerModel::capture(picker, theme)) };
-        let icon_picker = if state.fullscreen { None } else { facts.icon_picker.clone().map(|picker| super::secant_icon_picker::IconPickerModel::capture(picker, theme)) };
+        let icon_picker = if state.fullscreen { None } else { facts.icon_picker.clone() };
         let profile_sheet = facts.profile_sheet.clone().map(|sheet| super::secant_profile_sheet::ProfileSheetModel::capture(sheet, theme));
         let agent = AgentOverlayPaint::capture(state, theme);
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
@@ -696,7 +696,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         let host = host.clone();
         root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Cancel)));
     } else if let (Some(picker), Some(host)) = (&overlay.icon_picker, &host)
-        && picker.picker.interactive
+        && picker.interactive
     {
         let host = host.clone();
         root = root.shortcut_through("escape", move |act| {
@@ -726,7 +726,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     }
     // The picker's Tab, under a draft too: only Escape is the draft's.
     if let (Some(picker), Some(host), None) = (&overlay.icon_picker, &host, &overlay.sidebar_extras.rename)
-        && picker.picker.interactive
+        && picker.interactive
     {
         for chord in ["tab", "shift-tab"] {
             let host = host.clone();
@@ -906,8 +906,6 @@ pub(crate) struct OverlayRoot {
     /// its field took the keyboard for.
     icon_picker_reset: Option<u64>,
     icon_picker_focused_for: u64,
-    /// The icon picker's corner radius.
-    icon_picker_radius: f32,
     /// The theme picker's corner radius while it is mounted, and whether it
     /// is open, not leaving.
     theme_picker_radius: f32,
@@ -939,8 +937,6 @@ const PALETTE_RADIUS: f32 = 16.0;
 /// secant-kit's top-bar notice pill, inside the bar: its key and radius.
 const NOTICE_PILL: &str = "notice";
 const NOTICE_RADIUS: f32 = 17.0;
-/// secant-kit's site menu panel radius.
-const SITE_MENU_RADIUS: f32 = 10.0;
 
 /// The window's drag-zone cell: this root's layout is what the zones are cut
 /// from.
@@ -1003,7 +999,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, icon_picker_radius: 0.0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1103,8 +1099,8 @@ impl OverlayRoot {
             .or_else(|| self.ui.rect_of_key(super::secant_about::PANEL).map(|rect| (rect, super::secant_about::PANEL_RADIUS)))
             .or_else(|| self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
-            .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
-            .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, self.icon_picker_radius)))
+            .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, secant_kit::chrome::POINTED_PANEL_RADIUS)))
+            .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, secant_kit::chrome::POINTED_PANEL_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_theme_picker::PANEL).map(|rect| (rect, self.theme_picker_radius)))
             .or_else(|| self.ui.rect_of_key(super::secant_space_draft::MENU).map(|rect| (rect, self.draft_menu_radius)))
             .or_else(|| self.ui.rect_of_key_in(probe_keys::TOP_BAR, NOTICE_PILL).map(|rect| (rect, NOTICE_RADIUS)))
@@ -1375,6 +1371,15 @@ impl OverlayRoot {
         if let Some(model) = &mut paint_spec.translation {
             model.anchor = self.ui.rect_of_key(super::secant_top_bar::TRANSLATION_BUTTON);
         }
+        // The rail compresses as spaces are added. Follow the actual slot
+        // in this window rather than approximating its pitch.
+        if let (Some(picker), Some(sidebar)) = (&mut paint_spec.icon_picker, &paint_spec.sidebar)
+            && let Some(id) = picker.rail_space
+            && let Some(index) = sidebar.spaces.iter().position(|space| space.id == id)
+            && let Some([x, _, width, _]) = self.ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, &format!("space-{index}"))
+        {
+            picker.anchor_x = x + width / 2.0;
+        }
         let anchor_x = if paint_spec.site_menu_from_lock {
             self.lock_button_x.or(self.site_button_x)
         } else {
@@ -1431,8 +1436,7 @@ impl OverlayRoot {
             .chain(paint_spec.dividers.iter().map(|divider| super::secant_devtools_divider::key(divider.pane)))
             .collect();
         self.edge = paint_spec.edge;
-        self.icon_picker_reset = paint_spec.icon_picker.as_ref().filter(|picker| picker.picker.interactive).map(|picker| picker.picker.reset);
-        self.icon_picker_radius = paint_spec.icon_picker.as_ref().map_or(0.0, |picker| picker.radius);
+        self.icon_picker_reset = paint_spec.icon_picker.as_ref().filter(|picker| picker.interactive).map(|picker| picker.reset);
         self.theme_picker_radius = paint_spec.theme_picker.as_ref().map_or(0.0, |picker| picker.radius);
         self.theme_picker_open = paint_spec.theme_picker.as_ref().is_some_and(|picker| picker.picker.interactive);
         self.profile_sheet = paint_spec.profile_sheet.as_ref().map(|sheet| sheet.sheet.generation);

@@ -3485,6 +3485,28 @@ fn the_secant_theme_picker_matches_its_logs() {
     assert!(failures.is_empty(), "{failures}");
 }
 
+#[test]
+fn icon_picker_points_to_the_edited_space_and_keeps_search_focus() {
+    let mut driver = SecantDriver::mount_product(profiles_seed);
+    driver.push_frame(|frame| frame.open_icon_picker(crate::state::IconPickerTarget::Space(HOME)));
+    for tab in ["Icon", "Emoji"] {
+        if tab == "Emoji" {
+            let (x, y) = aim(&mut driver, &At::Named(Role::Button, "Emoji")).unwrap();
+            driver.mouse(0, x, y, 0, 0, 1);
+            driver.mouse(1, x, y, 0, 0, 1);
+        }
+        let mut root = driver.root.borrow_mut();
+        let ui = root.ui();
+        assert_eq!(ui.focused_key(), Some(super::secant_icon_picker::FIELD));
+        let [x, _, w, _] = ui.rect_of_key_in(super::drag_regions::probe_keys::SIDEBAR_FOOTER, "space-1").unwrap();
+        let [bx, _, bw, _] = ui.rect_of_key_in("beak", "pointer").unwrap();
+        let [_, by, _, _] = ui.rect_of_key("beak").unwrap();
+        let [_, y, _, h] = ui.rect_of_key(super::secant_icon_picker::PANEL).unwrap();
+        assert!((bx + bw / 2.0 - x - w / 2.0).abs() < 0.5);
+        assert!((by - y - h).abs() < 0.5);
+    }
+}
+
 /// The icon picker does what its logs say.
 #[test]
 fn the_secant_icon_picker_matches_its_logs() {

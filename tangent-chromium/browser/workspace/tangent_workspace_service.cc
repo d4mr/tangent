@@ -92,7 +92,7 @@ PlanCatalogInitialization(SpaceRegistry::LoadedCatalog loaded,
     const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
     plan.seeds.push_back(workspace::SpaceSeed{
         workspace::SpaceId(id), durable_profile->runtime_key(), "Personal",
-        "\xF0\x9F\x8F\xA0", // 🏠
+        "phosphor:house",
         /*theme_colors=*/{}, /*theme_grain=*/0.0, /*theme_appearance=*/0,
         /*theme_translucency=*/TANGENT_DEFAULT_TRANSLUCENCY});
     plan.startup_active_space_id = id;

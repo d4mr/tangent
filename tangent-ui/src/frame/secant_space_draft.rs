@@ -14,7 +14,7 @@ use std::rc::Rc;
 use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant::vector::{Icon, Path};
-use secant_kit::chrome::{Glyph, glaze, glyph, hover_note};
+use secant_kit::chrome::{Glyph, glaze, glyph, hover_note, phosphor};
 use secant_kit::{Finish, Kit, Themed};
 
 use super::secant_host::paint;
@@ -96,13 +96,15 @@ fn lead_glyph(which: &str) -> Icon {
     Icon::new([0.0, 0.0, 24.0, 24.0], shapes)
 }
 
-/// The space's icon: an emoji as itself. Tangent's Phosphor presets have
-/// no kit glyph yet, so they show the kit's globe (as the rail's flag).
+/// Show the same vector in the draft, picker and saved space.
 fn space_icon(value: &str, size: f32) -> El {
-    match crate::space_icon::parse(value) {
-        crate::space_icon::SpaceIconValue::Emoji(emoji) => text(emoji.to_string()).font_size(size).decorative(),
-        _ => icon(&glyph(Glyph::Globe)).size(size, size).ink(Ink::Primary).decorative(),
-    }
+    use crate::space_icon::SpaceIconValue;
+    let shape = match crate::space_icon::parse(value) {
+        SpaceIconValue::Emoji(emoji) => return text(emoji.to_string()).font_size(size).decorative(),
+        SpaceIconValue::Phosphor(name) => phosphor(name),
+        SpaceIconValue::Empty => None,
+    };
+    icon(&shape.unwrap_or_else(|| glyph(Glyph::Globe))).size(size, size).ink(Ink::Primary).decorative()
 }
 
 /// Act as the primary button goes down, without taking the press from the host.

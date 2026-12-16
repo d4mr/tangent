@@ -46,8 +46,9 @@ pub(crate) struct IconPickerProjection {
     pub group: u8,
     pub selected: String,
     pub placeholder: &'static str,
-    pub panel_left: f32,
-    pub pointer_left: f32,
+    pub rail_space: Option<uuid::Uuid>,
+    /// The sidebar centre until the overlay resolves the rail button.
+    pub anchor_x: f32,
     pub cells: std::rc::Rc<[IconCell]>,
 }
 
@@ -88,31 +89,7 @@ impl BrowserFrame {
         target: crate::state::IconPickerTarget,
     ) {
         self.close_transient_ui();
-        let current_icon = match &target {
-            crate::state::IconPickerTarget::Space(space_id) => BROWSER.with(|browser| {
-                browser
-                    .borrow()
-                    .spaces
-                    .iter()
-                    .find(|space| space.id == *space_id)
-                    .map(|space| space.icon.clone())
-                    .unwrap_or_default()
-            }),
-            crate::state::IconPickerTarget::SavedFolder(folder_id) => self
-                .state
-                .borrow()
-                .saved_tabs
-                .iter()
-                .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
-                .map(|row| row.icon.clone())
-                .unwrap_or_default(),
-            crate::state::IconPickerTarget::Draft => self
-                .space_draft
-                .borrow()
-                .draft()
-                .map(|draft| draft.icon.clone())
-                .unwrap_or_default(),
-        };
+        let current_icon = self.icon_picker_value(&target);
         let mut state = self.state.borrow_mut();
         state.open_icon_picker(target);
         state.icon_picker_query.clear();
@@ -206,7 +183,12 @@ impl BrowserFrame {
             let state = self.state.borrow();
             (state.icon_picker_query.clone(), state.icon_picker_tab, state.icon_picker_emoji_group, f32::from(state.effective_sidebar_width()))
         };
-        let (selected, panel_left, pointer_left) = self.icon_picker_anchor(self.icon_picker.shown.clone(), width);
+        let target = self.icon_picker.shown.as_ref();
+        let selected = target.map(|t| self.icon_picker_value(t)).unwrap_or_default();
+        let rail_space = match target {
+            Some(crate::state::IconPickerTarget::Space(id)) => Some(*id),
+            _ => None,
+        };
         let mut cache = self.icon_picker.cells.borrow_mut();
         let fresh = cache.as_ref().is_some_and(|(t, q, g, _)| *t == tab && *q == query && *g == group);
         if !fresh {
@@ -234,8 +216,8 @@ impl BrowserFrame {
                 crate::state::IconPickerTab::Icons => "Search 1,500+ icons…",
                 crate::state::IconPickerTab::Emoji => "Search every emoji…",
             },
-            panel_left,
-            pointer_left,
+            rail_space,
+            anchor_x: width / 2.0,
             cells,
         })
     }
@@ -259,7 +241,6 @@ impl BrowserFrame {
             IconPress::Dismiss => self.close_icon_picker(),
         }
     }
-
 }
 
 /// The icon picker's presentation: its motion, the target it shows (kept
@@ -391,68 +372,33 @@ impl BrowserFrame {
         }
     }
 
-    /// The icon the picker's target wears, and where its panel and caret
-    /// stand so the caret follows that space on the rail.
-    fn icon_picker_anchor(
-        &self,
-        picker_target: Option<crate::state::IconPickerTarget>,
-        sidebar_width: f32,
-    ) -> (String, f32, f32) {
-        let (selected, rail_position, rail_count) = match picker_target {
-            Some(crate::state::IconPickerTarget::Space(space_id)) => BROWSER.with(|browser| {
-                let browser = browser.borrow();
-                let position = browser
+    fn icon_picker_value(&self, target: &crate::state::IconPickerTarget) -> String {
+        match target {
+            crate::state::IconPickerTarget::Space(space_id) => BROWSER.with(|browser| {
+                browser
+                    .borrow()
                     .spaces
                     .iter()
-                    .position(|space| space.id == space_id)
-                    .unwrap_or(0);
-                let selected = browser
-                    .spaces
-                    .iter()
-                    .find(|space| space.id == space_id)
+                    .find(|space| space.id == *space_id)
                     .map(|space| space.icon.clone())
-                    .unwrap_or_default();
-                (selected, position, browser.spaces.len().max(1))
+                    .unwrap_or_default()
             }),
-            Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
-                let selected = self
-                    .state
-                    .borrow()
-                    .saved_tabs
-                    .iter()
-                    .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
-                    .map(|row| row.icon.clone())
-                    .unwrap_or_default();
-                (selected, 0, 1)
-            }
-            Some(crate::state::IconPickerTarget::Draft) => {
-                let selected = self
-                    .space_draft
-                    .borrow()
-                    .draft()
-                    .map(|draft| draft.icon.clone())
-                    .unwrap_or_default();
-                BROWSER.with(|browser| {
-                    let count = browser.borrow().spaces.len();
-                    (selected, count, count + 1)
-                })
-            }
-            None => (String::new(), 0, 1),
-        };
-
-        // The rail's icon run is centered and uses 28px items + the theme's
-        // small gap. Reconstruct that anchor so the popover pointer follows
-        // whichever space is being edited.
-        let rail_step = 28.0 + f32::from(self.theme.space.sm);
-        let anchor_x = sidebar_width / 2.0
-            - (rail_count.saturating_sub(1) as f32 * rail_step / 2.0)
-            + rail_position as f32 * rail_step;
-        let panel_width = ICON_PICKER_WIDTH;
-        let panel_left = (anchor_x - panel_width / 2.0).max(12.0);
-        let pointer_left = (anchor_x - panel_left - 10.0).clamp(20.0, panel_width - 40.0);
-        (selected, panel_left, pointer_left)
+            crate::state::IconPickerTarget::SavedFolder(folder_id) => self
+                .state
+                .borrow()
+                .saved_tabs
+                .iter()
+                .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
+                .map(|row| row.icon.clone())
+                .unwrap_or_default(),
+            crate::state::IconPickerTarget::Draft => self
+                .space_draft
+                .borrow()
+                .draft()
+                .map(|draft| draft.icon.clone())
+                .unwrap_or_default(),
+        }
     }
-
 }
 
 #[cfg(test)]

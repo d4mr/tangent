@@ -2572,8 +2572,10 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // otherwise the sidebar's.
     let body = if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
     // One slot whether or not the column is live, so the body keeps its
-    // element path. Clipped, so its content's height cannot hold it open.
-    let mut region = stack().fill_width().grow().basis(0.0).clip().child(body.fill_height());
+    // element path. The body clips its own content. Keep the indicators
+    // in the padding outside that clip so scrolling glyphs never show through.
+    const RULE: f32 = 1.0;
+    let mut region = stack().fill_width().grow().basis(0.0).clip().padding_xy(0.0, RULE).child(body.fill_height());
     if live {
         // Scroll tells: a hairline under the fixed header once
         // content is above, one above the rail while content remains below.
@@ -2582,12 +2584,16 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         let hairline = |edge| {
             el().left(0.0)
                 .right(0.0)
-                .height(1.0)
+                .height(RULE)
+                .pass_through()
+                .decorative()
                 .fill(paint(extras.hairline))
                 .scroll_indicator(&scroll_key, edge)
                 .animate_look(HAIRLINE_FADE)
         };
-        region = region.child(hairline(ScrollEdge::Before).top(0.0)).child(hairline(ScrollEdge::After).bottom(0.0));
+        region = region
+            .child(hairline(ScrollEdge::Before).key("scroll-before").top(-RULE))
+            .child(hairline(ScrollEdge::After).key("scroll-after").bottom(-RULE));
     }
     column()
         .width(width)
@@ -3305,6 +3311,17 @@ mod drag_drop_tests {
     fn jump(ui: &mut Ui, distance: f32) {
         ui.input(Input::Scroll { x: 100.0, y: 360.0, dx: 0.0, dy: -distance, precise: true, phase: ScrollPhase::Wheel });
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
+    }
+
+    #[test]
+    fn scroll_rules_do_not_overlap_the_tab_clip() {
+        let (mut ui, _, _) = large_sidebar(false, 0);
+        jump(&mut ui, ROW_PITCH * 2.5);
+        let [_, top, _, height] = ui.rect_of_key(&format!("{SIDEBAR_BODY}-0")).unwrap();
+        let [_, before, _, thickness] = ui.rect_of_key("scroll-before").unwrap();
+        let [_, after, _, _] = ui.rect_of_key("scroll-after").unwrap();
+        assert_eq!(before + thickness, top);
+        assert_eq!(after, top + height);
     }
 
     #[test]

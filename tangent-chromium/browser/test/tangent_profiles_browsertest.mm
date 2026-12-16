@@ -11,6 +11,14 @@
 namespace tangent::presentation_test {
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FirstRunPersonalUsesHouseIcon) {
+  const auto catalog = service_->CatalogSnapshot();
+  ASSERT_EQ(catalog.spaces.size(), 1u);
+  EXPECT_EQ(catalog.spaces.front().name, "Personal");
+  EXPECT_EQ(catalog.spaces.front().icon, "phosphor:house");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        PermanentProfileKinds) {
   auto* manager = g_browser_process->profile_manager();
   auto* regular = browser()->GetProfile();
