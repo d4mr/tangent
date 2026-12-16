@@ -2,13 +2,10 @@
 # Use of this source code is governed by the MIT license in the LICENSE file.
 
 if (is_mac) {
+  import("//tangent/packaging/extensions/ublock-origin/ublock_files.gni")
+
   _ublock_crx =
       "//tangent/packaging/extensions/ublock-origin/uBlock0_1.77.4.chromium.crx"
-  _ublock_listing = exec_script(
-      "//tangent/packaging/list-bundled-ublock-files.py",
-      [ rebase_path(_ublock_crx, root_build_dir) ],
-      "json",
-      [ _ublock_crx ])
 
   action("stage_ublock_origin") {
     script = "//tangent/packaging/stage-bundled-extensions.py"
@@ -18,7 +15,7 @@ if (is_mac) {
       "//tangent/packaging/extensions/ublock-origin/overlay/vapi-background-dns.js",
     ]
     outputs = [ "$root_out_dir/bundled_extensions/manifest.json" ]
-    foreach(_rel, _ublock_listing.files) {
+    foreach(_rel, ublock_origin_files) {
       outputs += [ "$root_out_dir/bundled_extensions/ublock-origin/${_rel}" ]
     }
     args = [
@@ -48,7 +45,7 @@ if (is_mac) {
   }
 
   _ublock_bundle_targets = [ ":bundled_extensions_manifest_bundle_data" ]
-  foreach(_group, _ublock_listing.groups) {
+  foreach(_group, ublock_origin_groups) {
     _target = "bundled_ublock_${_group.id}_bundle_data"
     bundle_data(_target) {
       sources = []

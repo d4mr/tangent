@@ -1,0 +1,2054 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file at
+# the root of the repository.
+#
+# Generated from uBlock0_1.77.4.chromium.crx by list-bundled-ublock-files.py.
+# Verified against the pinned CRX3 in stage_bundled_extensions_test.py.
+
+ublock_origin_files = [
+  "1p-filters.html",
+  "3p-filters.html",
+  "LICENSE.txt",
+  "_locales/ar/messages.json",
+  "_locales/az/messages.json",
+  "_locales/be/messages.json",
+  "_locales/bg/messages.json",
+  "_locales/bn/messages.json",
+  "_locales/br_FR/messages.json",
+  "_locales/bs/messages.json",
+  "_locales/ca/messages.json",
+  "_locales/cs/messages.json",
+  "_locales/cv/messages.json",
+  "_locales/cy/messages.json",
+  "_locales/da/messages.json",
+  "_locales/de/messages.json",
+  "_locales/el/messages.json",
+  "_locales/en/messages.json",
+  "_locales/en_GB/messages.json",
+  "_locales/eo/messages.json",
+  "_locales/es/messages.json",
+  "_locales/et/messages.json",
+  "_locales/eu/messages.json",
+  "_locales/fa/messages.json",
+  "_locales/fi/messages.json",
+  "_locales/fil/messages.json",
+  "_locales/fr/messages.json",
+  "_locales/fy/messages.json",
+  "_locales/gl/messages.json",
+  "_locales/gu/messages.json",
+  "_locales/he/messages.json",
+  "_locales/hi/messages.json",
+  "_locales/hr/messages.json",
+  "_locales/hu/messages.json",
+  "_locales/hy/messages.json",
+  "_locales/id/messages.json",
+  "_locales/it/messages.json",
+  "_locales/ja/messages.json",
+  "_locales/ka/messages.json",
+  "_locales/kk/messages.json",
+  "_locales/kn/messages.json",
+  "_locales/ko/messages.json",
+  "_locales/lt/messages.json",
+  "_locales/lv/messages.json",
+  "_locales/mk/messages.json",
+  "_locales/ml/messages.json",
+  "_locales/mr/messages.json",
+  "_locales/ms/messages.json",
+  "_locales/nb/messages.json",
+  "_locales/nl/messages.json",
+  "_locales/no/messages.json",
+  "_locales/oc/messages.json",
+  "_locales/pa/messages.json",
+  "_locales/pl/messages.json",
+  "_locales/pt_BR/messages.json",
+  "_locales/pt_PT/messages.json",
+  "_locales/ro/messages.json",
+  "_locales/ru/messages.json",
+  "_locales/si/messages.json",
+  "_locales/sk/messages.json",
+  "_locales/sl/messages.json",
+  "_locales/so/messages.json",
+  "_locales/sq/messages.json",
+  "_locales/sr/messages.json",
+  "_locales/sv/messages.json",
+  "_locales/sw/messages.json",
+  "_locales/ta/messages.json",
+  "_locales/te/messages.json",
+  "_locales/th/messages.json",
+  "_locales/tr/messages.json",
+  "_locales/uk/messages.json",
+  "_locales/ur/messages.json",
+  "_locales/vi/messages.json",
+  "_locales/zh_CN/messages.json",
+  "_locales/zh_TW/messages.json",
+  "about.html",
+  "advanced-settings.html",
+  "asset-viewer.html",
+  "assets/assets.json",
+  "assets/thirdparties/easylist/easylist.txt",
+  "assets/thirdparties/easylist/easyprivacy.txt",
+  "assets/thirdparties/pgl.yoyo.org/as/README.md",
+  "assets/thirdparties/pgl.yoyo.org/as/serverlist",
+  "assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat",
+  "assets/thirdparties/urlhaus-filter/LICENSE.md",
+  "assets/thirdparties/urlhaus-filter/urlhaus-filter-online.txt",
+  "assets/ublock/badlists.txt",
+  "assets/ublock/badware.min.txt",
+  "assets/ublock/filters.min.txt",
+  "assets/ublock/privacy.min.txt",
+  "assets/ublock/quick-fixes.min.txt",
+  "assets/ublock/unbreak.min.txt",
+  "background.html",
+  "blank.html",
+  "cloud-ui.html",
+  "code-viewer.html",
+  "css/1p-filters.css",
+  "css/3p-filters.css",
+  "css/about.css",
+  "css/advanced-settings.css",
+  "css/asset-viewer.css",
+  "css/click2load.css",
+  "css/cloud-ui.css",
+  "css/code-viewer.css",
+  "css/codemirror.css",
+  "css/common.css",
+  "css/dashboard-common.css",
+  "css/dashboard.css",
+  "css/devtools.css",
+  "css/document-blocked.css",
+  "css/dom-inspector.css",
+  "css/dyna-rules.css",
+  "css/epicker-ui.css",
+  "css/fa-icons.css",
+  "css/fonts/Inter/Inter-Regular.woff2",
+  "css/fonts/Inter/Inter-SemiBold.woff2",
+  "css/fonts/Inter/LICENSE.txt",
+  "css/fonts/Metropolis/Metropolis-Regular.woff2",
+  "css/fonts/Metropolis/Metropolis-SemiBold.woff2",
+  "css/fonts/Metropolis/README.md",
+  "css/fonts/Metropolis/UNLICENSE",
+  "css/logger-ui-inspector.css",
+  "css/logger-ui.css",
+  "css/popup-fenix.css",
+  "css/settings.css",
+  "css/support.css",
+  "css/themes/default.css",
+  "css/whitelist.css",
+  "dashboard.html",
+  "devtools.html",
+  "document-blocked.html",
+  "dyna-rules.html",
+  "img/cloud.png",
+  "img/flags-of-the-world/README",
+  "img/flags-of-the-world/ad.png",
+  "img/flags-of-the-world/ae.png",
+  "img/flags-of-the-world/af.png",
+  "img/flags-of-the-world/ag.png",
+  "img/flags-of-the-world/ai.png",
+  "img/flags-of-the-world/al.png",
+  "img/flags-of-the-world/am.png",
+  "img/flags-of-the-world/ao.png",
+  "img/flags-of-the-world/aq.png",
+  "img/flags-of-the-world/ar.png",
+  "img/flags-of-the-world/as.png",
+  "img/flags-of-the-world/at.png",
+  "img/flags-of-the-world/au.png",
+  "img/flags-of-the-world/aw.png",
+  "img/flags-of-the-world/ax.png",
+  "img/flags-of-the-world/az.png",
+  "img/flags-of-the-world/ba.png",
+  "img/flags-of-the-world/bb.png",
+  "img/flags-of-the-world/bd.png",
+  "img/flags-of-the-world/be.png",
+  "img/flags-of-the-world/bf.png",
+  "img/flags-of-the-world/bg.png",
+  "img/flags-of-the-world/bh.png",
+  "img/flags-of-the-world/bi.png",
+  "img/flags-of-the-world/bj.png",
+  "img/flags-of-the-world/bl.png",
+  "img/flags-of-the-world/bm.png",
+  "img/flags-of-the-world/bn.png",
+  "img/flags-of-the-world/bo.png",
+  "img/flags-of-the-world/bq.png",
+  "img/flags-of-the-world/br.png",
+  "img/flags-of-the-world/bs.png",
+  "img/flags-of-the-world/bt.png",
+  "img/flags-of-the-world/bv.png",
+  "img/flags-of-the-world/bw.png",
+  "img/flags-of-the-world/by.png",
+  "img/flags-of-the-world/bz.png",
+  "img/flags-of-the-world/ca.png",
+  "img/flags-of-the-world/cc.png",
+  "img/flags-of-the-world/cd.png",
+  "img/flags-of-the-world/cf.png",
+  "img/flags-of-the-world/cg.png",
+  "img/flags-of-the-world/ch.png",
+  "img/flags-of-the-world/ci.png",
+  "img/flags-of-the-world/ck.png",
+  "img/flags-of-the-world/cl.png",
+  "img/flags-of-the-world/cm.png",
+  "img/flags-of-the-world/cn.png",
+  "img/flags-of-the-world/co.png",
+  "img/flags-of-the-world/cr.png",
+  "img/flags-of-the-world/cu.png",
+  "img/flags-of-the-world/cv.png",
+  "img/flags-of-the-world/cw.png",
+  "img/flags-of-the-world/cx.png",
+  "img/flags-of-the-world/cy.png",
+  "img/flags-of-the-world/cz.png",
+  "img/flags-of-the-world/de.png",
+  "img/flags-of-the-world/dj.png",
+  "img/flags-of-the-world/dk.png",
+  "img/flags-of-the-world/dm.png",
+  "img/flags-of-the-world/do.png",
+  "img/flags-of-the-world/dz.png",
+  "img/flags-of-the-world/ec.png",
+  "img/flags-of-the-world/ee.png",
+  "img/flags-of-the-world/eg.png",
+  "img/flags-of-the-world/eh.png",
+  "img/flags-of-the-world/er.png",
+  "img/flags-of-the-world/es.png",
+  "img/flags-of-the-world/et.png",
+  "img/flags-of-the-world/fi.png",
+  "img/flags-of-the-world/fj.png",
+  "img/flags-of-the-world/fk.png",
+  "img/flags-of-the-world/fm.png",
+  "img/flags-of-the-world/fo.png",
+  "img/flags-of-the-world/fr.png",
+  "img/flags-of-the-world/ga.png",
+  "img/flags-of-the-world/gb-eng.png",
+  "img/flags-of-the-world/gb-nir.png",
+  "img/flags-of-the-world/gb-sct.png",
+  "img/flags-of-the-world/gb-wls.png",
+  "img/flags-of-the-world/gb.png",
+  "img/flags-of-the-world/gd.png",
+  "img/flags-of-the-world/ge.png",
+  "img/flags-of-the-world/gf.png",
+  "img/flags-of-the-world/gg.png",
+  "img/flags-of-the-world/gh.png",
+  "img/flags-of-the-world/gi.png",
+  "img/flags-of-the-world/gl.png",
+  "img/flags-of-the-world/gm.png",
+  "img/flags-of-the-world/gn.png",
+  "img/flags-of-the-world/gp.png",
+  "img/flags-of-the-world/gq.png",
+  "img/flags-of-the-world/gr.png",
+  "img/flags-of-the-world/gs.png",
+  "img/flags-of-the-world/gt.png",
+  "img/flags-of-the-world/gu.png",
+  "img/flags-of-the-world/gw.png",
+  "img/flags-of-the-world/gy.png",
+  "img/flags-of-the-world/hk.png",
+  "img/flags-of-the-world/hm.png",
+  "img/flags-of-the-world/hn.png",
+  "img/flags-of-the-world/hr.png",
+  "img/flags-of-the-world/ht.png",
+  "img/flags-of-the-world/hu.png",
+  "img/flags-of-the-world/id.png",
+  "img/flags-of-the-world/ie.png",
+  "img/flags-of-the-world/il.png",
+  "img/flags-of-the-world/im.png",
+  "img/flags-of-the-world/in.png",
+  "img/flags-of-the-world/io.png",
+  "img/flags-of-the-world/iq.png",
+  "img/flags-of-the-world/ir.png",
+  "img/flags-of-the-world/is.png",
+  "img/flags-of-the-world/it.png",
+  "img/flags-of-the-world/je.png",
+  "img/flags-of-the-world/jm.png",
+  "img/flags-of-the-world/jo.png",
+  "img/flags-of-the-world/jp.png",
+  "img/flags-of-the-world/ke.png",
+  "img/flags-of-the-world/kg.png",
+  "img/flags-of-the-world/kh.png",
+  "img/flags-of-the-world/ki.png",
+  "img/flags-of-the-world/km.png",
+  "img/flags-of-the-world/kn.png",
+  "img/flags-of-the-world/kp.png",
+  "img/flags-of-the-world/kr.png",
+  "img/flags-of-the-world/kw.png",
+  "img/flags-of-the-world/ky.png",
+  "img/flags-of-the-world/kz.png",
+  "img/flags-of-the-world/la.png",
+  "img/flags-of-the-world/lb.png",
+  "img/flags-of-the-world/lc.png",
+  "img/flags-of-the-world/li.png",
+  "img/flags-of-the-world/lk.png",
+  "img/flags-of-the-world/lr.png",
+  "img/flags-of-the-world/ls.png",
+  "img/flags-of-the-world/lt.png",
+  "img/flags-of-the-world/lu.png",
+  "img/flags-of-the-world/lv.png",
+  "img/flags-of-the-world/ly.png",
+  "img/flags-of-the-world/ma.png",
+  "img/flags-of-the-world/mc.png",
+  "img/flags-of-the-world/md.png",
+  "img/flags-of-the-world/me.png",
+  "img/flags-of-the-world/mf.png",
+  "img/flags-of-the-world/mg.png",
+  "img/flags-of-the-world/mh.png",
+  "img/flags-of-the-world/mk.png",
+  "img/flags-of-the-world/ml.png",
+  "img/flags-of-the-world/mm.png",
+  "img/flags-of-the-world/mn.png",
+  "img/flags-of-the-world/mo.png",
+  "img/flags-of-the-world/mp.png",
+  "img/flags-of-the-world/mq.png",
+  "img/flags-of-the-world/mr.png",
+  "img/flags-of-the-world/ms.png",
+  "img/flags-of-the-world/mt.png",
+  "img/flags-of-the-world/mu.png",
+  "img/flags-of-the-world/mv.png",
+  "img/flags-of-the-world/mw.png",
+  "img/flags-of-the-world/mx.png",
+  "img/flags-of-the-world/my.png",
+  "img/flags-of-the-world/mz.png",
+  "img/flags-of-the-world/na.png",
+  "img/flags-of-the-world/nc.png",
+  "img/flags-of-the-world/ne.png",
+  "img/flags-of-the-world/nf.png",
+  "img/flags-of-the-world/ng.png",
+  "img/flags-of-the-world/ni.png",
+  "img/flags-of-the-world/nl.png",
+  "img/flags-of-the-world/no.png",
+  "img/flags-of-the-world/np.png",
+  "img/flags-of-the-world/nr.png",
+  "img/flags-of-the-world/nu.png",
+  "img/flags-of-the-world/nz.png",
+  "img/flags-of-the-world/om.png",
+  "img/flags-of-the-world/pa.png",
+  "img/flags-of-the-world/pe.png",
+  "img/flags-of-the-world/pf.png",
+  "img/flags-of-the-world/pg.png",
+  "img/flags-of-the-world/ph.png",
+  "img/flags-of-the-world/pk.png",
+  "img/flags-of-the-world/pl.png",
+  "img/flags-of-the-world/pm.png",
+  "img/flags-of-the-world/pn.png",
+  "img/flags-of-the-world/pr.png",
+  "img/flags-of-the-world/ps.png",
+  "img/flags-of-the-world/pt.png",
+  "img/flags-of-the-world/pw.png",
+  "img/flags-of-the-world/py.png",
+  "img/flags-of-the-world/qa.png",
+  "img/flags-of-the-world/re.png",
+  "img/flags-of-the-world/ro.png",
+  "img/flags-of-the-world/rs.png",
+  "img/flags-of-the-world/ru.png",
+  "img/flags-of-the-world/rw.png",
+  "img/flags-of-the-world/sa.png",
+  "img/flags-of-the-world/sb.png",
+  "img/flags-of-the-world/sc.png",
+  "img/flags-of-the-world/sd.png",
+  "img/flags-of-the-world/se.png",
+  "img/flags-of-the-world/sg.png",
+  "img/flags-of-the-world/sh.png",
+  "img/flags-of-the-world/si.png",
+  "img/flags-of-the-world/sj.png",
+  "img/flags-of-the-world/sk.png",
+  "img/flags-of-the-world/sl.png",
+  "img/flags-of-the-world/sm.png",
+  "img/flags-of-the-world/sn.png",
+  "img/flags-of-the-world/so.png",
+  "img/flags-of-the-world/sr.png",
+  "img/flags-of-the-world/ss.png",
+  "img/flags-of-the-world/st.png",
+  "img/flags-of-the-world/sv.png",
+  "img/flags-of-the-world/sx.png",
+  "img/flags-of-the-world/sy.png",
+  "img/flags-of-the-world/sz.png",
+  "img/flags-of-the-world/tc.png",
+  "img/flags-of-the-world/td.png",
+  "img/flags-of-the-world/tf.png",
+  "img/flags-of-the-world/tg.png",
+  "img/flags-of-the-world/th.png",
+  "img/flags-of-the-world/tj.png",
+  "img/flags-of-the-world/tk.png",
+  "img/flags-of-the-world/tl.png",
+  "img/flags-of-the-world/tm.png",
+  "img/flags-of-the-world/tn.png",
+  "img/flags-of-the-world/to.png",
+  "img/flags-of-the-world/tr.png",
+  "img/flags-of-the-world/tt.png",
+  "img/flags-of-the-world/tv.png",
+  "img/flags-of-the-world/tw.png",
+  "img/flags-of-the-world/tz.png",
+  "img/flags-of-the-world/ua.png",
+  "img/flags-of-the-world/ug.png",
+  "img/flags-of-the-world/um.png",
+  "img/flags-of-the-world/us.png",
+  "img/flags-of-the-world/uy.png",
+  "img/flags-of-the-world/uz.png",
+  "img/flags-of-the-world/va.png",
+  "img/flags-of-the-world/vc.png",
+  "img/flags-of-the-world/ve.png",
+  "img/flags-of-the-world/vg.png",
+  "img/flags-of-the-world/vi.png",
+  "img/flags-of-the-world/vn.png",
+  "img/flags-of-the-world/vu.png",
+  "img/flags-of-the-world/wf.png",
+  "img/flags-of-the-world/ws.png",
+  "img/flags-of-the-world/xk.png",
+  "img/flags-of-the-world/ye.png",
+  "img/flags-of-the-world/yt.png",
+  "img/flags-of-the-world/za.png",
+  "img/flags-of-the-world/zm.png",
+  "img/flags-of-the-world/zw.png",
+  "img/fontawesome/LICENSE.txt",
+  "img/fontawesome/fontawesome-defs.svg",
+  "img/help16.png",
+  "img/icon_128.png",
+  "img/icon_16-loading.png",
+  "img/icon_16-off.png",
+  "img/icon_16.png",
+  "img/icon_32-loading.png",
+  "img/icon_32-off.png",
+  "img/icon_32.png",
+  "img/icon_64-loading.png",
+  "img/icon_64-off.png",
+  "img/icon_64.png",
+  "img/material-design.svg",
+  "img/photon.svg",
+  "img/ublock-defs.svg",
+  "img/ublock.svg",
+  "is-webrtc-supported.html",
+  "js/1p-filters.js",
+  "js/3p-filters.js",
+  "js/about.js",
+  "js/advanced-settings.js",
+  "js/arglist-parser.js",
+  "js/asset-viewer.js",
+  "js/assets.js",
+  "js/background.js",
+  "js/base64-custom.js",
+  "js/benchmarks.js",
+  "js/biditrie.js",
+  "js/broadcast.js",
+  "js/cachestorage.js",
+  "js/click2load.js",
+  "js/cloud-ui.js",
+  "js/code-viewer.js",
+  "js/codemirror/search-thread.js",
+  "js/codemirror/search.js",
+  "js/codemirror/ubo-dynamic-filtering.js",
+  "js/codemirror/ubo-static-filtering.js",
+  "js/commands.js",
+  "js/console.js",
+  "js/contentscript-extra.js",
+  "js/contentscript.js",
+  "js/contextmenu.js",
+  "js/cosmetic-filtering.js",
+  "js/dashboard-common.js",
+  "js/dashboard.js",
+  "js/devtools.js",
+  "js/diff-updater.js",
+  "js/document-blocked.js",
+  "js/dom-inspector.js",
+  "js/dom.js",
+  "js/dyna-rules.js",
+  "js/dynamic-net-filtering.js",
+  "js/epicker-ui.js",
+  "js/fa-icons.js",
+  "js/filtering-context.js",
+  "js/filtering-engines.js",
+  "js/hnswitches.js",
+  "js/hntrie.js",
+  "js/html-filtering.js",
+  "js/httpheader-filtering.js",
+  "js/i18n.js",
+  "js/is-webrtc-supported.js",
+  "js/jsonpath.js",
+  "js/logger-ui-inspector.js",
+  "js/logger-ui.js",
+  "js/logger.js",
+  "js/lz4.js",
+  "js/make-scriptlets.js",
+  "js/make-utils.js",
+  "js/messaging.js",
+  "js/mrucache.js",
+  "js/pagestore.js",
+  "js/popup-fenix.js",
+  "js/publicsuffix.js",
+  "js/redirect-engine.js",
+  "js/redirect-resources.js",
+  "js/regex-analyzer.js",
+  "js/resources/abort-current-script.js",
+  "js/resources/attribute.js",
+  "js/resources/base.js",
+  "js/resources/cookie.js",
+  "js/resources/create-html.js",
+  "js/resources/href-sanitizer.js",
+  "js/resources/json-edit.js",
+  "js/resources/json-prune.js",
+  "js/resources/localstorage.js",
+  "js/resources/noeval.js",
+  "js/resources/object-prune.js",
+  "js/resources/parse-replace.js",
+  "js/resources/prevent-addeventlistener.js",
+  "js/resources/prevent-bab.js",
+  "js/resources/prevent-clipboard-write.js",
+  "js/resources/prevent-dialog.js",
+  "js/resources/prevent-fetch.js",
+  "js/resources/prevent-innerHTML.js",
+  "js/resources/prevent-navigation.js",
+  "js/resources/prevent-settimeout.js",
+  "js/resources/prevent-xhr.js",
+  "js/resources/proxy-apply.js",
+  "js/resources/replace-argument.js",
+  "js/resources/run-at.js",
+  "js/resources/safe-self.js",
+  "js/resources/scriptlets.js",
+  "js/resources/set-constant.js",
+  "js/resources/shared.js",
+  "js/resources/spoof-css.js",
+  "js/resources/stack-trace.js",
+  "js/resources/utils.js",
+  "js/resources/vod.js",
+  "js/reverselookup-worker.js",
+  "js/reverselookup.js",
+  "js/s14e-serializer.js",
+  "js/safe-replace.js",
+  "js/scriptlet-begin.template.js",
+  "js/scriptlet-end.template.js",
+  "js/scriptlet-filtering-core.js",
+  "js/scriptlet-filtering.js",
+  "js/scriptlet.template.js",
+  "js/scriptlets/cosmetic-logger.js",
+  "js/scriptlets/cosmetic-off.js",
+  "js/scriptlets/cosmetic-on.js",
+  "js/scriptlets/cosmetic-report.js",
+  "js/scriptlets/dom-inspector.js",
+  "js/scriptlets/dom-survey-elements.js",
+  "js/scriptlets/dom-survey-scripts.js",
+  "js/scriptlets/epicker.js",
+  "js/scriptlets/load-3p-css.js",
+  "js/scriptlets/load-large-media-all.js",
+  "js/scriptlets/load-large-media-interactive.js",
+  "js/scriptlets/noscript-spoof.js",
+  "js/scriptlets/scriptlet-loglevel-1.js",
+  "js/scriptlets/scriptlet-loglevel-2.js",
+  "js/scriptlets/should-inject-contentscript.js",
+  "js/scriptlets/subscriber.js",
+  "js/scriptlets/updater.js",
+  "js/settings.js",
+  "js/start.js",
+  "js/static-dnr-filtering.js",
+  "js/static-ext-filtering-db.js",
+  "js/static-ext-filtering.js",
+  "js/static-filtering-io.js",
+  "js/static-filtering-parser.js",
+  "js/static-net-filtering.js",
+  "js/storage.js",
+  "js/support.js",
+  "js/tab.js",
+  "js/tasks.js",
+  "js/text-encode.js",
+  "js/text-utils.js",
+  "js/theme.js",
+  "js/traffic.js",
+  "js/trusted-sites.js",
+  "js/trusted-tokens.js",
+  "js/ublock.js",
+  "js/uri-utils.js",
+  "js/url-net-filtering.js",
+  "js/urlskip.js",
+  "js/utils.js",
+  "js/vapi-background-dns.js",
+  "js/vapi-background-ext.js",
+  "js/vapi-background.js",
+  "js/vapi-client.js",
+  "js/vapi-common.js",
+  "js/vapi-scripting.js",
+  "js/vapi.js",
+  "js/wasm/README.md",
+  "js/wasm/biditrie.wasm",
+  "js/wasm/biditrie.wat",
+  "js/wasm/hntrie.wasm",
+  "js/wasm/hntrie.wat",
+  "js/webext.js",
+  "js/whitelist.js",
+  "lib/codemirror/LICENSE",
+  "lib/codemirror/README.md",
+  "lib/codemirror/addon/comment/comment.js",
+  "lib/codemirror/addon/display/panel.js",
+  "lib/codemirror/addon/edit/closebrackets.js",
+  "lib/codemirror/addon/edit/matchbrackets.js",
+  "lib/codemirror/addon/fold/foldcode.js",
+  "lib/codemirror/addon/fold/foldgutter.css",
+  "lib/codemirror/addon/fold/foldgutter.js",
+  "lib/codemirror/addon/hint/show-hint.css",
+  "lib/codemirror/addon/hint/show-hint.js",
+  "lib/codemirror/addon/merge/merge.css",
+  "lib/codemirror/addon/merge/merge.js",
+  "lib/codemirror/addon/scroll/annotatescrollbar.js",
+  "lib/codemirror/addon/search/matchesonscrollbar.css",
+  "lib/codemirror/addon/search/searchcursor.js",
+  "lib/codemirror/addon/selection/active-line.js",
+  "lib/codemirror/lib/codemirror.css",
+  "lib/codemirror/lib/codemirror.js",
+  "lib/codemirror/mode/css/css.js",
+  "lib/codemirror/mode/htmlmixed/htmlmixed.js",
+  "lib/codemirror/mode/javascript/javascript.js",
+  "lib/codemirror/mode/xml/xml.js",
+  "lib/codemirror/theme/night.css",
+  "lib/csstree/LICENSE",
+  "lib/csstree/css-tree.js",
+  "lib/diff/README.md",
+  "lib/diff/swatinem_diff.js",
+  "lib/hsluv/LICENSE",
+  "lib/hsluv/README",
+  "lib/hsluv/hsluv-0.1.0.min.js",
+  "lib/js-beautify/LICENSE",
+  "lib/js-beautify/README",
+  "lib/js-beautify/beautifier.min.js",
+  "lib/lz4/README.md",
+  "lib/lz4/lz4-block-codec-any.js",
+  "lib/lz4/lz4-block-codec-js.js",
+  "lib/lz4/lz4-block-codec-wasm.js",
+  "lib/lz4/lz4-block-codec.wasm",
+  "lib/lz4/lz4-block-codec.wat",
+  "lib/publicsuffixlist/publicsuffixlist.js",
+  "lib/publicsuffixlist/wasm/README.md",
+  "lib/publicsuffixlist/wasm/publicsuffixlist.wasm",
+  "lib/publicsuffixlist/wasm/publicsuffixlist.wat",
+  "lib/punycode.js",
+  "lib/regexanalyzer/CHANGES.md",
+  "lib/regexanalyzer/README.md",
+  "lib/regexanalyzer/regex.js",
+  "logger-ui.html",
+  "managed_storage.json",
+  "manifest.json",
+  "no-dashboard.html",
+  "popup-fenix.html",
+  "settings.html",
+  "support.html",
+  "web_accessible_resources/1x1.gif",
+  "web_accessible_resources/2x2.png",
+  "web_accessible_resources/32x32.png",
+  "web_accessible_resources/3x2.png",
+  "web_accessible_resources/README.txt",
+  "web_accessible_resources/adthrive_abd.js",
+  "web_accessible_resources/amazon_ads.js",
+  "web_accessible_resources/amazon_apstag.js",
+  "web_accessible_resources/ampproject_v0.js",
+  "web_accessible_resources/chartbeat.js",
+  "web_accessible_resources/click2load.html",
+  "web_accessible_resources/dom-inspector.html",
+  "web_accessible_resources/doubleclick_instream_ad_status.js",
+  "web_accessible_resources/empty",
+  "web_accessible_resources/epicker-ui.html",
+  "web_accessible_resources/fingerprint2.js",
+  "web_accessible_resources/fingerprint3.js",
+  "web_accessible_resources/freestar_pubfig.js",
+  "web_accessible_resources/google-analytics_analytics.js",
+  "web_accessible_resources/google-analytics_cx_api.js",
+  "web_accessible_resources/google-analytics_ga.js",
+  "web_accessible_resources/google-analytics_inpage_linkid.js",
+  "web_accessible_resources/google-ima-dai.js",
+  "web_accessible_resources/google-ima.js",
+  "web_accessible_resources/googlesyndication_adsbygoogle.js",
+  "web_accessible_resources/googletagmanager_gtm.js",
+  "web_accessible_resources/googletagservices_gpt.js",
+  "web_accessible_resources/hd-main.js",
+  "web_accessible_resources/nitropay_ads.js",
+  "web_accessible_resources/nobab2.js",
+  "web_accessible_resources/noeval-silent.js",
+  "web_accessible_resources/noeval.js",
+  "web_accessible_resources/nofab.js",
+  "web_accessible_resources/noop-0.1s.mp3",
+  "web_accessible_resources/noop-0.5s.mp3",
+  "web_accessible_resources/noop-1s.mp4",
+  "web_accessible_resources/noop-vast2.xml",
+  "web_accessible_resources/noop-vast3.xml",
+  "web_accessible_resources/noop-vast4.xml",
+  "web_accessible_resources/noop-vmap1.xml",
+  "web_accessible_resources/noop.css",
+  "web_accessible_resources/noop.html",
+  "web_accessible_resources/noop.js",
+  "web_accessible_resources/noop.json",
+  "web_accessible_resources/noop.txt",
+  "web_accessible_resources/optimizely.js",
+  "web_accessible_resources/outbrain-widget.js",
+  "web_accessible_resources/piano-analytics.js",
+  "web_accessible_resources/popads-dummy.js",
+  "web_accessible_resources/popads.js",
+  "web_accessible_resources/prebid-ads.js",
+  "web_accessible_resources/scorecardresearch_beacon.js",
+  "web_accessible_resources/sensors-analytics.js",
+  "whitelist.html",
+]
+
+ublock_origin_groups = [
+  {
+    id = "dir_0"
+    subdir = ""
+    files = [
+      "1p-filters.html",
+      "3p-filters.html",
+      "LICENSE.txt",
+      "about.html",
+      "advanced-settings.html",
+      "asset-viewer.html",
+      "background.html",
+      "blank.html",
+      "cloud-ui.html",
+      "code-viewer.html",
+      "dashboard.html",
+      "devtools.html",
+      "document-blocked.html",
+      "dyna-rules.html",
+      "is-webrtc-supported.html",
+      "logger-ui.html",
+      "managed_storage.json",
+      "manifest.json",
+      "no-dashboard.html",
+      "popup-fenix.html",
+      "settings.html",
+      "support.html",
+      "whitelist.html",
+    ]
+  },
+  {
+    id = "dir_1"
+    subdir = "_locales/ar"
+    files = [
+      "_locales/ar/messages.json",
+    ]
+  },
+  {
+    id = "dir_2"
+    subdir = "_locales/az"
+    files = [
+      "_locales/az/messages.json",
+    ]
+  },
+  {
+    id = "dir_3"
+    subdir = "_locales/be"
+    files = [
+      "_locales/be/messages.json",
+    ]
+  },
+  {
+    id = "dir_4"
+    subdir = "_locales/bg"
+    files = [
+      "_locales/bg/messages.json",
+    ]
+  },
+  {
+    id = "dir_5"
+    subdir = "_locales/bn"
+    files = [
+      "_locales/bn/messages.json",
+    ]
+  },
+  {
+    id = "dir_6"
+    subdir = "_locales/br_FR"
+    files = [
+      "_locales/br_FR/messages.json",
+    ]
+  },
+  {
+    id = "dir_7"
+    subdir = "_locales/bs"
+    files = [
+      "_locales/bs/messages.json",
+    ]
+  },
+  {
+    id = "dir_8"
+    subdir = "_locales/ca"
+    files = [
+      "_locales/ca/messages.json",
+    ]
+  },
+  {
+    id = "dir_9"
+    subdir = "_locales/cs"
+    files = [
+      "_locales/cs/messages.json",
+    ]
+  },
+  {
+    id = "dir_10"
+    subdir = "_locales/cv"
+    files = [
+      "_locales/cv/messages.json",
+    ]
+  },
+  {
+    id = "dir_11"
+    subdir = "_locales/cy"
+    files = [
+      "_locales/cy/messages.json",
+    ]
+  },
+  {
+    id = "dir_12"
+    subdir = "_locales/da"
+    files = [
+      "_locales/da/messages.json",
+    ]
+  },
+  {
+    id = "dir_13"
+    subdir = "_locales/de"
+    files = [
+      "_locales/de/messages.json",
+    ]
+  },
+  {
+    id = "dir_14"
+    subdir = "_locales/el"
+    files = [
+      "_locales/el/messages.json",
+    ]
+  },
+  {
+    id = "dir_15"
+    subdir = "_locales/en"
+    files = [
+      "_locales/en/messages.json",
+    ]
+  },
+  {
+    id = "dir_16"
+    subdir = "_locales/en_GB"
+    files = [
+      "_locales/en_GB/messages.json",
+    ]
+  },
+  {
+    id = "dir_17"
+    subdir = "_locales/eo"
+    files = [
+      "_locales/eo/messages.json",
+    ]
+  },
+  {
+    id = "dir_18"
+    subdir = "_locales/es"
+    files = [
+      "_locales/es/messages.json",
+    ]
+  },
+  {
+    id = "dir_19"
+    subdir = "_locales/et"
+    files = [
+      "_locales/et/messages.json",
+    ]
+  },
+  {
+    id = "dir_20"
+    subdir = "_locales/eu"
+    files = [
+      "_locales/eu/messages.json",
+    ]
+  },
+  {
+    id = "dir_21"
+    subdir = "_locales/fa"
+    files = [
+      "_locales/fa/messages.json",
+    ]
+  },
+  {
+    id = "dir_22"
+    subdir = "_locales/fi"
+    files = [
+      "_locales/fi/messages.json",
+    ]
+  },
+  {
+    id = "dir_23"
+    subdir = "_locales/fil"
+    files = [
+      "_locales/fil/messages.json",
+    ]
+  },
+  {
+    id = "dir_24"
+    subdir = "_locales/fr"
+    files = [
+      "_locales/fr/messages.json",
+    ]
+  },
+  {
+    id = "dir_25"
+    subdir = "_locales/fy"
+    files = [
+      "_locales/fy/messages.json",
+    ]
+  },
+  {
+    id = "dir_26"
+    subdir = "_locales/gl"
+    files = [
+      "_locales/gl/messages.json",
+    ]
+  },
+  {
+    id = "dir_27"
+    subdir = "_locales/gu"
+    files = [
+      "_locales/gu/messages.json",
+    ]
+  },
+  {
+    id = "dir_28"
+    subdir = "_locales/he"
+    files = [
+      "_locales/he/messages.json",
+    ]
+  },
+  {
+    id = "dir_29"
+    subdir = "_locales/hi"
+    files = [
+      "_locales/hi/messages.json",
+    ]
+  },
+  {
+    id = "dir_30"
+    subdir = "_locales/hr"
+    files = [
+      "_locales/hr/messages.json",
+    ]
+  },
+  {
+    id = "dir_31"
+    subdir = "_locales/hu"
+    files = [
+      "_locales/hu/messages.json",
+    ]
+  },
+  {
+    id = "dir_32"
+    subdir = "_locales/hy"
+    files = [
+      "_locales/hy/messages.json",
+    ]
+  },
+  {
+    id = "dir_33"
+    subdir = "_locales/id"
+    files = [
+      "_locales/id/messages.json",
+    ]
+  },
+  {
+    id = "dir_34"
+    subdir = "_locales/it"
+    files = [
+      "_locales/it/messages.json",
+    ]
+  },
+  {
+    id = "dir_35"
+    subdir = "_locales/ja"
+    files = [
+      "_locales/ja/messages.json",
+    ]
+  },
+  {
+    id = "dir_36"
+    subdir = "_locales/ka"
+    files = [
+      "_locales/ka/messages.json",
+    ]
+  },
+  {
+    id = "dir_37"
+    subdir = "_locales/kk"
+    files = [
+      "_locales/kk/messages.json",
+    ]
+  },
+  {
+    id = "dir_38"
+    subdir = "_locales/kn"
+    files = [
+      "_locales/kn/messages.json",
+    ]
+  },
+  {
+    id = "dir_39"
+    subdir = "_locales/ko"
+    files = [
+      "_locales/ko/messages.json",
+    ]
+  },
+  {
+    id = "dir_40"
+    subdir = "_locales/lt"
+    files = [
+      "_locales/lt/messages.json",
+    ]
+  },
+  {
+    id = "dir_41"
+    subdir = "_locales/lv"
+    files = [
+      "_locales/lv/messages.json",
+    ]
+  },
+  {
+    id = "dir_42"
+    subdir = "_locales/mk"
+    files = [
+      "_locales/mk/messages.json",
+    ]
+  },
+  {
+    id = "dir_43"
+    subdir = "_locales/ml"
+    files = [
+      "_locales/ml/messages.json",
+    ]
+  },
+  {
+    id = "dir_44"
+    subdir = "_locales/mr"
+    files = [
+      "_locales/mr/messages.json",
+    ]
+  },
+  {
+    id = "dir_45"
+    subdir = "_locales/ms"
+    files = [
+      "_locales/ms/messages.json",
+    ]
+  },
+  {
+    id = "dir_46"
+    subdir = "_locales/nb"
+    files = [
+      "_locales/nb/messages.json",
+    ]
+  },
+  {
+    id = "dir_47"
+    subdir = "_locales/nl"
+    files = [
+      "_locales/nl/messages.json",
+    ]
+  },
+  {
+    id = "dir_48"
+    subdir = "_locales/no"
+    files = [
+      "_locales/no/messages.json",
+    ]
+  },
+  {
+    id = "dir_49"
+    subdir = "_locales/oc"
+    files = [
+      "_locales/oc/messages.json",
+    ]
+  },
+  {
+    id = "dir_50"
+    subdir = "_locales/pa"
+    files = [
+      "_locales/pa/messages.json",
+    ]
+  },
+  {
+    id = "dir_51"
+    subdir = "_locales/pl"
+    files = [
+      "_locales/pl/messages.json",
+    ]
+  },
+  {
+    id = "dir_52"
+    subdir = "_locales/pt_BR"
+    files = [
+      "_locales/pt_BR/messages.json",
+    ]
+  },
+  {
+    id = "dir_53"
+    subdir = "_locales/pt_PT"
+    files = [
+      "_locales/pt_PT/messages.json",
+    ]
+  },
+  {
+    id = "dir_54"
+    subdir = "_locales/ro"
+    files = [
+      "_locales/ro/messages.json",
+    ]
+  },
+  {
+    id = "dir_55"
+    subdir = "_locales/ru"
+    files = [
+      "_locales/ru/messages.json",
+    ]
+  },
+  {
+    id = "dir_56"
+    subdir = "_locales/si"
+    files = [
+      "_locales/si/messages.json",
+    ]
+  },
+  {
+    id = "dir_57"
+    subdir = "_locales/sk"
+    files = [
+      "_locales/sk/messages.json",
+    ]
+  },
+  {
+    id = "dir_58"
+    subdir = "_locales/sl"
+    files = [
+      "_locales/sl/messages.json",
+    ]
+  },
+  {
+    id = "dir_59"
+    subdir = "_locales/so"
+    files = [
+      "_locales/so/messages.json",
+    ]
+  },
+  {
+    id = "dir_60"
+    subdir = "_locales/sq"
+    files = [
+      "_locales/sq/messages.json",
+    ]
+  },
+  {
+    id = "dir_61"
+    subdir = "_locales/sr"
+    files = [
+      "_locales/sr/messages.json",
+    ]
+  },
+  {
+    id = "dir_62"
+    subdir = "_locales/sv"
+    files = [
+      "_locales/sv/messages.json",
+    ]
+  },
+  {
+    id = "dir_63"
+    subdir = "_locales/sw"
+    files = [
+      "_locales/sw/messages.json",
+    ]
+  },
+  {
+    id = "dir_64"
+    subdir = "_locales/ta"
+    files = [
+      "_locales/ta/messages.json",
+    ]
+  },
+  {
+    id = "dir_65"
+    subdir = "_locales/te"
+    files = [
+      "_locales/te/messages.json",
+    ]
+  },
+  {
+    id = "dir_66"
+    subdir = "_locales/th"
+    files = [
+      "_locales/th/messages.json",
+    ]
+  },
+  {
+    id = "dir_67"
+    subdir = "_locales/tr"
+    files = [
+      "_locales/tr/messages.json",
+    ]
+  },
+  {
+    id = "dir_68"
+    subdir = "_locales/uk"
+    files = [
+      "_locales/uk/messages.json",
+    ]
+  },
+  {
+    id = "dir_69"
+    subdir = "_locales/ur"
+    files = [
+      "_locales/ur/messages.json",
+    ]
+  },
+  {
+    id = "dir_70"
+    subdir = "_locales/vi"
+    files = [
+      "_locales/vi/messages.json",
+    ]
+  },
+  {
+    id = "dir_71"
+    subdir = "_locales/zh_CN"
+    files = [
+      "_locales/zh_CN/messages.json",
+    ]
+  },
+  {
+    id = "dir_72"
+    subdir = "_locales/zh_TW"
+    files = [
+      "_locales/zh_TW/messages.json",
+    ]
+  },
+  {
+    id = "dir_73"
+    subdir = "assets"
+    files = [
+      "assets/assets.json",
+    ]
+  },
+  {
+    id = "dir_74"
+    subdir = "assets/thirdparties/easylist"
+    files = [
+      "assets/thirdparties/easylist/easylist.txt",
+      "assets/thirdparties/easylist/easyprivacy.txt",
+    ]
+  },
+  {
+    id = "dir_75"
+    subdir = "assets/thirdparties/pgl.yoyo.org/as"
+    files = [
+      "assets/thirdparties/pgl.yoyo.org/as/README.md",
+      "assets/thirdparties/pgl.yoyo.org/as/serverlist",
+    ]
+  },
+  {
+    id = "dir_76"
+    subdir = "assets/thirdparties/publicsuffix.org/list"
+    files = [
+      "assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat",
+    ]
+  },
+  {
+    id = "dir_77"
+    subdir = "assets/thirdparties/urlhaus-filter"
+    files = [
+      "assets/thirdparties/urlhaus-filter/LICENSE.md",
+      "assets/thirdparties/urlhaus-filter/urlhaus-filter-online.txt",
+    ]
+  },
+  {
+    id = "dir_78"
+    subdir = "assets/ublock"
+    files = [
+      "assets/ublock/badlists.txt",
+      "assets/ublock/badware.min.txt",
+      "assets/ublock/filters.min.txt",
+      "assets/ublock/privacy.min.txt",
+      "assets/ublock/quick-fixes.min.txt",
+      "assets/ublock/unbreak.min.txt",
+    ]
+  },
+  {
+    id = "dir_79"
+    subdir = "css"
+    files = [
+      "css/1p-filters.css",
+      "css/3p-filters.css",
+      "css/about.css",
+      "css/advanced-settings.css",
+      "css/asset-viewer.css",
+      "css/click2load.css",
+      "css/cloud-ui.css",
+      "css/code-viewer.css",
+      "css/codemirror.css",
+      "css/common.css",
+      "css/dashboard-common.css",
+      "css/dashboard.css",
+      "css/devtools.css",
+      "css/document-blocked.css",
+      "css/dom-inspector.css",
+      "css/dyna-rules.css",
+      "css/epicker-ui.css",
+      "css/fa-icons.css",
+      "css/logger-ui-inspector.css",
+      "css/logger-ui.css",
+      "css/popup-fenix.css",
+      "css/settings.css",
+      "css/support.css",
+      "css/whitelist.css",
+    ]
+  },
+  {
+    id = "dir_80"
+    subdir = "css/fonts/Inter"
+    files = [
+      "css/fonts/Inter/Inter-Regular.woff2",
+      "css/fonts/Inter/Inter-SemiBold.woff2",
+      "css/fonts/Inter/LICENSE.txt",
+    ]
+  },
+  {
+    id = "dir_81"
+    subdir = "css/fonts/Metropolis"
+    files = [
+      "css/fonts/Metropolis/Metropolis-Regular.woff2",
+      "css/fonts/Metropolis/Metropolis-SemiBold.woff2",
+      "css/fonts/Metropolis/README.md",
+      "css/fonts/Metropolis/UNLICENSE",
+    ]
+  },
+  {
+    id = "dir_82"
+    subdir = "css/themes"
+    files = [
+      "css/themes/default.css",
+    ]
+  },
+  {
+    id = "dir_83"
+    subdir = "img"
+    files = [
+      "img/cloud.png",
+      "img/help16.png",
+      "img/icon_128.png",
+      "img/icon_16-loading.png",
+      "img/icon_16-off.png",
+      "img/icon_16.png",
+      "img/icon_32-loading.png",
+      "img/icon_32-off.png",
+      "img/icon_32.png",
+      "img/icon_64-loading.png",
+      "img/icon_64-off.png",
+      "img/icon_64.png",
+      "img/material-design.svg",
+      "img/photon.svg",
+      "img/ublock-defs.svg",
+      "img/ublock.svg",
+    ]
+  },
+  {
+    id = "dir_84"
+    subdir = "img/flags-of-the-world"
+    files = [
+      "img/flags-of-the-world/README",
+      "img/flags-of-the-world/ad.png",
+      "img/flags-of-the-world/ae.png",
+      "img/flags-of-the-world/af.png",
+      "img/flags-of-the-world/ag.png",
+      "img/flags-of-the-world/ai.png",
+      "img/flags-of-the-world/al.png",
+      "img/flags-of-the-world/am.png",
+      "img/flags-of-the-world/ao.png",
+      "img/flags-of-the-world/aq.png",
+      "img/flags-of-the-world/ar.png",
+      "img/flags-of-the-world/as.png",
+      "img/flags-of-the-world/at.png",
+      "img/flags-of-the-world/au.png",
+      "img/flags-of-the-world/aw.png",
+      "img/flags-of-the-world/ax.png",
+      "img/flags-of-the-world/az.png",
+      "img/flags-of-the-world/ba.png",
+      "img/flags-of-the-world/bb.png",
+      "img/flags-of-the-world/bd.png",
+      "img/flags-of-the-world/be.png",
+      "img/flags-of-the-world/bf.png",
+      "img/flags-of-the-world/bg.png",
+      "img/flags-of-the-world/bh.png",
+      "img/flags-of-the-world/bi.png",
+      "img/flags-of-the-world/bj.png",
+      "img/flags-of-the-world/bl.png",
+      "img/flags-of-the-world/bm.png",
+      "img/flags-of-the-world/bn.png",
+      "img/flags-of-the-world/bo.png",
+      "img/flags-of-the-world/bq.png",
+      "img/flags-of-the-world/br.png",
+      "img/flags-of-the-world/bs.png",
+      "img/flags-of-the-world/bt.png",
+      "img/flags-of-the-world/bv.png",
+      "img/flags-of-the-world/bw.png",
+      "img/flags-of-the-world/by.png",
+      "img/flags-of-the-world/bz.png",
+      "img/flags-of-the-world/ca.png",
+      "img/flags-of-the-world/cc.png",
+      "img/flags-of-the-world/cd.png",
+      "img/flags-of-the-world/cf.png",
+      "img/flags-of-the-world/cg.png",
+      "img/flags-of-the-world/ch.png",
+      "img/flags-of-the-world/ci.png",
+      "img/flags-of-the-world/ck.png",
+      "img/flags-of-the-world/cl.png",
+      "img/flags-of-the-world/cm.png",
+      "img/flags-of-the-world/cn.png",
+      "img/flags-of-the-world/co.png",
+      "img/flags-of-the-world/cr.png",
+      "img/flags-of-the-world/cu.png",
+      "img/flags-of-the-world/cv.png",
+      "img/flags-of-the-world/cw.png",
+      "img/flags-of-the-world/cx.png",
+      "img/flags-of-the-world/cy.png",
+      "img/flags-of-the-world/cz.png",
+      "img/flags-of-the-world/de.png",
+      "img/flags-of-the-world/dj.png",
+      "img/flags-of-the-world/dk.png",
+      "img/flags-of-the-world/dm.png",
+      "img/flags-of-the-world/do.png",
+      "img/flags-of-the-world/dz.png",
+      "img/flags-of-the-world/ec.png",
+      "img/flags-of-the-world/ee.png",
+      "img/flags-of-the-world/eg.png",
+      "img/flags-of-the-world/eh.png",
+      "img/flags-of-the-world/er.png",
+      "img/flags-of-the-world/es.png",
+      "img/flags-of-the-world/et.png",
+      "img/flags-of-the-world/fi.png",
+      "img/flags-of-the-world/fj.png",
+      "img/flags-of-the-world/fk.png",
+      "img/flags-of-the-world/fm.png",
+      "img/flags-of-the-world/fo.png",
+      "img/flags-of-the-world/fr.png",
+      "img/flags-of-the-world/ga.png",
+      "img/flags-of-the-world/gb-eng.png",
+      "img/flags-of-the-world/gb-nir.png",
+      "img/flags-of-the-world/gb-sct.png",
+      "img/flags-of-the-world/gb-wls.png",
+      "img/flags-of-the-world/gb.png",
+      "img/flags-of-the-world/gd.png",
+      "img/flags-of-the-world/ge.png",
+      "img/flags-of-the-world/gf.png",
+      "img/flags-of-the-world/gg.png",
+      "img/flags-of-the-world/gh.png",
+      "img/flags-of-the-world/gi.png",
+      "img/flags-of-the-world/gl.png",
+      "img/flags-of-the-world/gm.png",
+      "img/flags-of-the-world/gn.png",
+      "img/flags-of-the-world/gp.png",
+      "img/flags-of-the-world/gq.png",
+      "img/flags-of-the-world/gr.png",
+      "img/flags-of-the-world/gs.png",
+      "img/flags-of-the-world/gt.png",
+      "img/flags-of-the-world/gu.png",
+      "img/flags-of-the-world/gw.png",
+      "img/flags-of-the-world/gy.png",
+      "img/flags-of-the-world/hk.png",
+      "img/flags-of-the-world/hm.png",
+      "img/flags-of-the-world/hn.png",
+      "img/flags-of-the-world/hr.png",
+      "img/flags-of-the-world/ht.png",
+      "img/flags-of-the-world/hu.png",
+      "img/flags-of-the-world/id.png",
+      "img/flags-of-the-world/ie.png",
+      "img/flags-of-the-world/il.png",
+      "img/flags-of-the-world/im.png",
+      "img/flags-of-the-world/in.png",
+      "img/flags-of-the-world/io.png",
+      "img/flags-of-the-world/iq.png",
+      "img/flags-of-the-world/ir.png",
+      "img/flags-of-the-world/is.png",
+      "img/flags-of-the-world/it.png",
+      "img/flags-of-the-world/je.png",
+      "img/flags-of-the-world/jm.png",
+      "img/flags-of-the-world/jo.png",
+      "img/flags-of-the-world/jp.png",
+      "img/flags-of-the-world/ke.png",
+      "img/flags-of-the-world/kg.png",
+      "img/flags-of-the-world/kh.png",
+      "img/flags-of-the-world/ki.png",
+      "img/flags-of-the-world/km.png",
+      "img/flags-of-the-world/kn.png",
+      "img/flags-of-the-world/kp.png",
+      "img/flags-of-the-world/kr.png",
+      "img/flags-of-the-world/kw.png",
+      "img/flags-of-the-world/ky.png",
+      "img/flags-of-the-world/kz.png",
+      "img/flags-of-the-world/la.png",
+      "img/flags-of-the-world/lb.png",
+      "img/flags-of-the-world/lc.png",
+      "img/flags-of-the-world/li.png",
+      "img/flags-of-the-world/lk.png",
+      "img/flags-of-the-world/lr.png",
+      "img/flags-of-the-world/ls.png",
+      "img/flags-of-the-world/lt.png",
+      "img/flags-of-the-world/lu.png",
+      "img/flags-of-the-world/lv.png",
+      "img/flags-of-the-world/ly.png",
+      "img/flags-of-the-world/ma.png",
+      "img/flags-of-the-world/mc.png",
+      "img/flags-of-the-world/md.png",
+      "img/flags-of-the-world/me.png",
+      "img/flags-of-the-world/mf.png",
+      "img/flags-of-the-world/mg.png",
+      "img/flags-of-the-world/mh.png",
+      "img/flags-of-the-world/mk.png",
+      "img/flags-of-the-world/ml.png",
+      "img/flags-of-the-world/mm.png",
+      "img/flags-of-the-world/mn.png",
+      "img/flags-of-the-world/mo.png",
+      "img/flags-of-the-world/mp.png",
+      "img/flags-of-the-world/mq.png",
+      "img/flags-of-the-world/mr.png",
+      "img/flags-of-the-world/ms.png",
+      "img/flags-of-the-world/mt.png",
+      "img/flags-of-the-world/mu.png",
+      "img/flags-of-the-world/mv.png",
+      "img/flags-of-the-world/mw.png",
+      "img/flags-of-the-world/mx.png",
+      "img/flags-of-the-world/my.png",
+      "img/flags-of-the-world/mz.png",
+      "img/flags-of-the-world/na.png",
+      "img/flags-of-the-world/nc.png",
+      "img/flags-of-the-world/ne.png",
+      "img/flags-of-the-world/nf.png",
+      "img/flags-of-the-world/ng.png",
+      "img/flags-of-the-world/ni.png",
+      "img/flags-of-the-world/nl.png",
+      "img/flags-of-the-world/no.png",
+      "img/flags-of-the-world/np.png",
+      "img/flags-of-the-world/nr.png",
+      "img/flags-of-the-world/nu.png",
+      "img/flags-of-the-world/nz.png",
+      "img/flags-of-the-world/om.png",
+      "img/flags-of-the-world/pa.png",
+      "img/flags-of-the-world/pe.png",
+      "img/flags-of-the-world/pf.png",
+      "img/flags-of-the-world/pg.png",
+      "img/flags-of-the-world/ph.png",
+      "img/flags-of-the-world/pk.png",
+      "img/flags-of-the-world/pl.png",
+      "img/flags-of-the-world/pm.png",
+      "img/flags-of-the-world/pn.png",
+      "img/flags-of-the-world/pr.png",
+      "img/flags-of-the-world/ps.png",
+      "img/flags-of-the-world/pt.png",
+      "img/flags-of-the-world/pw.png",
+      "img/flags-of-the-world/py.png",
+      "img/flags-of-the-world/qa.png",
+      "img/flags-of-the-world/re.png",
+      "img/flags-of-the-world/ro.png",
+      "img/flags-of-the-world/rs.png",
+      "img/flags-of-the-world/ru.png",
+      "img/flags-of-the-world/rw.png",
+      "img/flags-of-the-world/sa.png",
+      "img/flags-of-the-world/sb.png",
+      "img/flags-of-the-world/sc.png",
+      "img/flags-of-the-world/sd.png",
+      "img/flags-of-the-world/se.png",
+      "img/flags-of-the-world/sg.png",
+      "img/flags-of-the-world/sh.png",
+      "img/flags-of-the-world/si.png",
+      "img/flags-of-the-world/sj.png",
+      "img/flags-of-the-world/sk.png",
+      "img/flags-of-the-world/sl.png",
+      "img/flags-of-the-world/sm.png",
+      "img/flags-of-the-world/sn.png",
+      "img/flags-of-the-world/so.png",
+      "img/flags-of-the-world/sr.png",
+      "img/flags-of-the-world/ss.png",
+      "img/flags-of-the-world/st.png",
+      "img/flags-of-the-world/sv.png",
+      "img/flags-of-the-world/sx.png",
+      "img/flags-of-the-world/sy.png",
+      "img/flags-of-the-world/sz.png",
+      "img/flags-of-the-world/tc.png",
+      "img/flags-of-the-world/td.png",
+      "img/flags-of-the-world/tf.png",
+      "img/flags-of-the-world/tg.png",
+      "img/flags-of-the-world/th.png",
+      "img/flags-of-the-world/tj.png",
+      "img/flags-of-the-world/tk.png",
+      "img/flags-of-the-world/tl.png",
+      "img/flags-of-the-world/tm.png",
+      "img/flags-of-the-world/tn.png",
+      "img/flags-of-the-world/to.png",
+      "img/flags-of-the-world/tr.png",
+      "img/flags-of-the-world/tt.png",
+      "img/flags-of-the-world/tv.png",
+      "img/flags-of-the-world/tw.png",
+      "img/flags-of-the-world/tz.png",
+      "img/flags-of-the-world/ua.png",
+      "img/flags-of-the-world/ug.png",
+      "img/flags-of-the-world/um.png",
+      "img/flags-of-the-world/us.png",
+      "img/flags-of-the-world/uy.png",
+      "img/flags-of-the-world/uz.png",
+      "img/flags-of-the-world/va.png",
+      "img/flags-of-the-world/vc.png",
+      "img/flags-of-the-world/ve.png",
+      "img/flags-of-the-world/vg.png",
+      "img/flags-of-the-world/vi.png",
+      "img/flags-of-the-world/vn.png",
+      "img/flags-of-the-world/vu.png",
+      "img/flags-of-the-world/wf.png",
+      "img/flags-of-the-world/ws.png",
+      "img/flags-of-the-world/xk.png",
+      "img/flags-of-the-world/ye.png",
+      "img/flags-of-the-world/yt.png",
+      "img/flags-of-the-world/za.png",
+      "img/flags-of-the-world/zm.png",
+      "img/flags-of-the-world/zw.png",
+    ]
+  },
+  {
+    id = "dir_85"
+    subdir = "img/fontawesome"
+    files = [
+      "img/fontawesome/LICENSE.txt",
+      "img/fontawesome/fontawesome-defs.svg",
+    ]
+  },
+  {
+    id = "dir_86"
+    subdir = "js"
+    files = [
+      "js/1p-filters.js",
+      "js/3p-filters.js",
+      "js/about.js",
+      "js/advanced-settings.js",
+      "js/arglist-parser.js",
+      "js/asset-viewer.js",
+      "js/assets.js",
+      "js/background.js",
+      "js/base64-custom.js",
+      "js/benchmarks.js",
+      "js/biditrie.js",
+      "js/broadcast.js",
+      "js/cachestorage.js",
+      "js/click2load.js",
+      "js/cloud-ui.js",
+      "js/code-viewer.js",
+      "js/commands.js",
+      "js/console.js",
+      "js/contentscript-extra.js",
+      "js/contentscript.js",
+      "js/contextmenu.js",
+      "js/cosmetic-filtering.js",
+      "js/dashboard-common.js",
+      "js/dashboard.js",
+      "js/devtools.js",
+      "js/diff-updater.js",
+      "js/document-blocked.js",
+      "js/dom-inspector.js",
+      "js/dom.js",
+      "js/dyna-rules.js",
+      "js/dynamic-net-filtering.js",
+      "js/epicker-ui.js",
+      "js/fa-icons.js",
+      "js/filtering-context.js",
+      "js/filtering-engines.js",
+      "js/hnswitches.js",
+      "js/hntrie.js",
+      "js/html-filtering.js",
+      "js/httpheader-filtering.js",
+      "js/i18n.js",
+      "js/is-webrtc-supported.js",
+      "js/jsonpath.js",
+      "js/logger-ui-inspector.js",
+      "js/logger-ui.js",
+      "js/logger.js",
+      "js/lz4.js",
+      "js/make-scriptlets.js",
+      "js/make-utils.js",
+      "js/messaging.js",
+      "js/mrucache.js",
+      "js/pagestore.js",
+      "js/popup-fenix.js",
+      "js/publicsuffix.js",
+      "js/redirect-engine.js",
+      "js/redirect-resources.js",
+      "js/regex-analyzer.js",
+      "js/reverselookup-worker.js",
+      "js/reverselookup.js",
+      "js/s14e-serializer.js",
+      "js/safe-replace.js",
+      "js/scriptlet-begin.template.js",
+      "js/scriptlet-end.template.js",
+      "js/scriptlet-filtering-core.js",
+      "js/scriptlet-filtering.js",
+      "js/scriptlet.template.js",
+      "js/settings.js",
+      "js/start.js",
+      "js/static-dnr-filtering.js",
+      "js/static-ext-filtering-db.js",
+      "js/static-ext-filtering.js",
+      "js/static-filtering-io.js",
+      "js/static-filtering-parser.js",
+      "js/static-net-filtering.js",
+      "js/storage.js",
+      "js/support.js",
+      "js/tab.js",
+      "js/tasks.js",
+      "js/text-encode.js",
+      "js/text-utils.js",
+      "js/theme.js",
+      "js/traffic.js",
+      "js/trusted-sites.js",
+      "js/trusted-tokens.js",
+      "js/ublock.js",
+      "js/uri-utils.js",
+      "js/url-net-filtering.js",
+      "js/urlskip.js",
+      "js/utils.js",
+      "js/vapi-background-dns.js",
+      "js/vapi-background-ext.js",
+      "js/vapi-background.js",
+      "js/vapi-client.js",
+      "js/vapi-common.js",
+      "js/vapi-scripting.js",
+      "js/vapi.js",
+      "js/webext.js",
+      "js/whitelist.js",
+    ]
+  },
+  {
+    id = "dir_87"
+    subdir = "js/codemirror"
+    files = [
+      "js/codemirror/search-thread.js",
+      "js/codemirror/search.js",
+      "js/codemirror/ubo-dynamic-filtering.js",
+      "js/codemirror/ubo-static-filtering.js",
+    ]
+  },
+  {
+    id = "dir_88"
+    subdir = "js/resources"
+    files = [
+      "js/resources/abort-current-script.js",
+      "js/resources/attribute.js",
+      "js/resources/base.js",
+      "js/resources/cookie.js",
+      "js/resources/create-html.js",
+      "js/resources/href-sanitizer.js",
+      "js/resources/json-edit.js",
+      "js/resources/json-prune.js",
+      "js/resources/localstorage.js",
+      "js/resources/noeval.js",
+      "js/resources/object-prune.js",
+      "js/resources/parse-replace.js",
+      "js/resources/prevent-addeventlistener.js",
+      "js/resources/prevent-bab.js",
+      "js/resources/prevent-clipboard-write.js",
+      "js/resources/prevent-dialog.js",
+      "js/resources/prevent-fetch.js",
+      "js/resources/prevent-innerHTML.js",
+      "js/resources/prevent-navigation.js",
+      "js/resources/prevent-settimeout.js",
+      "js/resources/prevent-xhr.js",
+      "js/resources/proxy-apply.js",
+      "js/resources/replace-argument.js",
+      "js/resources/run-at.js",
+      "js/resources/safe-self.js",
+      "js/resources/scriptlets.js",
+      "js/resources/set-constant.js",
+      "js/resources/shared.js",
+      "js/resources/spoof-css.js",
+      "js/resources/stack-trace.js",
+      "js/resources/utils.js",
+      "js/resources/vod.js",
+    ]
+  },
+  {
+    id = "dir_89"
+    subdir = "js/scriptlets"
+    files = [
+      "js/scriptlets/cosmetic-logger.js",
+      "js/scriptlets/cosmetic-off.js",
+      "js/scriptlets/cosmetic-on.js",
+      "js/scriptlets/cosmetic-report.js",
+      "js/scriptlets/dom-inspector.js",
+      "js/scriptlets/dom-survey-elements.js",
+      "js/scriptlets/dom-survey-scripts.js",
+      "js/scriptlets/epicker.js",
+      "js/scriptlets/load-3p-css.js",
+      "js/scriptlets/load-large-media-all.js",
+      "js/scriptlets/load-large-media-interactive.js",
+      "js/scriptlets/noscript-spoof.js",
+      "js/scriptlets/scriptlet-loglevel-1.js",
+      "js/scriptlets/scriptlet-loglevel-2.js",
+      "js/scriptlets/should-inject-contentscript.js",
+      "js/scriptlets/subscriber.js",
+      "js/scriptlets/updater.js",
+    ]
+  },
+  {
+    id = "dir_90"
+    subdir = "js/wasm"
+    files = [
+      "js/wasm/README.md",
+      "js/wasm/biditrie.wasm",
+      "js/wasm/biditrie.wat",
+      "js/wasm/hntrie.wasm",
+      "js/wasm/hntrie.wat",
+    ]
+  },
+  {
+    id = "dir_91"
+    subdir = "lib"
+    files = [
+      "lib/punycode.js",
+    ]
+  },
+  {
+    id = "dir_92"
+    subdir = "lib/codemirror"
+    files = [
+      "lib/codemirror/LICENSE",
+      "lib/codemirror/README.md",
+    ]
+  },
+  {
+    id = "dir_93"
+    subdir = "lib/codemirror/addon/comment"
+    files = [
+      "lib/codemirror/addon/comment/comment.js",
+    ]
+  },
+  {
+    id = "dir_94"
+    subdir = "lib/codemirror/addon/display"
+    files = [
+      "lib/codemirror/addon/display/panel.js",
+    ]
+  },
+  {
+    id = "dir_95"
+    subdir = "lib/codemirror/addon/edit"
+    files = [
+      "lib/codemirror/addon/edit/closebrackets.js",
+      "lib/codemirror/addon/edit/matchbrackets.js",
+    ]
+  },
+  {
+    id = "dir_96"
+    subdir = "lib/codemirror/addon/fold"
+    files = [
+      "lib/codemirror/addon/fold/foldcode.js",
+      "lib/codemirror/addon/fold/foldgutter.css",
+      "lib/codemirror/addon/fold/foldgutter.js",
+    ]
+  },
+  {
+    id = "dir_97"
+    subdir = "lib/codemirror/addon/hint"
+    files = [
+      "lib/codemirror/addon/hint/show-hint.css",
+      "lib/codemirror/addon/hint/show-hint.js",
+    ]
+  },
+  {
+    id = "dir_98"
+    subdir = "lib/codemirror/addon/merge"
+    files = [
+      "lib/codemirror/addon/merge/merge.css",
+      "lib/codemirror/addon/merge/merge.js",
+    ]
+  },
+  {
+    id = "dir_99"
+    subdir = "lib/codemirror/addon/scroll"
+    files = [
+      "lib/codemirror/addon/scroll/annotatescrollbar.js",
+    ]
+  },
+  {
+    id = "dir_100"
+    subdir = "lib/codemirror/addon/search"
+    files = [
+      "lib/codemirror/addon/search/matchesonscrollbar.css",
+      "lib/codemirror/addon/search/searchcursor.js",
+    ]
+  },
+  {
+    id = "dir_101"
+    subdir = "lib/codemirror/addon/selection"
+    files = [
+      "lib/codemirror/addon/selection/active-line.js",
+    ]
+  },
+  {
+    id = "dir_102"
+    subdir = "lib/codemirror/lib"
+    files = [
+      "lib/codemirror/lib/codemirror.css",
+      "lib/codemirror/lib/codemirror.js",
+    ]
+  },
+  {
+    id = "dir_103"
+    subdir = "lib/codemirror/mode/css"
+    files = [
+      "lib/codemirror/mode/css/css.js",
+    ]
+  },
+  {
+    id = "dir_104"
+    subdir = "lib/codemirror/mode/htmlmixed"
+    files = [
+      "lib/codemirror/mode/htmlmixed/htmlmixed.js",
+    ]
+  },
+  {
+    id = "dir_105"
+    subdir = "lib/codemirror/mode/javascript"
+    files = [
+      "lib/codemirror/mode/javascript/javascript.js",
+    ]
+  },
+  {
+    id = "dir_106"
+    subdir = "lib/codemirror/mode/xml"
+    files = [
+      "lib/codemirror/mode/xml/xml.js",
+    ]
+  },
+  {
+    id = "dir_107"
+    subdir = "lib/codemirror/theme"
+    files = [
+      "lib/codemirror/theme/night.css",
+    ]
+  },
+  {
+    id = "dir_108"
+    subdir = "lib/csstree"
+    files = [
+      "lib/csstree/LICENSE",
+      "lib/csstree/css-tree.js",
+    ]
+  },
+  {
+    id = "dir_109"
+    subdir = "lib/diff"
+    files = [
+      "lib/diff/README.md",
+      "lib/diff/swatinem_diff.js",
+    ]
+  },
+  {
+    id = "dir_110"
+    subdir = "lib/hsluv"
+    files = [
+      "lib/hsluv/LICENSE",
+      "lib/hsluv/README",
+      "lib/hsluv/hsluv-0.1.0.min.js",
+    ]
+  },
+  {
+    id = "dir_111"
+    subdir = "lib/js-beautify"
+    files = [
+      "lib/js-beautify/LICENSE",
+      "lib/js-beautify/README",
+      "lib/js-beautify/beautifier.min.js",
+    ]
+  },
+  {
+    id = "dir_112"
+    subdir = "lib/lz4"
+    files = [
+      "lib/lz4/README.md",
+      "lib/lz4/lz4-block-codec-any.js",
+      "lib/lz4/lz4-block-codec-js.js",
+      "lib/lz4/lz4-block-codec-wasm.js",
+      "lib/lz4/lz4-block-codec.wasm",
+      "lib/lz4/lz4-block-codec.wat",
+    ]
+  },
+  {
+    id = "dir_113"
+    subdir = "lib/publicsuffixlist"
+    files = [
+      "lib/publicsuffixlist/publicsuffixlist.js",
+    ]
+  },
+  {
+    id = "dir_114"
+    subdir = "lib/publicsuffixlist/wasm"
+    files = [
+      "lib/publicsuffixlist/wasm/README.md",
+      "lib/publicsuffixlist/wasm/publicsuffixlist.wasm",
+      "lib/publicsuffixlist/wasm/publicsuffixlist.wat",
+    ]
+  },
+  {
+    id = "dir_115"
+    subdir = "lib/regexanalyzer"
+    files = [
+      "lib/regexanalyzer/CHANGES.md",
+      "lib/regexanalyzer/README.md",
+      "lib/regexanalyzer/regex.js",
+    ]
+  },
+  {
+    id = "dir_116"
+    subdir = "web_accessible_resources"
+    files = [
+      "web_accessible_resources/1x1.gif",
+      "web_accessible_resources/2x2.png",
+      "web_accessible_resources/32x32.png",
+      "web_accessible_resources/3x2.png",
+      "web_accessible_resources/README.txt",
+      "web_accessible_resources/adthrive_abd.js",
+      "web_accessible_resources/amazon_ads.js",
+      "web_accessible_resources/amazon_apstag.js",
+      "web_accessible_resources/ampproject_v0.js",
+      "web_accessible_resources/chartbeat.js",
+      "web_accessible_resources/click2load.html",
+      "web_accessible_resources/dom-inspector.html",
+      "web_accessible_resources/doubleclick_instream_ad_status.js",
+      "web_accessible_resources/empty",
+      "web_accessible_resources/epicker-ui.html",
+      "web_accessible_resources/fingerprint2.js",
+      "web_accessible_resources/fingerprint3.js",
+      "web_accessible_resources/freestar_pubfig.js",
+      "web_accessible_resources/google-analytics_analytics.js",
+      "web_accessible_resources/google-analytics_cx_api.js",
+      "web_accessible_resources/google-analytics_ga.js",
+      "web_accessible_resources/google-analytics_inpage_linkid.js",
+      "web_accessible_resources/google-ima-dai.js",
+      "web_accessible_resources/google-ima.js",
+      "web_accessible_resources/googlesyndication_adsbygoogle.js",
+      "web_accessible_resources/googletagmanager_gtm.js",
+      "web_accessible_resources/googletagservices_gpt.js",
+      "web_accessible_resources/hd-main.js",
+      "web_accessible_resources/nitropay_ads.js",
+      "web_accessible_resources/nobab2.js",
+      "web_accessible_resources/noeval-silent.js",
+      "web_accessible_resources/noeval.js",
+      "web_accessible_resources/nofab.js",
+      "web_accessible_resources/noop-0.1s.mp3",
+      "web_accessible_resources/noop-0.5s.mp3",
+      "web_accessible_resources/noop-1s.mp4",
+      "web_accessible_resources/noop-vast2.xml",
+      "web_accessible_resources/noop-vast3.xml",
+      "web_accessible_resources/noop-vast4.xml",
+      "web_accessible_resources/noop-vmap1.xml",
+      "web_accessible_resources/noop.css",
+      "web_accessible_resources/noop.html",
+      "web_accessible_resources/noop.js",
+      "web_accessible_resources/noop.json",
+      "web_accessible_resources/noop.txt",
+      "web_accessible_resources/optimizely.js",
+      "web_accessible_resources/outbrain-widget.js",
+      "web_accessible_resources/piano-analytics.js",
+      "web_accessible_resources/popads-dummy.js",
+      "web_accessible_resources/popads.js",
+      "web_accessible_resources/prebid-ads.js",
+      "web_accessible_resources/scorecardresearch_beacon.js",
+      "web_accessible_resources/sensors-analytics.js",
+    ]
+  },
+]

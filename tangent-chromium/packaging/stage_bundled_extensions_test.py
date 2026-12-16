@@ -94,6 +94,16 @@ class StageBundledExtensionsTest(unittest.TestCase):
             self.assertEqual(runtime["extensions"][0]["id"], verified["id"])
             self.assertEqual(runtime["extensions"][0]["dir"], "ublock-origin")
 
+            # Verify ublock_files.gni matches every staged file under ublock-origin/.
+            staged_rels = sorted(
+                p.relative_to(ext_dir).as_posix()
+                for p in ext_dir.rglob("*")
+                if p.is_file()
+            )
+            gni_text = (ubo_dir / "ublock_files.gni").read_text(encoding="utf-8")
+            for rel in staged_rels:
+                self.assertIn(f'"{rel}"', gni_text)
+
     def test_rejects_digest_id_version_and_manifest_version_mismatches(self):
         ext_id = "a" * 32
         crx = _make_fake_crx3(ext_id, {"manifest_version": 2, "version": "1.2.3", "name": "Test"})
