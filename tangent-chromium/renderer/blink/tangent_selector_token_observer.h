@@ -46,6 +46,7 @@ class CORE_EXPORT TangentSelectorTokenObserver final
   static void DidChangeClass(Element& element, const AtomicString& new_value);
 
   explicit TangentSelectorTokenObserver(Document& document);
+  ~TangentSelectorTokenObserver() override;
 
   void Trace(Visitor* visitor) const override;
   void ContextDestroyed() override;
