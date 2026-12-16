@@ -6,6 +6,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GATEWAY = "tangent::TangentTabListGateway::"
+MENU_RUN = "tangent::TangentContextMenus::RunContextMenu"
+MENU_PREPARE = "tangent::TangentBrowserView::PrepareForNativeContextMenu"
+MENU_CLOSE = "tangent::TangentBrowserView::OnNativeContextMenuClosed"
+MOUSE_ENTRY = "tangent::gpui_bridge_internal::TangentGpuiApi::window_handle_mouse"
+# Source order of resolved calls. The browser tests cover the dynamic effects
+# (including capture loss during the call and a missing physical mouse-up).
+MENU_STEPS = {
+    MENU_RUN: ["tangent::PauseContextMenuPointerMac", MENU_PREPARE, "views::MenuRunner::RunMenuAt"],
+    MENU_PREPARE: ["views::Widget::ReleaseCapture"],
+    "tangent::TangentContextMenus::FinishTracking": ["base::ScopedClosureRunner::RunAndReset", MENU_CLOSE],
+}
 WRITES = set("""
 ActivateTabAt AddToNewSplit AddWebContents AppendWebContents CloseAllTabs
 CloseWebContentsAt DetachAndDeleteWebContentsAt DetachWebContentsAtForInsertion
@@ -45,7 +56,7 @@ def added_lines(diff, prefix=""):
     return lines
 
 
-def collect(rows, changed):
+def collect(rows, changed, *, require_menu=False):
     # Policy is keyed by the operation and its owning declaration. Reflow,
     # comments, unrelated methods of the same spelling and path moves are free.
     edges = defaultdict(dict)
@@ -54,6 +65,8 @@ def collect(rows, changed):
     mutations = defaultdict(set)
     classified = set()
     failures = []
+    menu_calls = defaultdict(list)
+    menu_guards = set()
     for path, line, caller, kind, name, detail in rows:
         path = path.removeprefix("../../")
         caller = caller.replace("(anonymous namespace)::", "")
@@ -62,6 +75,15 @@ def collect(rows, changed):
         owned = path.startswith("tangent/browser/")
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
+        if owned or added:
+            if kind == "native-menu":
+                failures.append(f"{location}: route native menus through TangentContextMenus::RunContextMenu")
+            if kind == "menu-guard":
+                menu_guards.add((path, caller))
+            if kind == "indirect" and name == MOUSE_ENTRY and (path, caller) not in menu_guards:
+                failures.append(f"{location}: check trackingContextMenu before forwarding pointer input")
+            if kind == "call" and caller in MENU_STEPS and name in MENU_STEPS[caller]:
+                menu_calls[caller].append(name)
 
         def record(group, target=name):
             edges[group][f"{caller} -> {target}"] = location
@@ -86,6 +108,15 @@ def collect(rows, changed):
             if (caller.startswith("tangent::TangentDownloadsController::") and
                     name == "DownloadCoreService::GetDownloadHistory"):
                 failures.append(f"{location}: use InitializeHistory to load deferred downloads")
+            # A capture-lost notification only clears Views bookkeeping.
+            # The widget owns the native event monitor. Require the shared
+            # handoff even through aliases, macros and added Chromium code.
+            if name == "views::MenuRunner::RunMenuAt" and caller != MENU_RUN:
+                failures.append(f"{location}: route native menus through TangentContextMenus::RunContextMenu")
+            if (name in {"views::View::OnMouseCaptureLost",
+                         "views::internal::RootView::OnMouseCaptureLost"} and
+                    not caller.endswith("::OnMouseCaptureLost")):
+                failures.append(f"{location}: use Widget::ReleaseCapture, never fake capture loss")
             if name.startswith("TabStripModel::") and symbol in WRITES:
                 record("writers")
                 if symbol == "AddToNewSplit" and (
@@ -148,6 +179,10 @@ def collect(rows, changed):
                     "OnSetMute", "IsMuted", "GetMediaPlayerRemote", "player_id",
                     "RespondNow", "ArgumentList", "frame_tree_node_id", "FromFrameTreeNodeId"}:
                 record("hooks")
+    if require_menu:
+        for caller, steps in MENU_STEPS.items():
+            if menu_calls[caller] != steps:
+                failures.append(f"{caller}: expected menu handoff in order: {', '.join(steps)}")
     for method, locations in declarations.items():
         if len(locations) > 1:
             failures.append(f"TabListInterface::{method}: ambiguous overloads at {sorted(locations)}")
@@ -155,7 +190,7 @@ def collect(rows, changed):
 
 
 def check(rows, changed):
-    edges, methods, overrides, mutations, classified, failures = collect(rows, changed)
+    edges, methods, overrides, mutations, classified, failures = collect(rows, changed, require_menu=True)
     interface = json.loads((HERE / "tab-list.json").read_text())
     for method in sorted(methods | interface.keys()):
         if method not in methods or method not in interface or method not in overrides:

@@ -38,6 +38,102 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_native_menus_and_capture_use_the_actual_owners(self):
+        source = """
+            namespace views {
+            struct MenuRunner { void RunMenuAt(); };
+            struct Widget { void ReleaseCapture(); };
+            struct View { virtual void OnMouseCaptureLost(); };
+            }
+            struct Other { void RunMenuAt(); };
+            #define SHOW(x) (x).RunMenuAt()
+            namespace tangent {
+            using Runner = views::MenuRunner;
+            struct TangentContextMenus {
+              void RunContextMenu(Runner& r) { SHOW(r); }
+            };
+            void Good(Other& other, views::Widget& w) { SHOW(other); w.ReleaseCapture(); }
+            void Bypass(Runner& r) { SHOW(r); }
+            void Fake(views::View& root) { root.OnMouseCaptureLost(); }
+            }
+        """
+        for path in ("tangent/browser/menu.cc", "chrome/browser/menu.cc"):
+            rows = self.compile(path, source)
+            if path.startswith("chrome/"):
+                self.assertFalse(contracts.collect(rows, {})[-1])
+            failures = contracts.collect(rows, {path: set(range(1, 20))})[-1]
+            self.assertEqual(len(failures), 2, failures)
+            self.assertIn("RunContextMenu", failures[0])
+            self.assertIn("ReleaseCapture", failures[1])
+
+    def test_native_menu_shortcuts(self):
+        rows = self.compile("tangent/browser/shortcut.mm", """
+            @interface NSMenu
+            + (void)popUpContextMenu:(id)menu withEvent:(id)event forView:(id)view;
+            @end
+            namespace views { struct MenuRunner { void RunMenuAt(); }; }
+            void bypass() {
+              [NSMenu popUpContextMenu:0 withEvent:0 forView:0];
+              auto run = &views::MenuRunner::RunMenuAt;
+            }
+        """)
+        self.assertEqual(len(contracts.collect(rows, {})[-1]), 2)
+
+    def test_menu_handoff_order_and_forwarding(self):
+        source = """
+            @interface Host
+            @property(readonly) bool trackingContextMenu;
+            @end
+            namespace views {
+            struct MenuRunner { void RunMenuAt(); };
+            struct Widget { void ReleaseCapture(); };
+            }
+            namespace base { struct ScopedClosureRunner { void RunAndReset(); }; }
+            namespace tangent {
+            namespace gpui_bridge_internal {
+            struct TangentGpuiApi { void (*window_handle_mouse)(); };
+            }
+            void Forward(Host* host, gpui_bridge_internal::TangentGpuiApi api) {
+              if (!host || host.trackingContextMenu) return;
+              api.window_handle_mouse();
+              api.window_handle_mouse = nullptr;
+            }
+            void PauseContextMenuPointerMac();
+            struct TangentBrowserView {
+              views::Widget widget;
+              void PrepareForNativeContextMenu() { widget.ReleaseCapture(); }
+              void OnNativeContextMenuClosed();
+            };
+            struct TangentContextMenus {
+              TangentBrowserView view;
+              base::ScopedClosureRunner resume;
+              void RunContextMenu(views::MenuRunner& runner) {
+                PauseContextMenuPointerMac();
+                view.PrepareForNativeContextMenu();
+                runner.RunMenuAt();
+              }
+              void FinishTracking() {
+                resume.RunAndReset();
+                view.OnNativeContextMenuClosed();
+              }
+            };
+            }
+        """
+
+        def failures(code):
+            rows = self.compile("tangent/browser/menu.mm", code)
+            return contracts.collect(rows, {}, require_menu=True)[-1]
+
+        self.assertEqual(failures(source), [])
+        for missing in ("widget.ReleaseCapture();", "resume.RunAndReset();", " || host.trackingContextMenu"):
+            with self.subTest(missing=missing):
+                self.assertEqual(len(failures(source.replace(missing, ""))), 1)
+        self.assertEqual(len(failures(source.replace(" || host.", " && host."))), 1)
+        self.assertEqual(len(failures(source.replace(" || host.", " || !host."))), 1)
+        late = source.replace("PauseContextMenuPointerMac();\n                view.PrepareForNativeContextMenu();",
+                              "view.PrepareForNativeContextMenu(); PauseContextMenuPointerMac();")
+        self.assertEqual(len(failures(late)), 1)
+
     def test_viz_test_recording_is_unavailable_to_production(self):
         rows = self.compile("components/viz/host/host_frame_sink_manager.cc", """
             namespace viz::mojom {

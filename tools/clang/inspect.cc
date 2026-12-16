@@ -123,8 +123,37 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
     return TraverseStmt(op->getRHS());
   }
 
+  static bool stopsForMenu(const Expr* condition) {
+    condition = condition->IgnoreParenImpCasts();
+    if (auto* op = dyn_cast<BinaryOperator>(condition))
+      return op->getOpcode() == BO_LOr &&
+             (stopsForMenu(op->getLHS()) || stopsForMenu(op->getRHS()));
+    if (auto* obj = dyn_cast<PseudoObjectExpr>(condition))
+      condition = obj->getSyntacticForm();
+    auto* prop = dyn_cast<ObjCPropertyRefExpr>(condition);
+    return prop && prop->getGetterSelector().getAsString() == "trackingContextMenu";
+  }
+
+  bool VisitIfStmt(IfStmt* stmt) {
+    const Stmt* body = stmt->getThen();
+    if (auto* block = dyn_cast<CompoundStmt>(body); block && block->size() == 1)
+      body = block->body_front();
+    if (isa_and_nonnull<ReturnStmt>(body) && stmt->getCond() &&
+        stopsForMenu(stmt->getCond()))
+      emit(stmt->getIfLoc(), "menu-guard", "trackingContextMenu");
+    return true;
+  }
+
   bool VisitObjCMessageExpr(ObjCMessageExpr* msg) {
-    if (msg->getSelector().getAsString() == "currentSystemCursor")
+    auto selector = msg->getSelector().getAsString();
+    if (selector == "popUpContextMenu:withEvent:forView:" ||
+        selector == "popUpContextMenu:withEvent:forView:withFont:" ||
+        selector == "popUpMenuPositioningItem:atLocation:inView:") {
+      auto* receiver = msg->getReceiverInterface();
+      if (receiver && receiver->getNameAsString() == "NSMenu")
+        emit(msg->getExprLoc(), "native-menu", selector);
+    }
+    if (selector == "currentSystemCursor")
       emit(msg->getExprLoc(), "cursor",
            fullscreen ? "fullscreen" : "unguarded");
     return true;
@@ -133,6 +162,8 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
   bool VisitCallExpr(CallExpr* expr) {
     auto* func = expr->getDirectCallee();
     if (!func) {
+      if (auto* field = dyn_cast<MemberExpr>(expr->getCallee()->IgnoreParenImpCasts()))
+        emit(expr->getExprLoc(), "indirect", field->getMemberDecl()->getQualifiedNameAsString());
       if (auto* ref =
               dyn_cast<DeclRefExpr>(expr->getCallee()->IgnoreParenImpCasts()))
         emit(expr->getExprLoc(), "indirect", ref->getDecl()->getNameAsString());
@@ -218,7 +249,8 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
   bool VisitDeclRefExpr(DeclRefExpr* expr) {
     if (auto* func = dyn_cast<FunctionDecl>(expr->getDecl()))
       if (func->getQualifiedNameAsString().starts_with("tangent::") ||
-          func->getQualifiedNameAsString().starts_with("TabStripModel::"))
+          func->getQualifiedNameAsString().starts_with("TabStripModel::") ||
+          func->getQualifiedNameAsString() == "views::MenuRunner::RunMenuAt")
         emit(expr->getExprLoc(), "reference", func->getQualifiedNameAsString());
     if (auto* constant = dyn_cast<EnumConstantDecl>(expr->getDecl()))
       emit(expr->getExprLoc(), "enum", constant->getQualifiedNameAsString());

@@ -29,6 +29,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
     "$SCRIPT_DIR/package-release.sh" --self-test
 fi
 "$SCRIPT_DIR/test-all.sh" --self-test
+# Includes deliberately broken menu handoffs. No Chromium tree needed.
+"$SCRIPT_DIR/check-semantic.sh" --fixtures-if-available
 if [ "${1:-}" = --tools ]; then
     exit 0
 fi
@@ -80,8 +82,6 @@ shellcheck --include=SC2153,SC2154 scripts/*.sh scripts/lib/*.sh
 python3 scripts/check_shellcheck_gate_test.py
 
 git diff --check
-# Exercise the authority fixtures when the optional compiler toolchain is installed.
-"$SCRIPT_DIR/check-semantic.sh" --fixtures-if-available
 
 # The ignored shared tree must match a pristine replay, including nested DEPS.
 python3 scripts/check-wiring-complete.py

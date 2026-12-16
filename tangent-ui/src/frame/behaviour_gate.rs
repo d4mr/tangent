@@ -730,6 +730,7 @@ impl Drop for SecantDriver {
 struct Zones {
     rects: Vec<[f32; 4]>,
     present: bool,
+    transient_open: bool,
     claims: Vec<[f32; 4]>,
     glass: Option<[f32; 4]>,
     /// An alignment tap is logged for this step already.
@@ -747,6 +748,11 @@ impl Zones {
     fn digest(&mut self, events: Vec<String>, log: &mut Vec<String>) {
         for event in events {
             let parsed: serde_json::Value = serde_json::from_str(&event).unwrap_or_default();
+            match parsed["type"].as_str() {
+                Some("transient_ui_opened") => self.transient_open = true,
+                Some("transient_ui_closed") => self.transient_open = false,
+                _ => {}
+            }
             if parsed["type"] == "theme_backdrop" {
                 continue;
             }
@@ -809,6 +815,9 @@ impl Zones {
                 self.present = present;
             }
         }
+        // Check the host-visible facts after each batch, independent of
+        // which popup produced them or what its expected log says.
+        assert!(!(self.transient_open && self.present), "transient UI left drag zones active: {log:#?}");
     }
 
     fn contains(&self, (x, y): (f32, f32)) -> bool {
@@ -1177,7 +1186,13 @@ pub(super) struct KnownDifference {
 
 const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs intends: typing replaces it";
 
+const POPUP_OWNS_OUTSIDE_CLICKS: &str = "the extension popup suspends window dragging until it closes";
+
 pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
+    KnownDifference { script: "extension_popup_dismiss", intended: POPUP_OWNS_OUTSIDE_CLICKS },
+    KnownDifference { script: "extension_popup_from_site_menu", intended: POPUP_OWNS_OUTSIDE_CLICKS },
+    KnownDifference { script: "extension_popup_resize_and_close", intended: POPUP_OWNS_OUTSIDE_CLICKS },
+    KnownDifference { script: "extension_popup_right_click", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "history_search", intended: "History searches the full page and opens the returned result" },
     KnownDifference { script: "history_navigate", intended: "History arrows navigate loaded visits on the page" },
     KnownDifference { script: "history_delete", intended: "History confirms removal of all visits to a selected URL" },
@@ -3140,6 +3155,15 @@ fn all_scripts() -> Vec<Script> {
 }
 
 // ---- tests -------------------------------------------------------------------------
+
+#[test]
+#[should_panic(expected = "transient UI left drag zones active")]
+fn a_new_popup_cannot_inherit_old_window_drag_zones() {
+    let mut zones = Zones::default();
+    let mut log = Vec::new();
+    zones.digest(vec![r#"{"type":"window_drag_zones","zones":[{"x":0,"y":0,"w":120,"h":30}]}"#.into()], &mut log);
+    zones.digest(vec![r#"{"type":"transient_ui_opened"}"#.into()], &mut log);
+}
 
 /// Every script does what its expected log says: the whole chrome, against all
 /// of the logs, on the one comparator.
