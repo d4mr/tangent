@@ -240,6 +240,7 @@ tangent_ui_deps = [
   "//tangent/browser/import:onboarding",
   "//tangent/browser/import",
   "//components/password_manager/core/browser/import:importer",
+  "//tangent/browser/safe_storage",
   "//tangent/browser/update:policy",
   "//tangent/browser/webkit:content_engine_core",
   "//tangent/browser/workspace:workspace_core",

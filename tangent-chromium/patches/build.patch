@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..3e5487c 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,37 @@ if (is_android) {
+@@ -1228,6 +1228,49 @@ if (is_android) {
    }
  }
  
@@ -91,6 +91,18 @@ index 6f6d03b..3e5487c 100644
 +      "//url",
 +    ]
 +  }
++  if (is_mac) {
++    test("tangent_safe_storage_unittests") {
++      sources = [ "//tangent/browser/sync/sync_test_main.cc" ]
++      deps = [
++        "//base",
++        "//base/test:test_support",
++        "//mojo/core/embedder",
++        "//tangent/browser/safe_storage:unit_tests",
++        "//testing/gtest",
++      ]
++    }
++  }
 +  test("tangent_browser_tests") {
 +    use_xvfb = use_xvfb_in_this_config
 +    configs += [ ":disable_thinlto_cache_flags" ]
@@ -109,7 +121,7 @@ index 6f6d03b..3e5487c 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3052,16 @@ test("unit_tests") {
+@@ -3021,6 +3064,17 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",
@@ -123,6 +135,7 @@ index 6f6d03b..3e5487c 100644
 +    "//tangent/browser/update:unit_tests",
 +    "//tangent/browser/workspace:unit_tests",
 +    "//tangent/browser/safe_browsing:unit_tests",
++    "//tangent/browser/safe_storage:unit_tests",
        "//chrome/browser/dictation:unit_tests",
        "//chrome/browser/feedback/report_unsafe_site:unit_tests",
        "//chrome/browser/first_run:unit_tests",

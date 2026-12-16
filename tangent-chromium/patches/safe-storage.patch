@@ -1,0 +1,1135 @@
+diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
+index f36fd4c..d837839 100644
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -48,6 +48,7 @@
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/base/resource/resource_handle.h"
+ #include "ui/native_theme/native_theme_mac.h"
++#include "tangent/browser/safe_storage/safe_storage_guard.h"
+ #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
+ 
+ // ChromeBrowserMainPartsMac ---------------------------------------------------
+@@ -80,6 +81,8 @@
+ ChromeBrowserMainPartsMac::~ChromeBrowserMainPartsMac() = default;
+ 
+ int ChromeBrowserMainPartsMac::PreEarlyInitialization() {
++  tangent::safe_storage::InstallSafeStorageGuard();
++
+   if (base::mac::WasLaunchedAsLoginItemRestoreState()) {
+     base::CommandLine* singleton_command_line =
+         base::CommandLine::ForCurrentProcess();
+diff --git a/components/os_crypt/async/browser/keychain_key_provider.h b/components/os_crypt/async/browser/keychain_key_provider.h
+index cd7671c..5b376e6 100644
+--- a/components/os_crypt/async/browser/keychain_key_provider.h
++++ b/components/os_crypt/async/browser/keychain_key_provider.h
+@@ -5,14 +5,18 @@
+ #ifndef COMPONENTS_OS_CRYPT_ASYNC_BROWSER_KEYCHAIN_KEY_PROVIDER_H_
+ #define COMPONENTS_OS_CRYPT_ASYNC_BROWSER_KEYCHAIN_KEY_PROVIDER_H_
+ 
++#include <Security/Security.h>
+ #include <stdint.h>
+ 
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+ #include "base/containers/span.h"
++#include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/types/expected.h"
+ #include "components/os_crypt/async/browser/key_provider.h"
+ 
+@@ -22,6 +26,14 @@ class KeychainV2;
+ 
+ namespace os_crypt_async {
+ 
++using SafeStorageUnreadableHandler =
++    base::RepeatingCallback<void(OSStatus status, base::OnceClosure retry)>;
++
++// Installs a fail-closed handler called on the provider's sequence when
++// Safe Storage cannot be read after retries. While installed, GetKey holds
++// its KeyCallback instead of letting Chromium proceed without a key.
++void SetSafeStorageUnreadableHandler(SafeStorageUnreadableHandler handler);
++
+ // Provides an encryption key derived from a password stored in the macOS/iOS
+ // Keychain. This is compatible with the synchronous OSCrypt implementation.
+ class COMPONENT_EXPORT(OS_CRYPT_ASYNC) KeychainKeyProvider
+@@ -34,6 +46,11 @@ class COMPONENT_EXPORT(OS_CRYPT_ASYNC) KeychainKeyProvider
+   KeychainKeyProvider& operator=(const KeychainKeyProvider&) = delete;
+   ~KeychainKeyProvider() override;
+ 
++  static std::unique_ptr<KeychainKeyProvider> CreateForTesting(
++      crypto::apple::KeychainV2* keychain,
++      std::string key_tag = "v10",
++      base::span<const uint8_t> pbkdf2_salt = {});
++
+  private:
+   friend class KeychainKeyProviderCompatTest;
+   FRIEND_TEST_ALL_PREFIXES(KeychainKeyProviderTest, GetKey_Success);
+@@ -52,9 +69,15 @@ class COMPONENT_EXPORT(OS_CRYPT_ASYNC) KeychainKeyProvider
+   void GetKey(KeyCallback callback) override;
+   bool UseForEncryption() override;
+ 
++  void GetKeyWithRetries(KeyCallback callback, int attempts_remaining);
++  void OnKeyTaskResult(KeyCallback callback,
++                       int attempts_remaining,
++                       base::expected<Encryptor::Key, OSStatus> result);
++
+   raw_ptr<crypto::apple::KeychainV2> keychain_for_testing_ = nullptr;
+   const std::string key_tag_;
+   const std::vector<uint8_t> pbkdf2_salt_;
++  base::WeakPtrFactory<KeychainKeyProvider> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace os_crypt_async
+diff --git a/components/os_crypt/async/browser/keychain_key_provider.mm b/components/os_crypt/async/browser/keychain_key_provider.mm
+index 54dca77..f079b50 100644
+--- a/components/os_crypt/async/browser/keychain_key_provider.mm
++++ b/components/os_crypt/async/browser/keychain_key_provider.mm
+@@ -15,7 +15,12 @@
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+ #include "base/functional/bind.h"
++#include "base/memory/ptr_util.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+ #include "components/os_crypt/common/keychain_password_mac.h"
+@@ -35,9 +40,42 @@
+ constexpr auto kDefaultSalt =
+     std::to_array<uint8_t>({'s', 'a', 'l', 't', 'y', 's', 'a', 'l', 't'});
+ constexpr size_t kIterations = 1003;
++constexpr int kMaxKeychainAttempts = 3;
++constexpr base::TimeDelta kRetryDelay = base::Milliseconds(150);
++
++base::Lock& UnreadableHandlerLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++SafeStorageUnreadableHandler& UnreadableHandlerStorage() {
++  static base::NoDestructor<SafeStorageUnreadableHandler> handler;
++  return *handler;
++}
++
++SafeStorageUnreadableHandler GetUnreadableHandler() {
++  base::AutoLock lock(UnreadableHandlerLock());
++  return UnreadableHandlerStorage();
++}
++
++bool IsTransientKeychainError(OSStatus status) {
++  switch (status) {
++    case errSecItemNotFound:
++    case errSecAuthFailed:
++    case errSecUserCanceled:
++    case errSecInteractionNotAllowed:
++    case errSecInteractionRequired:
++    case errSecNoAccessForItem:
++    case errSecMissingEntitlement:
++    case errSecDecode:
++      return false;
++    default:
++      return true;
++  }
++}
+ 
+ // This function runs on a worker thread and performs blocking Keychain IO.
+-base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask(
++base::expected<Encryptor::Key, OSStatus> GetKeyTask(
+     crypto::SubtlePassKey subtle_passkey,
+     base::span<const uint8_t> pbkdf2_salt,
+     crypto::apple::KeychainV2* keychain_for_testing) {
+@@ -55,17 +93,15 @@
+   }
+ 
+   KeychainPassword keychain_password(*keychain_to_use);
+-  std::string password = keychain_password.GetPassword();
+-
+-  // `password` can be an empty string if keychain access is denied by the user
+-  // or some other error occurs.
+-  if (password.empty()) {
+-    return base::unexpected(KeyProvider::KeyError::kTemporarilyUnavailable);
++  base::expected<std::string, OSStatus> password =
++      keychain_password.GetPasswordWithStatus();
++  if (!password.has_value()) {
++    return base::unexpected(password.error());
+   }
+ 
+   std::array<uint8_t, kDerivedKeySize> key_bytes;
+   crypto::kdf::Pbkdf2HmacSha1({.iterations = kIterations},
+-                              base::as_byte_span(password), pbkdf2_salt,
++                              base::as_byte_span(*password), pbkdf2_salt,
+                               key_bytes, subtle_passkey);
+ 
+   return Encryptor::Key(key_bytes, mojom::Algorithm::kAES128CBC);
+@@ -92,17 +128,73 @@
+       key_tag_(std::move(key_tag)),
+       pbkdf2_salt_(base::ToVector(pbkdf2_salt)) {}
+ 
++void SetSafeStorageUnreadableHandler(SafeStorageUnreadableHandler handler) {
++  base::AutoLock lock(UnreadableHandlerLock());
++  UnreadableHandlerStorage() = std::move(handler);
++}
++
++// static
++std::unique_ptr<KeychainKeyProvider> KeychainKeyProvider::CreateForTesting(
++    crypto::apple::KeychainV2* keychain,
++    std::string key_tag,
++    base::span<const uint8_t> pbkdf2_salt) {
++  base::span<const uint8_t> salt =
++      pbkdf2_salt.empty() ? base::span<const uint8_t>(kDefaultSalt)
++                          : pbkdf2_salt;
++  return base::WrapUnique(
++      new KeychainKeyProvider(keychain, std::move(key_tag), salt));
++}
++
+ KeychainKeyProvider::~KeychainKeyProvider() = default;
+ 
+ void KeychainKeyProvider::GetKey(KeyCallback callback) {
+-  // Apple's documentation [1] recommends accessing the keychain on a worker
+-  // thread. [1]
+-  // https://developer.apple.com/documentation/security/secitemcopymatching%28_%3A_%3A%29#Performance-considerations
++  GetKeyWithRetries(std::move(callback), kMaxKeychainAttempts);
++}
++
++void KeychainKeyProvider::GetKeyWithRetries(KeyCallback callback,
++                                            int attempts_remaining) {
++  // Apple's documentation recommends accessing the keychain on a worker
++  // thread.
+   base::ThreadPool::PostTaskAndReplyWithResult(
+       FROM_HERE, {base::TaskPriority::USER_BLOCKING, base::MayBlock()},
+       base::BindOnce(&GetKeyTask, crypto::SubtlePassKey{}, pbkdf2_salt_,
+                      keychain_for_testing_),
+-      base::BindOnce(std::move(callback), key_tag_));
++      base::BindOnce(&KeychainKeyProvider::OnKeyTaskResult,
++                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
++                     attempts_remaining));
++}
++
++void KeychainKeyProvider::OnKeyTaskResult(
++    KeyCallback callback,
++    int attempts_remaining,
++    base::expected<Encryptor::Key, OSStatus> result) {
++  if (result.has_value()) {
++    std::move(callback).Run(key_tag_, std::move(*result));
++    return;
++  }
++
++  if (attempts_remaining > 1 && IsTransientKeychainError(result.error())) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&KeychainKeyProvider::GetKeyWithRetries,
++                       weak_ptr_factory_.GetWeakPtr(), std::move(callback),
++                       attempts_remaining - 1),
++        kRetryDelay);
++    return;
++  }
++
++  if (SafeStorageUnreadableHandler handler = GetUnreadableHandler()) {
++    // Fail closed: hold `callback` so Chromium cannot load cookies or prefs
++    // without a Safe Storage key while the user decides to retry or quit.
++    handler.Run(result.error(),
++                base::BindOnce(&KeychainKeyProvider::GetKeyWithRetries,
++                               weak_ptr_factory_.GetWeakPtr(),
++                               std::move(callback), kMaxKeychainAttempts));
++    return;
++  }
++
++  std::move(callback).Run(
++      key_tag_, base::unexpected(KeyProvider::KeyError::kTemporarilyUnavailable));
+ }
+ 
+ bool KeychainKeyProvider::UseForEncryption() {
+diff --git a/components/os_crypt/common/keychain_password_mac.h b/components/os_crypt/common/keychain_password_mac.h
+index c4cf9c0..fbe1d2c 100644
+--- a/components/os_crypt/common/keychain_password_mac.h
++++ b/components/os_crypt/common/keychain_password_mac.h
+@@ -5,9 +5,13 @@
+ #ifndef COMPONENTS_OS_CRYPT_COMMON_KEYCHAIN_PASSWORD_MAC_H_
+ #define COMPONENTS_OS_CRYPT_COMMON_KEYCHAIN_PASSWORD_MAC_H_
+ 
++#include <Security/Security.h>
++
+ #include <string>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ref.h"
++#include "base/types/expected.h"
+ 
+ namespace crypto::apple {
+ class KeychainV2;
+@@ -35,6 +39,12 @@ class KeychainPassword {
+   // If the user disallows access to the Keychain (or an error occurs) then an
+   // empty string is returned.
+   std::string GetPassword() const;
++  base::expected<std::string, OSStatus> GetPasswordWithStatus() const;
++
++  // Optional process-wide gate controlling whether missing Safe Storage keys
++  // may be newly created. When unset, creation is permitted (stock behavior).
++  static void SetKeyCreationAllowedCallback(
++      base::RepeatingCallback<bool()> callback);
+ 
+   // The service and account names used in Chrome's Safe Storage keychain item.
+   static KeychainNameType& GetServiceName();
+diff --git a/components/os_crypt/common/keychain_password_mac.mm b/components/os_crypt/common/keychain_password_mac.mm
+index 212b930..1c9b235 100644
+--- a/components/os_crypt/common/keychain_password_mac.mm
++++ b/components/os_crypt/common/keychain_password_mac.mm
+@@ -12,6 +12,7 @@
+ #include "base/containers/span.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+ #include "base/rand_util.h"
+ #include "base/strings/string_view_util.h"
+ #include "build/branding_buildflags.h"
+@@ -35,8 +36,8 @@
+ const char kDefaultServiceName[] = "Chrome Safe Storage";
+ const char kDefaultAccountName[] = "Chrome";
+ #else
+-const char kDefaultServiceName[] = "Chromium Safe Storage";
+-const char kDefaultAccountName[] = "Chromium";
++const char kDefaultServiceName[] = "Tangent Safe Storage";
++const char kDefaultAccountName[] = "Tangent";
+ #endif
+ 
+ // These values are persisted to logs. Entries should not be renumbered and
+@@ -48,27 +49,57 @@
+   kMaxValue = kErrorOccurred,
+ };
+ 
+-// Generates a random password and adds it to the Keychain.  The added password
+-// is returned from the function.  If an error occurs, an empty password is
+-// returned.
+-std::string AddRandomPasswordToKeychain(KeychainV2& keychain,
+-                                        const std::string& service_name,
+-                                        const std::string& account_name) {
++// Generates a random password and inserts it into the Keychain without ever
++// overwriting an existing entry.
++base::expected<std::string, OSStatus> AddRandomPasswordToKeychain(
++    KeychainV2& keychain,
++    const std::string& service_name,
++    const std::string& account_name) {
+   // Generate a password with 128 bits of randomness.
+   const int kBytes = 128 / 8;
+   std::string password = base::Base64Encode(base::RandBytesAsVector(kBytes));
+ 
+-  OSStatus error = keychain.AddGenericPassword(service_name, account_name,
+-                                               base::as_byte_span(password));
++  OSStatus error = keychain.AddGenericPasswordIfAbsent(
++      service_name, account_name, base::as_byte_span(password));
++
++  if (error == errSecDuplicateItem) {
++    auto existing = keychain.FindGenericPassword(service_name, account_name);
++    if (!existing.has_value()) {
++      return base::unexpected(existing.error());
++    }
++    if (existing->empty()) {
++      return base::unexpected(errSecDecode);
++    }
++    return std::string(base::as_string_view(*existing));
++  }
+ 
+   if (error != noErr) {
+     OSSTATUS_DLOG(ERROR, error) << "Keychain add failed";
+-    return std::string();
++    return base::unexpected(error);
+   }
+ 
+   return password;
+ }
+ 
++base::Lock& KeyCreationPolicyLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++base::RepeatingCallback<bool()>& KeyCreationAllowedCallbackStorage() {
++  static base::NoDestructor<base::RepeatingCallback<bool()>> callback;
++  return *callback;
++}
++
++bool IsKeyCreationAllowed() {
++  base::RepeatingCallback<bool()> callback;
++  {
++    base::AutoLock lock(KeyCreationPolicyLock());
++    callback = KeyCreationAllowedCallbackStorage();
++  }
++  return !callback || callback.Run();
++}
++
+ }  // namespace
+ 
+ // static
+@@ -88,7 +119,19 @@
+ 
+ KeychainPassword::~KeychainPassword() = default;
+ 
++// static
++void KeychainPassword::SetKeyCreationAllowedCallback(
++    base::RepeatingCallback<bool()> callback) {
++  base::AutoLock lock(KeyCreationPolicyLock());
++  KeyCreationAllowedCallbackStorage() = std::move(callback);
++}
++
+ std::string KeychainPassword::GetPassword() const {
++  return GetPasswordWithStatus().value_or(std::string());
++}
++
++base::expected<std::string, OSStatus> KeychainPassword::GetPasswordWithStatus()
++    const {
+   FindGenericPasswordResult uma_result;
+   absl::Cleanup log_uma_result = [&uma_result] {
+     base::UmaHistogramEnumeration("OSCrypt.Mac.FindGenericPasswordResult",
+@@ -99,12 +142,19 @@
+       keychain_->FindGenericPassword(GetServiceName(), GetAccountName());
+ 
+   if (password.has_value()) {
++    if (password->empty()) {
++      uma_result = FindGenericPasswordResult::kErrorOccurred;
++      return base::unexpected(errSecDecode);
++    }
+     uma_result = FindGenericPasswordResult::kPasswordFound;
+     return std::string(base::as_string_view(*password));
+   }
+ 
+   if (password.error() == errSecItemNotFound) {
+     uma_result = FindGenericPasswordResult::kPasswordNotFound;
++    if (!IsKeyCreationAllowed()) {
++      return base::unexpected(errSecItemNotFound);
++    }
+     return AddRandomPasswordToKeychain(*keychain_, GetServiceName(),
+                                        GetAccountName());
+   }
+@@ -113,5 +163,5 @@
+   uma_result = FindGenericPasswordResult::kErrorOccurred;
+   base::UmaHistogramSparse("OSCrypt.Mac.FindGenericPasswordError",
+                            password.error());
+-  return std::string();
++  return base::unexpected(password.error());
+ }
+diff --git a/crypto/apple/fake_keychain_v2.h b/crypto/apple/fake_keychain_v2.h
+index 8b8a7b0..83563ab 100644
+--- a/crypto/apple/fake_keychain_v2.h
++++ b/crypto/apple/fake_keychain_v2.h
+@@ -71,6 +71,10 @@ class CRYPTO_EXPORT FakeKeychainV2 : public KeychainV2 {
+   OSStatus AddGenericPassword(std::string_view service_name,
+                               std::string_view account_name,
+                               base::span<const uint8_t> password) override;
++  OSStatus AddGenericPasswordIfAbsent(
++      std::string_view service_name,
++      std::string_view account_name,
++      base::span<const uint8_t> password) override;
+   base::expected<std::vector<uint8_t>, OSStatus> FindGenericPassword(
+       std::string_view service_name,
+       std::string_view account_name) override;
+diff --git a/crypto/apple/fake_keychain_v2.mm b/crypto/apple/fake_keychain_v2.mm
+index df29b04..8d6eb3b 100644
+--- a/crypto/apple/fake_keychain_v2.mm
++++ b/crypto/apple/fake_keychain_v2.mm
+@@ -460,6 +460,20 @@ void IncrementKeychainAccessHistogram() {
+   return noErr;
+ }
+ 
++OSStatus FakeKeychainV2::AddGenericPasswordIfAbsent(
++    std::string_view service_name,
++    std::string_view account_name,
++    base::span<const uint8_t> password) {
++  IncrementKeychainAccessHistogram();
++  base::AutoLock auto_lock(lock_);
++  called_add_generic_ = true;
++  DCHECK(!password.empty());
++  if (find_generic_result_ == noErr) {
++    return errSecDuplicateItem;
++  }
++  return noErr;
++}
++
+ std::string FakeKeychainV2::GetEncryptionPassword() const {
+   IncrementKeychainAccessHistogram();
+   return kPassword;
+diff --git a/crypto/apple/keychain_v2.h b/crypto/apple/keychain_v2.h
+index bdf9045..6b9e9a3 100644
+--- a/crypto/apple/keychain_v2.h
++++ b/crypto/apple/keychain_v2.h
+@@ -70,6 +70,12 @@ class CRYPTO_EXPORT KeychainV2 {
+   virtual OSStatus AddGenericPassword(std::string_view service_name,
+                                       std::string_view account_name,
+                                       base::span<const uint8_t> password);
++  // AddGenericPasswordIfAbsent inserts a new generic password without ever
++  // updating an existing entry (returns errSecDuplicateItem if present).
++  virtual OSStatus AddGenericPasswordIfAbsent(
++      std::string_view service_name,
++      std::string_view account_name,
++      base::span<const uint8_t> password);
+   virtual base::expected<std::vector<uint8_t>, OSStatus> FindGenericPassword(
+       std::string_view service_name,
+       std::string_view account_name);
+diff --git a/crypto/apple/keychain_v2.mm b/crypto/apple/keychain_v2.mm
+index ab98692..8c1b028 100644
+--- a/crypto/apple/keychain_v2.mm
++++ b/crypto/apple/keychain_v2.mm
+@@ -210,6 +210,16 @@
+   return status;
+ }
+ 
++OSStatus KeychainV2::AddGenericPasswordIfAbsent(
++    std::string_view service_name,
++    std::string_view account_name,
++    base::span<const uint8_t> password) {
++  base::apple::ScopedCFTypeRef<CFDictionaryRef> keychain_data =
++      MakeKeychainData(service_name, account_name, password,
++                       kKeychainActionCreate);
++  return ItemAdd(keychain_data.get(), /*result=*/nullptr);
++}
++
+ base::expected<std::vector<uint8_t>, OSStatus> KeychainV2::FindGenericPassword(
+     std::string_view service_name,
+     std::string_view account_name) {
+diff --git a/services/preferences/tracked/pref_hash_filter.cc b/services/preferences/tracked/pref_hash_filter.cc
+index 3a62e39..a5af018 100644
+--- a/services/preferences/tracked/pref_hash_filter.cc
++++ b/services/preferences/tracked/pref_hash_filter.cc
+@@ -7,9 +7,11 @@
+ #include <stdint.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <memory>
+ #include <utility>
+ 
++#include "base/base64.h"
+ #include "base/check_is_test.h"
+ #include "base/check_op.h"
+ #include "base/functional/bind.h"
+@@ -22,6 +24,7 @@
+ #include "base/notreached.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+@@ -31,6 +34,7 @@
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/pref_store.h"
++#include "crypto/aes_cbc.h"
+ #include "services/preferences/public/cpp/tracked/pref_names.h"
+ #include "services/preferences/public/cpp/tracked/tracked_preference_histogram_names.h"
+ #include "services/preferences/tracked/dictionary_hash_store_contents.h"
+@@ -41,6 +45,125 @@
+ 
+ namespace {
+ 
++constexpr char kAwaitingSafeStorageKey[] = "tangent_awaiting_safe_storage";
++constexpr char kEncryptedHashSuffix[] = "_encrypted_hash";
++constexpr char kProtectedHashesPath[] = "protection.macs.";
++constexpr char kAwaitingValueKey[] = "value";
++constexpr char kAwaitingHashKey[] = "hash";
++constexpr char kAwaitingHmacKey[] = "hmac";
++constexpr char kAwaitingStateKey[] = "state";
++constexpr char kStateVerified[] = "verified";
++constexpr char kStateRestored[] = "restored";
++constexpr char kAwaitingAtomicKey[] = "";
++constexpr char kFirstInstallTimeKey[] = "first_install_time";
++constexpr size_t kKeychainTagLen = 3;
++
++// Matches kEmptyKey in components/os_crypt/async/common/encryptor.cc.
++constexpr auto kPublicFallbackKey = std::to_array<uint8_t>(
++    {0xd0, 0xd0, 0xec, 0x9c, 0x7d, 0x77, 0xd4, 0x3a, 0xc5, 0x41, 0x87, 0xfa,
++     0x48, 0x18, 0xd1, 0x7f});
++constexpr std::array<uint8_t, crypto::aes_cbc::kBlockSize> kFixedCbcIv{
++    ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
++    ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
++};
++
++struct AwaitingFields {
++  const base::Value* value = nullptr;
++  const std::string* encrypted_hash = nullptr;
++  const std::string* hmac = nullptr;
++  const std::string* state = nullptr;
++};
++
++AwaitingFields FieldsOf(const base::Value& entry) {
++  const base::DictValue* dict = entry.GetIfDict();
++  if (!dict) {
++    return {};
++  }
++  return {dict->Find(kAwaitingValueKey), dict->FindString(kAwaitingHashKey),
++          dict->FindString(kAwaitingHmacKey),
++          dict->FindString(kAwaitingStateKey)};
++}
++
++bool HasKeychainTag(base::span<const uint8_t> sealed) {
++  if (sealed.size() < kKeychainTagLen) {
++    return false;
++  }
++  const std::string_view tag(reinterpret_cast<const char*>(sealed.data()),
++                             kKeychainTagLen);
++  return tag == "v10" || tag == "v11";
++}
++
++bool OpensWithPublicFallbackKey(base::span<const uint8_t> sealed,
++                                const std::string& plaintext) {
++  if (sealed.size() < kKeychainTagLen) {
++    return false;
++  }
++  std::optional<std::vector<uint8_t>> opened = crypto::aes_cbc::Decrypt(
++      kPublicFallbackKey, kFixedCbcIv, sealed.subspan(kKeychainTagLen));
++  return opened && std::ranges::equal(*opened, base::as_byte_span(plaintext));
++}
++
++bool SameRestoredEntry(const base::Value& current,
++                       const base::Value& restored) {
++  const base::DictValue* restored_dict = restored.GetIfDict();
++  if (!restored_dict) {
++    return current == restored;
++  }
++  const base::DictValue* current_dict = current.GetIfDict();
++  const std::string* current_install =
++      current_dict ? current_dict->FindString(kFirstInstallTimeKey) : nullptr;
++  const std::string* restored_install =
++      restored_dict->FindString(kFirstInstallTimeKey);
++  if (!current_install || current_install->empty() || !restored_install ||
++      restored_install->empty()) {
++    return true;
++  }
++  return *current_install == *restored_install;
++}
++
++bool DictPathUsable(const base::DictValue& root, std::string_view dotted_path) {
++  if (dotted_path.empty()) {
++    return true;
++  }
++  const base::DictValue* node = &root;
++  for (std::string_view segment : base::SplitStringPiece(
++           dotted_path, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
++    const base::Value* child = node->Find(segment);
++    if (!child) {
++      return true;
++    }
++    node = child->GetIfDict();
++    if (!node) {
++      return false;
++    }
++  }
++  return true;
++}
++
++std::string_view ParentPath(std::string_view dotted_path) {
++  const size_t last_dot = dotted_path.rfind('.');
++  return last_dot == std::string_view::npos ? std::string_view()
++                                            : dotted_path.substr(0, last_dot);
++}
++
++bool InState(const AwaitingFields& fields, std::string_view state) {
++  return fields.state && *fields.state == state;
++}
++
++base::DictValue RestoredRecord(base::Value value,
++                               const std::string& encrypted_hash) {
++  return base::DictValue()
++      .Set(kAwaitingStateKey, kStateRestored)
++      .Set(kAwaitingValueKey, std::move(value))
++      .Set(kAwaitingHashKey, encrypted_hash);
++}
++
++void AppendOnce(base::ListValue& list, std::string entry) {
++  if (!list.contains(entry)) {
++    list.Append(std::move(entry));
++  }
++}
++
+ std::vector<const char*>* GetDeprecatedPrefs() {
+   // Add deprecated previously tracked preferences below for them to be cleaned
+   // up from both the pref files and the hash store.
+@@ -105,6 +228,8 @@ const char* GetValueTypeString(base::Value::Type type) {
+ 
+ using PrefTrackingStrategy =
+     prefs::mojom::TrackedPreferenceMetadata::PrefTrackingStrategy;
++using ValueState =
++    prefs::mojom::TrackedPreferenceValidationDelegate::ValueState;
+ 
+ PrefHashFilter::PrefHashFilter(
+     std::unique_ptr<PrefHashStore> pref_hash_store,
+@@ -131,7 +256,8 @@ PrefHashFilter::PrefHashFilter(
+           base::MakeRefCounted<base::DeferredSequencedTaskRunner>(
+               base::SequencedTaskRunner::GetCurrentDefault())),
+       encrypted_hashing_enabled_(
+-          base::FeatureList::IsEnabled(tracked::kEncryptedPrefHashing)) {
++          base::FeatureList::IsEnabled(tracked::kEncryptedPrefHashing)),
++      revalidates_with_encryptor_(encrypted_hashing_enabled_ && os_crypt) {
+   // For base::UmaHistogramExactLinear, number of tracked histograms must 100 or
+   // below.
+   CHECK_LE(reporting_ids_count_, 100u);
+@@ -282,6 +408,13 @@ PrefFilter::OnWriteCallbackPair PrefHashFilter::FilterSerializeData(
+   PrefFilter::OnWriteCallbackPair callback_pair =
+       GetOnWriteSynchronousCallbacks(pref_store_contents);
+ 
++  if (awaiting_safe_storage_.empty()) {
++    pref_store_contents.Remove(kAwaitingSafeStorageKey);
++  } else {
++    pref_store_contents.Set(kAwaitingSafeStorageKey,
++                            awaiting_safe_storage_.Clone());
++  }
++
+   if (!changed_paths_.empty()) {
+     DictionaryHashStoreContents dictionary_contents(pref_store_contents);
+     std::unique_ptr<PrefHashStoreTransaction> hash_store_transaction(
+@@ -346,6 +479,17 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   std::set<std::string> reset_paths;
+   bool did_reset = false;
++  std::optional<base::DictValue> contents_before_checks;
++  if (std::optional<base::Value> kept =
++          pref_store_contents.Extract(kAwaitingSafeStorageKey)) {
++    prefs_altered = true;
++    if (revalidates_with_encryptor_ && kept->is_dict()) {
++      awaiting_safe_storage_ = std::move(kept->GetDict());
++    }
++  }
++  if (revalidates_with_encryptor_) {
++    contents_before_checks = pref_store_contents.Clone();
++  }
+ 
+   // Perform the initial synchronous validation pass (without the encryptor).
+   // This validates the super MAC and all individual preference MACs.
+@@ -374,11 +518,26 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+         prefs_altered = true;
+       }
+     }
++    if (revalidates_with_encryptor_ &&
++        RestoreVerifiedForThisMachine(pref_store_contents,
++                                      hash_store_transaction.get())) {
++      prefs_altered = true;
++    }
+     if (hash_store_transaction->StampSuperHmac()) {
+       prefs_altered = true;
+     }
+   }
+ 
++  if (did_reset && contents_before_checks) {
++    SetAsideForSafeStorage(*contents_before_checks, pref_store_contents,
++                           reset_paths);
++  }
++  if (!awaiting_safe_storage_.empty()) {
++    pref_store_contents.Set(kAwaitingSafeStorageKey,
++                            awaiting_safe_storage_.Clone());
++    prefs_altered = true;
++  }
++
+   if (did_reset) {
+     pref_store_contents.SetByDottedPath(
+         user_prefs::kPreferenceResetTime,
+@@ -395,6 +554,14 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+   }
+   reset_on_load_observer_.reset();
+ 
++  // Post Pass 1's reset list before scheduling deferred revalidation so a
++  // synchronous encryptor never has its Pass 2 reset list overwritten.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          &PrefHashFilter::UpdateTrackedPreferencesResetListInPrefStore,
++          weak_ptr_factory_.GetWeakPtr(), CloneResetList(pref_store_contents)));
++
+   // If encrypted hashing is on, post a deferred task to re-validate with the
+   // encryptor once it's available. Pass a copy of the relevant parts of the
+   // pref store contents so the task operates on the exact state at load time.
+@@ -418,15 +585,6 @@ void PrefHashFilter::FinalizeFilterOnLoad(
+     }
+   }
+ 
+-  // The PrefService initialization is asynchronous. Post a task to
+-  // patch the live PrefService with the resets found in the
+-  // sync pass.
+-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE,
+-      base::BindOnce(
+-          &PrefHashFilter::UpdateTrackedPreferencesResetListInPrefStore,
+-          weak_ptr_factory_.GetWeakPtr(), CloneResetList(pref_store_contents)));
+-
+   // Immediately call the callback with the original pref_store_contents to
+   // allow startup to proceed without waiting for the encryptor.
+   std::move(post_filter_on_load_callback)
+@@ -518,6 +676,8 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
+         CloneResetList(pref_store_contents_at_load));
+   }
+ 
++  VerifyAwaitingSafeStorage();
++
+   // This is the final validation pass. Log metrics if we haven't already.
+   MaybeRecordTrackedPreferenceResetCount(pref_store_contents_at_load);
+ 
+@@ -580,6 +740,323 @@ void PrefHashFilter::UpdateTrackedPreferencesResetListInPrefStore(
+   }
+ }
+ 
++void PrefHashFilter::SetAsideForSafeStorage(
++    const base::DictValue& contents_before_checks,
++    base::DictValue& pref_store_contents,
++    const std::set<std::string>& reset_paths) {
++  base::ListValue* reset_list =
++      pref_store_contents.FindList(user_prefs::kTrackedPreferencesReset);
++  for (const std::string& path : reset_paths) {
++    const auto tracked = tracked_paths_.find(path);
++    if (tracked == tracked_paths_.end()) {
++      continue;
++    }
++    const std::string stored_hash_path =
++        base::StrCat({kProtectedHashesPath, path, kEncryptedHashSuffix});
++    base::DictValue entries;
++    if (tracked->second->GetType() == TrackedPreferenceType::SPLIT) {
++      const base::DictValue* before =
++          contents_before_checks.FindDictByDottedPath(path);
++      const base::DictValue* after =
++          pref_store_contents.FindDictByDottedPath(path);
++      const base::DictValue* encrypted_hashes =
++          contents_before_checks.FindDictByDottedPath(stored_hash_path);
++      if (!before || !encrypted_hashes) {
++        continue;
++      }
++      for (const auto [key, value] : *before) {
++        const std::string* hash = encrypted_hashes->FindString(key);
++        if (!hash || (after && after->contains(key))) {
++          continue;
++        }
++        entries.Set(key, base::DictValue()
++                             .Set(kAwaitingValueKey, value.Clone())
++                             .Set(kAwaitingHashKey, *hash));
++        if (reset_list) {
++          reset_list->EraseValue(base::Value(base::StrCat({path, ".", key})));
++        }
++      }
++    } else {
++      const base::Value* before = contents_before_checks.FindByDottedPath(path);
++      const base::Value* after = pref_store_contents.FindByDottedPath(path);
++      const std::string* hash =
++          contents_before_checks.FindStringByDottedPath(stored_hash_path);
++      if (!before || !hash || (after && *after == *before)) {
++        continue;
++      }
++      entries.Set(kAwaitingAtomicKey,
++                  base::DictValue()
++                      .Set(kAwaitingValueKey, before->Clone())
++                      .Set(kAwaitingHashKey, *hash));
++      if (reset_list) {
++        reset_list->EraseValue(base::Value(path));
++      }
++    }
++    if (entries.empty()) {
++      continue;
++    }
++    base::DictValue* kept = awaiting_safe_storage_.EnsureDict(path);
++    for (auto [key, entry] : entries) {
++      kept->Set(key, std::move(entry));
++    }
++  }
++}
++
++bool PrefHashFilter::RestoreVerifiedForThisMachine(
++    base::DictValue& pref_store_contents,
++    PrefHashStoreTransaction* transaction) {
++  bool changed = false;
++  base::ListValue* reset_list = nullptr;
++  const auto list_reset = [&](std::string entry) {
++    if (!reset_list) {
++      reset_list =
++          pref_store_contents.EnsureList(user_prefs::kTrackedPreferencesReset);
++    }
++    AppendOnce(*reset_list, std::move(entry));
++  };
++  for (const auto& [path, preference] : tracked_paths_) {
++    base::DictValue* entries = awaiting_safe_storage_.FindDict(path);
++    if (!entries) {
++      continue;
++    }
++    const std::string hash_path = base::StrCat({path, kEncryptedHashSuffix});
++    const bool split = preference->GetType() == TrackedPreferenceType::SPLIT;
++    std::vector<std::string> dropped;
++    std::vector<std::string> demoted;
++    std::vector<std::pair<std::string, base::Value>> restored;
++    for (const auto [key, entry] : *entries) {
++      const AwaitingFields fields = FieldsOf(entry);
++      if (!InState(fields, kStateVerified)) {
++        continue;
++      }
++      const std::string reported_path =
++          split ? base::StrCat({path, ".", key}) : path;
++      if (!fields.value || !fields.encrypted_hash || !fields.hmac) {
++        dropped.push_back(key);
++        list_reset(reported_path);
++        continue;
++      }
++      if (pref_hash_store_->ComputeHmac(reported_path, fields.value) !=
++          *fields.hmac) {
++        demoted.push_back(key);
++        continue;
++      }
++      const std::string hmac_path = base::StrCat({kProtectedHashesPath, path});
++      const std::string stored_hash_path =
++          base::StrCat({kProtectedHashesPath, path, kEncryptedHashSuffix});
++      if (!split) {
++        if (pref_store_contents.FindByDottedPath(path)) {
++          dropped.push_back(key);
++          continue;
++        }
++        if (!DictPathUsable(pref_store_contents, ParentPath(path)) ||
++            !DictPathUsable(pref_store_contents, ParentPath(hmac_path)) ||
++            !DictPathUsable(pref_store_contents,
++                            ParentPath(stored_hash_path)) ||
++            !pref_store_contents.SetByDottedPath(path, fields.value->Clone())) {
++          continue;
++        }
++        DictionaryHashStoreContents(pref_store_contents)
++            .SetAtomicPrefAuthenticator(hash_path, *fields.encrypted_hash);
++        transaction->StoreHmac(path,
++                               pref_store_contents.FindByDottedPath(path));
++        restored.emplace_back(key, RestoredRecord(fields.value->Clone(),
++                                                  *fields.encrypted_hash));
++        continue;
++      }
++      if (!DictPathUsable(pref_store_contents, path) ||
++          !DictPathUsable(pref_store_contents, hmac_path) ||
++          !DictPathUsable(pref_store_contents, stored_hash_path)) {
++        continue;
++      }
++      base::DictValue* live = pref_store_contents.FindDictByDottedPath(path);
++      if (live && live->contains(key)) {
++        dropped.push_back(key);
++        continue;
++      }
++      if (!live) {
++        base::Value* created =
++            pref_store_contents.SetByDottedPath(path, base::DictValue());
++        if (!created || !created->is_dict()) {
++          continue;
++        }
++        live = &created->GetDict();
++      }
++      live->Set(key, fields.value->Clone());
++      DictionaryHashStoreContents(pref_store_contents)
++          .SetSplitPrefAuthenticator(hash_path, key, *fields.encrypted_hash);
++      restored.emplace_back(key, RestoredRecord(fields.value->Clone(),
++                                                *fields.encrypted_hash));
++    }
++    if (split && !restored.empty()) {
++      transaction->StoreSplitHmac(
++          path, pref_store_contents.FindDictByDottedPath(path));
++    }
++    for (const std::string& key : dropped) {
++      entries->Remove(key);
++    }
++    for (const std::string& key : demoted) {
++      base::DictValue* record = entries->FindDict(key);
++      record->Remove(kAwaitingStateKey);
++      record->Remove(kAwaitingHmacKey);
++    }
++    for (auto& [key, record] : restored) {
++      entries->Set(key, std::move(record));
++    }
++    if (entries->empty()) {
++      awaiting_safe_storage_.Remove(path);
++    }
++    changed = changed || !dropped.empty() || !demoted.empty() ||
++              !restored.empty();
++  }
++  return changed;
++}
++
++PrefHashFilter::SafeStorageVerdict PrefHashFilter::CheckWithSafeStorage(
++    const std::string& path,
++    const std::string* key,
++    const base::Value& value,
++    const std::string& encrypted_hash) const {
++  std::optional<std::vector<uint8_t>> sealed =
++      base::Base64Decode(encrypted_hash);
++  if (!sealed || !HasKeychainTag(*sealed)) {
++    return SafeStorageVerdict::kRejected;
++  }
++  os_crypt_async::Encryptor::DecryptFlags flags;
++  std::optional<std::string> opened = encryptor_->DecryptData(*sealed, &flags);
++  if (!opened) {
++    return flags.temporarily_unavailable ? SafeStorageVerdict::kUnavailable
++                                         : SafeStorageVerdict::kRejected;
++  }
++  if (OpensWithPublicFallbackKey(*sealed, *opened)) {
++    return SafeStorageVerdict::kRejected;
++  }
++  return VerifiedBySafeStorage(path, key, value, encrypted_hash)
++             ? SafeStorageVerdict::kVerified
++             : SafeStorageVerdict::kRejected;
++}
++
++bool PrefHashFilter::VerifiedBySafeStorage(
++    const std::string& path,
++    const std::string* key,
++    const base::Value& value,
++    const std::string& encrypted_hash) const {
++  base::DictValue storage;
++  DictionaryHashStoreContents hashes(storage);
++  const std::string hash_path = base::StrCat({path, kEncryptedHashSuffix});
++  if (key) {
++    hashes.SetSplitPrefAuthenticator(hash_path, *key, encrypted_hash);
++  } else {
++    hashes.SetAtomicPrefAuthenticator(hash_path, encrypted_hash);
++  }
++  std::unique_ptr<PrefHashStoreTransaction> transaction(
++      pref_hash_store_->BeginTransaction(&hashes, encryptor_));
++  if (!key) {
++    return transaction->CheckValue(path, &value) ==
++           ValueState::UNCHANGED_ENCRYPTED;
++  }
++  base::DictValue entry;
++  entry.Set(*key, value.Clone());
++  std::vector<std::string> invalid_keys;
++  return transaction->CheckSplitValue(path, &entry, &invalid_keys) ==
++         ValueState::UNCHANGED_ENCRYPTED;
++}
++
++void PrefHashFilter::VerifyAwaitingSafeStorage() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  CHECK(encryptor_);
++  if (awaiting_safe_storage_.empty() || !encryptor_->IsDecryptionAvailable()) {
++    return;
++  }
++  base::ListValue reset_list =
++      pref_service_->GetList(user_prefs::kTrackedPreferencesReset).Clone();
++  const size_t resets_before = reset_list.size();
++  for (const auto& [path, preference] : tracked_paths_) {
++    base::DictValue* entries = awaiting_safe_storage_.FindDict(path);
++    if (!entries) {
++      continue;
++    }
++    const bool split = preference->GetType() == TrackedPreferenceType::SPLIT;
++    const PrefService::Preference* pref = pref_service_->FindPreference(path);
++    std::optional<base::DictValue> live;
++    if (split && pref && pref->GetValue()->is_dict()) {
++      live = pref->GetValue()->GetDict().Clone();
++    }
++    bool live_changed = false;
++    std::vector<std::string> settled;
++    for (auto [key, entry] : *entries) {
++      const AwaitingFields fields = FieldsOf(entry);
++      const std::string reported_path =
++          split ? base::StrCat({path, ".", key}) : path;
++      const std::string* split_key = split ? &key : nullptr;
++      if (InState(fields, kStateVerified)) {
++        continue;
++      }
++      if (InState(fields, kStateRestored)) {
++        if (!fields.value || !fields.encrypted_hash) {
++          settled.push_back(key);
++          continue;
++        }
++        const SafeStorageVerdict verdict = CheckWithSafeStorage(
++            path, split_key, *fields.value, *fields.encrypted_hash);
++        if (verdict == SafeStorageVerdict::kUnavailable) {
++          continue;
++        }
++        settled.push_back(key);
++        if (verdict == SafeStorageVerdict::kRejected) {
++          const base::Value* current =
++              split ? (live ? live->Find(key) : nullptr)
++                    : (pref && pref->HasUserSetting() ? pref->GetValue()
++                                                      : nullptr);
++          if (!current || !SameRestoredEntry(*current, *fields.value)) {
++            continue;
++          }
++          AppendOnce(reset_list, reported_path);
++          if (split) {
++            live->Remove(key);
++            live_changed = true;
++          } else {
++            pref_service_->ClearPref(path);
++          }
++        }
++        continue;
++      }
++      if (!fields.value || !fields.encrypted_hash) {
++        settled.push_back(key);
++        AppendOnce(reset_list, reported_path);
++        continue;
++      }
++      const SafeStorageVerdict verdict = CheckWithSafeStorage(
++          path, split_key, *fields.value, *fields.encrypted_hash);
++      if (verdict == SafeStorageVerdict::kUnavailable) {
++        continue;
++      }
++      if (verdict == SafeStorageVerdict::kRejected) {
++        settled.push_back(key);
++        AppendOnce(reset_list, reported_path);
++        continue;
++      }
++      const std::string hmac =
++          pref_hash_store_->ComputeHmac(reported_path, fields.value);
++      entry.GetDict().Set(kAwaitingStateKey, kStateVerified);
++      entry.GetDict().Set(kAwaitingHmacKey, hmac);
++    }
++    if (live_changed) {
++      pref_service_->SetDict(path, std::move(*live));
++    }
++    for (const std::string& key : settled) {
++      entries->Remove(key);
++    }
++    if (entries->empty()) {
++      awaiting_safe_storage_.Remove(path);
++    }
++  }
++  if (reset_list.size() != resets_before) {
++    pref_service_->SetList(user_prefs::kTrackedPreferencesReset,
++                           std::move(reset_list));
++  }
++}
++
+ // static
+ void PrefHashFilter::ClearFromExternalStore(
+     HashStoreContents* external_validation_hash_store_contents,
+diff --git a/services/preferences/tracked/pref_hash_filter.h b/services/preferences/tracked/pref_hash_filter.h
+index b1f0fdb..06966a9 100644
+--- a/services/preferences/tracked/pref_hash_filter.h
++++ b/services/preferences/tracked/pref_hash_filter.h
+@@ -211,6 +211,26 @@ class PrefHashFilter final : public InterceptablePrefFilter {
+   void UpdateTrackedPreferencesResetListInPrefStore(
+       std::optional<base::ListValue> reset_list);
+ 
++  // Preserves tracked prefs that failed Pass 1 hardware HMAC checks despite
++  // carrying a Safe Storage encrypted hash (e.g. after migrating to a new Mac),
++  // verifies them once Safe Storage arrives, and restores them on next load.
++  enum class SafeStorageVerdict { kVerified, kRejected, kUnavailable };
++  void SetAsideForSafeStorage(const base::DictValue& contents_before_checks,
++                              base::DictValue& pref_store_contents,
++                              const std::set<std::string>& reset_paths);
++  bool RestoreVerifiedForThisMachine(base::DictValue& pref_store_contents,
++                                     PrefHashStoreTransaction* transaction);
++  void VerifyAwaitingSafeStorage();
++  SafeStorageVerdict CheckWithSafeStorage(
++      const std::string& path,
++      const std::string* key,
++      const base::Value& value,
++      const std::string& encrypted_hash) const;
++  bool VerifiedBySafeStorage(const std::string& path,
++                             const std::string* key,
++                             const base::Value& value,
++                             const std::string& encrypted_hash) const;
++
+   // Callback to be invoked only once (and subsequently reset) on the next
+   // FilterOnLoad event. It will be allowed to modify the |prefs| handed to
+   // FilterOnLoad before handing them back to this PrefHashFilter.
+@@ -260,6 +280,8 @@ class PrefHashFilter final : public InterceptablePrefFilter {
+   raw_ptr<PrefService> pref_service_ = nullptr;
+ 
+   const bool encrypted_hashing_enabled_;
++  const bool revalidates_with_encryptor_;
++  base::DictValue awaiting_safe_storage_;
+   scoped_refptr<os_crypt_async::Encryptor> encryptor_
+       GUARDED_BY_CONTEXT(sequence_checker_);
+ 
