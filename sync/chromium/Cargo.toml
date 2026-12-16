@@ -32,4 +32,4 @@ rusqlite = { version = "0.37", features = ["backup"] }
 
 [[example]]
 name = "sync_test_support"
-crate-type = ["staticlib"]
+crate-type = ["cdylib"]

@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,79 @@ if (is_android) {
+@@ -1228,6 +1228,84 @@ if (is_android) {
    }
  }
  
@@ -80,7 +80,7 @@ index 6f6d03b..4001121 100644
 +    action("sync_test_support") {
 +      testonly = true
 +      script = "//tangent/browser/sync/build_test_support.py"
-+      outputs = [ "$target_gen_dir/libsync_test_support.a" ]
++      outputs = [ "$root_out_dir/libsync_test_support.dylib" ]
 +      depfile = "$target_gen_dir/sync_test_support.d"
 +      args = rebase_path(outputs + [ depfile ], root_build_dir)
 +    }
@@ -105,6 +105,8 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/data_removal_mac.mm",
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
++        "//tangent/browser/sync/bookmark_conflict_unittest.cc",
++        "//components/sync_bookmarks/test_bookmark_model_view.cc",
 +      ]
 +      deps += [
 +        "//chrome/common:constants",
@@ -112,11 +114,14 @@ index 6f6d03b..4001121 100644
 +        "//components/os_crypt/async/browser:test_support",
 +        "//components/password_manager/core/browser/password_store:password_store_impl",
 +        "//components/sync/protocol",
++        "//components/sync",
++        "//components/sync_bookmarks",
++        "//components/bookmarks/browser:test_support",
++        "//components/favicon/core/test:test_support",
 +        "//tangent/browser/webkit:content_engine_core",
 +      ]
 +      libs = [
-+        "$target_gen_dir/libsync_test_support.a",
-+        "sqlite3",
++        "$root_out_dir/libsync_test_support.dylib",
 +      ]
 +      frameworks = [ "AppKit.framework" ]
 +    }
