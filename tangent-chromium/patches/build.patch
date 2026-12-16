@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,84 @@ if (is_android) {
+@@ -1228,6 +1228,86 @@ if (is_android) {
    }
  }
  
@@ -117,6 +117,8 @@ index 6f6d03b..4001121 100644
 +        "//components/sync",
 +        "//components/sync_bookmarks",
 +        "//components/bookmarks/browser:test_support",
++        "//components/bookmarks/test",
++        "//ui/gfx:test_support",
 +        "//components/favicon/core/test:test_support",
 +        "//tangent/browser/webkit:content_engine_core",
 +      ]
