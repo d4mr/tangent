@@ -47,6 +47,8 @@ struct Inner {
     skip: AtomicBool,
     /// Sockets take this many milliseconds to open.
     slow: AtomicUsize,
+    /// Each call takes this many milliseconds longer.
+    far: AtomicUsize,
     calls: AtomicUsize,
     sockets: AtomicUsize,
     /// The last part of the app's version.
@@ -64,8 +66,8 @@ impl Deref for Computer {
 impl Computer {
     fn new(server: &Arc<Server>) -> Computer {
         let [offline, hanging, cut, skip] = [(); 4].map(|_| AtomicBool::new(false));
-        let [slow, calls, sockets, version] = [(); 4].map(|_| AtomicUsize::new(0));
-        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, calls, sockets, version, news: Mutex::new(Vec::new()) }))
+        let [slow, far, calls, sockets, version] = [(); 5].map(|_| AtomicUsize::new(0));
+        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, far, calls, sockets, version, news: Mutex::new(Vec::new()) }))
     }
 
     fn pump(&self, credential: &str, line: &Line, texts: &Receiver<String>) {
@@ -113,6 +115,7 @@ impl Transport for Computer {
         if self.hanging.load(Relaxed) {
             std::thread::sleep(Duration::from_secs(20));
         }
+        std::thread::sleep(ms(self.far.load(Relaxed) as u64));
         if self.offline.load(Relaxed) {
             return Err(NoAnswer);
         }
@@ -359,6 +362,35 @@ fn a_lost_network_comes_back() {
     until("what it changed meanwhile arrives", ms(3000), || a.has("item", "while signed out").is_some());
 }
 
+/// Without patience, nothing new goes out: the person may have just turned off what's waiting, or signed out.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn stopping_at_once_sends_nothing_more() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, mut b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    for (i, far) in [0, 0, 40, 40, 40, 70, 70, 300].into_iter().enumerate() {
+        until("it has nothing to do", ms(5000), || b.computer.state() == Some(State::UpToDate) && b.ask(|e| e.waiting().unwrap()) == 0);
+        std::thread::sleep(ms(300));
+        b.computer.far.store(far, Relaxed);
+        let (name, before) = (format!("unsent {i}"), b.computer.calls.load(Relaxed));
+        b.edit(When::AtOnce, "item", &name, json!(i));
+        if far > 0 {
+            until("it looks what's new first", ms(1000), || b.computer.calls.load(Relaxed) > before);
+            std::thread::sleep(ms(far as u64 / 3));
+        }
+        let started = || (b.computer.calls.load(Relaxed), b.computer.sockets.load(Relaxed));
+        let (before, live) = (started(), b.live.take().unwrap());
+        let db = live.stop(Duration::ZERO);
+        std::thread::sleep(ms(500));
+        assert_eq!(started(), before, "{name}: a call or a socket after the stop");
+        assert_eq!(a.has("item", &name), None);
+        b.computer.far.store(0, Relaxed);
+        b.run(db);
+        until("the next start sends it", ms(3000), || a.has("item", &name).is_some());
+    }
+}
+
 /// A version that damages data is stopped. It keeps working by itself, and what changed meanwhile is sent after the update.
 #[test]
 #[ignore = "needs Node and sync/server"]
@@ -423,7 +455,11 @@ fn devices_left_alone_agree() {
                 15 => mac.computer.cut.store(true, Relaxed),
                 16 => mac.live().wake(),
                 17 => {
-                    let db = mac.live.take().unwrap().stop(ms(dice.roll(50) as u64));
+                    let patience = if dice.chance(50.0) { 0 } else { dice.roll(50) as u64 };
+                    let calls = mac.computer.calls.load(Relaxed);
+                    let db = mac.live.take().unwrap().stop(ms(patience));
+                    let calls = mac.computer.calls.load(Relaxed) - calls;
+                    assert!(patience > 0 || calls <= 1, "{calls} calls after a stop in step {step} of run {run}"); // one may have been starting
                     mac.run(db);
                 }
                 _ => std::thread::sleep(ms(dice.roll(120) as u64)),

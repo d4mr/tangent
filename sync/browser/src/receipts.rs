@@ -1,9 +1,9 @@
 //! What's known about a record that this device has, by its local ID. Anything
 //! that is neither `seen` nor `given` is an edit. Names and values are only here
-//! as keyed digests.
+//! as digests of this device, which a new master key doesn't change.
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
-use tangent_sync::{Engine, Error, Key};
+use tangent_sync::{Engine, Error};
 
 pub type Digest = [u8; 16];
 
@@ -30,10 +30,7 @@ impl Receipts<'_> {
         )?)
     }
     fn key(&self, engine: &Engine, parts: &[&str]) -> Digest {
-        let parts = [&[self.0], parts].concat();
-        Key::of("browser-receipt", self.1, &parts)
-            .id(&engine.session().master)
-            .0
+        engine.digest(&[&["browser-receipt", self.1, self.0], parts].concat())
     }
     /// `None`: that it isn't there.
     pub fn digest(&self, engine: &Engine, local: &str, v: Option<&Value>) -> Digest {

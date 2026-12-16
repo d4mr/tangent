@@ -364,6 +364,39 @@ fn an_unreadable_record_does_not_stop_a_new_master_key() {
     }
 }
 
+/// What an app remembers as [`Engine::digest`] must still match after a new master key, or it would take everything here for changed.
+#[test]
+fn digests_outlast_the_master_key() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let clock = || net.0.borrow().now;
+    let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice(false)).unwrap());
+    engines.iter_mut().for_each(|e| drop(e.sync(&net, &clock).unwrap()));
+    let of = |e: &Engine| [&["ab", "c"][..], &["a", "bc"], &["abc"], &["abc", ""]].map(|parts| e.digest(parts));
+    let [was, other] = [&engines[0], &engines[1]].map(of);
+    assert_eq!(was.iter().chain(&other).collect::<HashSet<_>>().len(), 8, "other texts or another device, another digest");
+
+    let [mut a, b] = engines;
+    // Twice, so that the second time starts from what the first one left.
+    a.replace_master_key(&net, &clock, |_| json!({})).unwrap();
+    assert_eq!(a.sync(&net, &clock), Ok(Progress::Idle));
+    let next = a.replace_master_key(&net, &clock, |_| json!({})).unwrap();
+    assert_eq!(of(&a), was, "the device that replaces it goes on");
+    let mut a = Engine::open(a.close(), next.clone(), choice(false)).unwrap();
+    assert_eq!(of(&a), was, "started again");
+    let b = Engine::open(b.close(), next.clone(), choice(false)).unwrap();
+    assert_eq!(of(&b), other, "a device that missed the one in between");
+
+    // Damaged: a new one, which stays.
+    assert_eq!(a.db().execute("UPDATE state SET value = zeroblob(60) WHERE name = 'local key'", []), Ok(1));
+    a = Engine::open(a.close(), next.clone(), choice(false)).unwrap();
+    let new = of(&a);
+    assert!(new != was && new != other);
+    a = Engine::open(a.close(), next, choice(false)).unwrap();
+    assert_eq!(of(&a), new);
+}
+
 /// What a store holds that doesn't end by itself.
 fn lasting(store: &Store, session: &Session) -> BTreeMap<Key, (i64, u32)> {
     newest(store, u64::MAX, session).into_values().filter(|c| c.key.kind != "tabs").map(|c| (c.key, (c.time, c.format))).collect()

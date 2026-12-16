@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use tangent_sync::{Engine, Progress, Transport};
+use tangent_sync::{Engine, Progress, Session, Transport};
 use tangent_sync::crypto::random;
 use tangent_sync::wire::{Answer, Bytes, Error, NoAnswer, Record};
 
@@ -43,6 +43,20 @@ pub fn step(engine: &mut Engine, net: &dyn Transport, now: &dyn Fn() -> i64) -> 
 pub fn sync(engine: &mut Engine, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
     while step(engine, net, now)? == Progress::More {}
     Ok(Progress::Idle)
+}
+
+/// The account gets a new master key, as with a new password. `None`: not now, because the person has to decide something first.
+pub fn new_key(engine: &mut Engine, net: &Net, now: &dyn Fn() -> i64) -> Option<Session> {
+    let faults = std::mem::replace(&mut net.0.borrow_mut().faults, false);
+    let next = sync(engine, net, now).and_then(|_| engine.replace_master_key(net, now, |_| json!({})));
+    net.0.borrow_mut().faults = faults;
+    next.ok()
+}
+
+/// A device that was signed out by that signs in again. It keeps its database.
+pub fn with_key(engine: Engine, next: &Session) -> Engine {
+    let (choice, session) = (engine.choice().clone(), Session { device: engine.session().device.clone(), ..next.clone() });
+    Engine::open(engine.close(), session, choice).unwrap()
 }
 
 pub type Log = Vec<(u64, i64, Vec<Record>)>;

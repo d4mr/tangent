@@ -1,11 +1,9 @@
 //! Sections 4 and 8: what a record is.
 
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::Sha256;
 
-use crate::crypto::{DoesNotOpen, Master, open, random, seal_with};
+use crate::crypto::{DoesNotOpen, Master, digest, open, random, seal_with};
 use crate::wire::{Blob, Bytes, Record};
 
 /// The newest format of a record that this crate reads, and the one it writes.
@@ -35,12 +33,7 @@ impl Key {
     }
 
     pub fn id(&self, master: &Master) -> Bytes<16> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(master.ids().as_ref()).expect("HMAC takes any key");
-        for part in [&self.kind, &self.profile, &self.name] {
-            mac.update(&(part.len() as u32).to_be_bytes());
-            mac.update(part.as_bytes());
-        }
-        Bytes(mac.finalize().into_bytes()[..16].try_into().expect("SHA-256 has 32 bytes"))
+        Bytes(digest(&master.ids(), &[&self.kind, &self.profile, &self.name]))
     }
 }
 

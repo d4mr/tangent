@@ -155,7 +155,8 @@ impl Live {
         let _ = self.to.send(Message::Wake);
     }
 
-    /// Finishes all work handed over so far and tries to send it, for at most `patience`. What couldn't be sent is sent next time.
+    /// Finishes all work handed over so far and tries to send it, for at most `patience`. What couldn't be sent is sent next time. After that
+    /// no call starts any more, and without patience none from now on. Only what's already under way may still arrive.
     pub fn stop(mut self, patience: Duration) -> rusqlite::Connection {
         self.end_within(patience);
         self.thread.take().expect("it runs until here").join().expect("the sync thread doesn't panic")
@@ -173,14 +174,23 @@ impl Drop for Live {
     }
 }
 
-/// Calls that don't outlast [`Live::stop`].
+/// Calls that don't start after the patience of [`Live::stop`] is over, and don't outlast it.
 struct Net {
     host: Arc<dyn Host>,
     end: Arc<Mutex<Option<Instant>>>,
 }
 
+impl Net {
+    fn over(&self) -> bool {
+        self.end.lock().expect("no panic while locked").is_some_and(|end| Instant::now() >= end)
+    }
+}
+
 impl Transport for Net {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        if self.over() {
+            return Err(NoAnswer);
+        }
         let (to, answer) = channel();
         let host = self.host.clone();
         let (method, path, credential, body) = (method.to_string(), path.to_string(), credential.map(String::from), body.map(Vec::from));
@@ -189,11 +199,8 @@ impl Transport for Net {
             match answer.recv_timeout(Duration::from_millis(50)) {
                 Ok(answer) => return answer,
                 Err(RecvTimeoutError::Disconnected) => return Err(NoAnswer),
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.end.lock().expect("no panic while locked").is_some_and(|end| Instant::now() > end) {
-                        return Err(NoAnswer);
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) if self.over() => return Err(NoAnswer),
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -365,7 +372,7 @@ impl Running {
                 return self.sync_within(wait);
             }
         }
-        if self.socket.is_none() {
+        if self.socket.is_none() && !self.net.over() {
             self.sockets += 1;
             let line = Line { number: self.sockets, to: self.to.clone() };
             let socket = self.host.connect(&self.engine.session().credential(), line);

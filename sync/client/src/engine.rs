@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::account::Session;
 use crate::cookies;
-use crate::crypto::Master;
+use crate::crypto::{Local, Master};
 use crate::join;
 use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, lasts, new_id, stays_deleted};
 use crate::wire::{Blob, Bytes, Error, Page, Record, Transport, Upload, call};
@@ -76,6 +76,7 @@ pub struct Engine {
     pub format: u32,
     /// The deletions that the person agreed to.
     confirmed: HashSet<(Bytes<16>, i64)>,
+    local: Local,
 }
 
 struct Own {
@@ -106,18 +107,22 @@ impl Engine {
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
              -- What [`crate::Jar`] remembers about each site.
-             CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL,
+             CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL, was TEXT,
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;",
         )?;
-        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new() };
+        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new() };
         let account: Option<Vec<u8>> = engine.state("account")?;
         match account {
             Some(a) if a != engine.session.account.0 => return Err(OTHER_ACCOUNT),
-            Some(_) => engine.use_current_key()?,
+            Some(_) => {
+                engine.use_current_key()?;
+                engine.open_local_key()?;
+            }
             None => {
                 let tx = engine.db.transaction()?;
                 set(&tx, "account", &engine.session.account.0[..])?;
+                set(&tx, LOCAL_KEY, engine.local.seal(&engine.session.account.0, &engine.session.master))?;
                 set(&tx, "key", engine.session.master.number)?;
                 set(&tx, "read everything", true)?;
                 tx.commit()?;
@@ -319,6 +324,12 @@ impl Engine {
     /// The app can keep tables of its own next to the engine's, so that all of it is removed together. Their names start with `app_`.
     pub fn db(&self) -> &Connection {
         &self.db
+    }
+
+    /// For what an app remembers in those tables about names and values. Nobody can guess them from it, and it stays the same when the master key
+    /// is replaced, unlike the ID of an item.
+    pub fn digest(&self, parts: &[&str]) -> [u8; 16] {
+        self.local.digest(parts)
     }
 
     pub(crate) fn db_mut(&mut self) -> &mut Connection {
@@ -852,9 +863,23 @@ impl Engine {
                 tx.execute(&format!("UPDATE {table} SET id = ?, sealed = ? WHERE id = ? AND sealed = ?"), params![new.id.0, new.sealed.0, id, sealed])?;
             }
         }
+        let local: Option<Vec<u8>> = tx.query_row("SELECT value FROM state WHERE name = ?", [LOCAL_KEY], |r| r.get(0)).optional()?;
+        if let Some(local) = local.and_then(|sealed| Local::open(&account, &old, &sealed).ok()) {
+            set(&tx, LOCAL_KEY, local.seal(&account, &self.session.master))?;
+        }
         set(&tx, "key", self.session.master.number)?;
         set(&tx, "read everything", true)?;
         Ok(tx.commit()?)
+    }
+
+    /// If it's damaged, this device gets a new one. It then knows none of its digests any more, like a device that has just signed in.
+    fn open_local_key(&mut self) -> Result<(), Error> {
+        let (account, master) = (&self.session.account.0, &self.session.master);
+        match self.state::<Vec<u8>>(LOCAL_KEY)?.and_then(|sealed| Local::open(account, master, &sealed).ok()) {
+            Some(local) => self.local = local,
+            None => set(&self.db, LOCAL_KEY, self.local.seal(account, master))?,
+        }
+        Ok(())
     }
 
     // ---- Small helpers ----
@@ -925,8 +950,11 @@ impl Engine {
     }
 }
 
+/// In the table `state`.
+const LOCAL_KEY: &str = "local key";
+
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 
 /// A database of another version of the app, older or newer, becomes that of a device that has just signed in. The account has what it had, and the
 /// browser offers its own data again (5.5). Once people use this, an update also has to bring along what wasn't sent yet.

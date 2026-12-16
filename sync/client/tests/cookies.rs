@@ -1,5 +1,5 @@
-//! One site on three devices: section 8.2 with the real engine, a network that loses answers,
-//! and browsers that quit while cookies are being replaced.
+//! One site on three devices: section 8.2 with the real engine, a network that loses answers, browsers that quit while cookies are being
+//! replaced, people who do something right before that, and a new master key now and then.
 //!
 //! RUNS=100000 cargo test --release --test cookies
 
@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{Dice, HOUR, Net};
+use common::{Dice, HOUR, Net, new_key, with_key};
 use rusqlite::Connection;
 use tangent_sync::crypto::Master;
 use tangent_sync::wire::Bytes;
@@ -170,22 +170,24 @@ fn history(seed: u64) -> Result<(), String> {
         let now = net.0.borrow().now + mac.skew;
         mac.join(&net, now)?;
     }
+    let mut next = None;
     for _ in 0..3 + dice.roll(40) {
         net.0.borrow_mut().now += HOUR / 10;
-        let i = dice.roll(macs.len());
+        let (i, roll) = next.take().unwrap_or_else(|| (dice.roll(3), dice.roll(100)));
         let mac = &mut macs[i];
         let now = net.0.borrow().now + mac.skew;
-        let roll = dice.roll(100);
         match roll {
             _ if !mac.joined => {
                 if roll < 30 {
                     mac.join(&net, now)?;
+                    // If nobody is signed in, it's followed by those that have no cookies.
+                    macs.iter_mut().filter(|m| m.expect.as_deref() == Some("")).for_each(|m| m.expect = None);
                 }
             }
             0..10 => {
                 ids += 1;
                 mac.browser = fresh(ids);
-                mac.dirty = false;
+                (mac.dirty, mac.removed) = (false, Vec::new());
                 let all = mac.all();
                 mac.jar().signed_in(SITE, &all, now).unwrap();
                 last = Some(("in", ids.to_string()));
@@ -193,25 +195,23 @@ fn history(seed: u64) -> Result<(), String> {
                     mac.expect = Some(ids.to_string());
                 }
             }
-            10..14 if !mac.browser.is_empty() => {
+            10..14 if !mac.browser.is_empty() && !mac.halfway => {
                 let id = mac.sign_ins().pop_first().unwrap();
                 mac.browser.clear();
-                mac.dirty = false;
+                (mac.dirty, mac.removed) = (false, Vec::new()); // the sign-out covers what the site removed just before
                 mac.jar().signed_out(SITE, now).unwrap();
+                // Whoever has another sign-in by then, or is about to get it, keeps it.
+                macs.iter_mut().filter(|m| m.expect.as_ref() == Some(&id)).for_each(|m| m.expect = None);
+                macs[i].expect = Some(String::new());
                 last = Some(("out", id));
-                macs.iter_mut().for_each(|m| m.expect = None);
             }
             14..17 if !mac.browser.is_empty() && !mac.halfway => {
-                // Clears cookies. Nobody else notices, and this device doesn't get them back.
+                // Clears cookies. Nobody else notices, and this device doesn't get them back, nor those that were on their way.
                 mac.removed = mac.all();
                 mac.browser.clear();
                 mac.dirty = false;
                 mac.report(now)?;
-                if mac.engine.as_ref().unwrap().waiting().unwrap() == 0 {
-                    mac.expect = Some(String::new());
-                } else {
-                    macs.iter_mut().for_each(|m| m.expect = None);
-                }
+                mac.expect = Some(String::new());
             }
             17..50 if !mac.browser.is_empty() => {
                 // The site changes, adds or removes a cookie. The browser reports it now or later.
@@ -245,6 +245,23 @@ fn history(seed: u64) -> Result<(), String> {
                 }
             }
             70..84 => drop(mac.sync(&net, false)),
+            // The browser drops what it's asked to do, because something has changed by then.
+            84..89 => {
+                for i in [0, 1, 2, i] {
+                    macs[i].sync(&net, false);
+                }
+                let has = !macs[i].browser.is_empty();
+                macs[i].jar().changes(&|_| has, now).unwrap();
+                if dice.chance(60.0) {
+                    next = Some((i, [0, 10, 14, 17][dice.roll(4)]));
+                }
+            }
+            89 => {
+                let clock = || net.0.borrow().now + mac.skew;
+                if let Some(next) = new_key(mac.engine.as_mut().unwrap(), &net, &clock) {
+                    macs.iter_mut().for_each(|m| m.engine = m.engine.take().map(|e| with_key(e, &next)));
+                }
+            }
             _ => mac.apply(now, if dice.chance(30.0) { dice.roll(4) } else { 99 }),
         }
         if trace {
@@ -394,6 +411,49 @@ fn a_late_report_belongs_to_its_own_sign_in() {
     assert!(Jar::new(b, "p").changes(&|_| true, clock()).unwrap().is_empty());
 }
 
+/// Another sign-in has arrived, and the browser hasn't replaced the cookies yet. What the person does with the old ones then still counts.
+#[test]
+fn the_person_wins_over_a_sign_in_that_is_arriving() {
+    for case in 0..8 {
+        let (signs_out, starts_again) = (case & 1 > 0, case & 2 > 0);
+        // Its clock was set back since it last synced, so what's arriving seems to be from later.
+        let behind = if case & 4 > 0 { HOUR } else { 0 };
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let clock = || net.0.borrow().now;
+        let [mut a, mut b] = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+        [&mut a, &mut b].into_iter().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
+        let mut next = |b: &mut Engine, person: usize| {
+            net.0.borrow_mut().now += 1000;
+            Jar::new(&mut a, "p").signed_in(SITE, &[cookie("token", person, 0)], clock()).unwrap();
+            a.sync(&net, &clock).unwrap();
+            b.sync(&net, &clock).unwrap();
+            Jar::new(b, "p").changes(&|_| true, clock()).unwrap()
+        };
+        let first = next(&mut b, 1);
+        Jar::new(&mut b, "p").applied(&first[0]).unwrap();
+        let arriving = next(&mut b, 2);
+        net.0.borrow_mut().now += 1000;
+        if signs_out {
+            Jar::new(&mut b, "p").signed_out(SITE, clock() - behind).unwrap();
+        } else {
+            Jar::new(&mut b, "p").changed(SITE, &[], &[cookie("token", 1, 0)], clock() - behind).unwrap();
+        }
+        if starts_again {
+            b = Engine::open(b.close(), session.clone(), choice()).unwrap();
+        }
+        Jar::new(&mut b, "p").applied(&arriving[0]).unwrap(); // too late
+        assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, clock()), Ok(Vec::new()), "it's signed in again");
+        b.sync(&net, &clock).unwrap();
+        assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, clock()), Ok(Vec::new()), "it's signed in again");
+        let ended: Vec<String> = b.list("sign-in-ended", "p").unwrap().iter().map(|c| c.key.part(1).to_string()).collect();
+        let id = |change: &tangent_sync::cookies::Change| serde_json::to_value(change).unwrap()["sign_in"].as_str().unwrap().to_string();
+        assert_eq!(ended, if signs_out { vec![id(&first[0])] } else { vec![] }, "the new sign-in is ended everywhere");
+        assert_eq!(next(&mut b, 3).len(), 1, "it follows the next one");
+    }
+}
+
 /// An update can't read the cookies any more and starts with none, or with what a site has set since. That signs nobody out.
 #[test]
 fn lost_cookies_come_back() {
@@ -484,6 +544,42 @@ fn a_site_left_out_is_not_touched() {
     b.sync(&net, &clock).unwrap();
     assert_eq!(Jar::new(b, "p").changes(&|_| false, clock()), Ok(Vec::new()));
     assert!(b.list("cookie", "p").unwrap().is_empty(), "it doesn't even keep them");
+}
+
+/// Rule 1. Whoever comes later with cookies of its own keeps them to itself, or a third device would get a sign-in that's not the account's.
+#[test]
+fn joining_later_shares_nothing() {
+    for kind in ["sign-in", "sign-in-joined"] {
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let clock = || net.0.borrow().now;
+        let mut engines = [0, 1, 2].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+        engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
+        let [first, later, empty] = &mut engines;
+        let of = |sign_in| -> Vec<Cookie> { fresh(sign_in).into_values().collect() };
+        let has = |sign_in| BTreeMap::from([(SITE.to_string(), of(sign_in))]);
+        if kind == "sign-in" {
+            Jar::new(first, "p").signed_in(SITE, &of(1), clock()).unwrap();
+        } else {
+            Jar::new(first, "p").join(&has(1), clock()).unwrap();
+        }
+        first.sync(&net, &clock).unwrap();
+        assert!(first.get(&Key::new(kind, "p", SITE)).unwrap().is_some());
+
+        later.sync(&net, &clock).unwrap();
+        net.0.borrow_mut().now += HOUR;
+        Jar::new(later, "p").join(&has(2), clock()).unwrap();
+        // What the site changes there is its own too.
+        Jar::new(later, "p").changed(SITE, &of(3), &[], clock()).unwrap();
+        assert_eq!(later.waiting(), Ok(0), "{kind}");
+        assert_eq!(Jar::new(later, "p").changes(&|_| true, clock()), Ok(Vec::new()), "{kind}: it keeps its own");
+
+        empty.sync(&net, &clock).unwrap();
+        let changes = Jar::new(empty, "p").changes(&|_| false, clock()).unwrap();
+        assert_eq!(changes.len(), 1, "{kind}");
+        assert!(changes[0].set.len() == 3 && changes[0].set.iter().all(|c| c.value.starts_with("1:")), "{kind}: {changes:?}");
+    }
 }
 
 #[test]

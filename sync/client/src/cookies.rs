@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::engine::Engine;
 use crate::record::{Contents, Key, new_id};
-use crate::wire::{Bytes, Error};
+use crate::wire::Error;
 
 /// The records this module is about.
 pub const KINDS: &[&str] = &["cookie", "sign-in", "sign-in-joined", "sign-in-ended"];
@@ -48,7 +48,7 @@ pub struct Change {
     pub set: Vec<Cookie>,
     pub remove: Vec<Cookie>,
     sign_in: Option<String>,
-    seen: Vec<(Bytes<16>, i64)>,
+    seen: Vec<(Key, i64)>,
 }
 
 /// What this device remembers about a site.
@@ -59,8 +59,10 @@ struct Site {
     /// When the person last signed in, signed out or cleared cookies here, or when a sign-in from another device
     /// replaced the cookies. Older sign-ins change nothing here.
     moved: i64,
-    /// The browser hasn't finished replacing the cookies.
+    /// The browser hasn't finished replacing the cookies. Until then, `sign_in` is the one that they're about to belong to.
     switching: bool,
+    /// Meanwhile: the one that they may still belong to.
+    was: Option<String>,
 }
 
 /// The cookies of one profile. Nothing happens here to sites in [`crate::Choice::without_sites`]. One that's shared again joins again.
@@ -92,7 +94,7 @@ impl<'e> Jar<'e> {
             match self.current(site, &ended)? {
                 None => self.begin(site, cookies, "sign-in-joined", now)?,
                 // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
-                Some(c) => self.save(Vec::new(), site, &Site { moved: c.time.max(self.engine.corrected(now)?), ..Site::default() }, now)?,
+                Some(_) => self.leave(Vec::new(), site, now)?,
             }
         }
         Ok(())
@@ -103,31 +105,33 @@ impl<'e> Jar<'e> {
         if self.is_shared(site) { self.begin(site, cookies, "sign-in", now) } else { Ok(()) }
     }
 
-    /// Rule 5.
+    /// Rule 5. While the browser is about to replace the cookies, this ends the sign-in that it still has, not the one that's coming.
     pub fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
         if !self.is_shared(site) {
             return Ok(());
         }
-        let ended = self.site(site)?.sign_in.map(|id| (Key::of("sign-in-ended", self.profile, &[site, &id]), json!(true)));
-        let moved = self.engine.corrected(now)?;
-        self.save(ended.into_iter().collect(), site, &Site { sign_in: None, moved, switching: false }, now)
+        let state = self.site(site)?;
+        let here = if state.switching { state.was } else { state.sign_in };
+        let ended = here.map(|id| (Key::of("sign-in-ended", self.profile, &[site, &id]), json!(true)));
+        self.leave(ended.into_iter().collect(), site, now)
     }
 
     /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
     /// change was [`Jar::applied`]. So what sync set itself is no difference, nothing can arrive late, and a cookie that the site renewed
-    /// right after sync set it isn't set back. `removed` are those that the site,
-    /// the person or the browser deleted since the last call, without what sync itself removed. One that's just missing was lost, for
-    /// example because an update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the
-    /// browser starts.
+    /// right after sync set it isn't set back. `removed` are those that the site, the person or the browser deleted since the last call of this,
+    /// [`Jar::signed_in`] or [`Jar::signed_out`], without what sync itself removed. One that's just missing was lost, for example because an
+    /// update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the browser starts.
     pub fn changed(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64) -> Result<(), Error> {
-        let mut state = self.site(site)?;
-        if !self.is_shared(site) || state.switching {
+        if !self.is_shared(site) {
             return Ok(());
         }
         if cookies.is_empty() && !removed.is_empty() {
-            // Clearing cookies isn't signing out. This device just stops following.
-            state = Site { sign_in: None, moved: self.engine.corrected(now)?, ..state };
-            return self.save(Vec::new(), site, &state, now);
+            // Clearing cookies isn't signing out. This device just stops following, and what was about to replace them doesn't come any more.
+            return self.leave(Vec::new(), site, now);
+        }
+        let state = self.site(site)?;
+        if state.switching {
+            return Ok(());
         }
         let Some(id) = state.sign_in.clone() else { return Ok(()) };
         let waiting: BTreeSet<Key> = self.engine.arrived(KINDS, self.profile)?.into_iter().map(|c| c.key).collect();
@@ -190,6 +194,9 @@ impl<'e> Jar<'e> {
                 }
             }
             if next != state {
+                if !state.switching {
+                    next.was = state.sign_in;
+                }
                 // Remembered before the browser changes anything, so that quitting halfway can't mix two sign-ins.
                 self.save(Vec::new(), &site, &next, now)?;
             }
@@ -198,7 +205,7 @@ impl<'e> Jar<'e> {
             if wanted.is_empty() && !next.switching {
                 continue;
             }
-            let seen = wanted.iter().map(|(c, _)| (c.key.id(&self.engine.session().master), c.time)).collect();
+            let seen = wanted.iter().map(|(c, _)| (c.key.clone(), c.time)).collect();
             let (remove, set): (Vec<Cookie>, Vec<Cookie>) = wanted.iter().map(|(_, c)| c.clone()).partition(|c| c.removed(corrected));
             out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, sign_in: next.sign_in, seen });
         }
@@ -207,13 +214,14 @@ impl<'e> Jar<'e> {
 
     /// The browser has done it. That may be reported late or twice, when something newer is waiting already.
     pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
+        let ids: Vec<_> = change.seen.iter().map(|(key, time)| (key.id(&self.engine.session().master).0, time)).collect();
         let tx = self.engine.db_mut().transaction()?;
-        for (id, time) in &change.seen {
-            tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![id.0, time])?;
+        for (id, time) in ids {
+            tx.execute("UPDATE items SET fresh = 0 WHERE id = ? AND time = ?", params![id, time])?;
         }
         if change.clear {
             let done = params![self.profile, change.site, change.sign_in];
-            tx.execute("UPDATE sites SET switching = 0 WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
+            tx.execute("UPDATE sites SET switching = 0, was = NULL WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
         }
         Ok(tx.commit()?)
     }
@@ -224,7 +232,16 @@ impl<'e> Jar<'e> {
         let mut edits: Vec<(Key, Value)> = cookies.iter().map(|c| (self.cookie_key(site, &id, c), json!(c))).collect();
         edits.push((Key::new(kind, self.profile, site), json!({"id": id})));
         let moved = self.engine.corrected(now)? + 1;
-        self.save(edits, site, &Site { sign_in: Some(id), moved, switching: false }, now)
+        self.save(edits, site, &Site { sign_in: Some(id), moved, ..Site::default() }, now)
+    }
+
+    /// From now on, this device only follows a sign-in that's newer than all it knows of.
+    fn leave(&mut self, edits: Vec<(Key, Value)>, site: &str, now: i64) -> Result<(), Error> {
+        let mut moved = self.engine.corrected(now)?;
+        for kind in ["sign-in", "sign-in-joined"] {
+            moved = moved.max(self.engine.get(&Key::new(kind, self.profile, site))?.map_or(0, |c| c.time));
+        }
+        self.save(edits, site, &Site { moved, ..Site::default() }, now)
     }
 
     /// All of it in one transaction.
@@ -232,16 +249,16 @@ impl<'e> Jar<'e> {
         let profile = self.profile;
         self.engine.edit_together(edits, now, |tx| {
             tx.execute(
-                "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?)",
-                params![profile, site, state.sign_in, state.moved, state.switching],
+                "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?, ?)",
+                params![profile, site, state.sign_in, state.moved, state.switching, state.was],
             )?;
             Ok(())
         })
     }
 
     fn site(&self, site: &str) -> Result<Site, Error> {
-        let row = |r: &rusqlite::Row| Ok(Site { sign_in: r.get(0)?, moved: r.get(1)?, switching: r.get(2)? });
-        let sql = "SELECT sign_in, moved, switching FROM sites WHERE profile = ? AND site = ?";
+        let row = |r: &rusqlite::Row| Ok(Site { sign_in: r.get(0)?, moved: r.get(1)?, switching: r.get(2)?, was: r.get(3)? });
+        let sql = "SELECT sign_in, moved, switching, was FROM sites WHERE profile = ? AND site = ?";
         Ok(self.engine.db().query_row(sql, [self.profile, site], row).optional()?.unwrap_or_default())
     }
 

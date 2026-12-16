@@ -4,6 +4,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -80,6 +81,11 @@ impl Master {
         Bytes(*hkdf(&self.key.0, b"", "tangent-sync/1/key-proof"))
     }
 
+    /// Seals [`Local`]. It never leaves the device.
+    fn local(&self) -> Secret {
+        hkdf(&self.key.0, b"", "tangent-sync/1/local")
+    }
+
     pub(crate) fn old_keys(&self) -> Secret {
         hkdf(&self.key.0, b"", "tangent-sync/1/old-keys")
     }
@@ -106,6 +112,39 @@ fn master(number: u32, key: Zeroizing<Vec<u8>>) -> Result<Master, DoesNotOpen> {
 
 pub(crate) fn old_key_context(account: &[u8; 16], number: u32) -> Vec<u8> {
     [b"tangent-sync/1/old-key", &account[..], &number.to_be_bytes()].concat()
+}
+
+/// This device's own key, for digests that only mean something here. Item IDs depend on the master key, so they change when that's replaced. This
+/// one stays, and is sealed under whichever master key is the current one.
+pub(crate) struct Local(Secret);
+
+impl Local {
+    pub fn new() -> Self {
+        Self(Zeroizing::new(random()))
+    }
+
+    pub fn seal(&self, account: &[u8; 16], master: &Master) -> Vec<u8> {
+        seal(&master.local(), account, &self.0[..])
+    }
+
+    pub fn open(account: &[u8; 16], master: &Master, sealed: &[u8]) -> Result<Self, DoesNotOpen> {
+        let key = open(&master.local(), account, sealed)?;
+        Ok(Self(Zeroizing::new(key.as_slice().try_into().map_err(|_| DoesNotOpen)?)))
+    }
+
+    pub fn digest(&self, parts: &[&str]) -> [u8; 16] {
+        digest(&self.0, parts)
+    }
+}
+
+/// Of some texts. Where one ends and the next begins counts too.
+pub(crate) fn digest(key: &[u8; 32], parts: &[&str]) -> [u8; 16] {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes any key");
+    for part in parts {
+        mac.update(&(part.len() as u32).to_be_bytes());
+        mac.update(part.as_bytes());
+    }
+    mac.finalize().into_bytes()[..16].try_into().expect("SHA-256 has 32 bytes")
 }
 
 /// How a password is stretched. The server stores it and the client checks it.
