@@ -323,7 +323,7 @@ impl Files {
 }
 
 thread_local! {
-    static PRINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PRINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Browser {
@@ -336,7 +336,15 @@ struct Browser {
     flight: Option<(Value, Value)>,
 }
 
-fn new_id(dice: &mut Dice) -> String {
+pub(crate) fn session() -> Session {
+    Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::from_bytes(1, [7; 32]), old: vec![] }
+}
+
+pub(crate) fn connection() -> Connection {
+    Connection::open_in_memory().unwrap()
+}
+
+pub(crate) fn new_id(dice: &mut Dice) -> String {
     let hex: String = (0..32).map(|_| format!("{:x}", dice.roll(16))).collect();
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
@@ -347,8 +355,8 @@ fn choice() -> Choice {
 
 impl Browser {
     fn new(dice: &mut Dice, n: usize) -> Self {
-        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::from_bytes(1, [7; 32]), old: vec![] };
-        let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
+        let session = session();
+        let mut engine = Engine::open(connection(), session.clone(), choice()).unwrap();
         let catalog = Catalog::open(&mut engine, "1").unwrap();
         let mut files = Files::default();
         let home = new_id(dice);

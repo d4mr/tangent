@@ -11,6 +11,7 @@ mod forms;
 mod history;
 mod network;
 pub mod protected;
+mod receipts;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -341,6 +342,10 @@ mod common;
 #[cfg(test)]
 #[rustfmt::skip]
 mod simulation;
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod values;
 
 #[cfg(test)]
 mod tests {
@@ -890,6 +895,9 @@ mod tests {
         assert_eq!(call(&mut a, ask("replaced", json!({})))["kinds"], json!([]));
         until(|| call(&mut a, ask("unsent", json!({})))["count"] == 0);
 
+        if !server.has_clock() {
+            return;
+        }
         // A week later. The recovery key is the second proof for the next change.
         server.wait(8 * 86_400_000);
         let answer = change(&mut a, "new-recovery-key", json!({}));

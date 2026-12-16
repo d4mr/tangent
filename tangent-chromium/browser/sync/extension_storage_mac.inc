@@ -59,15 +59,18 @@ class SyncExtensionStorage final : public base::SupportsUserData::Data {
 
   void Apply(Profile* profile, NSDictionary* before, NSDictionary* action) {
     NSString* name = action[@"key"];
-    if (!Text(name) || !before[name] ||
-        ![data_[name] isEqual:before[name][@"values"]])
+    if (!Text(name) || !before[name])
+      return;
+    // Even if the rest comes too late. A removal from before something arrived
+    // must not count against that.
+    [removed_[name] removeObjectsInArray:before[name][@"removed"]];
+    if (![data_[name] isEqual:before[name][@"values"]])
       return;
     const auto* installed = Eligible(profile, name);
     if (!installed)
       return;
     auto extension = base::WrapRefCounted(installed);
     auto* storage = Storage::Get(profile);
-    [removed_[name] removeObjectsInArray:before[name][@"removed"]];
     NSDictionary* writes = action[@"set"];
     if (![writes isKindOfClass:NSDictionary.class])
       return;

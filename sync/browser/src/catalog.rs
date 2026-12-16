@@ -107,8 +107,8 @@ impl Catalog {
     pub fn open(engine: &mut Engine, version: &str) -> Result<Self, Error> {
         let device = engine.session().device.id.text();
         engine.db().execute_batch(
-            "CREATE TABLE IF NOT EXISTS browser_storage(
-                id BLOB PRIMARY KEY, digest BLOB NOT NULL
+            "CREATE TABLE IF NOT EXISTS browser_extensions(
+                profile TEXT, id TEXT, PRIMARY KEY(profile, id)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS browser_addresses(
                 profile TEXT PRIMARY KEY, number INTEGER NOT NULL
@@ -273,10 +273,10 @@ impl Catalog {
                     },
                 )?;
             }
-            if let Some(storage) = snapshot["extras"][id].get("storage")
+            if let Some(extras) = snapshot["extras"].get(id)
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
             {
-                crate::extension_storage::exchange(engine, id, &shared, storage, at, &mut actions)?;
+                crate::extension_storage::exchange(engine, id, &shared, extras, at, &mut actions)?;
             }
             if let Some(forms) = snapshot["forms"].get(id)
                 && let Some(shared) = bridge.shared(engine, "profile", id)?

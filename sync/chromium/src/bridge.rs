@@ -846,22 +846,33 @@ impl Bridge {
             // Without any record, not even a deletion, it's new to the account. The device couldn't read it any more before it was sent.
             let new = record.is_none() && !engine.must_read_everything(now)?;
             let last = row.as_ref().filter(|_| !new).and_then(|k| k.digest.as_deref());
-            let announced = last == Some(ANNOUNCED);
+            let place = [profile, part, &name].map(String::from);
+            let given = self.given.get(&place).and_then(|g| g.1.as_ref());
+            // The browser is still making it, and doesn't have all of it at once.
+            let unfinished = last == Some(ANNOUNCED) && (given.is_none() || matches!(part, "profile" | "space" | "extension"));
             let last: Option<Value> = last.and_then(|l| serde_json::from_slice(l.strip_prefix(&[PASSED]).unwrap_or(l)).ok());
-            let same = announced || last.as_ref().is_some_and(|l| !differs(l));
-            let record = record.and_then(|c| c.value);
-            let mut edit = if same {
-                json!({})
-            } else if whole(part) {
-                value.clone()
-            } else {
-                changed_fields(last.as_ref().filter(|_| record.is_some()), value)
+            let shown = unfinished || last.as_ref().is_some_and(|l| !differs(l));
+            // Only what is neither as it was nor as it was given is an edit. By now, the account may have something newer than what was given.
+            let old = || last.iter().chain(given);
+            let mut edit = match (whole(part), old().any(|o| !differs(o))) {
+                _ if unfinished => json!({}),
+                (true, false) => value.clone(),
+                (true, true) => json!({}),
+                (false, _) => old().fold(value.clone(), |edit, old| changed_fields(Some(old), &edit)),
             };
+            let same = edit == json!({});
+            if !shown {
+                self.given.remove(&place); // it has it, or the person chose something else
+            }
+            let record = record.and_then(|c| c.value);
+            if !same && !whole(part) && record.is_none() {
+                edit = value.clone(); // another device deleted the rest of it
+            }
             // If another device deleted it and nothing changed here, it stays deleted.
             if let Some(orders) = &orders && record.as_ref().map_or(!same, |r| r["order"] != orders[i]) {
                 edit["order"] = json!(orders[i]);
             }
-            if !same && record.as_ref().is_some_and(|r| !differs(r)) {
+            if !shown && record.as_ref().is_some_and(|r| !differs(r)) {
                 if row.is_some() && arrived.contains(&name) {
                     continue; // It has just been given this, and may not have stored it yet.
                 }
@@ -874,7 +885,7 @@ impl Bridge {
                     engine.arrive_again_one(&key(&name))?;
                 }
             }
-            if !same {
+            if !shown {
                 self.show(engine, profile, part, local, &name, Some(value.to_string().as_bytes()), 0, local, None)?;
             }
         }
@@ -901,6 +912,7 @@ impl Bridge {
         let shared = if profile.is_empty() { Some(String::new()) } else { self.shared(engine, "profile", profile)? };
         let Some((shared, gone)) = shared.zip(self.known(engine, profile, part, local)?.map(|k| k.name)) else { return Ok(()) };
         let key = Key::new(kind(part), &shared, &gone);
+        self.given.remove(&[profile, part, &gone].map(String::from));
         if engine.get(&key)?.is_none_or(|c| c.deleted) {
             return Ok(()); // another device did, and the browser has just followed
         }

@@ -86,7 +86,8 @@ pub fn exchange(
             && (now - RETENTION..=now).contains(&at)
             && Some(at) > there
         {
-            engine.edit(key, json!({"used":at}), now)?;
+            // Its 400 days count from when it was used, and so does which is later.
+            engine.edit(key, json!({"used":at}), at)?;
         } else if there > here {
             set[name] = json!(there);
         } else {

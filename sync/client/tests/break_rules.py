@@ -118,6 +118,7 @@ BRIDGE = "chromium/src/bridge.rs"
 MARKS = "browser/src/bookmarks.rs"
 ADDRESSES = "browser/src/addresses.rs"
 NATIVE = "browser/src/protected/native.rs"
+EXTENSIONS = "browser/src/extension_storage.rs"
 REFUSED = "bridge.refused(engine, profile, KIND, &refused)?;"
 BROWSERS = [
     ("a bookmark that the browser kept counts as stored", MARKS, REFUSED + "\n        self.positions = positions;", "self.positions = positions;"),
@@ -136,6 +137,13 @@ BROWSERS = [
     ("a password deleted elsewhere can't be saved again", NATIVE, "            } else if done {\n                receipts.forget(p.engine, &local)?;\n", "            } else if done {\n"),
     ("an IBAN deleted right after it arrived comes back", NATIVE, "added[local].as_str()", "None"),
     ("an address in a profile deleted elsewhere is dropped", "client/src/engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
+    ("what changed right after it arrived is put back", BRIDGE, "last == Some(ANNOUNCED) && (given.is_none()", "last == Some(ANNOUNCED) && (true || given.is_none()"),
+    ("a value that arrived late counts as an edit", BRIDGE, "last.iter().chain(given)", "last.iter().chain(None)"),
+    ("a value that was given once is never an edit again", BRIDGE, "                self.given.remove(&place); // it has it, or the person chose something else\n", ""),
+    ("what an extension changed right after it arrived is put back", EXTENSIONS, "(digest != seen && digest != given || record.is_none())", "(digest != seen && given.is_none() || record.is_none())"),
+    ("what sync wrote for an extension counts as an edit", EXTENSIONS, "(digest != seen && digest != given || record.is_none())", "(digest != seen || record.is_none())"),
+    ("what sync removed from an extension counts as removed there", EXTENSIONS, "known && digest != given && removed", "known && removed"),
+    ("a suggestion sent late hides a newer use", "browser/src/forms.rs", 'json!({"used":at}), at)?;', 'json!({"used":at}), now)?;'),
     ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
 ]
 

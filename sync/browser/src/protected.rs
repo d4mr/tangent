@@ -630,7 +630,7 @@ pub(crate) mod tests {
         for edit in records() {
             assert!(b.arrived(&[edit.kind.wire()], SHARED).unwrap().is_empty());
         }
-        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM native_receipts WHERE length(id) <> 16 OR length(seen) <> 16 OR length(given) <> 16 OR length(name) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
+        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM browser_receipts WHERE length(id) <> 16 OR length(seen) <> 16 OR length(given) <> 16 OR length(name) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
         assert_eq!(leaks, 0);
         actual["iban"]["rows"][local]["nickname"] = json!("Home");
         actual["password"]["rows"][LOGIN]["password"] = json!("sample-updated");

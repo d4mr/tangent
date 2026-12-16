@@ -3,7 +3,7 @@
 //! own mailbox and cannot consume a later account's input or publish into it.
 use super::*;
 use crate::Browser;
-use rusqlite::{OptionalExtension, params};
+use crate::receipts::{Receipt, Receipts};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tangent_sync::wire::Bytes;
@@ -106,71 +106,6 @@ impl Stores for Native {
     }
 }
 
-/// What's known about a record that this device has, by its local ID. Anything
-/// that is neither `seen` nor `given` is an edit. Names and values are only here
-/// as keyed digests.
-#[derive(Default)]
-struct Receipt {
-    /// Its ID in the account. It differs if the account already had the same card,
-    /// or if Chromium gave an IBAN another one.
-    name: String,
-    /// What it was when sync last looked.
-    seen: Option<[u8; 16]>,
-    /// What sync wrote since then. The browser may not have stored it.
-    given: Option<[u8; 16]>,
-}
-
-struct Receipts<'s>(Kind, &'s str);
-
-impl Receipts<'_> {
-    fn digest(&self, engine: &Engine, local: &str, v: &Value) -> [u8; 16] {
-        let parts = [self.0.wire(), local, &v.to_string()];
-        let key = Key::of("native-receipt", self.1, &parts);
-        key.id(&engine.session().master).0
-    }
-    fn get(&self, engine: &Engine, local: &str) -> Result<Option<Receipt>, Error> {
-        let id = self.digest(engine, local, &Value::Null);
-        let sql = "SELECT name, seen, given FROM native_receipts WHERE id = ?";
-        let row = engine.db().query_row(sql, [id], |r| {
-            Ok(Receipt {
-                name: r.get(0)?,
-                seen: r.get(1)?,
-                given: r.get(2)?,
-            })
-        });
-        Ok(row.optional()?)
-    }
-    fn put(&self, engine: &Engine, local: &str, receipt: &Receipt) -> Result<(), Error> {
-        // The name of a password says which one it is.
-        let name = if self.0 == Kind::Password { "" } else { &receipt.name };
-        engine.db().execute(
-            "INSERT OR REPLACE INTO native_receipts VALUES (?, ?, ?, ?)",
-            params![
-                self.digest(engine, local, &Value::Null),
-                name,
-                receipt.seen,
-                receipt.given
-            ],
-        )?;
-        Ok(())
-    }
-    fn seen(&self, engine: &Engine, local: &str, name: &str, v: &Value) -> Result<(), Error> {
-        let receipt = Receipt {
-            name: name.into(),
-            seen: Some(self.digest(engine, local, v)),
-            given: None,
-        };
-        self.put(engine, local, &receipt)
-    }
-    fn forget(&self, engine: &Engine, local: &str) -> Result<(), Error> {
-        let id = self.digest(engine, local, &Value::Null);
-        engine
-            .db()
-            .execute("DELETE FROM native_receipts WHERE id = ?", [id])?;
-        Ok(())
-    }
-}
-
 fn exchange_records(
     p: &mut Profile<'_>,
     kind: Kind,
@@ -178,12 +113,8 @@ fn exchange_records(
     effects: &mut Value,
 ) -> Result<(), Error> {
     let wire = kind.wire();
-    p.engine.db().execute_batch(
-        "CREATE TABLE IF NOT EXISTS native_receipts(
-        id BLOB PRIMARY KEY, name TEXT NOT NULL, seen BLOB, given BLOB
-    ) WITHOUT ROWID;",
-    )?;
-    let receipts = Receipts(kind, p.shared);
+    Receipts::prepare(p.engine)?;
+    let receipts = Receipts(wire, p.shared);
     // Only what was here before this device signed in is compared with the
     // account. The empty name's receipt says that this happened.
     let joined = receipts.get(p.engine, "")?.is_some();
@@ -234,7 +165,7 @@ fn exchange_records(
         let record = p.engine.get(&key)?;
         let same = record.as_ref().and_then(|r| r.value.as_ref()) == Some(v);
         if receipt.is_some() || joined || same {
-            let digest = Some(receipts.digest(p.engine, known_as, v));
+            let digest = Some(receipts.digest(p.engine, known_as, Some(v)));
             let Receipt { seen, given, .. } = receipt.unwrap_or_default();
             if !same && digest != seen && digest != given {
                 p.changed(Edit {
@@ -309,7 +240,7 @@ fn exchange_records(
         for (local, name, wanted, done) in writes {
             if let Some(v) = wanted {
                 let seen = receipts.get(p.engine, &local)?.and_then(|r| r.seen);
-                let given = Some(receipts.digest(p.engine, &local, &v));
+                let given = Some(receipts.digest(p.engine, &local, Some(&v)));
                 receipts.put(p.engine, &local, &Receipt { name, seen, given })?;
             } else if done {
                 receipts.forget(p.engine, &local)?;
