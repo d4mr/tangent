@@ -467,6 +467,50 @@ mod tests {
         assert_eq!(tag(Type::Forms, "q\na|b", &Message::default()), "autofill_entry|q|a%7Cb");
     }
 
+    #[test]
+    fn password_forms_dialogs_and_federation_keep_their_specifics() {
+        let t = Type::Passwords;
+        for (scheme, realm, provider) in [
+            (0, "http://a.example/", ""),
+            (1, "http://a.example/private", ""),
+            (2, "http://a.example/private", ""),
+            (0, "federation://a.example/id.example", "https://id.example"),
+        ] {
+            let mut login = message(&[(2, realm), (3, "http://a.example/login"), (6, "user"), (17, provider), (100, "future")]);
+            login.add(1, scheme);
+            if provider.is_empty() {
+                login.add(8, "secret");
+            }
+            let created = to_micros(1_765_843_200_123).unwrap() + 456;
+            login.add(11, created);
+            let mut notes = message(&[(99, "container")]);
+            let mut note = message(&[(1, ""), (2, "visible"), (99, "future note")]);
+            note.add(3, created);
+            note.add(4, true);
+            notes.add(1, note.clone());
+            notes.add(1, message(&[(1, "named"), (2, "second")]));
+            login.add(22, notes.clone());
+            let key = name(t, &login, "").unwrap();
+            let value = read(t, &login);
+            assert_eq!(value["note"], "visible");
+            let back = write(t, &key, &value).unwrap();
+            assert_eq!(back.number(1), Some(scheme));
+            assert_eq!(back.text(17), login.text(17));
+            assert_eq!(back.text(100), Some("future"));
+            assert_eq!(back.number(11), Some(created));
+            let restored = back.message(22).unwrap();
+            assert_eq!(restored.text(99), Some("container"));
+            let entries = restored.messages(1);
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].text(2), Some("visible"));
+            assert_eq!(entries[0].text(99), Some("future note"));
+            assert_eq!(entries[0].number(3), Some(created));
+            assert_eq!(entries[0].number(4), Some(1));
+            assert_eq!(entries[1].text(2), Some("second"));
+            assert_eq!(read(t, &back), value);
+        }
+    }
+
     fn password() -> Message {
         let mut m = message(&[(2, "https://a.example/"), (3, "https://a.example/login"), (5, "user"), (6, "ada"), (7, "pass"), (8, "secret")]);
         m.add(11, to_micros(1_765_843_200_123).unwrap());
