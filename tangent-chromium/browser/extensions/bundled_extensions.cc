@@ -3,37 +3,31 @@
 
 #include "tangent/browser/extensions/bundled_extensions.h"
 
-#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/apple/bundle_locations.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "base/version.h"
+#include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/extensions/extension_util.h"
-#include "chrome/browser/extensions/external_loader.h"
-#include "chrome/browser/extensions/external_provider_impl.h"
-#include "chrome/browser/extensions/external_provider_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "components/crx_file/id_util.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
-#include "content/public/browser/browser_thread.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
-#include "extensions/common/extension.h"
-#include "extensions/common/mojom/manifest.mojom-shared.h"
 
 namespace tangent {
 
@@ -41,13 +35,13 @@ namespace {
 
 constexpr char kManifestFilename[] = "manifest.json";
 
-bool IsSafeCrxFilename(std::string_view name) {
-  if (name.empty() || !name.ends_with(".crx")) {
+bool IsSafeRelativeSubdir(std::string_view name) {
+  if (name.empty()) {
     return false;
   }
   return name.find('/') == std::string_view::npos &&
          name.find('\\') == std::string_view::npos &&
-         name.find("..") == std::string_view::npos;
+         name.find("..") == std::string_view::npos && name != ".";
 }
 
 std::vector<BundledExtensionManifestEntry> ParseBundledManifest(
@@ -79,60 +73,33 @@ std::vector<BundledExtensionManifestEntry> ParseBundledManifest(
     }
     const std::string* id = dict->FindString("id");
     const std::string* version = dict->FindString("version");
-    const std::string* crx = dict->FindString("crx");
+    const std::string* subdir = dict->FindString("dir");
     const std::string* name = dict->FindString("name");
-    if (!id || !version || !crx) {
+    if (!id || !version || !subdir) {
       continue;
     }
-    if (!crx_file::id_util::IdIsValid(*id) || !base::Version(*version).IsValid() ||
-        !IsSafeCrxFilename(*crx)) {
+    if (!crx_file::id_util::IdIsValid(*id) ||
+        !base::Version(*version).IsValid() ||
+        !IsSafeRelativeSubdir(*subdir)) {
       LOG(WARNING) << "Tangent: ignoring invalid bundled extension entry: "
                    << *id;
       continue;
     }
-    const base::FilePath crx_path = dir.AppendASCII(*crx);
-    if (!base::PathExists(crx_path)) {
-      LOG(WARNING) << "Tangent: bundled CRX missing at " << crx_path;
+    const base::FilePath ext_dir = dir.AppendASCII(*subdir);
+    if (!base::PathExists(ext_dir.AppendASCII(kManifestFilename))) {
+      LOG(WARNING) << "Tangent: bundled extension directory missing manifest: "
+                   << ext_dir;
       continue;
     }
     BundledExtensionManifestEntry entry;
     entry.id = *id;
     entry.name = name ? *name : *id;
     entry.version = *version;
-    entry.crx_path = crx_path;
+    entry.extension_dir = ext_dir;
     entries.push_back(std::move(entry));
   }
   return entries;
 }
-
-class TangentBundledExtensionsLoader : public extensions::ExternalLoader {
- public:
-  TangentBundledExtensionsLoader() = default;
-  TangentBundledExtensionsLoader(const TangentBundledExtensionsLoader&) = delete;
-  TangentBundledExtensionsLoader& operator=(
-      const TangentBundledExtensionsLoader&) = delete;
-
- protected:
-  ~TangentBundledExtensionsLoader() override = default;
-
-  void StartLoading() override {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE,
-        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-        base::BindOnce([]() {
-          return LoadBundledExtensionsPrefsFromDir(ResolveBundledExtensionsDir());
-        }),
-        base::BindOnce(&TangentBundledExtensionsLoader::OnPrefsLoaded, this));
-  }
-
- private:
-  void OnPrefsLoaded(base::DictValue prefs) {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    LoadFinished(std::move(prefs));
-  }
-};
 
 }  // namespace
 
@@ -160,17 +127,12 @@ base::FilePath ResolveBundledExtensionsDir() {
   return base::FilePath();
 }
 
-base::DictValue LoadBundledExtensionsPrefsFromDir(const base::FilePath& dir) {
-  base::DictValue prefs;
-  for (const BundledExtensionManifestEntry& entry : ParseBundledManifest(dir)) {
-    base::DictValue ext_dict;
-    ext_dict.Set(extensions::ExternalProviderImpl::kExternalCrx,
-                 entry.crx_path.AsUTF8Unsafe());
-    ext_dict.Set(extensions::ExternalProviderImpl::kExternalVersion,
-                 entry.version);
-    prefs.Set(entry.id, std::move(ext_dict));
+base::FilePath ResolveBundledUBlockOriginDir() {
+  auto entry = FindBundledUBlockOriginInDir(ResolveBundledExtensionsDir());
+  if (!entry.has_value()) {
+    return base::FilePath();
   }
-  return prefs;
+  return entry->extension_dir;
 }
 
 std::optional<BundledExtensionManifestEntry> FindBundledUBlockOriginInDir(
@@ -181,23 +143,6 @@ std::optional<BundledExtensionManifestEntry> FindBundledUBlockOriginInDir(
     }
   }
   return std::nullopt;
-}
-
-void AddBundledExtensionProviders(
-    extensions::ExternalProviderInterface::VisitorInterface* service,
-    Profile* profile,
-    extensions::ProviderCollection* provider_list) {
-  if (!service || !profile || !provider_list || profile->IsOffTheRecord()) {
-    return;
-  }
-  auto provider = std::make_unique<extensions::ExternalProviderImpl>(
-      service, base::MakeRefCounted<TangentBundledExtensionsLoader>(), profile,
-      extensions::mojom::ManifestLocation::kExternalPref,
-      extensions::mojom::ManifestLocation::kInvalidLocation,
-      extensions::Extension::WAS_INSTALLED_BY_DEFAULT);
-  provider->set_auto_acknowledge(true);
-  provider->set_install_immediately(true);
-  provider_list->push_back(std::move(provider));
 }
 
 void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile) {
@@ -256,16 +201,17 @@ bool ReinstallBundledUBlockOrigin(Profile* profile) {
   if (!profile || profile->IsOffTheRecord()) {
     return false;
   }
-  if (!FindBundledUBlockOriginInDir(ResolveBundledExtensionsDir()).has_value()) {
-    return false;
-  }
   if (extensions::ExtensionPrefs* ext_prefs =
           extensions::ExtensionPrefs::Get(profile)) {
     ext_prefs->ClearExternalExtensionUninstalled(kUBlockOriginExtensionId);
   }
-  if (extensions::ExternalProviderManager* manager =
-          extensions::ExternalProviderManager::Get(profile)) {
-    manager->ReinstallProviderExtensions();
+  extensions::ComponentLoader* loader = extensions::ComponentLoader::Get(profile);
+  if (loader && !loader->Exists(kUBlockOriginExtensionId)) {
+    loader->AddUBlock();
+  }
+  if (extensions::ExtensionRegistrar* registrar =
+          extensions::ExtensionRegistrar::Get(profile)) {
+    registrar->EnableExtension(kUBlockOriginExtensionId);
     return true;
   }
   return false;

@@ -2,33 +2,71 @@
 # Use of this source code is governed by the MIT license in the LICENSE file.
 
 if (is_mac) {
-  action("stage_ublock_origin_crx") {
+  _ublock_crx =
+      "//tangent/packaging/extensions/ublock-origin/uBlock0_1.77.4.chromium.crx"
+  _ublock_listing = exec_script(
+      "//tangent/packaging/list-bundled-ublock-files.py",
+      [ rebase_path(_ublock_crx, root_build_dir) ],
+      "json",
+      [ _ublock_crx ])
+
+  action("stage_ublock_origin") {
     script = "//tangent/packaging/stage-bundled-extensions.py"
     inputs = [
       "//tangent/packaging/extensions/ublock-origin/manifest.json",
-      "//tangent/packaging/extensions/ublock-origin/uBlock0_1.77.4.chromium.crx",
+      _ublock_crx,
+      "//tangent/packaging/extensions/ublock-origin/overlay/vapi-background-dns.js",
     ]
-    outputs = [
-      "$root_out_dir/bundled_extensions/fkgkibajhfbepljeaefdnfnegdcjomkh.crx",
-      "$root_out_dir/bundled_extensions/manifest.json",
-    ]
+    outputs = [ "$root_out_dir/bundled_extensions/manifest.json" ]
+    foreach(_rel, _ublock_listing.files) {
+      outputs += [ "$root_out_dir/bundled_extensions/ublock-origin/${_rel}" ]
+    }
     args = [
       "--manifest",
       rebase_path(inputs[0], root_build_dir),
       "--crx",
       rebase_path(inputs[1], root_build_dir),
+      "--overlay-dir",
+      rebase_path("//tangent/packaging/extensions/ublock-origin/overlay",
+                  root_build_dir),
       "--output-dir",
       rebase_path("$root_out_dir/bundled_extensions", root_build_dir),
     ]
   }
 
-  bundle_data("bundled_extensions_bundle_data") {
-    sources = [
-      "$root_out_dir/bundled_extensions/fkgkibajhfbepljeaefdnfnegdcjomkh.crx",
-      "$root_out_dir/bundled_extensions/manifest.json",
+  # Compatibility alias for test targets referencing `:stage_ublock_origin_crx`.
+  group("stage_ublock_origin_crx") {
+    public_deps = [ ":stage_ublock_origin" ]
+  }
+
+  bundle_data("bundled_extensions_manifest_bundle_data") {
+    sources = [ "$root_out_dir/bundled_extensions/manifest.json" ]
+    outputs = [
+      "{{bundle_contents_dir}}/Resources/BundledExtensions/{{source_file_part}}",
     ]
-    outputs = [ "{{bundle_contents_dir}}/Resources/BundledExtensions/{{source_file_part}}" ]
-    public_deps = [ ":stage_ublock_origin_crx" ]
+    public_deps = [ ":stage_ublock_origin" ]
+  }
+
+  _ublock_bundle_targets = [ ":bundled_extensions_manifest_bundle_data" ]
+  foreach(_group, _ublock_listing.groups) {
+    _target = "bundled_ublock_${_group.id}_bundle_data"
+    bundle_data(_target) {
+      sources = []
+      foreach(_rel, _group.files) {
+        sources += [ "$root_out_dir/bundled_extensions/ublock-origin/${_rel}" ]
+      }
+      if (_group.subdir == "") {
+        outputs = [ "{{bundle_contents_dir}}/Resources/BundledExtensions/ublock-origin/{{source_file_part}}" ]
+      } else {
+        outputs = [ "{{bundle_contents_dir}}/Resources/BundledExtensions/ublock-origin/${_group.subdir}/{{source_file_part}}" ]
+      }
+      public_deps = [ ":stage_ublock_origin" ]
+    }
+    _ublock_bundle_targets += [ ":${_target}" ]
+  }
+
+  group("bundled_extensions_bundle_data") {
+    public_deps = _ublock_bundle_targets
   }
 }
 

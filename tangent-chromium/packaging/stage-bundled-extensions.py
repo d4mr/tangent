@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
-"""Verify and atomically stage bundled CRX3 extensions into the build output.
+"""Verify and stage bundled uBlock Origin as a component extension directory.
 
-Checks the pinned manifest against the actual CRX3 archive before staging:
+Checks the pinned manifest against the actual CRX3 archive before unpacking:
 - SHA-256 digest matches the pinned digest.
-- CRX3 header magic (`Cr24`, version 3) and embedded `crx_id` match the pinned
-  32-character extension ID.
+- CRX3 header magic (`Cr24`, version 3), embedded `crx_id`, and RSA/ECDSA
+  public key all derive the exact pinned 32-character extension ID.
 - Embedded `manifest.json` matches the pinned `version` and `manifest_version`
   (ensuring we never accidentally ship a wrong build or MV3 variant).
+
+Then unpacks into `<output_dir>/ublock-origin/` and applies Tangent's minimal
+Chromium integration hooks:
+- Injects `"key"` (exact CRX3 public key), `"dns"` permission, and
+  `'wasm-unsafe-eval'` CSP into `manifest.json` (removing `"update_url"`).
+- Installs `js/vapi-background-dns.js` and wires it into
+  `js/vapi-background-ext.js` for CNAME uncloaking, pre-request IP matching,
+  and true startup network suspension.
+- Wires Blink's native `window.__tangentObserveSelectorTokens` into
+  `js/contentscript.js` (`vAPI.domSurveyor`) with automatic fallback to
+  `MutationObserver`.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import shutil
 import struct
 import sys
 import zipfile
@@ -25,6 +36,85 @@ import zipfile
 
 class BundledExtensionError(RuntimeError):
     pass
+
+
+VAPI_EXT_IMPORT_ANCHOR = "/******************************************************************************/\n"
+VAPI_EXT_DNS_HOOK = """
+/******************************************************************************/
+
+// Tangent: enable CNAME uncloaking, pre-request IP resolution, and startup
+// request suspension when browser.dns.resolve and Promise-returning blocking
+// webRequest listeners are exposed by the browser.
+if (
+    typeof browser.dns?.resolve === 'function' &&
+    browser.webRequest?.onBeforeRequest?.supportsBlockingPromises === true
+) {
+    vAPI.Net = enableChromiumDNS(vAPI.Net);
+}
+"""
+
+CONTENTSCRIPT_SURVEYOR_START_OLD = """        addPendingList(qsa(document, '[id],[class]'));
+        if ( hasPendingNodes() ) {
+            surveyTimer.start();
+        }
+        domObserver = new MutationObserver(onDomChanged);
+        domObserver.observe(document, {
+            attributeFilter: [ 'class', 'id' ],
+            attributes: true,
+            childList: true,
+            subtree: true
+        });"""
+
+CONTENTSCRIPT_SURVEYOR_START_NEW = """        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {
+            self.__tangentObserveSelectorTokens((ids, classes) => {
+                if ( stopped ) { return false; }
+                domChanged = true;
+                let added = false;
+                for ( let i = 0; i < ids.length; i++ ) {
+                    const hash = hashFromStr(0x23 /* '#' */, ids[i]);
+                    if ( queriedHashes.has(hash) ) { continue; }
+                    queriedHashes.add(hash);
+                    newHashes.add(hash);
+                    added = true;
+                }
+                for ( let i = 0; i < classes.length; i++ ) {
+                    const hash = hashFromStr(0x2E /* '.' */, classes[i]);
+                    if ( queriedHashes.has(hash) ) { continue; }
+                    queriedHashes.add(hash);
+                    newHashes.add(hash);
+                    added = true;
+                }
+                if ( added || hasPendingNodes() ) {
+                    surveyTimer.start();
+                }
+                return true;
+            });
+            return;
+        }
+        addPendingList(qsa(document, '[id],[class]'));
+        if ( hasPendingNodes() ) {
+            surveyTimer.start();
+        }
+        domObserver = new MutationObserver(onDomChanged);
+        domObserver.observe(document, {
+            attributeFilter: [ 'class', 'id' ],
+            attributes: true,
+            childList: true,
+            subtree: true
+        });"""
+
+CONTENTSCRIPT_SURVEYOR_STOP_OLD = """        if ( domObserver ) {
+            domObserver.disconnect();
+            domObserver = undefined;
+        }"""
+
+CONTENTSCRIPT_SURVEYOR_STOP_NEW = """        if ( typeof self.__tangentObserveSelectorTokens === 'function' ) {
+            self.__tangentObserveSelectorTokens(null);
+        }
+        if ( domObserver ) {
+            domObserver.disconnect();
+            domObserver = undefined;
+        }"""
 
 
 def _read_varint(buf: bytes, offset: int) -> tuple[int, int]:
@@ -66,8 +156,15 @@ def _parse_protobuf_fields(buf: bytes) -> list[tuple[int, int | bytes]]:
     return fields
 
 
-def parse_crx3(data: bytes) -> tuple[str, dict]:
-    """Return `(extension_id, embedded_manifest_dict)` for a CRX3 payload."""
+def _id_from_bytes16(raw: bytes) -> str:
+    return "".join(
+        chr(ord("a") + (b >> 4)) + chr(ord("a") + (b & 0x0F))
+        for b in raw
+    )
+
+
+def parse_crx3(data: bytes) -> tuple[str, bytes | None, int, dict]:
+    """Return `(extension_id, public_key_der, zip_start, embedded_manifest_dict)`."""
     if len(data) < 12:
         raise BundledExtensionError("CRX file is smaller than 12-byte header")
     magic, version, header_len = struct.unpack("<4sII", data[:12])
@@ -80,19 +177,30 @@ def parse_crx3(data: bytes) -> tuple[str, dict]:
         raise BundledExtensionError("CRX3 header extends past end of file")
 
     crx_id: str | None = None
+    public_keys: list[bytes] = []
     header = data[12:zip_start]
     for field_num, field_val in _parse_protobuf_fields(header):
         # CrxFileHeader.signed_header_data = 10000; SignedData.crx_id = 1.
         if field_num == 10000 and isinstance(field_val, bytes):
             for sub_num, sub_val in _parse_protobuf_fields(field_val):
                 if sub_num == 1 and isinstance(sub_val, bytes) and len(sub_val) == 16:
-                    crx_id = "".join(
-                        chr(ord("a") + (b >> 4)) + chr(ord("a") + (b & 0x0F))
-                        for b in sub_val
-                    )
+                    crx_id = _id_from_bytes16(sub_val)
                     break
+        # AsymmetricKeyProof (2 = sha256_with_rsa, 3 = sha256_with_ecdsa), field 1 = public_key.
+        elif field_num in (2, 3) and isinstance(field_val, bytes):
+            for sub_num, sub_val in _parse_protobuf_fields(field_val):
+                if sub_num == 1 and isinstance(sub_val, bytes) and sub_val:
+                    public_keys.append(sub_val)
+                    break
+
     if not crx_id:
         raise BundledExtensionError("CRX3 signed_header_data missing 16-byte crx_id")
+
+    matched_key: bytes | None = None
+    for pubkey in public_keys:
+        if _id_from_bytes16(hashlib.sha256(pubkey).digest()[:16]) == crx_id:
+            matched_key = pubkey
+            break
 
     try:
         with zipfile.ZipFile(io.BytesIO(data[zip_start:])) as zf:
@@ -102,7 +210,7 @@ def parse_crx3(data: bytes) -> tuple[str, dict]:
 
     if not isinstance(manifest, dict):
         raise BundledExtensionError("embedded manifest.json is not a JSON object")
-    return crx_id, manifest
+    return crx_id, matched_key, zip_start, manifest
 
 
 def verify_bundled_extension(manifest_path: Path, crx_path: Path) -> dict:
@@ -125,7 +233,7 @@ def verify_bundled_extension(manifest_path: Path, crx_path: Path) -> dict:
             f"{crx_path}: SHA-256 mismatch (got {actual_sha256}, expected {expected_sha256})"
         )
 
-    actual_id, embedded_manifest = parse_crx3(data)
+    actual_id, matched_key, zip_start, embedded_manifest = parse_crx3(data)
     if actual_id != meta["id"]:
         raise BundledExtensionError(
             f"{crx_path}: CRX3 extension ID mismatch (got {actual_id!r}, expected {meta['id']!r})"
@@ -148,7 +256,8 @@ def verify_bundled_extension(manifest_path: Path, crx_path: Path) -> dict:
         "name": str(meta.get("name") or embedded_manifest.get("name") or actual_id),
         "version": actual_version,
         "manifest_version": actual_mv,
-        "crx_filename": f"{actual_id}.crx",
+        "public_key_b64": base64.b64encode(matched_key).decode("ascii") if matched_key else None,
+        "zip_start": zip_start,
         "sha256": actual_sha256,
     }
 
@@ -164,22 +273,107 @@ def _atomic_write_bytes(target: Path, payload: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def stage_bundled_extension(manifest_path: Path, crx_path: Path, output_dir: Path) -> dict:
+def _patch_manifest(raw: bytes, public_key_b64: str) -> bytes:
+    manifest = json.loads(raw.decode("utf-8"))
+    manifest["key"] = public_key_b64
+    manifest.pop("update_url", None)
+
+    permissions = manifest.get("permissions", [])
+    if not isinstance(permissions, list):
+        raise BundledExtensionError("embedded manifest.json permissions is not a list")
+    if "dns" not in permissions:
+        permissions.append("dns")
+    manifest["permissions"] = permissions
+
+    csp = manifest.get("content_security_policy", "")
+    if isinstance(csp, str) and "'wasm-unsafe-eval'" not in csp:
+        if "script-src 'self'" in csp:
+            manifest["content_security_policy"] = csp.replace(
+                "script-src 'self'",
+                "script-src 'self' 'wasm-unsafe-eval'",
+                1,
+            )
+
+    return (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _patch_vapi_background_ext(raw: bytes) -> bytes:
+    text = raw.decode("utf-8")
+    if "enableChromiumDNS" in text:
+        return raw
+    if VAPI_EXT_IMPORT_ANCHOR not in text:
+        raise BundledExtensionError("vapi-background-ext.js missing expected header anchor")
+    text = text.replace(
+        VAPI_EXT_IMPORT_ANCHOR,
+        "import { enableChromiumDNS } from './vapi-background-dns.js';\n\n"
+        + VAPI_EXT_IMPORT_ANCHOR,
+        1,
+    )
+    text = text.rstrip() + "\n" + VAPI_EXT_DNS_HOOK
+    return text.encode("utf-8")
+
+
+def _patch_contentscript(raw: bytes) -> bytes:
+    text = raw.decode("utf-8")
+    if "__tangentObserveSelectorTokens" in text:
+        return raw
+    if text.count(CONTENTSCRIPT_SURVEYOR_START_OLD) != 1:
+        raise BundledExtensionError(
+            "contentscript.js missing unique domSurveyor start anchor"
+        )
+    if text.count(CONTENTSCRIPT_SURVEYOR_STOP_OLD) != 1:
+        raise BundledExtensionError(
+            "contentscript.js missing unique domSurveyor stop anchor"
+        )
+    text = text.replace(
+        CONTENTSCRIPT_SURVEYOR_START_OLD, CONTENTSCRIPT_SURVEYOR_START_NEW, 1
+    )
+    text = text.replace(
+        CONTENTSCRIPT_SURVEYOR_STOP_OLD, CONTENTSCRIPT_SURVEYOR_STOP_NEW, 1
+    )
+    return text.encode("utf-8")
+
+
+def stage_bundled_extension(
+    manifest_path: Path,
+    crx_path: Path,
+    output_dir: Path,
+    overlay_dir: Path | None = None,
+) -> dict:
     verified = verify_bundled_extension(manifest_path, crx_path)
+    if not verified["public_key_b64"]:
+        raise BundledExtensionError(
+            f"{crx_path}: CRX3 header missing public key matching extension ID {verified['id']}"
+        )
+
+    if overlay_dir is None:
+        overlay_dir = manifest_path.parent / "overlay"
+    dns_overlay = overlay_dir / "vapi-background-dns.js"
+    if not dns_overlay.is_file():
+        raise BundledExtensionError(f"missing uBlock DNS overlay: {dns_overlay}")
+
     output_dir = output_dir.absolute()
-    output_dir.mkdir(parents=True, exist_ok=True)
+    ext_dir = output_dir / "ublock-origin"
+    ext_dir.mkdir(parents=True, exist_ok=True)
 
-    staged_crx = output_dir / verified["crx_filename"]
-    tmp_crx = staged_crx.with_name(f"{staged_crx.name}.tmp.{os.getpid()}")
-    try:
-        shutil.copy2(crx_path, tmp_crx)
-        tmp_crx.chmod(0o644)
-        tmp_crx.replace(staged_crx)
-    finally:
-        tmp_crx.unlink(missing_ok=True)
+    data = crx_path.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(data[verified["zip_start"] :])) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = info.filename
+            if rel.startswith("/") or ".." in Path(rel).parts:
+                raise BundledExtensionError(f"unsafe archive member path: {rel}")
+            payload = zf.read(info)
+            if rel == "manifest.json":
+                payload = _patch_manifest(payload, verified["public_key_b64"])
+            elif rel == "js/vapi-background-ext.js":
+                payload = _patch_vapi_background_ext(payload)
+            elif rel == "js/contentscript.js":
+                payload = _patch_contentscript(payload)
+            _atomic_write_bytes(ext_dir / rel, payload)
 
-    if hashlib.sha256(staged_crx.read_bytes()).hexdigest() != verified["sha256"]:
-        raise BundledExtensionError(f"staged CRX verification failed: {staged_crx}")
+    _atomic_write_bytes(ext_dir / "js/vapi-background-dns.js", dns_overlay.read_bytes())
 
     runtime_manifest = {
         "extensions": [
@@ -187,7 +381,7 @@ def stage_bundled_extension(manifest_path: Path, crx_path: Path, output_dir: Pat
                 "id": verified["id"],
                 "name": verified["name"],
                 "version": verified["version"],
-                "crx": verified["crx_filename"],
+                "dir": "ublock-origin",
                 "sha256": verified["sha256"],
             }
         ]
@@ -203,10 +397,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--crx", type=Path, required=True)
+    parser.add_argument("--overlay-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
-        stage_bundled_extension(args.manifest, args.crx, args.output_dir)
+        stage_bundled_extension(
+            args.manifest, args.crx, args.output_dir, args.overlay_dir
+        )
     except BundledExtensionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

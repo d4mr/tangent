@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -55,7 +56,7 @@ def _make_fake_crx3(ext_id: str, manifest: dict) -> bytes:
 
 
 class StageBundledExtensionsTest(unittest.TestCase):
-    def test_checked_in_ublock_origin_crx_verifies_and_stages(self):
+    def test_checked_in_ublock_origin_crx_verifies_and_stages_component(self):
         ubo_dir = PACKAGING_DIR / "extensions" / "ublock-origin"
         manifest_path = ubo_dir / "manifest.json"
         meta = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -66,11 +67,32 @@ class StageBundledExtensionsTest(unittest.TestCase):
             verified = MOD.stage_bundled_extension(manifest_path, crx_path, out_dir)
             self.assertEqual(verified["id"], "fkgkibajhfbepljeaefdnfnegdcjomkh")
             self.assertEqual(verified["manifest_version"], 2)
-            self.assertTrue((out_dir / f"{verified['id']}.crx").is_file())
+            self.assertIsNotNone(verified["public_key_b64"])
+
+            ext_dir = out_dir / "ublock-origin"
+            staged_manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(staged_manifest["manifest_version"], 2)
+            self.assertEqual(staged_manifest["key"], verified["public_key_b64"])
+            # Confirm the embedded public key derives the exact pinned extension ID.
+            pubkey = base64.b64decode(staged_manifest["key"])
+            derived = MOD._id_from_bytes16(hashlib.sha256(pubkey).digest()[:16])
+            self.assertEqual(derived, verified["id"])
+            self.assertIn("dns", staged_manifest["permissions"])
+            self.assertIn("'wasm-unsafe-eval'", staged_manifest["content_security_policy"])
+            self.assertNotIn("update_url", staged_manifest)
+
+            self.assertTrue((ext_dir / "js/vapi-background-dns.js").is_file())
+            vapi_ext = (ext_dir / "js/vapi-background-ext.js").read_text(encoding="utf-8")
+            self.assertIn("enableChromiumDNS", vapi_ext)
+            self.assertIn("supportsBlockingPromises", vapi_ext)
+
+            cs = (ext_dir / "js/contentscript.js").read_text(encoding="utf-8")
+            self.assertIn("__tangentObserveSelectorTokens", cs)
+
             runtime = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(runtime["extensions"]), 1)
             self.assertEqual(runtime["extensions"][0]["id"], verified["id"])
-            self.assertEqual(runtime["extensions"][0]["version"], verified["version"])
+            self.assertEqual(runtime["extensions"][0]["dir"], "ublock-origin")
 
     def test_rejects_digest_id_version_and_manifest_version_mismatches(self):
         ext_id = "a" * 32

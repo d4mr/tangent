@@ -15,5 +15,6 @@
   "build.patch": "Register the browser, bridge and test targets.",
   "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
   "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",
-  "sync.patch": "Disable Chromium Sync and its network endpoints, including command-line overrides."
+  "sync.patch": "Disable Chromium Sync and its network endpoints, including command-line overrides.",
+  "ublock.patch": "Enable CNAME uncloaking, async blocking webRequest, Blink selector tokens, and component loading for bundled uBlock Origin."
 }

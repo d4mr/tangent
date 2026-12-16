@@ -909,32 +909,6 @@ index 0317b1e..57cf6db 100644
  
    std::vector<GURL> overrides =
        GetOverridesForChromeURL(*url, browser_context, /*get_all=*/false);
-diff --git a/chrome/browser/extensions/external_provider_impl.cc b/chrome/browser/extensions/external_provider_impl.cc
-index 0000000..1111111
---- a/chrome/browser/extensions/external_provider_impl.cc
-+++ b/chrome/browser/extensions/external_provider_impl.cc
-@@ -94,6 +94,10 @@
- #include "chrome/browser/extensions/external_registry_loader_win.h"
- #endif
- 
-+#if BUILDFLAG(IS_MAC)
-+#include "tangent/browser/extensions/bundled_extensions.h"
-+#endif
-+
- static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
- 
- using content::BrowserThread;
-@@ -935,6 +939,10 @@ void ExternalProviderImpl::CreateExternalProviders(
-       ManifestLocation::kInternal,
-       Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
- #endif
-+
-+#if BUILDFLAG(IS_MAC)
-+  tangent::AddBundledExtensionProviders(service, profile, provider_list);
-+#endif
- 
-   std::unique_ptr<ExternalProviderImpl> drive_migration_provider(
-       new ExternalProviderImpl(
 diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
 index 2a234bf..a72d2f2 100644
 --- a/chrome/browser/extensions/open_tab_helper.cc
@@ -1466,7 +1440,7 @@ index e0ecb9f..fff7f63 100644
    ExtensionKeybindingRegistryViews(const ExtensionKeybindingRegistryViews&) =
        delete;
 diff --git a/extensions/browser/api/web_request/extension_web_request_event_router.cc b/extensions/browser/api/web_request/extension_web_request_event_router.cc
-index 4cddbf9..1f6f152 100644
+index 4cddbf9..24a7cb7 100644
 --- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
 +++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
 @@ -1889,7 +1889,7 @@ int WebRequestEventRouter::DispatchEventToTargets(
@@ -1478,7 +1452,27 @@ index 4cddbf9..1f6f152 100644
      payload.Set(kContextDispatchInstanceIdKey, key.web_view_instance_id);
      payload.Set(kContextDispatchAwaitResponseKey, await_response);
      args->data.Append(std::move(payload));
-@@ -3114,11 +3114,11 @@ bool WebRequestEventRouter::ListenerMatchesRequest(
+@@ -2973,6 +2973,19 @@ WebRequestEventRouter::GetOrAddBlockedRequest(
+   return it->second;
+ }
+ 
++std::optional<net::NetworkAnonymizationKey>
++WebRequestEventRouter::GetNetworkAnonymizationKeyForRequest(
++    content::BrowserContext* browser_context,
++    uint64_t request_id) const {
++  auto it = blocked_requests_.find(request_id);
++  if (it == blocked_requests_.end() ||
++      it->second.browser_context != browser_context || !it->second.request ||
++      it->second.request->network_anonymization_key.IsEmpty()) {
++    return std::nullopt;
++  }
++  return it->second.request->network_anonymization_key;
++}
++
+ WebRequestEventRouter::BlockedRequest* WebRequestEventRouter::GetBlockedRequest(
+     uint64_t id) {
+   auto it = blocked_requests_.find(id);
+@@ -3114,11 +3127,11 @@ bool WebRequestEventRouter::ListenerMatchesRequest(
    // Check if the tab id and window id match, if they were set in the
    // listener params.
    if (listener.filter.tab_id != -1 &&
@@ -1506,7 +1500,7 @@ index 748fd88..6651d25 100644
    dict_.Set(keys::kParentFrameIdKey, request.frame_data.parent_frame_id);
    if (request.frame_data.document_id) {
 diff --git a/extensions/browser/api/web_request/web_request_info.cc b/extensions/browser/api/web_request/web_request_info.cc
-index fa2ae30..a3c8a0d 100644
+index fa2ae30..95e4f42 100644
 --- a/extensions/browser/api/web_request/web_request_info.cc
 +++ b/extensions/browser/api/web_request/web_request_info.cc
 @@ -21,6 +21,7 @@
@@ -1532,7 +1526,7 @@ index fa2ae30..a3c8a0d 100644
  WebRequestInfoInitParams::WebRequestInfoInitParams() = default;
  
  WebRequestInfoInitParams::WebRequestInfoInitParams(
-@@ -272,6 +281,17 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+@@ -272,6 +281,28 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
    DCHECK_EQ(is_navigation_request, this->navigation_id.has_value());
  
    InitializeWebViewAndFrameData(navigation_ui_data.get());
@@ -1547,23 +1541,43 @@ index fa2ae30..a3c8a0d 100644
 +      g_event_id_resolver(contents, &event_ids->tab_id, &event_ids->window_id);
 +    }
 +  }
++
++  if (request.trusted_params.has_value()) {
++    network_anonymization_key =
++        request.trusted_params->isolation_info.network_anonymization_key();
++  }
++  if (network_anonymization_key.IsEmpty()) {
++    if (auto* rfh = content::RenderFrameHost::FromID(global_id)) {
++      network_anonymization_key =
++          rfh->GetIsolationInfoForSubresources().network_anonymization_key();
++    }
++  }
  
    // Determine whether this request is for privileged content (see //chrome's
    // PrivilegedWebContents), so that it can be hidden from the webRequest and
-@@ -361,6 +381,8 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
+@@ -361,6 +392,9 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
        is_navigation_request(params.is_navigation_request),
        initiator(std::move(params.initiator)),
        frame_data(std::move(params.frame_data)),
 +      event_ids(params.event_ids.value_or(
 +          WebRequestEventIds{frame_data.tab_id, frame_data.window_id})),
++      network_anonymization_key(std::move(params.network_anonymization_key)),
        web_request_type(params.web_request_type),
        is_async(params.is_async),
        extra_request_headers(std::move(params.extra_request_headers)),
 diff --git a/extensions/browser/api/web_request/web_request_info.h b/extensions/browser/api/web_request/web_request_info.h
-index 9e7cd68..b066e5e 100644
+index 9e7cd68..31bffd8 100644
 --- a/extensions/browser/api/web_request/web_request_info.h
 +++ b/extensions/browser/api/web_request/web_request_info.h
-@@ -32,12 +32,25 @@
+@@ -22,6 +22,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/api/web_request/web_request_resource_type.h"
+ #include "ipc/constants.mojom-forward.h"
++#include "net/base/network_anonymization_key.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/ssl/ssl_info.h"
+@@ -32,12 +33,26 @@
  
  static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
  
@@ -1585,16 +1599,20 @@ index 9e7cd68..b066e5e 100644
 +  using EventIdResolver = void (*)(content::WebContents*, int*, int*);
 +  static void SetEventIdResolver(EventIdResolver resolver);
 +  std::optional<WebRequestEventIds> event_ids;
++  net::NetworkAnonymizationKey network_anonymization_key;
 +
    WebRequestInfoInitParams();
  
    // Initializes a WebRequestInfoInitParams from information provided over a
-@@ -146,6 +159,9 @@ struct WebRequestInfo {
+@@ -146,6 +161,12 @@ struct WebRequestInfo {
    // initiate this request.
    ExtensionApiFrameIdMap::FrameData frame_data;
  
 +  // For event serialization and filters only. Permissions use frame_data.
 +  const WebRequestEventIds event_ids;
++
++  // Partition key used for request-scoped DNS resolution (e.g. CNAME uncloaking).
++  const net::NetworkAnonymizationKey network_anonymization_key;
 +
    // The resource type being requested.
    const WebRequestResourceType web_request_type = WebRequestResourceType::OTHER;

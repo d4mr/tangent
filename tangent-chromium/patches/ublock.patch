@@ -1,0 +1,814 @@
+diff --git a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+index 7206712..dc0e840 100644
+--- a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
++++ b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+@@ -48,6 +48,7 @@ bool IsComponentExtensionAllowlisted(const std::string& extension_id) {
+       extension_misc::kNewTabPageExtensionId,
+ #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
+       extension_misc::kPdfExtensionId,
++      extension_misc::kTangentUBlockOriginExtensionId,
+ #if BUILDFLAG(IS_CHROMEOS)
+       extension_misc::kAssessmentAssistantExtensionId,
+       extension_misc::kAccessibilityCommonExtensionId,
+diff --git a/chrome/browser/extensions/component_loader.cc b/chrome/browser/extensions/component_loader.cc
+index 348e6c2..cef02f2 100644
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -93,6 +93,10 @@
+ #include "chrome/browser/pdf/pdf_extension_util.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "tangent/browser/extensions/bundled_extensions.h"
++#endif
++
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ #include "chrome/browser/defaults.h"
+ #endif
+@@ -756,6 +760,68 @@ void ComponentLoader::AddDefaultComponentExtensionsForKioskMode(
+ #endif
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++namespace {
++
++std::pair<base::FilePath, std::optional<base::DictValue>>
++LoadBundledUBlockManifestOnFileThread() {
++  base::FilePath root_dir = tangent::ResolveBundledUBlockOriginDir();
++  if (root_dir.empty()) {
++    return {base::FilePath(), std::nullopt};
++  }
++  std::string error;
++  std::optional<base::DictValue> manifest = file_util::LoadManifest(
++      root_dir, extensions::kManifestFilename, &error);
++  if (!manifest) {
++    LOG(ERROR) << "Tangent: failed to load bundled uBlock Origin manifest from "
++               << root_dir << ": " << error;
++    return {base::FilePath(), std::nullopt};
++  }
++  if (!extension_l10n_util::LocalizeExtension(
++          root_dir, &manifest.value(),
++          extension_l10n_util::GzippedMessagesPermission::kAllowForTrustedSource,
++          &error)) {
++    LOG(WARNING) << "Tangent: failed to localize bundled uBlock Origin: "
++                 << error;
++  }
++  return {std::move(root_dir), std::move(manifest)};
++}
++
++}  // namespace
++
++void ComponentLoader::AddUBlock() {
++  if (Exists(extension_misc::kTangentUBlockOriginExtensionId) ||
++      IsPendingAdd(extension_misc::kTangentUBlockOriginExtensionId)) {
++    return;
++  }
++  pending_extension_ids_.emplace(
++      extension_misc::kTangentUBlockOriginExtensionId);
++  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&LoadBundledUBlockManifestOnFileThread),
++      base::BindOnce(&ComponentLoader::FinishAddUBlock,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void ComponentLoader::FinishAddUBlock(
++    std::pair<base::FilePath, std::optional<base::DictValue>> loaded) {
++  if (!IsPendingAdd(extension_misc::kTangentUBlockOriginExtensionId)) {
++    return;
++  }
++  pending_extension_ids_.erase(extension_misc::kTangentUBlockOriginExtensionId);
++  if (loaded.first.empty() || !loaded.second.has_value()) {
++    return;
++  }
++  if (Exists(extension_misc::kTangentUBlockOriginExtensionId)) {
++    return;
++  }
++  ExtensionId added_id =
++      Add(std::move(*loaded.second), loaded.first, /*skip_allowlist=*/false);
++  if (!added_id.empty()) {
++    CHECK_EQ(added_id, extension_misc::kTangentUBlockOriginExtensionId);
++  }
++}
++#endif  // BUILDFLAG(IS_MAC)
++
+ void ComponentLoader::AddDefaultComponentExtensionsWithBackgroundPages(
+     bool skip_session_components) {
+   const base::CommandLine* command_line =
+@@ -786,6 +852,9 @@ void ComponentLoader::AddDefaultComponentExtensionsWithBackgroundPages(
+   }
+ 
+   if (!skip_session_components) {
++#if BUILDFLAG(IS_MAC)
++    AddUBlock();
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+     Add(IDR_ECHO_MANIFEST,
+         base::FilePath(FILE_PATH_LITERAL("/usr/share/chromeos-assets/echo")));
+diff --git a/chrome/browser/extensions/component_loader.h b/chrome/browser/extensions/component_loader.h
+index 448883b..f264edb 100644
+--- a/chrome/browser/extensions/component_loader.h
++++ b/chrome/browser/extensions/component_loader.h
+@@ -10,6 +10,7 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/files/file_path.h"
+@@ -107,6 +108,11 @@ class ComponentLoader : public KeyedService {
+   void Remove(const base::FilePath& root_directory);
+   void Remove(const ExtensionId& id);
+ 
++#if BUILDFLAG(IS_MAC)
++  // Loads Tangent's bundled uBlock Origin (MV2) component extension from disk.
++  void AddUBlock();
++#endif
++
+   // Call this during test setup to load component extensions that have
+   // background pages for testing, which could otherwise interfere with tests.
+   static void EnableBackgroundExtensionsForTesting();
+@@ -272,6 +278,11 @@ class ComponentLoader : public KeyedService {
+   void FinishLoadSpeechSynthesisExtension(const ExtensionId& extension_id);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_MAC)
++  void FinishAddUBlock(
++      std::pair<base::FilePath, std::optional<base::DictValue>> loaded);
++#endif
++
+   scoped_refptr<const Extension> CreateExtension(
+       const ComponentExtensionInfo& info,
+       std::u16string* error);
+diff --git a/chrome/browser/extensions/extension_util.cc b/chrome/browser/extensions/extension_util.cc
+index e6a0074..d14ce3a 100644
+--- a/chrome/browser/extensions/extension_util.cc
++++ b/chrome/browser/extensions/extension_util.cc
+@@ -42,6 +42,7 @@
+ #include "extensions/browser/shared_module_service.h"
+ #include "extensions/browser/user_script_manager.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_urls.h"
+ #include "extensions/common/features/feature_developer_mode_only.h"
+@@ -165,7 +166,8 @@ void SetIsIncognitoEnabledImpl(const ExtensionId& extension_id,
+ #if !BUILDFLAG(IS_ANDROID)
+     // TODO(treib,kalman): Should this be Manifest::IsComponentLocation(..)?
+     // (which also checks for kExternalComponent).
+-    if (extension->location() == mojom::ManifestLocation::kComponent) {
++    if (extension->location() == mojom::ManifestLocation::kComponent &&
++        extension->id() != extension_misc::kTangentUBlockOriginExtensionId) {
+       // This shouldn't be called for component extensions unless it is called
+       // by sync, for syncable component extensions.
+       // See http://crbug.com/40716400 and associated CLs for the sordid
+diff --git a/chrome/browser/extensions/standard_management_policy_provider.cc b/chrome/browser/extensions/standard_management_policy_provider.cc
+index 161b6b5..a5d551d 100644
+--- a/chrome/browser/extensions/standard_management_policy_provider.cc
++++ b/chrome/browser/extensions/standard_management_policy_provider.cc
+@@ -60,9 +60,13 @@ bool AdminPolicyIsModifiable(ExtensionManagement* settings,
+ 
+   bool is_modifiable = true;
+ 
+-  // Component extensions are not modifiable.
+-  if (Manifest::IsComponentLocation(extension->location()))
++  // Component extensions are not modifiable, except Tangent's bundled uBlock
++  // Origin when toggled directly by the user (not by another extension).
++  if (Manifest::IsComponentLocation(extension->location()) &&
++      (source_extension != nullptr ||
++       extension->id() != extension_misc::kTangentUBlockOriginExtensionId)) {
+     is_modifiable = false;
++  }
+ 
+   if (Manifest::IsPolicyLocation(extension->location())) {
+     // A policy-installed extension *generally* can't be modified.
+@@ -308,6 +312,10 @@ bool StandardManagementPolicyProvider::MustRemainDisabled(
+ bool StandardManagementPolicyProvider::MustRemainInstalled(
+     const Extension* extension,
+     std::u16string* error) const {
++  if (Manifest::IsComponentLocation(extension->location()) &&
++      extension->id() == extension_misc::kTangentUBlockOriginExtensionId) {
++    return true;
++  }
+   ManagedInstallationMode mode = settings_->GetInstallationMode(extension);
+   // Disallow removing of recommended extension, to avoid re-install it
+   // again while policy is reload. But disabling of recommended extension is
+diff --git a/extensions/browser/api/dns/BUILD.gn b/extensions/browser/api/dns/BUILD.gn
+index dd21f3f..a72e88f 100644
+--- a/extensions/browser/api/dns/BUILD.gn
++++ b/extensions/browser/api/dns/BUILD.gn
+@@ -24,6 +24,7 @@ source_set("dns") {
+   deps = [
+     "//base",
+     "//content/public/browser",
++    "//extensions/browser/api/web_request",
+     "//extensions/common/api",
+     "//url",
+   ]
+diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
+index 6ef96f3..554932c 100644
+--- a/extensions/browser/api/dns/dns_api.cc
++++ b/extensions/browser/api/dns/dns_api.cc
+@@ -4,16 +4,27 @@
+ 
+ #include "extensions/browser/api/dns/dns_api.h"
+ 
++#include <algorithm>
++#include <string>
++#include <string_view>
++#include <vector>
++
+ #include "base/functional/bind.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/values.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/storage_partition.h"
++#include "extensions/browser/api/web_request/extension_web_request_event_router.h"
+ #include "extensions/common/api/dns.h"
+ #include "net/base/host_port_pair.h"
+ #include "net/base/net_errors.h"
++#include "net/base/network_anonymization_key.h"
+ #include "net/base/network_isolation_key.h"
+ #include "net/dns/public/resolve_error_info.h"
++#include "services/network/public/mojom/host_resolver.mojom.h"
++#include "url/gurl.h"
+ #include "url/origin.h"
+ 
+ using content::BrowserThread;
+@@ -23,6 +34,17 @@ namespace Resolve = extensions::api::dns::Resolve;
+ 
+ namespace extensions {
+ 
++namespace {
++
++std::string NormalizeDnsHostname(std::string_view host) {
++  while (!host.empty() && host.back() == '.') {
++    host.remove_suffix(1);
++  }
++  return base::ToLowerASCII(host);
++}
++
++}  // namespace
++
+ DnsResolveFunction::DnsResolveFunction() = default;
+ 
+ DnsResolveFunction::~DnsResolveFunction() = default;
+@@ -32,18 +54,54 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
+   std::optional<Resolve::Params> params = Resolve::Params::Create(args());
+   EXTENSION_FUNCTION_VALIDATE(params);
+ 
++  queried_hostname_ = NormalizeDnsHostname(params->hostname);
++  wants_canonical_name_ =
++      params->flags.has_value() &&
++      std::ranges::contains(*params->flags, std::string("canonical_name"));
++
++  net::NetworkAnonymizationKey nak;
++  if (params->request_id.has_value() && !params->request_id->empty()) {
++    uint64_t request_id = 0;
++    if (base::StringToUint64(*params->request_id, &request_id)) {
++      if (auto* router = WebRequestEventRouter::Get(browser_context())) {
++        if (auto found = router->GetNetworkAnonymizationKeyForRequest(
++                browser_context(), request_id)) {
++          nak = std::move(*found);
++        }
++      }
++    }
++  }
++  if (nak.IsEmpty() && params->url.has_value() && !params->url->empty()) {
++    GURL parsed_url(*params->url);
++    if (parsed_url.is_valid() && parsed_url.SchemeIsHTTPOrHTTPS()) {
++      nak = net::NetworkAnonymizationKey::CreateSameSite(
++          net::SchemefulSite(parsed_url));
++    }
++  }
++  if (nak.IsEmpty()) {
++    net::SchemefulSite site = net::SchemefulSite(extension_->origin());
++    nak = net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
++  }
++
++  network::mojom::ResolveHostParametersPtr resolve_params;
++  if (wants_canonical_name_) {
++    resolve_params = network::mojom::ResolveHostParameters::New();
++    resolve_params->include_dns_aliases = true;
++    // Never leak DNS queries around a configured HTTP/SOCKS proxy.
++    resolve_params->direct_only = true;
++  }
++
+   // Intentionally pass host only (no scheme or non-zero port) to only get a
+   // basic resolution for the hostname itself.
+   net::HostPortPair host_port_pair(params->hostname, 0);
+-  net::SchemefulSite site = net::SchemefulSite(extension_->origin());
+   browser_context()
+       ->GetDefaultStoragePartition()
+       ->GetNetworkContext()
+       ->ResolveHost(
+           network::mojom::HostResolverHost::NewHostPortPair(
+               std::move(host_port_pair)),
+-          net::NetworkAnonymizationKey::CreateSameSite(std::move(site)),
+-          nullptr, receiver_.BindNewPipeAndPassRemote());
++          nak, std::move(resolve_params),
++          receiver_.BindNewPipeAndPassRemote());
+   receiver_.set_disconnect_handler(base::BindOnce(
+       &DnsResolveFunction::OnComplete, base::Unretained(this),
+       net::ERR_NAME_NOT_RESOLVED, net::ResolveErrorInfo(net::ERR_FAILED),
+@@ -62,11 +120,37 @@ void DnsResolveFunction::OnComplete(
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   receiver_.reset();
+ 
++  if (wants_canonical_name_ && result == net::ERR_DNS_DIRECT_ONLY) {
++    Respond(Error("net::ERR_DNS_DIRECT_ONLY"));
++    Release();  // Added in Run().
++    return;
++  }
++
+   ResolveCallbackResolveInfo resolve_info;
+   resolve_info.result_code = resolve_error_info.error;
+   if (result == net::OK) {
+     DCHECK(!resolved_addresses.empty());
+     resolve_info.address = resolved_addresses.front().ToStringWithoutPort();
++
++    std::vector<std::string> addresses;
++    addresses.reserve(resolved_addresses.size());
++    for (const auto& endpoint : resolved_addresses) {
++      std::string ip = endpoint.ToStringWithoutPort();
++      if (!std::ranges::contains(addresses, ip)) {
++        addresses.push_back(std::move(ip));
++      }
++    }
++    resolve_info.addresses = std::move(addresses);
++
++    if (wants_canonical_name_) {
++      for (const std::string& raw_alias : resolved_addresses.dns_aliases()) {
++        std::string alias = NormalizeDnsHostname(raw_alias);
++        if (!alias.empty() && alias != queried_hostname_) {
++          resolve_info.canonical_name = std::move(alias);
++          break;
++        }
++      }
++    }
+   }
+ 
+   Respond(ArgumentList(Resolve::Results::Create(resolve_info)));
+diff --git a/extensions/browser/api/dns/dns_api.h b/extensions/browser/api/dns/dns_api.h
+index 58cda71..7e6f649 100644
+--- a/extensions/browser/api/dns/dns_api.h
++++ b/extensions/browser/api/dns/dns_api.h
+@@ -38,6 +38,9 @@ class DnsResolveFunction : public ExtensionFunction,
+       const net::AddressList& resolved_addresses,
+       const net::HostResolverEndpointResults& alternative_endpoints) override;
+ 
++  std::string queried_hostname_;
++  bool wants_canonical_name_ = false;
++
+   // A reference to `this` must be taken while the request is being made on this
+   // receiver so the object is alive when the request completes.
+   mojo::Receiver<network::mojom::ResolveHostClient> receiver_{this};
+diff --git a/extensions/browser/api/management/management_api.cc b/extensions/browser/api/management/management_api.cc
+index 07e7e01..9218571 100644
+--- a/extensions/browser/api/management/management_api.cc
++++ b/extensions/browser/api/management/management_api.cc
+@@ -48,6 +48,7 @@
+ #include "extensions/common/api/management.h"
+ #include "extensions/common/error_utils.h"
+ #include "extensions/common/event_args.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/extension_set.h"
+@@ -93,7 +94,8 @@ AutoConfirmForTest auto_confirm_for_test = AutoConfirmForTest::kDoNotSkip;
+ // Returns true if the extension should be exposed via the chrome.management
+ // API.
+ bool ShouldExposeViaManagementAPI(const Extension& extension) {
+-  return !Manifest::IsComponentLocation(extension.location());
++  return !Manifest::IsComponentLocation(extension.location()) ||
++         extension.id() == extension_misc::kTangentUBlockOriginExtensionId;
+ }
+ 
+ // Utility function to make the code below less ifdef-y.
+diff --git a/extensions/browser/api/web_request/extension_web_request_event_router.h b/extensions/browser/api/web_request/extension_web_request_event_router.h
+index 2875f5d..6cf53ba 100644
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.h
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.h
+@@ -36,6 +36,7 @@
+ #include "extensions/common/mojom/web_request_host.mojom.h"
+ #include "mojo/public/cpp/bindings/associated_receiver_set.h"
+ #include "net/base/completion_once_callback.h"
++#include "net/base/network_anonymization_key.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+ #include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
+ 
+@@ -380,6 +381,13 @@ class WebRequestEventRouter : public KeyedService,
+   // Called when a BrowserContext is being destroyed.
+   void OnBrowserContextShutdown(content::BrowserContext* browser_context);
+ 
++  // Returns the NetworkAnonymizationKey for a currently blocked request owned
++  // by `browser_context`, if present.
++  std::optional<net::NetworkAnonymizationKey>
++  GetNetworkAnonymizationKeyForRequest(
++      content::BrowserContext* browser_context,
++      uint64_t request_id) const;
++
+   // Get the number of listeners - for testing only.
+   size_t GetListenerCountForTesting(content::BrowserContext* browser_context,
+                                     const std::string& event_name);
+diff --git a/extensions/browser/extension_prefs.cc b/extensions/browser/extension_prefs.cc
+index 9ef00ed..e497b81 100644
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -1182,10 +1182,14 @@ void ExtensionPrefs::ClearDisableReasons(const ExtensionId& extension_id) {
+ 
+ void ExtensionPrefs::ClearInapplicableDisableReasonsForComponentExtension(
+     const ExtensionId& component_extension_id) {
+-  const DisableReasonSet kAllowDisableReasons = {
++  DisableReasonSet kAllowDisableReasons = {
+       disable_reason::DISABLE_RELOAD,
+       disable_reason::DISABLE_UNSUPPORTED_REQUIREMENT,
+       disable_reason::DISABLE_CORRUPTED, disable_reason::DISABLE_REINSTALL};
++  if (component_extension_id ==
++      extension_misc::kTangentUBlockOriginExtensionId) {
++    kAllowDisableReasons.insert(disable_reason::DISABLE_USER_ACTION);
++  }
+ 
+   const base::flat_set<int> current_disable_reasons =
+       ReadDisableReasonsFromPrefs(component_extension_id);
+diff --git a/extensions/browser/extension_registrar.cc b/extensions/browser/extension_registrar.cc
+index 14285aa..9216fdb 100644
+--- a/extensions/browser/extension_registrar.cc
++++ b/extensions/browser/extension_registrar.cc
+@@ -599,11 +599,17 @@ void ExtensionRegistrar::AddComponentExtension(const Extension* extension) {
+   const std::string old_version_string(
+       extension_prefs_->GetVersionString(extension->id()));
+   const base::Version old_version(old_version_string);
++  const auto old_extension_info =
++      extension_prefs_->GetInstalledExtensionInfo(extension->id());
++  const bool location_changed =
++      old_extension_info &&
++      old_extension_info->extension_location != extension->location();
+   const bool browser_updated =
+       CheckAndUpdateLastLoadedBrowserVersion(extension->id());
+ 
+   VLOG(1) << "AddComponentExtension " << extension->name();
+-  if (!old_version.IsValid() || old_version != extension->version()) {
++  if (!old_version.IsValid() || old_version != extension->version() ||
++      location_changed) {
+     VLOG(1) << "Component extension " << extension->name() << " ("
+             << extension->id() << ") installing/upgrading from '"
+             << old_version_string << "' to "
+diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
+index fb45471..8eb528a 100644
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -37,6 +37,7 @@
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/browser/shared_module_service.h"
+ #include "extensions/browser/ui_util.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/extension_set.h"
+@@ -143,8 +144,10 @@ bool IsIncognitoEnabledImpl(const Extension* extension,
+       return false;
+     }
+     // If this is an existing component extension we always allow it to
+-    // work in incognito mode.
+-    if (Manifest::IsComponentLocation(extension->location())) {
++    // work in incognito mode, except Tangent's bundled uBlock Origin whose
++    // incognito setting is user-toggleable (defaulted on at first run).
++    if (Manifest::IsComponentLocation(extension->location()) &&
++        extension->id() != extension_misc::kTangentUBlockOriginExtensionId) {
+       return true;
+     }
+     if (extension->is_login_screen_extension()) {
+diff --git a/extensions/browser/ui_util.cc b/extensions/browser/ui_util.cc
+index c732fe3..89f8d28 100644
+--- a/extensions/browser/ui_util.cc
++++ b/extensions/browser/ui_util.cc
+@@ -8,6 +8,7 @@
+ #include "base/files/file_path.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/manifest_constants.h"
+ #include "extensions/common/mojom/manifest.mojom.h"
+@@ -46,6 +47,9 @@ bool ShouldDisplayInExtensionSettings(Manifest::Type type,
+ }
+ 
+ bool ShouldDisplayInExtensionSettings(const Extension& extension) {
++  if (extension.id() == extension_misc::kTangentUBlockOriginExtensionId) {
++    return true;
++  }
+   return ShouldDisplayInExtensionSettings(extension.GetType(),
+                                           extension.location());
+ }
+diff --git a/extensions/common/api/_permission_features.json b/extensions/common/api/_permission_features.json
+index 4edc2b6..d0cb1cc 100644
+--- a/extensions/common/api/_permission_features.json
++++ b/extensions/common/api/_permission_features.json
+@@ -240,6 +240,14 @@
+     }
+   ],
+   "dns": [
++    {
++      "channel": "stable",
++      "extension_types": ["extension"],
++      "location": "component",
++      "allowlist": [
++        "26F8288C7B137C0A9887BD3F52089F81B566FFF5"  // Tangent bundled uBlock Origin
++      ]
++    },
+     {
+       "channel": "dev",
+       "extension_types": ["extension", "platform_app"]
+diff --git a/extensions/common/api/dns.webidl b/extensions/common/api/dns.webidl
+index 3e3b519..f48fbd2 100644
+--- a/extensions/common/api/dns.webidl
++++ b/extensions/common/api/dns.webidl
+@@ -9,15 +9,30 @@ dictionary ResolveCallbackResolveInfo {
+   // A string representing the IP address literal. Supplied only if resultCode
+   // indicates success.
+   DOMString address;
++
++  // All resolved IP address literals when resolution succeeds.
++  sequence<DOMString> addresses;
++
++  // Canonical DNS name (CNAME target) when requested with "canonical_name".
++  DOMString canonicalName;
+ };
+ 
+ // Use the <code>browser.dns</code> API for dns resolution.
+ interface Dns {
+   // Resolves the given hostname or IP address literal.
+   // |hostname| : The hostname to resolve.
++  // |flags| : Optional resolution flags (e.g. "canonical_name").
++  // |url| : Optional request URL used to partition DNS resolution when no
++  // active webRequest requestId is available.
++  // |requestId| : Optional webRequest requestId to inherit the request's
++  // NetworkAnonymizationKey.
+   // |Returns|: Promise that resolves when the resolution operation completes.
+   // |PromiseValue|: resolveInfo
+-  static Promise<ResolveCallbackResolveInfo> resolve(DOMString hostname);
++  static Promise<ResolveCallbackResolveInfo> resolve(
++      DOMString hostname,
++      optional sequence<DOMString> flags,
++      optional DOMString url,
++      optional DOMString requestId);
+ };
+ 
+ partial interface Browser {
+diff --git a/extensions/common/constants.h b/extensions/common/constants.h
+index 20e1be3..169bb8b 100644
+--- a/extensions/common/constants.h
++++ b/extensions/common/constants.h
+@@ -562,6 +562,10 @@ inline constexpr int kContentVerificationDefaultBlockSize = 4096;
+ inline constexpr char kDocsOfflineExtensionId[] =
+     "ghbmnnjooekpmoecnnnilnnbdlolhkhi";
+ 
++// Tangent's bundled uBlock Origin (MV2) component extension ID.
++inline constexpr char kTangentUBlockOriginExtensionId[] =
++    "fkgkibajhfbepljeaefdnfnegdcjomkh";
++
+ // This is used extensively, generally as a key in a dictionary.
+ inline constexpr char kId[] = "id";
+ 
+diff --git a/extensions/renderer/api/web_request_natives.cc b/extensions/renderer/api/web_request_natives.cc
+index 434c914..c575d57 100644
+--- a/extensions/renderer/api/web_request_natives.cc
++++ b/extensions/renderer/api/web_request_natives.cc
+@@ -17,6 +17,7 @@
+ #include "content/public/renderer/v8_value_converter.h"
+ #include "extensions/common/api/web_request/web_request_filter.h"
+ #include "extensions/common/api/web_request/web_request_resource_type.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/manifest.h"
+@@ -95,8 +96,11 @@ void WebRequestNatives::AllowAsyncResponsesForAllEvents(
+ 
+   const Extension* extension = context()->extension();
+   bool always_allowed_async_handlers =
+-      extension && extension->manifest_version() >= 3 &&
+-      Manifest::IsPolicyLocation(extension->location());
++      extension &&
++      ((extension->manifest_version() >= 3 &&
++        Manifest::IsPolicyLocation(extension->location())) ||
++       (Manifest::IsComponentLocation(extension->location()) &&
++        extension->id() == extension_misc::kTangentUBlockOriginExtensionId));
+ 
+   args.GetReturnValue().Set(always_allowed_async_handlers);
+ }
+diff --git a/extensions/renderer/resources/web_request_event.js b/extensions/renderer/resources/web_request_event.js
+index 7fd0fd3..d1905e7 100644
+--- a/extensions/renderer/resources/web_request_event.js
++++ b/extensions/renderer/resources/web_request_event.js
+@@ -556,6 +556,14 @@ WebRequestEventImpl.prototype.getRules = function(ruleIdentifiers, cb) {
+   throw new Error('This event does not support rules.');
+ };
+ 
++Object.defineProperty(
++    WebRequestEventImpl.prototype, 'supportsBlockingPromises', {
++      get: function() {
++        return allowAsyncResponsesForAllEvents;
++      },
++      enumerable: true,
++    });
++
+ function WebRequestEvent() {
+   privates(WebRequestEvent).constructPrivate(this, arguments);
+ }
+@@ -579,6 +587,9 @@ utils.expose(WebRequestEvent, WebRequestEventImpl, {
+     'removeRules',
+     'getRules',
+   ],
++  readonly: [
++    'supportsBlockingPromises',
++  ],
+ });
+ 
+ exports.$set('WebRequestEvent', WebRequestEvent);
+diff --git a/net/base/address_family.h b/net/base/address_family.h
+index add2a27..ddb3049 100644
+--- a/net/base/address_family.h
++++ b/net/base/address_family.h
+@@ -33,7 +33,10 @@ enum {
+   HOST_RESOLVER_DEFAULT_FAMILY_SET_DUE_TO_NO_IPV6 = 1 << 2,
+   // The resolver should avoid resolving using multicast protocols (LLMNR or
+   // mDNS).
+-  HOST_RESOLVER_AVOID_MULTICAST = 1 << 3
++  HOST_RESOLVER_AVOID_MULTICAST = 1 << 3,
++  // Request DNS CNAME alias collection without forcing TaskType::SYSTEM (so
++  // DoH / built-in DNS stays enabled and system fallback also sets AI_CANONNAME).
++  HOST_RESOLVER_INCLUDE_DNS_ALIASES = 1 << 4
+ };
+ typedef int HostResolverFlags;
+ 
+diff --git a/net/dns/host_resolver.cc b/net/dns/host_resolver.cc
+index 36258a5..4e413d6 100644
+--- a/net/dns/host_resolver.cc
++++ b/net/dns/host_resolver.cc
+@@ -595,6 +595,8 @@ HostResolverFlags HostResolver::ParametersToHostResolverFlags(
+   HostResolverFlags flags = 0;
+   if (parameters.include_canonical_name)
+     flags |= HOST_RESOLVER_CANONNAME;
++  if (parameters.include_dns_aliases)
++    flags |= HOST_RESOLVER_INCLUDE_DNS_ALIASES;
+   if (parameters.loopback_only)
+     flags |= HOST_RESOLVER_LOOPBACK_ONLY;
+   if (parameters.avoid_multicast_resolution)
+diff --git a/net/dns/host_resolver.h b/net/dns/host_resolver.h
+index a8fe905..d932923 100644
+--- a/net/dns/host_resolver.h
++++ b/net/dns/host_resolver.h
+@@ -457,6 +457,11 @@ class NET_EXPORT HostResolver {
+     // is found to be fine for usage.
+     bool include_canonical_name = false;
+ 
++    // If true, collect DNS CNAME aliases in AddressList::dns_aliases() while
++    // continuing to use the configured resolver (including Secure DNS / DoH),
++    // and request AI_CANONNAME if falling back to the system resolver.
++    bool include_dns_aliases = false;
++
+     // Hint to the resolver that resolution is only being requested for loopback
+     // hosts.
+     bool loopback_only = false;
+diff --git a/net/dns/host_resolver_system_task.cc b/net/dns/host_resolver_system_task.cc
+index 19b572c..6cb0173 100644
+--- a/net/dns/host_resolver_system_task.cc
++++ b/net/dns/host_resolver_system_task.cc
+@@ -602,7 +602,8 @@ int SystemHostResolverCall(const std::string& host,
+     hints.ai_flags &= ~AI_ADDRCONFIG;
+   }
+ 
+-  if (host_resolver_flags & HOST_RESOLVER_CANONNAME)
++  if (host_resolver_flags &
++      (HOST_RESOLVER_CANONNAME | HOST_RESOLVER_INCLUDE_DNS_ALIASES))
+     hints.ai_flags |= AI_CANONNAME;
+ 
+ #if BUILDFLAG(IS_WIN)
+diff --git a/services/network/host_resolver.cc b/services/network/host_resolver.cc
+index 59b4981..fe46ce4 100644
+--- a/services/network/host_resolver.cc
++++ b/services/network/host_resolver.cc
+@@ -60,6 +60,7 @@ ConvertOptionalParameters(
+       break;
+   }
+   parameters.include_canonical_name = mojo_parameters->include_canonical_name;
++  parameters.include_dns_aliases = mojo_parameters->include_dns_aliases;
+   parameters.loopback_only = mojo_parameters->loopback_only;
+   parameters.is_speculative = mojo_parameters->is_speculative;
+   parameters.secure_dns_policy =
+diff --git a/services/network/public/mojom/host_resolver.mojom b/services/network/public/mojom/host_resolver.mojom
+index e14c702..9e0c393 100644
+--- a/services/network/public/mojom/host_resolver.mojom
++++ b/services/network/public/mojom/host_resolver.mojom
+@@ -256,6 +256,10 @@ struct ResolveHostParameters {
+   // |false|.
+   bool include_canonical_name = false;
+ 
++  // Requests DNS CNAME aliases without forcing system-only resolution (keeps
++  // Secure DNS / DoH active when configured).
++  bool include_dns_aliases = false;
++
+   // Hint to the resolver that resolution is only being requested for loopback
+   // hosts.
+   bool loopback_only = false;
+diff --git a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
+index b5a48e7..91f15fe 100644
+--- a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
++++ b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
+@@ -46,6 +46,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_html_document.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_initializer.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_page_popup_controller_binding.h"
++#include "tangent/renderer/blink/tangent_selector_token_observer.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_window.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+@@ -322,6 +323,10 @@ void LocalWindowProxy::Initialize() {
+ 
+   InstallConditionalFeatures();
+ 
++  if (world_->IsIsolatedWorld()) {
++    TangentSelectorTokenObserver::InstallIfAllowed(script_state_, origin.get());
++  }
++
+   if (World().IsMainWorld()) {
+     probe::DidCreateMainWorldContext(GetFrame());
+     GetFrame()->Loader().DispatchDidClearWindowObjectInMainWorld();
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index 675d962..c0f432d 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -290,6 +290,10 @@ component("core") {
+       rebase_path(blink_core_sources_view_transition, "", "view_transition")
+   sources += rebase_path(blink_core_sources_script_tools, "", "script_tools")
+   sources += rebase_path(blink_core_sources_dom, "", "dom")
++  sources += [
++    "//tangent/renderer/blink/tangent_selector_token_observer.cc",
++    "//tangent/renderer/blink/tangent_selector_token_observer.h",
++  ]
+   sources += rebase_path(blink_core_sources_editing, "", "editing")
+   sources += rebase_path(blink_core_sources_events, "", "events")
+   sources +=
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index d521c87..6140e75 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -141,6 +141,7 @@
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+ #include "third_party/blink/renderer/core/dom/focus_params.h"
+ #include "third_party/blink/renderer/core/dom/focusable.h"
++#include "tangent/renderer/blink/tangent_selector_token_observer.h"
+ #include "third_party/blink/renderer/core/dom/geometry_utils.h"
+ #include "third_party/blink/renderer/core/dom/indexed_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/interest_button_pseudo_element.h"
+@@ -3913,6 +3914,7 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
+     }
+ 
+     ProcessElementRenderBlocking(new_id);
++    TangentSelectorTokenObserver::DidChangeId(*this, params.new_value);
+ 
+     if (GetDocument().HasPendingExpectLinkElements() &&
+         IsFinishedParsingChildren()) {
+@@ -3930,6 +3932,7 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
+     }
+     ClassAttributeChanged(params.new_value);
+     UpdateClassList(params.old_value, params.new_value);
++    TangentSelectorTokenObserver::DidChangeClass(*this, params.new_value);
+     SoftNavigationHeuristics::ModifiedAttribute(this, name);
+   } else if (name == html_names::kNameAttr) {
+     SetHasName(!params.new_value.IsNull());
+@@ -4375,6 +4378,7 @@ Node::InsertionNotificationRequest Element::InsertedInto(
+   // by the time we reach updateId
+   ContainerNode::InsertedInto(insertion_point);
+   UpdateSubtreeBloomFilterAfterInsert();
++  TangentSelectorTokenObserver::DidInsertElement(*this);
+ 
+   DCHECK(!RareData() || !RareData()->HasPseudoElements() ||
+          GetDocument().StatePreservingAtomicMoveInProgress());
+diff --git a/third_party/blink/renderer/core/svg/svg_element.cc b/third_party/blink/renderer/core/svg/svg_element.cc
+index bc754f8..b4feeb2 100644
+--- a/third_party/blink/renderer/core/svg/svg_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_element.cc
+@@ -42,6 +42,7 @@
+ #include "third_party/blink/renderer/core/dom/events/add_event_listener_options_resolved.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/events/simulated_click_options.h"
++#include "tangent/renderer/blink/tangent_selector_token_observer.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+@@ -782,8 +783,9 @@ void SVGElement::BaseValueChanged(const SVGAnimatedPropertyBase& property) {
+   SvgAttributeChanged({property, property.AttributeName(),
+                        AttributeModificationReason::kDirectly});
+   if (class_name_ && class_name_ == &property) {
+-    UpdateClassList(g_null_atom,
+-                    AtomicString(class_name_->BaseValue()->Value()));
++    const AtomicString class_value(class_name_->BaseValue()->Value());
++    UpdateClassList(g_null_atom, class_value);
++    TangentSelectorTokenObserver::DidChangeClass(*this, class_value);
+   }
+   InvalidateInstances();
+ }
