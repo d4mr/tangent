@@ -865,14 +865,14 @@ diff --git a/chrome/common/extensions/BUILD.gn b/chrome/common/extensions/BUILD.
 diff --git a/chrome/common/extensions/chrome_extensions_client.cc b/chrome/common/extensions/chrome_extensions_client.cc
 --- a/chrome/common/extensions/chrome_extensions_client.cc
 +++ b/chrome/common/extensions/chrome_extensions_client.cc
-@@ -34,6 +34,7 @@
+@@ -38,6 +38,7 @@
  #include "extensions/common/switches.h"
  #include "extensions/common/url_pattern.h"
  #include "extensions/common/url_pattern_set.h"
 +#include "tangent/common/tangent_fingerprint_runtime.h"
+ #include "services/network/public/mojom/cors_origin_pattern.mojom.h"
  #include "ui/base/l10n/l10n_util.h"
- #include "ui/base/resource/resource_bundle.h"
- 
+ #include "url/gurl.h"
 @@ -204,6 +205,13 @@ const GURL& ChromeExtensionsClient::GetNewWebstoreBaseURL() const {
  }
  
@@ -915,13 +915,14 @@ diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
 diff --git a/chrome/renderer/chrome_render_thread_observer.cc b/chrome/renderer/chrome_render_thread_observer.cc
 --- a/chrome/renderer/chrome_render_thread_observer.cc
 +++ b/chrome/renderer/chrome_render_thread_observer.cc
-@@ -39,5 +39,6 @@
+@@ -43,6 +43,7 @@
  #include "media/base/localized_strings.h"
  #include "mojo/public/cpp/bindings/associated_remote.h"
  #include "net/base/module/net_module.h"
 +#include "tangent/common/tangent_fingerprint_runtime.h"
  #include "net/base/net_errors.h"
- 
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
+ #include "third_party/blink/public/common/features.h"
 @@ -220,7 +221,12 @@ void ChromeRenderThreadObserver::SetConfiguration(
  #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
    request_header_integrity::PlatformRuntimeHeaders::GetInstance().Set(
@@ -1139,15 +1140,14 @@ diff --git a/third_party/blink/renderer/modules/canvas/BUILD.gn b/third_party/bl
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-@@ -30,7 +30,8 @@
+@@ -32,6 +32,7 @@
  #include "base/strings/stringprintf.h"
  #include "base/task/sequenced_task_runner.h"
  #include "base/task/single_thread_task_runner.h"
- #include "base/threading/platform_thread.h"
 +#include "tangent/common/tangent_fingerprint_runtime.h"
- #include "build/build_config.h"
- #include "cc/paint/paint_canvas.h"
- #include "cc/paint/paint_flags.h"
+ #include "base/threading/platform_thread.h"
+ #include "base/time/time.h"
+ #include "base/trace_event/memory_allocator_dump.h"
 @@ -1685,6 +1686,18 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
        SkIRect bounds =
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
@@ -1199,14 +1199,14 @@ diff --git a/third_party/blink/renderer/modules/webaudio/BUILD.gn b/third_party/
 diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 --- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-@@ -30,6 +30,7 @@
+@@ -32,6 +32,7 @@
  #include "base/metrics/histogram_macros.h"
  #include "base/numerics/safe_conversions.h"
  #include "media/base/audio_glitch_info.h"
 +#include "tangent/common/tangent_fingerprint_runtime.h"
  #include "third_party/blink/public/platform/platform.h"
- #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_offline_audio_context_options.h"
 @@ -677,6 +678,22 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
      if (!rendered_buffer) {
        return;
@@ -1244,14 +1244,14 @@ diff --git a/third_party/blink/renderer/modules/webgl/BUILD.gn b/third_party/bli
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -31,6 +31,7 @@
+@@ -33,6 +33,7 @@
  #include "base/bit_cast.h"
  #include "base/byte_size.h"
  #include "base/compiler_specific.h"
 +#include "tangent/common/tangent_fingerprint_runtime.h"
- #include "base/containers/heap_array.h"
+ #include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
  #include "base/metrics/histogram_functions.h"
- #include "base/metrics/histogram_macros.h"
 @@ -4344,14 +4345,22 @@
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
