@@ -1,8 +1,60 @@
-//! Profile-owned dictionary and installed extension settings. A remote
-//! extension record alone is never authority to install code on this Mac.
+//! Profile-owned models outside PrefService. Remote values have to fit the
+//! native model, and only an explicit local reset produces a deletion.
 use serde_json::{Value, json};
 use tangent_sync::{Engine, Error};
 use tangent_sync_chromium::Bridge;
+
+pub fn zoom(value: &Value) -> bool {
+    value.as_u64().is_some_and(|v| (25..=500).contains(&v))
+}
+
+fn text(value: &Value, max: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+}
+
+fn supported(part: &str, key: &str, value: Option<&Value>) -> bool {
+    match part {
+        "word" => {
+            !key.is_empty()
+                && key.len() <= 99
+                && !key.chars().any(char::is_control)
+                && value.is_none_or(|v| v == true)
+        }
+        "site-setting/zoom" => {
+            key.strip_prefix("zoom\n").is_some_and(|host| {
+                !host.is_empty()
+                    && host.len() <= 253
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            }) && value.is_none_or(zoom)
+        }
+        "search" => value.is_none_or(|v| {
+            text(&v["keyword"], 256)
+                && text(&v["title"], 256)
+                && text(&v["url"], 8192)
+                && v["url"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("https://") && s.contains("{searchTerms}"))
+        }),
+        "permission" => {
+            let mut fields = key.split('\n');
+            matches!(
+                fields.next(),
+                Some("notifications" | "camera" | "microphone")
+            ) && fields
+                .next()
+                .is_some_and(|s| s.starts_with("https://") && s.len() <= 2048)
+                && fields.next() == Some("*")
+                && fields.next().is_none()
+                && value.is_none_or(|v| matches!(v["state"].as_str(), Some("allow" | "block")))
+        }
+        "extension" => value.is_some_and(|v| v["store"] == "chrome"),
+        _ => false,
+    }
+}
 
 pub fn exchange(
     bridge: &mut Bridge,
@@ -13,20 +65,20 @@ pub fn exchange(
     actions: &mut Vec<Value>,
 ) -> Result<bool, Error> {
     let mut join = false;
-    for part in ["word", "extension"] {
+    for part in [
+        "word",
+        "extension",
+        "site-setting/zoom",
+        "permission",
+        "search",
+    ] {
         let Some(entries) = model[part].as_object() else {
             continue;
         };
-        if part == "word" {
-            for name in model["removedWords"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                if !entries.contains_key(name) {
-                    bridge.removed(engine, profile, part, name, now)?;
-                }
+        let removed = model["removed"][part].as_array();
+        for name in removed.into_iter().flatten().filter_map(Value::as_str) {
+            if !entries.contains_key(name) && supported(part, name, None) {
+                bridge.removed(engine, profile, part, name, now)?;
             }
         }
         bridge.offer(
@@ -35,6 +87,7 @@ pub fn exchange(
             part,
             entries
                 .iter()
+                .filter(|(k, v)| supported(part, k, Some(v)))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             now,
@@ -43,42 +96,36 @@ pub fn exchange(
             join = true;
             continue;
         }
-        if part == "word"
-            && model["removedWords"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty())
-        {
-            actions.push(json!({"part":"observedWords","id":profile}));
+        if removed.is_some_and(|a| !a.is_empty()) {
+            actions.push(json!({"part":"observedExtra","id":profile,"key":part}));
         }
         for given in bridge.take(engine, profile, part)? {
             let key = given.local.as_ref().unwrap_or(&given.name);
             let current = entries.get(key);
-            let desired = if part == "word" {
-                if key.is_empty()
-                    || key.len() > 99
-                    || key.chars().any(char::is_control)
-                    || given.value.as_ref().is_some_and(|v| v != true)
-                {
-                    bridge.passed(engine, profile, part, &given)?;
-                    continue;
-                }
-                given.value.clone()
-            } else {
-                let Some(existing) = current else {
-                    bridge.passed(engine, profile, part, &given)?;
-                    continue;
-                };
-                let Some(remote) = given.value.as_ref().filter(|v| v["store"] == "chrome") else {
-                    bridge.passed(engine, profile, part, &given)?;
-                    continue;
-                };
-                let mut next = existing.clone();
-                for field in ["pinned", "enabled"] {
-                    if existing[field].is_boolean() && remote[field].is_boolean() {
-                        next[field] = remote[field].clone();
+            if !supported(part, key, given.value.as_ref()) {
+                bridge.passed(engine, profile, part, &given)?;
+                continue;
+            }
+            let desired = match (part, given.value.as_ref()) {
+                ("extension", Some(remote)) => {
+                    // A record cannot install code or change a managed field.
+                    let Some(existing) = current else {
+                        bridge.passed(engine, profile, part, &given)?;
+                        continue;
+                    };
+                    let mut next = existing.clone();
+                    for field in ["pinned", "enabled"] {
+                        if existing[field].is_boolean() && remote[field].is_boolean() {
+                            next[field] = remote[field].clone();
+                        }
                     }
+                    Some(next)
                 }
-                Some(next)
+                ("search", Some(v)) => {
+                    Some(json!({"title":v["title"],"keyword":v["keyword"],"url":v["url"]}))
+                }
+                ("permission", Some(v)) => Some(json!({"state":v["state"]})),
+                _ => given.value.clone(),
             };
             if current == desired.as_ref() {
                 bridge.taken(engine, profile, part, &given.name, key, Some(given.time))?;
@@ -91,4 +138,36 @@ pub fn exchange(
         }
     }
     Ok(join)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unrepresentable_site_values() {
+        let host = "zoom\nexample.org";
+        assert!(supported("site-setting/zoom", host, Some(&json!(125))));
+        assert!(!supported("site-setting/zoom", host, Some(&json!(501))));
+        assert!(!supported(
+            "site-setting/zoom",
+            "zoom\nexample.org/path",
+            None
+        ));
+        assert!(!supported(
+            "permission",
+            "camera\n*\n*",
+            Some(&json!({"state":"allow"}))
+        ));
+        assert!(!supported(
+            "permission",
+            "usb\nhttps://example.org\n*",
+            None
+        ));
+        assert!(!supported(
+            "search",
+            "id",
+            Some(&json!({"keyword":"q","title":"Q","url":"file:///{searchTerms}"}))
+        ));
+    }
 }

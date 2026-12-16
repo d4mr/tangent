@@ -6,6 +6,8 @@
 
 #include <cmath>
 
+#include "base/auto_reset.h"
+#include "base/callback_list.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -16,11 +18,13 @@
 #include "base/uuid.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
@@ -28,12 +32,17 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/search_engines/template_url_service_observer.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/service/sync_prefs.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
@@ -47,6 +56,8 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "url/origin.h"
 
 #include "tangent/browser/sync/tangent_account_sheet_mac.inc"
 
@@ -140,8 +151,11 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 }  // namespace
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
-#include "tangent/browser/sync/extras_mac.inc"
 #include "tangent/browser/sync/history_mac.inc"
+
+#include "tangent/browser/sync/site_settings_mac.inc"
+
+#include "tangent/browser/sync/extras_mac.inc"
 
 // The snapshot consumes the profile adapters above.
 #include "tangent/browser/sync/browser_models_mac.inc"

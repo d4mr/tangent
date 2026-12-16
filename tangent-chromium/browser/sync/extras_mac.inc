@@ -39,16 +39,16 @@ class SyncWords final : public base::SupportsUserData::Data,
     for (const auto& word : change.to_add())
       [removed_ removeObject:SysUTF8ToNSString(word)];
   }
-  void Read(NSMutableDictionary* output) {
+  void Read(NSMutableDictionary* output, NSMutableDictionary* removed) {
     NSMutableDictionary* words = [NSMutableDictionary dictionary];
     for (const auto& word : known_)
       words[SysUTF8ToNSString(word)] = @YES;
     output[@"word"] = words;
-    output[@"removedWords"] = removed_.array;
+    removed[@"word"] = removed_.array;
   }
   void Apply(NSDictionary* before, NSDictionary* action) {
-    if ([action[@"part"] isEqual:@"observedWords"]) {
-      [removed_ removeObjectsInArray:before[@"removedWords"]];
+    if ([action[@"part"] isEqual:@"observedExtra"]) {
+      [removed_ removeObjectsInArray:before[@"removed"][@"word"]];
       return;
     }
     if (!Text(action[@"key"]))
@@ -103,8 +103,11 @@ NSDictionary* ExtensionSettings(Profile* profile,
 
 NSDictionary* ReadExtras(Profile* profile) {
   NSMutableDictionary* output = [NSMutableDictionary dictionary];
+  NSMutableDictionary* removed = [NSMutableDictionary dictionary];
+  output[@"removed"] = removed;
+  SyncSites::Get(profile)->Read(profile, output, removed);
   if (auto* words = SyncWords::Get(profile))
-    words->Read(output);
+    words->Read(output, removed);
   auto* registry = extensions::ExtensionRegistry::Get(profile);
   if (registry) {
     NSMutableDictionary* rows = [NSMutableDictionary dictionary];
@@ -122,11 +125,17 @@ NSDictionary* ReadExtras(Profile* profile) {
 }
 
 void ApplyExtra(Profile* profile, NSDictionary* before, NSDictionary* action) {
-  if (![action[@"part"] isEqual:@"extension"]) {
+  if ([action[@"part"] isEqual:@"word"] ||
+      ([action[@"part"] isEqual:@"observedExtra"] &&
+       [action[@"key"] isEqual:@"word"])) {
     if (before[@"word"]) {
       if (auto* words = SyncWords::Get(profile))
         words->Apply(before, action);
     }
+    return;
+  }
+  if (![action[@"part"] isEqual:@"extension"]) {
+    SyncSites::Get(profile)->Apply(profile, before, action);
     return;
   }
   // Never install an extension, grant permissions, clear another disable

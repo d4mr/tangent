@@ -6,6 +6,8 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_restrictions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/sync/base/pref_names.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 
@@ -147,6 +149,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       [&] { return account::SnapshotForTesting()[@"prefs"][key] != nil; }));
   NSDictionary* before = account::SnapshotForTesting();
   EXPECT_EQ([before[@"profile"] count], 2u);
+  // A second regular profile blocked by policy must stop the entire device.
+  // A private window above never creates another sync participant.
+  work->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+  EXPECT_EQ(account::SnapshotForTesting(), nil);
+  work->ClearPref(syncer::prefs::internal::kSyncManaged);
+  before = account::SnapshotForTesting();
+  ASSERT_EQ([before[@"profile"] count], 2u);
   ASSERT_NE(before[@"prefs"][key][@"enable_do_not_track"], nil);
   auto setting = ^(NSString* name) {
     return @{@"part" : @"setting", @"id" : key, @"key" : name, @"value" : @YES};
@@ -179,6 +188,66 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     }
     return false;
   }));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncSiteSettingsStayInTheOwningRegularProfile) {
+  auto* home = browser()->GetProfile();
+  NSString* key = base::SysUTF8ToNSString(home->GetPath().BaseName().value());
+  NSString* search = base::SysUTF8ToNSString(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  NSString* site = @"notifications\nhttps://example.org\n*";
+  NSString* zoom = @"zoom\nexample.org";
+  auto snapshot = [&] { return account::SnapshotForTesting(); };
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    NSDictionary* extras = snapshot()[@"extras"][key];
+    return extras[@"search"] && extras[@"permission"] &&
+           extras[@"site-setting/zoom"] && extras[@"word"];
+  }));
+  auto apply = [&](bool remove) {
+    NSMutableArray* actions = [NSMutableArray array];
+    auto put = ^(NSString* part, NSString* name, id value) {
+      [actions addObject:@{
+        @"part" : part,
+        @"id" : key,
+        @"key" : name,
+        @"value" : remove ? NSNull.null : value
+      }];
+    };
+    put(@"site-setting/zoom", zoom, @125);
+    put(@"permission", site, @{@"state" : @"block"});
+    put(@"word", @"Tangentword", @YES);
+    put(@"search", search, @{
+      @"title" : @"Example",
+      @"keyword" : @"tangentexample",
+      @"url" : @"https://example.org/?q={searchTerms}"
+    });
+    put(@"permission", @"camera\n*\n*", @{@"state" : @"allow"});
+    account::ApplyForTesting(snapshot(), @{@"actions" : actions});
+  };
+  apply(false);
+  NSDictionary* after = snapshot()[@"extras"][key];
+  EXPECT_TRUE([after[@"search"][search][@"keyword"] isEqual:@"tangentexample"]);
+  EXPECT_TRUE([after[@"word"][@"Tangentword"] boolValue]);
+  EXPECT_EQ([after[@"site-setting/zoom"][zoom] intValue], 125);
+  EXPECT_TRUE([after[@"permission"][site][@"state"] isEqual:@"block"]);
+  auto* settings = HostContentSettingsMapFactory::GetForProfile(home);
+  EXPECT_NE(settings->GetDefaultContentSetting(
+                ContentSettingsType::MEDIASTREAM_CAMERA, nullptr),
+            CONTENT_SETTING_ALLOW);
+  apply(true);
+  after = snapshot()[@"extras"][key];
+  EXPECT_EQ(after[@"word"][@"Tangentword"], nil);
+  EXPECT_EQ(after[@"search"][search], nil);
+  EXPECT_EQ(after[@"site-setting/zoom"][zoom], nil);
+  EXPECT_EQ(after[@"permission"][site], nil);
+  // Remote deletes don't echo. A local reset does produce a directive.
+  EXPECT_EQ([after[@"removed"][@"site-setting/zoom"] count], 0u);
+  auto* map = content::HostZoomMap::GetDefaultForBrowserContext(home);
+  map->SetZoomLevelForHost("example.org", 1.0);
+  map->SetZoomLevelForHost("example.org", map->GetDefaultZoomLevel());
+  EXPECT_TRUE([snapshot()[@"extras"][key][@"removed"][@"site-setting/zoom"]
+      containsObject:zoom]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

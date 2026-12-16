@@ -188,6 +188,9 @@ impl Browser {
                         "tabs",
                         "visit",
                         "visits-deleted",
+                        "site-setting",
+                        "search",
+                        "permission",
                         "word",
                         "extension",
                     ]
@@ -303,6 +306,11 @@ mod tests {
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
         first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
+        let search = tangent_sync::new_id();
+        first["extras"][&home]["site-setting/zoom"] = json!({"zoom\nexample.org":125});
+        first["extras"][&home]["permission"] =
+            json!({"notifications\nhttps://example.org\n*":{"state":"block"}});
+        first["extras"][&home]["search"] = json!({&search:{"title":"Example","keyword":"example","url":"https://example.org/?q={searchTerms}"}});
         first["tabs"] =
             json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
         first["space"][0][1]["theme"] =
@@ -332,6 +340,9 @@ mod tests {
         let local = tangent_sync::new_id();
         let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
         second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","pinned":false,"enabled":true}}}});
+        for part in ["site-setting/zoom", "permission", "search"] {
+            second["extras"][&local][part] = json!({});
+        }
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -350,7 +361,7 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
-                    "word" | "extension" => {
+                    "word" | "extension" | "site-setting/zoom" | "permission" | "search" => {
                         second["extras"][&local][action["part"].as_str().unwrap()]
                             [action["key"].as_str().unwrap()] = action["value"].clone();
                     }
@@ -409,6 +420,12 @@ mod tests {
                 && first["space"][0][1]["title"] == "Books"
                 && first["prefs"][&home][PREF] == false
         });
+        for part in ["site-setting/zoom", "permission", "search"] {
+            assert_eq!(
+                first["extras"][&home][part], second["extras"][&local][part],
+                "{part}"
+            );
+        }
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(
             second["extras"][&local]["extension"][extension]["pinned"],

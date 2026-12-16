@@ -177,8 +177,9 @@ void Apply(NSDictionary* before, NSDictionary* result) {
       }
       continue;
     }
-    if ([part isEqual:@"word"] || [part isEqual:@"observedWords"] ||
-        [part isEqual:@"extension"]) {
+    if ([part isEqual:@"word"] || [part isEqual:@"observedExtra"] ||
+        [part isEqual:@"site-setting/zoom"] || [part isEqual:@"permission"] ||
+        [part isEqual:@"search"] || [part isEqual:@"extension"]) {
       if (auto* profile = participant(key))
         ApplyExtra(profile, before[@"extras"][key], action);
       continue;
