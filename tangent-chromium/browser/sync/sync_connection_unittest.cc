@@ -21,7 +21,7 @@ pm::StoredCredential Login() {
   login.url = GURL("https://a.example/login");
   login.signon_realm = "https://a.example/";
   login.username_value = u"user";
-  login.password_value = u"first";
+  login.password_value = pm::PasswordString(u"first");
   login.date_created = base::Time::FromSecondsSinceUnixEpoch(1500000000);
   return login;
 }

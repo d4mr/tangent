@@ -71,11 +71,20 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,69 @@ if (is_android) {
+@@ -1228,6 +1228,79 @@ if (is_android) {
    }
  }
  
 +if (!is_android) {
++  if (is_mac) {
++    action("sync_test_support") {
++      testonly = true
++      script = "//tangent/browser/sync/build_test_support.py"
++      outputs = [ "$target_gen_dir/libsync_test_support.a" ]
++      depfile = "$target_gen_dir/sync_test_support.d"
++      args = rebase_path(outputs + [ depfile ], root_build_dir)
++    }
++  }
 +  test("tangent_sync_unittests") {
 +    sources = [
 +      "//tangent/browser/sync/sync_test_main.cc",
@@ -99,13 +108,14 @@ index 6f6d03b..4001121 100644
 +      ]
 +      deps += [
 +        "//chrome/common:constants",
++        ":sync_test_support",
 +        "//components/os_crypt/async/browser:test_support",
 +        "//components/password_manager/core/browser/password_store:password_store_impl",
 +        "//components/sync/protocol",
 +        "//tangent/browser/webkit:content_engine_core",
 +      ]
 +      libs = [
-+        "$root_out_dir/sync-test-rust/release/examples/libsync_test_support.a",
++        "$target_gen_dir/libsync_test_support.a",
 +        "sqlite3",
 +      ]
 +      frameworks = [ "AppKit.framework" ]

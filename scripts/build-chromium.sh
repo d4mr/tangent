@@ -160,13 +160,6 @@ python3 "$SCRIPT_DIR/point-chromium-tree.py" --status
 # among the targets, so match the array rather than a single value.
 building_chrome=0
 for target in "${BUILD_TARGETS[@]}"; do
-    if [ "$target" = "tangent_sync_unittests" ] && [ "$dry_run" -eq 0 ]; then
-        (
-            cd "$PROJECT_ROOT/sync/chromium"
-            export CARGO_TARGET_DIR="$CHROMIUM_SRC/$BUILD_DIR/sync-test-rust"
-            cargo build --locked --release --jobs 4 --example sync_test_support
-        )
-    fi
     if [ "$target" = "chrome" ]; then
         building_chrome=1
     fi
