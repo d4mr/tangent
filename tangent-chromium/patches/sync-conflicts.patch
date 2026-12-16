@@ -1,0 +1,30 @@
+diff --git a/components/sync/model/client_tag_based_remote_update_handler.cc b/components/sync/model/client_tag_based_remote_update_handler.cc
+--- a/components/sync/model/client_tag_based_remote_update_handler.cc
++++ b/components/sync/model/client_tag_based_remote_update_handler.cc
+@@ -293,6 +293,11 @@
+     EntityChangeList* changes,
+     std::string* storage_key_to_clear) {
+   const EntityData& remote_data = update.entity;
++
++  // Tangent needs the version the local edit actually replaced.
++  if (!entity->MatchesData(remote_data)) {
++    return;
++  }
+ 
+   ConflictResolution resolution_type = ConflictResolution::kChangesMatch;
+ 
+diff --git a/components/sync_bookmarks/bookmark_remote_updates_handler.cc b/components/sync_bookmarks/bookmark_remote_updates_handler.cc
+--- a/components/sync_bookmarks/bookmark_remote_updates_handler.cc
++++ b/components/sync_bookmarks/bookmark_remote_updates_handler.cc
+@@ -616,6 +616,11 @@
+          !tracked_entity->bookmark_node()->is_permanent_node());
+   DCHECK(!IsPermanentNodeUpdate(update_entity));
+ 
++  // Tangent needs the version the local edit actually replaced.
++  if (!tracked_entity->MatchesData(update_entity)) {
++    return tracked_entity;
++  }
++
+   if (tracked_entity->metadata().is_deleted() && update_entity.is_deleted()) {
+     // Both have been deleted, delete the corresponding entity from the tracker.
+     bookmark_tracker_->Remove(tracked_entity);

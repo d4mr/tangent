@@ -17,6 +17,8 @@
   "build.patch": "Register the browser, bridge and test targets.",
   "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
   "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",
+  "sync-conflicts.patch": "Keep an unsent change and the version it replaced when a different update arrives.",
+  "sync-deletions.patch": "Keep deletions when a crash may have lost the creation's confirmation.",
   "sync.patch": "Disable Chromium Sync and its network endpoints, including command-line overrides. Tell Tangent Sync when someone signs in to a site. Remove the data before startup reads it when someone signed out and chose that.",
   "ublock.patch": "Enable CNAME uncloaking, async blocking webRequest, Blink selector tokens, and component loading for bundled uBlock Origin."
 }

@@ -1,0 +1,25 @@
+diff --git a/components/sync/model/processor_entity.cc b/components/sync/model/processor_entity.cc
+--- a/components/sync/model/processor_entity.cc
++++ b/components/sync/model/processor_entity.cc
+@@ -214,19 +214,8 @@
+   ClearPendingAttachmentUpload();
+   commit_data_.reset();
+   metadata_.RecordLocalDeletion(origin);
+-  // Return true if server might know about this entity.
+-  // TODO(crbug.com/41329567): This check will prevent sending tombstone in
+-  // situation when it should have been sent under following conditions:
+-  //  - Original entity was committed to server, but client crashed before
+-  //    receiving response.
+-  //  - Entity was deleted while client was offline.
+-  // Correct behavior is to send tombstone anyway, but the legacy Directory
+-  // implementation doesn't and it is unclear how server will react to such
+-  // tombstones. Change the behavior to always sending tombstone after
+-  // experimenting with server.
+-  return (metadata_.proto().server_version() != kUncommittedVersion) ||
+-         (commit_requested_sequence_number_ >
+-          metadata_.proto().acked_sequence_number());
++  // Tangent may have stored a creation before a crash lost its answer.
++  return true;
+ }
+ 
+ void ProcessorEntity::InitializeCommitRequestData(CommitRequestData* request) {
