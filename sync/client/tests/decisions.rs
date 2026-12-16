@@ -77,8 +77,9 @@ struct Mac {
     off: HashSet<&'static str>,
     /// Shared again, but not joined yet.
     coming: HashSet<&'static str>,
-    /// What was deleted here, with its profile at that time, and whether that must stay here because its kind wasn't shared.
-    deleted: HashMap<Key, (String, bool)>,
+    /// What was deleted here, with its profile at that time, and whether that must stay here because its kind wasn't shared. Another device can
+    /// have moved it to other profiles already. They come next.
+    deleted: HashMap<Key, (Vec<String>, bool)>,
     /// Questions that were shown, with everything that was waiting to be deleted then.
     questions: Vec<(Question, HashMap<Key, Waiting>)>,
     agreed: HashSet<Key>,
@@ -201,10 +202,13 @@ impl Mac {
     fn delete(&mut self, outer: &Key, now: i64) {
         let mut all = with_contents(&self.here, outer);
         all.reverse();
+        let account = self.account();
         for key in all {
-            let profile = home(&self.here, &key);
+            let mut profile = vec![home(&self.here, &key)];
+            let says = self.engine().get(&key).unwrap().and_then(|c| c.value); // maybe one that isn't known here at the moment
+            profile.extend([account.get(&key), says.as_ref()].into_iter().flatten().map(|v| text(v, "profile").to_string()));
             if !self.coming.contains(key.kind.as_str()) {
-                show!("   mac {} deletes {} {} in {profile}", self.number, key.kind, key.name);
+                show!("   mac {} deletes {} {} in {profile:?}", self.number, key.kind, key.name);
                 self.edits.remove(&key);
                 self.engine().delete(key.clone(), now).unwrap();
                 let kept = !self.shares(&key);
@@ -250,7 +254,7 @@ impl Mac {
         let gone = |profile: &str| engine.get(&key("profile", profile)).unwrap().is_some_and(|p| p.deleted);
         let waiting = self.deleted.iter().filter_map(|(k, (profile, _))| {
             let time = find.query_row([k.id(&engine.session().master).0], |r| r.get(0)).ok()?;
-            Some((k.clone(), Waiting { time, with: Some(profile.clone()).filter(|p| k.kind != "profile" && gone(p)) }))
+            Some((k.clone(), Waiting { time, with: profile.iter().find(|p| k.kind != "profile" && gone(p)).cloned() }))
         });
         waiting.collect()
     }
@@ -540,7 +544,7 @@ fn look(net: &Net, seen: &mut usize, story: &mut Story, mac: &mut Mac) -> Result
         } else if before.is_some_and(|(time, deleted)| !deleted && time < c.time)
             && let Some((profile, kept)) = mac.deleted.get(&c.key).cloned()
         {
-            if mac.engine().get(&key("profile", &profile)).unwrap().is_some_and(|p| p.deleted) {
+            if profile.iter().any(|p| mac.engine().get(&key("profile", p)).unwrap().is_some_and(|p| p.deleted)) {
                 continue; // it went with its profile
             }
             if kept {
@@ -577,6 +581,7 @@ fn step(mac: &mut Mac, net: &Net, seen: &mut usize, story: &mut Story, shows: bo
         Ok(Progress::More) | Err(Error::Later(_)) => Ok(false),
         Ok(Progress::Idle) => {
             check(mac)?;
+            mac.agreed.clear(); // everything has been sent, so it would ask again if a backup came back
             Ok(mac.engine().waiting().unwrap() == 0 && mac.coming.is_empty()) // taking something over can change something else here
         }
         Ok(Progress::AskAboutDeletes(question)) => {
@@ -609,7 +614,19 @@ fn check(mac: &mut Mac) -> Result<(), String> {
     };
     let theirs: BTreeMap<_, _> = account.iter().map(|(k, v)| (k.clone(), plain(k, v, &home(&account, k)))).collect();
     let ours: BTreeMap<_, _> = mac.here.iter().filter(|(k, _)| mac.shares(k)).map(|(k, v)| (k.clone(), plain(k, v, &home(&mac.here, k)))).collect();
-    let differ = theirs.iter().filter(|(k, v)| ours.get(k) != Some(v)).map(|(k, v)| (k, Some(v), ours.get(k)));
+    // If the account has nothing about the folder that something is in, the browser leaves it where it is.
+    let get = |k: &Key| mac.engine.as_ref().unwrap().get(k).unwrap();
+    let stays = |k: &Key| {
+        let mut inside = k.clone();
+        while let Some(("item", folder)) = get(&inside).and_then(|c| c.value).as_ref().and_then(|v| text(v, "parent").split_once(':')) {
+            inside = key("item", folder);
+            if get(&inside).is_none() {
+                return true;
+            }
+        }
+        false
+    };
+    let differ = theirs.iter().filter(|(k, v)| ours.get(k) != Some(v) && !(ours.contains_key(k) && stays(k))).map(|(k, v)| (k, Some(v), ours.get(k)));
     match differ.chain(ours.iter().filter(|(k, _)| !theirs.contains_key(k)).map(|(k, v)| (k, None, Some(v)))).next() {
         Some((key, theirs, ours)) => Err(format!("mac {} shows {ours:?} for {key:?}, and the account has {theirs:?}", mac.number)),
         None => Ok(()),
