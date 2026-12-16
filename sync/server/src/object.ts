@@ -2,8 +2,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AccountObject } from "./account-object.ts";
 import type { AddressObject } from "./address-object.ts";
-import type { Db } from "./db.ts";
+import { HOUR, type Db } from "./db.ts";
 import { cloudflareMailer, type Letter, type Mailer } from "./mail.ts";
+import { report } from "./report.ts";
 import { Secrets } from "./secrets.ts";
 import type { Stopped } from "./versions.ts";
 import { Refusal, type Reply } from "./wire.ts";
@@ -58,6 +59,19 @@ export abstract class SyncObject extends DurableObject<Env> {
     } catch (error) {
       if (error instanceof Refusal) return error.reply;
       throw error;
+    }
+  }
+
+  /** What there is to do when the alarm goes off. */
+  protected abstract onAlarm(): Promise<void>;
+
+  /** Cloudflare drops an alarm that fails a few times in a row, and then nothing here would be tidied or erased any more. So it tries again later. */
+  override async alarm(): Promise<void> {
+    try {
+      await this.onAlarm();
+    } catch (error) {
+      report("an alarm", error);
+      await this.setAlarm(this.now() + HOUR);
     }
   }
 

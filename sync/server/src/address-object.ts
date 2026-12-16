@@ -39,7 +39,7 @@ export class AddressObject extends SyncObject {
     await this.#cleanUpLater();
   }
 
-  async alarm(): Promise<void> {
+  protected override async onAlarm(): Promise<void> {
     if (this.#rules.forgettable(this.now())) await this.ctx.storage.deleteAll();
     else await this.#cleanUpLater();
   }

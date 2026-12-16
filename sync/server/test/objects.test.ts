@@ -181,6 +181,15 @@ describe("an idle object", { concurrency: true }, () => {
 });
 
 describe("the alarm", () => {
+  test("comes back after it failed, because Cloudflare would give up", async () => {
+    const account = await client.signUp();
+    await server.hook("fail", { failing: true });
+    await server.hook("alarm", { account: account.id });
+    await server.hook("fail", { failing: false });
+    const { alarm } = await inspect(account);
+    assert.ok(Math.abs(alarm - Date.now() - 3_600_000) < 5000);
+  });
+
   test("runs by itself, merges old uploads and is set for the next time", async () => {
     const account = await client.signUp();
     assert.equal((await inspect(account)).alarm, null);

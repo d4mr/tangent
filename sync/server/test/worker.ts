@@ -12,6 +12,7 @@ let ahead = 0;
 /** The error code that Cloudflare's email service answers with. */
 let mailBroken: string | null = null;
 let crashIn = 0;
+let failing = false;
 let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
 
@@ -49,6 +50,7 @@ export class AccountObject extends Account {
   /** `crashIn = 2` restarts the object instead of its second transaction from now. */
   override transaction<T>(work: () => T): T {
     if (crashIn > 0 && --crashIn === 0) this.ctx.abort("crash for a test");
+    if (failing) throw new Error("broken for a test");
     return super.transaction(work);
   }
 
@@ -102,6 +104,7 @@ async function hook(name: string, input: any, env: Env): Promise<unknown> {
     case "clock": return (ahead = input.ahead);
     case "break-mail": return (mailBroken = input.code);
     case "crash": return (crashIn = input.in);
+    case "fail": return (failing = input.failing);
     case "stop": return (stopped = input.versions);
     case "alarm": return account().runAlarm();
     case "address-alarm": return address().cleanUp();

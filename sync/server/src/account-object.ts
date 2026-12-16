@@ -124,7 +124,7 @@ export class AccountObject extends SyncObject {
     socket.close(1008, "unexpected message");
   }
 
-  override async alarm(): Promise<void> {
+  protected override async onAlarm(): Promise<void> {
     if (await this.#erase()) return;
     this.transaction(() => this.#rules.tidy(this.now()));
     await this.#catchUp();

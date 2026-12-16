@@ -33,6 +33,12 @@ pub struct Network {
     pub state: Mutex<State>,
 }
 
+/// What `Sync-App` says. It's also the user agent, because a host's firewall
+/// can refuse calls without one.
+fn app() -> String {
+    format!("Tangent/{}", VERSION.trim())
+}
+
 impl Network {
     pub fn new(origin: &str) -> Self {
         Self::with(origin, PATIENCE)
@@ -41,6 +47,7 @@ impl Network {
     fn with(origin: &str, patience: Patience) -> Self {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
+            .user_agent(app())
             .max_redirects(0)
             .timeout_resolve(Some(patience.connecting))
             .timeout_connect(Some(patience.connecting))
@@ -67,7 +74,7 @@ impl Transport for Network {
         body: Option<&[u8]>,
     ) -> Result<Answer, NoAnswer> {
         let url = format!("{}{path}", self.origin);
-        let app = format!("Tangent/{}", VERSION.trim());
+        let app = app();
         let auth = credential.map(|c| format!("Bearer {c}"));
         let result = match method {
             "GET" => auth
@@ -124,9 +131,9 @@ fn pump(
     stream.set_write_timeout(Some(PATIENCE.connecting)).ok()?;
     let timer = stream.try_clone().ok()?;
     let protocols = format!("tangent-sync-1, {credential}");
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", protocols.parse().ok()?);
+    let headers = request.headers_mut();
+    headers.insert("Sec-WebSocket-Protocol", protocols.parse().ok()?);
+    headers.insert("User-Agent", app().parse().ok()?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(2 << 20));
     let (mut ws, reply) =
         tungstenite::client_tls_with_config(request, stream, Some(config), None).ok()?;
