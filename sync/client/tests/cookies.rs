@@ -210,6 +210,9 @@ fn history(seed: u64) -> Result<(), String> {
                 let name = ["session", "token", "visitor", "extra"][dice.roll(4)];
                 if name == "extra" && dice.chance(40.0) {
                     mac.removed.extend(mac.browser.remove(name));
+                    if mac.browser.is_empty() {
+                        mac.expect = None; // the others were lost before, so this looks like clearing
+                    }
                 } else {
                     mac.browser.insert(name.into(), cookie(name, sign_in, n));
                 }

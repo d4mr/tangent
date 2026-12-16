@@ -1,6 +1,7 @@
 //! BookmarkModel stores UUIDs and sibling order, but no Chromium Sync metadata.
-//! Keep positions and a readback cursor per profile. Never infer a deletion from
-//! a missing node. Only the model observer can report a local removal.
+//! Keep the account's positions per profile here. The number of the last change
+//! is stored in the bookmark file itself, so an older or empty file is noticed
+//! and gets back what it lost. Only the model observer can report a removal.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
@@ -15,9 +16,17 @@ type Positions = BTreeMap<String, (String, String)>;
 #[derive(Default)]
 pub struct Bookmarks {
     started: bool,
-    // Stored only after native readback. On a crash start() replays the gap.
-    waiting: Option<(i64, Rows, Positions)>,
+    waiting: Option<Batch>,
     seen: HashMap<String, [u8; 32]>,
+    positions: Positions,
+    // Rows that BookmarkModel can't store. Offered again when anything changes.
+    declined: HashMap<String, [u8; 32]>,
+}
+
+struct Batch {
+    number: i64,
+    wanted: Rows,
+    before: Rows,
     positions: Positions,
 }
 
@@ -89,21 +98,74 @@ fn children(rows: &[(String, Value)]) -> BTreeMap<String, Vec<String>> {
     result
 }
 
-pub enum Outcome {
-    Joining,
-    Retry,
-    Observed,
-}
-
 impl Bookmarks {
-    fn save(&mut self, engine: &Engine, profile: &str, number: i64) -> Result<(), Error> {
+    fn save(&self, engine: &Engine, profile: &str) -> Result<(), Error> {
         engine.db().execute(
-            "INSERT OR REPLACE INTO browser_bookmarks VALUES (?, ?, ?)",
-            params![profile, number, json!(self.positions).to_string()],
+            "INSERT OR REPLACE INTO browser_bookmarks VALUES (?, ?)",
+            params![profile, json!(self.positions).to_string()],
         )?;
         Ok(())
     }
 
+    /// Takes over what the browser did with the last batch. A row that the
+    /// person changed meanwhile keeps their change, which is sent next.
+    fn settle(
+        &mut self,
+        bridge: &mut Bridge,
+        engine: &mut Engine,
+        profile: &str,
+        batch: Batch,
+        model: &Value,
+        rows: &[(String, Value)],
+    ) -> Result<(), Error> {
+        let applied = model["number"].as_i64() == Some(batch.number);
+        let receipt: Option<Vec<(String, Value)>> = model
+            .get("receipt")
+            .map(|r| serde_json::from_value(r.clone()))
+            .transpose()
+            .map_err(|_| Error::Broken("bookmark receipt"))?;
+        let entries = receipt.as_deref().unwrap_or(rows);
+        let siblings = children(entries);
+        let readback: Rows = entries.iter().cloned().collect();
+        let mut positions = batch.positions;
+        // Not the folders of spaces, which may have been made along with it.
+        let moved: HashSet<String> = ordered(&positions, &readback)
+            .into_iter()
+            .filter(|(parent, ids)| {
+                let here = siblings.get(parent).into_iter().flatten();
+                !here.filter(|id| positions.contains_key(*id)).eq(ids)
+            })
+            .flat_map(|(_, ids)| ids)
+            .collect();
+        let mut refused = vec![];
+        for (id, value) in &batch.wanted {
+            let now = readback.get(id);
+            let done = if value.is_null() {
+                now.is_none()
+            } else {
+                now == Some(value) && !moved.contains(id)
+            };
+            if applied && done {
+                continue;
+            }
+            refused.push(KIND.hash(id));
+            if applied && now == batch.before.get(id) {
+                let mark = types::digest(&json!([value, positions.get(id)]));
+                self.declined.insert(id.clone(), mark);
+            }
+            match self.positions.get(id) {
+                Some(old) => positions.insert(id.clone(), old.clone()),
+                None => positions.remove(id),
+            };
+        }
+        bridge.refused(engine, profile, KIND, &refused)?;
+        self.positions = positions;
+        self.save(engine, profile)?;
+        self.seen.clear();
+        Ok(())
+    }
+
+    /// Returns whether the profile waits to be joined.
     pub fn exchange(
         &mut self,
         bridge: &mut Bridge,
@@ -112,7 +174,7 @@ impl Bookmarks {
         model: &Value,
         at: i64,
         actions: &mut Vec<Value>,
-    ) -> Result<Outcome, Error> {
+    ) -> Result<bool, Error> {
         let entries: Vec<(String, Value)> = serde_json::from_value(model["rows"].clone())
             .map_err(|_| Error::Broken("bookmark rows"))?;
         let mut rows: Rows = entries.iter().cloned().collect();
@@ -126,56 +188,29 @@ impl Bookmarks {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        let mut number = model["number"].as_i64();
         if !self.started {
-            let stored: Option<(i64, String)> = engine
+            let stored: Option<String> = engine
                 .db()
                 .query_row(
-                    "SELECT number,positions FROM browser_bookmarks WHERE profile=?",
+                    "SELECT positions FROM browser_bookmarks WHERE profile=?",
                     [profile],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| r.get(0),
                 )
                 .optional()?;
-            let previous = stored.and_then(|(n, p)| serde_json::from_str(&p).ok().map(|p| (n, p)));
-            if bridge.start(engine, profile, KIND, previous.as_ref().map(|r| r.0))? {
-                self.positions = previous.unwrap().1;
+            self.positions = if bridge.start(engine, profile, KIND, number)? {
+                stored
+                    .and_then(|p| serde_json::from_str(&p).ok())
+                    .unwrap_or_default()
             } else {
-                self.positions.clear();
-            }
+                Positions::new()
+            };
             self.started = true;
         }
-        if let Some((number, wanted, positions)) = self.waiting.take() {
-            let receipt: Option<Vec<(String, Value)>> = model
-                .get("receipt")
-                .map(|r| serde_json::from_value(r.clone()))
-                .transpose()
-                .map_err(|_| Error::Broken("bookmark receipt"))?;
-            let stored: Rows;
-            let order;
-            let (readback, siblings) = if let Some(receipt) = receipt {
-                order = children(&receipt);
-                stored = receipt.into_iter().collect();
-                (&stored, &order)
-            } else {
-                (&rows, &groups)
-            };
-            let applied = wanted.iter().all(|(id, v)| {
-                if v.is_null() {
-                    !readback.contains_key(id)
-                } else {
-                    readback.get(id) == Some(v)
-                }
-            });
-            if applied && ordered(&positions, readback) == *siblings {
-                self.positions = positions;
-                self.save(engine, profile, number)?;
-                self.seen.clear();
-            } else {
-                // The batch may have been rejected because the model changed.
-                // Reconcile the current rows with the last confirmed cursor.
-                self.started = false;
-                self.seen.clear();
-                return Ok(Outcome::Retry);
-            }
+        let batch = self.waiting.take();
+        let settled = batch.is_some();
+        if let Some(batch) = batch {
+            self.settle(bridge, engine, profile, batch, model, &entries)?;
         }
         let mut changes = vec![];
         let mut folders = vec![];
@@ -190,12 +225,16 @@ impl Bookmarks {
                         .filter(|p| &p.0 == parent && last.as_ref().is_none_or(|l| l < &p.1))
                         .map(|p| p.1.clone())
                 };
+                // Remember the position that the account stores. Two devices
+                // number their own rows alike, and the ID at its end decides.
                 let order = old(id).unwrap_or_else(|| {
-                    if fresh {
-                        return format!("{:016x}8", (i as u64 + 1) << 24);
-                    }
-                    let after = ids[i + 1..].iter().find_map(old);
-                    between(last.as_deref(), after.as_deref())
+                    let order = if fresh {
+                        format!("{:016x}8", (i as u64 + 1) << 24)
+                    } else {
+                        let after = ids[i + 1..].iter().find_map(old);
+                        between(last.as_deref(), after.as_deref())
+                    };
+                    position::to_order(&position::from_order(&order, id))
                 });
                 self.positions
                     .insert(id.clone(), (parent.clone(), order.clone()));
@@ -226,56 +265,92 @@ impl Bookmarks {
         }
         let joined = bridge.joined(engine, profile, "item")?;
         if !changes.is_empty() || !joined {
+            let count = changes.len();
             let done = bridge.commit(engine, profile, KIND, changes, at)?;
-            if !done.later.is_empty() {
-                self.started = false;
-                self.seen.clear();
-                return Ok(Outcome::Retry);
-            }
-            if joined {
-                self.save(engine, profile, done.number)?;
+            // Those in a space that the account doesn't have yet come again.
+            next.retain(|id, _| !done.later.contains(&KIND.hash(id)));
+            if joined && done.later.len() < count {
+                if !settled {
+                    self.declined.clear();
+                }
+                self.save(engine, profile)?;
+                number = Some(done.number);
             }
         }
+        let fewer = self.seen.is_empty() || self.seen.keys().any(|id| !rows.contains_key(id));
         self.seen = next;
         if !joined {
-            return Ok(Outcome::Joining);
+            return Ok(true);
         }
         bridge.folders(engine, profile, folders)?;
+        if fewer {
+            let here = rows.keys().map(|id| KIND.hash(id)).collect();
+            bridge.present(engine, profile, KIND, &here)?;
+        }
         let updates = bridge.updates(engine, profile, KIND)?;
         if updates.needs_favorites || !updates.needs_spaces.is_empty() {
             actions.push(json!({"part":"roots","id":profile,"favorites":updates.needs_favorites,"spaces":updates.needs_spaces}));
         }
-        if let Some(number) = updates.number {
-            let mut wanted = Rows::new();
+        if let Some(given) = updates.number {
             let mut positions = self.positions.clone();
-            let by_hash: HashMap<_, _> = positions
-                .keys()
-                .map(|id| (KIND.hash(id), id.clone()))
-                .collect();
+            let (mut wanted, mut refused) = (Rows::new(), vec![]);
+            let by_hash: HashMap<_, _> =
+                rows.keys().map(|id| (KIND.hash(id), id.clone())).collect();
             for change in updates.entities {
-                if change.deleted {
-                    if let Some(id) = by_hash.get(&change.hash) {
-                        positions.remove(id);
-                        rows.remove(id);
-                        wanted.insert(id.clone(), Value::Null);
-                    }
+                let (id, value, place) = if change.deleted {
+                    let Some(id) = by_hash.get(&change.hash) else {
+                        continue;
+                    };
+                    (id.clone(), Value::Null, None)
                 } else {
                     let (id, value, order) = native(&change.contents)?;
-                    positions.insert(
-                        id.clone(),
-                        (value["parent"].as_str().unwrap_or_default().into(), order),
-                    );
-                    rows.insert(id.clone(), value.clone());
+                    let parent = value["parent"].as_str().unwrap_or_default().to_owned();
+                    (id, value, Some((parent, order)))
+                };
+                let same = rows.get(&id) == Some(&value) && positions.get(&id) == place.as_ref();
+                if !same && self.declined.get(&id) == Some(&types::digest(&json!([value, place]))) {
+                    refused.push(change.hash);
+                    continue;
+                }
+                match place {
+                    Some(place) => positions.insert(id.clone(), place),
+                    None => positions.remove(&id),
+                };
+                if !same {
                     wanted.insert(id, value);
                 }
             }
+            bridge.refused(engine, profile, KIND, &refused)?;
+            if refused.is_empty() {
+                number = Some(given);
+            }
             if wanted.is_empty() {
-                self.save(engine, profile, number)?;
+                self.positions = positions;
+                self.save(engine, profile)?;
             } else {
-                actions.push(json!({"part":"item","id":profile,"rows":wanted,"order":ordered(&positions,&rows)}));
-                self.waiting = Some((number, wanted, positions));
+                let mut before = Rows::new();
+                for (id, value) in &wanted {
+                    let old = if value.is_null() {
+                        rows.remove(id)
+                    } else {
+                        rows.insert(id.clone(), value.clone())
+                    };
+                    before.extend(old.map(|old| (id.clone(), old)));
+                }
+                self.declined.clear();
+                actions.push(json!({"part":"item","id":profile,"number":given,"rows":wanted,"order":ordered(&positions,&rows)}));
+                self.waiting = Some(Batch {
+                    number: given,
+                    wanted,
+                    before,
+                    positions,
+                });
+                return Ok(false);
             }
         }
-        Ok(Outcome::Observed)
+        if number != model["number"].as_i64() {
+            actions.push(json!({"part":"item","id":profile,"number":number,"rows":{},"order":{}}));
+        }
+        Ok(false)
     }
 }

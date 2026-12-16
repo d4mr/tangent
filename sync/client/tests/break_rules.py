@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Breaks one rule at a time in a copy of this crate, and checks that the random tests notice.
+`browsers` does that for what's between this crate and the browser.
 
-    tests/break_rules.py [cookies|random|orders|history|decisions|live]
+    tests/break_rules.py [cookies|random|orders|history|decisions|live|browsers]
 
 `sync/check.sh long` runs it. If a rule's code changed, change its line here too.
 """
@@ -106,17 +107,48 @@ DECISIONS = [
     ("another account's database is emptied", "engine.rs", "if account.is_some_and(|a| a != session.account.0) {", "if account.is_some_and(|_| false) {"),
 ]
 
+BRIDGE = "chromium/src/bridge.rs"
+MARKS = "browser/src/bookmarks.rs"
+ADDRESSES = "browser/src/addresses.rs"
+REFUSED = "bridge.refused(engine, profile, KIND, &refused)?;"
+BROWSERS = [
+    ("a bookmark that the browser kept counts as stored", MARKS, REFUSED + "\n        self.positions = positions;", "self.positions = positions;"),
+    ("an address that the browser kept counts as stored", ADDRESSES, REFUSED + "\n        self.save(", "self.save("),
+    ("lost bookmarks aren't given again", MARKS, "bridge.present(engine, profile, KIND, &here)?;", "let _: std::collections::HashSet<String> = here;"),
+    ("lost addresses aren't given again", ADDRESSES, "bridge.present(engine, profile, KIND, &here)?;", "let _ = here;"),
+    ("deleting an address that was just restored is ignored", BRIDGE, "if t != Type::Visits && !entity.deleted && known", "if t != Type::Visits && known"),
+    ("deleting a bookmark that was just restored is ignored", BRIDGE, "            if !entity.deleted && known.as_ref()", "            if known.as_ref()"),
+    ("bookmarks in a space that isn't here yet count as stored", BRIDGE, "                    waits.push(place);\n", ""),
+    ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
+]
+
 crate = pathlib.Path(__file__).resolve().parent.parent
 copy = crate / "target" / "broken"
+PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
+
+
+def duplicate(source, target):
+    target.mkdir(parents=True, exist_ok=True)
+    for part in (source / name for name in PARTS):
+        if part.is_dir():
+            shutil.copytree(part, target / part.name, dirs_exist_ok=True)
+        elif part.exists():
+            shutil.copy(part, target / part.name)
 
 
 def verdict(test, file, code, broken):
-    source = (crate / "src" / file).read_text()
+    if test == "browsers":
+        original, place, where = crate.parent / file, copy / file, copy / "browser"
+        command = ["cargo", "test", "--release", "simulation"]
+    else:
+        original, place, where = crate / "src" / file, copy / "client/src" / file, copy / "client"
+        command = ["cargo", "test", "--release", "--test", test]
+    source = original.read_text()
     if source.count(code) != 1:
         return False, "its code changed, so update this list"
-    shutil.copytree(crate / "src", copy / "src", dirs_exist_ok=True)
-    (copy / "src" / file).write_text(source.replace(code, broken))
-    command = ["cargo", "test", "--release", "--test", test]
+    for name in ["client", "chromium", "browser"]:
+        duplicate(crate.parent / name, copy / name)
+    place.write_text(source.replace(code, broken))
     if test == "decisions":
         command += ["--test", "choices"]
     env = {**os.environ, "RUNS": "3000", "CARGO_TARGET_DIR": str(copy / "target")}
@@ -124,7 +156,7 @@ def verdict(test, file, code, broken):
         command += ["--", "--ignored"]
         env |= {"RUNS": "3", "SERVER": str(crate.parent / "server")}
     try:
-        result = subprocess.run(command, cwd=copy, env=env, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(command, cwd=where, env=env, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return True, "it never finishes"
     output = (result.stdout + result.stderr).splitlines()
@@ -136,18 +168,13 @@ def verdict(test, file, code, broken):
     return True, reasons[0][:90] if reasons else "it failed"
 
 
-shutil.rmtree(copy / "src", ignore_errors=True)
-copy.mkdir(parents=True, exist_ok=True)
-for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests", "examples"]:
-    part = crate / name
-    shutil.copytree(part, copy / name, dirs_exist_ok=True) if part.is_dir() else shutil.copy(part, copy / name)
 bad = 0
-for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE}.items():
+for test, rules in {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}.items():
     if sys.argv[1:] and test not in sys.argv[1:]:
         continue
     for name, file, code, broken in rules:
         good, why = verdict(test, file, code, broken)
         bad += not good
         print(f"{'ok ' if good else 'BAD'} {name}: {why}", flush=True)
-shutil.rmtree(copy)
+shutil.rmtree(copy, ignore_errors=True)
 sys.exit(f"{bad} broken rules weren't noticed" if bad else 0)

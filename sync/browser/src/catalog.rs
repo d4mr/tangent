@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use tangent_sync::{Engine, Error};
 use tangent_sync_chromium::{Bridge, settings};
 
-use crate::network::now;
 use crate::protected;
 use std::sync::{Arc, Mutex};
 
@@ -107,8 +106,6 @@ fn setting(
 impl Catalog {
     pub fn open(engine: &mut Engine, version: &str) -> Result<Self, Error> {
         let device = engine.session().device.id.text();
-        // Only an interrupted remote creation may create an already mapped ID.
-        // A previously stored row that goes missing needs a user decision.
         engine.db().execute_batch(
             "CREATE TABLE IF NOT EXISTS browser_storage(
                 id BLOB PRIMARY KEY, digest BLOB NOT NULL
@@ -116,11 +113,8 @@ impl Catalog {
              CREATE TABLE IF NOT EXISTS browser_addresses(
                 profile TEXT PRIMARY KEY, number INTEGER NOT NULL
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS browser_creating(
-                part TEXT, local TEXT, PRIMARY KEY(part, local)
-             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS browser_bookmarks(
-                profile TEXT PRIMARY KEY, number INTEGER NOT NULL, positions TEXT NOT NULL
+                profile TEXT PRIMARY KEY, positions TEXT NOT NULL
              ) WITHOUT ROWID",
         )?;
         Ok(Self {
@@ -136,6 +130,7 @@ impl Catalog {
         engine: &mut Engine,
         snapshot: &Value,
         stores: Option<&Arc<Mutex<dyn protected::Stores>>>,
+        at: i64,
     ) -> Result<Value, Error> {
         let profiles = entries(snapshot, "profile")?;
         let spaces = entries(snapshot, "space")?;
@@ -150,16 +145,6 @@ impl Catalog {
             };
             rows.iter().find(|(id, _)| id == local).map(|(_, v)| v)
         };
-        {
-            let mut clear = engine
-                .db()
-                .prepare_cached("DELETE FROM browser_creating WHERE part = ? AND local = ?")?;
-            for (part, rows) in [("profile", &profiles), ("space", &spaces)] {
-                for (id, _) in rows {
-                    clear.execute([part, id])?;
-                }
-            }
-        }
         let prefs = &snapshot["prefs"];
         let bridge = &mut self.bridge;
         for r in self.pending.drain(..) {
@@ -177,7 +162,6 @@ impl Catalog {
                 bridge.taken(engine, &r.profile, &r.part, &r.name, local, Some(r.time))?;
             }
         }
-        let at = now();
         // Only successful lifecycle operations can populate this log. A
         // missing profile during startup never counts as a local deletion.
         for part in ["space", "profile"] {
@@ -203,18 +187,22 @@ impl Catalog {
         }
 
         crate::devices::publish(engine, bridge, snapshot, &spaces, at)?;
-        let mut actions = vec![];
+        // The browser changes spaces and profiles one step at a time, and then
+        // reads everything again. So they come after what's in the profiles,
+        // which must never wait for a step that doesn't work.
+        let mut steps = vec![];
         let mut deferred = false;
-        let mut review = Vec::new();
+        let mut gone = vec![];
         for part in ["profile", "space"] {
             for given in bridge.take(engine, "", part)? {
                 let Some(value) = &given.value else {
-                    // Wait for the user to remove it through the same local
-                    // UI that checks open tabs, bindings and the last profile.
                     let id = given.local.as_deref().unwrap_or(&given.name);
-                    if let Some(current) = find(part, id) {
-                        review.push(json!({"part":part,"id":id,"title":current["title"]}));
-                    } else {
+                    let last = part == "space" && spaces.len() == 1;
+                    if find(part, id).is_some() && !last {
+                        gone.push(json!({"part":part,"id":id,"value":null}));
+                    } else if !last || steps.is_empty() {
+                        // It's gone. Or it's the only space here, and there
+                        // is always one, so it goes on as a new one.
                         bridge.taken(engine, "", part, &given.name, id, Some(given.time))?;
                     }
                     continue;
@@ -250,20 +238,9 @@ impl Catalog {
                     continue;
                 }
                 if given.local.is_none() {
-                    engine.db().execute(
-                        "INSERT OR IGNORE INTO browser_creating VALUES (?, ?)",
-                        [part, &local],
-                    )?;
                     bridge.taken(engine, "", part, &given.name, &local, None)?;
-                } else if current.is_none() && !engine.db().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM browser_creating WHERE part = ? AND local = ?)",
-                    [part, &local],
-                    |row| row.get::<_, bool>(0),
-                )? {
-                    deferred = true;
-                    continue;
                 }
-                actions.push(json!({"part":part, "id":local, "value":expected}));
+                steps.push(json!({"part":part, "id":local, "value":expected}));
                 self.pending.push(Receipt {
                     profile: String::new(),
                     part: part.into(),
@@ -275,11 +252,7 @@ impl Catalog {
             }
         }
 
-        if !review.is_empty() {
-            // A profile deletion cascades into its records. Don't remove
-            // children on this device before their owner is confirmed.
-            return Ok(json!({"review":review,"actions":actions,"observedRemovals":true}));
-        }
+        let mut actions = vec![];
         let mut joining = vec![];
         let mut observed = vec![];
         let mut observed_forms = vec![];
@@ -339,19 +312,15 @@ impl Catalog {
                 needs_join |= crate::extras::exchange(bridge, engine, id, model, at, &mut actions)?;
             }
             if let Some(model) = snapshot["bookmarks"].get(id) {
-                use crate::bookmarks::Outcome;
-                match self.bookmarks.entry(id.clone()).or_default().exchange(
+                needs_join |= self.bookmarks.entry(id.clone()).or_default().exchange(
                     bridge,
                     engine,
                     id,
                     model,
                     at,
                     &mut actions,
-                )? {
-                    Outcome::Joining => needs_join = true,
-                    Outcome::Observed => observed.push(id),
-                    Outcome::Retry => deferred = true,
-                }
+                )?;
+                observed.push(id);
             }
             if needs_join {
                 joining.push(id.as_str());
@@ -393,9 +362,13 @@ impl Catalog {
         if !joining.is_empty() {
             join(bridge, engine, &joining, at)?;
         }
+        // Last, because the person may keep a space with open tabs for now, and
+        // nothing else waits for that. Profiles go after their spaces.
+        actions.extend(steps);
+        actions.extend(gone.into_iter().rev());
         let order = bridge.order(engine, "space")?;
         Ok(
-            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed,"observedForms":observed_forms,"observedRemovals":true}),
+            json!({"actions":actions,"order":order,"deferred":deferred,"joining":!joining.is_empty(),"observedBookmarks":observed,"observedForms":observed_forms,"observedRemovals":true}),
         )
     }
 }

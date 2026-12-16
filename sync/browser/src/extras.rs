@@ -1,7 +1,7 @@
 //! Profile-owned models outside PrefService. Remote values have to fit the
 //! native model, and only an explicit local reset produces a deletion.
 use serde_json::{Value, json};
-use tangent_sync::{Engine, Error};
+use tangent_sync::{Engine, Error, Key};
 use tangent_sync_chromium::Bridge;
 
 pub fn zoom(value: &Value) -> bool {
@@ -51,9 +51,18 @@ fn supported(part: &str, key: &str, value: Option<&Value>) -> bool {
                 && fields.next().is_none()
                 && value.is_none_or(|v| matches!(v["state"].as_str(), Some("allow" | "block")))
         }
-        "extension" => value.is_some_and(|v| v["store"] == "chrome"),
+        "extension" => {
+            key.len() == 32
+                && key.bytes().all(|b| matches!(b, b'a'..=b'p'))
+                && value.is_none_or(|v| v["store"] == "chrome")
+        }
         _ => false,
     }
+}
+
+fn version(value: &Value) -> Option<Vec<u32>> {
+    let parts = value["version"].as_str()?.split('.');
+    parts.map(|p| p.parse().ok()).collect()
 }
 
 pub fn exchange(
@@ -81,17 +90,26 @@ pub fn exchange(
                 bridge.removed(engine, profile, part, name, now)?;
             }
         }
-        bridge.offer(
-            engine,
-            profile,
-            part,
-            entries
-                .iter()
-                .filter(|(k, v)| supported(part, k, Some(v)))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-            now,
-        )?;
+        let mut offered: Vec<(String, Value)> = entries
+            .iter()
+            .filter(|(k, v)| supported(part, k, Some(v)))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if part == "extension"
+            && let Some(shared) = bridge.shared(engine, "profile", profile)?
+        {
+            // Devices update at different times. The newest version counts, so
+            // a device that is behind never takes it back.
+            for (id, own) in &mut offered {
+                let key = Key::new("extension", &shared, id);
+                if let Some(theirs) = engine.get(&key)?.and_then(|r| r.value)
+                    && version(&theirs) > version(own)
+                {
+                    own["version"] = theirs["version"].clone();
+                }
+            }
+        }
+        bridge.offer(engine, profile, part, offered, now)?;
         if !bridge.joined(engine, profile, part)? {
             join = true;
             continue;
@@ -108,14 +126,13 @@ pub fn exchange(
             }
             let desired = match (part, given.value.as_ref()) {
                 ("extension", Some(remote)) => {
-                    // A record cannot install code or change a managed field.
-                    let Some(existing) = current else {
-                        bridge.passed(engine, profile, part, &given)?;
-                        continue;
-                    };
-                    let mut next = existing.clone();
+                    // The browser gets a new one from the store by its ID, and
+                    // only then offers the fields that can be changed here.
+                    let mut next = current
+                        .cloned()
+                        .unwrap_or(json!({"store":"chrome","version":remote["version"]}));
                     for field in ["pinned", "enabled"] {
-                        if existing[field].is_boolean() && remote[field].is_boolean() {
+                        if next[field].is_boolean() && remote[field].is_boolean() {
                             next[field] = remote[field].clone();
                         }
                     }
@@ -164,6 +181,13 @@ mod tests {
             "usb\nhttps://example.org\n*",
             None
         ));
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        assert!(supported("extension", id, None));
+        assert!(supported("extension", id, Some(&json!({"store":"chrome"}))));
+        assert!(!supported("extension", id, Some(&json!({"store":"else"}))));
+        assert!(!supported("extension", "../../evil", None));
+        let is = |v: &str| version(&json!({"version":v}));
+        assert!(is("1.10") > is("1.9.5") && is("1.0") > is("") && is("") == None);
         assert!(!supported(
             "search",
             "id",

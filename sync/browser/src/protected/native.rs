@@ -287,6 +287,10 @@ fn exchange_sites(
     let removed = parse(model["removedCookies"].take())?;
     let blocked: BTreeSet<String> = serde_json::from_value(model["blocked"].take())
         .map_err(|_| Error::Broken("missing site policy"))?;
+    let mut named = |name: &str| -> BTreeSet<String> {
+        serde_json::from_value(model[name].take()).unwrap_or_default()
+    };
+    let (signed_in, signed_out) = (named("signedInSites"), named("signedOutSites"));
     // First read reconciles the complete jar. Afterward the owner's change
     // listener names the sites it actually touched. Always check incoming
     // versions, even when no site changed locally.
@@ -298,7 +302,7 @@ fn exchange_sites(
         serde_json::from_value(model["changedSites"].take())
             .map_err(|_| Error::Broken("invalid site changes"))?
     };
-    known.extend(removed.keys().cloned());
+    known.extend(removed.keys().chain(&signed_in).cloned());
     for site in known {
         if !p.allows(&site) || blocked.contains(&site) {
             continue;
@@ -306,6 +310,14 @@ fn exchange_sites(
         let set = sites.get(&site).map_or(&[][..], Vec::as_slice);
         let gone = removed.get(&site).map_or(&[][..], Vec::as_slice);
         if !Profile::valid_set(&site, set) || !Profile::valid_set(&site, gone) {
+            continue;
+        }
+        if !set.is_empty() && signed_in.contains(&site) {
+            p.site(&site, SiteEvent::SignedIn(set))?;
+            continue;
+        }
+        if set.is_empty() && !gone.is_empty() && signed_out.contains(&site) {
+            p.site(&site, SiteEvent::SignedOut)?;
             continue;
         }
         if !set.is_empty() && (first || !previously.contains(&site)) {

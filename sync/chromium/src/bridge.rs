@@ -92,6 +92,7 @@ pub struct Updates {
     /// The browser has to make the folder for favorites, or for these spaces. Then there is more to give.
     pub needs_favorites: bool,
     pub needs_spaces: Vec<String>,
+    replaced: HashMap<String, Option<Known>>,
 }
 
 /// Something from another device for the parts of the browser that Chromium's sync code doesn't cover.
@@ -124,14 +125,18 @@ pub struct Bridge {
     given: HashMap<[String; 3], (i64, Option<Value>)>,
     /// The order that the browser was told.
     ordered: HashMap<String, Vec<String>>,
+    /// What each entry of the last [`Bridge::updates`] replaced, for [`Bridge::refused`].
+    replaced: HashMap<(String, Type), HashMap<String, Option<Known>>>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct Known {
     local: String,
     name: String,
     digest: Option<Vec<u8>>,
     called: String,
     tab: Option<String>,
+    number: i64,
 }
 
 /// In place of a part: whether the history that's here was compared with the account's. If there's nothing, [`Bridge::add_visits`] comes first.
@@ -171,7 +176,7 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), told: HashMap::new(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), told: HashMap::new(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), replaced: HashMap::new() };
         if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
             bridge.give_passed(engine)?;
         }
@@ -233,9 +238,11 @@ impl Bridge {
                             self.show(engine, of, &part, hash, &own_name(what), Some(OWN), number, id, None)?;
                         }
                     }
+                    let items = found.iter().filter_map(|(_, f)| if let Found::Item(item) = f { Some(item) } else { None });
+                    let waits = self.without_space(engine, of, items)?;
                     for (hash, found) in found {
                         let Found::Item(item) = found else { continue };
-                        let Some(parent) = self.parent(engine, of, &item.parent)? else { continue };
+                        let Some(parent) = self.parent(engine, of, &item.parent)?.filter(|_| !waits.contains(&item.id)) else { continue };
                         let digest = types::marks(&items::shown(&item.value, &item.parent, &item.position));
                         let mut value = item.value;
                         (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(position::to_order(&item.position)), json!(shared));
@@ -414,7 +421,7 @@ impl Bridge {
     fn commit_one(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entity: Entity, number: i64, now: i64) -> Result<(), Error> {
         let part = t.kind();
         let known = self.known(engine, profile, part, &entity.hash)?;
-        if t != Type::Visits && known.as_ref().is_some_and(|k| k.digest.is_none()) {
+        if t != Type::Visits && !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) {
             return Ok(()); // after a crash, so it's from before something that it will now be given again
         }
         if entity.deleted {
@@ -456,6 +463,10 @@ impl Bridge {
         let joined = self.join_number(engine, profile, part)?;
         let Some(shared) = self.shared(engine, "profile", profile)?.filter(|_| joined.is_some()) else { return Ok(Updates::default()) };
         let mut updates = if t == Type::Bookmarks { self.update_items(engine, profile, &shared)? } else { self.update_others(engine, profile, &shared, t)? };
+        let place = (profile.to_string(), t);
+        if updates.number.is_some() {
+            self.replaced.insert(place, std::mem::take(&mut updates.replaced));
+        }
         // After joining it's told a number even if nothing changes, or it would have to join again next time.
         let told = self.told.entry((profile.into(), t)).or_insert(-1);
         if updates.entities.is_empty() && Some(*told) >= joined {
@@ -483,7 +494,7 @@ impl Bridge {
             self.history(engine, profile, COMPARED)?;
         }
 
-        let mut entities = Vec::new();
+        let (mut entities, mut replaced) = (Vec::new(), HashMap::new());
         for (name, contents) in todo {
             let known = self.by_name(engine, profile, part, &name)?;
             let time = contents.as_ref().map_or(0, |c| c.time);
@@ -499,6 +510,7 @@ impl Bridge {
                         continue; // only a deletion deletes, and [`Bridge::start`] offers this one again
                     }
                     self.show(engine, profile, part, &known.local, &name, Some(GONE), number, &known.called, None)?;
+                    replaced.insert(known.local.clone(), Some(known.clone()));
                     entities.push(Entity { hash: known.local, version: number, deleted: true, time, ..Entity::default() });
                 }
                 continue;
@@ -519,14 +531,46 @@ impl Bridge {
             let Some(contents) = types::write(t, called, &value) else { continue };
             let hash = known.as_ref().map_or_else(|| t.hash(&types::tag(t, called, &contents)), |k| k.local.clone());
             // Two records can be the same thing to Chromium. It keeps the first.
-            if self.known(engine, profile, part, &hash)?.is_some_and(|k| k.name != name && k.digest.as_deref() != Some(GONE)) {
+            let here = self.known(engine, profile, part, &hash)?;
+            if here.as_ref().is_some_and(|k| k.name != name && k.digest.as_deref() != Some(GONE)) {
                 continue;
             }
             self.show(engine, profile, part, &hash, &name, Some(&digest), number, called, None)?;
+            replaced.insert(hash.clone(), here);
             entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
         }
         engine.applied(&arrived)?;
-        Ok(Updates { number: Some(number), entities, ..Updates::default() })
+        Ok(Updates { number: Some(number), entities, replaced, ..Updates::default() })
+    }
+
+    /// Instead of storing these of the last [`Bridge::updates`], the browser left them as they are, because the person just changed them. What
+    /// they changed counts as that, and the rest is given again.
+    pub fn refused(&mut self, engine: &mut Engine, profile: &str, t: Type, hashes: &[String]) -> Result<(), Error> {
+        let part = t.kind();
+        let Some(replaced) = self.replaced.get(&(profile.to_string(), t)) else { return Ok(()) };
+        for hash in hashes {
+            let Some(before) = replaced.get(hash) else { continue };
+            let Some(now) = self.known(engine, profile, part, hash)? else { continue };
+            match before {
+                Some(k) => self.show(engine, profile, part, hash, &k.name, k.digest.as_deref(), k.number, &k.called, k.tab.as_deref())?,
+                None => self.forget(engine, profile, part, hash)?,
+            }
+            if t != Type::Bookmarks && let Some(shared) = self.shared(engine, "profile", profile)? {
+                engine.arrive_again_one(&Key::new(part, &shared, &now.name))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything the browser has of a type right now. What's missing without having been removed was lost, and is given again.
+    pub fn present(&self, engine: &Engine, profile: &str, t: Type, hashes: &HashSet<String>) -> Result<(), Error> {
+        for known in self.all(engine, profile, t.kind(), false)? {
+            let lost = known.digest.as_deref().is_some_and(|d| !matches!(d, GONE | OWN)) && !hashes.contains(&known.local);
+            if lost {
+                self.show(engine, profile, t.kind(), &known.local, &known.name, None, known.number, &known.called, known.tab.as_deref())?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether history waits for [`Bridge::add_visits`]. Chromium doesn't offer visits from before it started this type.
@@ -575,7 +619,7 @@ impl Bridge {
         let (mut found, mut gone, mut later) = (Vec::new(), Vec::new(), Vec::new());
         for entity in entities {
             let known = self.known(engine, profile, part, &entity.hash)?;
-            if known.as_ref().is_some_and(|k| k.digest.is_none()) {
+            if !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) {
                 continue; // as in `commit_one`
             }
             if entity.deleted {
@@ -595,10 +639,11 @@ impl Bridge {
                 None => {}
             }
         }
+        let waits = self.without_space(engine, profile, found.iter().map(|(_, item)| item))?;
         for (hash, item) in found {
             let known = self.known(engine, profile, part, &hash)?;
             let name = if let Some(known) = &known { known.name.clone() } else { self.item_name(engine, &item.id)? };
-            let Some(parent) = self.parent(engine, profile, &item.parent)? else {
+            let Some(parent) = self.parent(engine, profile, &item.parent)?.filter(|_| !waits.contains(&item.id)) else {
                 later.push(hash);
                 continue;
             };
@@ -655,22 +700,35 @@ impl Bridge {
 
         let mut updates = Updates { number: Some(number), ..Updates::default() };
         let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string()), (Place::Bookmarks(shared.into()), items::OTHER.to_string())];
+        // What belongs in a folder that isn't here yet stays where it is until then.
+        let mut waits = Vec::new();
         let favorites = Place::Favorites(shared.into());
         match known.get(&own_name(&Own::Favorites)) {
             Some(folder) => open.push((favorites, folder.called.clone())),
-            None => updates.needs_favorites = shown.items.contains_key(&favorites),
+            None => {
+                updates.needs_favorites = shown.items.contains_key(&favorites);
+                waits.push(favorites);
+            }
         }
         for space in shown.spaces.get(shared).into_iter().flatten() {
             let place = Place::Space(space.clone());
-            let Some(here) = self.by_name(engine, "", "space", space)?.map(|k| k.local) else { continue };
-            match known.get(&own_name(&Own::Space(here.clone()))) {
+            let here = self.by_name(engine, "", "space", space)?.map(|k| k.local);
+            match here.as_ref().and_then(|here| known.get(&own_name(&Own::Space(here.clone())))) {
                 Some(folder) => open.push((place, folder.called.clone())),
-                None if shown.items.contains_key(&place) => updates.needs_spaces.push(here),
-                None => {}
+                None => {
+                    updates.needs_spaces.extend(here.filter(|_| shown.items.contains_key(&place)));
+                    waits.push(place);
+                }
             }
         }
 
         let mut wanted = HashSet::new();
+        while let Some(place) = waits.pop() {
+            for name in shown.items.get(&place).into_iter().flatten() {
+                wanted.insert(name.clone());
+                waits.push(Place::Folder(name.clone()));
+            }
+        }
         while let Some((place, parent)) = open.pop() {
             for name in shown.items.get(&place).into_iter().flatten() {
                 let Some(record) = records.get(name) else { continue };
@@ -695,6 +753,7 @@ impl Bridge {
                 let Some(contents) = items::write(&item).filter(|_| is_id(id)) else { continue };
                 let hash = Type::Bookmarks.hash(id);
                 self.show(engine, profile, part, &hash, name, Some(&digest), number, id, item.tab.as_deref())?;
+                updates.replaced.insert(hash.clone(), row.cloned());
                 updates.entities.push(Entity { hash, version: number, time: record.time, contents, ..Entity::default() });
             }
         }
@@ -702,6 +761,7 @@ impl Bridge {
             // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
             if records.contains_key(name) && !wanted.contains(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
                 self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, None)?;
+                updates.replaced.insert(known.local.clone(), Some(known.clone()));
                 let time = records.get(name).map_or(0, |r| r.time);
                 updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
             }
@@ -724,6 +784,22 @@ impl Bridge {
             Some("favorites") => Some("favorites".into()),
             Some(space) => self.shared(engine, "space", space.trim_start_matches("space:"))?.map(|s| format!("space:{s}")),
         })
+    }
+
+    /// Those that can't be sent yet, because their space isn't known, with everything inside.
+    fn without_space<'i>(&self, engine: &Engine, profile: &str, items: impl Iterator<Item = &'i Item> + Clone) -> Result<HashSet<String>, Error> {
+        let mut waits = HashSet::new();
+        loop {
+            let count = waits.len();
+            for item in items.clone() {
+                if waits.contains(&item.parent) || self.parent(engine, profile, &item.parent)?.is_none() {
+                    waits.insert(item.id.clone());
+                }
+            }
+            if waits.len() == count {
+                return Ok(waits);
+            }
+        }
     }
 
     /// What an item is called in records that wasn't in this profile before.
@@ -754,7 +830,17 @@ impl Bridge {
         let orders = if ordered(part) { Some(self.orders(engine, part, &entries, &known)?) } else { None };
         for (i, (local, value)) in entries.iter().enumerate() {
             let row = known.remove(local);
-            let name = row.as_ref().map_or_else(|| self.new_name(part, local), |k| k.name.clone());
+            let name = match &row {
+                Some(known) => known.name.clone(),
+                None => {
+                    let mut name = self.new_name(part, local);
+                    // The ID of a deleted profile or space is never used again.
+                    while matches!(part, "profile" | "space") && engine.get(&key(&name))?.is_some_and(|c| c.deleted) {
+                        name = types::id_from(&[&self.device, part, &name]);
+                    }
+                    name
+                }
+            };
             let differs = |old: &Value| if whole(part) { old != value } else { changed_fields(Some(old), value) != json!({}) };
             let record = engine.get(&key(&name))?;
             // Without any record, not even a deletion, it's new to the account. The device couldn't read it any more before it was sent.
@@ -1055,10 +1141,10 @@ fn show(
     Ok(())
 }
 
-const KNOWN: &str = "SELECT local, name, digest, called, tab FROM app_shown WHERE profile = ? AND part = ?";
+const KNOWN: &str = "SELECT local, name, digest, called, tab, number FROM app_shown WHERE profile = ? AND part = ?";
 
 fn known(row: &Row) -> rusqlite::Result<Known> {
-    Ok(Known { local: row.get(0)?, name: row.get(1)?, digest: row.get(2)?, called: row.get(3)?, tab: row.get(4)? })
+    Ok(Known { local: row.get(0)?, name: row.get(1)?, digest: row.get(2)?, called: row.get(3)?, tab: row.get(4)?, number: row.get(5)? })
 }
 
 fn own_name(what: &Own) -> String {

@@ -650,6 +650,60 @@ pub(crate) mod tests {
         assert!(changed["write"]["card"].get(CARD) == Some(&Value::Null));
     }
 
+    /// Two devices have their own accounts at a site. Only what the browser says
+    /// about signing in or out moves one of them to the other's.
+    #[test]
+    fn signing_in_or_out_reaches_the_other_device() {
+        let net = Net::new(1, 2);
+        net.0.borrow_mut().faults = false;
+        let (mut a, mut b) = (device(&net, all_kinds()), device(&net, all_kinds()));
+        let session = |value: &str| {
+            json!({"domain":"example.test","path":"/","name":"session","value":value,"secure":true,"http_only":true,"host_only":true,"same_site":"lax"})
+        };
+        let empty = json!({"sites":{},"removedCookies":{},"blocked":[]});
+        let jar = |value: &str| {
+            let mut model = empty.clone();
+            model["sites"]["example.test"] = json!([session(value)]);
+            model
+        };
+        let later = |mut model: Value, event: &str| {
+            model["changedSites"] = json!(["example.test"]);
+            if !event.is_empty() {
+                model[event] = json!(["example.test"]);
+            }
+            model
+        };
+        fn at<'e>(net: &Net, engine: &'e mut Engine) -> Profile<'e> {
+            Profile { engine, shared: SHARED, now: net.0.borrow().now }
+        }
+        let mut step = |model: Value, here: Value| {
+            native::submit(model, &mut at(&net, &mut a)).unwrap();
+            sync(&net, &mut a);
+            sync(&net, &mut b);
+            let given = native::submit(here, &mut at(&net, &mut b)).unwrap();
+            sync(&net, &mut b);
+            given["cookies"]["example.test"].clone()
+        };
+        let quiet = |value: &str| {
+            let mut model = jar(value);
+            model["changedSites"] = json!([]);
+            model
+        };
+        step(jar("ada"), jar("bob"));
+        // The site changes a cookie by itself.
+        assert_eq!(step(later(jar("ada-2"), ""), quiet("bob")), Value::Null);
+        let given = step(later(jar("cleo"), "signedInSites"), quiet("bob"));
+        assert_eq!((&given["clear"], &given["set"]), (&json!(true), &json!([session("cleo")])));
+        // Cookies that were only cleared stay on the other device.
+        let mut out = later(empty.clone(), "");
+        out["removedCookies"]["example.test"] = json!([session("")]);
+        assert_eq!(step(out.clone(), quiet("cleo"))["clear"], Value::Null);
+        assert_eq!(step(later(jar("cleo"), "signedInSites"), quiet("cleo")), Value::Null);
+        out["signedOutSites"] = json!(["example.test"]);
+        let given = step(out, quiet("cleo"));
+        assert_eq!((&given["clear"], &given["set"]), (&json!(true), &json!([])));
+    }
+
     #[test]
     fn native_cookie_choices_cover_existing_and_future_profiles() {
         let net = Net::new(1, 2);

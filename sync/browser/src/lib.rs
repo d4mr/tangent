@@ -317,12 +317,14 @@ impl Running {
                 catalog
                     .lock()
                     .unwrap()
-                    .exchange(engine, &input, stores.as_ref())
+                    .exchange(engine, &input, stores.as_ref(), network::now())
             } else {
                 Ok(json!({}))
             };
+            let out = matches!(state, State::SignedOut);
             let _ = send.send(result.map(|mut value| {
                 value["status"] = json!(status);
+                value["signedOut"] = json!(out);
                 value
             }));
         });
@@ -336,6 +338,10 @@ impl Running {
 #[rustfmt::skip]
 #[path = "../../client/tests/common/mod.rs"]
 mod common;
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod simulation;
 
 #[cfg(test)]
 mod tests {
@@ -399,7 +405,7 @@ mod tests {
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
-        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
+        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","version":"1.10","pinned":true,"enabled":true}}}});
         first["extras"][&home]["storage"] =
             json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
         let used = network::now() / 1000 * 1000 - 60_000;
@@ -419,14 +425,25 @@ mod tests {
             [folder,{"title":"Class","parent":"0bc5d13f-2cba-5d74-951f-3f233fe6c908","meta":{}}],
             [saved,{"title":"Reference","url":"https://example.org/","parent":folder,"meta":{"tangent.icon":"📗"}}]
         ]}});
-        let settled = |browser: &mut Browser, facts: &Value| {
+        // The browser keeps the number together with the rows it belongs to.
+        let settled = |browser: &mut Browser, facts: &mut Value| {
             let r = call(browser, facts.clone());
+            for action in r["actions"].as_array().into_iter().flatten() {
+                if action["rows"] == json!({}) {
+                    let part = match action["part"].as_str().unwrap() {
+                        "item" => "bookmarks",
+                        _ => "addresses",
+                    };
+                    facts[part][action["id"].as_str().unwrap()]["number"] =
+                        action["number"].clone();
+                }
+            }
             r["status"] == "Connected" && r["actions"] == json!([]) && r["order"] == json!([space])
         };
-        until(|| settled(&mut a, &first));
+        until(|| settled(&mut a, &mut first));
         call(&mut a, json!({"op":"stop"}));
         call(&mut a, start_a);
-        until(|| settled(&mut a, &first));
+        until(|| settled(&mut a, &mut first));
         let device = call(&mut b, json!({"op":"device"}));
         let mut login =
             json!({"op":"login","email":email,"password":PASSWORD,"device":device["device"]});
@@ -439,7 +456,7 @@ mod tests {
         );
         let local = tangent_sync::new_id();
         let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
-        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","pinned":false,"enabled":true}}}});
+        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","version":"1.9","pinned":false,"enabled":true}}}});
         for part in ["site-setting/zoom", "permission", "search"] {
             second["extras"][&local][part] = json!({});
         }
@@ -472,7 +489,10 @@ mod tests {
                     }
                     "address" => {
                         assert_eq!(action["id"], local);
-                        second["addresses"][&local]["rows"] = action["rows"].clone();
+                        second["addresses"][&local]["number"] = action["number"].clone();
+                        if action["rows"] != json!({}) {
+                            second["addresses"][&local]["rows"] = action["rows"].clone();
+                        }
                     }
                     "extension-data" => {
                         assert_eq!(action["key"], extension);
@@ -485,6 +505,10 @@ mod tests {
                     }
                     "item" => {
                         assert_eq!(action["id"], local);
+                        second["bookmarks"][&local]["number"] = action["number"].clone();
+                        if action["rows"] == json!({}) {
+                            continue;
+                        }
                         assert_eq!(action["rows"][&saved]["parent"], folder);
                         second["bookmarks"][&local]["rows"] = json!([
                             [folder, action["rows"][&folder]],
@@ -515,7 +539,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("receipt");
-        until(|| settled(&mut b, &second));
+        until(|| settled(&mut b, &mut second));
         until(|| {
             let response = call(&mut b, second.clone());
             let text = response.to_string();
@@ -533,7 +557,10 @@ mod tests {
             for action in reply["actions"].as_array().into_iter().flatten() {
                 if action["part"] == "item" {
                     assert_eq!(action["id"], home);
-                    first["bookmarks"][&home]["rows"][1][1] = action["rows"][&saved].clone();
+                    first["bookmarks"][&home]["number"] = action["number"].clone();
+                    if action["rows"][&saved].is_object() {
+                        first["bookmarks"][&home]["rows"][1][1] = action["rows"][&saved].clone();
+                    }
                 }
                 if action["part"] == "space" {
                     first["space"][0][1] = action["value"].clone();
@@ -561,7 +588,10 @@ mod tests {
             second["forms"][&local]["rows"],
             json!({"city\nBergen":used})
         );
-        assert_eq!(first["addresses"][&home], second["addresses"][&local]);
+        assert_eq!(
+            first["addresses"][&home]["rows"],
+            second["addresses"][&local]["rows"]
+        );
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(
             second["extras"][&local]["extension"][extension]["pinned"],
@@ -578,16 +608,18 @@ mod tests {
                 .any(|d| d["current"] == false && d["tabs"][0]["title"] == "Lesson")
         );
         assert_eq!(first["prefs"][&work][PREF], false);
-        until(|| settled(&mut a, &first));
-        // A stored row disappearing is neither a request to create it again
-        // nor permission to delete the other device's copy.
-        first["space"] = json!([]);
+        until(|| settled(&mut a, &mut first));
+        // A stored row that disappears was lost. It's given again, and that is
+        // never permission to delete the other device's copy.
+        let spaces = std::mem::replace(&mut first["space"], json!([]));
         for _ in 0..2 {
             let reply = call(&mut a, first.clone());
-            assert_eq!(reply["deferred"], true);
-            assert_eq!(reply["actions"], json!([]));
+            assert_eq!(reply["actions"][0]["id"], space);
+            assert_eq!(reply["actions"][0]["value"], spaces[0][1]);
         }
-        until(|| settled(&mut b, &second));
+        first["space"] = spaces;
+        until(|| settled(&mut a, &mut first));
+        until(|| settled(&mut b, &mut second));
         let at = network::now() - 5000;
         let visit = json!({"url":"https://example.org/lesson","at":at,"title":"Reading"});
         first["history"] = json!({&home:{"rows":[visit]}});
@@ -624,17 +656,20 @@ mod tests {
         first["profile"].as_array_mut().unwrap().pop();
         first["removed"] = json!({"profile":[work]});
         call(&mut a, first.clone());
+        // The other device follows. What else it's told doesn't wait for that.
+        let delete = json!({"part":"profile","id":work,"value":null});
         until(|| {
             let reply = call(&mut b, second.clone());
-            reply["review"][0]["id"] == work && reply["review"][0]["part"] == "profile"
+            reply["order"].is_array() && reply["actions"].as_array().unwrap().last() == Some(&delete)
         });
         second["profile"].as_array_mut().unwrap().pop();
         second["removed"] = json!({"profile":[work]});
-        assert!(call(&mut b, second.clone())["review"].is_null());
+        assert!(!call(&mut b, second.clone())["actions"].as_array().unwrap().contains(&delete));
         // Removing the last two saved items must pause uploads. A stale
         // response must neither dismiss the question nor authorize deletion.
-        let before = first["bookmarks"][&home].clone();
-        first["bookmarks"][&home] = json!({"rows":[],"removed":[folder,saved]});
+        let before = first["bookmarks"][&home]["rows"].clone();
+        first["bookmarks"][&home]["rows"] = json!([]);
+        first["bookmarks"][&home]["removed"] = json!([folder, saved]);
         until(|| call(&mut a, first.clone())["deletions"].is_object());
         let pending = call(&mut a, first.clone())["deletions"].clone();
         assert_eq!(
@@ -651,21 +686,33 @@ mod tests {
         let no = json!({"op":"undo-deletes","token":pending["token"]});
         assert_eq!(call(&mut a, no.clone())["accepted"], true);
         assert_eq!(call(&mut a, no)["accepted"], false);
-        first["bookmarks"][&home] = json!({"rows":[],"removed":[]});
+        first["bookmarks"][&home]["removed"] = json!([]);
         let back = |reply: Value| {
-            reply["actions"].as_array().into_iter().flatten().any(|v| {
-                v["part"] == "item"
-                    && [&folder, &saved].iter().all(|&id| v["rows"][id].is_object())
-            })
+            let mut actions = reply["actions"].as_array().into_iter().flatten();
+            actions
+                .find(|v| {
+                    v["part"] == "item"
+                        && [&folder, &saved]
+                            .iter()
+                            .all(|&id| v["rows"][id].is_object())
+                })
+                .map(|v| v["number"].clone())
         };
-        until(|| back(call(&mut a, first.clone())));
+        until(|| {
+            let number = back(call(&mut a, first.clone()));
+            if let Some(number) = &number {
+                first["bookmarks"][&home]["number"] = number.clone();
+            }
+            number.is_some()
+        });
         // The browser shows them again, then the person deletes them again.
-        first["bookmarks"][&home] = before;
+        first["bookmarks"][&home]["rows"] = before;
         until(|| {
             let reply = call(&mut a, first.clone());
-            reply["deletions"].is_null() && !back(reply)
+            reply["deletions"].is_null() && back(reply).is_none()
         });
-        first["bookmarks"][&home] = json!({"rows":[],"removed":[folder,saved]});
+        first["bookmarks"][&home]["rows"] = json!([]);
+        first["bookmarks"][&home]["removed"] = json!([folder, saved]);
         until(|| call(&mut a, first.clone())["deletions"].is_object());
         let pending = call(&mut a, first.clone())["deletions"].clone();
         let yes = json!({"op":"confirm-deletes","token":pending["token"]});

@@ -61,6 +61,16 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
     for c in theirs("item") {
         account_items.entry(place(c.value.as_ref().expect("not deleted"))).or_default().push(c);
     }
+    // Split Views have no name, so only their pages say which one it is.
+    let pages = |mut all: Vec<(&Value, &str)>| -> Vec<Value> {
+        all.sort_by_key(|(v, name)| (v["order"].as_str().unwrap_or("").to_string(), *name));
+        all.into_iter().map(|(v, _)| v["url"].clone()).collect()
+    };
+    let mut panes: HashMap<String, Vec<Value>> = HashMap::new();
+    for (key, _, _) in own.iter().filter(|o| o.0.kind == "item" && o.1["split"].is_string()) {
+        let inside = Place::Folder(key.name.clone());
+        panes.insert(key.name.clone(), pages(own.iter().filter(|o| o.0.kind == "item" && place(&o.1) == inside).map(|o| (&o.1, o.0.name.as_str())).collect()));
+    }
     while !open.is_empty() {
         let before = open.len();
         open.retain(|i| {
@@ -76,7 +86,13 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
             };
             value["parent"] = json!(parent.text());
             let there = account_items.get(&parent).filter(|_| !ids.contains(&*key));
-            let found = there.into_iter().flatten().find(|c| same(value, c, &["type", "title", "url"]) && !taken.contains(&c.key));
+            let same_pages = |c: &Contents| {
+                let inside = account_items.get(&Place::Folder(c.key.name.clone())).into_iter().flatten();
+                let theirs = inside.filter_map(|c| Some((c.value.as_ref()?, c.key.name.as_str()))).collect();
+                panes.get(&key.name).is_none_or(|mine| *mine == pages(theirs))
+            };
+            let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c);
+            let found = there.into_iter().flatten().find(|c| is_same(c) && !taken.contains(&c.key));
             placed.insert(key.name.clone());
             if let Some(c) = found {
                 taken.insert(c.key.clone());
@@ -213,6 +229,28 @@ mod tests {
         let new: Vec<&Own> = second.iter().filter(|o| !known.contains(&o.0)).collect();
         assert_eq!(new.len(), 1);
         assert_eq!([&new[0].1["profile"], &new[0].1["title"], &new[0].1["parent"]], ["profile-a", "y", "item:folder-a"]);
+    }
+
+    /// Two of them in one place have the same empty name. Together they'd have more than four pages.
+    #[test]
+    fn split_views_are_the_same_only_with_the_same_pages() {
+        let split = |id: &str, pages: &[&str]| {
+            let n = |s: &str| format!("{s}-{id}");
+            let mut all = vec![item("p", &n("split"), "folder", "", "favorites")];
+            all[0].1["split"] = json!("stacked");
+            all.extend(pages.iter().enumerate().map(|(i, page)| {
+                let mut pane = item("p", &n(page), "link", page, &format!("item:{}", n("split")));
+                pane.1["order"] = json!(i.to_string());
+                pane
+            }));
+            all
+        };
+        let first = split("a", &["x", "y"]);
+        assert_eq!(rename(split("b", &["x", "y"]), &contents(&first)), first);
+        for other in [&["y", "x"][..], &["x"], &["x", "y", "z"], &["v", "w"]] {
+            let second = split("b", other);
+            assert_eq!(rename(second.clone(), &contents(&first)), second, "{other:?}");
+        }
     }
 
     #[test]
