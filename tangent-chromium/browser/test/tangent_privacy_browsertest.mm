@@ -21,6 +21,8 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/webkit/tangent_webkit_content_blocker.h"
 #include "tangent/common/tangent_privacy_prefs.h"
@@ -34,6 +36,19 @@ class TangentPrivacyBrowserTest : public TangentBrowserTestBase {
   void SetUpOnMainThread() override {
     TangentBrowserTestBase::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          if (request.GetURL().path() != "/page") {
+            return nullptr;
+          }
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/html; charset=utf-8");
+          response->set_content("<!doctype html><html><body>ok</body></html>");
+          return response;
+        }));
     ASSERT_TRUE(embedded_test_server()->Start());
   }
 };
@@ -93,7 +108,7 @@ IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
 
   // 3. Tracking query parameter stripping on navigation + opt-out toggle.
   const GURL dirty_url = embedded_test_server()->GetURL(
-      "/title1.html?keep=yes&utm_source=ads&fbclid=xyz123");
+      "/page?keep=yes&utm_source=ads&fbclid=xyz123");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), dirty_url));
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return wc->GetLastCommittedURL().query() == "keep=yes";
@@ -107,9 +122,9 @@ IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
 
   // 4. Per-origin deterministic Blink fingerprinting protection + live toggle.
   const GURL alpha_url =
-      embedded_test_server()->GetURL("alpha.test", "/title1.html");
+      embedded_test_server()->GetURL("alpha.test", "/page");
   const GURL beta_url =
-      embedded_test_server()->GetURL("beta.test", "/title1.html");
+      embedded_test_server()->GetURL("beta.test", "/page");
   constexpr char kCanvasHashJs[] = R"js(
     (() => {
       const c = document.createElement('canvas');
