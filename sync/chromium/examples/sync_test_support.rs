@@ -37,3 +37,161 @@ unsafe extern "C" fn sync_test_join(data: *const u8, size: usize) -> bool {
     bridge.join(&mut engine, &[PROFILE], START).unwrap();
     engine.list("password", PROFILE).unwrap().len() == 1
 }
+
+use std::ffi::{CStr, c_char};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc::channel};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tangent_sync::live::{Line, News, Pace, Port, Socket, When};
+use tangent_sync::wire::{Answer, NoAnswer};
+use tangent_sync::{Host, Key, Live, Transport};
+
+const SECOND: &str = "10000000-0000-4000-8000-000000000002";
+const LOGIN: &str = "https://a.example/\nhttps://a.example/login\nuser\n\n";
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+struct Server(Mutex<Net>);
+impl Transport for Server {
+    fn call(&self, method: &str, path: &str, auth: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        let net = self.0.lock().unwrap();
+        net.0.borrow_mut().now = now();
+        net.call(method, path, auth, body)
+    }
+}
+
+struct Quiet;
+impl Socket for Quiet {
+    fn send(&mut self, _: &str) {}
+}
+
+impl Host for Server {
+    fn now(&self) -> i64 { now() }
+    fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { Box::new(Quiet) }
+    fn tell(&self, _: News) {}
+}
+
+struct Fixture {
+    session: Session,
+    server: Arc<Server>,
+    path: PathBuf,
+    live: Option<Live>,
+    port: Option<Port>,
+}
+
+fn choice() -> Choice {
+    Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() }
+}
+
+impl Fixture {
+    fn start(&mut self) {
+        let db = Connection::open(&self.path).unwrap();
+        let mut engine = Engine::open(db, self.session.clone(), choice()).unwrap();
+        let mut bridge = Bridge::open(&mut engine, &self.session.device.id.text(), include_str!("../../../TANGENT_VERSION").trim()).unwrap();
+        memory::sync(&mut engine, &*self.server, &now).unwrap();
+        if !bridge.joined(&engine, "", "profile").unwrap() {
+            let profiles = vec![(PROFILE.into(), json!({"title":"Home"})), (SECOND.into(), json!({"title":"Work"}))];
+            bridge.offer(&mut engine, "", "profile", profiles, now()).unwrap();
+            bridge.join(&mut engine, &[""], now()).unwrap();
+            memory::sync(&mut engine, &*self.server, &now).unwrap();
+        }
+        let pace = Pace { retry: Duration::from_millis(30), at_once: Duration::from_millis(10), ..Pace::default() };
+        let live = Live::start(engine, self.server.clone(), pace);
+        self.port = Some(live.port());
+        self.live = Some(live);
+    }
+
+    fn stop(&mut self) {
+        if let Some(live) = self.live.take() {
+            drop(live.stop(Duration::ZERO));
+        }
+        self.port = None;
+    }
+
+    // Only the test driver waits, to put an interruption at an exact boundary.
+    fn inspect<T: Send + 'static>(&self, work: impl FnOnce(&mut Engine) -> T + Send + 'static) -> T {
+        let (send, receive) = channel();
+        assert!(self.port.as_ref().unwrap().with(When::AtOnce, move |engine| send.send(work(engine)).unwrap()));
+        receive.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_new(path: *const c_char) -> *mut Fixture {
+    let path = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::from_bytes(1, [2; 32]), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut fixture = Box::new(Fixture { session, server: Arc::new(Server(Mutex::new(net))), path, live: None, port: None });
+    fixture.start();
+    Box::into_raw(fixture)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_port(test: &Fixture) -> &Port {
+    test.port.as_ref().unwrap()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_restart(test: &mut Fixture, empty: bool) {
+    test.stop();
+    if empty {
+        std::fs::remove_file(&test.path).unwrap();
+    }
+    test.start();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_drop(test: *mut Fixture) {
+    unsafe { Box::from_raw(test) }.stop();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_fault(test: &Fixture, fail: bool) {
+    test.inspect(move |engine| {
+        engine.db().execute_batch(if fail {
+            "CREATE TEMP TRIGGER fail_commit BEFORE UPDATE OF number ON app_number BEGIN SELECT RAISE(FAIL,'test write failure'); END"
+        } else {
+            "DROP TRIGGER fail_commit"
+        }).unwrap();
+    });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_has(test: &Fixture, second: bool, password: *const c_char) -> bool {
+    let expected = (!password.is_null()).then(|| unsafe { CStr::from_ptr(password) }.to_str().unwrap().to_owned());
+    test.inspect(move |engine| {
+        let profile = if second { SECOND } else { PROFILE };
+        let entries = engine.list("password", profile).unwrap();
+        let mut values = entries.iter().filter_map(|c| c.value.as_ref());
+        let matches = match expected {
+            Some(text) => values.next().is_some_and(|v| v["password"] == text),
+            None => true,
+        };
+        matches && values.next().is_none()
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_remote(test: &Fixture, password: *const c_char) {
+    let server = &*test.server;
+    test.inspect({
+        let server = test.server.clone();
+        move |engine| memory::sync(engine, &*server, &now).unwrap()
+    });
+    let session = Session { device: Device::new("other"), ..test.session.clone() };
+    let mut other = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
+    memory::sync(&mut other, server, &now).unwrap();
+    let key = Key::new("password", PROFILE, LOGIN);
+    if password.is_null() {
+        other.delete(key, now()).unwrap();
+    } else {
+        let password = unsafe { CStr::from_ptr(password) }.to_str().unwrap();
+        other.replace(key, json!({"password":password, "added":1_500_000_000_000_i64}), now()).unwrap();
+    }
+    memory::sync(&mut other, server, &now).unwrap();
+    test.live.as_ref().unwrap().wake();
+}
