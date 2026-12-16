@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use tangent_sync::record::visit_deleted;
 use tangent_sync::tree::{Place, Shown, arrange, between};
-use tangent_sync::{Contents, Engine, Error, Key, new_id};
+use tangent_sync::{Contents, Engine, Error, Key, new_id, shown as seen};
 
 use crate::items::{self, Found, Item, Own};
 use crate::position;
@@ -455,7 +455,9 @@ impl Bridge {
                 Vec::new()
             }
             _ => {
-                for entity in entities {
+                // An address that was deleted for being the same as another one can come together with that one.
+                let (gone, here): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted && t == Type::Addresses);
+                for entity in here.into_iter().chain(gone) {
                     self.commit_one(engine, profile, &shared, t, entity, number, now)?;
                 }
                 Vec::new()
@@ -502,10 +504,13 @@ impl Bridge {
         if entity.version == 0 && t != Type::Visits && !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) {
             return Ok(()); // only snapshots have no base version
         }
-        let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+        let (before, mut replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
         let mut time = replaces.unwrap_or(0);
         if entity.deleted {
-            let Some(known) = known else { return Ok(()) };
+            let Some(mut known) = known else { return Ok(()) };
+            if t == Type::Addresses && let Some(twin) = self.swap_twin(engine, profile, shared, &known)? {
+                (known.name, replaces) = (twin.key.name, Some(twin.time));
+            }
             let key = Key::new(part, shared, &known.name);
             if entity.version == 0 {
                 self.delete(engine, key, now)?;
@@ -529,8 +534,12 @@ impl Bridge {
             self.show(engine, profile, part, &entity.hash, &name, None, number, &called, None)?;
         }
         let key = Key::new(part, shared, &name);
-        let old = engine.get(&key)?.and_then(|c| c.value);
+        let old = engine.get(&key)?;
         let mut edit = types::changed(&before, &types::core(t, &value), &value);
+        if t == Type::Forms && entity.version != 0 && let Some(old) = old.as_ref().filter(|c| !c.deleted) && !only_news(engine, old, &value, &mut edit, now)? {
+            replaces = Some(old.time); // the last use is no later than the account's, so it can't say when this was
+        }
+        let old = old.and_then(|c| c.value);
         let differs = |old: &Value| types::core(t, &over(old, &edit)) != types::core(t, old);
         if edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
@@ -540,7 +549,11 @@ impl Bridge {
             time = saved;
         }
         let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
-        let shown = types::core(t, &over(&stored, &value));
+        let mut shown = over(&stored, &value);
+        if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {
+            shown["used"] = stored["used"].clone(); // Chromium would keep its own
+        }
+        let shown = types::core(t, &shown);
         if shown != types::core(t, &stored) {
             engine.arrive_again_one(&key)?; // others changed something else in it
         }
@@ -549,6 +562,31 @@ impl Bridge {
             remember(engine.db(), profile, part, &entity.hash, number, &marks, time)?;
         }
         self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, None)
+    }
+
+    /// An address was deleted here, and another one here says the same. Chromium does that by itself when both meet, and picks one by what they're
+    /// called in this browser. Another browser may pick the other one, and then both would be gone. So the record with the lower name is the
+    /// one that goes (protocol 8). If that's the other one, they trade records here. Returns what to delete instead.
+    fn swap_twin(&self, engine: &Engine, profile: &str, shared: &str, known: &Known) -> Result<Option<Contents>, Error> {
+        let part = Type::Addresses.kind();
+        let live = |name: &str| Ok::<_, Error>(engine.get(&Key::new(part, shared, name))?.and_then(|c| Some((c.value.clone()?, c))));
+        let Some((value, record)) = live(&known.name)? else { return Ok(None) };
+        for twin in self.all(engine, profile, part, false)?.into_iter().filter(|k| k.name < known.name) {
+            let Some((other, lower)) = live(&twin.name)? else { continue };
+            let digest = types::marks(&types::core(Type::Addresses, &other));
+            if seen(part, &other) != seen(part, &value) || twin.digest.as_ref() != Some(&digest) {
+                continue;
+            }
+            let tx = engine.db().unchecked_transaction()?;
+            let rename = |local: &str, name: &str| tx.execute("UPDATE app_shown SET name = ? WHERE profile = ? AND part = ? AND local = ?", [name, profile, part, local]);
+            rename(&twin.local, &known.name)?;
+            rename(&known.local, &twin.name)?;
+            // What's changed there next replaces that record now.
+            tx.execute("UPDATE app_bases SET time = ? WHERE profile = ? AND part = ? AND local = ? AND digest = ?", params![record.time, profile, part, twin.local, digest])?;
+            tx.commit()?;
+            return Ok(Some(lower));
+        }
+        Ok(None)
     }
 
     /// Returns the time of the edit. `None`: a record can't hold it. Then it stays as it is in the browser, the account keeps what it has, and the
@@ -665,6 +703,8 @@ impl Bridge {
             replaced.insert(hash.clone(), here);
             entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
         }
+        // Chromium must not take an address for the same as one that goes with it.
+        entities.sort_by_key(|e| !e.deleted);
         engine.applied(&arrived)?;
         Ok(Updates { number: Some(number), entities, replaced, ..Updates::default() })
     }
@@ -1397,6 +1437,22 @@ fn homes(shown: &Shown) -> HashMap<&str, &str> {
         }
     }
     homes
+}
+
+/// Chromium keeps the earliest first and the latest last use that it knows of a form entry, whatever it's given, and then offers that as a
+/// change. So this leaves only those in `edit` that the account doesn't know. Returns whether the last use is one of them.
+fn only_news(engine: &Engine, old: &Contents, value: &Value, edit: &mut Value, now: i64) -> Result<bool, Error> {
+    let first = |v: &Value| v["x-chromium-first"].as_i64().or(v["used"].as_i64());
+    let used = value["used"].as_i64().map_or(Ok(0), |used| engine.corrected(used.min(now)))?;
+    if let (Some(old_value), Value::Object(fields)) = (&old.value, edit) {
+        if first(value) >= first(old_value) {
+            fields.remove("x-chromium-first");
+        }
+        if used <= old.time {
+            fields.remove("used");
+        }
+    }
+    Ok(used > old.time)
 }
 
 /// Those fields of `new` that differ from `old`. `null` is the same as a missing one.

@@ -138,13 +138,7 @@ impl Store {
         let updates = self.bridge.updates(&mut self.engine, PROFILE, self.t).unwrap();
         let number = self.part().number;
         self.part().number = updates.number.or(number);
-        if self.t == Type::Bookmarks {
-            self.profile.update_marks(updates.entities);
-        } else {
-            for entity in updates.entities {
-                self.profile.give(self.t, entity);
-            }
-        }
+        self.profile.update(self.t, updates.entities);
     }
 
     fn fetch(&mut self, at: i64) -> (Vec<(String, u64)>, Committed) {
@@ -412,12 +406,20 @@ pub(super) fn history(seed: u64) {
     memory::sync(&mut s.engine, &s.net, &|| theirs.at + skew).unwrap();
     s.commit(START + 10 + skew);
     s.give();
+    for _ in 0..3 {
+        s.commit(START + 10 + skew);
+        s.give();
+    }
+    assert!(s.part().changes().is_empty(), "{t:?} {mine:?} {theirs:?} never ends");
     let expected = if mine.at > theirs.at { &mine } else { &theirs };
     let wanted = expected.value.as_ref().map(|v| &v[field]);
     let record = s.engine.get(&s.key).unwrap().unwrap();
     let shown = s.part().live().map(|(_, m)| types::read(t, m)[field].clone()).collect::<Vec<_>>();
     assert_eq!(record.value.as_ref().map(|v| &v[field]), wanted, "{t:?} {mine:?} {theirs:?}");
-    assert_eq!(shown.iter().collect::<Vec<_>>(), wanted.into_iter().collect::<Vec<_>>(), "{t:?} {mine:?} {theirs:?}");
+    // Chromium keeps the latest use, even if that's by a clock that was wrong.
+    let mine_stays = mine.value.as_ref().filter(|v| t == Type::Forms && wanted.is_some_and(|w| w.as_i64() < v["used"].as_i64()));
+    let here = mine_stays.map(|v| &v["used"]).or(wanted);
+    assert_eq!(shown.iter().collect::<Vec<_>>(), here.into_iter().collect::<Vec<_>>(), "{t:?} {mine:?} {theirs:?}");
     s.net.0.borrow_mut().now = START + 11;
     memory::sync(&mut s.engine, &s.net, &|| START + 11 + skew).unwrap();
     memory::sync(&mut s.other, &s.net, &|| START + 11).unwrap();
@@ -865,6 +867,53 @@ fn the_same_password_or_address_on_two_devices_is_joined() {
             }
             assert_eq!((s.engine.list(t.kind(), PROFILE).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
             assert!(s.engine.lost_edits().unwrap().is_empty());
+        }
+    }
+}
+
+/// Chromium keeps one of two equal addresses by itself, and which one depends on what they're called in that browser. Here each browser would
+/// keep another one.
+#[test]
+fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
+    const LOWER: &str = "10000000-0000-4000-8000-000000000000";
+    const HIGHER: &str = "f0000000-0000-4000-8000-000000000000";
+    let ada = json!({"name":"Ada"});
+    for (account, arrives) in [(LOWER, HIGHER), (HIGHER, LOWER)] {
+        for ours in ["00000000-0000-4000-8000-000000000000", "ffffffff-0000-4000-8000-000000000000"] {
+            let mut s = Store::new(Type::Addresses);
+            s.key = Key::new("address", PROFILE, account);
+            s.arrive(START + 1, Some(ada.clone()));
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+            CLOCK.set(START + 2);
+            let hash = Type::Addresses.hash(ours);
+            s.part().put(hash, types::write(Type::Addresses, ours, &ada).unwrap());
+            s.commit(START + 2);
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 2).unwrap();
+            s.give();
+
+            s.key = Key::new("address", PROFILE, arrives);
+            s.arrive(START + 3, Some(ada.clone()));
+            CLOCK.set(START + 4);
+            for _ in 0..3 {
+                s.give();
+                s.commit(START + 4);
+            }
+            s.net.0.borrow_mut().now = START + 5;
+            memory::sync(&mut s.engine, &s.net, &|| START + 5).unwrap();
+            memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+            let left: Vec<String> = s.other.list("address", PROFILE).unwrap().into_iter().map(|c| c.key.name).collect();
+            assert_eq!(left, [HIGHER], "account {account}, here {ours}");
+            assert_eq!(s.part().live().count(), 1);
+
+            // What's left is that record, and it can still be changed.
+            let here = s.part().live().next().unwrap().0.clone();
+            let name = field(s.part().entries[&here].contents.as_ref().unwrap(), 15);
+            CLOCK.set(START + 6);
+            s.part().put(here, types::write(Type::Addresses, &name, &json!({"name":"Ada","tel":"1"})).unwrap());
+            s.commit(START + 6);
+            let record = s.engine.get(&Key::new("address", PROFILE, HIGHER)).unwrap().unwrap();
+            assert_eq!(record.value.unwrap()["tel"], "1");
         }
     }
 }

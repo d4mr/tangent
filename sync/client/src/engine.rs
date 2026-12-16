@@ -368,7 +368,7 @@ impl Engine {
     }
 
     /// This device's time by the server's clock.
-    pub(crate) fn corrected(&self, now: i64) -> Result<i64, Error> {
+    pub fn corrected(&self, now: i64) -> Result<i64, Error> {
         Ok(now + self.state::<i64>("clock")?.unwrap_or(0))
     }
 

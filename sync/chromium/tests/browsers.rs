@@ -286,6 +286,55 @@ impl Profile {
         }
     }
 
+    fn update(&mut self, t: Type, entities: Vec<Entity>) {
+        match t {
+            Type::Bookmarks => self.update_marks(entities),
+            Type::Addresses => self.update_addresses(entities),
+            Type::Forms => entities.into_iter().for_each(|e| self.update_form(e)),
+            _ => entities.into_iter().for_each(|e| self.give(t, e)),
+        }
+    }
+
+    /// AutofillProfileSyncDifferenceTracker::IncorporateRemoteProfile. Of two equal addresses it keeps the one with the higher ID, and records that
+    /// the other was deleted. It compares with what was there before and isn't in the same batch.
+    fn update_addresses(&mut self, entities: Vec<Entity>) {
+        let part = self.parts.entry(Type::Addresses).or_default();
+        let mut others: BTreeMap<String, Message> = part.live().map(|(h, m)| (h.clone(), m.clone())).collect();
+        for e in entities {
+            let hash = e.hash.clone();
+            let part = &self.parts[&Type::Addresses];
+            let waits = part.entries.get(&hash).is_some_and(|old| old.changes > old.sent);
+            let new = Some(e.contents.clone()).filter(|_| !waits && !e.deleted && !others.contains_key(&hash));
+            if !waits {
+                others.remove(&hash);
+            }
+            self.give(Type::Addresses, e);
+            let Some(new) = new else { continue };
+            let Some((twin, old)) = others.iter().find(|(_, m)| field(m, 21) == field(&new, 21)).map(|(h, m)| (h.clone(), m.clone())) else { continue };
+            let gone = if field(&new, 15) > field(&old, 15) {
+                others.remove(&twin);
+                twin
+            } else {
+                hash
+            };
+            self.parts.get_mut(&Type::Addresses).unwrap().delete(Type::Addresses, &gone);
+        }
+    }
+
+    /// AutocompleteSyncBridge: the first use is the earliest that either side knows, and the last is the latest. If that isn't what arrived, it's a
+    /// change of its own.
+    fn update_form(&mut self, e: Entity) {
+        let part = self.parts.entry(Type::Forms).or_default();
+        let old = part.entries.get(&e.hash).filter(|old| old.changes == old.sent).and_then(|old| old.contents.clone()).filter(|_| !e.deleted);
+        let (hash, mut merged) = (e.hash.clone(), e.contents.clone());
+        self.give(Type::Forms, e);
+        let Some(old) = old else { return };
+        let times: BTreeSet<i64> = old.numbers(3).into_iter().chain(merged.numbers(3)).collect();
+        merged.remove(&[3]);
+        [times.first(), times.last().filter(|_| times.len() > 1)].into_iter().flatten().for_each(|t| merged.add(3, *t));
+        self.parts.get_mut(&Type::Forms).unwrap().put(hash, merged);
+    }
+
     fn give(&mut self, t: Type, e: Entity) {
         let part = self.parts.get_mut(&t).unwrap();
         if let Some(old) = part.entries.get(&e.hash) {
@@ -561,7 +610,7 @@ impl Browser {
                     risk()?;
                     let profile = self.profiles.get_mut(of).unwrap();
                     assert!(updates.number.is_some() || updates.entities.is_empty());
-                    if t == Type::Bookmarks { profile.update_marks(updates.entities) } else { updates.entities.into_iter().for_each(|e| profile.give(t, e)) }
+                    profile.update(t, updates.entities);
                     let part = profile.parts.get_mut(&t).unwrap();
                     part.number = updates.number.or(part.number);
                     if t == Type::Bookmarks {
@@ -754,8 +803,10 @@ impl Browser {
                 let mut m = Message::default();
                 m.add(1, "q");
                 m.add(2, format!("v{}", dice.roll(3)).as_str());
-                m.add(3, to_micros(now).unwrap());
-                profile.parts.entry(Type::Forms).or_default().put(Type::Forms.hash(&format!("autofill_entry|q|{}", field(&m, 2))), m);
+                let (hash, part) = (Type::Forms.hash(&format!("autofill_entry|q|{}", field(&m, 2))), profile.parts.entry(Type::Forms).or_default());
+                let before = part.entries.get(&hash).and_then(|e| e.contents.as_ref()).and_then(|m| m.numbers(3).into_iter().min());
+                before.into_iter().chain([to_micros(now).unwrap()]).for_each(|t| m.add(3, t));
+                part.put(hash, m);
             }
             10 => {
                 let part = profile.parts.entry(Type::Addresses).or_default();
@@ -1031,6 +1082,15 @@ fn history(seed: u64) -> Result<(), String> {
                 return Err(format!("{what}: a password is there twice: {passwords:?}"));
             }
         }
+        // Nobody here deletes an address, so the last one of a profile never goes.
+        let (first, engine) = (&browsers[0], browsers[0].engine.as_ref().unwrap());
+        for (local, _) in &first.names {
+            let Some(profile) = first.bridge.shared(engine, "profile", local).unwrap() else { continue };
+            let Ok(all) = engine.list_with_deletions("address", &profile) else { continue }; // the next full read brings back what can't be read
+            if !all.is_empty() && all.iter().all(|c| c.deleted) {
+                return Err(format!("{what}: all {} addresses are gone", all.len()));
+            }
+        }
         let other = browsers[1..].iter().find_map(|b| difference(&view, &b.view(), String::new()));
         other.map_or(Ok(view), |d| Err(format!("{what}: {d}")))
     };
@@ -1044,7 +1104,12 @@ fn history(seed: u64) -> Result<(), String> {
         browsers[i].pump(&mut dice, 0.0, now()).ok();
         let wanted = browsers[i].view();
         settle(&mut browsers, &net, &mut dice)?;
-        if let Some(d) = difference(&wanted, &same(&browsers, "they differ after an edit")?, String::new()) {
+        // Of two equal addresses one goes as soon as another browser gets them.
+        let once = |mut view: Value| {
+            view["profiles"].as_array_mut().unwrap().iter_mut().for_each(|p| p["addresses"].as_array_mut().unwrap().dedup());
+            view
+        };
+        if let Some(d) = difference(&once(wanted), &once(same(&browsers, "they differ after an edit")?), String::new()) {
             return Err(format!("an edit changed on its way: {d}"));
         }
     }

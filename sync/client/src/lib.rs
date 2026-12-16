@@ -22,6 +22,7 @@ pub use account::{Account, Device, Proofs, Session};
 pub use cookies::{Cookie, Jar};
 pub use engine::{Choice, Deletes, Engine, Progress, Question};
 pub use history::{Difference, History};
+pub use join::shown;
 pub use live::{Host, Live};
 pub use record::{Contents, Key, new_id, visit_deleted};
 pub use wire::{Error, Transport};
