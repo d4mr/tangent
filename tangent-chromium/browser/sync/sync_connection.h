@@ -30,7 +30,9 @@ class SyncChannel {
     kFirst,
     kCommitted,
     kUpdates,
-    kFailed
+    kFailed,
+    kWaiting,
+    kFatal
   };
   using Batch = std::vector<std::string>;
   using Receive = base::RepeatingCallback<void(Reply, int64_t, Batch)>;

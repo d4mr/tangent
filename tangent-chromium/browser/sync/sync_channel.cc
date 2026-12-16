@@ -3,6 +3,7 @@
 #include "tangent/browser/sync/sync_connection.h"
 
 #include "base/containers/span.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
 #include "base/task/bind_post_task.h"
 
@@ -17,7 +18,8 @@ struct Bytes {
   size_t size;
 };
 struct Sink {
-  void* context;
+  // Passed by value across the Rust C ABI.
+  RAW_PTR_EXCLUSION void* context;
   void (*send)(void*, SyncChannel::Reply, int64_t, const Bytes*, size_t);
   void (*release)(void*);
 };

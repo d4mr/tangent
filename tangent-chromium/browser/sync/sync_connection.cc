@@ -128,6 +128,11 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
     return;
   }
   switch (reply) {
+    case Reply::kFatal:
+      return Fail(std::move(data.front()));
+    case Reply::kWaiting:
+      phase_ = Phase::kIdle;
+      return;
     case Reply::kFirst:
       first_ = std::move(data);
       if (active_->data_type_state.initial_sync_state() ==

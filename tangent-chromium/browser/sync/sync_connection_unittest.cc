@@ -552,5 +552,203 @@ TEST_F(Connected, DeletionAfterLostCreationAnswer) {
   EXPECT_TRUE(store->GetAllLogins()->empty());
 }
 
+enum class Cut {
+  kBeforeCommit,
+  kBeforeConfirmation,
+  kBeforeJoin,
+  kBeforeGive,
+  kAfterGive
+};
+
+class Interrupted : public Connected,
+                    public testing::WithParamInterface<Cut> {};
+
+TEST_P(Interrupted, Join) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  base::RunLoop loop;
+  observed->reached = loop.QuitClosure();
+  switch (GetParam()) {
+    case Cut::kBeforeCommit:
+      observed->pause_request = SyncChannel::Request::kCommit;
+      break;
+    case Cut::kBeforeConfirmation:
+      observed->pause_reply = SyncChannel::Reply::kCommitted;
+      break;
+    case Cut::kBeforeJoin:
+      observed->pause_request = SyncChannel::Request::kUpdates;
+      break;
+    case Cut::kBeforeGive:
+      observed->pause_reply = SyncChannel::Reply::kUpdates;
+      break;
+    case Cut::kAfterGive:
+      break;
+  }
+  if (GetParam() == Cut::kAfterGive) {
+    Wait();
+  } else {
+    loop.Run();
+    ASSERT_TRUE(observed->paused);
+  }
+  Stop();
+  Reopen();
+  sync_test_restart(account.get(), false);
+  Start();
+  Wait();
+  Check(u"first");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  EXPECT_EQ(observed->commits.empty(), GetParam() == Cut::kAfterGive);
+}
+
+INSTANTIATE_TEST_SUITE_P(Crash,
+                         Interrupted,
+                         testing::Values(Cut::kBeforeCommit,
+                                         Cut::kBeforeConfirmation,
+                                         Cut::kBeforeJoin,
+                                         Cut::kBeforeGive,
+                                         Cut::kAfterGive));
+
+class InFlight : public Connected, public testing::WithParamInterface<bool> {};
+
+TEST_P(InFlight, OriginalBaseSurvivesAnUnseenUpdate) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  auto prior = Metadata();
+  ASSERT_EQ(prior->GetAllMetadata().size(), 1u);
+  auto version = prior->GetAllMetadata().begin()->second->server_version();
+  auto marker = prior->GetDataTypeState().progress_marker().token();
+  observed->pause_reply = SyncChannel::Reply::kUpdates;
+  base::RunLoop loop;
+  observed->reached = loop.QuitClosure();
+  sync_test_remote(account.get(), "remote");
+  loop.Run();
+  ASSERT_TRUE(observed->paused);
+  if (GetParam()) {
+    ASSERT_TRUE(store->RemoveLogin(FROM_HERE, Login()).has_value());
+  } else {
+    Edit(u"local");
+  }
+  std::move(observed->paused).Run();
+  // The update has reached the processor queue. Disconnect behind it before
+  // the new local nudge can fetch the concurrent change.
+  Stop();
+  Reopen();
+  auto after = Metadata();
+  EXPECT_NE(after->GetDataTypeState().progress_marker().token(), marker);
+  ASSERT_EQ(after->GetAllMetadata().size(), 1u);
+  const auto& entry = *after->GetAllMetadata().begin()->second;
+  EXPECT_EQ(entry.server_version(), version);
+  EXPECT_GT(entry.sequence_number(), entry.acked_sequence_number());
+  if (GetParam()) {
+    EXPECT_TRUE(store->GetAllLogins()->empty());
+  } else {
+    Check(u"local");
+  }
+  sync_test_restart(account.get(), false);
+  Start();
+  Wait();
+  ASSERT_EQ(observed->commits.size(), 1u);
+  EXPECT_EQ(observed->commits.front().version(), version);
+  EXPECT_EQ(observed->commits.front().deleted(), GetParam());
+}
+
+TEST_P(InFlight, ReopenEitherSideOfAnIncomingDeletion) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  base::RunLoop loop;
+  if (GetParam()) {
+    observed->pause_reply = SyncChannel::Reply::kUpdates;
+    observed->reached = loop.QuitClosure();
+  }
+  sync_test_remote(account.get(), nullptr);
+  if (GetParam()) {
+    loop.Run();
+    Check(u"first");
+  } else {
+    Wait();
+    ASSERT_TRUE(store->GetAllLogins()->empty());
+  }
+  Stop();
+  Reopen();
+  sync_test_restart(account.get(), false);
+  Start();
+  Wait();
+  EXPECT_TRUE(store->GetAllLogins()->empty());
+  EXPECT_TRUE(observed->commits.empty());
+  EXPECT_TRUE(sync_test_has(account.get(), false, nullptr));
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery, InFlight, testing::Bool());
+
+TEST_F(Connected, StopWhileLoading) {
+  Start();
+  Stop();
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+}
+
+TEST_F(Connected, OneFailedProcessorDoesNotStopTheOtherProfile) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+
+  pm::LoginDatabaseAsyncHelper other(
+      std::make_unique<pm::LoginDatabase>(
+          dir.GetPath().AppendASCII("Other Login Data"),
+          pm::IsAccountStore(false)),
+      base::SequencedTaskRunner::GetCurrentDefault(),
+      syncer::WipeModelUponSyncDisabledBehavior::kNever);
+  other.CreateSyncBackend();
+  ASSERT_TRUE(other.Initialize(base::DoNothing(), base::DoNothing(),
+                               base::DoNothing(), encryptor));
+  auto login = Login();
+  login.password_value = pm::PasswordString(u"other");
+  ASSERT_TRUE(other.AddLogin(std::move(login)).has_value());
+
+  auto controller = std::make_unique<syncer::DataTypeController>(
+      syncer::PASSWORDS,
+      std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          base::BindRepeating(
+              &pm::LoginDatabaseAsyncHelper::GetSyncControllerDelegate,
+              base::Unretained(&other))),
+      nullptr);
+  auto* failing = controller.get();
+  base::RunLoop loaded;
+  base::RunLoop failed;
+  std::string failure;
+  SyncConnection second(
+      std::move(controller),
+      SyncChannel::Create(*sync_test_port(account.get()), kSecond,
+                          syncer::PASSWORDS),
+      "device",
+      base::BindLambdaForTesting([&](Result result, std::string error) {
+        if (result == Result::kFailed) {
+          failure = std::move(error);
+          failed.Quit();
+        } else {
+          EXPECT_EQ(result, Result::kDelivered);
+          loaded.Quit();
+        }
+      }));
+  second.Start();
+  loaded.Run();
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  EXPECT_TRUE(sync_test_has(account.get(), true, "other"));
+  failing->ReportBridgeErrorForTest();
+  failed.Run();
+  EXPECT_FALSE(failure.empty());
+  Edit(u"still running");
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "still running"));
+  EXPECT_TRUE(sync_test_has(account.get(), true, "other"));
+  tasks.RunUntilIdle();
+}
+
 }  // namespace
 }  // namespace tangent
