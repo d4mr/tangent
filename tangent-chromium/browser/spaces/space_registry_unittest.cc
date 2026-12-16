@@ -714,7 +714,8 @@ TEST(SpaceRegistryTest,
   registry->ProjectSnapshot(
       workspace::ProjectDurableCatalogSnapshot(snapshot));
   task_environment.RunUntilIdle();
-  EXPECT_EQ(write_calls, 6u);
+  // One failed backup write per attempt so far, then backup and primary.
+  EXPECT_EQ(write_calls, 7u);
   EXPECT_FALSE(registry->has_dirty_snapshot_for_testing());
   EXPECT_EQ(registry->persistence_receipt().status,
             SpaceRegistry::PersistenceStatus::kClean);
@@ -753,7 +754,7 @@ std::string ReadOrEmpty(const base::FilePath& path) {
   return base::ReadFileToString(path, &contents) ? contents : std::string();
 }
 
-TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndRollsItsBackup) {
+TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndCopiesItsBackup) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -769,13 +770,13 @@ TEST(SpaceRegistryTest, SavedCatalogIsVersionedReloadsAndRollsItsBackup) {
   task_environment.RunUntilIdle();
   const std::string first = ReadOrEmpty(path);
   EXPECT_NE(first.find("\"schema_version\": 2"), std::string::npos);
-  // The first save replaced nothing, so there is nothing to back up.
-  EXPECT_FALSE(base::PathExists(backup));
+  EXPECT_EQ(ReadOrEmpty(backup), first);
 
   registry->ProjectSnapshot(
       workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(2, "Second")));
   task_environment.RunUntilIdle();
-  EXPECT_EQ(ReadOrEmpty(backup), first);
+  EXPECT_NE(ReadOrEmpty(path), first);
+  EXPECT_EQ(ReadOrEmpty(backup), ReadOrEmpty(path));
 
   std::unique_ptr<SpaceRegistry> reloaded =
       SpaceRegistry::CreateForTesting(path, {});
@@ -819,6 +820,64 @@ TEST(SpaceRegistryTest, CorruptPrimaryRecoversFromBackupAndKeepsTheBadBytes) {
   ASSERT_EQ(loaded.spaces.size(), 1u);
   EXPECT_EQ(loaded.spaces.front().name, "Backup");
   EXPECT_EQ(ReadOrEmpty(path.AddExtensionASCII("corrupt")), truncated);
+}
+
+// The newest space is the one a backup a save behind would lose.
+TEST(SpaceRegistryTest, CorruptPrimaryRecoversTheSpaceItsLastSaveAdded) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  workspace::WorkspaceSnapshot snapshot = NamedSnapshot(1, "First");
+  std::string error;
+  auto registry = SpaceRegistry::CreateForTesting(path, {});
+  ASSERT_TRUE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  snapshot.revision = 2;
+  snapshot.spaces.push_back(snapshot.spaces.front());
+  snapshot.spaces.back().id =
+      workspace::SpaceId("22222222-2222-4222-8222-222222222222");
+  snapshot.spaces.back().name = "Newest";
+  ASSERT_TRUE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  ASSERT_TRUE(base::WriteFile(path, "not json"));
+
+  registry = SpaceRegistry::CreateForTesting(path, {});
+
+  EXPECT_TRUE(registry->recovered_from_backup());
+  const SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.spaces.size(), 2u);
+  EXPECT_EQ(loaded.spaces.back().name, "Newest");
+}
+
+TEST(SpaceRegistryTest, RejectedSaveLeavesBothFilesOnTheLastCatalog) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  bool fail_primary = false;
+  auto registry = SpaceRegistry::CreateForTesting(
+      path, base::BindRepeating(
+                [](const base::FilePath& primary, bool* fail_primary,
+                   const base::FilePath& target, std::string_view contents) {
+                  return !(*fail_primary && target == primary) &&
+                         base::WriteFile(target, contents);
+                },
+                path, &fail_primary));
+  std::string error;
+  ASSERT_TRUE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(1, "Kept")),
+      &error));
+  const std::string kept = ReadOrEmpty(path);
+
+  fail_primary = true;
+  EXPECT_FALSE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(NamedSnapshot(2, "Rejected")),
+      &error));
+
+  EXPECT_EQ(ReadOrEmpty(path), kept);
+  EXPECT_EQ(ReadOrEmpty(SpaceRegistry::BackupPathFor(path)), kept);
 }
 
 TEST(SpaceRegistryTest, CorruptPrimaryAndBackupRefuseWithoutWritingAnything) {

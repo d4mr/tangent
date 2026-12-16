@@ -209,10 +209,10 @@ class SpaceRegistry : public ProfileManagerObserver {
 
   bool older_schema() const { return older_schema_; }
 
-  // Startup found the primary file corrupt and loaded its rolling backup. The
-  // rejected bytes are kept beside it as TangentSpaces.json.corrupt.
+  // Startup found the primary file corrupt and loaded its backup. The rejected
+  // bytes are kept beside it as TangentSpaces.json.corrupt.
   bool recovered_from_backup() const { return recovered_from_backup_; }
-  // TangentSpaces.json.bak: the previous good catalog.
+  // TangentSpaces.json.bak: a copy of the catalog, written by every save.
   static base::FilePath BackupPathFor(const base::FilePath& path);
 
   const PersistenceReceipt& persistence_receipt() const {
@@ -305,7 +305,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   bool older_schema_ = false;
   bool recovered_from_backup_ = false;
   // The bytes of the catalog on disk, as last proven readable (parsed at load
-  // or written by Save). The next save's rolling backup.
+  // or written by Save). A failed save puts them back into the backup.
   std::string last_good_contents_;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;

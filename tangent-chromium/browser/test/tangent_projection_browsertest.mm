@@ -634,7 +634,7 @@ IN_PROC_BROWSER_TEST_F(
   ProfileManager *manager = g_browser_process->profile_manager();
   ASSERT_NE(manager, nullptr);
   const base::FilePath profile_path =
-      manager->user_data_dir().AppendASCII("Existing Projection Profile");
+      manager->GenerateNextProfileDirectoryPath();
   ASSERT_TRUE(base::CreateDirectory(profile_path));
   ProfileAttributesInitParams params;
   params.profile_path = profile_path;

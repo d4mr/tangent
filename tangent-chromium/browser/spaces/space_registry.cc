@@ -880,8 +880,8 @@ void SpaceRegistry::Load() {
   std::string contents;
   if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxCatalogBytes)) {
     if (base::PathExists(path)) {
-      // A failed read says nothing about the bytes, so the backup, which may
-      // be older than a perfectly good file, must not take over.
+      // A failed read says nothing about the bytes, so the backup must not
+      // take over from a file that may be perfectly good.
       LOG(ERROR) << "tangent-diag: TangentSpaces.json exceeds "
                  << kMaxCatalogBytes
                  << " bytes or could not be read; preserving the existing "
@@ -1000,17 +1000,22 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
     *error = "serialized catalog does not round-trip through startup loader";
     return false;
   }
-  // The rolling backup is the catalog this write replaces, from the bytes
-  // already proven readable, never a re-read of a file that may have been
-  // damaged since. It lands first: a crash between the two writes leaves the
-  // primary intact and a backup equal to it.
-  if (!last_good_contents_.empty() && last_good_contents_ != *json &&
-      !WriteDurably(BackupPathFor(path), last_good_contents_)) {
+  // The backup is a copy of this catalog, not of the one it replaces. One
+  // save behind, it would recover without the newest space, and session
+  // restore would discard that space's tabs as a deleted space's. It lands
+  // first, so an interrupted save never leaves it behind the primary.
+  const base::FilePath backup_path = BackupPathFor(path);
+  if (!WriteDurably(backup_path, *json)) {
     *error = "backup write failed for " + path.AsUTF8Unsafe();
     return false;
   }
   if (!WriteDurably(path, *json)) {
     *error = "atomic write failed for " + path.AsUTF8Unsafe();
+    // The caller drops this catalog, so recovery must not bring it back.
+    if (!last_good_contents_.empty() &&
+        !WriteDurably(backup_path, last_good_contents_)) {
+      *error += "; its backup still holds the rejected catalog";
+    }
     return false;
   }
   last_good_contents_ = std::move(*json);

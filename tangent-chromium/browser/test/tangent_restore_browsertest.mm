@@ -855,13 +855,55 @@ std::vector<Browser*> LiveSpaceHosts(Profile* profile,
   return hosts;
 }
 
-// TM-1. Three launches over one user-data directory: a space host with tabs;
-// a launch whose catalog file is unreadable; then a launch with the file
+// Three launches over one user-data directory: a space host with tabs; a launch
+// whose catalog file is damaged and has no backup; then a launch with the file
 // repaired. The middle launch cannot judge the restored host, so it must keep
-// it, and the last launch must get the space back with its tabs.
+// it and write nothing, and the last launch must get the space back with its
+// tabs.
 class TangentUnreadableCatalogRestoreBrowserTest
     : public TangentRestoreBrowserTest {
  protected:
+  static constexpr char kDamaged[] = "{\"spaces\": [unreadable";
+
+  static base::FilePath CatalogFile(const std::string& suffix = "") {
+    return base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+        .AppendASCII("TangentSpaces.json" + suffix);
+  }
+
+  static std::string ReadCatalogFile(const std::string& suffix = "") {
+    std::string contents;
+    EXPECT_TRUE(base::ReadFileToString(CatalogFile(suffix), &contents));
+    return contents;
+  }
+
+  // The space is the newest change to the catalog when the launch ends.
+  void AddSpaceWithTwoTabs() {
+    AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+    Browser* host = CreateAndBindHost(kFirstSpaceId);
+    ASSERT_NE(host, nullptr);
+    AddTab(host, embedded_test_server()->GetURL("/kept/one"),
+           /*foreground=*/true);
+    AddTab(host, embedded_test_server()->GetURL("/kept/two"),
+           /*foreground=*/false);
+    ASSERT_EQ(TabPaths(host),
+              (std::vector<std::string>{"/kept/one", "/kept/two"}));
+    base::RunLoop().RunUntilIdle();
+    EXPECT_FALSE(CatalogAlertSheet());
+  }
+
+  void ExpectSpaceWithTwoTabs() {
+    ASSERT_FALSE(service_->catalog_authority_unestablished());
+    SelectSpace(kFirstSpaceId);
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
+    EXPECT_EQ(TabPaths(service_->SpaceHostBrowser(kFirstSpaceId)),
+              (std::vector<std::string>{"/kept/one", "/kept/two"}));
+    EXPECT_EQ(LiveSpaceHosts(browser()->GetProfile(), kFirstSpaceId).size(),
+              1u);
+    ExpectCleanInvariants();
+    EXPECT_FALSE(CatalogAlertSheet());
+  }
+
   // An unreadable catalog is Tangent's own alert: a native sheet on the window
   // in GPUI's words, never a Views dialog, which strict surfaces would fail the
   // test on.
@@ -891,21 +933,25 @@ class TangentUnreadableCatalogRestoreBrowserTest
   }
 
   bool SetUpUserDataDirectory() override {
-    base::FilePath user_data_dir;
-    if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-      return false;
-    }
-    const base::FilePath catalog = user_data_dir.Append("TangentSpaces.json");
-    const base::FilePath kept = user_data_dir.Append("TangentSpaces.json.tm1");
     switch (GetTestPreCount()) {
       case 1:
-        return base::CopyFile(catalog, kept) &&
-               base::WriteFile(catalog, "{\"spaces\": [unreadable");
+        return base::CopyFile(CatalogFile(), CatalogFile(".tm1")) &&
+               base::WriteFile(CatalogFile(), kDamaged) &&
+               base::DeleteFile(CatalogFile(".bak"));
       case 0:
-        return base::CopyFile(kept, catalog);
+        return base::CopyFile(CatalogFile(".tm1"), CatalogFile());
       default:
         return true;
     }
+  }
+};
+
+// The same damage with the backup every save leaves beside the catalog.
+class TangentCatalogBackupRestoreBrowserTest
+    : public TangentUnreadableCatalogRestoreBrowserTest {
+ protected:
+  bool SetUpUserDataDirectory() override {
+    return GetTestPreCount() != 0 || base::WriteFile(CatalogFile(), kDamaged);
   }
 };
 
@@ -1033,17 +1079,7 @@ IN_PROC_BROWSER_TEST_F(TangentOlderCatalogTest, PreservesBothFilesAndExplains) {
 
 IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
                        PRE_PRE_RestoredHostsSurviveAnUnreadableCatalog) {
-  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
-  Browser* host = CreateAndBindHost(kFirstSpaceId);
-  ASSERT_NE(host, nullptr);
-  AddTab(host, embedded_test_server()->GetURL("/kept/one"),
-         /*foreground=*/true);
-  AddTab(host, embedded_test_server()->GetURL("/kept/two"),
-         /*foreground=*/false);
-  ASSERT_EQ(TabPaths(host),
-            (std::vector<std::string>{"/kept/one", "/kept/two"}));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(CatalogAlertSheet());
+  AddSpaceWithTwoTabs();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
@@ -1069,19 +1105,28 @@ IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
             (std::vector<std::string>{"/kept/one", "/kept/two"}));
   // Kept, not adopted: nothing in this launch presents or mutates it.
   EXPECT_EQ(service_->SpaceHostBrowser(kFirstSpaceId), nullptr);
+  EXPECT_EQ(ReadCatalogFile(), kDamaged);
+  EXPECT_FALSE(base::PathExists(CatalogFile(".bak")));
+  EXPECT_FALSE(base::PathExists(CatalogFile(".corrupt")));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentUnreadableCatalogRestoreBrowserTest,
                        RestoredHostsSurviveAnUnreadableCatalog) {
-  ASSERT_FALSE(service_->catalog_authority_unestablished());
-  SelectSpace(kFirstSpaceId);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
-  EXPECT_EQ(TabPaths(service_->SpaceHostBrowser(kFirstSpaceId)),
-            (std::vector<std::string>{"/kept/one", "/kept/two"}));
-  EXPECT_EQ(LiveSpaceHosts(browser()->GetProfile(), kFirstSpaceId).size(), 1u);
-  ExpectCleanInvariants();
-  EXPECT_FALSE(CatalogAlertSheet());
+  ExpectSpaceWithTwoTabs();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCatalogBackupRestoreBrowserTest,
+                       PRE_NewestSpaceSurvivesADamagedCatalog) {
+  AddSpaceWithTwoTabs();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentCatalogBackupRestoreBrowserTest,
+                       NewestSpaceSurvivesADamagedCatalog) {
+  ExpectSpaceWithTwoTabs();
+  // The damaged bytes are set aside, and both files hold the catalog again.
+  EXPECT_EQ(ReadCatalogFile(".corrupt"), kDamaged);
+  EXPECT_NE(ReadCatalogFile(), kDamaged);
+  EXPECT_EQ(ReadCatalogFile(), ReadCatalogFile(".bak"));
 }
 
 // Only a tab the user closed is history. Closing a host as a whole (here a
