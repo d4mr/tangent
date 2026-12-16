@@ -238,7 +238,7 @@ class AccountPayments final : public Payments::Observer {
       if (!card->nickname().empty())
         row[@"nickname"] = SysUTF16ToNSString(card->nickname());
       NSString* address = SysUTF8ToNSString(card->billing_address_id());
-      if (UUID(address))
+      if (LocalPaymentId(address))
         row[@"address"] = address;
       cards[id] = row;
     }
