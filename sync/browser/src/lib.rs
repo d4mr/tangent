@@ -146,6 +146,11 @@ impl Browser {
             }
             return Ok(json!({}));
         }
+        // The click can close the engine port before this queue processes
+        // stop. Revocation uses an independent account call after that point.
+        if op == "revoke" && self.port().is_some_and(|port| !port.is_open()) {
+            self.running = None;
+        }
         if self.running.is_some() && matches!(op, "create" | "login" | "revoke" | "start") {
             return Err(Error::Broken("stop first"));
         }
@@ -743,7 +748,7 @@ mod tests {
         let remaining = call(&mut a, json!({"op":"devices","session":created["session"]}));
         assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
         assert_eq!(remaining["devices"][0]["current"], true);
-        call(&mut b, json!({"op":"stop"}));
+        b.port().unwrap().close();
         call(
             &mut b,
             json!({"op":"revoke","session":signed["session"],"email":email}),
