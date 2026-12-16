@@ -873,8 +873,7 @@ void DrawControl(NSView* view,
 - (void)signOut:(id)sender {
   [self start:@"Sign out of this Mac?"
        detail:
-           @"Sync will stop. Your local data will stay on this Mac. Restart "
-           @"Tangent before signing in again."];
+           @"Sync will stop. Your local data will stay on this Mac."];
   [self button:@"Sign out"
         action:@selector(confirmSignOut:)
           rect:NSMakeRect(kInset, _y, kColumn, 40)];

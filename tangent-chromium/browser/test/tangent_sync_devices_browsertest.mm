@@ -89,7 +89,7 @@ std::unique_ptr<net::test_server::HttpResponse> Site(
         "<input name=secret type=password><button>Sign in</button></form>");
   } else if (path == "/in") {
     const auto user = request.content.substr(0, request.content.find('&'));
-    response->set_code(net::HTTP_SEE_OTHER);
+    response->set_code(static_cast<net::HttpStatusCode>(303));
     response->AddCustomHeader("Location", "/home");
     response->AddCustomHeader(
         "Set-Cookie", "sid=" + user.substr(user.find('=') + 1) +
