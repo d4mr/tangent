@@ -63,8 +63,15 @@ pub struct Server {
     pub late: Vec<Value>,
     /// The records of every upload that arrived, whatever happened to the store afterwards.
     pub sent: Vec<Vec<Record>>,
+    /// Every upload that a device tried while it knew the whole store, also one that arrives late or never: the store, its last upload then, and
+    /// the records.
+    pub tried: Vec<(Bytes<16>, u64, Vec<Record>)>,
     pub faults: bool,
     pub dice: Dice,
+}
+
+fn alive(record: &Record, at: i64, now: i64) -> bool {
+    record.days == 0 || at + record.days as i64 * DAY > now
 }
 
 impl Server {
@@ -79,9 +86,8 @@ impl Server {
                 None => return json!({"error": "store_changed"}),
             },
         };
-        let alive = |r: &Record, at: i64| r.days == 0 || at + r.days as i64 * DAY > self.now;
         let new: Vec<Value> = (store.log.iter().filter(|u| u.0 > after))
-            .map(|(n, at, records)| json!({"n": n, "at": at, "records": records.iter().filter(|r| alive(r, *at)).collect::<Vec<_>>()}))
+            .map(|(n, at, records)| json!({"n": n, "at": at, "records": records.iter().filter(|r| alive(r, *at, self.now)).collect::<Vec<_>>()}))
             .collect();
         let more = new.len() > 3;
         json!({"store": store.id, "key": store.key, "since": store.since, "last": store.last, "now": self.now, "more": more, "uploads": new[..new.len().min(3)]})
@@ -111,7 +117,8 @@ impl Server {
         let to: Bytes<16> = serde_json::from_value(body["to"].clone()).unwrap();
         let new = self.next.remove(&to).unwrap();
         assert_eq!(body["last"], new.last);
-        if new.last == 0 && self.store.last != 0 {
+        let now = self.now;
+        if new.last == 0 && self.store.log.iter().any(|(_, at, records)| records.iter().any(|r| alive(r, *at, now))) {
             return json!({"error": "bad_request"});
         }
         self.store = Store { since: self.now, ..new };
@@ -139,6 +146,9 @@ impl Transport for Net {
         let mut s = self.0.borrow_mut();
         let s = &mut *s;
         let body: Value = body.map(|b| serde_json::from_slice(b).unwrap()).unwrap_or_default();
+        if path == "/v1/records" && body["store"] == json!(s.store.id) && body["after"] == s.store.last {
+            s.tried.push((s.store.id, s.store.last, serde_json::from_value(body["records"].clone()).unwrap()));
+        }
         if s.faults && s.dice.chance(5.0) {
             if path == "/v1/records" {
                 s.late.push(body);
@@ -172,6 +182,6 @@ impl Transport for Net {
 impl Net {
     pub fn new(key: u32, seed: u64) -> Self {
         let store = Store { id: Bytes(random()), key, since: START, last: 0, log: Vec::new() };
-        Net(RefCell::new(Server { now: START, store, next: HashMap::new(), late: Vec::new(), sent: Vec::new(), faults: true, dice: Dice(seed) }))
+        Net(RefCell::new(Server { now: START, store, next: HashMap::new(), late: Vec::new(), sent: Vec::new(), tried: Vec::new(), faults: true, dice: Dice(seed) }))
     }
 }

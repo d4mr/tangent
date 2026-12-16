@@ -216,15 +216,16 @@ fn show(mac: &mut Mac, net: &Net, roll: usize) {
 fn step(mac: &mut Mac, net: &Net, master: &Session) -> Result<(), String> {
     let skew = mac.skew;
     let clock = || net.0.borrow().now + skew;
-    let is_newer = |c: &Contents| c.format > mac.format && !c.ended(net.0.borrow().now + 4 * DAY); // then nobody gets it any more
-    let newer: HashSet<Bytes<16>> = newest(&net.0.borrow().store, master).into_iter().filter(|(_, c)| is_newer(c)).map(|(id, _)| id).collect();
-    let (store, sent) = (net.0.borrow().store.id, net.0.borrow().sent.len());
-    // Something that another device sent before can also arrive just now.
-    let late: HashSet<Vec<u8>> = net.0.borrow().late.iter().flat_map(|body| serde_json::from_value::<Vec<Record>>(body["records"].clone()).unwrap()).map(|r| r.sealed.0).collect();
+    let tried = net.0.borrow().tried.len();
     let result = common::step(mac.engine(), net, &clock);
     let server = net.0.borrow();
-    if store == server.store.id && server.sent[sent..].iter().flatten().any(|r| newer.contains(&r.id) && !late.contains(&r.sealed.0)) {
-        return Err("an older app overwrote a newer record".into());
+    for (_, last, records) in server.tried[tried..].iter().filter(|(store, ..)| *store == server.store.id) {
+        // What it knew then, because something that another device sent before can also arrive just now.
+        let known = newest(&server.store, *last, master);
+        let is_newer = |c: &Contents| c.format > mac.format && !c.ended(server.now + 4 * DAY); // then nobody gets it any more
+        if records.iter().any(|r| known.get(&r.id).is_some_and(is_newer)) {
+            return Err("an older app overwrote a newer record".into());
+        }
     }
     drop(server);
     match result {
@@ -365,12 +366,12 @@ fn an_unreadable_record_does_not_stop_a_new_master_key() {
 
 /// What a store holds that doesn't end by itself.
 fn lasting(store: &Store, session: &Session) -> BTreeMap<Key, (i64, u32)> {
-    newest(store, session).into_values().filter(|c| c.key.kind != "tabs").map(|c| (c.key, (c.time, c.format))).collect()
+    newest(store, u64::MAX, session).into_values().filter(|c| c.key.kind != "tabs").map(|c| (c.key, (c.time, c.format))).collect()
 }
 
-/// The latest version of everything, if it opens.
-fn newest(store: &Store, session: &Session) -> HashMap<Bytes<16>, Contents> {
-    let newest: HashMap<_, _> = store.log.iter().flat_map(|u| &u.2).map(|r| (r.id, r)).collect();
+/// The latest version of everything up to an upload, if it opens.
+fn newest(store: &Store, last: u64, session: &Session) -> HashMap<Bytes<16>, Contents> {
+    let newest: HashMap<_, _> = store.log.iter().filter(|u| u.0 <= last).flat_map(|u| &u.2).map(|r| (r.id, r)).collect();
     newest.into_iter().filter_map(|(id, r)| Some((id, Contents::open(r, &session.account.0, &session.master).ok()?))).collect()
 }
 
