@@ -507,6 +507,11 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::ToggleFrameRateMonitor => Glyph::Bolt,
         Command::PictureInPicture => Glyph::PictureInPicture,
         Command::Settings => Glyph::Cog,
+        Command::SavedData(kind) => match kind {
+            crate::commands::SavedData::Passwords => Glyph::Lock,
+            crate::commands::SavedData::Addresses => Glyph::MapPin,
+            crate::commands::SavedData::Payments => Glyph::Clipboard,
+        },
         Command::Service(page) => match page {
             crate::commands::ServicePage::Account => Glyph::UserRound,
             crate::commands::ServicePage::Feedback => Glyph::Clipboard,

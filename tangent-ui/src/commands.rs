@@ -139,6 +139,24 @@ impl ServicePage {
     }
 }
 
+/// A profile-local manager. Only the category crosses the event boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SavedData {
+    Passwords,
+    Addresses,
+    Payments,
+}
+
+impl SavedData {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Passwords => "passwords",
+            Self::Addresses => "addresses",
+            Self::Payments => "payments",
+        }
+    }
+}
+
 /// Every Tangent command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -171,6 +189,7 @@ pub enum Command {
     ToggleFrameRateMonitor,
     PictureInPicture,
     Settings,
+    SavedData(SavedData),
     Service(ServicePage),
     About,
     SurfaceGallery,
@@ -592,6 +611,24 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["settings"],
                 crate::icons::SETTINGS,
             ),
+        CommandRow::new(C::SavedData(SavedData::Passwords)).palette(
+            c"Saved Passwords",
+            "passwords saved logins credentials password manager autofill",
+            &["passwords", "saved passwords", "password manager", "manage passwords", "saved logins"],
+            crate::icons::SHIELD,
+        ),
+        CommandRow::new(C::SavedData(SavedData::Addresses)).palette(
+            c"Saved Addresses",
+            "saved addresses contact information phone email postal shipping autofill",
+            &["saved addresses", "manage addresses", "autofill addresses"],
+            crate::icons::MAP_PIN,
+        ),
+        CommandRow::new(C::SavedData(SavedData::Payments)).palette(
+            c"Payment Methods",
+            "payment methods saved cards credit debit bank accounts iban autofill",
+            &["payment methods", "saved cards", "manage cards", "saved payment methods"],
+            crate::icons::CLIPBOARD,
+        ),
         CommandRow::new(C::Service(ServicePage::Account)).palette(
             c"Tangent Account",
             "tangent account sign in sync devices",
@@ -788,6 +825,10 @@ impl Command {
             C::ToggleFrameRateMonitor => Route::Host(HostEvent::ToggleFrameRateMonitor),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             C::Settings => Route::Window(W::Settings),
+            C::SavedData(kind) => Route::Host(HostEvent::BrowserSettingAction {
+                key: "saved_data".into(),
+                value: kind.key().into(),
+            }),
             C::Service(page) => Route::Window(W::Service(page)),
             C::About => Route::Window(W::About),
             C::SurfaceGallery => Route::Window(W::SurfaceGallery),
@@ -1224,6 +1265,9 @@ mod tests {
             ("toggle sidebar", Command::ToggleSidebar),
             ("downloads", Command::Downloads),
             ("settings", Command::Settings),
+            ("password manager", Command::SavedData(SavedData::Passwords)),
+            ("saved addresses", Command::SavedData(SavedData::Addresses)),
+            ("saved cards", Command::SavedData(SavedData::Payments)),
             ("extensions", Command::Extensions),
             ("webkit", Command::ToggleWebKit),
             ("widevine", Command::ToggleWebKit),
