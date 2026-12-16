@@ -385,6 +385,36 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncStoresOnlyContactSuggestions) {
+  NSString* home = base::SysUTF8ToNSString(
+      browser()->GetProfile()->GetPath().BaseName().value());
+  auto snapshot = [&] { return account::SnapshotForTesting(); };
+  auto forms = [&] { return snapshot()[@"forms"][home]; };
+  ASSERT_TRUE(base::test::RunUntil([&] { return forms()[@"rows"] != nil; }));
+  NSString* city = @"city\nBergen";
+  NSString* unknown = @"other\nIgnored";
+  auto change = [&](NSDictionary* set, NSArray* remove) {
+    account::ApplyForTesting(
+        snapshot(), @{
+          @"actions" : @[
+            @{@"part" : @"form", @"id" : home, @"set" : set, @"remove" : remove}
+          ]
+        });
+  };
+  auto used = @(
+      (base::Time::Now() - base::Time::UnixEpoch()).InSeconds() * 1000 - 60000);
+  change(@{city : used, unknown : used}, @[]);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return [forms()[@"rows"][city] isEqual:used]; }));
+  EXPECT_EQ(forms()[@"rows"][unknown], nil);
+  change(@{}, @[ city ]);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* rows = forms()[@"rows"];
+    return rows && !rows[city];
+  }));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        GuestModeIsNotAProductEntryPoint) {
   EXPECT_FALSE(profiles::IsGuestModeEnabled());
   EXPECT_FALSE(profiles::IsGuestModeEnabled(*browser()->GetProfile()));

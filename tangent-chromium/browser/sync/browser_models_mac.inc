@@ -39,6 +39,7 @@ NSDictionary* Snapshot() {
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
   NSMutableDictionary* extras = [NSMutableDictionary dictionary];
+  NSMutableDictionary* forms = [NSMutableDictionary dictionary];
   NSMutableDictionary* addresses = [NSMutableDictionary dictionary];
   NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
@@ -78,6 +79,8 @@ NSDictionary* Snapshot() {
     }
     prefs[key] = values;
     extras[key] = ReadExtras(profile);
+    if (auto* model = SyncForms::Get(profile))
+      forms[key] = model->Read();
     if (auto* book = SyncAddresses::Get(profile))
       addresses[key] = book->Read();
     if (auto* visits = SyncHistory::Get(profile))
@@ -149,6 +152,7 @@ NSDictionary* Snapshot() {
     @"bookmarks" : marks,
     @"history" : history,
     @"addresses" : addresses,
+    @"forms" : forms,
     @"extras" : extras,
     @"prefs" : prefs
   };
@@ -180,6 +184,12 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         model->Observed(before[@"bookmarks"][key][@"removed"]);
     }
   }
+  for (NSString* key in result[@"observedForms"]) {
+    if (auto* profile = participant(key)) {
+      if (auto* model = SyncForms::Get(profile))
+        model->Observed();
+    }
+  }
   for (NSDictionary* action in result[@"actions"]) {
     NSString* part = action[@"part"];
     NSString* key = action[@"id"];
@@ -206,6 +216,13 @@ void Apply(NSDictionary* before, NSDictionary* result) {
           profile && before[@"addresses"][key]) {
         if (auto* book = SyncAddresses::Get(profile))
           book->Apply(before[@"addresses"][key], action);
+      }
+      continue;
+    }
+    if ([part isEqual:@"form"]) {
+      if (auto* profile = participant(key); profile && before[@"forms"][key]) {
+        if (auto* model = SyncForms::Get(profile))
+          model->Apply(action);
       }
       continue;
     }

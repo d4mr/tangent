@@ -275,6 +275,7 @@ impl Catalog {
         }
         let mut joining = vec![];
         let mut observed = vec![];
+        let mut observed_forms = vec![];
         for (id, _) in &profiles {
             let Some(values) = prefs[id].as_object() else {
                 continue;
@@ -283,6 +284,15 @@ impl Catalog {
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
             {
                 crate::extension_storage::exchange(engine, id, &shared, storage, at, &mut actions)?;
+            }
+            if let Some(forms) = snapshot["forms"].get(id)
+                && let Some(shared) = bridge.shared(engine, "profile", id)?
+            {
+                let before = actions.len();
+                crate::forms::exchange(engine, id, &shared, forms, at, &mut actions)?;
+                if actions.len() == before && forms["rows"].is_object() {
+                    observed_forms.push(id);
+                }
             }
             if let Some(history) = snapshot["history"].get(id)
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
@@ -365,7 +375,7 @@ impl Catalog {
         }
         let order = bridge.order(engine, "space")?;
         Ok(
-            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed,"observedRemovals":true}),
+            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed,"observedForms":observed_forms,"observedRemovals":true}),
         )
     }
 }

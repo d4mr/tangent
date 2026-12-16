@@ -114,11 +114,16 @@ class SyncAddresses final : public base::SupportsUserData::Data,
       if (country &&
           (![country isKindOfClass:NSString.class] || country.length != 2))
         continue;
-      AddressEntry next =
-          current ? *current
-                  : AddressEntry(guid, kLocalAddress,
-                                 autofill::AddressCountryCode(
-                                     SysNSStringToUTF8(country ?: @"")));
+      // The row is the complete record. Rebuild the derived address tree
+      // rather than combining its old structured children with a new parent.
+      AddressEntry next(
+          guid, kLocalAddress,
+          autofill::AddressCountryCode(SysNSStringToUTF8(country ?: @"")));
+      if (current) {
+        next.usage_history() = current->usage_history();
+        next.set_language_code(current->language_code());
+        next.set_profile_label(current->profile_label());
+      }
       bool valid = true;
       for (auto field : kAddressFields) {
         NSString* name = SysUTF8ToNSString(field.name);
@@ -127,7 +132,7 @@ class SyncAddresses final : public base::SupportsUserData::Data,
           valid = false;
           break;
         }
-        if (![text isEqual:before[@"rows"][key][name] ?: @""])
+        if (text.length)
           next.SetRawInfo(field.type, base::SysNSStringToUTF16(text));
       }
       if (!valid || !next.FinalizeAfterImport())

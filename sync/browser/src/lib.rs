@@ -6,6 +6,7 @@ mod catalog;
 mod devices;
 mod extension_storage;
 mod extras;
+mod forms;
 mod history;
 mod network;
 
@@ -191,6 +192,7 @@ impl Browser {
                         "visit",
                         "visits-deleted",
                         "address",
+                        "form",
                         "site-setting",
                         "search",
                         "permission",
@@ -312,6 +314,8 @@ mod tests {
         first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
         first["extras"][&home]["storage"] =
             json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
+        let used = network::now() / 1000 * 1000 - 60_000;
+        first["forms"] = json!({&home:{"rows":{"city\nBergen":used,"unknown\nignored":used}}});
         let address = tangent_sync::new_id();
         first["addresses"] = json!({&home:{"rows":{&address:{"name":"Sample Person","country":"US","street-address":"123 Test Street","postal-code":"10001"}}}});
         let search = tangent_sync::new_id();
@@ -353,6 +357,7 @@ mod tests {
         }
         second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
         second["addresses"] = json!({&local:{"rows":{}}});
+        second["forms"] = json!({&local:{"rows":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -371,6 +376,12 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
+                    "form" => {
+                        if action["set"].is_object() {
+                            assert_eq!(action["set"], json!({"city\nBergen":used}));
+                            second["forms"][&local]["rows"] = action["set"].clone();
+                        }
+                    }
                     "address" => {
                         assert_eq!(action["id"], local);
                         second["addresses"][&local]["rows"] = action["rows"].clone();
@@ -448,6 +459,10 @@ mod tests {
         assert_eq!(
             first["extras"][&home]["storage"],
             second["extras"][&local]["storage"]
+        );
+        assert_eq!(
+            second["forms"][&local]["rows"],
+            json!({"city\nBergen":used})
         );
         assert_eq!(first["addresses"][&home], second["addresses"][&local]);
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
