@@ -71,11 +71,26 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..3e5487c 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,22 @@ if (is_android) {
+@@ -1228,6 +1228,37 @@ if (is_android) {
    }
  }
  
 +if (!is_android) {
++  test("tangent_sync_unittests") {
++    sources = [
++      "//tangent/browser/sync/sync_test_main.cc",
++      "//tangent/browser/sync/sync_policy_unittest.cc",
++    ]
++    deps = [
++      "//base",
++      "//base/test:test_support",
++      "//components/sync/base",
++      "//components/version_info",
++      "//mojo/core/embedder",
++      "//testing/gtest",
++      "//url",
++    ]
++  }
 +  test("tangent_browser_tests") {
 +    use_xvfb = use_xvfb_in_this_config
 +    configs += [ ":disable_thinlto_cache_flags" ]
@@ -94,7 +109,7 @@ index 6f6d03b..3e5487c 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3037,16 @@ test("unit_tests") {
+@@ -3021,6 +3052,16 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",

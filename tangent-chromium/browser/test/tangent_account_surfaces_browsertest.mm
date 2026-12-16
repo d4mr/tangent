@@ -343,7 +343,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 // build time, and scripts/check-signin-surfaces-absent.py reads the built bundle.
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncRequiresAnExplicitNonGoogleTransport) {
+                       ChromiumSyncCannotStartEvenWithACustomTransport) {
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(base::CommandLine::ForCurrentProcess()->HasSwitch(
       syncer::kSyncServiceURL));
@@ -366,9 +366,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   future_transport.AppendSwitchASCII(
       syncer::kSyncServiceURL,
       "https://sync.example.test/chrome-sync/command/");
-  EXPECT_EQ(syncer::GetSyncServiceURL(future_transport,
-                                      version_info::Channel::UNKNOWN),
-            GURL("https://sync.example.test/chrome-sync/command/"));
+  EXPECT_TRUE(syncer::GetSyncServiceURL(future_transport,
+                                        version_info::Channel::UNKNOWN)
+                  .is_empty());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

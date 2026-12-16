@@ -108,6 +108,10 @@ run_profile_upgrade() {
     python3 "$TANGENT_SCRIPT_DIR/profile_upgrade.py" "$TANGENT_UPGRADE_FROM" "$TANGENT_SNAPSHOT"
 }
 
+run_sync_checks() {
+    "$TANGENT_PROJECT_ROOT/sync/check.sh"
+}
+
 run_full_pyramid() {
     cd "$TANGENT_PROJECT_ROOT"
 
@@ -117,6 +121,7 @@ run_full_pyramid() {
     run_npm "release/worker" run typecheck || return $?
     run_npm "release/crash-worker" test || return $?
     run_npm "release/crash-worker" run typecheck || return $?
+    run_sync_checks || return $?
 
     # The ABI suite reads the real release Mach-O and checks freshness against
     # current FFI source. Build it before cargo test so a clean target directory
@@ -153,9 +158,6 @@ run_full_pyramid() {
     run_webkit_link_gate || return $?
 
     run_test_binary tangent_sync_unittests --gtest_filter='*Tangent*' || return $?
-    PROTOC="$TANGENT_SNAPSHOT/protoc" run_npm "sync/service" run test:chromium || return $?
-    PROTOC="$TANGENT_SNAPSHOT/protoc" TANGENT_SYNC_TESTS="$TANGENT_SNAPSHOT/tangent_sync_unittests" \
-        run_npm "sync/service" run test:crypto || return $?
     run_semantic_checks || return $?
 
     local unit_filter parallel_filter serial_filter
@@ -213,6 +215,9 @@ run_self_test() {
         shift
         record_event "npm:$relative_dir:$*"
     }
+    run_sync_checks() {
+        record_event "sync-checks"
+    }
     run_ui_build() {
         record_event "ui-build"
     }
@@ -255,6 +260,7 @@ run_self_test() {
         "npm:release/worker:run typecheck"
         "npm:release/crash-worker:test"
         "npm:release/crash-worker:run typecheck"
+        "sync-checks"
         "ui-build"
         "rust-tests"
         "cdp-protocol-check"
@@ -264,8 +270,6 @@ run_self_test() {
         "signin-surfaces-gate"
         "webkit-link-gate"
         "run:tangent_sync_unittests"
-        "npm:sync/service:run test:chromium"
-        "npm:sync/service:run test:crypto"
         "semantic-checks"
         "run:unit_tests"
         "run:tangent_browser_tests"
@@ -283,7 +287,8 @@ run_self_test() {
 
     local mutation
     for mutation in \
-        "npm:sync/service:test" \
+        "sync-checks" \
+        "npm:release/worker:test" \
         "npm:release/crash-worker:test" \
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \

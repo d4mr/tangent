@@ -128,6 +128,8 @@ tangent_ui_sources = [
   "//tangent/browser/ui/tangent_event_names.h",
   "//tangent/browser/ui/tangent_ui_thread_watch.cc",
   "//tangent/browser/ui/tangent_ui_thread_watch.h",
+  "//tangent/browser/sync/tangent_account_mac.h",
+  "//tangent/browser/sync/tangent_account_mac.mm",
   "//tangent/browser/ui/views/tangent_browser_view.cc",
   "//tangent/browser/ui/views/tangent_browser_view.h",
   "//tangent/browser/ui/views/tangent_browser_view_commands.cc",
