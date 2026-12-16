@@ -57,6 +57,9 @@ const RENAME_PROFILE_FIELD_KEY: &str = "settings-profile-field-rename";
 const NEW_ENGINE_NAME_KEY: &str = "settings-profile-field-engine-name";
 const NEW_ENGINE_KEYWORD_KEY: &str = "settings-profile-field-engine-keyword";
 const NEW_ENGINE_URL_KEY: &str = "settings-profile-field-engine-url";
+const ADBLOCK_LIST_SEARCH_KEY: &str = "settings-profile-field-adblock-list-search";
+const ADBLOCK_IMPORT_LIST_KEY: &str = "settings-profile-field-adblock-import-list";
+const ADBLOCK_TRUSTED_SITE_KEY: &str = "settings-profile-field-adblock-trusted-site";
 
 /// Profile management actions triggered from `tangent://settings` → Profiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +139,7 @@ enum SettingsSection {
     Profiles,
     Shortcuts,
     Engines,
+    AdBlocker,
     Privacy,
     About,
 }
@@ -144,7 +148,7 @@ impl SettingsSection {
     /// The rail's quiet groups, in order.
     const GROUPS: [(&'static str, &'static [Self]); 3] = [
         ("Workspace", &[Self::General, Self::Search, Self::Spaces, Self::Profiles, Self::Shortcuts]),
-        ("Web", &[Self::Engines, Self::Privacy]),
+        ("Web", &[Self::Engines, Self::AdBlocker, Self::Privacy]),
         ("Tangent", &[Self::About]),
     ];
 
@@ -156,6 +160,7 @@ impl SettingsSection {
             Self::Profiles => "profiles",
             Self::Shortcuts => "shortcuts",
             Self::Engines => "engines",
+            Self::AdBlocker => "adblocker",
             Self::Privacy => "privacy",
             Self::About => "about",
         }
@@ -169,6 +174,7 @@ impl SettingsSection {
             Self::Profiles => "Profiles",
             Self::Shortcuts => "Shortcuts",
             Self::Engines => "WebKit & Engines",
+            Self::AdBlocker => "Ad Blocker",
             Self::Privacy => "Privacy",
             Self::About => "About",
         }
@@ -182,7 +188,8 @@ impl SettingsSection {
             Self::Profiles => "Separate cookies, logins, history and extensions across your spaces.",
             Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
             Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance.",
-            Self::Privacy => "HTTPS, cookies, tracking protection, passwords, autofill and Chromium pages.",
+            Self::AdBlocker => "Built-in uBlock Origin (Manifest V2): filter lists, default blocking rules, trusted sites and dashboard.",
+            Self::Privacy => "HTTPS, cookies, ad & tracker privacy, passwords, autofill and Chromium pages.",
             Self::About => "Updates, browser engines and diagnostics.",
         }
     }
@@ -195,6 +202,7 @@ impl SettingsSection {
             Self::Profiles => ph::PROFILE,
             Self::Shortcuts => ph::SHORTCUTS,
             Self::Engines => ph::ENGINES,
+            Self::AdBlocker => ph::SHIELD,
             Self::Privacy => ph::PRIVACY,
             Self::About => ph::ABOUT,
         };
@@ -2338,6 +2346,746 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .child(group(Some("Performance & System"), performance, None))
 }
 
+// --- Ad Blocker (Bundled uBlock Origin) -----------------------------------
+
+fn send_adblock_user_setting(host: &Rc<Host>, name: &'static str, value: serde_json::Value) {
+    let payload = serde_json::json!({ "name": name, "value": value }).to_string();
+    send_setting(host, "adblock_user_setting", payload);
+}
+
+fn adblock_bool_row(craft: &Craft, title: &str, detail: &str, on: bool, ubo_name: &'static str, host: &Rc<Host>) -> El {
+    let h = host.clone();
+    setting_row(
+        title,
+        detail,
+        switch(craft, on, title, move |_| send_adblock_user_setting(&h, ubo_name, serde_json::Value::Bool(!on)))
+            .key(format!("settings-adblock-toggle-{ubo_name}")),
+    )
+}
+
+fn format_thousands(n: i32) -> String {
+    let digits = n.max(0).to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn format_storage_bytes(bytes: u64) -> String {
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+fn filter_group_label(group: &str) -> &'static str {
+    match group {
+        "default" => "Built-in",
+        "ads" => "Ads",
+        "privacy" => "Privacy",
+        "malware" => "Malware Protection & Security",
+        "multipurpose" => "Multipurpose",
+        "annoyances" => "Annoyances",
+        "cookies" => "Cookie Notices",
+        "social" => "Social Widgets",
+        "regions" => "Regions & Languages",
+        "custom" => "Custom",
+        _ => "Other",
+    }
+}
+
+fn adblock_segmented_pills<const N: usize>(
+    craft: &Craft,
+    options: [(&'static str, &'static str); N],
+    active: &str,
+    key_prefix: &str,
+    ubo_name: &'static str,
+    numeric: bool,
+    host: &Rc<Host>,
+) -> El {
+    let c = *craft;
+    let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
+    for (value, label) in options {
+        let chosen = value == active;
+        let h = host.clone();
+        let pill = row()
+            .key(format!("{key_prefix}-{value}"))
+            .height(24.0)
+            .padding_xy(if N > 3 { 8.0 } else { 10.0 }, 0.0)
+            .radius(6.5)
+            .squircle()
+            .align(Align::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Radio)
+            .label(label)
+            .selected(chosen)
+            .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
+        let pill = if chosen {
+            raised(pill, craft)
+        } else {
+            pill.hover(move |s| s.fill(c.wash.rest))
+                .press_scale(0.97)
+                .pressed(move |s| s.fill(c.wash.hover))
+                .animate_look(motion::SNAPPY)
+                .on_press(move |_| {
+                    let json_val = if numeric {
+                        serde_json::Value::from(value.parse::<i64>().unwrap_or(50))
+                    } else {
+                        serde_json::Value::String(value.to_string())
+                    };
+                    send_adblock_user_setting(&h, ubo_name, json_val);
+                })
+        };
+        bar = bar.child(pill);
+    }
+    bar
+}
+
+fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+    let craft = page_craft(cx.theme());
+    let dark = craft.dark;
+    let ab = &model.browser_settings.adblock;
+    let ext_id = if ab.extension_id.is_empty() { "fkgkibajhfbepljeaefdnfnegdcjomkh" } else { ab.extension_id.as_str() };
+    let ext_base = format!("chrome-extension://{ext_id}");
+
+    // --- Status & Extension Lifecycle ---
+    let (status_label, status_detail) = if !ab.installed {
+        (
+            "Not Installed",
+            if ab.bundled_available {
+                "uBlock Origin was removed from this profile. Reinstall the bundled Manifest V2 package anytime.".to_string()
+            } else {
+                "Bundled uBlock Origin package was not found in this build.".to_string()
+            },
+        )
+    } else if !ab.enabled {
+        ("Disabled", format!("uBlock Origin {} is installed for “{}” but turned off.", ab.version, model.active_profile_name))
+    } else if !ab.ready {
+        ("Starting…", format!("uBlock Origin {} is loading its filter lists for “{}”.", ab.version, model.active_profile_name))
+    } else {
+        let total_selected = ab.filter_lists.iter().filter(|l| l.enabled).count();
+        (
+            "Active",
+            format!(
+                "uBlock Origin {} · {} network + {} cosmetic filters across {} active lists.",
+                ab.version,
+                format_thousands(ab.net_filter_count),
+                format_thousands(ab.cosmetic_filter_count),
+                total_selected,
+            ),
+        )
+    };
+
+    let mut header_actions = row().gap(8.0).align(Align::Center);
+    if !ab.installed && ab.bundled_available {
+        let h = host.clone();
+        header_actions = header_actions.child(
+            push_button(&craft, Weight::Raised, 30.0, button_label("Reinstall uBlock Origin"))
+                .key("settings-adblock-reinstall")
+                .label("Reinstall bundled uBlock Origin")
+                .on_press(move |_| send_setting(&h, "adblock_reinstall", "true")),
+        );
+    } else if ab.installed && ab.enabled {
+        let h = host.clone();
+        let update_label = if ab.is_updating { "Updating…" } else { "Update Filter Lists" };
+        header_actions = header_actions.child(
+            push_button(&craft, Weight::Raised, 30.0, button_label(update_label))
+                .key("settings-adblock-update-lists")
+                .label("Update uBlock Origin filter lists now")
+                .opacity(if ab.is_updating { 0.65 } else { 1.0 })
+                .on_press(move |_| send_setting(&h, "adblock_update_lists", "true")),
+        );
+    }
+
+    let status_pill = row()
+        .height(22.0)
+        .padding_xy(9.0, 0.0)
+        .gap(5.0)
+        .radius(11.0)
+        .align(Align::Center)
+        .fill(if dark { Paint::white(0.08) } else { Paint::black(0.06) })
+        .children((ab.installed && ab.enabled && ab.ready).then(|| live_dot(&craft, true)))
+        .child(text(status_label).font_size(11.5).weight(600.0).ink(if ab.enabled && ab.ready { Ink::Primary } else { Ink::Quiet }));
+
+    let status_row = row()
+        .fill_width()
+        .padding_xy(14.0, 14.0)
+        .gap(12.0)
+        .align(Align::Center)
+        .child(icon_well(&craft, ph::SHIELD, 38.0))
+        .child(
+            column()
+                .grow()
+                .min_width(0.0)
+                .gap(4.0)
+                .child(row().gap(8.0).align(Align::Center).child(text("uBlock Origin").font_size(14.5).weight(650.0).ink(Ink::Primary)).child(status_pill))
+                .child(text(status_detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap()),
+        )
+        .child(header_actions);
+
+    let mut lifecycle_rows = vec![status_row];
+    if ab.installed {
+        lifecycle_rows.push(bool_setting_row(
+            &craft,
+            "Enable uBlock Origin",
+            "Block ads, trackers, cryptominers and malicious domains across this profile.",
+            ab.enabled,
+            "adblock_enabled",
+            host,
+        ));
+        lifecycle_rows.push(bool_setting_row(
+            &craft,
+            "Allow in Incognito",
+            "Keep uBlock Origin active inside private Incognito windows.",
+            ab.incognito_enabled,
+            "adblock_incognito",
+            host,
+        ));
+        if ab.enabled {
+            lifecycle_rows.push(bool_setting_row(
+                &craft,
+                "Pin to Toolbar",
+                "Show the uBlock Origin shield and live blocked counter in the top bar.",
+                ab.pinned_to_toolbar,
+                "adblock_pinned",
+                host,
+            ));
+        }
+    }
+
+    let mut page_col = column().fill_width().gap(GROUP_GAP).child(group(Some("Built-in Ad Blocker"), rows(&craft, 14.0, lifecycle_rows), None));
+
+    if !ab.installed || !ab.enabled {
+        return page_col;
+    }
+
+    // --- General & Interface + Default Per-Site Behavior ---
+    let mut general_rows = vec![
+        adblock_bool_row(
+            &craft,
+            "Hide Placeholders of Blocked Elements",
+            "Collapse empty boxes left behind when ads or frames are blocked.",
+            ab.collapse_blocked,
+            "collapseBlocked",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Show Blocked Count on Icon",
+            "Display the number of blocked requests on the uBlock Origin toolbar badge.",
+            ab.show_icon_badge,
+            "showIconBadge",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Context Menu Integration",
+            "Include “Block element…” in the page right-click context menu.",
+            ab.context_menu_enabled,
+            "contextMenuEnabled",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Color-Blind Friendly",
+            "Use an accessible palette in uBlock Origin’s popup and logger.",
+            ab.color_blind_friendly,
+            "colorBlindFriendly",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Disable Tooltips",
+            "Hide hover tooltips inside uBlock Origin’s popup and dashboard.",
+            ab.tooltips_disabled,
+            "tooltipsDisabled",
+            host,
+        ),
+    ];
+    if ab.cloud_storage_supported {
+        general_rows.push(adblock_bool_row(
+            &craft,
+            "Enable Cloud Storage Support",
+            "Allow syncing uBlock Origin settings through Chromium extension storage.",
+            ab.cloud_storage_enabled,
+            "cloudStorageEnabled",
+            host,
+        ));
+    }
+    general_rows.push(setting_row(
+        "uBlock Origin Theme",
+        "Appearance used for uBlock Origin’s popup panel, logger and dashboard.",
+        adblock_segmented_pills(&craft, [("auto", "Auto"), ("light", "Light"), ("dark", "Dark")], &ab.ui_theme, "settings-adblock-theme", "uiTheme", false, host),
+    ));
+    general_rows.push(adblock_bool_row(
+        &craft,
+        "I Am an Advanced User",
+        "Unlock dynamic filtering rules and hidden settings in uBlock Origin.",
+        ab.advanced_user_enabled,
+        "advancedUserEnabled",
+        host,
+    ));
+
+    let media_size_active = ab.large_media_size.to_string();
+    let media_size_detail = format!("Applies when “Block Large Media Elements” is enabled (currently {} KB).", ab.large_media_size);
+    let default_behavior_rows = vec![
+        adblock_bool_row(
+            &craft,
+            "Disable Cosmetic Filtering",
+            "Skip hiding DOM elements by default (can be overridden per site).",
+            ab.no_cosmetic_filtering,
+            "noCosmeticFiltering",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Block Large Media Elements",
+            "Block images, audio and video above the threshold below by default.",
+            ab.no_large_media,
+            "noLargeMedia",
+            host,
+        ),
+        setting_row(
+            "Large Media Threshold",
+            &media_size_detail,
+            adblock_segmented_pills(
+                &craft,
+                [("25", "25 KB"), ("50", "50 KB"), ("100", "100 KB"), ("250", "250 KB"), ("500", "500 KB")],
+                &media_size_active,
+                "settings-adblock-media-size",
+                "largeMediaSize",
+                true,
+                host,
+            ),
+        ),
+        adblock_bool_row(
+            &craft,
+            "Block Remote Fonts",
+            "Prevent pages from downloading third-party and custom web fonts.",
+            ab.no_remote_fonts,
+            "noRemoteFonts",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Disable JavaScript",
+            "Block JavaScript execution by default across websites (override per site in uBO popup).",
+            ab.no_scripting,
+            "noScripting",
+            host,
+        ),
+    ];
+
+    page_col = page_col.child(pair(
+        plan,
+        group(Some("General & Interface"), rows(&craft, 14.0, general_rows), None),
+        group(Some("Default Per-Site Behavior"), rows(&craft, 14.0, default_behavior_rows), Some("These defaults can be overridden per site from the uBlock Origin popup.")),
+    ));
+
+    // --- Filter Lists & Engine ---
+    let filter_engine_rows = vec![
+        adblock_bool_row(
+            &craft,
+            "Auto-Update Filter Lists",
+            "Periodically download differential filter list updates in the background.",
+            ab.auto_update,
+            "autoUpdate",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Suspend Network Until Filter Lists Load",
+            "Hold early startup network requests until uBlock Origin’s lists are ready.",
+            ab.suspend_until_lists_are_loaded,
+            "suspendUntilListsAreLoaded",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Parse and Enforce Cosmetic Filters",
+            "Hide ad containers and visual nuisances that cannot be blocked at the network layer.",
+            ab.parse_cosmetic_filters,
+            "parseAllABPHideFilters",
+            host,
+        ),
+        adblock_bool_row(
+            &craft,
+            "Ignore Generic Cosmetic Filters",
+            "Skip site-agnostic cosmetic rules to reduce memory and CPU overhead.",
+            ab.ignore_generic_cosmetic_filters,
+            "ignoreGenericCosmeticFilters",
+            host,
+        ),
+    ];
+
+    let search_state = cx.component("settings-adblock-lists", |cx| cx.state("search", String::new));
+    let expanded_group = cx.component("settings-adblock-lists", |cx| cx.state("expanded-group", || String::from("ads")));
+    let import_draft = cx.component("settings-adblock-lists", |cx| cx.state("import-draft", String::new));
+    let query = search_state.get(cx);
+    let query_lc = query.trim().to_ascii_lowercase();
+    let active_expanded = expanded_group.get(cx);
+
+    let search_box = row()
+        .fill_width()
+        .padding_xy(14.0, 10.0)
+        .child(
+            row()
+                .fill_width()
+                .height(32.0)
+                .padding_xy(10.0, 0.0)
+                .gap(8.0)
+                .radius(8.0)
+                .squircle()
+                .align(Align::Center)
+                .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
+                .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                .border_place(BorderPlace::Inside)
+                .child(ico(ph::FUNNEL, 14.0, Ink::Faint))
+                .child(
+                    field(search_state)
+                        .key(ADBLOCK_LIST_SEARCH_KEY)
+                        .grow()
+                        .font_size(12.5)
+                        .focus_ring(false)
+                        .placeholder("Search filter lists (e.g. EasyList, Cookie, Annoyances, Japanese)…")
+                        .label("Search uBlock Origin filter lists"),
+                ),
+        );
+
+    let mut list_rows: Vec<El> = filter_engine_rows;
+    list_rows.push(search_box);
+
+    // Group filter lists in uBO's order.
+    let mut group_order: Vec<String> = Vec::new();
+    for item in &ab.filter_lists {
+        if !group_order.contains(&item.group) {
+            group_order.push(item.group.clone());
+        }
+    }
+
+    if ab.filter_lists.is_empty() {
+        list_rows.push(
+            row()
+                .fill_width()
+                .min_height(46.0)
+                .padding_xy(14.0, 10.0)
+                .align(Align::Center)
+                .child(text("Waiting for uBlock Origin to report available filter lists…").font_size(12.5).ink(Ink::Quiet)),
+        );
+    } else {
+        for group_key in group_order {
+            let group_items: Vec<&crate::state::AdblockFilterList> = ab
+                .filter_lists
+                .iter()
+                .filter(|item| {
+                    item.group == group_key
+                        && (query_lc.is_empty()
+                            || item.title.to_ascii_lowercase().contains(&query_lc)
+                            || item.key.to_ascii_lowercase().contains(&query_lc)
+                            || filter_group_label(&item.group).to_ascii_lowercase().contains(&query_lc))
+                })
+                .collect();
+            if group_items.is_empty() {
+                continue;
+            }
+            let enabled_in_group = group_items.iter().filter(|i| i.enabled).count();
+            let is_open = !query_lc.is_empty() || active_expanded == group_key;
+            let toggle_group = group_key.clone();
+            let c = craft;
+            let group_header = row()
+                .key(format!("settings-adblock-group-{group_key}"))
+                .fill_width()
+                .min_height(42.0)
+                .padding_xy(14.0, 8.0)
+                .gap(10.0)
+                .align(Align::Center)
+                .cursor(Cursor::Pointer)
+                .role(Role::Button)
+                .label(format!("{} filter lists", filter_group_label(&group_key)))
+                .hover(move |s| s.fill(c.wash.rest))
+                .on_press(move |act| {
+                    let cur = expanded_group.get(act);
+                    expanded_group.set(act, if cur == toggle_group { String::new() } else { toggle_group.clone() });
+                })
+                .child(ico(ph::LIST_CHECKS, 15.0, Ink::Quiet))
+                .child(text(filter_group_label(&group_key)).font_size(13.0).weight(600.0).ink(Ink::Primary).grow())
+                .child(text(format!("{enabled_in_group} / {} active", group_items.len())).font_size(11.5).ink(Ink::Faint))
+                .child(text(if is_open { "▾" } else { "▸" }).font_size(12.0).ink(Ink::Faint));
+            list_rows.push(group_header);
+
+            if is_open {
+                for item in group_items {
+                    let h = host.clone();
+                    let list_key = item.key.clone();
+                    let next_enabled = !item.enabled;
+                    let stats = if item.entry_count > 0 {
+                        format!("{} / {} rules used", format_thousands(item.entry_used_count), format_thousands(item.entry_count))
+                    } else if item.is_custom {
+                        item.key.clone()
+                    } else {
+                        String::new()
+                    };
+                    let mut trailing = row().gap(8.0).align(Align::Center);
+                    if item.is_custom {
+                        let rm_host = host.clone();
+                        let rm_key = item.key.clone();
+                        trailing = trailing.child(
+                            push_button(&craft, Weight::Quiet, 24.0, button_label("Remove"))
+                                .key(format!("settings-adblock-remove-list-{}", item.key))
+                                .label(format!("Remove custom filter list {}", item.title))
+                                .on_press(move |_| send_setting(&rm_host, "adblock_remove_filter_list", &rm_key)),
+                        );
+                    }
+                    trailing = trailing.child(
+                        switch(&craft, item.enabled, &item.title, move |_| {
+                            let payload = serde_json::json!({ "key": list_key, "enabled": next_enabled }).to_string();
+                            send_setting(&h, "adblock_toggle_filter_list", payload);
+                        })
+                        .key(format!("settings-adblock-list-{}", item.key)),
+                    );
+                    let row_el = row()
+                        .fill_width()
+                        .min_height(44.0)
+                        .padding_sides([34.0, 8.0, 14.0, 8.0])
+                        .gap(12.0)
+                        .align(Align::Center)
+                        .child(
+                            column()
+                                .grow()
+                                .min_width(0.0)
+                                .gap(2.0)
+                                .child(text(&item.title).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
+                                .children((!stats.is_empty()).then(|| text(stats).font_size(11.0).ink(Ink::Faint).truncate())),
+                        )
+                        .child(trailing);
+                    list_rows.push(row_el);
+                }
+            }
+        }
+    }
+
+    // Inline import custom filter list URL
+    let import_text = import_draft.get(cx);
+    let can_import = import_text.trim().starts_with("https://") || import_text.trim().starts_with("http://");
+    let import_submit_host = host.clone();
+    let import_btn_host = host.clone();
+    let import_val_for_btn = import_text.clone();
+    let import_row = row()
+        .fill_width()
+        .padding_xy(14.0, 12.0)
+        .gap(8.0)
+        .align(Align::Center)
+        .child(
+            row()
+                .grow()
+                .min_width(0.0)
+                .height(32.0)
+                .padding_xy(10.0, 0.0)
+                .radius(8.0)
+                .squircle()
+                .align(Align::Center)
+                .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
+                .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                .border_place(BorderPlace::Inside)
+                .child(
+                    field(import_draft)
+                        .key(ADBLOCK_IMPORT_LIST_KEY)
+                        .grow()
+                        .font_size(12.5)
+                        .focus_ring(false)
+                        .placeholder("https://example.com/filters.txt — import custom filter list URL")
+                        .label("Custom filter list URL to import")
+                        .on_submit(move |act| {
+                            let val = import_draft.get(act).trim().to_string();
+                            if val.starts_with("https://") || val.starts_with("http://") {
+                                send_setting(&import_submit_host, "adblock_import_filter_list", &val);
+                                import_draft.set(act, String::new());
+                            }
+                        }),
+                ),
+        )
+        .child(
+            push_button(&craft, Weight::Raised, 32.0, button_label("Import List"))
+                .key("settings-adblock-import-list-btn")
+                .label("Import custom filter list URL")
+                .opacity(if can_import { 1.0 } else { 0.45 })
+                .on_press(move |act| {
+                    let val = import_val_for_btn.trim().to_string();
+                    if val.starts_with("https://") || val.starts_with("http://") {
+                        send_setting(&import_btn_host, "adblock_import_filter_list", &val);
+                        import_draft.set(act, String::new());
+                        act.blur();
+                    }
+                }),
+        );
+    list_rows.push(import_row);
+
+    page_col = page_col.child(group(Some("Filter Lists & Engine"), rows(&craft, 14.0, list_rows), None));
+
+    // --- Trusted Sites (Allowlist) ---
+    let trusted_draft = cx.component("settings-adblock-trusted", |cx| cx.state("draft", String::new));
+    let trusted_text = trusted_draft.get(cx);
+    let can_add_trusted = !trusted_text.trim().is_empty();
+
+    let mut trusted_rows: Vec<El> = ab
+        .trusted_sites
+        .iter()
+        .map(|directive| {
+            let rm_host = host.clone();
+            let rm_val = directive.clone();
+            row()
+                .fill_width()
+                .min_height(44.0)
+                .padding_xy(14.0, 8.0)
+                .gap(10.0)
+                .align(Align::Center)
+                .child(ico(ph::GLOBE, 15.0, Ink::Quiet))
+                .child(text(directive).font(Font::Mono).font_size(12.5).ink(Ink::Primary).grow().truncate())
+                .child(
+                    push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
+                        .key(format!("settings-adblock-trusted-remove-{directive}"))
+                        .label(format!("Remove {directive} from trusted sites"))
+                        .on_press(move |_| send_setting(&rm_host, "adblock_remove_trusted_site", &rm_val)),
+                )
+        })
+        .collect();
+
+    if trusted_rows.is_empty() {
+        trusted_rows.push(
+            row()
+                .fill_width()
+                .min_height(46.0)
+                .padding_xy(14.0, 10.0)
+                .align(Align::Center)
+                .child(text("No trusted sites configured — uBlock Origin filters every website.").font_size(12.5).ink(Ink::Quiet)),
+        );
+    }
+
+    let add_trusted_submit_host = host.clone();
+    let add_trusted_btn_host = host.clone();
+    let trusted_for_btn = trusted_text.clone();
+    trusted_rows.push(
+        row()
+            .fill_width()
+            .padding_xy(14.0, 12.0)
+            .gap(8.0)
+            .align(Align::Center)
+            .child(
+                row()
+                    .grow()
+                    .min_width(0.0)
+                    .height(32.0)
+                    .padding_xy(10.0, 0.0)
+                    .radius(8.0)
+                    .squircle()
+                    .align(Align::Center)
+                    .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
+                    .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                    .border_place(BorderPlace::Inside)
+                    .child(
+                        field(trusted_draft)
+                            .key(ADBLOCK_TRUSTED_SITE_KEY)
+                            .grow()
+                            .font_size(12.5)
+                            .focus_ring(false)
+                            .placeholder("example.com — disable uBlock Origin on this domain")
+                            .label("Trusted site domain or directive")
+                            .on_submit(move |act| {
+                                let val = trusted_draft.get(act).trim().to_string();
+                                if !val.is_empty() {
+                                    send_setting(&add_trusted_submit_host, "adblock_add_trusted_site", &val);
+                                    trusted_draft.set(act, String::new());
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
+                    .key("settings-adblock-add-trusted-site")
+                    .label("Add trusted site to uBlock Origin allowlist")
+                    .opacity(if can_add_trusted { 1.0 } else { 0.45 })
+                    .on_press(move |act| {
+                        let val = trusted_for_btn.trim().to_string();
+                        if !val.is_empty() {
+                            send_setting(&add_trusted_btn_host, "adblock_add_trusted_site", &val);
+                            trusted_draft.set(act, String::new());
+                            act.blur();
+                        }
+                    }),
+            ),
+    );
+
+    page_col = page_col.child(group(
+        Some("Trusted Sites"),
+        rows(&craft, 14.0, trusted_rows),
+        Some("Websites listed here are excluded from uBlock Origin filtering for this profile."),
+    ));
+
+    // --- Dashboard, Custom Rules & Data ---
+    let open_ubo = |icon: &str, title: &str, detail: &str, path: &str| {
+        let open = host.clone();
+        let url = format!("{ext_base}/{path}");
+        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.clone())))
+    };
+    let across = if plan.two_up { 2 } else { 1 };
+    page_col = page_col.child(group(
+        Some("uBlock Origin Dashboard & Rules"),
+        grid(
+            plan,
+            across,
+            [
+                open_ubo(ph::FILE_TEXT, "My Filters", "Write and manage custom static filter rules.", "dashboard.html#1p-filters.html"),
+                open_ubo(ph::CODE, "My Rules", "Edit permanent and temporary dynamic filtering rules.", "dashboard.html#dyna-rules.html"),
+                open_ubo(ph::TERMINAL, "Network Logger", "Inspect blocked and allowed requests in real time.", "logger-ui.html"),
+                open_ubo(ph::ADVANCED, "Full uBlock Origin Dashboard", "Back up, restore, and edit advanced hidden settings.", "dashboard.html#settings.html"),
+            ],
+        ),
+        None,
+    ));
+
+    let confirm_reset = cx.component("settings-adblock-data", |cx| cx.state("confirm-reset", || false));
+    let is_confirming = confirm_reset.get(cx);
+    let reset_host = host.clone();
+    let reset_trailing = if is_confirming {
+        row()
+            .gap(8.0)
+            .align(Align::Center)
+            .child(
+                push_button(&craft, Weight::Quiet, 28.0, button_label("Cancel"))
+                    .key("settings-adblock-reset-cancel")
+                    .label("Cancel resetting uBlock Origin")
+                    .on_press(move |act| confirm_reset.set(act, false)),
+            )
+            .child(
+                push_button(&craft, Weight::Raised, 28.0, button_label("Confirm Reset"))
+                    .key("settings-adblock-reset-confirm")
+                    .label("Confirm resetting uBlock Origin to defaults")
+                    .on_press(move |act| {
+                        confirm_reset.set(act, false);
+                        send_setting(&reset_host, "adblock_reset_settings", "true");
+                    }),
+            )
+    } else {
+        push_button(&craft, Weight::Quiet, 28.0, button_label("Reset to Defaults…"))
+            .key("settings-adblock-reset")
+            .label("Reset uBlock Origin to default settings")
+            .on_press(move |act| confirm_reset.set(act, true))
+    };
+    let storage_detail = if ab.storage_used_bytes > 0 {
+        format!("uBlock Origin storage used: {}. Resets all filter lists, custom filters and trusted sites.", format_storage_bytes(ab.storage_used_bytes))
+    } else {
+        "Resets all uBlock Origin settings, filter lists, custom filters and trusted sites.".to_string()
+    };
+    page_col.child(group(Some("Data & Reset"), rows(&craft, 14.0, [setting_row("Reset uBlock Origin", &storage_detail, reset_trailing)]), None))
+}
+
 // --- Privacy & Chromium ---------------------------------------------------
 
 const SURFACE_CARD_HEIGHT: f32 = 78.0;
@@ -2377,9 +3125,10 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .child(mark(Mark::Out, 14.0, Ink::Faint))
 }
 
-fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
+fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
     let bs = &model.browser_settings;
+    let ab = &bs.adblock;
     let protection = rows(
         &craft,
         14.0,
@@ -2440,6 +3189,73 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             ),
         ],
     );
+
+    let mut adblock_privacy_rows: Vec<El> = Vec::new();
+    if ab.installed && ab.enabled {
+        if ab.privacy_settings_supported {
+            adblock_privacy_rows.push(adblock_bool_row(
+                &craft,
+                "Disable Pre-fetching",
+                "Prevent the browser from making speculative connections for blocked network requests.",
+                ab.prefetching_disabled,
+                "prefetchingDisabled",
+                host,
+            ));
+            adblock_privacy_rows.push(adblock_bool_row(
+                &craft,
+                "Disable Hyperlink Auditing",
+                "Block <a ping> tracking beacons sent when clicking links.",
+                ab.hyperlink_auditing_disabled,
+                "hyperlinkAuditingDisabled",
+                host,
+            ));
+            if ab.can_leak_local_ip_addresses || ab.webrtc_ip_address_hidden {
+                adblock_privacy_rows.push(adblock_bool_row(
+                    &craft,
+                    "Prevent WebRTC Local IP Leak",
+                    "Keep WebRTC from exposing your local network IP address to websites.",
+                    ab.webrtc_ip_address_hidden,
+                    "webrtcIPAddressHidden",
+                    host,
+                ));
+            }
+        }
+        adblock_privacy_rows.push(adblock_bool_row(
+            &craft,
+            "Block CSP Reports",
+            "Prevent websites from sending Content-Security-Policy violation reports.",
+            ab.no_csp_reports,
+            "noCSPReports",
+            host,
+        ));
+        if ab.cname_uncloak_supported {
+            adblock_privacy_rows.push(adblock_bool_row(
+                &craft,
+                "Uncloak Canonical Names (CNAME)",
+                "Resolve disguised first-party CNAME trackers against your filter lists.",
+                ab.cname_uncloak_enabled,
+                "cnameUncloakEnabled",
+                host,
+            ));
+        }
+    }
+    adblock_privacy_rows.push(
+        link_row(
+            &craft,
+            ph::SHIELD,
+            "Ad Blocker & Filter Lists",
+            if ab.installed && ab.enabled {
+                "Configure uBlock Origin filter lists, default blocking rules and trusted sites."
+            } else {
+                "uBlock Origin is currently turned off. Open Ad Blocker to enable or reinstall it."
+            },
+            None,
+            Mark::Caret,
+            move |act| section.set(act, SettingsSection::AdBlocker),
+        )
+        .key("settings-privacy-open-adblocker"),
+    );
+
     let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
         let open = host.clone();
         surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
@@ -2449,6 +3265,11 @@ fn privacy_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .fill_width()
         .gap(GROUP_GAP)
         .child(pair(plan, group(Some("Browsing Protection"), protection, None), group(Some("Autofill"), autofill, None)))
+        .child(group(
+            Some("Ad & Tracker Privacy (uBlock Origin)"),
+            rows(&craft, 14.0, adblock_privacy_rows),
+            Some("Managed directly by Tangent’s bundled uBlock Origin extension for this profile."),
+        ))
         .child(group(
             Some("On-Device Translation"),
             rows(&craft, 14., [setting_row("Translate Page",
@@ -2745,7 +3566,8 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
         SettingsSection::Profiles => profiles_body(cx, &plan, model, host),
         SettingsSection::Shortcuts => shortcuts_body(cx, &plan),
         SettingsSection::Engines => engines_body(cx, &plan, model, host),
-        SettingsSection::Privacy => privacy_body(cx, &plan, model, host),
+        SettingsSection::AdBlocker => adblocker_body(cx, &plan, model, host),
+        SettingsSection::Privacy => privacy_body(cx, &plan, model, host, section),
         SettingsSection::About => about_body(cx, &plan, model, host),
     };
     let scroll = column()
@@ -2960,13 +3782,14 @@ mod tests {
         ui.tree_json().to_string().contains(&format!("\"{label}\""))
     }
 
-    const SECTIONS: [SettingsSection; 8] = [
+    const SECTIONS: [SettingsSection; 9] = [
         SettingsSection::General,
         SettingsSection::Search,
         SettingsSection::Spaces,
         SettingsSection::Profiles,
         SettingsSection::Shortcuts,
         SettingsSection::Engines,
+        SettingsSection::AdBlocker,
         SettingsSection::Privacy,
         SettingsSection::About,
     ];
@@ -3295,11 +4118,17 @@ mod tests {
         }
     }
 
+    fn scroll_settings(ui: &mut Ui, dy: f32) {
+        ui.input(Input::Scroll { x: 800.0, y: 450.0, dx: 0.0, dy, precise: true, phase: ScrollPhase::Wheel });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 90);
+    }
+
     #[test]
     fn privacy_cards_open_chromiums_pages() {
         assert!(!is_tangent_settings_url(CHROMIUM_SETTINGS), "Chromium's settings must not open this page again");
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
+        scroll_settings(&mut ui, -600.0);
         for (label, url) in [
             ("Passwords & Autofill", "chrome://password-manager"),
             ("Privacy & Security", "chrome://settings/privacy"),
@@ -3422,6 +4251,105 @@ mod tests {
         assert_eq!(
             host.take_requests(),
             vec![RootRequest::BrowserSettingAction { key: "block_third_party_cookies".into(), value: "true".into() }]
+        );
+    }
+
+    #[test]
+    fn privacy_section_exposes_adblock_privacy_controls_and_jumps_to_adblocker() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Privacy);
+        press_key(&mut ui, "settings-adblock-toggle-prefetchingDisabled");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_user_setting".into(),
+                value: r#"{"name":"prefetchingDisabled","value":false}"#.into(),
+            }]
+        );
+        press_key(&mut ui, "settings-adblock-toggle-noCSPReports");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_user_setting".into(),
+                value: r#"{"name":"noCSPReports","value":true}"#.into(),
+            }]
+        );
+        press_key(&mut ui, "settings-privacy-open-adblocker");
+        assert!(ui.rect_of_key("settings-scroll-adblocker").is_some());
+    }
+
+    #[test]
+    fn adblocker_section_controls_extension_ubo_settings_and_filter_lists() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::AdBlocker);
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+
+        press_key(&mut ui, "settings-toggle-adblock_enabled");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "adblock_enabled".into(), value: "false".into() }]
+        );
+
+        press_key(&mut ui, "settings-adblock-toggle-collapseBlocked");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_user_setting".into(),
+                value: r#"{"name":"collapseBlocked","value":false}"#.into(),
+            }]
+        );
+
+        press_key(&mut ui, "settings-adblock-toggle-noScripting");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_user_setting".into(),
+                value: r#"{"name":"noScripting","value":true}"#.into(),
+            }]
+        );
+
+        press_key(&mut ui, "settings-adblock-update-lists");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "adblock_update_lists".into(), value: "true".into() }]
+        );
+
+        scroll_settings(&mut ui, -750.0);
+        press_key(&mut ui, "settings-adblock-list-easylist");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_toggle_filter_list".into(),
+                value: r#"{"key":"easylist","enabled":false}"#.into(),
+            }]
+        );
+
+        scroll_settings(&mut ui, -750.0);
+        press_key(&mut ui, "settings-adblock-trusted-remove-chrome-extension-scheme");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_remove_trusted_site".into(),
+                value: "chrome-extension-scheme".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn adblocker_section_offers_reinstall_when_uninstalled() {
+        let mut m = model();
+        m.browser_settings.adblock.installed = false;
+        m.browser_settings.adblock.enabled = false;
+        m.browser_settings.adblock.ready = false;
+        m.browser_settings.adblock.bundled_available = true;
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
+        open(&mut ui, SettingsSection::AdBlocker);
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        assert!(ui.rect_of_key("settings-adblock-toggle-collapseBlocked").is_none());
+        press_key(&mut ui, "settings-adblock-reinstall");
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction { key: "adblock_reinstall".into(), value: "true".into() }]
         );
     }
 

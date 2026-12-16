@@ -1,13 +1,46 @@
 # Copyright 2026 The Tangent Authors
 # Use of this source code is governed by the MIT license in the LICENSE file.
 
+if (is_mac) {
+  action("stage_ublock_origin_crx") {
+    script = "//tangent/packaging/stage-bundled-extensions.py"
+    inputs = [
+      "//tangent/packaging/extensions/ublock-origin/manifest.json",
+      "//tangent/packaging/extensions/ublock-origin/uBlock0_1.77.4.chromium.crx",
+    ]
+    outputs = [
+      "$root_out_dir/bundled_extensions/fkgkibajhfbepljeaefdnfnegdcjomkh.crx",
+      "$root_out_dir/bundled_extensions/manifest.json",
+    ]
+    args = [
+      "--manifest",
+      rebase_path(inputs[0], root_build_dir),
+      "--crx",
+      rebase_path(inputs[1], root_build_dir),
+      "--output-dir",
+      rebase_path("$root_out_dir/bundled_extensions", root_build_dir),
+    ]
+  }
+
+  bundle_data("bundled_extensions_bundle_data") {
+    sources = [
+      "$root_out_dir/bundled_extensions/fkgkibajhfbepljeaefdnfnegdcjomkh.crx",
+      "$root_out_dir/bundled_extensions/manifest.json",
+    ]
+    outputs = [ "{{bundle_contents_dir}}/Resources/BundledExtensions/{{source_file_part}}" ]
+    public_deps = [ ":stage_ublock_origin_crx" ]
+  }
+}
+
 source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "bundled_extensions_unittest.cc",
     "extension_refusal_unittest.cc",
     "extension_topology_unittest.cc",
     "space_proxy_metadata_cache_unittest.cc",
+    "ublock_bridge_unittest.cc",
   ]
 
   deps = [

@@ -699,6 +699,172 @@ pub struct SearchEngineOption {
     pub is_custom: bool,
 }
 
+/// One filter list entry projected from bundled uBlock Origin (`getLists`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct AdblockFilterList {
+    pub key: String,
+    pub title: String,
+    pub group: String,
+    pub support_url: String,
+    pub enabled: bool,
+    pub is_custom: bool,
+    pub entry_count: i32,
+    pub entry_used_count: i32,
+}
+
+/// Active-profile bundled uBlock Origin settings snapshot projected from
+/// Chromium's ExtensionRegistry/ToolbarActionsModel and uBlock Origin's own
+/// `vAPI.messaging` (`UBlockBridge`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct AdblockSettingsSnapshot {
+    pub installed: bool,
+    pub enabled: bool,
+    pub ready: bool,
+    pub bundled_available: bool,
+    pub extension_id: String,
+    pub version: String,
+    pub incognito_enabled: bool,
+    pub pinned_to_toolbar: bool,
+
+    pub collapse_blocked: bool,
+    pub show_icon_badge: bool,
+    pub context_menu_enabled: bool,
+    pub cloud_storage_enabled: bool,
+    pub cloud_storage_supported: bool,
+    pub ui_theme: String,
+    pub ui_accent_custom: bool,
+    pub ui_accent_custom0: String,
+    pub color_blind_friendly: bool,
+    pub tooltips_disabled: bool,
+    pub advanced_user_enabled: bool,
+
+    pub privacy_settings_supported: bool,
+    pub prefetching_disabled: bool,
+    pub hyperlink_auditing_disabled: bool,
+    pub webrtc_ip_address_hidden: bool,
+    pub can_leak_local_ip_addresses: bool,
+    pub no_csp_reports: bool,
+    pub cname_uncloak_supported: bool,
+    pub cname_uncloak_enabled: bool,
+
+    pub no_cosmetic_filtering: bool,
+    pub no_large_media: bool,
+    pub large_media_size: i32,
+    pub no_remote_fonts: bool,
+    pub no_scripting: bool,
+
+    pub auto_update: bool,
+    pub suspend_until_lists_are_loaded: bool,
+    pub parse_cosmetic_filters: bool,
+    pub ignore_generic_cosmetic_filters: bool,
+    pub is_updating: bool,
+    pub net_filter_count: i32,
+    pub cosmetic_filter_count: i32,
+    pub storage_used_bytes: u64,
+    pub filter_lists: Vec<AdblockFilterList>,
+    pub trusted_sites: Vec<String>,
+}
+
+impl Default for AdblockSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            installed: cfg!(test),
+            enabled: cfg!(test),
+            ready: cfg!(test),
+            bundled_available: true,
+            extension_id: "fkgkibajhfbepljeaefdnfnegdcjomkh".into(),
+            version: if cfg!(test) { "1.77.4".into() } else { String::new() },
+            incognito_enabled: true,
+            pinned_to_toolbar: true,
+            collapse_blocked: true,
+            show_icon_badge: true,
+            context_menu_enabled: true,
+            cloud_storage_enabled: false,
+            cloud_storage_supported: false,
+            ui_theme: "auto".into(),
+            ui_accent_custom: false,
+            ui_accent_custom0: "#aca0f7".into(),
+            color_blind_friendly: false,
+            tooltips_disabled: false,
+            advanced_user_enabled: false,
+            privacy_settings_supported: true,
+            prefetching_disabled: true,
+            hyperlink_auditing_disabled: true,
+            webrtc_ip_address_hidden: false,
+            can_leak_local_ip_addresses: false,
+            no_csp_reports: false,
+            cname_uncloak_supported: false,
+            cname_uncloak_enabled: true,
+            no_cosmetic_filtering: false,
+            no_large_media: false,
+            large_media_size: 50,
+            no_remote_fonts: false,
+            no_scripting: false,
+            auto_update: true,
+            suspend_until_lists_are_loaded: true,
+            parse_cosmetic_filters: true,
+            ignore_generic_cosmetic_filters: false,
+            is_updating: false,
+            net_filter_count: if cfg!(test) { 112_450 } else { 0 },
+            cosmetic_filter_count: if cfg!(test) { 48_320 } else { 0 },
+            storage_used_bytes: 0,
+            filter_lists: if cfg!(test) {
+                vec![
+                    AdblockFilterList {
+                        key: "ublock-filters".into(),
+                        title: "uBlock filters – Ads".into(),
+                        group: "default".into(),
+                        support_url: String::new(),
+                        enabled: true,
+                        is_custom: false,
+                        entry_count: 42_000,
+                        entry_used_count: 41_900,
+                    },
+                    AdblockFilterList {
+                        key: "easylist".into(),
+                        title: "EasyList".into(),
+                        group: "ads".into(),
+                        support_url: String::new(),
+                        enabled: true,
+                        is_custom: false,
+                        entry_count: 68_000,
+                        entry_used_count: 67_850,
+                    },
+                    AdblockFilterList {
+                        key: "easyprivacy".into(),
+                        title: "EasyPrivacy".into(),
+                        group: "privacy".into(),
+                        support_url: String::new(),
+                        enabled: true,
+                        is_custom: false,
+                        entry_count: 51_000,
+                        entry_used_count: 50_900,
+                    },
+                    AdblockFilterList {
+                        key: "ublock-annoyances-cookies".into(),
+                        title: "uBlock filters – Cookie Notices".into(),
+                        group: "annoyances".into(),
+                        support_url: String::new(),
+                        enabled: false,
+                        is_custom: false,
+                        entry_count: 14_500,
+                        entry_used_count: 0,
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
+            trusted_sites: if cfg!(test) {
+                vec!["chrome-extension-scheme".into(), "moz-extension-scheme".into()]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
 /// Active-profile Chromium settings snapshot pushed via
 /// `tangent_gpui_window_set_browser_settings_json` for `tangent://settings`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -723,6 +889,8 @@ pub struct BrowserSettingsSnapshot {
     pub offer_save_passwords: bool,
     pub autofill_addresses: bool,
     pub autofill_payments: bool,
+    #[serde(default)]
+    pub adblock: AdblockSettingsSnapshot,
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -765,6 +933,7 @@ impl Default for BrowserSettingsSnapshot {
             offer_save_passwords: true,
             autofill_addresses: true,
             autofill_payments: true,
+            adblock: AdblockSettingsSnapshot::default(),
         }
     }
 }

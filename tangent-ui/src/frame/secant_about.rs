@@ -73,6 +73,11 @@ phosphor_names! {
     FOLDER_OPEN = "folder-open",
     RELOAD = "arrows-clockwise",
     GLOBE = "globe",
+    SHIELD = "shield",
+    FUNNEL = "funnel",
+    LIST_CHECKS = "list-checks",
+    TERMINAL = "terminal",
+    FILE_TEXT = "file-text",
 }
 
 /// A Phosphor icon at `size` in `ink`; a name the kit lacks leaves its room

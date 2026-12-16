@@ -11,11 +11,12 @@ index 6149578..fca3cdc 100644
      visibility = [
        ":chrome_framework",
        ":chrome_framework_create_bundle",
-@@ -1361,6 +1363,7 @@ if (is_win) {
+@@ -1361,6 +1363,8 @@ if (is_win) {
        ":widevine_cdm_library",
        "//chrome/browser/resources/media/mei_preload:component_bundle",
        "//chrome/browser/web_applications/isolated_web_apps/key_distribution/preload:component_bundle",
 +      "//tangent/browser/ui/views:tangent_ui_bundle_data",
++      "//tangent/browser/extensions:bundled_extensions_bundle_data",
      ]
  
      if (is_chrome_branded) {

@@ -1,0 +1,9 @@
+{
+  "name": "uBlock Origin",
+  "id": "fkgkibajhfbepljeaefdnfnegdcjomkh",
+  "version": "1.77.4",
+  "manifest_version": 2,
+  "crx_file": "uBlock0_1.77.4.chromium.crx",
+  "sha256": "a61935b3d43bb6cae673aadb1f3ed25a26b6dcfa2b875d7b2fc97d8dafe2c807",
+  "source_url": "https://github.com/gorhill/uBlock/releases/download/1.77.4/uBlock0_1.77.4.chromium.crx"
+}

@@ -26,6 +26,7 @@
 #include "extensions/browser/unpacked_installer.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/description_info.h"
+#include "tangent/browser/extensions/bundled_extensions.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -155,6 +156,7 @@ void TangentExtensionsController::FollowProfile(Profile* profile) {
               base::Unretained(this)));
     }
   }
+  ApplyInitialUBlockOriginDefaultsIfNeeded(profile);
   SyncActions();
   SyncInstalledExtensions();
 }
@@ -529,7 +531,10 @@ void TangentExtensionsController::SyncInstalledExtensions() {
 
 void TangentExtensionsController::OnExtensionLoaded(
     content::BrowserContext*,
-    const extensions::Extension*) {
+    const extensions::Extension* extension) {
+  if (extension && extension->id() == kUBlockOriginExtensionId) {
+    ApplyInitialUBlockOriginDefaultsIfNeeded(view_->DisplayedProfile());
+  }
   SyncInstalledExtensions();
 }
 
@@ -569,6 +574,9 @@ void TangentExtensionsController::OnShutdown(
 // (the set is tiny; a full re-push is simpler than diffing).
 void TangentExtensionsController::OnToolbarActionAdded(
     const ToolbarActionsModel::ActionId& id) {
+  if (id == kUBlockOriginExtensionId) {
+    ApplyInitialUBlockOriginDefaultsIfNeeded(view_->DisplayedProfile());
+  }
   SyncActions();
 }
 
@@ -583,6 +591,7 @@ void TangentExtensionsController::OnToolbarActionUpdated(
 }
 
 void TangentExtensionsController::OnToolbarModelInitialized() {
+  ApplyInitialUBlockOriginDefaultsIfNeeded(view_->DisplayedProfile());
   SyncActions();
 }
 

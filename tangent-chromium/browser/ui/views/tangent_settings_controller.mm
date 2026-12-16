@@ -175,6 +175,7 @@ TangentSettingsController::~TangentSettingsController() = default;
 void TangentSettingsController::RebindProfile(Profile* profile) {
   if (profile_ != profile) {
     engines_.Reset();
+    ublock_observation_.Reset();
     search_signature_.clear();
     pref_registrar_.RemoveAll();
     profile_ = profile;
@@ -194,6 +195,10 @@ void TangentSettingsController::RebindProfile(Profile* profile) {
         engines_.Observe(service);
         service->Load();
       }
+      if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile_)) {
+        ublock_observation_.Observe(ublock);
+        ublock->Refresh();
+      }
     }
   }
   SyncSettings();
@@ -205,8 +210,13 @@ void TangentSettingsController::OnTemplateURLServiceChanged() {
 
 void TangentSettingsController::OnTemplateURLServiceShuttingDown() {
   engines_.Reset();
+  ublock_observation_.Reset();
   pref_registrar_.RemoveAll();
   profile_ = nullptr;
+}
+
+void TangentSettingsController::OnUBlockSnapshotChanged() {
+  SyncSettings();
 }
 
 void TangentSettingsController::SyncSettings() {
@@ -360,6 +370,11 @@ void TangentSettingsController::SyncSettings() {
            prefs ? prefs->GetBoolean(autofill::prefs::kAutofillCreditCardEnabled)
                  : true);
 
+  // --- Bundled uBlock Origin ad blocker ---
+  if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
+    root.Set("adblock", SerializeUBlockSnapshot(ublock->snapshot()));
+  }
+
   std::string json;
   if (base::JSONWriter::Write(root, &json)) {
     SetBrowserSettingsJsonGpuiMac(view_->gpui_handle(), json);
@@ -388,6 +403,19 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
   PrefService* prefs = profile->GetPrefs();
   PrefService* local_state =
       g_browser_process ? g_browser_process->local_state() : nullptr;
+
+  if (key == "adblock_refresh") {
+    if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
+      ublock->Refresh();
+    }
+    return;
+  }
+  if (base::StartsWith(key, "adblock_")) {
+    if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
+      ublock->HandleSettingAction(key, value);
+    }
+    return;
+  }
 
   if (key == "default_search_engine") {
     SelectEngine(profile, value);

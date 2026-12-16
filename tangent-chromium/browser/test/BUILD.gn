@@ -47,6 +47,7 @@ source_set("browser_tests") {
     "tangent_profiles_browsertest.mm",
     "tangent_projection_browsertest.mm",
     "tangent_surfaces_browsertest.mm",
+    "tangent_ublock_browsertest.mm",
     "tangent_workspace_presentation_browsertest.mm",
     "workspace_presentation_test.h",
     "workspace_presentation_test.mm",
@@ -110,4 +111,8 @@ source_set("browser_tests") {
   ]
 
   frameworks = [ "AppKit.framework" ]
+
+  if (is_mac) {
+    data_deps = [ "//tangent/browser/extensions:stage_ublock_origin_crx" ]
+  }
 }

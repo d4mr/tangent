@@ -12,6 +12,7 @@
 #include "base/scoped_observation.h"
 #include "components/search_engines/template_url_service_observer.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "tangent/browser/extensions/ublock_bridge.h"
 
 class Profile;
 class TemplateURLService;
@@ -25,7 +26,8 @@ class TangentBrowserView;
 // DownloadPrefs, HostZoomMap, SessionStartupPref, and macOS default-browser
 // state, pushing one JSON snapshot to GPUI/Secant on profile bind and after
 // every change.
-class TangentSettingsController : public TemplateURLServiceObserver {
+class TangentSettingsController : public TemplateURLServiceObserver,
+                                  public UBlockBridge::Observer {
  public:
   explicit TangentSettingsController(TangentBrowserView* view);
   TangentSettingsController(const TangentSettingsController&) = delete;
@@ -47,12 +49,15 @@ class TangentSettingsController : public TemplateURLServiceObserver {
  private:
   void OnTemplateURLServiceChanged() override;
   void OnTemplateURLServiceShuttingDown() override;
+  void OnUBlockSnapshotChanged() override;
   void ChooseDownloadDirectory();
 
   raw_ptr<TangentBrowserView> view_;
   raw_ptr<Profile> profile_ = nullptr;
   base::ScopedObservation<TemplateURLService, TemplateURLServiceObserver>
       engines_{this};
+  base::ScopedObservation<UBlockBridge, UBlockBridge::Observer>
+      ublock_observation_{this};
   std::string search_signature_;
   PrefChangeRegistrar pref_registrar_;
   base::WeakPtrFactory<TangentSettingsController> weak_factory_{this};

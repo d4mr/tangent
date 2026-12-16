@@ -909,6 +909,32 @@ index 0317b1e..57cf6db 100644
  
    std::vector<GURL> overrides =
        GetOverridesForChromeURL(*url, browser_context, /*get_all=*/false);
+diff --git a/chrome/browser/extensions/external_provider_impl.cc b/chrome/browser/extensions/external_provider_impl.cc
+index 0000000..1111111
+--- a/chrome/browser/extensions/external_provider_impl.cc
++++ b/chrome/browser/extensions/external_provider_impl.cc
+@@ -94,6 +94,10 @@
+ #include "chrome/browser/extensions/external_registry_loader_win.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "tangent/browser/extensions/bundled_extensions.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ using content::BrowserThread;
+@@ -935,6 +939,10 @@ void ExternalProviderImpl::CreateExternalProviders(
+       ManifestLocation::kInternal,
+       Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
+ #endif
++
++#if BUILDFLAG(IS_MAC)
++  tangent::AddBundledExtensionProviders(service, profile, provider_list);
++#endif
+ 
+   std::unique_ptr<ExternalProviderImpl> drive_migration_provider(
+       new ExternalProviderImpl(
 diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
 index 2a234bf..a72d2f2 100644
 --- a/chrome/browser/extensions/open_tab_helper.cc
