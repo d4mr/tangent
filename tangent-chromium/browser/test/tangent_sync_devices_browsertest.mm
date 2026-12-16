@@ -1532,9 +1532,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
     Open();
     Click(@"Sign out of this Mac");
     Click(@"Sign out");
-    Until([&] { return [Says() hasPrefix:@"Signed out."]; });
-    EXPECT_TRUE([Says() hasPrefix:@"Signed out."])
-        << base::SysNSStringToUTF8(Says());
+    EXPECT_TRUE(Until([&] {
+      return SheetText().find("Signed out.") != std::string::npos;
+    })) << SheetText();
     Close();
   }
   Meet("a signed out");
