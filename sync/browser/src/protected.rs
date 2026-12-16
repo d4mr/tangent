@@ -579,4 +579,112 @@ pub(crate) mod tests {
         }
         assert_eq!(deleted, 3);
     }
+
+    fn owner(full: bool) -> Value {
+        let mut model = json!({"sites":{},"removedCookies":{},"blocked":[]});
+        for edit in records() {
+            let kind = edit.kind.wire();
+            model[kind] = json!({"rows":{},"removed":[]});
+            if full {
+                model[kind]["rows"][edit.name] = edit.value.unwrap();
+            }
+        }
+        if full {
+            model["sites"]["example.test"] = json!([fixture()]);
+        }
+        model
+    }
+
+    #[test]
+    fn native_store_receipts_retry_changes_and_route_chromium_iban_ids() {
+        let net = Net::new(1, 2);
+        net.0.borrow_mut().faults = false;
+        let mut a = device(&net, all_kinds());
+        let mut b = device(&net, all_kinds());
+        let full = owner(true);
+        // Each join requires another full read before the next kind can join.
+        for _ in 0..4 {
+            native::submit(full.clone(), &mut profile(&mut a)).unwrap();
+            sync(&net, &mut a);
+        }
+        sync(&net, &mut b);
+        let refresh = native::submit(json!({}), &mut profile(&mut b)).unwrap();
+        for edit in records() {
+            assert!(refresh["refresh"][edit.kind.wire()] == true);
+        }
+        for _ in 0..2 {
+            let output = native::submit(owner(false), &mut profile(&mut b)).unwrap();
+            for edit in records() {
+                assert!(output["write"][edit.kind.wire()][edit.name] == edit.value.unwrap());
+            }
+            assert!(output["cookies"]["example.test"]["set"] == json!([fixture()]));
+        }
+        let mut actual = full.clone();
+        let local = "aa881122-3333-4444-8bbb-ff2300000010";
+        actual["iban"]["rows"] = json!({local:full["iban"]["rows"][IBAN]});
+        let done = native::submit(actual.clone(), &mut profile(&mut b)).unwrap();
+        assert!(done["write"].is_null() && done["cookies"].is_null());
+        for edit in records() {
+            assert!(b.arrived(&[edit.kind.wire()], SHARED).unwrap().is_empty());
+        }
+        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM native_receipts WHERE length(id) <> 16 OR length(digest) <> 16 OR length(payment) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
+        assert_eq!(leaks, 0);
+        actual["iban"]["rows"][local]["nickname"] = json!("Home");
+        actual["password"]["rows"][LOGIN]["password"] = json!("sample-updated");
+        actual["card"]["rows"] = json!({});
+        native::submit(actual.clone(), &mut profile(&mut b)).unwrap();
+        assert!(
+            b.get(&Key::new("card", SHARED, CARD))
+                .unwrap()
+                .unwrap()
+                .value
+                .is_some()
+        );
+        actual["card"]["removed"] = json!([CARD]);
+        native::submit(actual, &mut profile(&mut b)).unwrap();
+        sync(&net, &mut b);
+        sync(&net, &mut a);
+        let changed = native::submit(full, &mut profile(&mut a)).unwrap();
+        assert!(changed["write"]["iban"][IBAN]["nickname"] == "Home");
+        assert!(changed["write"]["password"][LOGIN]["password"] == "sample-updated");
+        assert!(changed["write"]["card"].get(CARD) == Some(&Value::Null));
+    }
+
+    #[test]
+    fn native_cookie_choices_cover_existing_and_future_profiles() {
+        let net = Net::new(1, 2);
+        net.0.borrow_mut().faults = false;
+        for cookies in [false, true] {
+            let grants = Grants {
+                cookies,
+                excluded_sites: BTreeMap::from([(
+                    "*".into(),
+                    BTreeSet::from(["example.test".into()]),
+                )]),
+                ..Default::default()
+            };
+            let mut e = device(&net, grants);
+            for shared in [SHARED, CARD] {
+                let mut p = Profile {
+                    engine: &mut e,
+                    shared,
+                    now: START + 2200,
+                };
+                let mut model = owner(true);
+                model["sites"]["bound.test"] = json!([Cookie {
+                    domain: "bound.test".into(),
+                    ..fixture()
+                }]);
+                model["blocked"] = json!(["bound.test"]);
+                model["sites"]["allowed.test"] = json!([Cookie {
+                    domain: "allowed.test".into(),
+                    ..fixture()
+                }]);
+                native::submit(model, &mut p).unwrap();
+                let rows = e.list("cookie", shared).unwrap();
+                assert_eq!(rows.len(), usize::from(cookies));
+                assert!(rows.iter().all(|r| r.key.part(0) == "allowed.test"));
+            }
+        }
+    }
 }

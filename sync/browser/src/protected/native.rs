@@ -325,3 +325,16 @@ fn exchange_sites(
     effects["observed"]["cookies"] = json!(true);
     Ok(())
 }
+
+#[cfg(test)]
+pub(super) fn submit(model: Value, p: &mut Profile<'_>) -> Result<Value, Error> {
+    let mut m = Native {
+        account: Bytes([1; 16]),
+        cookies: true,
+        except: BTreeSet::new(),
+        models: json!({"Profile 2":model}),
+        effects: json!({}),
+    };
+    m.exchange("Profile 2", p)?;
+    Ok(m.effects["Profile 2"].take())
+}
