@@ -1842,9 +1842,10 @@ void TangentBrowserView::OnEventHistoryOpen(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
-  const std::string* url = event.FindString("url");
-  if (url && history_controller_) {
-    history_controller_->HandleHistoryDelete(*url);
+  const auto* urls = event.FindList("urls");
+  const auto generation = event.FindInt("generation");
+  if (urls && generation && *generation > 0 && history_controller_) {
+    history_controller_->HandleHistoryDelete(*urls, *generation);
   }
 }
 

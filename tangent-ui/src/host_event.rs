@@ -308,7 +308,8 @@ pub enum HostEvent {
     // --- History ---
     HistoryClosed,
     HistoryDelete {
-        url: String,
+        urls: Vec<String>,
+        generation: u64,
     },
     HistoryOpen {
         url: String,

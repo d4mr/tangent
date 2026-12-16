@@ -1179,6 +1179,10 @@ pub(super) struct KnownDifference {
 const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs intends: typing replaces it";
 
 pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
+    KnownDifference { script: "history_search", intended: "History searches the full page and opens the returned result" },
+    KnownDifference { script: "history_navigate", intended: "History arrows navigate loaded visits on the page" },
+    KnownDifference { script: "history_delete", intended: "History confirms removal of all visits to a selected URL" },
+    KnownDifference { script: "history_dismiss", intended: "History closes with Done or Escape without a scrim" },
     KnownDifference {
         script: "command_bar_navigate",
         intended: PALETTE_SELECTS_ALL,
@@ -2220,6 +2224,10 @@ pub(super) fn library_scripts() -> Vec<Script> {
 
 fn history_seed(state: &mut WindowState) {
     page_seed(state);
+}
+
+fn history_results(state: &mut WindowState) {
+    state.history_loading = false;
     let midnight = 1_780_000_000;
     state.history_midnight_unix_sec = midnight;
     let entry = |url: &str, title: &str, host: &str, visit_time_unix_sec| crate::state::HistoryEntry {
@@ -2244,11 +2252,15 @@ pub(super) fn history_scripts() -> Vec<Script> {
         s("history_search", [
             vec![Command(crate::commands::Command::History)],
             typed("sec"),
-            vec![Key("enter")],
+            vec![Host("matching visits arrive", |state| {
+                history_results(state);
+                state.history.retain(|visit| visit.title.contains("Secant"));
+            }), Key("enter")],
         ]
         .concat()),
         s("history_navigate", vec![
             Command(crate::commands::Command::History),
+            Host("visits arrive", history_results),
             Key("down"),
             Key("down"),
             Key("up"),
@@ -2256,15 +2268,18 @@ pub(super) fn history_scripts() -> Vec<Script> {
         ]),
         s("history_delete", vec![
             Command(crate::commands::Command::History),
+            Host("visits arrive", history_results),
             Hover(At::Named(Button, "Secant Guide")),
             Click(At::Named(Button, "Delete Secant Guide")),
+            Click(At::Named(Button, "Remove")),
+            Host("deletion arrives", |state| state.history.retain(|visit| visit.title != "Secant Guide")),
             Click(At::Named(Button, "Daily Digest")),
         ]),
         s("history_dismiss", vec![
             Command(crate::commands::Command::History),
             Key("escape"),
             Command(crate::commands::Command::History),
-            Click(At::Point("the scrim below the panel", 700.0, 800.0)),
+            Click(At::Named(Button, "Done")),
         ]),
     ]
 }
@@ -3365,7 +3380,7 @@ fn the_secant_library_matches_its_logs() {
     assert!(failures.is_empty(), "{failures}");
 }
 
-/// The Secant History panel does what GPUI's does, for the scripts it passes.
+/// The History page routes real result rows through the host contract.
 #[test]
 fn the_secant_history_matches_its_logs() {
     let names = ["history_search", "history_navigate", "history_delete", "history_dismiss"];
@@ -3822,6 +3837,7 @@ fn no_capture_shows_nothing() {
 }
 
 fn one_visit(state: &mut WindowState) {
+    state.history_loading = false;
     state.history = vec![crate::state::HistoryEntry {
         url: "https://rust-lang.example/book".into(),
         title: "The Rust Book".into(),
@@ -3848,7 +3864,7 @@ fn history_shows_more_only_while_the_host_holds_more() {
                 state.history_has_more = true;
             }),
             Click(At::Named(Button, MORE)),
-            Host("the last page lands", |state| state.history_has_more = false),
+            Host("the last page lands", |state| { state.history_has_more = false; state.history_loading = false; }),
             Click(At::Named(Button, MORE)),
         ],
     };
@@ -4005,4 +4021,91 @@ fn translation_panel_tracks_the_icon_and_waits_for_the_renderer() {
     driver.settle();
     assert!(driver.rect_of_key("translation-panel").is_none());
     assert!(driver.rect_of_key("page-translation").is_none());
+}
+
+#[test]
+#[ignore = "Set TANGENT_SECANT_PNG_DIR to inspect History"]
+fn history_page_pngs() {
+    let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut headless = secant::gpu::Headless::new().unwrap();
+    for (index, w, height) in [(0, 1220., 820.), (7, 720., 620.), (1, 420., 620.)] {
+        PNG_PRESET.set(index);
+        let mut driver = SecantDriver::mount_product(png_seed);
+        driver.resize(w, height);
+        driver.command(crate::commands::Command::History);
+        driver.host(|state| {
+            history_results(state);
+            let yesterday = state.history.pop().unwrap();
+            for (i, (host, title)) in [
+                ("github.com", "Issues · Workspace"),
+                ("music.example", "Music for late nights"),
+                ("www.youtube.com", "Making the most of your browser · A really long title that should never push the time or delete button off the page"),
+                ("news.example", "Daily Digest"),
+            ].into_iter().enumerate() {
+                state.history.push(crate::state::HistoryEntry {
+                    url: format!("https://{host}/home"), host: host.into(), title: title.into(),
+                    visit_time_unix_sec: state.history_midnight_unix_sec + 550 - i as i64 * 100,
+                });
+            }
+            state.history.push(yesterday);
+        });
+        driver.clock(250);
+        let mut root = driver.root.borrow_mut();
+        let image = headless.render(root.ui().scene(), w, height, 1.).unwrap();
+        image.write_png(&dir.join(format!("history-{index}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn history_removes_distinct_addresses_only_after_confirmation() {
+    use Role::Button;
+    use Step::*;
+    let script = Script {
+        name: "history_batch",
+        seed: history_seed,
+        scope: super::history::HISTORY_LABEL,
+        steps: vec![
+            Command(crate::commands::Command::History),
+            Host("visits arrive", |state| {
+                history_results(state);
+                let mut repeated = state.history[0].clone();
+                repeated.visit_time_unix_sec -= 86400;
+                state.history.push(repeated);
+            }),
+            Click(At::Named(Button, "Select")),
+            Click(At::Named(Button, "Select all shown")),
+            Click(At::Named(Button, "Secant Guide")),
+            Click(At::Named(Button, "Remove (2)")),
+            Key("escape"),
+            Click(At::Named(Button, "Remove (2)")),
+            Click(At::Named(Button, "Remove")),
+        ],
+    };
+    let log = run(&mut SecantDriver::mount_product(history_seed), &script);
+    assert!(!log.iter().any(|line| line.contains("missing target") || line.contains("history_open")), "{log:#?}");
+    let deletes: Vec<_> = log.iter().filter(|line| line.contains("history_delete")).collect();
+    assert_eq!(deletes.len(), 1, "{log:#?}");
+    assert!(deletes[0].contains(r#""urls":["https://news.example/story","https://rust-lang.example/book"]"#));
+}
+
+#[test]
+fn history_keyboard_navigation_scrolls_long_lists_below_the_search_field() {
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.resize(760., 500.);
+    driver.command(crate::commands::Command::History);
+    driver.host(|state| {
+        one_visit(state);
+        for i in 1..22 {
+            let mut visit = state.history[0].clone();
+            visit.url = format!("https://example.org/{i}");
+            state.history.push(visit);
+        }
+    });
+    for _ in 0..12 {
+        driver.key(&Keystroke::parse("down"));
+    }
+    let [_, y, _, h] = driver.rect_of_key("history-row-12").unwrap();
+    let [_, search, _, height] = driver.rect_of_key(super::secant_history::FIELD).unwrap();
+    assert!(y >= search + height && y + h <= 501., "twelfth row at {y} + {h}");
 }

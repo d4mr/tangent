@@ -1,367 +1,241 @@
-//! The History browse panel drawn by Secant: the palette's
-//! sibling at its measure, with a search field, day-grouped visit rows with
-//! query match highlighting, hover-revealed delete, and a dismiss scrim.
-//!
-//! `HistoryPanelView` (`history.rs`) stays the authority on open/closing state,
-//! search query, armed selection and host events; every press, edit and key
-//! routes back through [`HistoryPress`].
-
+//! A full-window history page. Search and selection controls stay put as the
+//! dated groups scroll. The host owns results, paging and removal.
 use std::rc::Rc;
 
-use crate::ui_types::Hsla;
 use secant::prelude::*;
 use secant::text::Span;
 use secant::vector::{Icon, Path};
-use secant_kit::Kit;
-use secant_kit::chrome::{Glyph, glyph};
+use secant_kit::chrome::{Glyph, frame_gradient, glyph, loader};
 
 use super::history::{HISTORY_LABEL, HISTORY_SEARCH_PLACEHOLDER, HISTORY_SHOW_MORE, HistoryItem, HistoryPress, HistoryProjection};
-use super::secant_host::paint;
+use super::secant_about::{Craft, Weight, button_label, push_button};
+use super::secant_settings::{glass, page_craft, pane_hover};
 use super::secant_sidebar::{Host, RootRequest};
-use crate::theme::Theme;
 
-/// The panel's key: the overlay publishes its rect as panel glass.
-pub(crate) const PANEL: &str = "history-panel";
-/// The search field's key: the overlay focuses it on each fresh opening.
+pub(crate) const PANEL: &str = "history-page";
 pub(crate) const FIELD: &str = "history-search";
-/// Corner radius of the History glass panel (matches `PALETTE_RADIUS`).
-pub(crate) const PANEL_RADIUS: f32 = 10.0;
 
-const TOP: f32 = 96.0;
-const MAX_H: f32 = 480.0;
-const SEARCH_H: f32 = 46.0;
-const FOOTER_H: f32 = 28.0;
-/// The list's cap: the panel's, less the search row, the footer and the two
-/// hairlines between them. The panel is as tall as its content up to
-/// [`MAX_H`], so the list is sized by its rows and scrolls past this.
-const MAX_LIST_H: f32 = MAX_H - SEARCH_H - FOOTER_H - 2.0;
-const ROW_H: f32 = 34.0;
-const TEXT: f32 = crate::components::MENU_ROW_TEXT;
-
-/// Everything the History panel needs for one frame.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HistoryModel {
-    pub history: HistoryProjection,
-    pub overlay: Hsla,
-    pub hover: Hsla,
-    pub active: Hsla,
-    pub accent: Hsla,
-    pub divider: Hsla,
-    pub xs: f32,
-    pub sm: f32,
-    pub md: f32,
-    pub lg: f32,
-    pub radius_md: f32,
-    pub caption: f32,
-    pub row_text: f32,
-    pub url_text: f32,
+fn send(host: &Rc<Host>, press: HistoryPress) -> impl Fn(&mut Act) + 'static {
+    let host = host.clone();
+    move |_| host.request(RootRequest::History(press.clone()))
 }
 
-impl HistoryModel {
-    pub(crate) fn capture(history: HistoryProjection, theme: &Theme) -> Self {
-        Self {
-            history,
-            overlay: theme.overlay,
-            hover: theme.surface_hover,
-            active: theme.surface_active,
-            accent: theme.accent,
-            divider: theme.border,
-            xs: theme.space.xs.into(),
-            sm: theme.space.sm.into(),
-            md: theme.space.md.into(),
-            lg: theme.space.lg.into(),
-            radius_md: theme.radius.md.into(),
-            caption: theme.text.caption.into(),
-            row_text: theme.text.sidebar_row.into(),
-            url_text: theme.text.url_text.into(),
+fn button(c: &Craft, host: &Rc<Host>, label: &str, press: HistoryPress, weight: Weight) -> El {
+    push_button(c, weight, 31., button_label(label))
+        .label(label).focusable().press_keeps_focus().on_press(send(host, press))
+}
+
+fn search(cx: &mut Cx, c: &Craft, h: &HistoryProjection, host: &Rc<Host>, wide: bool) -> El {
+    let query = cx.state(&format!("history-query-{}", h.opened), || h.input.clone());
+    let edit = host.clone();
+    let armed = h.items.iter().find_map(|item| match item {
+        HistoryItem::Row { armed: true, arm, .. } => Some(*arm),
+        _ => None,
+    }).unwrap_or(0);
+    let count = h.items.iter().filter(|item| matches!(item, HistoryItem::Row { .. })).count();
+    let arrow = |key: &'static str, next: usize| {
+        let press = send(host, HistoryPress::Key(key.into()));
+        move |act: &mut Act| {
+            press(act);
+            if count > 0 {
+                act.scroll_to(&format!("history-row-{}", next.clamp(1, count)));
+            }
         }
-    }
-}
-
-/// Lucide stroke glyphs for the footer hints (arrow-up, arrow-down,
-/// corner-down-left), on the 24-unit box.
-fn hint_glyph(which: &str) -> Icon {
-    const STROKE: f32 = 1.8;
-    let s = |d: &str| Path::parse(d).expect("a valid hint glyph path").stroke(STROKE);
-    let shapes = match which {
-        "up" => vec![s("M5 12l7-7 7 7"), s("M12 19V5")],
-        "down" => vec![s("M12 5v14"), s("M19 12l-7 7-7-7")],
-        _ => vec![s("M9 10l-5 5 5 5"), s("M20 4v7a4 4 0 0 1-4 4H4")],
     };
-    Icon::new([0.0, 0.0, 24.0, 24.0], shapes)
-}
-
-/// Highlight ASCII case-insensitive occurrences of `query` in `title`.
-fn highlighted_title(title: &str, query: &str, armed: bool, accent: Hsla) -> El {
-    let base_ink = if armed { Ink::Primary } else { Ink::Quiet };
-    let q = query.trim();
-    if q.is_empty() {
-        return text(title.to_string()).font_size(TEXT).weight(if armed { 500.0 } else { 400.0 }).ink(base_ink).truncate();
-    }
-    let hay = title.to_ascii_lowercase();
-    let needle = q.to_ascii_lowercase();
-    let mut spans = Vec::new();
-    let mut offset = 0;
-    while let Some(pos) = hay[offset..].find(&needle) {
-        let start = offset + pos;
-        let end = start + needle.len();
-        if title.is_char_boundary(start) && title.is_char_boundary(end) {
-            spans.push(Span::new(start..end).ink(paint(accent)).weight(600.0));
-        }
-        offset = end;
-        if offset >= hay.len() {
-            break;
-        }
-    }
-    if spans.is_empty() {
-        text(title.to_string()).font_size(TEXT).weight(if armed { 500.0 } else { 400.0 }).ink(base_ink).truncate()
-    } else {
-        rich_text(title.to_string(), spans).font_size(TEXT).ink(base_ink).truncate()
-    }
-}
-
-/// The History dialog over a dismiss scrim, for `model`, acting through `host`.
-pub(crate) fn element(cx: &mut Cx, model: &HistoryModel, host: &Rc<Host>, window_width: f32) -> El {
-    let h = &model.history;
-    let vis = h.visibility;
-    let panel_w = (window_width * 0.45).clamp(500.0, 660.0);
-
-    let query = cx.state(&format!("history-query-{}", h.opened), String::new);
-    let (edit, submit) = (host.clone(), host.clone());
-    let key = |name: &'static str| {
-        let host = host.clone();
-        move |_: &mut Act| host.request(RootRequest::History(HistoryPress::Key(name.to_string())))
-    };
-    let search_field = field(query)
+    let input = field(query)
         .key(FIELD)
-        .grow()
-        .font_size(15.0)
+        .grow().min_width(0.)
+        .font_size(15.)
         .focus_ring(false)
         .placeholder(HISTORY_SEARCH_PLACEHOLDER)
         .label(HISTORY_SEARCH_PLACEHOLDER)
-        .on_edit(move |_, value| edit.request(RootRequest::History(HistoryPress::Search(value.to_string()))))
-        .on_submit(move |_| submit.request(RootRequest::History(HistoryPress::OpenArmed)))
-        .shortcut_through("up", key("up"))
-        .shortcut_through("down", key("down"));
-
-    let search_row = row()
-        .fill_width()
-        .height(SEARCH_H)
-        .padding_xy(model.md + model.lg, 0.0)
-        .gap(model.md)
-        .align(Align::Center)
-        .child(icon(&glyph(Glyph::Search)).size(15.0, 15.0).ink(Ink::Faint).decorative())
-        .child(search_field);
-
-    let body = if h.items.is_empty() {
-        column()
-            .fill_width()
-            .padding_xy(0.0, 48.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .child(
-                text(if h.input.is_empty() { "Your history will appear here" } else { "No matching history" })
-                    .font_size(model.row_text)
-                    .ink(Ink::Faint),
-            )
-    } else {
-        let mut list = column().key("history-list").fill_width().max_height(MAX_LIST_H).scroll().padding_xy(0.0, model.md);
-        for item in &h.items {
-            list = match item {
-                HistoryItem::Header(label) => list.child(
-                    row()
-                        .fill_width()
-                        .padding_sides([model.md + model.lg, model.sm, model.md + model.lg, model.xs])
-                        .child(text(label.clone()).font_size(model.caption).weight(600.0).ink(Ink::Faint)),
-                ),
-                HistoryItem::Row { arm, url, title, host: domain, armed } => {
-                    list.child(visit_row(model, host, *arm, url, title, domain, *armed))
-                }
-            };
+        .on_edit(move |_, value| edit.request(RootRequest::History(HistoryPress::Search(value.into()))))
+        .on_submit(send(host, HistoryPress::OpenArmed))
+        .shortcut_through("up", arrow("up", armed.saturating_sub(1)))
+        .shortcut_through("down", arrow("down", armed + 1));
+    let mut bar = row().fill_width().height(46.).padding_xy(15., 0.).gap(10.)
+        .align(Align::Center).radius(13.).squircle().fill(c.plate).hairline(c.card_rim)
+        .on_press(|act| act.focus_key(FIELD))
+        .child(icon(&glyph(Glyph::Search)).size(18., 18.).ink(Ink::Quiet).decorative())
+        .child(input);
+    if h.input.is_empty() {
+        if wide {
+            bar = bar.child(text("⌘ F").font_size(12.).weight(500.).ink(Ink::Quiet).decorative());
         }
-        if h.has_more {
-            list = list.child(show_more(model, host));
-        }
-        list
-    };
-
-    let footer = row()
-        .fill_width()
-        .height(FOOTER_H)
-        .padding_xy(model.md + model.lg, 0.0)
-        .align(Align::Center)
-        .justify(Justify::Between)
-        .child(text(HISTORY_LABEL).font_size(model.caption).ink(Ink::Faint))
-        .child(
-            row()
-                .gap(model.lg)
-                .align(Align::Center)
-                .child(
-                    row()
-                        .gap(model.sm)
-                        .align(Align::Center)
-                        .child(
-                            row()
-                                .gap(model.xs)
-                                .align(Align::Center)
-                                .child(icon(&hint_glyph("up")).size(11.0, 11.0).ink(Ink::Faint).decorative())
-                                .child(icon(&hint_glyph("down")).size(11.0, 11.0).ink(Ink::Faint).decorative()),
-                        )
-                        .child(text("Select").font_size(model.caption).ink(Ink::Faint)),
-                )
-                .child(
-                    row()
-                        .gap(model.sm)
-                        .align(Align::Center)
-                        .child(icon(&hint_glyph("enter")).size(11.0, 11.0).ink(Ink::Faint).decorative())
-                        .child(text("Open").font_size(model.caption).ink(Ink::Faint)),
-                )
-                .child(
-                    row()
-                        .gap(model.sm)
-                        .align(Align::Center)
-                        .child(text("esc").font_size(model.caption).ink(Ink::Faint))
-                        .child(text("Close").font_size(model.caption).ink(Ink::Faint)),
-                ),
-        );
-
-    let mut panel = column()
-        .key(PANEL)
-        .role(Role::Dialog)
-        .label(HISTORY_LABEL)
-        .width(panel_w)
-        .max_height(MAX_H)
-        .radius(PANEL_RADIUS)
-        .squircle()
-        .clip()
-        .material(cx, secant_kit::Material::Thick)
-        .floating(cx, 4)
-        .press_keeps_focus()
-        .on_press_down(|_| {})
-        .child(search_row)
-        .child(el().fill_width().height(1.0).fill(paint(model.divider)).decorative())
-        .child(body)
-        .child(el().fill_width().height(1.0).fill(paint(model.divider)).decorative())
-        .child(footer);
-
-    if vis < 1.0 {
-        panel = panel.opacity(vis).translate(0.0, 6.0 * (1.0 - vis));
-    }
-    if !h.interactive {
-        panel = panel.disabled(true).pass_through();
-    }
-
-    let scrim_color = Hsla { a: model.overlay.a * vis, ..model.overlay };
-    let mut scrim = el().fill_width().fill_height().fill(paint(scrim_color));
-    if h.interactive {
-        let close = host.clone();
-        scrim = scrim.on_press_through(move |_| close.request(RootRequest::History(HistoryPress::Close)));
     } else {
-        scrim = scrim.pass_through();
+        let clear = send(host, HistoryPress::Search(String::new()));
+        let hover = c.wash.hover;
+        bar = bar.child(row().key("history-clear").size(25., 25.).radius(8.)
+            .align(Align::Center).justify(Justify::Center).cursor(Cursor::Pointer)
+            .role(Role::Button).label("Clear search").press_keeps_focus().focusable()
+            .hover(move |s| s.fill(hover)).on_press(move |act| {
+                query.set(act, String::new());
+                clear(act);
+                act.focus_key(FIELD);
+            }).child(icon(&glyph(Glyph::Close)).size(14., 14.).ink(Ink::Quiet)));
     }
-
-    stack()
-        .fill_width()
-        .fill_height()
-        .child(scrim)
-        .child(
-            column()
-                .fill_width()
-                .padding_sides([0.0, TOP, 0.0, 0.0])
-                .align(Align::Center)
-                .child(panel),
-        )
+    bar
 }
 
-/// "Show more" at the list's end, while the host holds older visits. It acts
-/// as the button goes down and keeps that press, as the visit rows do: the
-/// dismiss scrim under the panel must not hear it. Enter and Space press it
-/// through `on_press`.
-fn show_more(model: &HistoryModel, host: &Rc<Host>) -> El {
-    let hover = paint(model.hover);
-    let (down, keys) = (host.clone(), host.clone());
-    row().fill_width().padding_xy(model.md, 0.0).child(
-        row()
-            .fill_width()
-            .height(ROW_H)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .radius(model.radius_md)
-            .squircle()
-            .cursor(Cursor::Pointer)
-            .hover(move |s| s.fill(hover.clone()))
-            .role(Role::Button)
-            .label(HISTORY_SHOW_MORE)
-            .focusable()
-            .press_keeps_focus()
-            .on_press_down(move |_| down.request(RootRequest::History(HistoryPress::ShowMore)))
-            .on_press(move |_| keys.request(RootRequest::History(HistoryPress::ShowMore)))
-            .child(text(HISTORY_SHOW_MORE).font_size(model.url_text).ink(Ink::Quiet).truncate()),
-    )
-}
-
-/// One visit row: globe glyph, highlighted title, domain, and hover-revealed
-/// delete button layered in a `stack` so delete keeps its own hitbox.
-fn visit_row(model: &HistoryModel, host: &Rc<Host>, arm: usize, url: &str, title: &str, domain: &str, armed: bool) -> El {
-    let group = format!("history-row-{arm}");
-    let open_host = host.clone();
-    let open_url = url.to_string();
-    let arm_host = host.clone();
-    let mut line = row()
-        .fill_width()
-        .height(ROW_H)
-        .padding_xy(model.lg, 0.0)
-        .gap(model.md)
-        .align(Align::Center)
-        .radius(model.radius_md)
-        .squircle()
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(title.to_string())
-        .selected(armed)
-        .on_hover(move |_, over| {
-            if over {
-                arm_host.request(RootRequest::History(HistoryPress::Arm(arm)));
+fn heading(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, width: f32) -> El {
+    let mut header = row().fill_width().height(40.).gap(8.).align(Align::Center)
+        .child(text(HISTORY_LABEL).font_size(if width < 460. { 23. } else { 30. }).weight(650.).ink(Ink::Primary).grow());
+    if h.confirm.is_none() {
+        if h.selecting {
+            header = header.child(button(c, host, "Cancel", HistoryPress::Select, Weight::Quiet));
+            let n = h.selected;
+            let remove = button(c, host, &format!("Remove ({n})"), HistoryPress::RemoveSelected, Weight::Raised);
+            header = header.child(if n == 0 { remove.disabled(true).opacity(0.45) } else { remove });
+        } else {
+            if !h.items.is_empty() {
+                header = header.child(button(c, host, "Select", HistoryPress::Select, Weight::Quiet));
             }
-        })
-        .on_press_down(move |_| open_host.request(RootRequest::History(HistoryPress::Open(open_url.clone()))))
-        .child(icon(&glyph(Glyph::Globe)).size(14.0, 14.0).ink(if armed { Ink::Primary } else { Ink::Faint }).decorative())
-        .child(highlighted_title(title, &model.history.input, armed, model.accent))
-        .child(text(domain.to_string()).font_size(model.url_text).ink(Ink::Faint).truncate().grow())
-        // Room for the delete button laid over the trailing edge.
-        .child(el().size(20.0, 20.0));
-    if armed {
-        line = line.fill(paint(model.active));
-    } else {
-        let hover = paint(model.hover);
-        line = line.hover(move |s| s.fill(hover.clone()));
+            header = header.child(button(c, host, "Done", HistoryPress::Close, Weight::Raised));
+        }
     }
+    header
+}
 
-    let del_host = host.clone();
-    let del_url = url.to_string();
-    let delete = column()
-        .size(20.0, 20.0)
-        .radius(model.radius_md)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(format!("Delete {title}"))
-        .opacity(0.0)
-        .group_hover(&group, |s| s.opacity(1.0))
-        .press_keeps_focus()
-        .on_press_down(move |_| del_host.request(RootRequest::History(HistoryPress::Delete(del_url.clone()))))
-        .child(icon(&glyph(Glyph::Close)).size(12.0, 12.0).ink(Ink::Faint).decorative());
+fn confirm(c: &Craft, host: &Rc<Host>, count: usize) -> El {
+    let label = if count == 1 { "Remove all visits to this page?".into() } else { format!("Remove all visits to these {count} pages?") };
+    row().key("history-confirm").fill_width().min_height(46.).padding_xy(8., 6.).gap(8.)
+        .radius(13.).fill(c.plate).align(Align::Center)
+        .child(text(label).font_size(13.).weight(550.).ink(Ink::Primary).grow().min_width(0.).wrap())
+        .child(button(c, host, "Cancel", HistoryPress::Cancel, Weight::Quiet))
+        .child(button(c, host, "Remove", HistoryPress::Confirm, Weight::Raised))
+}
 
-    row()
-        .fill_width()
-        .padding_xy(model.md, 0.0)
-        .child(
-            stack()
-                .fill_width()
-                .height(ROW_H)
-                .group(&group)
-                .child(line)
-                .child(delete.right(model.lg).top((ROW_H - 20.0) / 2.0)),
-        )
+fn highlighted(value: &str, query: &str, size: f32, ink: Ink, weight: f32) -> El {
+    let q = query.trim().to_ascii_lowercase();
+    let mut spans = Vec::new();
+    if !q.is_empty() {
+        for (i, _) in value.to_ascii_lowercase().match_indices(&q) {
+            spans.push(Span::new(i..i + q.len()).ink(Ink::Accent).weight(650.));
+        }
+    }
+    rich_text(value.to_owned(), spans).font_size(size).weight(weight).ink(ink).truncate()
+}
+
+/// Use locally available icons only. Looking at History must never contact
+/// the sites it lists. Otherwise give each host a consistent initial.
+fn site_mark(c: &Craft, domain: &str, png: Option<&crate::state::Png>) -> El {
+    let tile = row().size(32., 32.).shrink(0.).radius(9.).squircle().align(Align::Center).justify(Justify::Center);
+    if let Some(bitmap) = png.and_then(super::secant_favicons::bitmap) {
+        return tile.fill(c.plate).child(image(&bitmap).size(19., 19.).radius(4.));
+    }
+    let name = domain.strip_prefix("www.").unwrap_or(domain);
+    let Some(initial) = name.chars().next() else {
+        return tile.fill(c.plate).child(icon(&glyph(Glyph::Globe)).size(16., 16.).ink(Ink::Quiet));
+    };
+    let hue = name.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+    let color = |light, chroma, alpha| Paint::Raw(Oklch::new(light, chroma, hue as f32), alpha);
+    tile.fill(color(if c.dark { 0.74 } else { 0.50 }, 0.13, 0.16))
+        .child(text(initial.to_uppercase().to_string()).font_size(15.).weight(650.)
+            .ink(color(if c.dark { 0.87 } else { 0.36 }, 0.09, 1.)))
+}
+
+fn trash() -> Icon {
+    Icon::new([0., 0., 24., 24.], vec![
+        Path::parse("M3.5 6.5H20.5 M9 6V4Q9 3 10 3H14Q15 3 15 4V6 M5.5 7L6.5 19Q6.6 21 8.5 21H15.5Q17.4 21 17.5 19L18.5 7 M10 10V17 M14 10V17")
+            .expect("history trash icon").stroke(1.7),
+    ])
+}
+
+fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryItem, compact: bool) -> El {
+    let HistoryItem::Row { arm, title, url, host: domain, icon: png, time, checked, armed } = item else { unreachable!() };
+    let hover = pane_hover(c);
+    let mut line = row().key(format!("history-row-{arm}")).fill_width().height(53.)
+        .padding_xy(9., 0.).gap(10.).align(Align::Center).radius(10.).squircle()
+        .cursor(Cursor::Pointer).role(Role::Button).label(title.clone())
+        .selected(if h.selecting { *checked } else { *armed })
+        .press_keeps_focus().on_press(send(host, HistoryPress::Open(url.clone())));
+    if h.selecting {
+        let mut box_mark = row().size(16., 16.).radius(5.).hairline(c.wash.rim)
+            .align(Align::Center).justify(Justify::Center);
+        if *checked {
+            box_mark = box_mark.fill(c.plate).child(icon(&glyph(Glyph::Check)).size(14., 14.).ink(Ink::Accent));
+        }
+        line = line.child(box_mark);
+    }
+    if !compact {
+        line = line.child(site_mark(c, domain, png.as_ref()).decorative());
+    }
+    let label = domain.strip_prefix("www.").unwrap_or(domain);
+    let mut labels = column().grow().min_width(0.).gap(2.)
+        .child(highlighted(title, &h.input, 13.5, Ink::Primary, 510.));
+    if !label.is_empty() {
+        labels = labels.child(highlighted(label, &h.input, 12., Ink::Quiet, 400.));
+    }
+    line = line.child(labels).child(text(time.clone()).font_size(12.).ink(Ink::Quiet));
+    if !h.selecting {
+        let wash = c.wash.hover;
+        line = line.child(row().key(format!("history-delete-{arm}")).size(29., 29.).radius(8.)
+            .align(Align::Center).justify(Justify::Center).cursor(Cursor::Pointer)
+            .role(Role::Button).label(format!("Delete {title}")).focusable().press_keeps_focus()
+            .local_states().hover(move |s| s.fill(wash))
+            .on_press(send(host, HistoryPress::Delete(url.clone())))
+            .child(icon(&trash()).size(15., 15.).ink(Ink::Quiet)));
+    }
+    if *checked || *armed { line.fill(c.glaze.row_selected) } else { line.hover(move |s| s.fill(hover)) }
+}
+
+pub(crate) fn element(cx: &mut Cx, h: &HistoryProjection, host: &Rc<Host>, window_width: f32) -> El {
+    let c = page_craft(cx.theme());
+    let compact = window_width < 540.;
+    let two_columns = window_width >= 850.;
+    let width = (window_width - if compact { 28. } else { 80. }).clamp(1., 938.);
+    let mut header = column().width(width).gap(18.)
+        .child(heading(&c, h, host, width));
+    header = header.child(match h.confirm {
+        Some(count) => confirm(&c, host, count),
+        None => search(cx, &c, h, host, !compact),
+    });
+    if h.selecting && h.confirm.is_none() {
+        let all = h.items.iter().all(|item| !matches!(item, HistoryItem::Row { checked: false, .. }));
+        let toggle = if all { "Deselect all" } else { "Select all shown" };
+        header = header.child(row().fill_width().align(Align::Center).gap(12.)
+            .child(button(&c, host, toggle, HistoryPress::ToggleAll, Weight::Quiet))
+            .child(text("Selections include all visits to each address.").grow().wrap().font_size(12.).ink(Ink::Quiet)));
+    }
+    let mut list = column().key(format!("history-list-{}", h.generation)).fill_width().grow().min_height(0.)
+        .padding_xy(0., 20.).align(Align::Center).gap(22.).scroll();
+    let mut remaining = h.items.as_slice();
+    while let Some((HistoryItem::Header { day, date }, rest)) = remaining.split_first() {
+        let n = rest.iter().take_while(|row| matches!(row, HistoryItem::Row { .. })).count();
+        let (rows, tail) = rest.split_at(n);
+        remaining = tail;
+        let mut group = if two_columns { row().gap(20.) } else { column().gap(10.) };
+        let date_cell = if two_columns {
+            column().width(149.).gap(4.).padding_xy(0., 11.)
+        } else {
+            row().fill_width().gap(9.).align(Align::Center)
+        };
+        group = group.width(width).shrink(0.).child(date_cell
+            .child(text(day.clone()).font_size(15.).weight(620.).ink(Ink::Primary))
+            .child(text(date.clone()).font_size(12.).ink(Ink::Quiet)));
+        let visits = if two_columns { column().grow().min_width(0.) } else { column().fill_width() };
+        let card = glass(visits.radius(15.).squircle().padding(5.), &c)
+            .children(rows.iter().map(|item| visit_row(&c, h, host, item, compact)));
+        list = list.child(group.child(card));
+    }
+    if h.loading {
+        list = list.child(row().padding_xy(0., 20.).child(loader(19.)));
+    } else if h.items.is_empty() {
+        let label = if h.input.is_empty() { "No browsing history" } else { "No matching history" };
+        list = list.child(column().align(Align::Center).gap(13.).padding_xy(0., 54.)
+            .child(icon(&glyph(Glyph::History)).size(34., 34.).ink(Ink::Quiet))
+            .child(text(label).font_size(17.).weight(550.).ink(Ink::Primary)));
+    } else if h.has_more {
+        list = list.child(button(&c, host, HISTORY_SHOW_MORE, HistoryPress::ShowMore, Weight::Quiet));
+    }
+    let mut page = column().key(PANEL).fill_width().fill_height().align(Align::Center)
+        .role(Role::Dialog).label(HISTORY_LABEL).focus_scope().press_keeps_focus()
+        .fill(frame_gradient(&*cx, 1.0)).clip().on_press(|_| {})
+        .shortcut("cmd-f", |act| act.focus_key(FIELD))
+        .child(el().fill_width().height(if compact { 38. } else { 48. }).window_drag())
+        .child(header)
+        .child(if h.confirm.is_some() { list.disabled(true).opacity(0.55) } else { list });
+    if h.visibility < 1. { page = page.opacity(h.visibility); }
+    if !h.interactive { page = page.disabled(true).pass_through(); }
+    page
 }

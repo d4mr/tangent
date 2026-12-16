@@ -60,7 +60,7 @@ class TangentHistoryController {
   // superseded generation, or while a page is in flight, is dropped.
   void HandleHistoryLoadMore(uint64_t generation);
   void HandleHistoryOpen(const std::string& url);
-  void HandleHistoryDelete(const std::string& url);
+  void HandleHistoryDelete(const base::ListValue& urls, uint64_t generation);
   void RebindProfile(Profile* profile);
 
   // Panel closed: cancel any in-flight HistoryService query (the

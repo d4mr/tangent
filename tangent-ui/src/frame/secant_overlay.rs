@@ -66,7 +66,7 @@ pub(crate) struct OverlayPaint {
     /// The Library, while it is open or leaving (in the sidebar's place).
     pub library: Option<super::secant_library::LibraryModel>,
     /// The History browse panel, while it is open or leaving.
-    pub history: Option<super::secant_history::HistoryModel>,
+    pub history: Option<super::history::HistoryProjection>,
     /// The Reading List section, while it has entries.
     pub reading_list: Option<secant_sidebar::ReadingListModel>,
     /// Library · Spaces, while it is wanted or still leaving.
@@ -256,7 +256,7 @@ impl OverlayPaint {
         let history = if state.fullscreen {
             None
         } else {
-            facts.history.clone().map(|history| super::secant_history::HistoryModel::capture(history, theme))
+            facts.history.clone()
         };
         let site_menu = if state.fullscreen {
             None
@@ -704,7 +704,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
         });
     } else if let (Some(history), Some(host)) = (&overlay.history, &host)
-        && history.history.interactive
+        && history.interactive
     {
         for chord in ["escape", "up", "down"] {
             let host = host.clone();
@@ -1073,6 +1073,7 @@ impl OverlayRoot {
             let panels = [
                 super::secant_onboarding::STAGE,
                 super::secant_back_history::PANEL,
+                super::secant_history::PANEL,
                 super::secant_translation::PANEL,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
@@ -1101,7 +1102,6 @@ impl OverlayRoot {
             .map(|rect| (rect, super::secant_feedback::PANEL_RADIUS))
             .or_else(|| self.ui.rect_of_key(super::secant_about::PANEL).map(|rect| (rect, super::secant_about::PANEL_RADIUS)))
             .or_else(|| self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS)))
-            .or_else(|| self.ui.rect_of_key(super::secant_history::PANEL).map(|rect| (rect, super::secant_history::PANEL_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
             .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, SITE_MENU_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_icon_picker::PANEL).map(|rect| (rect, self.icon_picker_radius)))
@@ -1490,8 +1490,8 @@ impl OverlayRoot {
         self.history_opened = paint_spec
             .history
             .as_ref()
-            .filter(|history| history.history.interactive)
-            .map(|history| history.history.opened);
+            .filter(|history| history.interactive)
+            .map(|history| history.opened);
         self.rename = paint_spec.sidebar_extras.rename.as_ref().map(|model| {
             self.rename_serial = model.serial;
             model.rename.clone()

@@ -2138,6 +2138,7 @@ ffi_window_setter! {
             .collect();
         state.history_midnight_unix_sec = midnight_unix_sec;
         state.history_has_more = has_more;
+        state.history_loading = false;
         true
     }
 }

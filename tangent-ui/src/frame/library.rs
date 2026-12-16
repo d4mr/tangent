@@ -696,6 +696,20 @@ impl LocalTime {
     }
 }
 
+/// Use the same local calendar as Downloads, including on DST boundaries.
+pub(super) fn history_labels(visit: i64, midnight: i64) -> (String, String, String) {
+    let when = LocalTime::of(visit);
+    let today = LocalTime::of(midnight);
+    let day = match today.day - when.day {
+        ..=0 => "Today",
+        1 => "Yesterday",
+        _ => WEEKDAYS[when.weekday as usize % 7],
+    };
+    let month = MONTHS[when.month as usize % 12];
+    let date = format!("{month} {}, {}", when.month_day, when.year);
+    (day.into(), date, when.short_label(&when))
+}
+
 fn local_now() -> LocalTime {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

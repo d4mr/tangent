@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -164,6 +165,9 @@ void TangentHistoryController::RunQuery(Profile* profile,
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!history) {
+    SetHistoryGpuiMac(view_->gpui_handle(), {},
+                      base::Time::Now().LocalMidnight().ToTimeT(),
+                      generation, /*has_more=*/false);
     return;
   }
   // This browse query is independent of the palette autocomplete stack; cancel
@@ -220,25 +224,35 @@ void TangentHistoryController::HandleHistoryOpen(
 }
 
 void TangentHistoryController::HandleHistoryDelete(
-    const std::string& url_string) {
-  GURL url(url_string);
-  if (!url.is_valid()) {
+    const base::ListValue& urls,
+    uint64_t generation) {
+  Profile* profile = view_->DisplayedProfile();
+  if (!profile || generation != query_generation_ || urls.empty() ||
+      urls.size() > pager_.rows().size() ||
+      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
     return;
   }
-  Profile* profile = view_->DisplayedProfile();
-  if (!profile) {
-    return;
+  // Only accept distinct addresses in the currently displayed results.
+  // Reject a stale selection as a whole before starting any deletion.
+  std::set<std::string> offered;
+  for (const auto& row : pager_.rows()) {
+    offered.insert(row.url.spec());
+  }
+  std::vector<GURL> selected;
+  for (const auto& value : urls) {
+    const auto* url = value.GetIfString();
+    if (!url || !offered.erase(*url)) {
+      return;
+    }
+    selected.emplace_back(*url);
   }
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!history) {
     return;
   }
-  // v1: remove all visits of this URL ("I never visited this"); per-visit
-  // surgery is deferred. DeleteURLs posts to the history backend's sequenced
-  // runner before the re-query below (same runner, FIFO), so the refreshed
-  // result set no longer contains this URL.
-  history->DeleteURLs({url});
+  // One batch and one re-read on the same sequenced history backend.
+  history->DeleteURLs(selected);
   HandleHistoryQuery(base::UTF16ToUTF8(history_query_text_), query_generation_);
 }
 
