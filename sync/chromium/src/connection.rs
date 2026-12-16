@@ -1,0 +1,208 @@
+//! One subscription to one processor. The caller owns the handle and submits
+//! one request at a time. Only Live's thread takes the worker lock, including
+//! on arrival. Retiring the handle never waits for storage or a callback.
+
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tangent_sync::live::{Event, Listener, Port, When};
+use tangent_sync::{Engine, Error};
+
+use crate::{Bridge, Entity, Message, Type};
+
+#[repr(C)]
+pub struct Bytes {
+    data: *const u8,
+    len: usize,
+}
+
+impl Bytes {
+    fn from(data: &[u8]) -> Self {
+        Self { data: data.as_ptr(), len: data.len() }
+    }
+
+    unsafe fn copy(&self) -> Vec<u8> {
+        if self.len == 0 { return Vec::new(); }
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }.to_vec()
+    }
+}
+
+#[repr(u32)]
+enum Reply {
+    Ready,
+    Resume,
+    First,
+    Committed,
+    Updates,
+    Failed,
+}
+
+#[repr(C)]
+pub struct Sink {
+    context: *mut c_void,
+    send: extern "C" fn(*mut c_void, Reply, i64, *const Bytes, usize),
+    release: extern "C" fn(*mut c_void),
+}
+
+// The native sink only posts to its owning sequence. Its release is thread-safe.
+unsafe impl Send for Sink {}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        (self.release)(self.context);
+    }
+}
+
+struct Worker {
+    port: Port,
+    profile: String,
+    kind: Type,
+    bridge: Option<Bridge>,
+    sink: Sink,
+    owed: bool,
+    failures: u32,
+}
+
+enum Request {
+    Start(Option<i64>),
+    Commit(Vec<Vec<u8>>),
+    Updates,
+}
+
+impl Worker {
+    fn send(&self, reply: Reply, number: i64, data: Vec<Vec<u8>>) {
+        let slices: Vec<_> = data.iter().map(|v| Bytes::from(v)).collect();
+        if self.port.is_open() {
+            (self.sink.send)(self.sink.context, reply, number, slices.as_ptr(), slices.len());
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::StepSucceeded if self.owed => self.owed = false,
+            Event::Arrived if !self.owed => {}
+            _ => return,
+        }
+        self.send(Reply::Ready, 0, vec![]);
+    }
+
+    fn run(&mut self, engine: &mut Engine, request: Request) -> Result<(), Error> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;
+        let (profile, kind) = (&self.profile, self.kind);
+        let encode = |entities: Vec<Entity>| entities.into_iter().map(|e| e.write(kind).write()).collect();
+        if let Request::Start(stored) = request {
+            let device = engine.session().device.id.text();
+            let mut bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?;
+            let resume = bridge.start(engine, profile, kind, stored)?;
+            let first = if resume { vec![] } else { encode(bridge.first(kind)) };
+            self.bridge = Some(bridge);
+            self.send(if resume { Reply::Resume } else { Reply::First }, 0, first);
+            return Ok(());
+        }
+        let bridge = self.bridge.as_mut().ok_or(Error::Broken("start the processor first"))?;
+        match request {
+            Request::Start(_) => unreachable!(),
+            Request::Commit(bytes) => {
+                let entries = bytes.iter().map(|data| {
+                    Message::read(data).and_then(|m| Entity::read(kind, &m)).ok_or(Error::Broken("invalid local SyncEntity"))
+                }).collect::<Result<_, _>>()?;
+                let done = bridge.commit(engine, profile, kind, entries, now)?;
+                self.owed |= !done.later.is_empty();
+                self.send(Reply::Committed, done.number, done.later.into_iter().map(String::into_bytes).collect());
+            }
+            Request::Updates => {
+                // Only this connection stages in this Bridge. Joining cannot
+                // finish another type whose first fetch is still in flight.
+                if !bridge.joined(engine, profile, kind.kind())? {
+                    if engine.must_read_everything(now)? {
+                        self.owed = true;
+                        self.send(Reply::Updates, 0, vec![]);
+                        return Ok(());
+                    }
+                    bridge.join(engine, &[profile], now)?;
+                }
+                let batch = bridge.updates(engine, profile, kind)?;
+                self.send(Reply::Updates, batch.number.unwrap_or(0), encode(batch.entities));
+                self.failures = 0;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Connection {
+    port: Port,
+    worker: Arc<Mutex<Worker>>,
+    _listener: Arc<Listener>,
+}
+
+/// # Safety
+/// Borrow a live port and profile for this call. Transfer one thread-safe sink,
+/// including on failure. Its send callback must copy all data before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, sink: Sink) -> *mut Connection {
+    let (Some(kind), Ok(profile)) = (Type::from_number(field), String::from_utf8(unsafe { profile.copy() })) else {
+        return std::ptr::null_mut();
+    };
+    let worker = Arc::new(Mutex::new(Worker {
+        port: port.clone(), profile, kind, bridge: None, sink, owed: false, failures: 0,
+    }));
+    let weak = Arc::downgrade(&worker);
+    let listener: Arc<Listener> = Arc::new(move |event| {
+        if let Some(worker) = weak.upgrade() {
+            worker.lock().unwrap().event(event);
+        }
+    });
+    if !port.watch(Arc::downgrade(&listener)) {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Connection { port: port.clone(), worker, _listener: listener }))
+}
+
+/// # Safety
+/// Borrow the active handle and count slices of serialized SyncEntity for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marker: i64, data: *const Bytes, count: usize) -> bool {
+    let request = match op {
+        0 => Request::Start((marker >= 0).then_some(marker)),
+        1 if count > 0 => {
+            let slices = unsafe { std::slice::from_raw_parts(data, count) };
+            Request::Commit(slices.iter().map(|v| unsafe { v.copy() }).collect())
+        }
+        2 => Request::Updates,
+        _ => return false,
+    };
+    let weak = Arc::downgrade(&connection.worker);
+    connection.port.with(When::AtOnce, move |engine| {
+        let Some(worker) = weak.upgrade() else { return };
+        let mut worker = worker.lock().unwrap();
+        if !worker.port.is_open() { return; }
+        let starting = matches!(request, Request::Start(_));
+        if let Err(error) = worker.run(engine, request) {
+            if !starting {
+                worker.owed = true;
+                worker.failures = worker.failures.saturating_add(1);
+                if !worker.port.retry(worker.failures) { return; }
+            }
+            worker.send(Reply::Failed, 0, vec![format!("{error:?}").into_bytes()]);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_sync_active(connection: &Connection) -> bool {
+    connection.port.is_open()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_sync_stop(port: &Port) {
+    port.close();
+}
+
+/// # Safety
+/// Transfer the handle returned by open, once, after the last call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_sync_release(connection: *mut Connection) {
+    drop(unsafe { Box::from_raw(connection) });
+}
