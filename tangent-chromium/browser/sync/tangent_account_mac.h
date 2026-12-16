@@ -3,6 +3,7 @@
 #define TANGENT_BROWSER_SYNC_TANGENT_ACCOUNT_MAC_H_
 
 #include <cstdint>
+#include <string>
 
 #include "ui/gfx/native_ui_types.h"
 
@@ -20,5 +21,6 @@ void ApplyForTesting(NSDictionary* before, NSDictionary* result);
 // Browser UI sequence. Called once after the native UI handshake.
 void Start(uint8_t service);
 void Present(gfx::NativeWindow owner);
+void SpaceRemoved(const std::string& id);
 }  // namespace tangent::account
 #endif

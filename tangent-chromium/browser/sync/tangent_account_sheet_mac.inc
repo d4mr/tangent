@@ -452,9 +452,8 @@ void DrawControl(NSView* view,
   [self clearDraft];
   [self start:@"Tangent Sync"
        detail:
-           @"Sync spaces, bookmarks, open and saved tabs, and settings across "
-           @"all "
-           @"regular profiles. Private windows stay out of sync."];
+           @"Sync spaces, bookmarks, tabs, settings and 90 days of history "
+           @"across all regular profiles. Private windows stay out of sync."];
   _first =
       [self field:@"Email address" placeholder:@"you@example.com" secure:NO];
   if (@available(macOS 14.0, *))

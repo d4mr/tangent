@@ -13,6 +13,7 @@
 #include "content/public/browser/host_zoom_map.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -2318,8 +2319,11 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       service->RemoveSpace(
           menu_target_space_id_,
           base::BindOnce(
-              [](base::WeakPtr<TangentBrowserView> view,
+              [](const std::string& removed,
+                 base::WeakPtr<TangentBrowserView> view,
                  workspace::Status status) {
+                if (status == workspace::Status::kOk)
+                  account::SpaceRemoved(removed);
                 if (!view || status != workspace::Status::kOk) {
                   return;
                 }
@@ -2329,7 +2333,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
                   view->HandleSpaceSelected(snapshot.spaces.front().id.value());
                 }
               },
-              view_->weak_factory_.GetWeakPtr()));
+              menu_target_space_id_, view_->weak_factory_.GetWeakPtr()));
       return;
     }
     case kSpaceMenuChangeProfile:

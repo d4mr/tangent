@@ -3,6 +3,7 @@
 mod bookmarks;
 mod catalog;
 mod devices;
+mod history;
 mod network;
 
 use std::path::Path;
@@ -177,7 +178,17 @@ impl Browser {
                 let db = Connection::open(path.join(format!("{}.sqlite", session.account.hex())))?;
                 let mut choice = Choice::default();
                 choice.kinds.extend(
-                    ["profile", "space", "setting", "item", "device", "tabs"].map(String::from),
+                    [
+                        "profile",
+                        "space",
+                        "setting",
+                        "item",
+                        "device",
+                        "tabs",
+                        "visit",
+                        "visits-deleted",
+                    ]
+                    .map(String::from),
                 );
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
@@ -409,6 +420,49 @@ mod tests {
             assert_eq!(reply["actions"], json!([]));
         }
         until(|| settled(&mut b, &second));
+        let at = network::now() - 5000;
+        let visit = json!({"url":"https://example.org/lesson","at":at,"title":"Reading"});
+        first["history"] = json!({&home:{"rows":[visit]}});
+        second["history"] = json!({&local:{"rows":[]}});
+        call(&mut a, first.clone());
+        let history_action = |reply: Value| {
+            reply["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| v["part"] == "history")
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        until(|| history_action(call(&mut b, second.clone()))["add"][0] == visit);
+        // A missed write is retried. A readback never creates a duplicate.
+        assert_eq!(
+            history_action(call(&mut b, second.clone()))["add"][0],
+            visit
+        );
+        second["history"][&local]["rows"] = json!([visit]);
+        assert_eq!(
+            history_action(call(&mut b, second.clone()))["add"],
+            json!([])
+        );
+        second["history"][&local] = json!({"rows":[],"removed":[{"id":tangent_sync::new_id(),"time":network::now(),"value":{"url":visit["url"]}}]});
+        call(&mut b, second.clone());
+        until(|| history_action(call(&mut a, first.clone()))["remove"][0]["at"] == at);
+        first["history"][&home]["rows"] = json!([]);
+        assert_eq!(
+            history_action(call(&mut a, first.clone()))["remove"],
+            json!([])
+        );
+        first["profile"].as_array_mut().unwrap().pop();
+        first["removed"] = json!({"profile":[work]});
+        call(&mut a, first.clone());
+        until(|| {
+            let reply = call(&mut b, second.clone());
+            reply["review"][0]["id"] == work && reply["review"][0]["part"] == "profile"
+        });
+        second["profile"].as_array_mut().unwrap().pop();
+        second["removed"] = json!({"profile":[work]});
+        assert!(call(&mut b, second.clone())["review"].is_null());
         let remaining = call(
             &mut a,
             json!({"op":"revoke-others","session":created["session"],"email":EMAIL,"password":PASSWORD}),

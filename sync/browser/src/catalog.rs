@@ -140,6 +140,23 @@ impl Catalog {
             }
         }
         let at = now();
+        // Only successful lifecycle operations can populate this log. A
+        // missing profile during startup never counts as a local deletion.
+        for part in ["space", "profile"] {
+            for id in snapshot["removed"][part]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if find(part, id).is_none() {
+                    bridge.removed(engine, "", part, id, at)?;
+                    if part == "profile" {
+                        self.bookmarks.remove(id);
+                    }
+                }
+            }
+        }
         bridge.offer(engine, "", "profile", profiles.clone(), at)?;
         bridge.offer(engine, "", "space", spaces.clone(), at)?;
         if !bridge.joined(engine, "", "profile")? {
@@ -149,11 +166,18 @@ impl Catalog {
         crate::devices::publish(engine, bridge, snapshot, &spaces, at)?;
         let mut actions = vec![];
         let mut deferred = false;
+        let mut review = Vec::new();
         for part in ["profile", "space"] {
             for given in bridge.take(engine, "", part)? {
                 let Some(value) = &given.value else {
-                    // Never destroy a profile or a space with open tabs on a timer.
-                    deferred = true;
+                    // Wait for the user to remove it through the same local
+                    // UI that checks open tabs, bindings and the last profile.
+                    let id = given.local.as_deref().unwrap_or(&given.name);
+                    if let Some(current) = find(part, id) {
+                        review.push(json!({"part":part,"id":id,"title":current["title"]}));
+                    } else {
+                        bridge.taken(engine, "", part, &given.name, id, Some(given.time))?;
+                    }
                     continue;
                 };
                 let Some(title) = value["title"]
@@ -212,12 +236,22 @@ impl Catalog {
             }
         }
 
+        if !review.is_empty() {
+            // A profile deletion cascades into its records. Don't remove
+            // children on this device before their owner is confirmed.
+            return Ok(json!({"review":review,"actions":actions,"observedRemovals":true}));
+        }
         let mut joining = vec![];
         let mut observed = vec![];
         for (id, _) in &profiles {
             let Some(values) = prefs[id].as_object() else {
                 continue;
             };
+            if let Some(history) = snapshot["history"].get(id)
+                && let Some(shared) = bridge.shared(engine, "profile", id)?
+            {
+                crate::history::exchange(engine, id, &shared, history, at, &mut actions)?;
+            }
             let offered = values
                 .iter()
                 .filter_map(|(key, v)| settings::to_record(key, v))
@@ -281,7 +315,7 @@ impl Catalog {
         }
         let order = bridge.order(engine, "space")?;
         Ok(
-            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed}),
+            json!({"actions":actions,"order":order,"deferred":deferred,"observedBookmarks":observed,"observedRemovals":true}),
         )
     }
 }

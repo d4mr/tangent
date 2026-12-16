@@ -6,6 +6,11 @@ using base::SysUTF8ToNSString;
 using tangent::TangentWorkspaceService;
 using tangent::browser_view_internal::VisibleProfiles;
 
+// Active only while signed in. These are explicit completion events, not
+// differences between snapshots which could be caused by a failed load.
+NSMutableOrderedSet* removedSpaces;
+NSMutableOrderedSet* removedProfiles;
+
 ProfileManager* Manager() {
   return g_browser_process && !g_browser_process->IsShuttingDown()
              ? g_browser_process->profile_manager()
@@ -32,6 +37,7 @@ NSDictionary* Snapshot() {
       TangentWorkspaceService::GetInstance()->catalog_authority_unestablished())
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
+  NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
   for (auto* entry : VisibleProfiles(manager)) {
@@ -57,6 +63,8 @@ NSDictionary* Snapshot() {
         values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
     }
     prefs[key] = values;
+    if (auto* visits = SyncHistory::Get(profile))
+      history[key] = visits->Read();
     if (auto* model = SyncBookmarks::Get(profile))
       marks[key] = model->Read();
   }
@@ -115,9 +123,14 @@ NSDictionary* Snapshot() {
   return @{
     @"op" : @"tick",
     @"profile" : profiles,
+    @"removed" : @{
+      @"profile" : removedProfiles.array ?: @[],
+      @"space" : removedSpaces.array ?: @[]
+    },
     @"space" : spaces,
     @"tabs" : tabs,
     @"bookmarks" : marks,
+    @"history" : history,
     @"prefs" : prefs
   };
 }
@@ -138,6 +151,10 @@ void Apply(NSDictionary* before, NSDictionary* result) {
                ? profile
                : nullptr;
   };
+  if ([result[@"observedRemovals"] boolValue]) {
+    [removedSpaces removeObjectsInArray:before[@"removed"][@"space"]];
+    [removedProfiles removeObjectsInArray:before[@"removed"][@"profile"]];
+  }
   for (NSString* key in result[@"observedBookmarks"]) {
     if (auto* profile = participant(key)) {
       if (auto* model = SyncBookmarks::Get(profile))
@@ -154,6 +171,13 @@ void Apply(NSDictionary* before, NSDictionary* result) {
       if (auto* profile = participant(key)) {
         if (auto* model = SyncBookmarks::Get(profile))
           model->Apply(profile, action, before[@"space"]);
+      }
+      continue;
+    }
+    if ([part isEqual:@"history"]) {
+      if (auto* profile = participant(key)) {
+        if (auto* visits = SyncHistory::Get(profile))
+          visits->Apply(action);
       }
       continue;
     }

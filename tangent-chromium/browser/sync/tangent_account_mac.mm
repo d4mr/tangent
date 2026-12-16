@@ -12,9 +12,11 @@
 #include "base/functional/callback_helpers.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "base/uuid.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
@@ -22,6 +24,9 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_service_observer.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/service/sync_prefs.h"
@@ -125,6 +130,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
 #include "tangent/browser/sync/browser_models_mac.inc"
+#include "tangent/browser/sync/history_mac.inc"
 
 namespace {
 // Load regular profiles one at a time without creating a browser or a tab.
@@ -160,6 +166,9 @@ class SyncProfiles : public ProfileManagerObserver {
     pins_.clear();
   }
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
+    if (profile->IsRegularProfile() && !profile->IsOffTheRecord())
+      [removedProfiles
+          addObject:SysUTF8ToNSString(profile->GetPath().BaseName().value())];
     pins_.erase(profile->GetPath());
   }
   void OnProfileManagerDestroying() override { Clear(); }
@@ -415,6 +424,8 @@ enum class Phase {
 }
 
 - (void)start {
+  removedSpaces = [NSMutableOrderedSet orderedSet];
+  removedProfiles = [NSMutableOrderedSet orderedSet];
   _phase = Phase::kRunning;
   _status = @"Connecting…";
   [self showStatus];
@@ -491,9 +502,21 @@ enum class Phase {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      [self updateStatus:[result[@"deferred"] boolValue]
-                             ? @"Some changes couldn’t be applied. Local data was kept."
-                             : result[@"error"] ?: result[@"status"]];
+      NSDictionary* review = [result[@"review"] firstObject];
+      NSString* message = result[@"error"] ?: result[@"status"];
+      if (review) {
+        NSString* guidance = [review[@"part"] isEqual:@"space"]
+                                 ? @"Review its tabs and remove the space from "
+                                   @"the sidebar to continue."
+                                 : @"Move its spaces, then remove the profile "
+                                   @"in Settings to continue.";
+        message = [NSString
+            stringWithFormat:@"“%@” was removed on another device. %@",
+                             review[@"title"], guidance];
+      } else if ([result[@"deferred"] boolValue]) {
+        message = @"Some changes couldn’t be applied. Local data was kept.";
+      }
+      [self updateStatus:message];
       Apply(facts, result);
       [self schedule];
     });
@@ -535,6 +558,7 @@ enum class Phase {
   _phase = Phase::kStopping;
   [_timer invalidate];
   _profiles.Clear();
+  removedSpaces = removedProfiles = nil;
   NSDictionary* record = _record;
   dispatch_async(_queue, ^{
     Request(@{@"op" : @"stop"});
@@ -609,6 +633,10 @@ void Start(uint8_t service) {
   coordinator = [TangentAccount new];
   coordinator.lab = lab;
   [coordinator restore:SysUTF8ToNSString(Manager()->user_data_dir().value())];
+}
+
+void SpaceRemoved(const std::string& id) {
+  [removedSpaces addObject:SysUTF8ToNSString(id)];
 }
 
 void Present(gfx::NativeWindow owner) {
