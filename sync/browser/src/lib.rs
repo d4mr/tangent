@@ -123,7 +123,13 @@ impl Browser {
         }
         if op == "stop" {
             if let Some(running) = self.running.take() {
-                running.live.stop(Duration::from_secs(2));
+                // When policy or consent changes, never use the graceful
+                // shutdown window to flush the old choice's pending uploads.
+                running.live.stop(if input["immediate"] == true {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(2)
+                });
             }
             return Ok(json!({}));
         }

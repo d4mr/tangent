@@ -5,26 +5,6 @@
 #import <Security/Security.h>
 
 #include <cmath>
-#include <set>
-#include "base/strings/string_util.h"
-#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
-#include "components/autofill/core/browser/data_model/payments/credit_card.h"
-#include "components/autofill/core/browser/data_model/payments/iban.h"
-#include "components/password_manager/core/browser/password_store/password_store_change.h"
-#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
-#include "components/password_manager/core/browser/password_store/password_store_interface.h"
-#include "components/password_manager/core/browser/password_store/stored_credential.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "content/public/browser/storage_partition.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
-#include "net/cookies/canonical_cookie.h"
-#include "net/cookies/cookie_change_dispatcher.h"
-#include "net/cookies/cookie_options.h"
-#include "net/device_bound_sessions/session_key.h"
-#include "services/network/public/mojom/cookie_manager.mojom.h"
-#include "services/network/public/mojom/device_bound_sessions.mojom.h"
 
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
@@ -90,6 +70,7 @@
 #include "net/base/network_change_notifier.h"
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
@@ -225,6 +206,17 @@ NSDictionary* ReadAccount(NSDictionary* key) {
         ![record[@"session"][@"account"] isEqual:record[@"account"]] ||
         !Text(record[@"email"]))))
     return nil;
+  NSDictionary* choices = record[@"protected"];
+  if (choices) {
+    if (![choices isKindOfClass:NSDictionary.class] ||
+        ![choices[@"cookies"] isKindOfClass:NSNumber.class] ||
+        ![choices[@"except"] isKindOfClass:NSArray.class])
+      return nil;
+    for (id site in choices[@"except"]) {
+      if (!Text(site) || ![AccountSite(base::SysNSStringToUTF8(site)) isEqual:site])
+        return nil;
+    }
+  }
   return record;
 }
 }  // namespace
@@ -240,8 +232,6 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 // The snapshot consumes the profile adapters above.
 #include "tangent/browser/sync/browser_models_mac.inc"
-#include "tangent/browser/sync/protected_cookies_mac.inc"
-#include "tangent/browser/sync/protected_models_mac.inc"
 
 namespace {
 struct ProfileStores {
@@ -722,7 +712,7 @@ class AccountNetworkObserver final
       _started = NO;
       _profiles.ClearStores();
       dispatch_async(_queue, ^{
-        Request(@{@"op" : @"stop"});
+        Request(@{@"op" : @"stop", @"immediate" : @YES});
       });
     }
     _deletions = nil;
@@ -761,6 +751,8 @@ class AccountNetworkObserver final
         self->_deletions = pending;
         self->_status = nil;
       }
+      if (!self->_record[@"protected"] && [message isEqual:@"Connected"])
+        message = @"Connected. Save your choices in Passwords, payments and cookies to sync those items.";
       [self updateStatus:message];
       self->_profiles.ApplyStores(owner, effects);
       Apply(facts, result);
@@ -817,7 +809,7 @@ class AccountNetworkObserver final
                    detail:@"Saving sync choices…"
              allowSignOut:NO];
   dispatch_async(_queue, ^{
-    Request(@{@"op" : @"stop"});
+    Request(@{@"op" : @"stop", @"immediate" : @YES});
     bool saved = !self->_key || Store(self->_key, next);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
@@ -886,7 +878,7 @@ class AccountNetworkObserver final
   removedSpaces = removedProfiles = nil;
   NSDictionary* record = _record;
   dispatch_async(_queue, ^{
-    Request(@{@"op" : @"stop"});
+    Request(@{@"op" : @"stop", @"immediate" : @YES});
     NSDictionary* result = Request(@{
       @"op" : @"revoke",
       @"session" : record[@"session"],

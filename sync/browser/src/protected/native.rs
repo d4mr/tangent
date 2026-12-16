@@ -287,8 +287,17 @@ fn exchange_sites(
     let removed = parse(model["removedCookies"].take())?;
     let blocked: BTreeSet<String> = serde_json::from_value(model["blocked"].take())
         .map_err(|_| Error::Broken("missing site policy"))?;
-    let mut known: BTreeSet<_> = Jar::new(p.engine, p.shared).sites()?.into_iter().collect();
-    known.extend(sites.keys().cloned());
+    // First read reconciles the complete jar. Afterward the owner's change
+    // listener names the sites it actually touched. Always check incoming
+    // versions, even when no site changed locally.
+    let previously: BTreeSet<_> = Jar::new(p.engine, p.shared).sites()?.into_iter().collect();
+    let first = model.get("changedSites").is_none();
+    let mut known: BTreeSet<String> = if first {
+        previously.iter().chain(sites.keys()).cloned().collect()
+    } else {
+        serde_json::from_value(model["changedSites"].take())
+            .map_err(|_| Error::Broken("invalid site changes"))?
+    };
     known.extend(removed.keys().cloned());
     for site in known {
         if !p.allows(&site) || blocked.contains(&site) {
@@ -296,8 +305,14 @@ fn exchange_sites(
         }
         let set = sites.get(&site).map_or(&[][..], Vec::as_slice);
         let gone = removed.get(&site).map_or(&[][..], Vec::as_slice);
-        if !set.is_empty() {
+        if !Profile::valid_set(&site, set) || !Profile::valid_set(&site, gone) {
+            continue;
+        }
+        if !set.is_empty() && (first || !previously.contains(&site)) {
             p.site(&site, SiteEvent::Join(set))?;
+            if !previously.contains(&site) {
+                continue;
+            }
         }
         p.site(&site, SiteEvent::Changed(set, gone))?;
     }

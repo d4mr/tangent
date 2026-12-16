@@ -393,7 +393,8 @@ fn sent(net: &Net, session: &Session) -> Vec<Contents> {
 #[test]
 fn what_is_no_longer_shared_is_not_sent() {
     let without_site = Choice { without_sites: BTreeMap::from([("p".into(), BTreeSet::from([SITE.into()]))]), ..choice() };
-    for without in [without_site, Choice::default()] {
+    let every_profile = Choice { without_sites: BTreeMap::from([("*".into(), BTreeSet::from([SITE.into()]))]), ..choice() };
+    for without in [without_site, every_profile, Choice::default()] {
         let net = Net::new(1, 1);
         net.0.borrow_mut().faults = false;
         let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };

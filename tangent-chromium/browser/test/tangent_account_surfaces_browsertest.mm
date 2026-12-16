@@ -5,12 +5,15 @@
 
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_restrictions.h"
+#include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/sync/base/pref_names.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 
@@ -66,6 +69,120 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(controller->status_for_testing(), "locked");
   controller->Deactivate();
   EXPECT_TRUE(controller->status_for_testing().empty());
+}
+
+// Use the same private model owners as the account coordinator. They never
+// expose their data to SnapshotForTesting or the generic account RPC.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncProtectedOwnersReadBackLocalWrites) {
+  auto* profile = browser()->GetProfile();
+  ASSERT_TRUE(profile->IsRegularProfile());
+  ASSERT_TRUE(PasswordPolicy(profile));
+  auto* data =
+      autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+  ASSERT_TRUE(data);
+  ASSERT_TRUE(base::test::RunUntil([&] { return data->IsDataLoaded(); }));
+  AccountPasswords logins(profile);
+  AccountPayments payments(data->payments_data_manager());
+  AccountCookies cookies(@[ @"excluded.test" ]);
+  EXPECT_TRUE([ParseExceptions(@"www.excluded.test, excluded.test")
+      isEqual:@[ @"excluded.test" ]]);
+  EXPECT_FALSE(ParseExceptions(@"https://invalid.test/path"));
+  auto read = [&] {
+    NSMutableDictionary* model = [NSMutableDictionary dictionary];
+    logins.Read(model);
+    payments.Read(model);
+    cookies.Read(profile, model);
+    return model;
+  };
+  NSDictionary* before = nil;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    before = read();
+    return before[@"password"] && before[@"card"] && before[@"iban"] &&
+           before[@"sites"];
+  }));
+  auto* card = base::SysUTF8ToNSString(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  auto* iban = base::SysUTF8ToNSString(
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  NSString* name = @"https://account.example.test/\nhttps://"
+                   @"account.example.test/login\nada\n\n";
+  NSDictionary* login = @{
+    @"realm" : @"https://account.example.test/",
+    @"url" : @"https://account.example.test/login",
+    @"user" : @"ada",
+    @"user_field" : @"",
+    @"password_field" : @"",
+    @"password" : @"synthetic-only-secret",
+    @"added" : @1700000000000
+  };
+  NSDictionary* payment = @{
+    @"number" : @"4242424242424242",
+    @"month" : @12,
+    @"year" : @2035,
+    @"holder" : @"Sample Person"
+  };
+  NSDictionary* bank =
+      @{@"iban" : @"GB82WEST12345698765432", @"nickname" : @"Home"};
+  auto site = [](NSString* domain) {
+    return @{
+      @"clear" : @NO,
+      @"remove" : @[],
+      @"set" : @[ @{
+        @"domain" : domain,
+        @"path" : @"/",
+        @"name" : @"theme",
+        @"value" : @"blue",
+        @"secure" : @YES,
+        @"http_only" : @NO,
+        @"same_site" : @"lax",
+        @"host_only" : @YES
+      } ]
+    };
+  };
+  NSDictionary* actions = @{
+    @"observed" : @{
+      @"password" : @YES,
+      @"card" : @YES,
+      @"iban" : @YES,
+      @"cookies" : @YES
+    },
+    @"write" : @{
+      @"password" : @{name : login},
+      @"card" : @{card : payment},
+      @"iban" : @{iban : bank}
+    },
+    @"cookies" : @{
+      @"example.test" : site(@"example.test"),
+      @"excluded.test" : site(@"excluded.test"),
+      @"wrong.test" : site(@"other.test")
+    }
+  };
+  logins.Apply(before, actions);
+  payments.Apply(before, actions);
+  cookies.Apply(profile, before, actions);
+  NSDictionary* after = nil;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    after = read();
+    return [after[@"password"][@"rows"][name] isEqual:login] &&
+           [after[@"card"][@"rows"][card] isEqual:payment] &&
+           [[after[@"iban"][@"rows"] allValues] containsObject:bank] &&
+           [after[@"sites"][@"example.test"]
+               isEqual:site(@"example.test")[@"set"]];
+  }));
+  EXPECT_FALSE(after[@"sites"][@"excluded.test"]);
+  EXPECT_FALSE(after[@"sites"][@"other.test"]);
+  NSDictionary* ordinary = account::SnapshotForTesting();
+  EXPECT_FALSE(ordinary[@"password"] || ordinary[@"card"] ||
+               ordinary[@"iban"] || ordinary[@"sites"]);
+  // A second manager with no exclusions must also see no excluded cookie.
+  AccountCookies unfiltered(@[]);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    NSMutableDictionary* model = [NSMutableDictionary dictionary];
+    unfiltered.Read(profile, model);
+    return model[@"sites"] && !model[@"sites"][@"excluded.test"] &&
+           !model[@"sites"][@"other.test"];
+  }));
 }
 
 // Launched twice by scripts/test-sync-pair.py. Both processes use the same

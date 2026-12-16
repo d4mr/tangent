@@ -102,8 +102,8 @@ std::unique_ptr<Cookie> CheckedCookie(Profile* profile,
 
 class AccountCookies final : public network::mojom::CookieChangeListener {
  public:
-  explicit AccountCookies(NSArray* exclusions)
-      : excluded_([NSSet setWithArray:exclusions]) {}
+  explicit AccountCookies(NSArray* exclusions);
+  ~AccountCookies() override;
   void Read(Profile* profile, NSMutableDictionary* model) {
     auto* partition = profile->GetDefaultStoragePartition();
     auto* jar = partition->GetCookieManagerForBrowserProcess();
@@ -115,7 +115,12 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
           base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
     }
     if (!ready_) {
+      if (reading_ && base::TimeTicks::Now() >= deadline_) {
+        Disconnected();
+        return;
+      }
       if (!reading_ && (dirty_ || base::TimeTicks::Now() >= next_)) {
+        deadline_ = base::TimeTicks::Now() + base::Seconds(15);
         reading_ = true;
         dirty_ = false;
         jar->GetAllCookies(base::BindOnce(&AccountCookies::Loaded,
@@ -150,6 +155,8 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       if (![blocked containsObject:site] && ![excluded_ containsObject:site])
         gone[site] = [removed_[site] copy];
     }
+    if (!first_read_)
+      model[@"changedSites"] = changed_.allObjects;
     model[@"sites"] = sites;
     model[@"blocked"] = blocked.allObjects;
     model[@"removedCookies"] = gone;
@@ -167,6 +174,8 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       cookies_.clear();
       return;
     }
+    first_read_ = false;
+    [changed_ removeAllObjects];
     [removed_ removeAllObjects];
     auto* jar = profile->GetDefaultStoragePartition()
                     ->GetCookieManagerForBrowserProcess();
@@ -203,8 +212,13 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
               c.Name() == SysNSStringToUTF8(row[@"name"]))
             remove = true;
         }
-        if (remove)
-          jar->DeleteCanonicalCookie(c, base::DoNothing());
+        if (remove) {
+          auto key = CookieIdentity(c);
+          removing_.insert(key);
+          jar->DeleteCanonicalCookie(
+              c, base::BindOnce(&AccountCookies::Deleted, weak_.GetWeakPtr(),
+                                std::move(key)));
+        }
       }
       for (auto& [url, cookie] : writes) {
         jar->SetCanonicalCookie(*cookie, url,
@@ -216,7 +230,18 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   }
 
  private:
+  using Identity = std::tuple<std::string, std::string, std::string>;
+  static Identity CookieIdentity(const Cookie& cookie) {
+    return {cookie.Domain(), cookie.Path(), cookie.Name()};
+  }
+  void Deleted(Identity key, bool success) {
+    if (!success)
+      removing_.erase(key);
+    dirty_ = true;
+  }
   void Disconnected() {
+    first_read_ = true;
+    removing_.clear();
     receiver_.reset();
     weak_.InvalidateWeakPtrs();
     reading_ = ready_ = false;
@@ -257,27 +282,10 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
     }
     ready_ = true;
   }
-  void OnCookieChange(const net::CookieChangeInfo& info) override {
-    if (info.cookie.IsPartitioned())
-      return;
-    NSString* site = AccountSite(info.cookie.DomainWithoutDot());
-    if (!site || [excluded_ containsObject:site])
-      return;
-    ++version_;
-    ready_ = false;
-    dirty_ = true;
-    cookies_.clear();
-    if (info.cause != net::CookieChangeCause::EXPLICIT &&
-        info.cause != net::CookieChangeCause::EXPIRED_OVERWRITE)
-      return;
-    NSMutableDictionary* row = [AccountCookie(info.cookie) mutableCopy];
-    if (!row)
-      return;
-    row[@"value"] = @"";
-    if (!removed_[site])
-      removed_[site] = [NSMutableArray array];
-    [removed_[site] addObject:row];
-  }
+  void OnCookieChange(const net::CookieChangeInfo& info) override;
+  bool first_read_ = true;
+  NSMutableSet* changed_ = [NSMutableSet set];
+  std::set<Identity> removing_;
   NSSet* excluded_;
   NSMutableSet* bound_;
   NSMutableDictionary* removed_ = [NSMutableDictionary dictionary];
@@ -285,7 +293,38 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   net::CookieList cookies_;
   uint64_t version_ = 0;
   bool reading_ = false, ready_ = false, dirty_ = true;
-  base::TimeTicks next_;
+  base::TimeTicks next_, deadline_;
   base::WeakPtrFactory<AccountCookies> weak_{this};
 };
+
+AccountCookies::AccountCookies(NSArray* exclusions)
+    : excluded_([NSSet setWithArray:exclusions]) {}
+
+AccountCookies::~AccountCookies() = default;
+
+void AccountCookies::OnCookieChange(const net::CookieChangeInfo& info) {
+  if (info.cookie.IsPartitioned())
+    return;
+  NSString* site = AccountSite(info.cookie.DomainWithoutDot());
+  if (!site || [excluded_ containsObject:site])
+    return;
+  ++version_;
+  ready_ = false;
+  dirty_ = true;
+  cookies_.clear();
+  [changed_ addObject:site];
+  if (info.cause == net::CookieChangeCause::EXPLICIT &&
+      removing_.erase(CookieIdentity(info.cookie)))
+    return;
+  if (info.cause != net::CookieChangeCause::EXPLICIT &&
+      info.cause != net::CookieChangeCause::EXPIRED_OVERWRITE)
+    return;
+  NSMutableDictionary* row = [AccountCookie(info.cookie) mutableCopy];
+  if (!row)
+    return;
+  row[@"value"] = @"";
+  if (!removed_[site])
+    removed_[site] = [NSMutableArray array];
+  [removed_[site] addObject:row];
+}
 }  // namespace
