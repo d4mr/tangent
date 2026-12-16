@@ -94,7 +94,7 @@ impl Engine {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS items(
                id BLOB PRIMARY KEY, kind TEXT NOT NULL, profile TEXT NOT NULL,
-               time INTEGER NOT NULL,      -- 0: was here before this device ever synced
+               time INTEGER NOT NULL,      -- 0: was here before this device synced, and no full read has compared it yet
                gone INTEGER NOT NULL,      -- a deletion
                waiting INTEGER NOT NULL,   -- must be sent
                fresh INTEGER NOT NULL,     -- the browser hasn't applied it yet
@@ -159,9 +159,10 @@ impl Engine {
     }
 
     /// A change the browser recorded against the version it showed. Only that version sets a lower bound (5.2).
-    /// `base` is its record time, or zero for a creation. Both browser clocks are local. Returns the time of the edit.
-    pub fn recorded(&mut self, key: Key, value: Option<Value>, base: i64, edited: i64, now: i64) -> Result<i64, Error> {
-        let time = self.corrected(edited.min(now))?.max(base + 1);
+    /// `base` is its record time, or zero for a creation. `None`: nobody knows any more what it showed, so also not which fields were changed.
+    /// Like data that never synced, it then replaces nothing the account has (5.5). Both browser clocks are local. Returns the time of the edit.
+    pub fn recorded(&mut self, key: Key, value: Option<Value>, base: Option<i64>, edited: i64, now: i64) -> Result<i64, Error> {
+        let time = self.corrected(edited.min(now))?.max(base.unwrap_or(0) + 1);
         if !self.choice.wants(&key) {
             return Ok(time);
         }
@@ -172,7 +173,8 @@ impl Engine {
         };
         let new = self.at(key, time, old.as_ref(), how);
         let closed = self.is_closed(&new.key)?;
-        if closed || old.as_ref().is_some_and(|c| !wins(&new.key.kind, (new.deleted, time), c)) {
+        let guess = base.is_none() && !new.deleted;
+        if closed || old.as_ref().is_some_and(|c| guess && !c.deleted || !wins(&new.key.kind, (new.deleted, time), c)) {
             let now = self.corrected(now)?;
             let tx = self.db.transaction()?;
             // Repeating an answer must not displace an earlier lost edit.
@@ -375,46 +377,59 @@ impl Engine {
     /// full read. Returns what the account calls each of them, in the same order, so that the browser can take over the IDs.
     /// Every value that ends by itself comes with its own time, which says how long it still lives.
     pub fn join(&mut self, own: Vec<(Key, Value, i64)>, now: i64) -> Result<Vec<Key>, Error> {
-        self.join_with(own, now, |_, _| Ok(()))
+        let names = self.join_with(own, now, |_, _| Ok(()))?;
+        Ok(names.into_iter().map(|(key, _)| key).collect())
     }
 
-    /// The app can remember those names in the same transaction.
+    /// The app can remember those names in the same transaction. With each comes the time of the record that has this value, which the next edit
+    /// replaces, or 0 if the account has another value.
     pub fn join_with(
         &mut self,
         own: Vec<(Key, Value, i64)>,
         now: i64,
-        also: impl FnOnce(&Transaction, &[Key]) -> Result<(), Error>,
-    ) -> Result<Vec<Key>, Error> {
+        also: impl FnOnce(&Transaction, &[(Key, i64)]) -> Result<(), Error>,
+    ) -> Result<Vec<(Key, i64)>, Error> {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
         let account = self.select("NOT gone OR kind IN ('profile', 'space')", [])?;
         let own = join::rename(own, &account);
-        let (mut new, mut lost) = (Vec::new(), Vec::new());
-        for (key, value, time) in own.iter().filter(|o| self.choice.wants(&o.0)) {
-            let mine = Contents::new(key.clone(), if days(&key.kind) == 0 { 0 } else { (*time).max(1) }, value.clone());
-            if self.is_closed(key)? {
-                lost.push(mine);
-                continue;
-            }
-            // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
-            match self.get(key)?.filter(|c| !c.deleted) {
-                Some(theirs) if !differs(&mine, &theirs) => {}
-                Some(_) if !copied(&key.kind) => lost.push(mine),
-                _ => new.push(mine),
-            }
-        }
         let now = self.corrected(now)?;
+        let (mut new, mut lost, mut names) = (Vec::new(), Vec::new(), Vec::new());
+        for (key, value, time) in own {
+            let theirs = self.get(&key)?;
+            let mut time = if days(&key.kind) == 0 { now.max(theirs.as_ref().map_or(1, |t| t.time + 1)) } else { time.max(1) };
+            let mine = Contents::new(key.clone(), time, value);
+            if !self.choice.wants(&key) {
+                // It stays on this device.
+            } else if self.is_closed(&key)? {
+                lost.push(mine);
+            } else {
+                // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
+                match theirs.filter(|c| !c.deleted) {
+                    Some(theirs) if !differs(&mine, &theirs) => time = theirs.time,
+                    Some(_) if !copied(&key.kind) => {
+                        time = 0;
+                        lost.push(mine);
+                    }
+                    _ => new.push(mine),
+                }
+            }
+            names.push((key, time));
+        }
         let tx = self.db.transaction()?;
         for c in &new {
-            put(&tx, &self.session, c, c.time != 0, false)?;
+            let compared = days(&c.key.kind) != 0;
+            put(&tx, &self.session, c, compared, false)?;
+            if !compared {
+                tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
+            }
         }
         for c in &lost {
             lose(&tx, &self.session, c, now)?;
         }
         // The next full read compares them with the account.
         set(&tx, "read everything", true)?;
-        let names: Vec<Key> = own.into_iter().map(|(key, ..)| key).collect();
         also(&tx, &names)?;
         tx.commit()?;
         Ok(names)
@@ -1111,8 +1126,9 @@ impl Taker {
         if stays_deleted(&mine.key.kind) && theirs.is_some_and(|t| t.deleted) {
             return Ok(()); // deleted after this device joined it
         }
-        // Their deletion can be dated in the future, by a device whose clock is wrong.
-        let time = self.now.max(theirs.map_or(1, |t| t.time + 1));
+        // It's an edit from when it was joined. What the person changed since then is later. Their deletion can be dated in the future, by a device
+        // whose clock is wrong.
+        let time = mine.time.max(theirs.map_or(1, |t| t.time + 1));
         match theirs.and_then(|t| t.value.as_ref()) {
             None => {
                 let fresh = tx.query_row("SELECT fresh FROM items WHERE id = ?", [id.0], |r| r.get(0))?; // the browser may have lost it since

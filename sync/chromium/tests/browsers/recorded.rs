@@ -63,13 +63,29 @@ impl Store {
         self.part().disconnect(t, true);
         self.bridge = Bridge::open(&mut self.engine, "test", "1").unwrap();
         assert!(self.start().unwrap());
-        self.store();
     }
 
-    fn store(&self) {
-        let part = &self.profile.parts[&self.t];
-        let version = part.entries.get(&self.hash).map_or(-1, |e| e.version);
-        self.bridge.stored(&self.engine, PROFILE, self.t, part.number.unwrap(), [(self.hash.as_str(), version)]).unwrap();
+    /// The sync database can't go on from what the browser has, so its data is new to the account again (5.5).
+    fn join_again(&mut self, at: i64) {
+        assert!(!self.start().unwrap());
+        self.net.0.borrow_mut().now = at;
+        memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
+        self.part().start_over(at);
+        self.commit(at);
+        self.bridge.join(&mut self.engine, &[PROFILE], at).unwrap();
+        self.give();
+        memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
+        self.give();
+    }
+
+    /// The versions of this entry that the bridge still knows.
+    fn bases(&self) -> Vec<i64> {
+        let mut rows = self.engine.db().prepare("SELECT version FROM app_bases WHERE local = ? ORDER BY version").unwrap();
+        rows.query_map([&self.hash], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn version(&self) -> i64 {
+        self.profile.parts[&self.t].entries[&self.hash].version
     }
 
     fn edit(&mut self, at: i64, value: Option<&Value>) {
@@ -254,14 +270,63 @@ fn deleting_after_a_lost_commit_answer_stays_deleted() {
     }
 }
 
+/// The file came from a backup, or a new version of the app couldn't use the one before. Every kind goes on, with what either side has.
 #[test]
-fn an_older_database_cannot_resume_at_a_future_marker() {
-    let mut s = Store::new(Type::Addresses);
-    let backup = s.backup();
-    s.edit(START + 1, Some(&json!({"name":"mine"})));
-    s.commit(START + 2);
-    s.restore(backup);
-    assert!(s.start().is_err(), "must stop before clearing the recorder");
+fn an_older_or_empty_database_joins_again() {
+    for (t, empty) in [(Type::Addresses, false), (Type::Addresses, true), (Type::Passwords, false), (Type::Passwords, true)] {
+        let field = if t == Type::Passwords { "password" } else { "name" };
+        let mut s = Store::new(t);
+        let backup = s.backup();
+        s.arrive(START + 1, Some(json!({field:"first"})));
+        s.give();
+        s.edit(START + 2, Some(&json!({field:"mine"})));
+        s.commit(START + 2);
+        memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+        s.restore(if empty { Connection::open_in_memory().unwrap() } else { backup });
+        if empty {
+            memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+            s.bridge.offer(&mut s.engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START + 2).unwrap();
+            s.bridge.join(&mut s.engine, &[""], START + 2).unwrap();
+        }
+        s.join_again(START + 3);
+        s.check(field, &json!("mine"));
+        assert_eq!((s.part().live().count(), s.engine.lost_edits().unwrap().len()), (1, 0), "{t:?} {empty}");
+        s.edit(START + 4, Some(&json!({field:"after"})));
+        s.commit(START + 4);
+        s.check(field, &json!("after"));
+    }
+}
+
+/// Joining sends it as an edit from then, not from whenever the next sync is.
+#[test]
+fn what_was_just_joined_can_be_changed_at_once() {
+    for (t, field) in [(Type::Passwords, "password"), (Type::Addresses, "name")] {
+        for (edited, synced) in [(START + 10, START + 20), (START - DAY, START + 20), (START + 10, START + 5)] {
+            let mut s = Store::new(t);
+            s.part().number = None;
+            assert!(!s.start().unwrap());
+            s.edit(START + 1, Some(&json!({field:"first"})));
+            s.commit(START + 2);
+            s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+            s.give();
+            s.edit(edited, Some(&json!({field:"mine"})));
+            s.net.0.borrow_mut().now = synced;
+            memory::sync(&mut s.engine, &s.net, &|| synced).unwrap();
+            s.commit(START + 30);
+            s.check(field, &json!("mine"));
+            assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, edited.max(START + 4), "{t:?}");
+            assert_eq!(s.engine.lost_edits().unwrap().len(), 0);
+        }
+    }
+}
+
+/// Its 400 days count from when it was last used (section 8), not from when that was written down.
+#[test]
+fn the_time_of_a_form_is_its_last_use() {
+    let mut s = Store::new(Type::Forms);
+    s.edit(START + 500_000, Some(&json!({"used":START + 1000})));
+    s.commit(START + 500_000);
+    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, START + 1000);
 }
 
 #[test]
@@ -296,13 +361,16 @@ pub(super) fn history(seed: u64) {
         value: (!delete).then(|| if t == Type::Forms { json!({"used":at}) } else { json!({field:label}) }),
     };
     let first = action(START + 1, "first", false);
-    let mine = action(START + 2 + dice.roll(3) as i64, "mine", dice.chance(25.0));
+    let mut mine = action(START + 2 + dice.roll(3) as i64, "mine", dice.chance(25.0));
     let theirs = action(START + 3, "theirs", dice.chance(25.0));
     s.arrive(first.at, first.value);
     s.give();
     let before = s.profile.clone();
     let database = dice.chance(20.0).then(|| s.backup());
     let skew = (dice.roll(5) as i64 - 2) * DAY;
+    if t == Type::Forms && mine.value.is_some() {
+        mine.value = Some(json!({"used":mine.at + skew})); // by this device's clock
+    }
     let mode = dice.roll(4);
     if mode == 0 {
         s.part().disconnect(t, false);
@@ -358,8 +426,13 @@ pub(super) fn history(seed: u64) {
         assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, expected_time);
     }
     if let Some(database) = database {
+        memory::sync(&mut s.engine, &s.net, &|| START + 14 + skew).unwrap();
+        let shown = |s: &mut Store| s.part().live().map(|(_, m)| types::read(t, m)[field].clone()).collect::<Vec<_>>();
+        let before = shown(&mut s);
         s.restore(database);
-        assert!(s.start().is_err());
+        s.net.0.borrow_mut().now = START + 15;
+        s.join_again(START + 15);
+        assert_eq!(shown(&mut s), before, "after an older database came back");
     }
 }
 
@@ -408,41 +481,46 @@ fn losing_an_update_does_not_lose_the_next_address_edit() {
 }
 
 #[test]
-fn only_the_base_still_on_disk_survives_confirmation() {
+fn only_what_a_change_can_still_name_is_kept() {
     let mut s = Store::new(Type::Addresses);
-    let bases = |s: &Store| {
-        let mut rows = s.engine.db().prepare("SELECT version FROM app_bases WHERE local = ? ORDER BY version").unwrap();
-        rows.query_map([&s.hash], |r| r.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
-    };
-    let version = |s: &Store| s.profile.parts[&s.t].entries[&s.hash].version;
     s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
     s.give();
-    let first = s.profile.clone();
-    let original = version(&s);
+    let (first, original) = (s.profile.clone(), s.version());
     s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
     s.give();
     s.profile = first;
     s.restart();
-    assert!(bases(&s).contains(&original), "a crash lost the incoming update");
+    assert_eq!(s.bases(), [original], "a crash lost the incoming update");
     s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
     s.give();
     s.restart();
-    assert_eq!(bases(&s), [original], "an unsent edit still names its old version");
+    assert!(s.bases().len() == 2 && s.version() == original, "the type went on, but not this entry");
+    let waiting = s.profile.clone();
     s.fetch(START + 4);
+    s.give();
+    assert!(s.bases().contains(&original), "the browser may not have stored the answer");
+    s.profile = waiting;
     s.restart();
-    assert!(bases(&s).contains(&original), "the processor never stored the answer");
     s.commit(START + 5);
+    s.check("name", &json!("second"));
     s.check("tel", &json!("2"));
     for i in 1..=40 {
         let at = START + 10 * i;
         s.arrive(at, Some(json!({"name":"there","tel":i.to_string()})));
         s.give();
-        s.store();
         s.edit(at + 1, Some(&json!({"name":"here","tel":i.to_string()})));
         s.commit(at + 2);
-        s.store();
-        assert_eq!(bases(&s), [version(&s)]);
     }
+    s.restart();
+    s.give();
+    assert_eq!(s.bases(), [s.version()], "each start forgets the rest");
+    s.edit(START + DAY, None);
+    s.commit(START + DAY);
+    s.restart();
+    s.give();
+    assert_eq!(s.bases(), [0; 0], "nothing can name what's gone");
+    let rows: i64 = s.engine.db().query_row("SELECT count(*) FROM app_shown WHERE local = ?", [&s.hash], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[test]
@@ -479,22 +557,39 @@ fn a_replayed_commit_still_gives_the_next_edit_its_floor() {
     assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, START + 3);
 }
 
+/// Nobody knows what the person changed in a file from a backup, so it replaces nothing. Everything else of that kind goes on.
 #[test]
-fn a_restored_browser_cannot_guess_fields_from_a_retired_base() {
-    let mut s = Store::new(Type::Addresses);
-    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
-    s.give();
-    let backup = s.profile.clone();
-    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
-    s.give();
-    s.store();
-    s.profile = backup;
-    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
-    s.restart();
-    let entity = s.profile.parts[&s.t].entity(&s.hash);
-    assert!(s.bridge.commit(&mut s.engine, PROFILE, s.t, vec![entity], START + 4).is_err());
-    assert_eq!(s.part().changes().len(), 1);
-    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().value.unwrap()["tel"], "2");
+fn a_change_in_a_restored_browser_file_replaces_nothing() {
+    for deleted in [false, true] {
+        let mut s = Store::new(Type::Addresses);
+        s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+        s.give();
+        let before = s.profile.clone();
+        s.edit(START + 5, Some(&json!({"name":"mine","tel":"1"})));
+        let backup = std::mem::replace(&mut s.profile, before); // it was waiting when the backup was made, and never came here
+        s.arrive(START + 2, if deleted { None } else { Some(json!({"name":"first","tel":"2"})) });
+        s.give();
+        s.restart();
+        s.give();
+        s.profile = backup;
+        s.restart();
+        assert!(!s.bases().contains(&s.version()));
+        s.profile.parts.get_mut(&Type::Addresses).unwrap().put(Type::Addresses.hash("other"), {
+            let mut m = types::write(Type::Addresses, "other", &json!({"name":"other"})).unwrap();
+            m.set(15, "other");
+            m
+        });
+        s.commit(START + 6);
+        let names: BTreeSet<String> = s.engine.list("address", PROFILE).unwrap().iter().map(|c| c.value.as_ref().unwrap()["name"].as_str().unwrap().into()).collect();
+        if deleted {
+            assert_eq!(names, ["mine", "other"].map(String::from).into(), "there's nothing it could replace");
+        } else {
+            assert_eq!(names, ["first", "other"].map(String::from).into());
+            s.check("tel", &json!("2"));
+            assert_eq!(s.engine.lost_edits().unwrap()[0].value.as_ref().unwrap()["name"], "mine", "it can be brought back");
+        }
+        assert_eq!(s.part().changes().len(), 0);
+    }
 }
 
 #[test]

@@ -694,7 +694,11 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
                 }
                 // What was never sent went with the file.
                 let (after, engine) = (b.files.seen(), b.engine.as_ref().unwrap());
-                let sent = |kind: &str, profile: &str| engine.list(kind, profile).unwrap().into_iter().filter(|r| r.time > 0).map(|r| r.key.name);
+                let compared = |key: &tangent_sync::Key| {
+                    let id = key.id(&engine.session().master);
+                    engine.db().query_row("SELECT time > 0 FROM items WHERE id = ?", [id.0], |r| r.get::<_, bool>(0)).unwrap()
+                };
+                let sent = |kind: &str, profile: &str| engine.list(kind, profile).unwrap().into_iter().filter(|r| compared(&r.key)).map(|r| r.key.name);
                 let mut sure: BTreeSet<String> = sent("item", "").collect();
                 for profile in engine.list("profile", "").unwrap() {
                     sure.extend(sent("address", &profile.key.name).map(|id| format!("address {id}")));

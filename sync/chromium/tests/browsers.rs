@@ -134,6 +134,13 @@ impl Part {
         self.entries.iter().filter(|(_, e)| e.changes > e.requested.max(e.sent)).map(|(h, e)| (h.clone(), e.changes)).collect()
     }
 
+    /// Everything here is new to the account, as after `ClearMetadata` and `MergeFullSyncData`.
+    fn start_over(&mut self, now: i64) {
+        self.entries.retain(|_, e| e.contents.is_some());
+        self.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, version: -1, time: now, ..Entry::default() });
+        self.number = Some(0);
+    }
+
     fn entity(&self, hash: &str) -> Entity {
         let e = &self.entries[hash];
         Entity { hash: hash.into(), version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
@@ -376,14 +383,6 @@ impl Browser {
     fn store(&mut self) {
         self.stored = self.profiles.clone();
         let Browser { engine: Some(engine), bridge, confirm, .. } = self else { unreachable!() };
-        for (of, profile) in &self.stored {
-            for (&t, part) in &profile.parts {
-                if let Some(marker) = part.number {
-                    let versions = part.entries.iter().map(|(hash, e)| (hash.as_str(), e.version));
-                    bridge.stored(engine, of, t, marker, versions).unwrap();
-                }
-            }
-        }
         for (profile, part, name, local, time) in confirm.drain(..) {
             bridge.taken(engine, &profile, part, &name, &local, Some(time)).unwrap();
         }
@@ -434,6 +433,21 @@ impl Browser {
         };
         self.stored = self.profiles.clone();
         format!("{what} of {of}")
+    }
+
+    /// The browser's files are fine, but the sync database is another one: empty, or from a backup.
+    fn replace_database(&mut self, db: Connection) {
+        self.store();
+        self.engine = Some(Engine::open(db, self.session.clone(), choice()).unwrap());
+        self.crash();
+    }
+
+    fn backup(&self) -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        let copy = rusqlite::backup::Backup::new(self.engine.as_ref().unwrap().db(), &mut db).unwrap();
+        assert_eq!(copy.step(-1).unwrap(), rusqlite::backup::StepResult::Done);
+        drop(copy);
+        db
     }
 
     /// Some of what this device remembers of the account can't be read any more. Returns of which kinds.
@@ -503,15 +517,17 @@ impl Browser {
                     part.number = Some(0);
                 } else if !goes_on {
                     // Its data stays, but it's all new to the account.
-                    part.entries.retain(|_, e| e.contents.is_some());
-                    part.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, version: -1, time: now, ..Entry::default() });
-                    part.number = Some(0);
+                    part.start_over(now);
                     assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
                 }
                 risk()?;
                 let changes = part.fetch(t);
                 if !changes.is_empty() {
-                    let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now)?;
+                    let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
+                    if done.is_err() {
+                        part.disconnect(t, false); // OnCommitFailed, or it never offers these again
+                    }
+                    let done = done?;
                     risk()?;
                     part.confirm(t, changes, done);
                 }
@@ -976,7 +992,7 @@ fn history(seed: u64) -> Result<(), String> {
         browsers[i].on |= step > 10 * i;
         if std::env::var("TRACE").is_ok() {
             let b = &browsers[i];
-eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
+            eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
         }
     }
     net.0.borrow_mut().faults = false;
@@ -1048,6 +1064,26 @@ eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
         browsers[i].crash();
         settle(&mut browsers, &net, &mut dice)?;
         same(&browsers, "they differ after unreadable edits")?;
+    }
+    // Without the sync database a device joins again.
+    for older in [true, false] {
+        let i = dice.roll(browsers.len());
+        let mut db = Connection::open_in_memory().unwrap();
+        if older {
+            db = browsers[i].backup();
+            for _ in 0..3 {
+                net.0.borrow_mut().now += 1000;
+                let i = dice.roll(browsers.len());
+                browsers[i].edit(&mut dice, &mut n, now());
+            }
+            settle(&mut browsers, &net, &mut dice)?;
+        }
+        let wanted = browsers[i].view();
+        browsers[i].replace_database(db);
+        settle(&mut browsers, &net, &mut dice)?;
+        if let Some(d) = difference(&wanted, &same(&browsers, "they differ without the sync database")?, String::new()) {
+            return Err(format!("another sync database (older: {older}) changed something: {d}"));
+        }
     }
     recorded::history(seed);
     Ok(())

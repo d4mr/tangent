@@ -117,14 +117,14 @@ struct Staged {
 pub struct Bridge {
     device: String,
     staged: Staged,
-    /// The last number each type was told.
-    told: HashMap<(String, Type), i64>,
     /// How many changes the database had seen when a profile's bookmarks were last compared.
     compared: HashMap<String, i64>,
     /// What [`Bridge::take`] gave: profile, part and name, with the time and value of the record.
     given: HashMap<[String; 3], Contents>,
     /// The order that the browser was told.
     ordered: HashMap<String, Vec<String>>,
+    /// Types that went on from a stored number: that number, and which version each change names that was waiting in the browser.
+    resumed: HashMap<(String, Type), (i64, HashMap<String, i64>)>,
     /// What each entry of the last [`Bridge::updates`] replaced, for [`Bridge::refused`].
     replaced: HashMap<(String, Type), HashMap<String, Option<Known>>>,
 }
@@ -167,7 +167,7 @@ impl Bridge {
                called TEXT NOT NULL,   -- the ID in the browser, where `local` is only a hash of it
                tab TEXT,
                PRIMARY KEY(profile, part, local)) WITHOUT ROWID;
-             -- A type marker can advance while an unsent entry still names an earlier version.
+             -- What an entry was in each version that the browser's next change of it can name.
              CREATE TABLE IF NOT EXISTS app_bases(
                profile TEXT, part TEXT, local TEXT, version INTEGER, digest BLOB NOT NULL, time INTEGER NOT NULL,
                PRIMARY KEY(profile, part, local, version)) WITHOUT ROWID;
@@ -176,11 +176,13 @@ impl Bridge {
              -- Items that got another ID when they were joined. Moving a space copies them to another profile with the ID they have here.
              CREATE TABLE IF NOT EXISTS app_renamed(local TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_joined(profile TEXT, part TEXT, number INTEGER, PRIMARY KEY(profile, part)) WITHOUT ROWID;
+             -- The last number each type was told. If the browser has a higher one, this database isn't the one that gave it.
+             CREATE TABLE IF NOT EXISTS app_told(profile TEXT, part TEXT, number INTEGER NOT NULL, PRIMARY KEY(profile, part)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_order(part TEXT PRIMARY KEY, locals TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), told: HashMap::new(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), replaced: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), resumed: HashMap::new(), replaced: HashMap::new() };
         if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
             bridge.give_passed(engine)?;
         }
@@ -288,10 +290,10 @@ impl Bridge {
             }
         }
         engine.join_with(own, now, |tx, names| {
-            for (mine, key) in mine.iter().zip(names) {
+            for (mine, (key, time)) in mine.iter().zip(names) {
                 show(tx, &mine.profile, &mine.part, &mine.local, &key.name, Some(&mine.digest), number, &mine.called, mine.tab.as_deref())?;
                 if mine.version > 0 {
-                    remember(tx, &mine.profile, &mine.part, &mine.local, mine.version, &mine.digest, 0)?;
+                    remember(tx, &mine.profile, &mine.part, &mine.local, mine.version, &mine.digest, *time)?;
                 }
                 if mine.part == "item" && mine.called != key.name {
                     tx.execute("INSERT OR REPLACE INTO app_renamed VALUES (?, ?)", [&mine.called, &key.name])?;
@@ -310,20 +312,19 @@ impl Bridge {
     // ---- Types that Chromium's own sync code looks after ----
 
     /// Chromium starts a type. `stored` is the last number that it stored with its data. Returns whether it can go on from there. If not, it
-    /// must forget what it knows about syncing this type, take [`Bridge::first`] and then commit everything it has.
+    /// must forget what it knows about syncing this type, take [`Bridge::first`] and then commit everything it has. That's also so if this
+    /// database is older than the browser's data or new, because then it doesn't know what the browser has.
     pub fn start(&mut self, engine: &mut Engine, profile: &str, t: Type, stored: Option<i64>) -> Result<bool, Error> {
         let (part, place) = (t.kind(), (profile.to_string(), t));
-        if let Some(stored) = stored {
-            let latest: i64 = engine.db().query_row("SELECT number FROM app_number", [], |r| r.get(0))?;
-            if stored > latest {
-                return Err(Error::Broken("browser data is ahead of the sync database"));
-            }
+        let told = self.told(engine, profile, part)?;
+        if stored > told {
+            engine.read_everything()?; // what this database knows of the account is just as old
         }
         self.staged.chromium.remove(&place);
         // What it stored before joining was finished says nothing about what came out of that.
         let joined = self.join_number(engine, profile, part)?;
         let complete = !self.lacks_records(engine, profile, t)?;
-        let Some(stored) = stored.filter(|n| complete && joined.is_some_and(|j| j <= *n)) else {
+        let Some(stored) = stored.filter(|n| complete && Some(*n) <= told && joined.is_some_and(|j| j <= *n)) else {
             if let Some(shared) = self.shared(engine, "profile", profile)? {
                 engine.arrive_again(part, &shared)?;
                 let of = if t == Type::Bookmarks { "" } else { &shared };
@@ -339,14 +340,16 @@ impl Bridge {
             }
             engine.db().execute("DELETE FROM app_shown WHERE profile = ? AND part = ?", [profile, part])?;
             engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ?", [profile, part])?;
-            self.told.remove(&place);
+            engine.db().execute("DELETE FROM app_told WHERE profile = ? AND part = ?", [profile, part])?;
+            self.resumed.remove(&place);
             self.compared.remove(profile);
             self.staged.chromium.insert(place, BTreeMap::new());
             return Ok(false);
         };
-        self.told.insert(place, stored);
+        self.tell(engine, profile, part, stored)?;
+        self.resumed.insert(place, (stored, HashMap::new()));
         self.compared.remove(profile);
-        // No response newer than the marker survived the crash.
+        // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
         let here = params![profile, part, stored, GONE];
         // What it has stored needs no row, unless an earlier crash lost it and it hasn't been given again yet.
@@ -360,17 +363,27 @@ impl Bridge {
         Ok(true)
     }
 
-    /// The per-entry server versions stored with this marker, including entries with unsent changes.
-    /// Report only durable metadata, on load and after writes. A crash or lost answer leaves the previous version
-    /// on disk. Through this marker only the version on disk can still be named, even when an update was refused.
-    pub fn stored<'a>(&self, engine: &Engine, profile: &str, t: Type, marker: i64, versions: impl IntoIterator<Item = (&'a str, i64)>) -> Result<(), Error> {
+    /// Forgets the versions that no change can name any more. The browser stored everything up to this number, except that an entry with a change of
+    /// its own keeps the version it was changed in. All of those were just committed.
+    fn forget_bases(&self, engine: &Engine, profile: &str, t: Type, number: i64, named: &HashMap<String, i64>) -> Result<(), Error> {
+        let (part, waiting) = (t.kind(), json!(named.keys().collect::<Vec<_>>()).to_string());
         let tx = engine.db().unchecked_transaction()?;
-        for (hash, version) in versions {
+        for (hash, version) in named {
             tx.execute(
                 "DELETE FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version <= ? AND version <> ?",
-                params![profile, t.kind(), hash, marker, version],
+                params![profile, part, hash, number, version],
             )?;
         }
+        tx.execute(
+            "DELETE FROM app_shown WHERE profile = ? AND part = ? AND number <= ? AND digest = ? AND local NOT IN (SELECT value FROM json_each(?))",
+            params![profile, part, number, GONE, waiting],
+        )?;
+        tx.execute(
+            "DELETE FROM app_bases AS old WHERE profile = ?1 AND part = ?2 AND version <= ?3 AND
+             (version < (SELECT max(version) FROM app_bases WHERE profile = ?1 AND part = ?2 AND local = old.local AND version <= ?3)
+               OR NOT EXISTS (SELECT 1 FROM app_shown WHERE profile = ?1 AND part = ?2 AND local = old.local))",
+            params![profile, part, number],
+        )?;
         Ok(tx.commit()?)
     }
 
@@ -416,7 +429,7 @@ impl Bridge {
         folders.iter().map(|name| Entity { permanent: (*name).into(), version: 1, ..Entity::default() }).collect()
     }
 
-    /// Changes made in the browser. They're stored when this returns.
+    /// Changes made in the browser. They're stored when this returns. Before each [`Bridge::updates`], commit until there are none left.
     pub fn commit(&mut self, engine: &mut Engine, profile: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
         let number = self.next(engine)?;
         if !self.joined(engine, profile, t.kind())? {
@@ -430,6 +443,11 @@ impl Bridge {
                 }
             }
             return Ok(Committed { number, later: Vec::new() });
+        }
+        if let Some((_, named)) = self.resumed.get_mut(&(profile.to_string(), t)) {
+            for entity in &entities {
+                named.entry(entity.hash.clone()).or_insert(entity.version);
+            }
         }
         let Some(shared) = self.shared(engine, "profile", profile)? else {
             return Ok(Committed { number, later: entities.into_iter().map(|e| e.hash).collect() });
@@ -455,7 +473,7 @@ impl Bridge {
                 Vec::new()
             }
         };
-        self.told.insert((profile.into(), t), number);
+        self.tell(engine, profile, t.kind(), number)?;
         Ok(Committed { number, later })
     }
 
@@ -465,14 +483,15 @@ impl Bridge {
         if entity.version == 0 && t != Type::Visits && !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) {
             return Ok(()); // only snapshots have no base version
         }
-        let (before, mut time) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+        let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+        let mut time = replaces.unwrap_or(0);
         if entity.deleted {
             let Some(known) = known else { return Ok(()) };
             let key = Key::new(part, shared, &known.name);
             if entity.version == 0 {
                 self.delete(engine, key, now)?;
             } else {
-                time = engine.recorded(key, None, time, entity.time, now)?;
+                time = engine.recorded(key, None, replaces, entity.time, now)?;
                 remember(engine.db(), profile, part, &entity.hash, number, GONE, time)?;
             }
             // After a crash it may be there again.
@@ -500,7 +519,8 @@ impl Bridge {
             if entity.version == 0 {
                 engine.edit(key.clone(), fields, now)?;
             } else {
-                time = engine.recorded(key.clone(), Some(fields), time, entity.time, now)?;
+                let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
+                time = engine.recorded(key.clone(), Some(fields), replaces, edited, now)?;
             }
         }
         let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
@@ -523,17 +543,19 @@ impl Bridge {
         }
         let joined = self.join_number(engine, profile, part)?;
         let Some(shared) = self.shared(engine, "profile", profile)?.filter(|_| joined.is_some()) else { return Ok(Updates::default()) };
-        let mut updates = if t == Type::Bookmarks { self.update_items(engine, profile, &shared)? } else { self.update_others(engine, profile, &shared, t)? };
         let place = (profile.to_string(), t);
+        if let Some((number, named)) = self.resumed.remove(&place) {
+            self.forget_bases(engine, profile, t, number, &named)?;
+        }
+        let mut updates = if t == Type::Bookmarks { self.update_items(engine, profile, &shared)? } else { self.update_others(engine, profile, &shared, t)? };
         if updates.number.is_some() {
             self.replaced.insert(place, std::mem::take(&mut updates.replaced));
         }
         // After joining it's told a number even if nothing changes, or it would have to join again next time.
-        let told = self.told.entry((profile.into(), t)).or_insert(-1);
-        if updates.entities.is_empty() && Some(*told) >= joined {
+        if updates.entities.is_empty() && self.told(engine, profile, part)? >= joined {
             updates.number = None;
         } else if let Some(number) = updates.number {
-            *told = number;
+            self.tell(engine, profile, part, number)?;
         }
         Ok(updates)
     }
@@ -724,7 +746,8 @@ impl Bridge {
             let here = items::shown(&item.value, &item.parent, &item.position);
             let mut value = item.value;
             (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
-            let (before, mut time) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+            let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+            let mut time = replaces.unwrap_or(0);
             let mut edit = types::changed(&before, &here, &value);
             // For an item in a space or folder the profile only says where it belongs if that folder is gone.
             if edit.get("parent").is_some() && !parent.contains(':') {
@@ -740,7 +763,7 @@ impl Bridge {
                 if entity.version == 0 {
                     engine.edit(key.clone(), fields, now)?;
                 } else {
-                    time = engine.recorded(key.clone(), Some(fields), time, entity.time, now)?;
+                    time = engine.recorded(key.clone(), Some(fields), replaces, entity.time, now)?;
                 }
             }
             let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
@@ -760,8 +783,8 @@ impl Bridge {
                     if entity.version == 0 {
                         self.delete(engine, key, now)?;
                     } else {
-                        let (_, time) = base(engine.db(), profile, part, &entity, None)?;
-                        let time = engine.recorded(key, None, time, entity.time, now)?;
+                        let (_, replaces) = base(engine.db(), profile, part, &entity, None)?;
+                        let time = engine.recorded(key, None, replaces, entity.time, now)?;
                         remember(engine.db(), profile, part, &entity.hash, number, GONE, time)?;
                     }
                 }
@@ -1198,6 +1221,7 @@ impl Bridge {
         engine.db().execute("DELETE FROM app_shown WHERE profile = ?", [local])?;
         engine.db().execute("DELETE FROM app_joined WHERE profile = ?", [local])?;
         engine.db().execute("DELETE FROM app_bases WHERE profile = ?", [local])?;
+        engine.db().execute("DELETE FROM app_told WHERE profile = ?", [local])?;
         Ok(())
     }
 
@@ -1209,6 +1233,16 @@ impl Bridge {
 
     fn next(&self, engine: &Engine) -> Result<i64, Error> {
         Ok(engine.db().query_row("UPDATE app_number SET number = number + 1 RETURNING number", [], |r| r.get(0))?)
+    }
+
+    fn told(&self, engine: &Engine, profile: &str, part: &str) -> Result<Option<i64>, Error> {
+        let mut find = engine.db().prepare_cached("SELECT number FROM app_told WHERE profile = ? AND part = ?")?;
+        Ok(find.query_row([profile, part], |r| r.get(0)).optional()?)
+    }
+
+    fn tell(&self, engine: &Engine, profile: &str, part: &str, number: i64) -> Result<(), Error> {
+        engine.db().execute("INSERT OR REPLACE INTO app_told VALUES (?, ?, ?)", params![profile, part, number])?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)] // the columns
@@ -1240,20 +1274,21 @@ impl Bridge {
 }
 
 fn remember(db: &Connection, profile: &str, part: &str, local: &str, version: i64, digest: &[u8], time: i64) -> Result<(), Error> {
-    db.execute("INSERT INTO app_bases VALUES (?, ?, ?, ?, ?, ?)", params![profile, part, local, version, digest, time])?;
+    db.execute("INSERT OR REPLACE INTO app_bases VALUES (?, ?, ?, ?, ?, ?)", params![profile, part, local, version, digest, time])?;
     Ok(())
 }
 
-fn base(db: &Connection, profile: &str, part: &str, entity: &Entity, known: Option<&Known>) -> Result<(Vec<u8>, i64), Error> {
+/// What an entry was when the browser changed it, and the time of that record: 0 if there was none. `None`: nobody knows any more, because the
+/// browser's file came from a backup.
+fn base(db: &Connection, profile: &str, part: &str, entity: &Entity, known: Option<&Known>) -> Result<(Vec<u8>, Option<i64>), Error> {
     if entity.version == 0 || part == "visit" {
-        return Ok((known.and_then(|k| k.digest.clone()).unwrap_or_default(), 0));
+        return Ok((known.and_then(|k| k.digest.clone()).unwrap_or_default(), Some(0)));
     }
     if entity.version == -1 {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), Some(0)));
     }
     let mut find = db.prepare_cached("SELECT digest, time FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version = ?")?;
-    find.query_row(params![profile, part, entity.hash, entity.version], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
-        .ok_or(Error::Broken("the version the browser edited is missing"))
+    Ok(find.query_row(params![profile, part, entity.hash, entity.version], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default())
 }
 
 #[allow(clippy::too_many_arguments)] // the columns

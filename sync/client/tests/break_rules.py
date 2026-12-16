@@ -3,6 +3,7 @@
 `browsers` does that for what's between this crate and the browser.
 
     tests/break_rules.py [cookies|random|orders|history|decisions|live|browsers]
+    tests/break_rules.py "wins a tie"    only the rules with that in their name
 
 `sync/check.sh long` runs it. If a rule's code changed, change its line here too.
 """
@@ -41,12 +42,12 @@ COOKIES = [
 ENGINE = [
     ('an older recorded edit wins', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time == c.time'),
     ('a recorded edit wins a tie', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time < c.time'),
-    ('the recorder ignores the base time', 'engine.rs', '.max(base + 1)', '.max(1)'),
+    ('the recorder ignores the base time', 'engine.rs', '.max(base.unwrap_or(0) + 1)', '.max(1)'),
     ('a late confirmation hides a different record at the same time', 'engine.rs', 'self.receipt(&c).1 == *digest', 'true'),
     ('equal times: own wins', 'engine.rs', '{ gone } else { time > theirs.time }', '{ gone } else { time >= theirs.time }'),
     ('missing items are not sent again', 'engine.rs', 'if !whole.records.contains_key(&id) {\n                tx.execute', 'if false {\n                tx.execute'),
     ('a new master key makes everything here look changed', 'engine.rs', 'set(&tx, LOCAL_KEY, local.seal(&account, &self.session.master))?;', '_ = local;'),
-    ('joining stamps before comparing', 'engine.rs', 'if days(&key.kind) == 0 { 0 } else { (*time).max(1) }', 'now'),
+    ('joining stamps before comparing', 'engine.rs', 'tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;', ''),
     ('position saved without its items', 'engine.rs', 'set(&tx, "position", position as i64)?;\n        Ok', 'set(&tx, "position", position as i64 + 1)?;\n        Ok'),
     ('newer formats are ignored', 'engine.rs', 'tx.execute("INSERT OR IGNORE INTO newer VALUES (?)", [record.id.0])?;', ''),
     ('newer list kept after a full read', 'engine.rs', 'tx.execute("DELETE FROM newer", [])?;', ''),
@@ -59,7 +60,7 @@ ENGINE = [
     ('what cannot be read here is missing', 'engine.rs', 'set(&self.db, "read everything", true)?;\n        Err(Error::Unreadable)', 'Ok(Contents::deletion(Key::new(kind, "", ""), 1, None))'),
     ('an edit hides what arrived before it', 'engine.rs', '!new.deleted && (arrived || in_itself)', '!new.deleted && in_itself'),
     ('an older app overwrites a newer record', 'engine.rs', '"waiting AND id NOT IN (SELECT id FROM newer)"', '"waiting"'),
-    ('old local version wins over deletion after joining', 'engine.rs', 'let time = self.now.max(theirs.map_or(1, |t| t.time + 1));', 'let time = self.now.max(1);'),
+    ('old local version wins over deletion after joining', 'engine.rs', 'let time = mine.time.max(theirs.map_or(1, |t| t.time + 1));', 'let time = mine.time;'),
 ]
 
 ORDERS = [
@@ -94,8 +95,8 @@ HISTORY = [
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
     ("a deleted profile can be edited", "engine.rs", "            let now = self.corrected(now)?;\n            let new = self.version(key, now, how)?;\n            let tx = self.db.transaction()?;\n            lose(&tx, &self.session, &new, now)?;\n            return Ok(tx.commit()?);\n", ""),
     ("an edit in a deleted profile is dropped", "engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
-    ("what joins a deleted profile is dropped", "engine.rs", "if self.is_closed(key)? {\n                lost.push(mine);", "if self.is_closed(key)? {"),
-    ("what joining replaces is dropped", "engine.rs", "Some(_) if !copied(&key.kind) => lost.push(mine),", "Some(_) if !copied(&key.kind) => {}"),
+    ("what joins a deleted profile is dropped", "engine.rs", "if self.is_closed(&key)? {\n                lost.push(mine);", "if self.is_closed(&key)? {"),
+    ("what joining replaces is dropped", "engine.rs", "time = 0;\n                        lost.push(mine);", "time = 0;"),
     ("what a later full read replaces is dropped", "engine.rs", "Some(_) => lose(tx, &self.session, &mine, self.now),", "Some(_) => Ok(()),"),
     ("what was unsent in a deleted profile is dropped", "engine.rs", "                    lose(tx, &self.session, &mine, self.now)?;\n                }\n            }\n            self.deleted", "                    let _ = mine;\n                }\n            }\n            self.deleted"),
     ("a deleted profile comes back under its old ID", "engine.rs", "new.insert(key.clone(), new_id());", ""),
@@ -171,7 +172,13 @@ RECORDED = [
     ("a restarted processor forgets the deletion of an unconfirmed creation", PROCESSOR,
      "t == Type::Bookmarks && e.version == -1 && !e.bookmark_started",
      "e.version == -1 && !e.bookmark_started && e.requested == e.sent"),
-    ("a restored database can issue old numbers", BRIDGE, "if stored > latest {", "if false && stored > latest {"),
+    ("a restored database goes on with numbers it never gave", BRIDGE, "complete && Some(*n) <= told && joined", "complete && joined"),
+    ("a restored database compares with what it knew of the account", BRIDGE, "engine.read_everything()?; // what", "// what"),
+    ("an edit right after joining loses to what was joined", BRIDGE, "mine.version, &mine.digest, *time)?;", "mine.version, &mine.digest, 0 * *time)?;"),
+    ("what was joined gets the time of the next sync", "client/src/engine.rs", "let time = mine.time.max(", "let time = self.now.max("),
+    ("the time of a form is when it was written down", BRIDGE, ".filter(|_| t == Type::Forms)", ".filter(|_| false)"),
+    ("a failed commit is never offered again", PROCESSOR, "part.disconnect(t, false); // OnCommitFailed", "// OnCommitFailed"),
+    ("a change whose base is gone replaces the account's", "client/src/engine.rs", "guess && !c.deleted || ", "guess && false || "),
     ("confirmations may precede the media flush", "client/src/engine.rs", "PRAGMA fullfsync = ON;", ""),
     ("a future recorder time can win for days", "client/src/engine.rs", "edited.min(now)", "edited"),
     ("an old recording replaces a newer record", "client/src/engine.rs",
@@ -180,9 +187,9 @@ RECORDED = [
      "!wins(&new.key.kind, (new.deleted, time), c)", "time < c.time"),
     ("a lost edit is forgotten", "client/src/engine.rs",
      "if closed || old.as_ref().is_none_or(|c| c.value != new.value) {", "if false {"),
-    ("an advanced marker retires the base of an unsent edit", BRIDGE,
-     "params![profile, t.kind(), hash, marker, version]", "params![profile, t.kind(), hash, marker, marker]"),
-    ("every version stays forever", BRIDGE, "version <= ? AND version <> ?", "version <= ? AND version <> ? AND 0"),
+    ("an advanced marker retires the base of an unsent edit", BRIDGE, "named.entry(entity.hash.clone()).or_insert(entity.version);", ""),
+    ("every version stays forever", BRIDGE, "self.forget_bases(engine, profile, t, number, &named)?;", "let _ = (number, named);"),
+    ("what is gone stays forever", BRIDGE, "OR NOT EXISTS (SELECT 1 FROM app_shown", "OR 0 AND NOT EXISTS (SELECT 1 FROM app_shown"),
     ("a crash hides a recorded address edit", BRIDGE, "entity.version == 0 && t != Type::Visits && !entity.deleted", "t != Type::Visits && !entity.deleted"),
     ("a crash hides a recorded bookmark edit", BRIDGE, "entity.version == 0 && !entity.deleted && known", "!entity.deleted && known"),
 ]
@@ -229,7 +236,8 @@ def verdict(test, file, code, broken):
     place.write_text(source.replace(code, broken))
     if test == "decisions":
         command += ["--test", "choices"]
-    env = {**os.environ, "RUNS": "3000", "CARGO_TARGET_DIR": str(copy / "target")}
+    # Each rule of the recorder has a direct test, next to the histories.
+    env = {**os.environ, "RUNS": "300" if test == "recorded" else "3000", "CARGO_TARGET_DIR": str(copy / "target")}
     if test == "live":
         command += ["--", "--ignored"]
         env |= {"RUNS": "3", "SERVER": str(crate.parent / "server")}
@@ -250,23 +258,24 @@ def verdict(test, file, code, broken):
 
 def unbroken(test):
     """Nothing may fail by itself, or every rule would count as noticed."""
-    file, code = (RECORDED if test == "recorded" else GROUPS[test])[0][1:3]
+    file, code = GROUPS[test][0][1:3]
     return verdict(test, file, code, code)[1] == "NOBODY NOTICED"
 
 
 bad = 0
+GROUPS["recorded"] = RECORDED
+some = [a for a in sys.argv[1:] if a not in GROUPS]
+groups = [a for a in sys.argv[1:] if a in GROUPS] or GROUPS
+if "browsers" in groups:
+    groups = [*groups, "recorded"]
 for test, rules in GROUPS.items():
-    if sys.argv[1:] and test not in sys.argv[1:]:
+    rules = [r for r in rules if not some or any(text in r[0] for text in some)]
+    if test not in groups or not rules:
         continue
-    if test == "browsers":
-        if not unbroken("recorded"):
-            sys.exit("recorder histories fail without breaking anything")
-        rules = rules + RECORDED
     if not unbroken(test):
         sys.exit(f"{test} fails without breaking anything")
     for name, file, code, broken in rules:
-        suite = "recorded" if (name, file, code, broken) in RECORDED else test
-        good, why = verdict(suite, file, code, broken)
+        good, why = verdict(test, file, code, broken)
         bad += not good
         print(f"{'ok ' if good else 'BAD'} {name}: {why}", flush=True)
 scratch.cleanup()
