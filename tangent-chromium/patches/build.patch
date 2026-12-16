@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,61 @@ if (is_android) {
+@@ -1228,6 +1228,69 @@ if (is_android) {
    }
  }
  
@@ -95,10 +95,18 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/data_removal_mac.h",
 +        "//tangent/browser/sync/data_removal_mac.mm",
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
++        "//tangent/browser/sync/sync_connection_unittest.cc",
 +      ]
 +      deps += [
 +        "//chrome/common:constants",
++        "//components/os_crypt/async/browser:test_support",
++        "//components/password_manager/core/browser/password_store:password_store_impl",
++        "//components/sync/protocol",
 +        "//tangent/browser/webkit:content_engine_core",
++      ]
++      libs = [
++        "$root_out_dir/sync-test-rust/release/examples/libsync_test_support.a",
++        "sqlite3",
 +      ]
 +      frameworks = [ "AppKit.framework" ]
 +    }
