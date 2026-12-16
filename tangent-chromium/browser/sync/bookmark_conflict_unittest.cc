@@ -1,5 +1,8 @@
 // Copyright 2026 The Tangent Authors
 
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/path_service.h"
 #include "base/test/task_environment.h"
 #include "components/favicon/core/test/mock_favicon_service.h"
 #include "components/sync/base/server_defined_unique_tags.h"
@@ -8,12 +11,18 @@
 #include "components/sync_bookmarks/synced_bookmark_tracker_entity.h"
 #include "components/sync_bookmarks/test_bookmark_model_view.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/resource/resource_bundle.h"
 
 namespace sync_bookmarks {
 namespace {
 
 TEST(BookmarkConflict, PendingChangeKeepsItsBase) {
   base::test::TaskEnvironment tasks;
+  ui::ResourceBundle::InitSharedInstanceWithPakPath(
+      base::PathService::CheckedGet(base::DIR_EXE)
+          .AppendASCII("components_tests_resources.pak"));
+  base::ScopedClosureRunner cleanup(
+      base::BindOnce(&ui::ResourceBundle::CleanupSharedInstance));
   TestBookmarkModelView model;
   testing::NiceMock<favicon::MockFaviconService> icons;
   auto tracker = SyncedBookmarkTracker::CreateEmpty(sync_pb::DataTypeState());

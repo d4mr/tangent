@@ -3,6 +3,9 @@
 #include "tangent/browser/sync/sync_connection.h"
 
 #include <deque>
+#include "base/files/file_util.h"
+#include "base/test/bind.h"
+#include "components/sync/protocol/sync_entity.pb.h"
 
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -206,6 +209,87 @@ bool sync_test_has(const Account*, bool second, const char* password);
 constexpr char kProfile[] = "10000000-0000-4000-8000-000000000001";
 constexpr char kSecond[] = "10000000-0000-4000-8000-000000000002";
 
+// Pause at the public channel boundary, never inside a store transaction.
+// All requests and replies pass through unchanged except in the later test.
+class Observed final : public SyncChannel {
+ public:
+  explicit Observed(std::unique_ptr<SyncChannel> channel)
+      : channel_(std::move(channel)) {}
+
+  bool Listen(Receive receive) override {
+    receive_ = std::move(receive);
+    return channel_->Listen(
+        base::BindRepeating(&Observed::ReplyReceived, weak_.GetWeakPtr()));
+  }
+  bool Active() const override { return channel_->Active(); }
+
+  bool Send(Request request, int64_t marker, const Batch& data) override {
+    if (request == Request::kCommit) {
+      for (const auto& bytes : data) {
+        sync_pb::SyncEntity wire;
+        EXPECT_TRUE(wire.ParseFromString(bytes));
+        commits.push_back(wire);
+      }
+      if (on_commit) {
+        on_commit.Run();
+      }
+      if (defer) {
+        defer = false;
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(receive_, Reply::kCommitted,
+                                      commits.back().version() + 1,
+                                      Batch{commits.back().client_tag_hash()}));
+        return true;
+      }
+    }
+    if (request == Request::kUpdates) {
+      ++updates;
+    }
+    if (pause_request == request) {
+      pause_request.reset();
+      paused = base::BindOnce(&Observed::Forward, weak_.GetWeakPtr(), request,
+                              marker, data);
+      std::move(reached).Run();
+      return true;
+    }
+    return channel_->Send(request, marker, data);
+  }
+
+  void Forward(Request request, int64_t marker, Batch data) {
+    EXPECT_TRUE(channel_->Send(request, marker, data));
+  }
+
+  void ReplyReceived(Reply reply, int64_t number, Batch data) {
+    if (reply == Reply::kReady) {
+      ++signals;
+    }
+    if (pause_reply == reply) {
+      pause_reply.reset();
+      paused = base::BindOnce(receive_, reply, number, std::move(data));
+      std::move(reached).Run();
+      return;
+    }
+    receive_.Run(reply, number, std::move(data));
+  }
+
+  void Signal() { receive_.Run(Reply::kReady, 0, {}); }
+
+  std::vector<sync_pb::SyncEntity> commits;
+  int updates = 0;
+  int signals = 0;
+  bool defer = false;
+  base::RepeatingClosure on_commit;
+  std::optional<Request> pause_request;
+  std::optional<Reply> pause_reply;
+  base::OnceClosure reached;
+  base::OnceClosure paused;
+
+ private:
+  std::unique_ptr<SyncChannel> channel_;
+  Receive receive_;
+  base::WeakPtrFactory<Observed> weak_{this};
+};
+
 class Connected : public Recorder {
  protected:
   using Result = SyncConnection::Result;
@@ -219,15 +303,19 @@ class Connected : public Recorder {
   void TearDown() override { Stop(); }
 
   void Stop() {
+    observed = nullptr;
     connection.reset();
+    results.clear();
     tasks.RunUntilIdle();
   }
 
   void Start() {
     auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
                                        syncer::PASSWORDS);
+    auto trace = std::make_unique<Observed>(std::move(channel));
+    observed = trace.get();
     connection = std::make_unique<SyncConnection>(
-        Controller(), std::move(channel), "device",
+        Controller(), std::move(trace), "device",
         base::BindRepeating(&Connected::Reported, base::Unretained(this)));
     connection->Start();
   }
@@ -272,6 +360,7 @@ class Connected : public Recorder {
   std::unique_ptr<Account, decltype(&sync_test_drop)> account{nullptr,
                                                               sync_test_drop};
   std::unique_ptr<SyncConnection> connection;
+  raw_ptr<Observed> observed = nullptr;
   std::deque<Result> results;
   base::OnceClosure waiting;
 };
@@ -320,6 +409,147 @@ TEST_F(Connected, IncomingChanges) {
   Wait();
   EXPECT_TRUE(store->GetAllLogins()->empty());
   EXPECT_TRUE(Metadata()->GetAllMetadata().empty());
+}
+
+TEST_F(Connected, StopAndStartWithoutClosingStore) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  Stop();
+  Edit(u"offline");
+  Start();
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "offline"));
+  Stop();
+  ASSERT_TRUE(store->RemoveLogin(FROM_HERE, Login()).has_value());
+  Start();
+  Wait();
+  EXPECT_TRUE(sync_test_has(account.get(), false, nullptr));
+  EXPECT_TRUE(store->GetAllLogins()->empty());
+}
+
+TEST_F(Connected, EmptyLoginFileIsNotADeletion) {
+  Start();
+  Wait();
+  sync_test_remote(account.get(), "remote");
+  Wait();
+  Check(u"remote");
+  Stop();
+  database = nullptr;
+  store.reset();
+  ASSERT_TRUE(base::DeleteFile(dir.GetPath().AppendASCII("Login Data")));
+  Open();
+  Start();
+  Wait();
+  Check(u"remote");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "remote"));
+  EXPECT_TRUE(observed->commits.empty());
+}
+
+TEST_F(Connected, EmptySyncFileRejoins) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  Stop();
+  sync_test_remote(account.get(), "remote");
+  sync_test_restart(account.get(), true);
+  Start();
+  Wait();
+  ASSERT_EQ(observed->commits.size(), 1u);
+  EXPECT_EQ(observed->commits.front().version(), -1);
+  EXPECT_FALSE(store->GetAllLogins()->empty());
+}
+
+TEST_F(Connected, FailedEditIsOfferedAgainOnRustSignal) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  auto version = Metadata()->GetAllMetadata().begin()->second->server_version();
+  const int given = observed->updates;
+  const int signals = observed->signals;
+  observed->commits.clear();
+  std::vector<int64_t> sequences;
+  observed->on_commit = base::BindLambdaForTesting([&] {
+    auto batch = Metadata();
+    ASSERT_EQ(batch->GetAllMetadata().size(), 1u);
+    sequences.push_back(
+        batch->GetAllMetadata().begin()->second->sequence_number());
+  });
+  sync_test_fault(account.get(), true);
+  Edit(u"retry");
+  Wait(Result::kRetry);
+  sync_test_fault(account.get(), false);
+  EXPECT_EQ(observed->updates, given);
+  EXPECT_EQ(observed->commits.size(), 1u);
+  Wait();
+  EXPECT_GT(observed->signals, signals);
+  ASSERT_EQ(observed->commits.size(), 2u);
+  ASSERT_EQ(sequences.size(), 2u);
+  EXPECT_EQ(sequences[0], sequences[1]);
+  for (const auto& wire : observed->commits) {
+    EXPECT_EQ(wire.version(), version);
+  }
+  EXPECT_TRUE(sync_test_has(account.get(), false, "retry"));
+}
+
+TEST_F(Connected, DeferredChangeDoesNotLoop) {
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  Start();
+  Wait();
+  auto given = observed->updates;
+  observed->commits.clear();
+  observed->defer = true;
+  Edit(u"deferred");
+  Wait();
+  EXPECT_EQ(observed->commits.size(), 1u);
+  EXPECT_EQ(observed->updates, given + 1);
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  observed->Signal();
+  Wait();
+  EXPECT_EQ(observed->commits.size(), 2u);
+  EXPECT_TRUE(sync_test_has(account.get(), false, "deferred"));
+}
+
+TEST_F(Connected, CommitAnswerAfterAccountStop) {
+  Start();
+  Wait();
+  auto marker = Metadata()->GetDataTypeState().progress_marker().token();
+  observed->pause_reply = SyncChannel::Reply::kCommitted;
+  base::RunLoop loop;
+  observed->reached = loop.QuitClosure();
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  loop.Run();
+  auto late = std::move(observed->paused);
+  tangent_sync_stop(sync_test_port(account.get()));
+  std::move(late).Run();
+  Stop();
+  Reopen();
+  auto batch = Metadata();
+  EXPECT_EQ(batch->GetDataTypeState().progress_marker().token(), marker);
+  ASSERT_EQ(batch->GetAllMetadata().size(), 1u);
+  EXPECT_EQ(batch->GetAllMetadata().begin()->second->acked_sequence_number(),
+            0);
+}
+
+TEST_F(Connected, DeletionAfterLostCreationAnswer) {
+  Start();
+  Wait();
+  observed->pause_reply = SyncChannel::Reply::kCommitted;
+  base::RunLoop loop;
+  observed->reached = loop.QuitClosure();
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  loop.Run();
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+  Stop();
+  Reopen();
+  sync_test_restart(account.get(), false);
+  ASSERT_TRUE(store->RemoveLogin(FROM_HERE, Login()).has_value());
+  Start();
+  Wait();
+  ASSERT_EQ(observed->commits.size(), 1u);
+  EXPECT_TRUE(observed->commits.front().deleted());
+  EXPECT_TRUE(sync_test_has(account.get(), false, nullptr));
+  EXPECT_TRUE(store->GetAllLogins()->empty());
 }
 
 }  // namespace
