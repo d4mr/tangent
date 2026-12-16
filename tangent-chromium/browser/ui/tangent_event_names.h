@@ -119,9 +119,9 @@ inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
 inline constexpr std::string_view kSpaceProfileSet = "space_profile_set";
 inline constexpr std::string_view kSpaceRenamed = "space_renamed";
 inline constexpr std::string_view kSpaceReordered = "space_reordered";
-inline constexpr std::string_view kSpacesOverviewOpened = "spaces_overview_opened";
 inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
+inline constexpr std::string_view kSpacesOverviewOpened = "spaces_overview_opened";
 inline constexpr std::string_view kSplitClose = "split_close";
 inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSplitOpenUrl = "split_open_url";
@@ -257,8 +257,8 @@ inline constexpr std::array<std::string_view, 135> kAll = {
     kSpaceRenamed,
     kSpaceReordered,
     kSpaceSelected,
-    kSpacesOverviewOpened,
     kSpaceThemeChanged,
+    kSpacesOverviewOpened,
     kSplitClose,
     kSplitCreate,
     kSplitOpenUrl,

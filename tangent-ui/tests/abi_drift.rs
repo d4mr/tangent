@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xd9f6_2840_49ad_788c;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x8c47_69fd_37c1_3b43;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3312_d39b_6a6f_cd37;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xaa60_48eb_a93d_27f2;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x4626_7c76_246c_1178;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xff13_ecdc_0840_34bf;
 
@@ -737,10 +737,10 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSpaceInfo
     assert_layout!(SpaceInfo {
-        size: 64, align: 8,
+        size: 72, align: 8,
         offsets: {
             id: 0, name: 16, icon: 24, profile_id: 32,
-            seed_colors: 40, grain: 52, appearance: 56, translucency: 60,
+            seed_colors: 40, grain: 52, appearance: 56, translucency: 60, host_bound: 64,
         }
     });
 

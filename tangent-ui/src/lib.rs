@@ -523,9 +523,10 @@ pub struct SpaceInfo {
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
-    pub host_bound: u8,
     /// The one Glass strength, 0..=1.
     pub translucency: f32,
+    /// Whether this space has a bound tab host.
+    pub host_bound: u8,
 }
 
 /// One pane's placement, in window space (logical px), mirrored by
@@ -4130,8 +4131,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xd9f6_2840_49ad_788c,
-    0x8c47_69fd_37c1_3b43,
+    0x3312_d39b_6a6f_cd37,
+    0xaa60_48eb_a93d_27f2,
     0x4626_7c76_246c_1178,
     0xff13_ecdc_0840_34bf,
 ];
@@ -5117,8 +5118,8 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 seed_colors,
                 grain,
                 appearance,
-                host_bound,
                 translucency,
+                host_bound,
             });
             abi_struct!(SavedTabInfo {
                 id,
