@@ -37,6 +37,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 // manager must never itself request authentication or reveal a login.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SavedDataManagersOpenLockedInTheirOwnWindow) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_TRUE(AddBoundSpace(space));
+  SelectSpace(space);
   auto* controller = view_->SavedDataForTesting();
   ASSERT_TRUE(controller);
   auto open = [&](const std::string& category) {
@@ -373,6 +376,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncWaitsForLocalAddressReadback) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_TRUE(AddBoundSpace(space));
+  SelectSpace(space);
   auto* profile = browser()->GetProfile();
   NSString* home =
       base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
@@ -419,8 +425,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return controller->status_for_testing() != "saving";
   }));
-  ASSERT_EQ(controller->status_for_testing(), "ready");
   EXPECT_TRUE([addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10003"]);
+  ASSERT_EQ(controller->status_for_testing(), "ready");
 
   change(NSNull.null);
   ASSERT_TRUE(base::test::RunUntil([&] {

@@ -329,6 +329,7 @@ void TangentSavedDataController::SaveAddress(std::string_view payload) {
   Entry next =
       current ? *current : Entry(autofill::AddressCountryCode(*country));
   bool populated = false;
+  std::vector<std::u16string> street;
   for (auto [key, type] : kContactFields) {
     const auto* text = contact->FindString(key);
     if (!text || text->size() > 1024 ||
@@ -337,11 +338,29 @@ void TangentSavedDataController::SaveAddress(std::string_view payload) {
     auto value = base::UTF8ToUTF16(*text);
     if (type != autofill::ADDRESS_HOME_COUNTRY && !value.empty())
       populated = true;
+    if (type == autofill::ADDRESS_HOME_LINE1 ||
+        type == autofill::ADDRESS_HOME_LINE2) {
+      if (!value.empty())
+        street.push_back(value);
+      continue;
+    }
     if (next.GetRawInfo(type) != value)
-      next.SetRawInfo(type, value);
+      next.SetRawInfoWithVerificationStatus(
+          type, value, autofill::VerificationStatus::kUserVerified);
   }
-  if (!populated || !next.FinalizeAfterImport())
+  if (!populated)
     return Publish("conflict");
+  const auto third = next.GetRawInfo(autofill::ADDRESS_HOME_LINE3);
+  if (!third.empty())
+    street.push_back(third);
+  const auto lines = base::JoinString(street, u"\n");
+  if (lines != next.GetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS))
+    next.SetRawInfoWithVerificationStatus(
+        autofill::ADDRESS_HOME_STREET_ADDRESS, lines,
+        autofill::VerificationStatus::kUserVerified);
+  // Follow Chromium's address editor. Incomplete structured subfields are
+  // allowed. Only the owner's readback confirms an edit.
+  next.FinalizeAfterImport();
   if (current && *current == next)
     return Open("addresses");
   Publish("saving");
