@@ -6,6 +6,7 @@
 
 `sync/check.sh long` runs it. If a rule's code changed, change its line here too.
 """
+import filecmp
 import os
 import pathlib
 import shutil
@@ -154,13 +155,19 @@ copy = crate / "target" / "broken"
 PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
 
 
+def update(source, target):
+    """With a new time when it differs, or Cargo keeps the last rule's broken crate for the next rule."""
+    if not os.path.exists(target) or not filecmp.cmp(source, target, shallow=False):
+        shutil.copyfile(source, target)
+
+
 def duplicate(source, target):
     target.mkdir(parents=True, exist_ok=True)
     for part in (source / name for name in PARTS):
         if part.is_dir():
-            shutil.copytree(part, target / part.name, dirs_exist_ok=True)
+            shutil.copytree(part, target / part.name, copy_function=update, dirs_exist_ok=True)
         elif part.exists():
-            shutil.copy(part, target / part.name)
+            update(part, target / part.name)
 
 
 def verdict(test, file, code, broken):
@@ -187,8 +194,6 @@ def verdict(test, file, code, broken):
         result = subprocess.run(command, cwd=where, env=env, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return True, "it never finishes"
-    finally:
-        place.write_text(source)  # with a new time, or Cargo keeps the broken crate for the next rule
     output = (result.stdout + result.stderr).splitlines()
     if any("could not compile" in line for line in output):
         return False, "doesn't compile"
