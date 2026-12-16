@@ -144,7 +144,9 @@ export function records(value: unknown): SyncRecord[] {
   if (!Array.isArray(value) || value.length === 0) throw badRequest("records must be a list with something in it.");
   const seen = new Set<string>();
   return value.map((entry) => {
-    const { id, days, format, sealed } = fields(entry, "A record");
+    // New clients carry the format inside the ciphertext. Keep the v1
+    // envelope readable by clients which still require its original field.
+    const { id, days, format = 1, sealed } = fields(entry, "A record");
     const record = {
       id: bytes(id, 16, "id"),
       days: whole(days, 0, 65_535, "days"),

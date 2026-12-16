@@ -444,6 +444,13 @@ describe("the account", () => {
 });
 
 describe("records", () => {
+  test("a sealed format round-trips through the v1 envelope", async () => {
+    const account = await client.signUp();
+    const { format: _, ...sealed } = record();
+    ok(await account.upload(0, [sealed]));
+    assert.deepEqual(ok(await account.download()).uploads[0].records, [{ ...sealed, format: 1 }]);
+  });
+
   test("come back as they were, with their number and time", async () => {
     const account = await client.signUp();
     const first = [record(), record(300, { days: 90, format: 7 })];
