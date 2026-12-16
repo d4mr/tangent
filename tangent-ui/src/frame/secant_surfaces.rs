@@ -1298,7 +1298,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             SurfaceFacts::PasswordSave(PasswordSave {
                 title: "Save password?".into(),
                 origin: "x.com".into(),
-                username: Some("earth_ish".into()),
+                username: Some("sample.user".into()),
                 federation: None,
                 actions: vec![sample_button(1, "Save", true), sample_button(3, "Not now", false), sample_button(2, "Never", false)],
             }),
@@ -1319,7 +1319,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 origin: "https://staging.example.com".into(),
                 proxy: false,
                 not_private: true,
-                saved: Some(SavedCredential { key: 1, username: "sam".into() }),
+                saved: Some(SavedCredential { key: 1, username: "sample-user".into() }),
             }),
         ),
         card(
@@ -1387,7 +1387,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             SurfaceFacts::PasswordSave(PasswordSave {
                 title: "Update password?".into(),
                 origin: "github.com".into(),
-                username: Some("sam".into()),
+                username: Some("sample-user".into()),
                 federation: None,
                 actions: vec![sample_button(1, "Update password", true), sample_button(2, "Not now", false)],
             }),
@@ -1433,6 +1433,44 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 false,
                 ChooserAdapter::Off(AdapterNote { message: "Turn on Bluetooth to allow pairing.".into(), link: "Open Bluetooth settings".into() }),
             )),
+        ),
+        card(
+            "HTTP Auth · Proxy",
+            SurfaceFacts::HttpAuth(HttpAuth { origin: "http://proxy.example.test:3128".into(), proxy: true, not_private: true, saved: None }),
+        ),
+        card(
+            "Password Save · Federated",
+            SurfaceFacts::PasswordSave(PasswordSave {
+                title: "Save sign-in?".into(),
+                origin: "example.com".into(),
+                username: Some("sample.user".into()),
+                federation: Some("accounts.example.net".into()),
+                actions: vec![sample_button(1, "Save", true), sample_button(2, "Never", false)],
+            }),
+        ),
+        card(
+            "Extension Install · Installing",
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                phase: crate::surfaces::InstallPhase::Installing,
+                name: "Sample Reader".into(),
+                title: "Adding “Sample Reader”".into(),
+                permissions: Vec::new(),
+                accept_label: None,
+                abort_label: "Cancel".into(),
+                icon_png: None,
+            }),
+        ),
+        card(
+            "Extension Install · Failed",
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                phase: crate::surfaces::InstallPhase::Failed,
+                name: "Sample Reader".into(),
+                title: "Couldn’t add “Sample Reader”".into(),
+                permissions: Vec::new(),
+                accept_label: None,
+                abort_label: "Close".into(),
+                icon_png: None,
+            }),
         ),
     ]
 }
@@ -1586,6 +1624,7 @@ fn sample_height(sample: &Sample, facts: &PromptFacts) -> f32 {
         Sample::Card(surface) => match &surface.facts {
             SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(surface.id) => 36.0,
             SurfaceFacts::Permission(prompt) => 150.0 + 34.0 * prompt.requests.len() as f32,
+            SurfaceFacts::ExtensionInstall(prompt) if prompt.phase != crate::surfaces::InstallPhase::Prompt => 110.0,
             SurfaceFacts::ExtensionInstall(prompt) => 150.0 + 40.0 * prompt.permissions.len() as f32,
             SurfaceFacts::DeviceChooser(chooser) => 170.0 + 34.0 * chooser.options.len().min(6) as f32,
             SurfaceFacts::HttpAuth(auth) => 180.0 + if auth.saved.is_some() { 48.0 } else { 0.0 } + if auth.not_private { 40.0 } else { 0.0 },
@@ -1614,16 +1653,29 @@ fn page_rim(dark: bool) -> Gradient {
 /// nothing reaches `host`.
 #[cfg(test)]
 pub(crate) fn preview_gallery(cx: &mut Cx, host: &Rc<Host>, rect: [f32; 4]) -> El {
-    preview_gallery_in_pane(cx, host, rect, false)
+    let facts = super::secant_catalog::CatalogFacts::capture(&crate::theme::Theme::default_dark());
+    preview_gallery_in_pane(cx, host, rect, false, &facts)
 }
 
 /// [`preview_gallery`] in a pane: under a split's bar (`has_top_bar`) the
 /// bar has the pane's top edge and moves the window, and the gallery keeps
 /// only its lower corners and no drag strip of its own.
-pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32; 4], has_top_bar: bool) -> El {
+///
+/// After the prompt cards come the catalog's sections
+/// ([`super::secant_catalog`]): the account sheet's states and the window
+/// notices, whose presses go no further than this page either. The
+/// window's own `_host` is never handed to them.
+pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32; 4], has_top_bar: bool, catalog: &super::secant_catalog::CatalogFacts) -> El {
     cx.scope("surfaces-gallery", |cx| {
         let craft = Craft::of(cx.theme());
         let state = cx.state("samples", Gallery::new);
+        let sandbox = cx.state("sandbox", super::secant_catalog::Sandbox::default).get(cx).0;
+        // What a sandboxed element last asked, kept until a sample or a
+        // sheet answers after it.
+        let sandbox_said = cx.state("sandbox-said", || Rc::new(std::cell::RefCell::new(None::<String>))).get(cx);
+        if let Some(words) = sandbox.take_requests().iter().filter_map(super::secant_catalog::describe).next_back() {
+            *sandbox_said.borrow_mut() = Some(words);
+        }
         let gallery = state.get(cx);
         let wire = Wire::Gallery(state);
         let [x, y, width, height] = rect;
@@ -1657,10 +1709,55 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
             .gap(GALLERY_GAP)
             .align(Align::Start)
             .children(columns.into_iter().map(|(_, cells)| column().width(card_width).gap(GALLERY_GAP).children(cells)));
+        let heading = |title: &str, note: &str, width: f32| {
+            column()
+                .width(width)
+                .gap(4.0)
+                .padding_sides([2.0, 0.0, 0.0, 4.0])
+                .child(text(title.to_string()).font_size(17.0).weight(640.0).letter_spacing(-0.2).ink(Ink::Primary))
+                .child(text(note.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Faint).wrap())
+        };
+
+        // The catalog's sections, each in as many columns of its own width
+        // as the page holds.
+        let say: super::secant_catalog::Say = {
+            let sandbox_said = sandbox_said.clone();
+            Rc::new(move |act: &mut Act, words: String| {
+                *sandbox_said.borrow_mut() = None;
+                state.update(act, |gallery| gallery.said = Some(words));
+            })
+        };
+        let sections = super::secant_catalog::sections(cx, catalog, &sandbox, &say).into_iter().map(|section| {
+            let across = (((room + GALLERY_GAP) / (section.width + GALLERY_GAP)).floor() as usize).clamp(1, 3);
+            let width = across as f32 * section.width + (across - 1) as f32 * GALLERY_GAP;
+            let mut columns: Vec<(f32, Vec<El>)> = (0..across).map(|_| (0.0, Vec::new())).collect();
+            for cell in section.cells {
+                let shortest = columns.iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).map_or(0, |(index, _)| index);
+                columns[shortest].0 += cell.height;
+                columns[shortest].1.push(
+                    column()
+                        .gap(9.0)
+                        .child(text(cell.name).font_size(11.5).weight(600.0).letter_spacing(0.2).ink(Ink::Quiet).padding_sides([2.0, 0.0, 0.0, 0.0]))
+                        .child(cell.element),
+                );
+            }
+            column()
+                .key(section.key)
+                .width(width)
+                .gap(16.0)
+                .child(heading(section.title, section.note, width))
+                .child(row().gap(GALLERY_GAP).align(Align::Start).children(columns.into_iter().map(|(_, cells)| column().width(section.width).gap(GALLERY_GAP).children(cells))))
+        });
+        let body = column()
+            .gap(44.0)
+            .align(Align::Center)
+            .child(column().width(measure).gap(16.0).child(heading("Prompt cards", "Chromium's prompts as Tangent draws them over a page.", measure)).child(grid))
+            .children(sections);
 
         // What the last press would have asked of the host, said in a pill:
         // a sample answers nothing, and this is where that shows.
-        let said = gallery.said.as_ref().map(|said| {
+        let said = sandbox_said.borrow().clone().or_else(|| gallery.said.clone());
+        let said = said.as_ref().map(|said| {
             recessed(row().key("surfaces-gallery-said").height(24.0).padding_xy(10.0, 0.0).gap(6.0).radius(12.0).align(Align::Center), &craft)
                 .child(text("Last answer").font_size(11.0).ink(Ink::Faint))
                 .child(text(said.clone()).font_size(11.0).weight(550.0).ink(Ink::Primary))
@@ -1680,13 +1777,13 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
                         .min_width(0.0)
                         .gap(5.0)
                         .child(text("Surfaces").font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
-                        .child(text("Every prompt card Tangent draws, live in this space's theme. Presses stay on this page.").font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                        .child(text("Every prompt card, account sheet and notice Tangent draws, with sample data only. Presses stay on this page.").font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
                 )
                 .children(said),
             );
         // With no toolbar over it, the header's bare room moves the window too.
         let header = if has_top_bar { header } else { header.window_drag() };
-        let scroll = column().key(GALLERY_SCROLL).fill_width().grow().align(Align::Center).padding_sides([gutter, 6.0, gutter, 48.0]).scroll().child(grid);
+        let scroll = column().key(GALLERY_SCROLL).fill_width().grow().align(Align::Center).padding_sides([gutter, 6.0, gutter, 48.0]).scroll().child(body);
 
         let radius = super::secant_settings::PANEL_RADIUS;
         let radii = if has_top_bar { [0.0, 0.0, radius, radius] } else { [radius; 4] };

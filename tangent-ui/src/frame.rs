@@ -74,6 +74,7 @@ mod pasteboard;
 pub(crate) mod secant_about;
 #[cfg(test)]
 mod secant_account;
+mod secant_catalog;
 pub(crate) mod secant_command_bar;
 pub(crate) mod secant_dev;
 pub(crate) mod secant_devtools_divider;

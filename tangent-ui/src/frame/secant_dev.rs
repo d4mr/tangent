@@ -49,7 +49,8 @@ pub(crate) enum DevAction {
     ToggleSavedSectionCollapsed,
     /// Pulse the top-of-frame loading indicator on/off to inspect animations.
     ToggleLoadingPreview,
-    /// Launch Tangent's live 12-card prompt surface gallery (`tangent://surfaces`).
+    /// Launch Tangent's surface gallery (`tangent://surfaces`): prompt cards,
+    /// Tangent Account and sync sheets, and window notices, on sample data.
     OpenSurfacesGallery,
     /// Open `tangent://settings`.
     OpenSettings,

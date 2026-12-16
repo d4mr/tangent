@@ -130,7 +130,7 @@ pub(crate) struct OverlayPaint {
     /// Native `tangent://dev` UI Lab page, while open.
     pub dev: Option<super::secant_dev::DevModel>,
     /// Live `tangent://surfaces` preview gallery pane `(rect, has_top_bar)`.
-    pub surfaces_gallery: Option<([f32; 4], bool)>,
+    pub surfaces_gallery: Option<([f32; 4], bool, super::secant_catalog::CatalogFacts)>,
     /// Top-gutter loading indicator in frameless Sidebar URL Bar mode
     /// `(island_left, island_width, loading)` so loading stays at the top of
     /// the frame even when the URL bar lives in the sidebar.
@@ -245,11 +245,14 @@ impl OverlayPaint {
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
         let extensions_pane = (!hide_native_pages).then(|| state.tangent_extensions_pane()).flatten();
         let dev_pane = (!hide_native_pages).then(|| state.tangent_dev_pane()).flatten();
-        let surfaces_gallery = (!hide_native_pages).then(|| state.tangent_surfaces_pane()).flatten();
+        let surfaces_gallery = (!hide_native_pages)
+            .then(|| state.tangent_surfaces_pane())
+            .flatten()
+            .map(|(rect, has_top_bar)| (rect, has_top_bar, super::secant_catalog::CatalogFacts::capture(theme)));
         let hide_top_bar_for_native = settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || extensions_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || dev_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
-            || surfaces_gallery.is_some_and(|(_, has_top_bar)| !has_top_bar);
+            || surfaces_gallery.as_ref().is_some_and(|(_, has_top_bar, _)| !has_top_bar);
         let has_top_bar = state.has_top_bar();
         let top_bar = (!state.fullscreen && !hide_top_bar_for_native && has_top_bar).then(|| TopBarModel::capture(state, facts));
         let sidebar_bar = (!state.fullscreen && !has_top_bar).then(|| TopBarModel::capture(state, facts));
@@ -593,8 +596,8 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
                 super::secant_dev::element(cx, dev, &host.0)
             }));
         }
-        if let Some((rect, has_top_bar)) = overlay.surfaces_gallery {
-            root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, rect, has_top_bar));
+        if let Some((rect, has_top_bar, catalog)) = &overlay.surfaces_gallery {
+            root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, *rect, *has_top_bar, catalog));
         }
     }
     if let Some(scrim) = &overlay.scrim {
