@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tangent_sync::{Choice, Device, Engine, Session, crypto::Master, wire::Bytes};
+use tangent_sync::{Choice, Contents, Device, Engine, Session, crypto::Master, wire::Bytes};
 
 use crate::catalog::Catalog;
 use crate::common::{Dice, Net, sync};
@@ -415,7 +415,10 @@ impl Browser {
                     }
                 }
                 "profile" if value.is_null() => {
-                    files.remove_profile(dice, id);
+                    // Something in it that sync hasn't seen yet comes first.
+                    if ["bookmarks", "addresses"].iter().all(|part| before[part][id] == now[part][id]) {
+                        files.remove_profile(dice, id);
+                    }
                     return true;
                 }
                 "space" if value.is_null() => {
@@ -474,7 +477,7 @@ impl Browser {
     fn edit(&mut self, dice: &mut Dice, n: &mut usize, deleted: &mut BTreeSet<String>) -> String {
         *n += 1;
         let files = &mut self.files;
-        let before = files.items();
+        let (before, seen) = (files.items(), files.seen());
         let profile = files.profiles[dice.roll(files.profiles.len())].0.clone();
         let space = files.spaces[dice.roll(files.spaces.len())].clone();
         let did = match dice.roll(18) {
@@ -543,7 +546,7 @@ impl Browser {
                     _ => BAR.into(),
                 };
                 let split = |m: &Marks, id: &str| m.get(id).is_some_and(|n| !n["meta"]["tangent.split.layout"].is_null());
-                let items: Vec<String> = marks.nodes.iter().filter(|n| !marks.container(&n.0) && !split(marks, n.1["parent"].as_str().unwrap())).map(|n| n.0.clone()).collect();
+                let items: Vec<String> = marks.nodes.iter().filter(|n| seen.contains(&n.0) && !split(marks, n.1["parent"].as_str().unwrap())).map(|n| n.0.clone()).collect();
                 let folders: Vec<String> = items.iter().filter(|i| marks.get(i).unwrap()["url"].is_null() && !split(marks, i)).cloned().collect();
                 let parent = if !folders.is_empty() && dice.chance(40.0) { folders[dice.roll(folders.len())].clone() } else { top };
                 let id = new_id(dice);
@@ -727,11 +730,15 @@ fn check(browsers: &[Browser], known: &BTreeSet<String>, deleted: &BTreeSet<Stri
         }
     }
     let items = browsers[0].files.items();
-    // A deleted profile or space takes along what other devices had added by then.
+    // A deleted profile or space takes along what other devices had added by then. An address that the account didn't have can be brought back.
     let gone = |kind| browsers[0].engine.as_ref().unwrap().list_with_deletions(kind, "").unwrap().into_iter().filter(|r| r.deleted);
     let when: BTreeSet<i64> = gone("profile").chain(gone("space")).map(|r| r.time).collect();
     let along: BTreeSet<String> = gone("item").filter(|r| when.contains(&r.time)).map(|r| r.key.name).collect();
-    let along = |i: &String| along.contains(i) || i.starts_with("address ") && gone("profile").next().is_some();
+    let addresses = |all: Vec<Contents>| all.into_iter().filter(|r| r.key.kind == "address").map(|r| format!("address {}", r.key.name));
+    let engines = || browsers.iter().map(|b| b.engine.as_ref().unwrap());
+    let account = gone("profile").flat_map(|p| addresses(browsers[0].engine.as_ref().unwrap().list_with_deletions("address", &p.key.name).unwrap()));
+    let along: BTreeSet<String> = along.into_iter().chain(account).chain(engines().flat_map(|e| addresses(e.lost_edits().unwrap()))).collect();
+    let along = |i: &String| along.contains(i);
     if let Some(lost) = known.difference(&items).find(|i| !deleted.contains(*i) && !along(i)) {
         return Err(format!("{lost} is lost"));
     }
@@ -762,6 +769,82 @@ fn files_that_come_up_empty_are_filled_again() {
 }
 
 /// It gets again what it may have lost, because the number in its file is older. What the person deletes before that stays deleted.
+/// Brings back all that other devices replaced, as the account window does.
+fn bring_back(b: &mut Browser, now: i64) -> usize {
+    b.restart(); // it's kept for longer than the app runs
+    let engine = b.engine.as_mut().unwrap();
+    let lost: Vec<_> = engine.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
+    engine.put_back(lost, now).unwrap().len()
+}
+
+#[test]
+fn what_was_added_to_a_profile_deleted_elsewhere_can_be_brought_back() {
+    // Once before sync has seen it, once while the answer that removes the profile is on its way, and once after it was sent.
+    for when in 0..3 {
+        let (mut dice, net) = (Dice(41 + when), Net::new(1, 41));
+        let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+        all[0].files.add_profile(&new_id(&mut dice), "Work");
+        settle(&mut all, &net, &mut dice).unwrap();
+        let work = |b: &Browser| b.files.profiles.iter().find(|p| p.1["title"] == "Work").unwrap().0.clone();
+        let (there, here) = (work(&all[0]), work(&all[1]));
+        all[0].files.remove_profile(&mut dice, &there);
+        settle(&mut all[..1], &net, &mut dice).unwrap();
+
+        let (person, link) = (new_id(&mut dice), new_id(&mut dice));
+        let add = |b: &mut Browser| {
+            b.files.books.get_mut(&here).unwrap().rows.insert(person.clone(), complete(json!({"name":"Offline","country":"US"})));
+            b.files.marks.get_mut(&here).unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Offline","url":"https://offline.test/","meta":{}})));
+        };
+        let b = &mut all[1];
+        if when == 1 {
+            for _ in 0..9 {
+                let gives = |b: &Browser| b.flight.as_ref().is_some_and(|f| f.1["actions"].to_string().contains(&format!("\"id\":\"{here}\",\"part\":\"profile\"")));
+                net.0.borrow_mut().now += 1000;
+                sync(b.engine.as_mut().unwrap(), &net, &|| net.0.borrow().now).unwrap();
+                b.ask(net.0.borrow().now);
+                if gives(b) {
+                    break;
+                }
+                b.apply(&mut dice);
+            }
+            assert!(b.flight.is_some(), "it was about to be removed");
+        }
+        add(b);
+        if when == 2 {
+            b.ask(net.0.borrow().now);
+        }
+        settle(&mut all, &net, &mut dice).unwrap();
+        assert!(!all[1].files.marks.contains_key(&here), "{when}");
+        assert!(all.iter().all(|b| b.files.items().contains(&link)), "{when}: bookmarks move to another profile");
+        assert!(!all[1].files.items().contains(&format!("address {person}")));
+        let now = net.0.borrow().now;
+        assert_eq!(bring_back(&mut all[1], now), 1, "{when}");
+        settle(&mut all, &net, &mut dice).unwrap();
+        for b in &all {
+            assert!(b.files.books.values().any(|book| book.rows.values().any(|v| v["name"] == "Offline")), "{when}: {}", b.name);
+        }
+    }
+}
+
+#[test]
+fn what_the_account_replaced_at_the_first_sign_in_can_be_brought_back() {
+    let (mut dice, net) = (Dice(51), Net::new(1, 51));
+    let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+    all[1].files.profiles[0].1["title"] = json!("My own name");
+    all[1].files.spaces[0].1["icon"] = json!("y");
+    settle(&mut all[..1], &net, &mut dice).unwrap();
+    settle(&mut all, &net, &mut dice).unwrap();
+    assert_eq!(all[1].files.profiles[0].1["title"], "Home");
+    assert_eq!(all[1].files.spaces[0].1["icon"], "x");
+    let now = net.0.borrow().now;
+    assert_eq!(bring_back(&mut all[1], now), 2);
+    settle(&mut all, &net, &mut dice).unwrap();
+    for b in &all {
+        assert_eq!(b.files.profiles[0].1["title"], "My own name");
+        assert_eq!(b.files.spaces[0].1["icon"], "y");
+    }
+}
+
 #[test]
 fn what_is_deleted_right_after_a_crash_stays_deleted() {
     let (mut dice, net) = (Dice(7), Net::new(1, 7));

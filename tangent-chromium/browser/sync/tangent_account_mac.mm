@@ -344,6 +344,16 @@ class SyncProfiles : public ProfileManagerObserver {
         owner.cookies->Apply(profile, model, effects[id]);
     }
   }
+  // Profiles with passwords or cards that sync hasn't seen yet.
+  NSSet* Unseen() {
+    NSMutableSet* profiles = [NSMutableSet set];
+    for (const auto& [path, owner] : stores_) {
+      if ((owner.passwords && !owner.passwords->Seen()) ||
+          (owner.payments && !owner.payments->Seen()))
+        [profiles addObject:SysUTF8ToNSString(path.BaseName().value())];
+    }
+    return profiles;
+  }
   void SignedIn(Profile* profile, const GURL& url) {
     auto it = stores_.find(profile->GetPath());
     if (it != stores_.end() && it->second.cookies)
@@ -642,7 +652,6 @@ class AccountNetworkObserver final
 
 - (void)authenticate:(NSString*)operation
                email:(NSString*)email
-            password:(NSString*)password
               proofs:(NSDictionary*)proofs {
   if (_phase != Phase::kIdle)
     return;
@@ -851,7 +860,7 @@ class AccountNetworkObserver final
         message = @"Connected. Save your choices in Passwords, payments and cookies to sync those items.";
       [self updateStatus:message];
       self->_profiles.ApplyStores(owner, effects);
-      Apply(facts, result);
+      Apply(facts, result, self->_profiles.Unseen());
       [self schedule];
     });
   });
@@ -996,7 +1005,7 @@ NSDictionary* SnapshotForTesting() {
 
 void ApplyForTesting(NSDictionary* before, NSDictionary* result) {
   CHECK_IS_TEST();
-  Apply(before, result);
+  Apply(before, result, nil);
 }
 
 void Start(uint8_t service) {

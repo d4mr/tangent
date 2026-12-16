@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::account::Session;
 use crate::engine::{Engine, page};
-use crate::record::{Contents, FORMAT, Key, days};
+use crate::record::{Contents, FORMAT, Key, lasts};
 use crate::wire::{Error, Transport};
 
 const MONTH: i64 = 30 * 86_400_000;
@@ -82,8 +82,7 @@ impl Engine {
         if moment < history.since {
             return Err(Error::Broken("the account doesn't go back that far"));
         }
-        // Nobody goes back to the name that a device had.
-        let counts = |key: &Key| days(&key.kind) == 0 && key.kind != "device" && self.choice().wants(key);
+        let counts = |key: &Key| lasts(&key.kind) && self.choice().wants(key);
         let mut then: BTreeMap<&Key, Option<&Value>> = BTreeMap::new();
         for (_, version) in history.versions.iter().filter(|(at, c)| *at <= moment && counts(&c.key)) {
             then.insert(&version.key, version.value.as_ref());

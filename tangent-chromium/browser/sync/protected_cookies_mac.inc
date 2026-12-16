@@ -264,8 +264,7 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
         removing_.insert(key);
         jar->DeleteCanonicalCookie(
             c, base::BindOnce(&AccountCookies::Deleted, weak_.GetWeakPtr(),
-                              std::move(key))
-                   .Then(step));
+                              std::move(key), step));
       }
       for (auto& [url, cookie] : writes) {
         jar->SetCanonicalCookie(
@@ -283,11 +282,13 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   static Identity CookieIdentity(const Cookie& cookie) {
     return {cookie.Domain(), cookie.Path(), cookie.Name()};
   }
-  bool Deleted(Identity key, bool success) {
+  void Deleted(Identity key,
+               const base::RepeatingCallback<void(bool)>& step,
+               bool success) {
     if (!success)
       removing_.erase(key);
     dirty_ = true;
-    return success;
+    step.Run(success);
   }
   void Done(NSDictionary* change, std::vector<bool> steps) {
     if (std::ranges::all_of(steps, std::identity()))

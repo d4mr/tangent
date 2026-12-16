@@ -53,6 +53,11 @@ pub fn days(kind: &str) -> u16 {
     }
 }
 
+/// Whether an earlier version of it can be brought back (5.4, 5.7). Nobody goes back to the name that a device had.
+pub fn lasts(kind: &str) -> bool {
+    days(kind) == 0 && kind != "device"
+}
+
 /// Once deleted, these never come back (5.3).
 pub fn stays_deleted(kind: &str) -> bool {
     matches!(kind, "profile" | "space")

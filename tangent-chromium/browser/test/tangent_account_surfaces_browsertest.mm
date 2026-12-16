@@ -277,6 +277,45 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncSeesAProfileBeforeItIsRemoved) {
+  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<ProfileResult> created;
+  CreateProfileWithId(u"Work", id, created.GetCallback());
+  ASSERT_TRUE(created.Get().has_value());
+  auto* work = created.Get().value();
+  const auto path = work->GetPath();
+  NSString* key = base::SysUTF8ToNSString(id);
+  auto snapshot = [&] { return account::SnapshotForTesting(); };
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    NSDictionary* now = snapshot();
+    return now[@"bookmarks"][key] && now[@"addresses"][key];
+  }));
+  NSDictionary* remove = @{
+    @"actions" :
+        @[ @{@"part" : @"profile", @"id" : key, @"value" : NSNull.null} ]
+  };
+  // Another device deleted it, and this one just got an address in it.
+  NSDictionary* before = snapshot();
+  autofill::AutofillProfile person(autofill::AddressCountryCode("US"));
+  person.SetRawInfo(autofill::NAME_FULL, u"Offline Person");
+  person.FinalizeAfterImport();
+  auto& book = autofill::PersonalDataManagerFactory::GetForBrowserContext(work)
+                   ->address_data_manager();
+  book.AddProfile(person);
+  account::ApplyForTesting(before, remove);
+  EXPECT_FALSE(ProfileDeletionPending(path)) << "It's still being stored";
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return [snapshot()[@"addresses"][key][@"rows"] count] == 1u;
+  }));
+  account::ApplyForTesting(before, remove);
+  EXPECT_FALSE(ProfileDeletionPending(path)) << "Sync hasn't seen it";
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    account::ApplyForTesting(snapshot(), remove);
+    return ProfileDeletionPending(path);
+  }));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncSiteSettingsStayInTheOwningRegularProfile) {
   auto* home = browser()->GetProfile();
   NSString* key = base::SysUTF8ToNSString(home->GetPath().BaseName().value());

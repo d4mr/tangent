@@ -210,6 +210,11 @@ fn two() -> ([Engine; 2], Net) {
     (macs, net)
 }
 
+fn reopened(e: Engine) -> Engine {
+    let (session, choice) = (e.session().clone(), e.choice().clone());
+    Engine::open(e.close(), session, choice).unwrap()
+}
+
 #[test]
 fn what_was_added_to_a_deleted_profile_can_be_kept() {
     let ([mut a, mut b], net) = two();
@@ -219,15 +224,52 @@ fn what_was_added_to_a_deleted_profile_can_be_kept() {
     b.edit(password("gone"), json!({"password": "x"}), now + 1).unwrap();
     sync(&mut b, &net);
     assert!(b.list("password", "gone").unwrap().is_empty());
+    assert_eq!(b.lost_edits().unwrap()[0].value, Some(json!({"password": "x"})));
+    // The browser didn't know yet, or still had it open.
     b.edit(password("gone"), json!({"password": "y"}), now + 2).unwrap();
+    b.edit(password("gone"), json!({"password": "y"}), now + 3).unwrap();
+    b.join(vec![(Key::new("password", "gone", "other"), json!({"password": "z"}), 0)], now + 4).unwrap();
     assert!(b.get(&password("gone")).unwrap().unwrap().deleted, "nothing new gets into it");
+    let mut b = reopened(b);
 
     let lost: Vec<_> = b.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
-    assert_eq!(lost, [(password("gone"), Some(json!({"password": "x"})))]);
-    assert_eq!(b.put_back(lost, now + 3).unwrap(), [password("first")]);
+    let other = |profile: &str| Key::new("password", profile, "other");
+    assert_eq!(lost, [(password("gone"), Some(json!({"password": "y"}))), (other("gone"), Some(json!({"password": "z"})))]);
+    assert_eq!(b.put_back(lost, now + 5).unwrap(), [password("first"), other("first")]);
     assert!(b.lost_edits().unwrap().is_empty());
     [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
-    assert_eq!(a.get(&password("first")).unwrap().unwrap().value, Some(json!({"password": "x"})));
+    assert_eq!(a.get(&password("first")).unwrap().unwrap().value, Some(json!({"password": "y"})));
+    assert_eq!(a.get(&other("first")).unwrap().unwrap().value, Some(json!({"password": "z"})));
+}
+
+#[test]
+fn what_joining_replaced_can_be_kept() {
+    // Once with the account's version here before this device joins, and once after.
+    for first in [true, false] {
+        let ([mut a, mut b], net) = two();
+        let now = net.0.borrow().now;
+        let (space, item) = (Key::new("space", "", "s"), |name: &str| Key::new("item", "", name));
+        let icon = |icon: &str| json!({"title": "S", "profile": "first", "icon": icon});
+        let bookmark = |title: &str, order: &str| json!({"type": "bookmark", "title": title, "url": "u", "parent": "bar", "profile": "first", "order": order});
+        a.edit(space.clone(), icon("x"), now).unwrap();
+        a.edit(item("moved"), bookmark("moved", "a"), now).unwrap();
+        a.edit(item("named"), bookmark("theirs", "a"), now).unwrap();
+        sync(&mut a, &net);
+        if first {
+            sync(&mut b, &net);
+        }
+        b.join(vec![(space.clone(), icon("y"), 0), (item("moved"), bookmark("moved", "b"), 0), (item("named"), bookmark("mine", "a"), 0)], now).unwrap();
+        sync(&mut b, &net);
+        assert_eq!(b.get(&space).unwrap().unwrap().value, Some(icon("x")));
+        let mut b = reopened(b);
+        let mut lost: Vec<_> = b.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
+        lost.sort_by_key(|(key, _)| key.name.clone());
+        assert_eq!(lost, [(item("named"), Some(bookmark("mine", "a"))), (space.clone(), Some(icon("y")))], "{first}");
+        b.put_back(lost, now + 1).unwrap();
+        [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
+        assert_eq!(a.get(&space).unwrap().unwrap().value, Some(icon("y")));
+        assert_eq!(a.get(&item("named")).unwrap().unwrap().value, Some(bookmark("mine", "a")));
+    }
 }
 
 #[test]

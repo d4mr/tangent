@@ -14,7 +14,7 @@ use crate::account::Session;
 use crate::cookies;
 use crate::crypto::Master;
 use crate::join;
-use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, new_id, stays_deleted};
+use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, lasts, new_id, stays_deleted};
 use crate::wire::{Blob, Bytes, Error, Page, Record, Transport, Upload, call};
 
 const DAY: i64 = 86_400_000;
@@ -104,7 +104,7 @@ impl Engine {
              CREATE INDEX IF NOT EXISTS is_waiting ON items(time, id) WHERE waiting;
              CREATE INDEX IF NOT EXISTS is_fresh ON items(profile, kind) WHERE fresh;
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS lost(id BLOB NOT NULL, sealed BLOB NOT NULL, at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
              -- What [`crate::Jar`] remembers about each site.
              CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL,
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
@@ -210,8 +210,16 @@ impl Engine {
     }
 
     fn change(&mut self, key: Key, now: i64, how: impl FnOnce(Option<&Contents>) -> Change) -> Result<(), Error> {
-        if !self.can_write(&key)? {
-            return Ok(()); // if it was deleted, the browser will learn about that
+        if !self.choice.wants(&key) {
+            return Ok(());
+        }
+        if self.is_closed(&key)? {
+            // The browser hasn't learned yet that another device deleted this.
+            let now = self.corrected(now)?;
+            let new = self.version(key, now, how)?;
+            let tx = self.db.transaction()?;
+            lose(&tx, &self.session, &new, now)?;
+            return Ok(tx.commit()?);
         }
         let old = self.get(&key)?.filter(|c| !c.deleted);
         let new = self.version(key, self.corrected(now)?, how)?;
@@ -336,18 +344,27 @@ impl Engine {
         }
         let account = self.select("NOT gone OR kind IN ('profile', 'space')", [])?;
         let own = join::rename(own, &account);
-        let mut new = Vec::new();
-        for (key, value, time) in &own {
-            // Where the account has a version, that wins. Only of a password or card this device's own is kept as well.
-            let copied = matches!(key.kind.as_str(), "password" | "card");
-            if self.can_write(key)? && self.get(key)?.is_none_or(|c| c.deleted || copied && c.value.as_ref() != Some(value)) {
-                let time = if days(&key.kind) == 0 { 0 } else { (*time).max(1) };
-                new.push(Contents::new(key.clone(), time, value.clone()));
+        let (mut new, mut lost) = (Vec::new(), Vec::new());
+        for (key, value, time) in own.iter().filter(|o| self.choice.wants(&o.0)) {
+            let mine = Contents::new(key.clone(), if days(&key.kind) == 0 { 0 } else { (*time).max(1) }, value.clone());
+            if self.is_closed(key)? {
+                lost.push(mine);
+                continue;
+            }
+            // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
+            match self.get(key)?.filter(|c| !c.deleted) {
+                Some(theirs) if !differs(&mine, &theirs) => {}
+                Some(_) if !copied(&key.kind) => lost.push(mine),
+                _ => new.push(mine),
             }
         }
+        let now = self.corrected(now)?;
         let tx = self.db.transaction()?;
         for c in &new {
             put(&tx, &self.session, c, c.time != 0, false)?;
+        }
+        for c in &lost {
+            lose(&tx, &self.session, c, now)?;
         }
         // The next full read compares them with the account.
         set(&tx, "read everything", true)?;
@@ -422,16 +439,18 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    /// Edits made here that lost against a later one before they were ever sent (5.4), from the last 30 days. Without those that the item has
-    /// again by now.
+    /// What was only here and didn't make it into the account (5.4, 5.5), from the last 30 days: edits that lost before they were ever sent, or that
+    /// were made in a profile another device had deleted, and what the account's version replaced when this device joined. Without those that the
+    /// item has again by now.
     pub fn lost_edits(&self) -> Result<Vec<Contents>, Error> {
         let mut rows = self.db.prepare("SELECT id, sealed FROM lost ORDER BY at")?;
         let rows = rows.query_map([], |r| Ok((Bytes(r.get(0)?), r.get::<_, Vec<u8>>(1)?)))?;
         let mut lost = Vec::new();
         for row in rows {
             let (id, sealed) = row?;
-            let Some(edit) = ["item", "visit", "cookie"].into_iter().find_map(|kind| open(&self.session, &id, kind, sealed.clone())) else { continue };
-            if self.get(&edit.key)?.is_none_or(|c| c.value != edit.value) {
+            if let Some(edit) = open(&self.session, &id, "item", sealed)
+                && self.get(&edit.key)?.is_none_or(|c| c.value != edit.value)
+            {
                 lost.push(edit);
             }
         }
@@ -826,11 +845,8 @@ impl Engine {
             let mut rows = tx.prepare(&format!("SELECT id, sealed, {kind} FROM {table}"))?;
             let rows: Vec<([u8; 16], Vec<u8>, String)> = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
             for (id, sealed, kind) in rows {
-                let opened = [days(&kind), 0, 90, 400].into_iter().find_map(|days| {
-                    let record = Record { id: Bytes(id), days, sealed: Blob(sealed.clone()) };
-                    Contents::open(&record, &account, &old).ok()
-                });
-                let Some(new) = opened.map(|c| c.seal(&account, &self.session.master)) else {
+                let record = Record { id: Bytes(id), days: days(&kind), sealed: Blob(sealed.clone()) };
+                let Some(new) = Contents::open(&record, &account, &old).ok().map(|c| c.seal(&account, &self.session.master)) else {
                     continue; // the full read drops it
                 };
                 tx.execute(&format!("UPDATE {table} SET id = ?, sealed = ? WHERE id = ? AND sealed = ?"), params![new.id.0, new.sealed.0, id, sealed])?;
@@ -910,7 +926,7 @@ impl Engine {
 }
 
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database.
-const LAYOUT: i64 = 1;
+const LAYOUT: i64 = 2;
 
 /// A database of another version of the app, older or newer, becomes that of a device that has just signed in. The account has what it had, and the
 /// browser offers its own data again (5.5). Once people use this, an update also has to bring along what wasn't sent yet.
@@ -987,7 +1003,9 @@ impl Taker {
                 return Ok(());
             }
             Some(m) if m.waiting => {
-                tx.execute("INSERT INTO lost VALUES (?, ?, ?)", params![record.id.0, m.sealed, self.now])?;
+                if let Some(mine) = open(&self.session, &record.id, &theirs.key.kind, m.sealed.clone()) {
+                    lose(tx, &self.session, &mine, self.now)?;
+                }
             }
             _ => {}
         }
@@ -995,8 +1013,13 @@ impl Taker {
             return put(tx, &self.session, &gone_with_profile(&theirs), !theirs.deleted, false);
         }
         if theirs.deleted && theirs.key.kind == "profile" {
-            let unsent = "INSERT INTO lost SELECT id, sealed, ? FROM items WHERE profile = ? AND NOT gone AND (waiting OR time = 0)";
-            tx.execute(unsent, params![self.now, theirs.key.name])?;
+            let mut unsent = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone AND (waiting OR time = 0)")?;
+            let unsent = unsent.query_map([&theirs.key.name], |r| Ok((Bytes(r.get(0)?), r.get::<_, String>(1)?, r.get(2)?)))?;
+            for (id, kind, sealed) in unsent.collect::<Result<Vec<_>, _>>()? {
+                if let Some(mine) = open(&self.session, &id, &kind, sealed) {
+                    lose(tx, &self.session, &mine, self.now)?;
+                }
+            }
             self.deleted_profiles.insert(theirs.key.name.clone());
         }
         if record.days != days(&theirs.key.kind) {
@@ -1020,11 +1043,9 @@ impl Taker {
                 // What others had in a folder that they deleted, and that is back now, is in it again.
                 put(tx, &self.session, &Contents { time, ..mine }, true, fresh || theirs.is_some())
             }
-            Some(value) if Some(value) == mine.value.as_ref() => Ok(()),
-            Some(_) if matches!(mine.key.kind.as_str(), "password" | "card") => {
-                put(tx, &self.session, &Contents { time, ..join::copy(mine) }, true, true)
-            }
-            Some(_) => Ok(()),
+            Some(_) if !theirs.is_some_and(|t| differs(&mine, t)) => Ok(()),
+            Some(_) if copied(&mine.key.kind) => put(tx, &self.session, &Contents { time, ..join::copy(mine) }, true, true),
+            Some(_) => lose(tx, &self.session, &mine, self.now),
         }
     }
 
@@ -1034,6 +1055,33 @@ impl Taker {
         }
         Contents::open(record, &self.session.account.0, &self.session.master).ok()
     }
+}
+
+/// Whether joining makes a second one of it, instead of keeping the device's own as a lost edit (5.5).
+fn copied(kind: &str) -> bool {
+    matches!(kind, "password" | "card")
+}
+
+/// Whether a person would see another value. Where it's in a list is nothing to keep.
+fn differs(mine: &Contents, theirs: &Contents) -> bool {
+    let shown = |c: &Contents| {
+        let mut value = c.value.clone();
+        if let Some(Value::Object(fields)) = &mut value && matches!(c.key.kind.as_str(), "item" | "space" | "profile") {
+            fields.remove("order");
+        }
+        value
+    };
+    shown(mine) != shown(theirs)
+}
+
+/// Keeps what would be lost otherwise (5.4), the latest of each item. Never what ends by itself, like what can't come back from the account either.
+fn lose(tx: &Transaction, session: &Session, c: &Contents, now: i64) -> Result<(), Error> {
+    if c.deleted || !lasts(&c.key.kind) {
+        return Ok(());
+    }
+    let record = c.seal(&session.account.0, &session.master);
+    tx.execute("INSERT OR REPLACE INTO lost VALUES (?, ?, ?)", params![record.id.0, record.sealed.0, now])?;
+    Ok(())
 }
 
 /// Whether this device's version of an item wins against one from the account (5.3).

@@ -190,15 +190,13 @@ impl Past {
             }
             "replaced" => {
                 self.found = with_engine(live, patience, |engine| {
-                    let mut found: Vec<Difference> = vec![];
-                    for edit in engine.lost_edits()? {
-                        let now = engine.get(&edit.key)?.and_then(|c| c.value);
-                        // Only the last one of each.
-                        found.retain(|d| d.key != edit.key);
-                        found.push(Difference { key: edit.key, then: edit.value, now });
-                    }
-                    found.retain(|d| d.then.is_some());
-                    Ok(found)
+                    let edits = engine.lost_edits()?.into_iter();
+                    edits
+                        .map(|edit| {
+                            let now = engine.get(&edit.key)?.and_then(|c| c.value);
+                            Ok(Difference { key: edit.key, then: edit.value, now })
+                        })
+                        .collect()
                 })?;
                 Ok(self.summary())
             }

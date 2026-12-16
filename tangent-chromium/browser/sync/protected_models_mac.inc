@@ -80,6 +80,9 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
     };
   }
 
+  // Whether sync has seen everything that's in the store now.
+  bool Seen() const { return !store_ || (!dirty_ && !reading_ && !ready_); }
+
   void Apply(NSDictionary* model, NSDictionary* reply) {
     NSDictionary* before = model[@"password"];
     if ([reply[@"refresh"][@"password"] boolValue])
@@ -215,6 +218,11 @@ class AccountPayments final : public Payments::Observer {
   bool Ready() const {
     return owner_ && owner_->IsAutofillPaymentMethodsEnabled() &&
            !owner_->HasPendingPaymentQueries();
+  }
+
+  bool Seen() const {
+    return !owner_ || !owner_->IsAutofillPaymentMethodsEnabled() ||
+           (Ready() && !dirty_);
   }
 
   void Read(NSMutableDictionary* model) {

@@ -46,6 +46,14 @@ class SyncAddresses final : public base::SupportsUserData::Data,
     }
     return self;
   }
+  // Whether there may be addresses or cards that aren't here yet.
+  static bool Loading(Profile* profile) {
+    auto* manager =
+        autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+    return manager &&
+           (!manager->IsDataLoaded() ||
+            manager->address_data_manager().IsAwaitingPendingAddressChanges());
+  }
   explicit SyncAddresses(AddressBook& book) : book_(book.GetWeakPtr()) {
     book_->AddObserver(this);
   }

@@ -34,7 +34,7 @@ COOKIES = [
 ENGINE = [
     ('equal times: own wins', 'engine.rs', '{ gone } else { time > theirs.time }', '{ gone } else { time >= theirs.time }'),
     ('missing items are not sent again', 'engine.rs', 'if !whole.records.contains_key(&id) {\n                tx.execute', 'if false {\n                tx.execute'),
-    ('joining stamps before comparing', 'engine.rs', 'let time = if days(&key.kind) == 0 { 0 } else { (*time).max(1) };', 'let time = now;'),
+    ('joining stamps before comparing', 'engine.rs', 'if days(&key.kind) == 0 { 0 } else { (*time).max(1) }', 'now'),
     ('position saved without its items', 'engine.rs', 'set(&tx, "position", position as i64)?;\n        Ok', 'set(&tx, "position", position as i64 + 1)?;\n        Ok'),
     ('newer formats are ignored', 'engine.rs', 'tx.execute("INSERT OR IGNORE INTO newer VALUES (?)", [record.id.0])?;', ''),
     ('newer list kept after a full read', 'engine.rs', 'tx.execute("DELETE FROM newer", [])?;', ''),
@@ -78,7 +78,12 @@ HISTORY = [
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
     ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
-    ("a deleted profile can be edited", "engine.rs", "return Ok(()); // if it was deleted, the browser will learn about that", ""),
+    ("a deleted profile can be edited", "engine.rs", "            let now = self.corrected(now)?;\n            let new = self.version(key, now, how)?;\n            let tx = self.db.transaction()?;\n            lose(&tx, &self.session, &new, now)?;\n            return Ok(tx.commit()?);\n", ""),
+    ("an edit in a deleted profile is dropped", "engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
+    ("what joins a deleted profile is dropped", "engine.rs", "if self.is_closed(key)? {\n                lost.push(mine);", "if self.is_closed(key)? {"),
+    ("what joining replaces is dropped", "engine.rs", "Some(_) if !copied(&key.kind) => lost.push(mine),", "Some(_) if !copied(&key.kind) => {}"),
+    ("what a later full read replaces is dropped", "engine.rs", "Some(_) => lose(tx, &self.session, &mine, self.now),", "Some(_) => Ok(()),"),
+    ("what was unsent in a deleted profile is dropped", "engine.rs", "                    lose(tx, &self.session, &mine, self.now)?;\n                }\n            }\n            self.deleted", "                    let _ = mine;\n                }\n            }\n            self.deleted"),
     ("a deleted profile comes back under its old ID", "engine.rs", "new.insert(key.clone(), new_id());", ""),
     ("what's in a space doesn't follow it when it comes back", "engine.rs", 'value["parent"] = json!(format!("space:{id}"));', "let _ = id;"),
     ("joining brings a deleted profile back", "join.rs", "profiles.insert(key.name.clone(), new_id());", ""),
@@ -123,6 +128,7 @@ BROWSERS = [
     ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
     ("a cookie that the site renewed at once is set back", NATIVE, "Jar::new(p.engine, p.shared).applied(&change)?;", "let _ = change;"),
     ("a password deleted right after it arrived comes back", NATIVE, "let alias = receipt(p, local)?.map(|(_, alias)| alias).unwrap_or_default();", "let Some((_, alias)) = receipt(p, local)? else { continue };"),
+    ("an address in a profile deleted elsewhere is dropped", "client/src/engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
     ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
 ]
 

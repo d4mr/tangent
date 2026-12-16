@@ -3,9 +3,12 @@
 #define TANGENT_BROWSER_SYNC_PROTECTED_STORES_MAC_H_
 
 #import <Foundation/Foundation.h>
+#include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
+#include "base/barrier_callback.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"

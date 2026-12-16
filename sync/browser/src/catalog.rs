@@ -199,7 +199,7 @@ impl Catalog {
                     let id = given.local.as_deref().unwrap_or(&given.name);
                     let last = part == "space" && spaces.len() == 1;
                     if find(part, id).is_some() && !last {
-                        gone.push(json!({"part":part,"id":id,"value":null}));
+                        gone.push((part, id.to_string()));
                     } else if !last || steps.is_empty() {
                         // It's gone. Or it's the only space here, and there
                         // is always one, so it goes on as a new one.
@@ -365,7 +365,13 @@ impl Catalog {
         // Last, because the person may keep a space with open tabs for now, and
         // nothing else waits for that. Profiles go after their spaces.
         actions.extend(steps);
-        actions.extend(gone.into_iter().rev());
+        // The browser removes a profile only once everything in it has been
+        // offered here, where what another device didn't know of is kept.
+        for (part, id) in gone.into_iter().rev() {
+            if part == "space" || !joining.contains(&id.as_str()) {
+                actions.push(json!({"part":part,"id":id,"value":null}));
+            }
+        }
         let order = bridge.order(engine, "space")?;
         Ok(
             json!({"actions":actions,"order":order,"deferred":deferred,"joining":!joining.is_empty(),"observedBookmarks":observed,"observedForms":observed_forms,"observedRemovals":true}),

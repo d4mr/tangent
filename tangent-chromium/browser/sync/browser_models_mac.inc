@@ -233,8 +233,9 @@ void SpaceDeletedElsewhere(NSString* key, NSString* title) {
 
 // Everything checks for itself that the person hasn't changed it since the
 // snapshot. If they have, their change is sent next. Spaces and profiles change
-// one step at a time, and come after everything else.
-void Apply(NSDictionary* before, NSDictionary* result) {
+// one step at a time, and come after everything else. The passwords or cards of
+// `unseen` profiles have changes that sync doesn't know of.
+void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
   auto* manager = Manager();
   if (!manager)
     return;
@@ -275,6 +276,19 @@ void Apply(NSDictionary* before, NSDictionary* result) {
     return;
   const bool same_catalog = Same(before[@"profile"], now[@"profile"]) &&
                             Same(before[@"space"], now[@"space"]);
+  // Another device deleted this profile without knowing what was only here. The
+  // engine keeps that for the person, so it has to see it first.
+  auto seen = [&](NSString* key, Profile* profile) {
+    if ([unseen containsObject:key] || SyncAddresses::Loading(profile) ||
+        !before[@"bookmarks"][key])
+      return false;
+    for (NSString* part in
+         @[ @"bookmarks", @"addresses", @"extras", @"prefs" ]) {
+      if (!Same(before[part][key], now[part][key]))
+        return false;
+    }
+    return true;
+  };
   for (NSDictionary* action in result[@"actions"]) {
     NSString* part = action[@"part"];
     NSString* key = action[@"id"];
@@ -366,7 +380,8 @@ void Apply(NSDictionary* before, NSDictionary* result) {
           if ([pair[0] isEqual:key])
             SpaceDeletedElsewhere(key, pair[1][@"title"]);
         }
-      } else if ([part isEqual:@"profile"] && participant(key) &&
+      } else if (auto* profile = participant(key);
+                 profile && [part isEqual:@"profile"] && seen(key, profile) &&
                  VisibleProfiles(manager).size() > 1) {
         // Its spaces were moved first, and any other still goes to the first
         // profile (SpaceRegistry::DivertProfileDeletion).

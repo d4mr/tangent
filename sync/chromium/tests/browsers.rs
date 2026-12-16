@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tangent_sync::crypto::Master;
 use tangent_sync::tree::between;
 use tangent_sync::wire::Bytes;
-use tangent_sync::{Choice, Device, Engine, Error, Key, Session};
+use tangent_sync::{Choice, Device, Engine, Error, Key, Progress, Session};
 use tangent_sync_chromium::position::{from_order, read as read_position, to_order, write as write_position};
 use tangent_sync_chromium::types::{to_micros, to_ms};
 use tangent_sync_chromium::{Bridge, Entity, Message, Type};
@@ -827,7 +827,11 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             if round < 12 && std::env::var("TRACE").is_ok() {
                 eprintln!("settle {round} {}", b.trace());
             }
-            b.engine.as_mut().unwrap().sync(net, &now).map_err(|e| format!("{e:?}"))?;
+            let engine = b.engine.as_mut().unwrap();
+            // They did mean to delete all that.
+            while let Progress::AskAboutDeletes(question) = engine.sync(net, &now).map_err(|e| format!("{e:?}"))? {
+                engine.confirm_deletes(question);
+            }
             b.store();
         }
         net.0.borrow_mut().now += 1000;

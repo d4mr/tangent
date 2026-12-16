@@ -15,6 +15,7 @@
 
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -1657,15 +1658,55 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   EXPECT_TRUE(Until([&] { return !Space(kOffice); }))
       << base::SysNSStringToUTF8(Says());
   Same("other space deleted");
+  auto has = [&](Profile* profile) {
+    const auto all = Data(profile).address_data_manager().GetProfiles();
+    return Passwords(profile).contains("offline") &&
+           std::ranges::contains(
+               all, u"Offline Person", [](const auto* entry) {
+                 return entry->GetRawInfo(autofill::NAME_FULL);
+               });
+  };
   if (a()) {
     auto* manager = g_browser_process->profile_manager();
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
         manager->user_data_dir().AppendASCII(kWork), base::DoNothing(),
         ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  } else {
+    // The deletion arrives while this thread can't look. What's added before it
+    // does has to survive, although the account never had it.
+    base::PlatformThread::Sleep(base::Seconds(12));
+    auto* work = g_browser_process->profile_manager()->GetProfileByPath(
+        g_browser_process->profile_manager()->user_data_dir().AppendASCII(
+            kWork));
+    ASSERT_TRUE(work);
+    autofill::AutofillProfile person(autofill::AddressCountryCode("US"));
+    person.SetRawInfo(autofill::NAME_FULL, u"Offline Person");
+    person.FinalizeAfterImport();
+    Data(work).address_data_manager().AddProfile(person);
+    Logins::Store(work)->AddLogin(Login("offline", "kept"), base::DoNothing());
   }
   EXPECT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }))
       << base::SysNSStringToUTF8(Says());
   Same("profile deleted");
+  if (!a()) {
+    Open();
+    Click(@"Bring back earlier data…");
+    ASSERT_TRUE(Until([&] { return [Sheet() valueForKey:@"moment"] != nil; }))
+        << SheetText();
+    Click(@"Changes replaced by another device");
+    Shows(@"What to bring back");
+    EXPECT_NE(SheetText().find("Offline Person"), std::string::npos)
+        << SheetText();
+    for (NSButton* kind in [Sheet() valueForKey:@"kinds"]) {
+      if ([@[ @"address", @"password" ] containsObject:kind.identifier])
+        kind.state = NSControlStateValueOn;
+    }
+    Next();
+    Until([&] { return ![Sheet().title isEqual:@"What to bring back"]; });
+    Close();
+  }
+  EXPECT_TRUE(Until([&] { return has(home_); })) << Everything();
+  Same("with what the deleted profile had");
 }
 
 }  // namespace tangent::presentation_test
