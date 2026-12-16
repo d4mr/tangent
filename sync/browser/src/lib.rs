@@ -67,6 +67,12 @@ impl Browser {
         self
     }
 
+    /// Hand this incarnation to the native coordinator at activation. Closing
+    /// it never needs to borrow the account, even during a blocked tick.
+    pub fn port(&self) -> Option<tangent_sync::live::Port> {
+        self.running.as_ref().map(|running| running.live.port())
+    }
+
     pub fn request(&mut self, input: Value) -> Value {
         match self.handle(input) {
             Ok(value) => value,

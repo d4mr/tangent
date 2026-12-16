@@ -119,6 +119,9 @@ fn pump(
     line: &Line,
     outgoing: mpsc::Receiver<String>,
 ) -> Option<()> {
+    if !line.is_open() {
+        return None;
+    }
     let mut request = url.into_client_request().ok()?;
     let host = request.uri().host()?;
     let port = request.uri().port_u16().unwrap_or(443);
@@ -126,6 +129,7 @@ fn pump(
         .to_socket_addrs()
         .ok()?
         .take(4)
+        .take_while(|_| line.is_open())
         .find_map(|addr| TcpStream::connect_timeout(&addr, PER_ADDRESS).ok())?;
     stream.set_read_timeout(Some(PATIENCE.connecting)).ok()?;
     stream.set_write_timeout(Some(PATIENCE.connecting)).ok()?;
@@ -135,6 +139,9 @@ fn pump(
     headers.insert("Sec-WebSocket-Protocol", protocols.parse().ok()?);
     headers.insert("User-Agent", app().parse().ok()?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(2 << 20));
+    if !line.is_open() {
+        return None;
+    }
     let (mut ws, reply) =
         tungstenite::client_tls_with_config(request, stream, Some(config), None).ok()?;
     if reply.headers().get("Sec-WebSocket-Protocol")? != "tangent-sync-1" {
@@ -145,6 +152,9 @@ fn pump(
         .ok()?;
     line.opened();
     loop {
+        if !line.is_open() {
+            return None;
+        }
         match outgoing.try_recv() {
             Ok(text) => ws.send(Message::text(text)).ok()?,
             Err(mpsc::TryRecvError::Disconnected) => return None,

@@ -3,7 +3,7 @@
 //! The engine lives on one thread. Everyone else hands it work, so nothing waits for the network except that thread.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,8 @@ type Work = Box<dyn FnOnce(&mut Engine) + Send>;
 
 enum Message {
     Work(When, Work),
+    Watch(Weak<Listener>),
+    Retry(u32),
     ConfirmDeletes(Question),
     UndoDeletes(Question),
     Wake,
@@ -99,9 +101,14 @@ enum FromSocket {
 pub struct Line {
     number: u64,
     to: Sender<Message>,
+    gate: Gate,
 }
 
 impl Line {
+    pub fn is_open(&self) -> bool {
+        !self.gate.over()
+    }
+
     pub fn opened(&self) {
         let _ = self.to.send(Message::Socket(self.number, FromSocket::Opened));
     }
@@ -116,93 +123,170 @@ impl Line {
     }
 }
 
-pub struct Live {
+/// One process-local subscription. The engine owns only a weak reference.
+pub type Listener = dyn Fn(Event) + Send + Sync;
+
+#[derive(Clone, Copy)]
+pub enum Event {
+    Arrived,
+    StepSucceeded,
+}
+
+#[derive(Default)]
+struct Deadline {
+    end: Option<Instant>,
+    interrupt: Option<Sender<Option<Result<Answer, NoAnswer>>>>,
+}
+
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<Deadline>>);
+
+impl Gate {
+    fn over(&self) -> bool {
+        self.0.lock().unwrap().end.is_some_and(|end| Instant::now() >= end)
+    }
+}
+
+/// A handle to one incarnation, independent of the account and the engine thread.
+#[derive(Clone)]
+pub struct Port {
     to: Sender<Message>,
-    end: Arc<Mutex<Option<Instant>>>,
+    gate: Gate,
+}
+
+impl Port {
+    pub fn is_open(&self) -> bool {
+        self.gate.0.lock().unwrap().end.is_none()
+    }
+
+    pub fn close(&self) {
+        self.end_within(Duration::ZERO);
+    }
+
+    fn end_within(&self, patience: Duration) {
+        let mut gate = self.gate.0.lock().unwrap();
+        let end = Instant::now() + patience;
+        if gate.end.is_some_and(|earlier| earlier <= end) {
+            return;
+        }
+        gate.end = Some(end);
+        if let Some(interrupt) = &gate.interrupt {
+            let _ = interrupt.send(None); // The call may already have answered.
+        }
+        let _ = self.to.send(Message::Stop); // Already stopped is also success.
+    }
+
+    fn send(&self, message: Message) -> bool {
+        let gate = self.gate.0.lock().unwrap();
+        gate.end.is_none() && self.to.send(message).is_ok()
+    }
+
+    pub fn with(&self, when: When, work: impl FnOnce(&mut Engine) + Send + 'static) -> bool {
+        self.send(Message::Work(when, Box::new(work)))
+    }
+
+    pub fn watch(&self, listener: Weak<Listener>) -> bool {
+        self.send(Message::Watch(listener))
+    }
+
+    pub fn retry(&self, failures: u32) -> bool {
+        self.send(Message::Retry(failures))
+    }
+}
+
+pub struct Live {
+    port: Port,
     thread: Option<JoinHandle<rusqlite::Connection>>,
 }
 
 impl Live {
     pub fn start(engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
         let (to, inbox) = channel();
-        let end = Arc::new(Mutex::new(None));
-        let net = Net { host: host.clone(), end: end.clone() };
+        let gate = Gate::default();
+        let net = Net { host: host.clone(), gate: gate.clone() };
         let device = Running {
-            engine, host, net, pace, inbox, to: to.clone(), due: Some(Instant::now()), not_before: None, failures: 0,
+            engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: Some(Instant::now()), not_before: None, failures: 0,
             signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || device.run()).expect("a thread");
-        Live { to, end, thread: Some(thread) }
+        Live { port: Port { to, gate }, thread: Some(thread) }
+    }
+
+    pub fn port(&self) -> Port {
+        self.port.clone()
     }
 
     /// Runs `work` on the engine's thread, in the order of the calls, and then syncs what it changed.
     pub fn with(&self, when: When, work: impl FnOnce(&mut Engine) + Send + 'static) {
-        let _ = self.to.send(Message::Work(when, Box::new(work)));
+        self.port.with(when, work);
     }
 
     /// The person said yes to this question, however long ago it was asked.
     pub fn confirm_deletes(&self, question: Question) {
-        let _ = self.to.send(Message::ConfirmDeletes(question));
+        self.port.send(Message::ConfirmDeletes(question));
     }
 
     /// The person said no, so all of it arrives again.
     pub fn undo_deletes(&self, question: Question) {
-        let _ = self.to.send(Message::UndoDeletes(question));
+        self.port.send(Message::UndoDeletes(question));
     }
 
     /// The computer woke up, or the network changed.
     pub fn wake(&self) {
-        let _ = self.to.send(Message::Wake);
+        self.port.send(Message::Wake);
     }
 
     /// Finishes all work handed over so far and tries to send it, for at most `patience`. What couldn't be sent is sent next time. After that
     /// no call starts any more, and without patience none from now on. Only what's already under way may still arrive.
     pub fn stop(mut self, patience: Duration) -> rusqlite::Connection {
-        self.end_within(patience);
+        self.port.end_within(patience);
         self.thread.take().expect("it runs until here").join().expect("the sync thread doesn't panic")
-    }
-
-    fn end_within(&self, patience: Duration) {
-        *self.end.lock().expect("no panic while locked") = Some(Instant::now() + patience);
-        let _ = self.to.send(Message::Stop);
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        self.end_within(Duration::ZERO);
+        self.port.close();
     }
 }
 
-/// Calls that don't start after the patience of [`Live::stop`] is over, and don't outlast it.
 struct Net {
     host: Arc<dyn Host>,
-    end: Arc<Mutex<Option<Instant>>>,
-}
-
-impl Net {
-    fn over(&self) -> bool {
-        self.end.lock().expect("no panic while locked").is_some_and(|end| Instant::now() >= end)
-    }
+    gate: Gate,
 }
 
 impl Transport for Net {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
-        if self.over() {
-            return Err(NoAnswer);
-        }
         let (to, answer) = channel();
+        let gate = self.gate.clone();
+        {
+            let mut state = gate.0.lock().unwrap();
+            if state.end.is_some_and(|end| end <= Instant::now()) {
+                return Err(NoAnswer);
+            }
+            state.interrupt = Some(to.clone());
+        }
         let host = self.host.clone();
         let (method, path, credential, body) = (method.to_string(), path.to_string(), credential.map(String::from), body.map(Vec::from));
-        std::thread::spawn(move || to.send(host.call(&method, &path, credential.as_deref(), body.as_deref())));
-        loop {
-            match answer.recv_timeout(Duration::from_millis(50)) {
-                Ok(answer) => return answer,
-                Err(RecvTimeoutError::Disconnected) => return Err(NoAnswer),
-                Err(RecvTimeoutError::Timeout) if self.over() => return Err(NoAnswer),
-                Err(RecvTimeoutError::Timeout) => {}
+        std::thread::spawn(move || {
+            let result = if gate.over() { Err(NoAnswer) } else { host.call(&method, &path, credential.as_deref(), body.as_deref()) };
+            // The receiver goes away at the deadline.
+            let _ = to.send(Some(result));
+        });
+        let result = loop {
+            let end = self.gate.0.lock().unwrap().end;
+            let message = match end {
+                Some(end) => answer.recv_timeout(end.saturating_duration_since(Instant::now())).ok(),
+                None => answer.recv().ok(),
+            };
+            match message {
+                Some(Some(result)) => break result,
+                Some(None) => continue, // The deadline changed.
+                None => break Err(NoAnswer),
             }
-        }
+        };
+        self.gate.0.lock().unwrap().interrupt = None;
+        result
     }
 }
 
@@ -221,6 +305,7 @@ struct Running {
     net: Net,
     pace: Pace,
     inbox: Receiver<Message>,
+    listeners: Vec<Weak<Listener>>,
     to: Sender<Message>,
     /// When to run the next step, but not before `not_before`.
     due: Option<Instant>,
@@ -245,7 +330,7 @@ impl Running {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
-            if self.socket.as_ref().is_some_and(|s| s.ping <= now) {
+            if !self.net.gate.over() && self.socket.as_ref().is_some_and(|s| s.ping <= now) {
                 self.ping(now);
             }
             if due.is_some_and(|d| d <= now) {
@@ -278,6 +363,11 @@ impl Running {
                     self.sync_within(if when == When::AtOnce { self.pace.at_once } else { self.pace.soon });
                 }
             }
+            Message::Watch(listener) => {
+                self.listeners.retain(|l| l.strong_count() != 0);
+                self.listeners.push(listener);
+            }
+            Message::Retry(failures) => self.sync_within(self.wait_after(failures)),
             Message::ConfirmDeletes(question) => {
                 self.engine.confirm_deletes(question);
                 self.sync_within(Duration::ZERO);
@@ -338,6 +428,9 @@ impl Running {
         let host = self.host.clone();
         let result = self.engine.step(&self.net, &|| host.now());
         self.tell_arrived();
+        if result.is_ok() {
+            self.notify(Event::StepSucceeded);
+        }
         match result {
             Ok(Progress::More) => return self.sync_within(Duration::ZERO),
             Ok(Progress::Idle) => {
@@ -372,9 +465,9 @@ impl Running {
                 return self.sync_within(wait);
             }
         }
-        if self.socket.is_none() && !self.net.over() {
+        if self.socket.is_none() && !self.net.gate.over() {
             self.sockets += 1;
-            let line = Line { number: self.sockets, to: self.to.clone() };
+            let line = Line { number: self.sockets, to: self.to.clone(), gate: self.net.gate.clone() };
             let socket = self.host.connect(&self.engine.session().credential(), line);
             self.socket = Some(Open { number: self.sockets, socket, since: None, ping: Instant::now() + self.pace.ping, asked: false });
         }
@@ -388,9 +481,16 @@ impl Running {
         }
     }
 
+    fn notify(&self, event: Event) {
+        for listener in self.listeners.iter().filter_map(Weak::upgrade) {
+            listener(event);
+        }
+    }
+
     fn tell_arrived(&self) {
         if self.engine.has_arrived().unwrap_or(false) {
             self.host.tell(News::Arrived);
+            self.notify(Event::Arrived);
         }
     }
 }
