@@ -44,7 +44,7 @@ class SyncWords final : public base::SupportsUserData::Data,
     for (const auto& word : known_)
       words[SysUTF8ToNSString(word)] = @YES;
     output[@"word"] = words;
-    removed[@"word"] = removed_.array;
+    removed[@"word"] = Copy(removed_);
   }
   void Apply(NSDictionary* before, NSDictionary* action) {
     if ([action[@"part"] isEqual:@"observedExtra"]) {
@@ -92,6 +92,7 @@ NSDictionary* ExtensionSettings(Profile* profile,
     return nil;
   NSMutableDictionary* row = [@{
     @"store" : @"chrome",
+    @"version" : SysUTF8ToNSString(extension->VersionString()),
     @"enabled" : @(enabled)
   } mutableCopy];
   auto* model = ToolbarActionsModel::Get(profile);
@@ -100,6 +101,75 @@ NSDictionary* ExtensionSettings(Profile* profile,
     row[@"pinned"] = @(model->IsActionPinned(key));
   return row;
 }
+
+// Installs what another device has, by its ID and only from the Chrome Web
+// Store. What's missing here could also have been lost, so only an uninstall
+// that this person chose is a removal.
+class SyncExtensions final : public base::SupportsUserData::Data,
+                             public extensions::ExtensionRegistryObserver {
+ public:
+  static SyncExtensions* Get(Profile* profile) {
+    static const char key = 0;
+    auto* self = static_cast<SyncExtensions*>(profile->GetUserData(&key));
+    if (!self) {
+      auto observer = std::make_unique<SyncExtensions>(profile);
+      self = observer.get();
+      profile->SetUserData(&key, std::move(observer));
+    }
+    return self;
+  }
+  explicit SyncExtensions(Profile* profile) {
+    watch_.Observe(extensions::ExtensionRegistry::Get(profile));
+  }
+  NSArray* Removed() { return Copy(removed_); }
+  void Observed(NSArray* ids) { [removed_ removeObjectsInArray:ids ?: @[]]; }
+
+  // Installing the version that the person accepted on another device asks
+  // nothing. If the store has another one by now, Chromium asks about its
+  // permissions, as after any other update.
+  void Install(Profile* profile, const std::string& id, NSString* version) {
+    auto* pending = extensions::PendingExtensionManager::Get(profile);
+    auto* updater = extensions::ExtensionUpdater::Get(profile);
+    // The store may not have it any more, or may be out of reach.
+    auto& tried = tried_[id];
+    if (!updater || pending->IsIdPending(id) ||
+        (!tried.is_null() && base::TimeTicks::Now() - tried < base::Hours(1)) ||
+        !pending->AddFromSync(
+            id, extension_urls::GetWebstoreUpdateUrl(),
+            base::Version(Text(version) ? SysNSStringToUTF8(version) : ""),
+            [](const extensions::Extension* extension,
+               content::BrowserContext*) { return extension->is_extension(); },
+            /*remote_install=*/false))
+      return;
+    tried = base::TimeTicks::Now();
+    extensions::ExtensionUpdater::CheckParams params;
+    params.ids = {id};
+    params.install_immediately = true;
+    updater->CheckNow(std::move(params));
+  }
+
+  void OnExtensionInstalled(content::BrowserContext*,
+                            const extensions::Extension* extension,
+                            bool) override {
+    [removed_ removeObject:SysUTF8ToNSString(extension->id())];
+  }
+  void OnExtensionUninstalled(content::BrowserContext*,
+                              const extensions::Extension* extension,
+                              extensions::UninstallReason reason) override {
+    if (reason == extensions::UNINSTALL_REASON_USER_INITIATED ||
+        reason == extensions::UNINSTALL_REASON_MANAGEMENT_API ||
+        reason == extensions::UNINSTALL_REASON_CHROME_WEBSTORE)
+      [removed_ addObject:SysUTF8ToNSString(extension->id())];
+  }
+  void OnShutdown(extensions::ExtensionRegistry*) override { watch_.Reset(); }
+
+ private:
+  NSMutableOrderedSet* __strong removed_ = [NSMutableOrderedSet orderedSet];
+  std::map<std::string, base::TimeTicks> tried_;
+  base::ScopedObservation<extensions::ExtensionRegistry,
+                          extensions::ExtensionRegistryObserver>
+      watch_{this};
+};
 
 }  // namespace
 
@@ -125,6 +195,7 @@ NSDictionary* ReadExtras(Profile* profile) {
       }
     }
     output[@"extension"] = rows;
+    removed[@"extension"] = SyncExtensions::Get(profile)->Removed();
     if (auto* storage = SyncExtensionStorage::Get(profile))
       output[@"storage"] = storage->Read(profile, rows);
   }
@@ -146,25 +217,40 @@ void ApplyExtra(Profile* profile, NSDictionary* before, NSDictionary* action) {
       storage->Apply(profile, before[@"storage"], action);
     return;
   }
+  if ([action[@"part"] isEqual:@"observedExtra"] &&
+      [action[@"key"] isEqual:@"extension"]) {
+    SyncExtensions::Get(profile)->Observed(before[@"removed"][@"extension"]);
+    return;
+  }
   if (![action[@"part"] isEqual:@"extension"]) {
     SyncSites::Get(profile)->Apply(profile, before, action);
     return;
   }
-  // Never install an extension, grant permissions, clear another disable
-  // reason or change a forced pin. Recheck policy immediately before applying.
+  // Never clear another disable reason or change a forced pin. Recheck policy
+  // immediately before applying.
   NSString* name = action[@"key"];
   NSDictionary* desired = action[@"value"];
   auto* registry = extensions::ExtensionRegistry::Get(profile);
-  if (!registry || !Text(name) || !before[@"extension"][name] ||
-      ![desired isKindOfClass:NSDictionary.class])
+  if (!registry || !Text(name) || !before[@"extension"])
     return;
   const auto key = SysNSStringToUTF8(name);
-  const auto* extension = registry->enabled_extensions().GetByID(key);
-  bool enabled = extension != nullptr;
-  if (!extension)
-    extension = registry->disabled_extensions().GetByID(key);
+  const auto* extension = registry->GetInstalledExtension(key);
+  if (!extension) {
+    if ([desired isKindOfClass:NSDictionary.class])
+      SyncExtensions::Get(profile)->Install(profile, key, desired[@"version"]);
+    return;
+  }
+  const bool enabled = registry->enabled_extensions().Contains(key);
   NSDictionary* current = ExtensionSettings(profile, extension, enabled);
-  if (![current isEqual:before[@"extension"][name]])
+  if (!current)
+    return;
+  if ((id)desired == NSNull.null) {
+    if (auto* registrar = extensions::ExtensionRegistrar::Get(profile))
+      registrar->UninstallExtension(key, extensions::UNINSTALL_REASON_SYNC,
+                                    nullptr);
+    return;
+  }
+  if (![desired isKindOfClass:NSDictionary.class])
     return;
   if ([desired[@"enabled"] isKindOfClass:NSNumber.class] &&
       enabled != [desired[@"enabled"] boolValue]) {

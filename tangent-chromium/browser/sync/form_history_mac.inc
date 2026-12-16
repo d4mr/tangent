@@ -30,18 +30,24 @@ class FormObserver final
     : public base::SupportsUserData::Data,
       public autofill::AutofillWebDataServiceObserverOnDBSequence {
  public:
-  static FormObserver* Get(FormService& service, FormBackend& backend) {
+  static FormObserver* Get(FormService& service,
+                           FormBackend& backend,
+                           base::RepeatingClosure changed) {
     static const char key = 0;
     auto& data = service.GetDBUserData();
     auto* self = static_cast<FormObserver*>(data.GetUserData(&key));
     if (!self) {
-      auto observer = std::make_unique<FormObserver>(backend);
+      auto observer =
+          std::make_unique<FormObserver>(backend, std::move(changed));
       self = observer.get();
       data.SetUserData(&key, std::move(observer));
     }
     return self;
   }
-  explicit FormObserver(FormBackend& backend) { watch_.Observe(&backend); }
+  FormObserver(FormBackend& backend, base::RepeatingClosure changed)
+      : changed_(std::move(changed)) {
+    watch_.Observe(&backend);
+  }
   void AutocompleteEntriesChanged(
       const autofill::AutocompleteChangeList& changes) override {
     for (const auto& change : changes) {
@@ -52,6 +58,7 @@ class FormObserver final
           [removed_ removeObject:key];
       }
     }
+    changed_.Run();
   }
   NSDictionary* Read(autofill::AutocompleteTable& table) {
     std::vector<autofill::AutocompleteEntry> entries;
@@ -63,7 +70,7 @@ class FormObserver final
         rows[key] = @((entry.date_last_used() - base::Time::UnixEpoch())
                           .InMilliseconds());
     }
-    return @{@"rows" : rows, @"removed" : removed_.array};
+    return @{@"rows" : rows, @"removed" : Copy(removed_)};
   }
   void Reconcile(FormBackend& backend,
                  autofill::AutocompleteTable& table,
@@ -114,6 +121,7 @@ class FormObserver final
   base::ScopedObservation<FormBackend,
                           autofill::AutofillWebDataServiceObserverOnDBSequence>
       watch_{this};
+  const base::RepeatingClosure changed_;
   NSMutableOrderedSet* __strong removed_ = [NSMutableOrderedSet orderedSet];
 };
 
@@ -159,7 +167,8 @@ class SyncForms final : public base::SupportsUserData::Data {
     model_ = nil;
     service_->GetAutofillBackend(base::BindOnce(
         [](scoped_refptr<FormService> service, NSDictionary* before,
-           NSDictionary* action, base::OnceCallback<void(NSDictionary*)> reply,
+           NSDictionary* action, base::RepeatingClosure changed,
+           base::OnceCallback<void(NSDictionary*)> reply,
            FormBackend* backend) {
           @autoreleasepool {
             auto* db = backend ? backend->GetDatabase() : nullptr;
@@ -169,7 +178,8 @@ class SyncForms final : public base::SupportsUserData::Data {
               std::move(reply).Run(nil);
               return;
             }
-            auto* observer = FormObserver::Get(*service, *backend);
+            auto* observer =
+                FormObserver::Get(*service, *backend, std::move(changed));
             if (before)
               observer->Reconcile(*backend, *table, before, action);
             std::move(reply).Run(observer->Read(*table));
@@ -177,7 +187,13 @@ class SyncForms final : public base::SupportsUserData::Data {
         },
         service_, before, action,
         base::BindPostTaskToCurrentDefault(
+            base::BindRepeating(&SyncForms::Changed, weak_.GetWeakPtr())),
+        base::BindPostTaskToCurrentDefault(
             base::BindOnce(&SyncForms::Loaded, weak_.GetWeakPtr()))));
+  }
+  // The database is read again soon, but not for every field of a form.
+  void Changed() {
+    next_ = std::min(next_, base::TimeTicks::Now() + base::Seconds(2));
   }
   void Loaded(NSDictionary* model) {
     busy_ = false;

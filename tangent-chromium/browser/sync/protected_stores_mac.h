@@ -44,6 +44,12 @@ namespace {
 using base::SysNSStringToUTF8;
 using base::SysUTF8ToNSString;
 
+// `array` alone is a view of the set, which goes on changing while the sync
+// thread reads the snapshot.
+NSArray* Copy(NSOrderedSet* set) {
+  return [set.array copy] ?: @[];
+}
+
 bool LocalPaymentId(NSString* key) {
   return key && base::Uuid::ParseLowercase(SysNSStringToUTF8(key)).is_valid();
 }

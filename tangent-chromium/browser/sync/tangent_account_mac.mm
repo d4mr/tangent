@@ -4,7 +4,10 @@
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
 
+#include <algorithm>
 #include <cmath>
+#include <set>
+#include <vector>
 
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
@@ -14,6 +17,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/bind_post_task.h"
@@ -23,11 +27,14 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
@@ -63,15 +70,20 @@
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
+#include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/extension_urls.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "net/base/network_change_notifier.h"
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
@@ -328,6 +340,11 @@ class SyncProfiles : public ProfileManagerObserver {
         owner.cookies->Apply(profile, model, effects[id]);
     }
   }
+  void SignedIn(Profile* profile, const GURL& url) {
+    auto it = stores_.find(profile->GetPath());
+    if (it != stores_.end() && it->second.cookies)
+      it->second.cookies->SignedIn(url);
+  }
   void ClearStores() { stores_.clear(); }
   void Clear() {
     ClearStores();
@@ -383,6 +400,7 @@ enum class Phase {
 - (void)restore:(NSString*)directory;
 - (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
 - (void)wake:(NSNotification*)event;
+- (void)person:(Profile*)profile signedInTo:(const GURL&)url;
 @end
 
 namespace {
@@ -480,6 +498,8 @@ class AccountNetworkObserver final
       _recovery = nil;
   } else if (_phase == Phase::kIdle) {
     [self.sheet showEmail];
+    if (_status)
+      [self.sheet showError:_status];
   } else {
     self.sheet.deletions = _deletions;
     [self.sheet showMessage:@"Tangent Sync"
@@ -595,12 +615,8 @@ class AccountNetworkObserver final
         [self showStatus];
       else if (self.sheet == sheet && [result[@"needsCode"] boolValue])
         [sheet showCode:nil];
-      else if (self.sheet == sheet) {
-        [sheet showEmail];
-        [sheet showError:error];
-      } else {
+      else
         [self showStatus];
-      }
     });
   });
 }
@@ -634,6 +650,10 @@ class AccountNetworkObserver final
   dispatch_async(_queue, ^{
     Request(@{@"op" : @"wake"});
   });
+}
+
+- (void)person:(Profile*)profile signedInTo:(const GURL&)url {
+  _profiles.SignedIn(profile, url);
 }
 
 - (void)start {
@@ -732,20 +752,14 @@ class AccountNetworkObserver final
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      NSDictionary* review = [result[@"review"] firstObject];
-      NSString* message = result[@"error"] ?: result[@"status"];
-      if (review) {
-        NSString* guidance = [review[@"part"] isEqual:@"space"]
-                                 ? @"Review its tabs and remove the space from "
-                                   @"the sidebar to continue."
-                                 : @"Move its spaces, then remove the profile "
-                                   @"in Settings to continue.";
-        message = [NSString
-            stringWithFormat:@"“%@” was removed on another device. %@",
-                             review[@"title"], guidance];
-      } else if ([result[@"deferred"] boolValue]) {
-        message = @"Some changes couldn’t be applied. Local data was kept.";
+      if ([result[@"signedOut"] boolValue]) {
+        [self leave:@"This Mac was signed out. Your local data stays here."
+             revoke:NO];
+        return;
       }
+      NSString* message = result[@"error"] ?: result[@"status"];
+      if ([result[@"deferred"] boolValue])
+        message = @"Some changes couldn’t be applied. Local data was kept.";
       NSDictionary* pending = result[@"deletions"];
       if (pending != self->_deletions && ![pending isEqual:self->_deletions]) {
         self->_deletions = pending;
@@ -863,10 +877,17 @@ class AccountNetworkObserver final
 }
 
 - (void)signOut {
+  [self leave:@"Signed out. Your local data stays on this Mac." revoke:YES];
+}
+
+// Ends where one can sign in again at once. If another device or a new password
+// signed this one out, there's no session left to revoke.
+- (void)leave:(NSString*)status revoke:(BOOL)revoke {
   if (!_record[@"session"] || _phase == Phase::kStopping)
     return;
   ++_generation;
   _phase = Phase::kStopping;
+  _started = NO;
   _network.reset();
   [NSWorkspace.sharedWorkspace.notificationCenter
       removeObserver:self
@@ -879,11 +900,12 @@ class AccountNetworkObserver final
   NSDictionary* record = _record;
   dispatch_async(_queue, ^{
     Request(@{@"op" : @"stop", @"immediate" : @YES});
-    NSDictionary* result = Request(@{
+    NSDictionary* result = revoke ? Request(@{
       @"op" : @"revoke",
       @"session" : record[@"session"],
       @"email" : record[@"email"]
-    });
+    })
+                                  : @{};
     NSMutableDictionary* remaining =
         [@{@"device" : record[@"device"], @"account" : record[@"account"]}
             mutableCopy];
@@ -893,13 +915,16 @@ class AccountNetworkObserver final
     if (!error && self->_key && !Store(self->_key, remaining))
       error = @"Couldn’t clear the session from Keychain. Retry sign-out.";
     dispatch_async(dispatch_get_main_queue(), ^{
-      self->_phase = Phase::kPaused;
+      self->_phase = error ? Phase::kPaused : Phase::kIdle;
+      self->_status = error ?: status;
       if (!error)
         self->_record = remaining;
-      self->_status = error
-                          ?: @"Signed out. Your local data stays on this Mac. "
-                             @"Restart Tangent to sign in again.";
-      [self showStatus];
+      if (error || !self.sheet) {
+        [self showStatus];
+        return;
+      }
+      [self.sheet showMessage:@"Tangent Sync" detail:status allowSignOut:NO];
+      self->_status = nil;
     });
   });
 }
@@ -939,6 +964,15 @@ void Start(uint8_t service) {
 
 void SpaceRemoved(const std::string& id) {
   [removedSpaces addObject:SysUTF8ToNSString(id)];
+}
+
+void SignedInTo(content::WebContents* page, const GURL& form) {
+  if (!coordinator || !page || page->GetBrowserContext()->IsOffTheRecord())
+    return;
+  auto* profile = Profile::FromBrowserContext(page->GetBrowserContext());
+  // The page may have gone on to the site that the sign-in was for.
+  [coordinator person:profile signedInTo:form];
+  [coordinator person:profile signedInTo:page->GetLastCommittedURL()];
 }
 
 void Present(gfx::NativeWindow owner) {

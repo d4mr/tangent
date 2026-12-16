@@ -157,6 +157,28 @@ pub fn close_with_downloads(count: u32) -> Alert {
     }
 }
 
+/// Delete Space's index in [`delete_space`].
+pub const DELETE_SPACE: usize = 1;
+
+/// Another device of the account deleted space `name`, and `count` of its
+/// tabs are open here. Not Now, first, is the default: the space goes once
+/// they're closed. Delete Space ([`DELETE_SPACE`]) closes them.
+pub fn delete_space(name: &str, count: u32) -> Alert {
+    let closes = match count {
+        1 => "its open tab".to_string(),
+        n => format!("its {n} open tabs"),
+    };
+    Alert {
+        style: AlertStyle::Warning,
+        title: format!("“{name}” was deleted on another device"),
+        message: format!("Deleting it here closes {closes}."),
+        buttons: vec!["Not Now".into(), "Delete Space".into()],
+        destructive: Some(DELETE_SPACE),
+        checkbox: None,
+        input: None,
+    }
+}
+
 /// OK's index in [`page_dialog`].
 pub const OK: usize = 0;
 
@@ -362,6 +384,16 @@ mod tests {
         assert_eq!(one.buttons, ["Keep Downloading", "Close Window"]);
         assert_eq!(one.destructive, Some(CLOSE_WINDOW));
         assert_eq!(close_with_downloads(2).title, "2 downloads are still in progress");
+    }
+
+    #[test]
+    fn a_space_deleted_elsewhere_stays_by_default() {
+        let one = delete_space("School", 1);
+        assert_eq!(one.title, "“School” was deleted on another device");
+        assert_eq!(one.message, "Deleting it here closes its open tab.");
+        assert_eq!(one.buttons, ["Not Now", "Delete Space"]);
+        assert_eq!(one.destructive, Some(DELETE_SPACE));
+        assert_eq!(delete_space("School", 3).message, "Deleting it here closes its 3 open tabs.");
     }
 
     #[test]

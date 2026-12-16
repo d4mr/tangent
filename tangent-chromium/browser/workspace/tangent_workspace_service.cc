@@ -55,6 +55,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/peek_navigation.h"
@@ -829,7 +830,19 @@ void TangentWorkspaceService::EnsureSpaceHost(const std::string &space_id,
 void TangentWorkspaceService::RemoveSpace(const std::string &space_id,
                                           StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RemoveSpace(SpaceId(space_id), std::move(callback));
+  coordinator_->RemoveSpace(
+      SpaceId(space_id),
+      base::BindOnce(
+          [](const std::string &removed, StatusCallback callback,
+             Status status) {
+            if (status == Status::kOk) {
+              account::SpaceRemoved(removed);
+            }
+            if (callback) {
+              std::move(callback).Run(status);
+            }
+          },
+          space_id, std::move(callback)));
 }
 
 void TangentWorkspaceService::RebindSpaceProfile(const std::string &space_id,

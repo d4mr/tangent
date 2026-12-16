@@ -10,6 +10,18 @@ constexpr const char* kRoots[] = {"tangent.root", "tangent.favorites",
                                   "tangent.space_uuid"};
 constexpr const char* kMarkFields[] = {"tangent.icon", "tangent.split.layout",
                                        "tangent.split.ratio"};
+// On the bookmark bar: the number of the last change that sync made or sent.
+// It's stored together with the bookmarks, so a file that comes up empty or
+// older gives itself away.
+constexpr char kSyncNumber[] = "tangent.sync";
+
+// The spaces that sync is removing because another device deleted them.
+// What's still in their folders isn't something that this person deleted.
+NSMutableSet* ClosingSpaces() {
+  static NSMutableSet* spaces = [NSMutableSet set];
+  return spaces;
+}
+
 bool IsContainer(const MarkNode* node) {
   std::string unused;
   for (auto* field : kRoots)
@@ -44,7 +56,10 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
   }
 
   void BookmarkModelChanged() override { rows_ = nil; }
-  void BookmarkMetaInfoChanged(const MarkNode*) override { rows_ = nil; }
+  void BookmarkMetaInfoChanged(const MarkNode* node) override {
+    if (!node->is_permanent_node())
+      rows_ = nil;
+  }
   void BookmarkModelBeingDeleted() override {
     watch_.Reset();
     rows_ = nil;
@@ -55,6 +70,10 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
                            const std::set<GURL>&,
                            const base::Location&) override {
     rows_ = nil;
+    std::string space;
+    if (applying_ || (node->GetMetaInfo("tangent.space_uuid", &space) &&
+                      [ClosingSpaces() containsObject:SysUTF8ToNSString(space)]))
+      return;
     std::vector<const MarkNode*> stack{node};
     while (!stack.empty()) {
       auto* item = stack.back();
@@ -115,16 +134,23 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
       }
       rows_ = rows;
     }
+    NSMutableDictionary* model =
+        [@{@"rows" : rows_, @"removed" : Copy(removed_)} mutableCopy];
     if (receipt_ && receipt_ != rows_)
-      return @{
-        @"rows" : rows_,
-        @"receipt" : receipt_,
-        @"removed" : removed_.array
-      };
-    return @{@"rows" : rows_, @"removed" : removed_.array};
+      model[@"receipt"] = receipt_;
+    std::string number;
+    int64_t stored;
+    if (watch_.GetSource()->bookmark_bar_node()->GetMetaInfo(kSyncNumber,
+                                                             &number) &&
+        base::StringToInt64(number, &stored))
+      model[@"number"] = @(stored);
+    return model;
   }
 
-  void Apply(Profile* profile, NSDictionary* action, NSArray* spaces) {
+  void Apply(Profile* profile,
+             NSDictionary* before,
+             NSDictionary* action,
+             NSArray* spaces) {
     auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
     if (!bridge || !bridge->ready())
       return;
@@ -141,6 +167,15 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
       return;
     }
     auto* model = watch_.GetSource();
+    base::AutoReset<bool> applying(&applying_, true);
+    const auto number = base::NumberToString([action[@"number"] longLongValue]);
+    std::string stored;
+    if (!model->bookmark_bar_node()->GetMetaInfo(kSyncNumber, &stored) ||
+        stored != number)
+      model->SetNodeMetaInfo(model->bookmark_bar_node(), kSyncNumber, number);
+    NSDictionary* rows = action[@"rows"];
+    if (!rows.count)
+      return;
     auto find = [&](NSString* name) -> const MarkNode* {
       if (!UUID(name))
         return nullptr;
@@ -148,9 +183,26 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
           base::Uuid::ParseLowercase(SysNSStringToUTF8(name)),
           MarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
     };
-    // Resolve parent-before-child even when the wire order is arbitrary.
-    NSDictionary* rows = action[@"rows"];
+    // A row that the person has changed since the snapshot stays. Their change
+    // is sent next, and the engine offers this one again if it's still needed.
+    auto wanted = [&](NSArray* entries) {
+      NSMutableDictionary* found = [NSMutableDictionary dictionary];
+      for (NSArray* pair in entries) {
+        if (rows[pair[0]])
+          found[pair[0]] = pair[1];
+      }
+      return found;
+    };
     NSMutableSet* pending = [NSMutableSet setWithArray:rows.allKeys];
+    if (NSArray* now = Read()[@"rows"]; now != before[@"rows"]) {
+      NSDictionary* was = wanted(before[@"rows"]);
+      NSDictionary* is = wanted(now);
+      for (NSString* name in rows) {
+        if (was[name] != is[name] && ![was[name] isEqual:is[name]])
+          [pending removeObject:name];
+      }
+    }
+    // Resolve parent-before-child even when the wire order is arbitrary.
     while (pending.count) {
       NSUInteger count = pending.count;
       for (NSString* name in pending.allObjects) {
@@ -170,7 +222,7 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
         auto title = base::SysNSStringToUTF16(row[@"title"]);
         bool link = row[@"url"] != nil;
         GURL url(link ? SysNSStringToUTF8(row[@"url"]) : "");
-        if ((link && !url.SchemeIsHTTPOrHTTPS()) ||
+        if ((link && !url.is_valid()) ||
             (node && node->is_url() != link))
           continue;
         if (!node) {
@@ -228,17 +280,27 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
       if (pending.count == count)
         break;
     }
+    // Others in the same folder, such as one that was just added, stay where
+    // they are.
     for (NSString* key in action[@"order"]) {
-      NSArray* ids = action[@"order"][key];
-      for (NSUInteger i = 0; i < ids.count; ++i) {
-        auto* parent = find(key);
-        auto* node = find(ids[i]);
-        if (!parent || !node || node->parent() != parent ||
-            parent->children().size() != ids.count)
-          break;
-        auto index = parent->GetIndexOf(node);
-        if (index && *index > i)
-          model->Move(node, parent, i);
+      auto* parent = find(key);
+      if (!parent)
+        continue;
+      std::vector<const MarkNode*> listed;
+      for (NSString* name in action[@"order"][key]) {
+        auto* node = find(name);
+        if (node && node->parent() == parent)
+          listed.push_back(node);
+      }
+      std::set<const MarkNode*> left(listed.begin(), listed.end());
+      size_t at = 0;
+      for (auto* node : listed) {
+        while (!left.contains(parent->children()[at].get()))
+          ++at;
+        if (parent->children()[at].get() != node)
+          model->Move(node, parent, at);
+        left.erase(node);
+        ++at;
       }
     }
     // Read back on the same turn. A rename between this write and the next
@@ -252,5 +314,6 @@ class SyncBookmarks final : public base::SupportsUserData::Data,
   NSArray* __strong rows_ = nil;
   NSArray* __strong receipt_ = nil;
   NSMutableOrderedSet* __strong removed_ = [NSMutableOrderedSet orderedSet];
+  bool applying_ = false;
 };
 }  // namespace

@@ -34,6 +34,9 @@ pub(crate) enum Question {
     /// field starting with `field`): Chromium's `title` for the alerting
     /// frame and the page's `message`.
     Page { title: String, message: String, cancel: bool, field: Option<String> },
+    /// Delete space `name`, as another device did, closing its `count` open
+    /// tabs.
+    DeleteSpace { name: String, count: u32 },
 }
 
 impl Question {
@@ -55,6 +58,7 @@ impl Question {
                 let cancel = kind != KIND_PAGE_ALERT;
                 words.next().is_none().then_some(Self::Page { title, message, cancel, field })
             }
+            KIND_DELETE_SPACE if count > 0 => Some(Self::DeleteSpace { name: words.next()?, count }),
             _ => None,
         }
     }
@@ -74,6 +78,9 @@ impl Question {
             Self::Page { title, message, cancel, field } => {
                 (alerts::page_dialog(title, message, *cancel, field.as_deref()), alerts::OK)
             }
+            Self::DeleteSpace { name, count } => {
+                (alerts::delete_space(name, *count), alerts::DELETE_SPACE)
+            }
         }
     }
 }
@@ -84,6 +91,7 @@ const KIND_CLOSE_WITH_DOWNLOADS: u32 = 2;
 const KIND_PAGE_ALERT: u32 = 3;
 const KIND_PAGE_CONFIRM: u32 = 4;
 const KIND_PAGE_PROMPT: u32 = 5;
+const KIND_DELETE_SPACE: u32 = 6;
 const FLAG_REPORT: u32 = 1 << 0;
 
 thread_local! {
@@ -177,6 +185,11 @@ mod tests {
         assert_eq!(Question::from_host(5, names(&["t", "m"]), 0, 0), None);
         assert_eq!(Question::from_host(4, names(&["t", "m", "x"]), 0, 0), None);
         assert_eq!(Question::from_host(9, vec![], 1, 0), None);
+        assert_eq!(
+            Question::from_host(6, names(&["School"]), 2, 0),
+            Some(Question::DeleteSpace { name: "School".into(), count: 2 })
+        );
+        assert_eq!(Question::from_host(6, names(&["School"]), 0, 0), None);
     }
 
     #[test]
@@ -186,6 +199,7 @@ mod tests {
             (Question::ReloadForExtensions { names: vec!["V".into()] }, "Reload"),
             (Question::CloseWithDownloads { count: 1 }, "Close Window"),
             (Question::Page { title: "t".into(), message: "m".into(), cancel: true, field: None }, "OK"),
+            (Question::DeleteSpace { name: "S".into(), count: 1 }, "Delete Space"),
         ] {
             let (alert, go_ahead) = question.alert();
             assert_eq!(alert.buttons[go_ahead], button);

@@ -104,6 +104,14 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
  public:
   explicit AccountCookies(NSArray* exclusions);
   ~AccountCookies() override;
+
+  // The person used a password or a sign-in page of this site.
+  void SignedIn(const GURL& url) {
+    NSString* site = AccountSite(url.host());
+    if (site && ![excluded_ containsObject:site])
+      used_[site] = NSDate.date;
+  }
+
   void Read(Profile* profile, NSMutableDictionary* model) {
     if (!context_.is_bound()) {
       auto* context =
@@ -161,6 +169,22 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       if (![blocked containsObject:site] && ![excluded_ containsObject:site])
         gone[site] = [removed_[site] copy];
     }
+    // Nothing here is a guess from cookies alone. A sign-in also brings new
+    // ones that page scripts can't read. Signing out is the site itself
+    // removing everything it had (docs/sync-protocol.md, 8.2).
+    NSMutableArray* signed_in = [NSMutableArray array];
+    for (NSString* site in used_) {
+      if (sites[site] && fresh_[site] &&
+          std::abs([used_[site] timeIntervalSinceDate:fresh_[site]]) < 60)
+        [signed_in addObject:site];
+    }
+    NSMutableArray* signed_out = [NSMutableArray array];
+    for (NSString* site in left_) {
+      if (!sites[site])
+        [signed_out addObject:site];
+    }
+    model[@"signedInSites"] = signed_in;
+    model[@"signedOutSites"] = signed_out;
     if (!first_read_)
       model[@"changedSites"] = changed_.allObjects;
     model[@"sites"] = sites;
@@ -183,6 +207,8 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
     first_read_ = false;
     [changed_ removeAllObjects];
     [removed_ removeAllObjects];
+    [left_ removeAllObjects];
+    [used_ removeObjectsForKeys:before[@"signedInSites"]];
     auto* jar = jar_.get();
     for (NSString* site in reply[@"cookies"]) {
       if (!jar || [excluded_ containsObject:site] ||
@@ -204,13 +230,18 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       if (!valid)
         continue;
       dirty_ = true;
+      std::set<Identity> written;
+      for (const auto& [url, cookie] : writes)
+        written.insert(CookieIdentity(*cookie));
       for (const auto& c : cookies_) {
         if (c.IsPartitioned() ||
             ![AccountSite(c.DomainWithoutDot()) isEqual:site] ||
             !SiteAllowed(profile,
                          GURL("https://" + c.DomainWithoutDot() + "/")))
           continue;
-        bool remove = [change[@"clear"] boolValue];
+        // One that is about to be replaced is never missing in between.
+        bool remove = [change[@"clear"] boolValue] &&
+                      !written.contains(CookieIdentity(c));
         for (NSDictionary* row in change[@"remove"]) {
           if (c.Domain() == SysNSStringToUTF8(row[@"domain"]) &&
               c.Path() == SysNSStringToUTF8(row[@"path"]) &&
@@ -316,6 +347,14 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   void OnCookieChange(const net::CookieChangeInfo& info) override;
   bool first_read_ = true;
   NSMutableSet* changed_ = [NSMutableSet set];
+  // When the person last used a site's sign-in page, and when the site last
+  // set a cookie that page scripts can't read.
+  NSMutableDictionary<NSString*, NSDate*>* used_ =
+      [NSMutableDictionary dictionary];
+  NSMutableDictionary<NSString*, NSDate*>* fresh_ =
+      [NSMutableDictionary dictionary];
+  // Sites whose last cookie was removed by the site itself.
+  NSMutableSet* left_ = [NSMutableSet set];
   std::set<Identity> removing_;
   NSSet* excluded_;
   NSMutableSet* bound_;
@@ -347,12 +386,21 @@ void AccountCookies::OnCookieChange(const net::CookieChangeInfo& info) {
   dirty_ = true;
   cookies_.clear();
   [changed_ addObject:site];
+  if (info.cause == net::CookieChangeCause::INSERTED) {
+    [left_ removeObject:site];
+    if (info.cookie.IsHttpOnly())
+      fresh_[site] = NSDate.date;
+  }
   if (info.cause == net::CookieChangeCause::EXPLICIT &&
       removing_.erase(CookieIdentity(info.cookie)))
     return;
   if (info.cause != net::CookieChangeCause::EXPLICIT &&
       info.cause != net::CookieChangeCause::EXPIRED_OVERWRITE)
     return;
+  if (info.cause == net::CookieChangeCause::EXPIRED_OVERWRITE)
+    [left_ addObject:site];
+  else
+    [left_ removeObject:site];
   NSMutableDictionary* row = [AccountCookie(info.cookie) mutableCopy];
   if (!row)
     return;

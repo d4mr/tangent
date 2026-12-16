@@ -1,3 +1,61 @@
+diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
+index 59e45f1..dea457d 100644
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ 
++#include "tangent/browser/sync/tangent_account_mac.h"
++
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -1336,6 +1338,9 @@ void ChromePasswordManagerClient::MaybeReportEnterpriseLoginEvent(
+     bool is_federated,
+     const url::SchemeHostPort& federated_origin,
+     const std::u16string& login_user_name) const {
++  // Tangent: its sync goes by this, never by cookies alone, to know that the
++  // person signed in to a site.
++  tangent::account::SignedInTo(web_contents(), url);
+   enterprise_connectors::ReportingEventRouter* router =
+       enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
+           GetProfile());
+@@ -2157,6 +2162,8 @@ void ChromePasswordManagerClient::OnNonPasswordLoginDetected() {
+       opener_client ? opener_client : this;
+ 
+   target_client->password_manager_.OnNonPasswordLoginDetected();
++  tangent::account::SignedInTo(target_client->web_contents(),
++                               web_contents()->GetLastCommittedURL());
+ 
+   // Log on `this` only if it has an active Actor task and a live, active
+   // primary main frame, otherwise delegate to the opener (e.g. a closing login
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+index 2f16d24..afb9854 100644
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/webauthn/chrome_authenticator_request_delegate.h"
+ 
++#include "tangent/browser/sync/tangent_account_mac.h"
++
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -614,6 +616,12 @@ void ChromeAuthenticatorRequestDelegate::OnTransactionSuccessful(
+   if (request_source != RequestSource::kWebAuthentication) {
+     return;
+   }
++  // Tangent: a passkey signs the person in, like a password.
++  if (request_type == device::FidoRequestType::kGetAssertion) {
++    tangent::account::SignedInTo(
++        content::WebContents::FromRenderFrameHost(GetRenderFrameHost()),
++        GURL());
++  }
+   MaybeRecordHybridPasskeyOutcome(
+       authenticator_type == device::AuthenticatorType::kPhone
+           ? HybridPasskeyOutcome::kSuccess
 diff --git a/components/sync/base/command_line_switches.cc b/components/sync/base/command_line_switches.cc
 index 064326e..f9c39f5 100644
 --- a/components/sync/base/command_line_switches.cc

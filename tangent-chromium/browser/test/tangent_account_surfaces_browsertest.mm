@@ -6,10 +6,13 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/sync/base/pref_names.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/uninstall_reason.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
@@ -234,27 +237,33 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   before = account::SnapshotForTesting();
   ASSERT_EQ([before[@"profile"] count], 2u);
   ASSERT_NE(before[@"prefs"][key][@"enable_do_not_track"], nil);
-  auto setting = ^(NSString* name) {
-    return @{@"part" : @"setting", @"id" : key, @"key" : name, @"value" : @YES};
+  auto setting = ^(NSString* name, NSNumber* value) {
+    return
+        @{@"part" : @"setting", @"id" : key, @"key" : name, @"value" : value};
   };
   NSString* space = base::SysUTF8ToNSString(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
   NSDictionary* result = @{
     @"actions" : @[
-      setting(@"unknown.preference"), setting(@"enable_do_not_track"), @{
+      setting(@"unknown.preference", @YES),
+      setting(@"enable_do_not_track", @YES), @{
         @"part" : @"space",
         @"id" : space,
         @"value" : @{@"profile" : key, @"title" : @"School", @"icon" : @"📚"}
       }
     ]
   };
+  // What the person changed since the snapshot stays. Everything else in the
+  // same answer still counts.
+  work->SetBoolean(kPref, true);
+  account::ApplyForTesting(
+      before, @{@"actions" : @[ setting(@"enable_do_not_track", @NO) ]});
+  EXPECT_TRUE(work->GetBoolean(kPref));
+  work->SetBoolean(kPref, false);
   home->SetBoolean(kPref, true);
   account::ApplyForTesting(before, result);
-  EXPECT_FALSE(work->GetBoolean(kPref));
-  home->SetBoolean(kPref, false);
-  account::ApplyForTesting(account::SnapshotForTesting(), result);
   EXPECT_TRUE(work->GetBoolean(kPref));
-  EXPECT_FALSE(home->GetBoolean(kPref));
+  EXPECT_TRUE(home->GetBoolean(kPref));
   ASSERT_TRUE(base::test::RunUntil([&] {
     for (NSArray* row in account::SnapshotForTesting()[@"space"]) {
       if ([row[0] isEqual:space]) {
@@ -350,6 +359,109 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   map->SetZoomLevelForHost("example.org", map->GetDefaultZoomLevel());
   EXPECT_TRUE([snapshot()[@"extras"][key][@"removed"][@"site-setting/zoom"]
       containsObject:zoom]);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncKeepsBookmarksThatChangedMeanwhile) {
+  constexpr auto kOther = bookmarks::metrics::BookmarkEditSource::kOther;
+  auto* profile = browser()->GetProfile();
+  auto* marks = BookmarkModelFactory::GetForBrowserContext(profile);
+  NSString* key =
+      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
+  auto model = [&] {
+    return account::SnapshotForTesting()[@"bookmarks"][key];
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return model() != nil; }));
+  EXPECT_EQ(model()[@"number"], nil);
+  auto* bar = marks->bookmark_bar_node();
+  auto add = [&](const char16_t* title) {
+    return marks->AddURL(bar, 0, title, GURL("https://example.org/"));
+  };
+  auto name = [](const bookmarks::BookmarkNode* node) {
+    return base::SysUTF8ToNSString(node->uuid().AsLowercaseString());
+  };
+  const auto* two = add(u"Two");
+  const auto* one = add(u"One");
+  NSDictionary* before = account::SnapshotForTesting();
+  auto named = [&](const bookmarks::BookmarkNode* node, NSString* title) {
+    NSMutableDictionary* row = nil;
+    for (NSArray* pair in before[@"bookmarks"][key][@"rows"]) {
+      if ([pair[0] isEqual:name(node)])
+        row = [pair[1] mutableCopy];
+    }
+    row[@"title"] = title;
+    return row;
+  };
+  auto apply = [&](NSDictionary* snapshot, NSNumber* number, NSDictionary* rows,
+                   NSDictionary* order) {
+    account::ApplyForTesting(snapshot, @{
+      @"actions" : @[ @{
+        @"part" : @"item",
+        @"id" : key,
+        @"number" : number,
+        @"rows" : rows,
+        @"order" : order
+      } ]
+    });
+  };
+  // Renamed and added here, while the answer was on its way.
+  marks->SetTitle(one, u"Mine", kOther);
+  const auto* three = add(u"Three");
+  NSString* parent = named(one, @"")[@"parent"];
+  ASSERT_TRUE(parent);
+  apply(before, @7,
+        @{name(one) : named(one, @"Theirs"), name(two) : named(two, @"Theirs")},
+        @{parent : @[ name(two), name(one) ]});
+  EXPECT_EQ(one->GetTitle(), u"Mine");
+  EXPECT_EQ(two->GetTitle(), u"Theirs");
+  EXPECT_EQ(*bar->GetIndexOf(three), 0u);
+  EXPECT_LT(*bar->GetIndexOf(two), *bar->GetIndexOf(one));
+  EXPECT_TRUE([model()[@"number"] isEqual:@7]);
+  // Only the person's own removals are reported.
+  NSString* gone = name(two);
+  apply(account::SnapshotForTesting(), @8, @{gone : NSNull.null}, @{});
+  EXPECT_EQ(bar->children().size(), 2u);
+  EXPECT_EQ([model()[@"removed"] count], 0u);
+  NSString* mine = name(one);
+  marks->Remove(one, kOther, FROM_HERE);
+  EXPECT_TRUE([model()[@"removed"] isEqual:@[ mine ]]);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncTellsAnUninstallFromAMissingExtension) {
+  auto* profile = browser()->GetProfile();
+  NSString* key =
+      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
+  auto extras = [&] { return account::SnapshotForTesting()[@"extras"][key]; };
+  ASSERT_TRUE(base::test::RunUntil([&] { return extras() != nil; }));
+  auto* registrar = extensions::ExtensionRegistrar::Get(profile);
+  auto install = [&](const char* title) {
+    auto extension =
+        extensions::ExtensionBuilder(title)
+            .SetLocation(extensions::mojom::ManifestLocation::kInternal)
+            .AddFlags(extensions::Extension::FROM_WEBSTORE)
+            .Build();
+    registrar->OnExtensionInstalled(extension.get(), syncer::StringOrdinal());
+    return extension->id();
+  };
+  const auto mine = install("Mine");
+  const auto theirs = install("Theirs");
+  NSString* own = base::SysUTF8ToNSString(mine);
+  NSString* other = base::SysUTF8ToNSString(theirs);
+  EXPECT_TRUE(extras()[@"extension"][own] && extras()[@"extension"][other]);
+  registrar->UninstallExtension(
+      mine, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
+  auto act = [&](NSString* part, NSString* name, id value) {
+    account::ApplyForTesting(account::SnapshotForTesting(), @{
+      @"actions" :
+          @[ @{@"part" : part, @"id" : key, @"key" : name, @"value" : value} ]
+    });
+  };
+  act(@"extension", other, NSNull.null);
+  EXPECT_EQ([extras()[@"extension"] count], 0u);
+  EXPECT_TRUE([extras()[@"removed"][@"extension"] isEqual:@[ own ]]);
+  act(@"observedExtra", @"extension", NSNull.null);
+  EXPECT_EQ([extras()[@"removed"][@"extension"] count], 0u);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

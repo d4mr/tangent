@@ -12,6 +12,10 @@ using tangent::browser_view_internal::VisibleProfiles;
 NSMutableOrderedSet* removedSpaces;
 NSMutableOrderedSet* removedProfiles;
 
+bool Same(id a, id b) {
+  return a == b || [a isEqual:b];
+}
+
 ProfileManager* Manager() {
   return g_browser_process && !g_browser_process->IsShuttingDown()
              ? g_browser_process->profile_manager()
@@ -31,6 +35,33 @@ constexpr const char* kSettings[] = {"search.suggest_enabled",
                                      "session.restore_on_startup",
                                      "profile.cookie_controls_mode",
                                      "intl.selected_languages"};
+
+NSDictionary* ReadSettings(Profile* profile) {
+  NSMutableDictionary* values = [NSMutableDictionary dictionary];
+  for (auto* name : kSettings) {
+    const auto* pref = profile->GetPrefs()->FindPreference(name);
+    if (!pref || !pref->IsUserModifiable())
+      continue;
+    const auto& value = *pref->GetValue();
+    if (value.is_bool())
+      values[SysUTF8ToNSString(name)] = @(value.GetBool());
+    else if (value.is_int())
+      values[SysUTF8ToNSString(name)] = @(value.GetInt());
+    else if (value.is_string())
+      values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
+  }
+  const auto provider =
+      TangentSettingsController::SyncedSearchProvider(profile);
+  if (!provider.empty())
+    values[@"default-search"] = SysUTF8ToNSString(provider);
+  if (auto* map = content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
+    const auto zoom = std::lround(
+        100 * blink::ZoomLevelToZoomFactor(map->GetDefaultZoomLevel()));
+    if (zoom >= 50 && zoom <= 200)
+      values[@"zoom"] = @(zoom);
+  }
+  return values;
+}
 
 NSDictionary* Snapshot() {
   auto* manager = Manager();
@@ -53,31 +84,7 @@ NSDictionary* Snapshot() {
     [profiles addObject:@[
       key, @{@"title" : base::SysUTF16ToNSString(entry->GetName())}
     ]];
-    NSMutableDictionary* values = [NSMutableDictionary dictionary];
-    for (auto* name : kSettings) {
-      const auto* pref = profile->GetPrefs()->FindPreference(name);
-      if (!pref || !pref->IsUserModifiable())
-        continue;
-      const auto& value = *pref->GetValue();
-      if (value.is_bool())
-        values[SysUTF8ToNSString(name)] = @(value.GetBool());
-      else if (value.is_int())
-        values[SysUTF8ToNSString(name)] = @(value.GetInt());
-      else if (value.is_string())
-        values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
-    }
-    const auto provider =
-        TangentSettingsController::SyncedSearchProvider(profile);
-    if (!provider.empty())
-      values[@"default-search"] = SysUTF8ToNSString(provider);
-    if (auto* map =
-            content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
-      const auto zoom = std::lround(
-          100 * blink::ZoomLevelToZoomFactor(map->GetDefaultZoomLevel()));
-      if (zoom >= 50 && zoom <= 200)
-        values[@"zoom"] = @(zoom);
-    }
-    prefs[key] = values;
+    prefs[key] = ReadSettings(profile);
     extras[key] = ReadExtras(profile);
     if (auto* model = SyncForms::Get(profile))
       forms[key] = model->Read();
@@ -144,8 +151,8 @@ NSDictionary* Snapshot() {
     @"op" : @"tick",
     @"profile" : profiles,
     @"removed" : @{
-      @"profile" : removedProfiles.array ?: @[],
-      @"space" : removedSpaces.array ?: @[]
+      @"profile" : Copy(removedProfiles),
+      @"space" : Copy(removedSpaces)
     },
     @"space" : spaces,
     @"tabs" : tabs,
@@ -158,12 +165,79 @@ NSDictionary* Snapshot() {
   };
 }
 
-// A concurrent local edit invalidates this batch. Each transition is checked
-// against a fresh snapshot on the next pass, including asynchronous creation.
-void Apply(NSDictionary* before, NSDictionary* result) {
-  if (![before isEqual:Snapshot()])
+// Another device deleted this space. Windows that show it go on to the first
+// one, as after Delete Space in its own menu.
+void CloseSpace(const std::string& id) {
+  NSString* key = SysUTF8ToNSString(id);
+  if ([ClosingSpaces() containsObject:key])
     return;
+  [ClosingSpaces() addObject:key];
+  auto* workspace = TangentWorkspaceService::GetInstance();
+  std::vector<std::string> windows;
+  for (const auto& viewport : workspace->CatalogSnapshot().viewports) {
+    if (viewport.committed_space_id &&
+        viewport.committed_space_id->value() == id)
+      windows.push_back(viewport.id.value());
+  }
+  workspace->RemoveSpace(
+      id, base::BindOnce(
+              [](NSString* key, std::vector<std::string> windows,
+                 tangent::workspace::Status status) {
+                [ClosingSpaces() removeObject:key];
+                if (status != tangent::workspace::Status::kOk)
+                  return;
+                auto* workspace = TangentWorkspaceService::GetInstance();
+                const auto spaces = workspace->CatalogSnapshot().spaces;
+                const auto next = std::ranges::find(
+                    spaces, tangent::workspace::SpaceLifetime::kDurable,
+                    &tangent::workspace::SpaceRecord::lifetime);
+                if (next == spaces.end())
+                  return;
+                for (const auto& window : windows)
+                  workspace->SelectSpace(window, next->id.value());
+              },
+              key, std::move(windows)));
+}
+
+// With open tabs, the person decides. After Not Now it stays until its tabs are
+// closed or Tangent restarts. Everything else keeps syncing meanwhile.
+void SpaceDeletedElsewhere(NSString* key, NSString* title) {
+  static NSMutableSet* asked = [NSMutableSet set];
+  const auto id = SysNSStringToUTF8(key);
+  auto* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(id);
+  uint32_t tabs = 0;
+  for (int i = 0; host && i < host->tab_strip_model()->count(); ++i) {
+    const GURL& url =
+        host->tab_strip_model()->GetWebContentsAt(i)->GetLastCommittedURL();
+    tabs += !url.is_empty() && !url.IsAboutBlank();
+  }
+  if (!tabs) {
+    CloseSpace(id);
+    return;
+  }
+  using tangent::surfaces::WindowConfirmation;
+  auto* window = WindowConfirmation::WindowToAskIn({});
+  if (!window || [asked containsObject:key])
+    return;
+  [asked addObject:key];
+  WindowConfirmation::AskOnce(
+      window,
+      {tangent::GpuiConfirm::kDeleteSpace, {SysNSStringToUTF8(title)}, tabs},
+      base::BindOnce(
+          [](const std::string& id, bool confirmed, bool, const std::string&) {
+            if (confirmed)
+              CloseSpace(id);
+          },
+          id));
+}
+
+// Everything checks for itself that the person hasn't changed it since the
+// snapshot. If they have, their change is sent next. Spaces and profiles change
+// one step at a time, and come after everything else.
+void Apply(NSDictionary* before, NSDictionary* result) {
   auto* manager = Manager();
+  if (!manager)
+    return;
   auto* workspace = TangentWorkspaceService::GetInstance();
   auto participant = [&](NSString* key) -> Profile* {
     if (!UUID(key) || !before[@"prefs"][key])
@@ -190,6 +264,17 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         model->Observed();
     }
   }
+  NSMutableArray* local = [NSMutableArray array];
+  for (NSArray* pair in before[@"space"])
+    [local addObject:pair[0]];
+  NSArray* order = result[@"order"] ?: local;
+  if (![result[@"actions"] count] && [order isEqual:local])
+    return;
+  NSDictionary* now = Snapshot();
+  if (!now)
+    return;
+  const bool same_catalog = Same(before[@"profile"], now[@"profile"]) &&
+                            Same(before[@"space"], now[@"space"]);
   for (NSDictionary* action in result[@"actions"]) {
     NSString* part = action[@"part"];
     NSString* key = action[@"id"];
@@ -199,7 +284,8 @@ void Apply(NSDictionary* before, NSDictionary* result) {
     if ([part isEqual:@"item"] || [part isEqual:@"roots"]) {
       if (auto* profile = participant(key)) {
         if (auto* model = SyncBookmarks::Get(profile))
-          model->Apply(profile, action, before[@"space"]);
+          model->Apply(profile, before[@"bookmarks"][key], action,
+                       before[@"space"]);
       }
       continue;
     }
@@ -207,7 +293,9 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         [part isEqual:@"site-setting/zoom"] || [part isEqual:@"permission"] ||
         [part isEqual:@"search"] || [part isEqual:@"extension"] ||
         [part isEqual:@"extension-data"]) {
-      if (auto* profile = participant(key))
+      if (auto* profile = participant(key);
+          profile && Same(before[@"extras"][key][part][action[@"key"]],
+                          now[@"extras"][key][part][action[@"key"]]))
         ApplyExtra(profile, before[@"extras"][key], action);
       continue;
     }
@@ -235,10 +323,9 @@ void Apply(NSDictionary* before, NSDictionary* result) {
     }
     if ([part isEqual:@"setting"]) {
       NSString* name = action[@"key"];
-      if (!before[@"prefs"][key][name])
-        continue;
       auto* profile = participant(key);
-      if (!profile)
+      if (!profile || !before[@"prefs"][key][name] ||
+          !Same(before[@"prefs"][key][name], now[@"prefs"][key][name]))
         continue;
       if ([name isEqual:@"default-search"]) {
         if (Text(action[@"value"]))
@@ -270,7 +357,26 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         prefs->SetInteger(path, [next intValue]);
       continue;
     }
+    if (!same_catalog)
+      return;
     NSDictionary* value = action[@"value"];
+    if ((id)value == NSNull.null) {
+      if ([part isEqual:@"space"]) {
+        for (NSArray* pair in before[@"space"]) {
+          if ([pair[0] isEqual:key])
+            SpaceDeletedElsewhere(key, pair[1][@"title"]);
+        }
+      } else if ([part isEqual:@"profile"] && participant(key) &&
+                 VisibleProfiles(manager).size() > 1) {
+        // Its spaces were moved first, and any other still goes to the first
+        // profile (SpaceRegistry::DivertProfileDeletion).
+        manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+            manager->user_data_dir().AppendASCII(id_string), base::DoNothing(),
+            ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+        return;
+      }
+      continue;
+    }
     if (!Text(value[@"title"]))
       continue;
     const auto title = SysNSStringToUTF8(value[@"title"]);
@@ -322,14 +428,8 @@ void Apply(NSDictionary* before, NSDictionary* result) {
       return;
     }
   }
-  NSArray* order = result[@"order"];
-  NSArray* spaces = before[@"space"];
-  if (order.count != spaces.count)
-    return;
-  NSMutableArray* local = [NSMutableArray array];
-  for (NSArray* pair in spaces)
-    [local addObject:pair[0]];
-  if ([NSSet setWithArray:order].count != order.count ||
+  if (!same_catalog || order.count != local.count ||
+      [NSSet setWithArray:order].count != order.count ||
       ![[NSSet setWithArray:local] isEqualToSet:[NSSet setWithArray:order]])
     return;
   // Submit the whole permutation on this turn. A partial permutation

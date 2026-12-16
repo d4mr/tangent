@@ -1400,6 +1400,9 @@ void tangent_gpui_window_confirm_saved_folder_delete(void* window,
 #define TANGENT_CONFIRM_PAGE_ALERT 3u
 #define TANGENT_CONFIRM_PAGE_CONFIRM 4u
 #define TANGENT_CONFIRM_PAGE_PROMPT 5u
+#define TANGENT_CONFIRM_DELETE_SPACE 6u /* words: the space that another
+                                         * device of the account deleted;
+                                         * count: its tabs open here */
 #define TANGENT_CONFIRM_FLAG_REPORT (1u << 0) /* the Chrome Web Store can
                                                * take a report */
 /* Chromium asks the user a question in this window: Tangent's one path for

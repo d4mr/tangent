@@ -86,15 +86,24 @@ class SyncAddresses final : public base::SupportsUserData::Data,
         known_.insert(entry->guid());
       }
     }
-    return @{@"rows" : rows, @"removed" : removed_.array};
+    NSMutableDictionary* model =
+        [@{@"rows" : rows, @"removed" : Copy(removed_)} mutableCopy];
+    // Not in the file. It tells the engine which answer was applied here.
+    if (number_)
+      model[@"number"] = number_;
+    return model;
   }
   void Apply(NSDictionary* before, NSDictionary* action) {
     if ([action[@"part"] isEqual:@"observedAddresses"]) {
       [removed_ removeObjectsInArray:before[@"removed"]];
       return;
     }
+    NSDictionary* now = Read()[@"rows"];
+    number_ = action[@"number"];
     for (NSString* key in action[@"rows"]) {
-      if (!UUID(key))
+      // One that the person has changed since the snapshot stays.
+      if (!UUID(key) || (now[key] != before[@"rows"][key] &&
+                         ![now[key] isEqual:before[@"rows"][key]]))
         continue;
       const auto guid = SysNSStringToUTF8(key);
       const auto* current = book_->GetProfileByGUID(guid);
@@ -102,7 +111,7 @@ class SyncAddresses final : public base::SupportsUserData::Data,
         continue;
       id row = action[@"rows"][key];
       if (row == NSNull.null) {
-        if (current && before[@"rows"][key]) {
+        if (current) {
           deleting_.insert(guid);
           book_->RemoveProfile(guid);
         }
@@ -135,8 +144,11 @@ class SyncAddresses final : public base::SupportsUserData::Data,
         if (text.length)
           next.SetRawInfo(field.type, base::SysNSStringToUTF16(text));
       }
-      if (!valid || !next.FinalizeAfterImport())
+      if (!valid)
         continue;
+      // Derives the parts that are missing. It returns false whenever the full
+      // name and its parts are both given, which is no failure here.
+      next.FinalizeAfterImport();
       if (current)
         book_->UpdateProfile(next);
       else
@@ -148,6 +160,7 @@ class SyncAddresses final : public base::SupportsUserData::Data,
   base::WeakPtr<AddressBook> book_;
   std::set<std::string> known_;
   std::set<std::string> deleting_;
+  NSNumber* __strong number_ = nil;
   NSMutableOrderedSet* __strong removed_ = [NSMutableOrderedSet orderedSet];
 };
 }  // namespace

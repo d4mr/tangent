@@ -37,7 +37,7 @@ class SyncExtensionStorage final : public base::SupportsUserData::Data {
       if (data_[name]) {
         result[name] = @{
           @"values" : data_[name],
-          @"removed" : [removed_[name] array] ?: @[]
+          @"removed" : Copy(removed_[name])
         };
       } else if (!pending_[name]) {
         NSNumber* token = @(++serial_);

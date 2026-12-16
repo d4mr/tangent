@@ -108,7 +108,7 @@ class SyncSites final : public base::SupportsUserData::Data,
               100 * blink::ZoomLevelToZoomFactor(level.zoom_level)));
       }
       output[@"site-setting/zoom"] = values;
-      removed[@"site-setting/zoom"] = zoom_resets_.array;
+      removed[@"site-setting/zoom"] = Copy(zoom_resets_);
     }
     if (settings_) {
       NSMutableDictionary* rules = [NSMutableDictionary dictionary];
@@ -140,7 +140,7 @@ class SyncSites final : public base::SupportsUserData::Data,
         }
       }
       output[@"permission"] = rules;
-      removed[@"permission"] = permission_resets_.array;
+      removed[@"permission"] = Copy(permission_resets_);
       rules_ = rules;
     }
     if (search_.IsObserving() && search_.GetSource()->loaded()) {
@@ -155,7 +155,7 @@ class SyncSites final : public base::SupportsUserData::Data,
         }
       }
       output[@"search"] = engines;
-      removed[@"search"] = search_resets_.array;
+      removed[@"search"] = Copy(search_resets_);
       engines_ = engines;
     }
   }

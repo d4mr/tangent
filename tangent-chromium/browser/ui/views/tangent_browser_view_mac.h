@@ -982,6 +982,7 @@ enum class GpuiConfirm : uint32_t {
   kPageAlert = TANGENT_CONFIRM_PAGE_ALERT,
   kPageConfirm = TANGENT_CONFIRM_PAGE_CONFIRM,
   kPagePrompt = TANGENT_CONFIRM_PAGE_PROMPT,
+  kDeleteSpace = TANGENT_CONFIRM_DELETE_SPACE,  // words: the space another device deleted; count: its tabs open here
 };
 // TANGENT_CONFIRM_FLAG_REPORT: the Chrome Web Store can take a report.
 inline constexpr uint32_t kGpuiConfirmFlagReport = TANGENT_CONFIRM_FLAG_REPORT;

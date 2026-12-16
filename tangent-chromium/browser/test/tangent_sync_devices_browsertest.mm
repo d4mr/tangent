@@ -35,8 +35,11 @@
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/extension_registrar.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
+#include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
@@ -52,7 +55,7 @@ constexpr char kWork[] = "5a000000-0000-4000-8000-000000000003";
 constexpr char kExtension[] = "abcdefghijklmnopabcdefghijklmnop";
 constexpr char kPassword[] = "a long synthetic test passphrase";
 constexpr char kNewPassword[] = "another long synthetic passphrase";
-NSString* const kRemote = @"Signed out remotely. Sign in again.";
+NSString* const kRemote = @"This Mac was signed out.";
 
 std::u16string Wide(const std::string& text) {
   return base::UTF8ToUTF16(text);
@@ -73,6 +76,32 @@ struct Kind {
   std::function<void()> remove;      // unset: it can't be removed
   int patience = 45;
 };
+
+// A website that one signs in to with a form, and out of with a link.
+std::unique_ptr<net::test_server::HttpResponse> Site(
+    const net::test_server::HttpRequest& request) {
+  auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+  response->set_content_type("text/html");
+  const std::string path(request.GetURL().path());
+  if (path == "/login") {
+    response->set_content(
+        "<form method=post action=/in><input name=user autocomplete=username>"
+        "<input name=secret type=password><button>Sign in</button></form>");
+  } else if (path == "/in") {
+    const auto user = request.content.substr(0, request.content.find('&'));
+    response->set_code(net::HTTP_SEE_OTHER);
+    response->AddCustomHeader("Location", "/home");
+    response->AddCustomHeader(
+        "Set-Cookie", "sid=" + user.substr(user.find('=') + 1) +
+                          "; Secure; HttpOnly; Path=/; Max-Age=864000");
+  } else if (path == "/out") {
+    response->AddCustomHeader("Set-Cookie",
+                              "sid=; Secure; HttpOnly; Path=/; Max-Age=0");
+  } else if (path != "/home") {
+    return nullptr;
+  }
+  return response;
+}
 
 class Logins final : public password_manager::PasswordStoreConsumer {
  public:
@@ -118,6 +147,9 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
         command->GetSwitchValueASCII("tangent-sync-email"));
     ASSERT_TRUE(root_.IsAbsolute() && (role_ == "a" || role_ == "b"));
     host_resolver()->AddRule("*", "127.0.0.1");
+    embedded_https_test_server().RegisterRequestHandler(
+        base::BindRepeating(&Site));
+    ASSERT_TRUE(embedded_https_test_server().Start());
     home_ = browser()->GetProfile();
     ASSERT_TRUE(Until([&] { return Loaded(home_); }));
   }
@@ -397,13 +429,16 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     }
     return "";
   }
-  // A site signs in by setting this, and out by removing it.
+  // The site keeps someone signed in with this. Without a value it removes it,
+  // as it does when they sign out.
   static void SetCookie(Profile* profile,
                         const std::string& site,
                         const std::string& value) {
     const GURL url("https://" + site + "/");
     auto cookie = net::CanonicalCookie::CreateForTesting(
-        url, "sid=" + value + "; Secure; Path=/; Max-Age=864000",
+        url,
+        "sid=" + value + "; Secure; Path=/; Max-Age=" +
+            (value.empty() ? "0" : "864000"),
         base::Time::Now(), net::CookieSourceType::kHTTP);
     ASSERT_TRUE(cookie);
     base::test::TestFuture<net::CookieAccessResult> set;
@@ -412,13 +447,33 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
         set.GetCallback());
     EXPECT_TRUE(set.Get().status.IsInclude());
   }
-  static void RemoveCookie(Profile* profile, const std::string& site) {
+  // The person clears what the site stored here.
+  static void ClearSite(Profile* profile, const std::string& site) {
     base::test::TestFuture<const net::CookieList&> all;
     Jar(profile)->GetAllCookies(all.GetCallback());
     for (const auto& cookie : all.Get()) {
       if (cookie.DomainWithoutDot() == site)
         Jar(profile)->DeleteCanonicalCookie(cookie, base::DoNothing());
     }
+  }
+  content::WebContents* Visit(const std::string& path) {
+    auto* page = browser()->tab_strip_model()->GetActiveWebContents();
+    EXPECT_TRUE(content::NavigateToURL(
+        page, embedded_https_test_server().GetURL("a.test", path)));
+    return page;
+  }
+  // Fills in the site's own form and sends it.
+  void SignInToSite(const std::string& user) {
+    auto* page = Visit("/login");
+    content::TestNavigationObserver sent(page);
+    ASSERT_TRUE(content::ExecJs(
+        page, "const form = document.forms[0]; form.user.value = '" + user +
+                  "'; form.secret.value = 'synthetic'; "
+                  "form.querySelector('button').click()"));
+    sent.Wait();
+    EXPECT_TRUE(
+        Until([&] { return Cookie(home_, "a.test") == user; }, 10))
+        << Cookie(home_, "a.test");
   }
 
   static history::HistoryService* History(Profile* profile) {
@@ -858,7 +913,7 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
         "sign-in to a site",
         [=](const std::string& v) { SetCookie(profile, "shop.test", v); },
         [=] { return Cookie(profile, "shop.test"); },
-        [=] { RemoveCookie(profile, "shop.test"); });
+        [=] { SetCookie(profile, "shop.test", ""); });
 
     auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(profile);
     add(
@@ -1028,6 +1083,7 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
   static void Remove(const std::vector<Kind>& kinds) {
     for (const auto& kind : kinds) {
       if (kind.remove) {
+        EXPECT_FALSE(kind.get().empty()) << kind.name << " isn't here any more";
         kind.remove();
         EXPECT_TRUE(Until([&] { return kind.get().empty(); }, 10))
             << kind.name << " can't even be removed here: " << kind.get();
@@ -1069,8 +1125,12 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     for (const auto& child : node->children()) {
       std::string icon;
       child->GetMetaInfo("tangent.icon", &icon);
+      std::string layout, ratio;
+      child->GetMetaInfo("tangent.split.layout", &layout);
+      child->GetMetaInfo("tangent.split.ratio", &ratio);
       all += std::string(depth * 2, ' ') + Narrow(child->GetTitle()) + " " +
-             (child->is_url() ? child->url().spec() : "/") + " " + icon + "\n";
+             (child->is_url() ? child->url().spec() : "/") + " " + icon +
+             layout + " " + ratio + "\n";
       AddNode(child.get(), depth + 1, all);
     }
   }
@@ -1180,11 +1240,12 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   }
   SetPassword(home_, "only " + role_, "secret");
   SetPassword(home_, "shared", "secret of " + role_);
-  SetCookie(home_, "mail.test", "person-" + role_);
+  SetCookie(home_, "a.test", "person-" + role_);
   SetCookie(home_, "news-" + role_ + ".test", "person-" + role_);
 
   if (a()) {
     SetBulk(1, 8);
+    AddLink(home_, "javascript:void(0)", "A bookmarklet");
     const auto key = SignUp();
     EXPECT_GE(key.size(), 20u);
     Write("recovery", key);
@@ -1203,7 +1264,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   EXPECT_TRUE(Until([&] {
     return TitleOf(home_, "https://a20.test/") == "a20" &&
            TitleOf(home_, "https://b20.test/") == "b20" &&
-           Marks(home_)->bookmark_bar_node()->children().size() == 40 &&
+           Marks(home_)->bookmark_bar_node()->children().size() == 41 &&
            Passwords(home_).contains("only a") &&
            Passwords(home_).contains("only b") && Bulk() == 8;
   })) << Everything();
@@ -1219,18 +1280,34 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
     return Cookie(home_, "news-a.test") == "person-a" &&
            Cookie(home_, "news-b.test") == "person-b";
   }));
-  EXPECT_EQ(Cookie(home_, "mail.test"), "person-" + role_);
+  EXPECT_EQ(Cookie(home_, "a.test"), "person-" + role_);
   Same("joined");
 
-  // Signing out on one device and in as someone else counts everywhere.
+  // Signing out on one device and in as someone else counts everywhere. So
+  // does signing out on the other one then.
   if (a()) {
-    RemoveCookie(home_, "mail.test");
-    Pause(base::Seconds(1));
-    SetCookie(home_, "mail.test", "person-c");
+    Visit("/out");
+    EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test").empty(); }, 10));
+    Pause(base::Seconds(3));
+    SignInToSite("person-c");
   }
-  EXPECT_TRUE(Until([&] { return Cookie(home_, "mail.test") == "person-c"; }))
-      << Cookie(home_, "mail.test");
+  EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test") == "person-c"; }))
+      << Cookie(home_, "a.test");
   Meet("switched person");
+  if (!a())
+    Visit("/out");
+  EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test").empty(); }))
+      << Cookie(home_, "a.test");
+  EXPECT_TRUE(content::NavigateToURL(
+      browser()->tab_strip_model()->GetActiveWebContents(),
+      GURL(url::kAboutBlankURL)));
+  Meet("signed out of a site");
+  // Clearing cookies isn't signing out.
+  if (a())
+    ClearSite(home_, "news-b.test");
+  Meet("cleared a site");
+  Pause(base::Seconds(6));
+  EXPECT_EQ(Cookie(home_, "news-b.test"), a() ? "" : "person-b");
 
   // A second profile, and a space in each.
   if (a()) {
@@ -1397,10 +1474,18 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
     Close();
     Connected();
   } else {
-    EXPECT_TRUE(Until([&] { return [Says() isEqual:kRemote]; }))
+    EXPECT_TRUE(Until([&] { return [Says() hasPrefix:kRemote]; }))
         << base::SysNSStringToUTF8(Says());
   }
-  Meet("end of first");
+  Meet("signed out the other one");
+  // It can come back at once.
+  if (!a()) {
+    AddLink(home_, "https://came-back.test/", "came back");
+    SignIn(kPassword);
+  }
+  EXPECT_TRUE(Until([&] { return Link(home_, "https://came-back.test/"); }))
+      << Everything();
+  Same("came back");
 }
 
 // Both start again with what they had, and changed something before they sign
@@ -1409,6 +1494,10 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
   InstallExtension();
   EXPECT_TRUE(Link(home_, "https://a7.test/") && ProfileTitle(kWork) == "two")
       << Everything();
+  // How far sync got is in the same file as the bookmarks.
+  std::string number;
+  EXPECT_TRUE(Marks(home_)->bookmark_bar_node()->GetMetaInfo("tangent.sync",
+                                                             &number));
   if (a()) {
     Retitle("https://a7.test/", "while out");
   } else {
@@ -1477,15 +1566,54 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
       << Everything();
   Same("after the reset");
 
-  // Deleted on one device, deleted on all.
-  if (a()) {
+  // Deleted on one device, deleted on all. Whoever has tabs open in a space
+  // decides about those first.
+  auto remove = [&](const std::string& space) {
     base::test::TestFuture<Status> removed;
-    service_->RemoveSpace(kSchool, removed.GetCallback());
+    service_->RemoveSpace(space, removed.GetCallback());
     EXPECT_EQ(removed.Get(), Status::kOk);
+  };
+  if (!a()) {
+    base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+    service_->OpenTabInSpace(
+        kSchool, embedded_https_test_server().GetURL("a.test", "/home"),
+        opened.GetCallback());
+    EXPECT_TRUE(opened.Get());
+  }
+  Meet("a tab is open");
+  if (a()) {
+    AddLink(home_, "https://meanwhile.test/", "meanwhile");
+    remove(kSchool);
+  } else {
+    auto asks = [] {
+      return sheet_test::SheetText().value_or("").find(
+                 "was deleted on another device") != std::string::npos;
+    };
+    EXPECT_TRUE(Until(asks)) << Everything();
+    // Nothing else waits for the answer.
+    EXPECT_TRUE(Until([&] { return Link(home_, "https://meanwhile.test/"); }));
+    EXPECT_TRUE(Space(kSchool));
+    EXPECT_TRUE(sheet_test::PressSheetButton("Delete Space"));
   }
   EXPECT_TRUE(Until([&] { return !Space(kSchool); }))
       << base::SysNSStringToUTF8(Says());
   Same("space deleted");
+
+  // A space without tabs just goes, and then its profile.
+  if (a())
+    remove(kOffice);
+  EXPECT_TRUE(Until([&] { return !Space(kOffice); }))
+      << base::SysNSStringToUTF8(Says());
+  Same("other space deleted");
+  if (a()) {
+    auto* manager = g_browser_process->profile_manager();
+    manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+        manager->user_data_dir().AppendASCII(kWork), base::DoNothing(),
+        ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  }
+  EXPECT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }))
+      << base::SysNSStringToUTF8(Says());
+  Same("profile deleted");
 }
 
 }  // namespace tangent::presentation_test

@@ -75,7 +75,7 @@ class AccountPasswords final : public password_manager::PasswordStoreConsumer,
     }
     model[@"password"] = @{
       @"rows" : rows,
-      @"removed" : removed_.array,
+      @"removed" : Copy(removed_),
       @"version" : @(version_)
     };
   }
@@ -259,10 +259,10 @@ class AccountPayments final : public Payments::Observer {
     }
     model[@"card"] = @{
       @"rows" : cards,
-      @"removed" : removed_cards_.array,
+      @"removed" : Copy(removed_cards_),
       @"version" : @(version_)
     };
-    model[@"iban"] = @{@"rows" : ibans, @"removed" : removed_ibans_.array};
+    model[@"iban"] = @{@"rows" : ibans, @"removed" : Copy(removed_ibans_)};
   }
   void Apply(NSDictionary* before, NSDictionary* reply) {
     if (reply[@"refresh"][@"card"] || reply[@"refresh"][@"iban"])
