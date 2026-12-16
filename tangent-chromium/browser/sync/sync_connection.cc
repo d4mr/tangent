@@ -8,6 +8,7 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/bind_post_task.h"
+#include "base/task/sequenced_task_runner.h"
 #include "components/sync/protocol/sync_entity.pb.h"
 
 namespace tangent {
@@ -187,11 +188,18 @@ void SyncConnection::Fetch() {
   // Deferred rows may head every page, even after a successful commit.
   active_->type_processor->GetLocalChanges(
       128 + deferred_.size(), std::numeric_limits<size_t>::max(),
-      base::BindPostTaskToCurrentDefault(
-          base::BindOnce(&SyncConnection::Fetched, weak_.GetWeakPtr())));
+      base::BindOnce(
+          [](scoped_refptr<base::SequencedTaskRunner> runner,
+             base::WeakPtr<SyncConnection> connection,
+             syncer::CommitRequestDataList&& changes, bool more) {
+            runner->PostTask(FROM_HERE, base::BindOnce(&SyncConnection::Fetched,
+                                                       std::move(connection),
+                                                       std::move(changes), more));
+          },
+          base::SequencedTaskRunner::GetCurrentDefault(), weak_.GetWeakPtr()));
 }
 
-void SyncConnection::Fetched(syncer::CommitRequestDataList&& changes, bool more) {
+void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
   if (!channel_->Active()) {
     return Stop();
   }
