@@ -656,7 +656,6 @@ fn sheets() -> Vec<Sheet> {
             .finish("Decide later", None),
         Sheet::message(Deletions, "Deletions · Checking", "Tangent Sync", "Checking for newer changes…", false, false),
         Sheet::message(Deletions, "Deletions · Confirmed", "Tangent Sync", "Confirmed. Sync will resume automatically.", false, false),
-        Sheet::message(Deletions, "Deletions · Restoring", "Tangent Sync", "Restoring the items on this Mac.", false, false),
         Sheet::message(Deletions, "Deletions · Changed Meanwhile", "Tangent Sync", "The changes have been updated. Open Tangent Account again to review them.", false, false),
         Sheet::message(Deletions, "Deletions · Stale Review", "Review needed", "Sync changed while you were reviewing. Open Tangent Account again to see the latest changes.", false, false),
         // Devices.
