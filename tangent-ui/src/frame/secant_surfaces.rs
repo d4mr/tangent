@@ -1727,7 +1727,9 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
                 state.update(act, |gallery| gallery.said = Some(words));
             })
         };
-        let sections = super::secant_catalog::sections(cx, catalog, &sandbox, &say).into_iter().map(|section| {
+        let mut sections = super::secant_catalog::sections(cx, catalog, &sandbox, &say);
+        sections.push(super::secant_catalog::autofill(cx, &sandbox, room));
+        let sections = sections.into_iter().map(|section| {
             let across = (((room + GALLERY_GAP) / (section.width + GALLERY_GAP)).floor() as usize).clamp(1, 3);
             let width = across as f32 * section.width + (across - 1) as f32 * GALLERY_GAP;
             let mut columns: Vec<(f32, Vec<El>)> = (0..across).map(|_| (0.0, Vec::new())).collect();

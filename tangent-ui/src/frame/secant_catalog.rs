@@ -77,6 +77,17 @@ fn sandbox_state() -> Rc<RefCell<WindowState>> {
 /// What a sandboxed press would have asked the root, in words.
 pub(crate) fn describe(request: &RootRequest) -> Option<String> {
     match request {
+        RootRequest::BrowserSettingAction { key, value } if key == "saved_data_action" => {
+            let (_, action) = value.split_once('/')?;
+            Some(format!("Autofill · {}", match action {
+                "unlock" => "Unlock passwords",
+                "manage" => "Open editor",
+                "close" => "Close",
+                "lock" => "Lock",
+                _ if action.starts_with("show/") => "Show password",
+                _ => action,
+            }))
+        }
         RootRequest::DismissRebindNotice => Some("Dismiss notice".into()),
         _ => None,
     }
@@ -135,6 +146,28 @@ pub(crate) fn sections(cx: &mut Cx, facts: &CatalogFacts, sandbox: &Rc<Host>, sa
             cells: vec![Cell { name: "Profile Rebind Notice".into(), height: NOTICE_H, element: rebind_cell(cx, facts, sandbox) }],
         },
     ]
+}
+
+pub(crate) fn autofill(cx: &mut Cx, sandbox: &Rc<Host>, room: f32) -> Section {
+    let width = room.clamp(300.0, 1100.0);
+    let height = 540.0;
+    let cells = [
+        ("Locked", "passwords", "locked"),
+        ("Saved passwords", "passwords", "ready"),
+        ("Saved addresses", "addresses", "ready"),
+        ("Payment methods", "payments", "ready"),
+    ].into_iter().map(|(name, category, status)| Cell {
+        name: name.into(),
+        height,
+        element: super::secant_saved_data::preview(cx, sandbox, category, status, width, height),
+    }).collect();
+    Section {
+        key: "catalog-autofill",
+        title: "Autofill",
+        note: "Try the manager with sample records. Unlock and reveal actions stay in this gallery.",
+        width,
+        cells,
+    }
 }
 
 // --- Window notices -----------------------------------------------------------

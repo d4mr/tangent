@@ -44,6 +44,9 @@ step 0: command NewTab
   names + ListItem "Developer Tools"
   names + ListItem "Picture in Picture"
   names + ListItem "Settings"
+  names + ListItem "Saved Passwords"
+  names + ListItem "Saved Addresses"
+  names + ListItem "Payment Methods"
   names + ListItem "Extensions"
   names + ListItem "Play with WebKit"
   names + ListItem "Add Split View"
@@ -65,6 +68,7 @@ step 1: key g
   names - ListItem "Zoom Out"
   names - ListItem "Actual Size"
   names - ListItem "Developer Tools"
+  names - ListItem "Payment Methods"
   names - ListItem "Add Split View"
   names + ListItem "Gamma" selected
 step 2: key a
@@ -78,6 +82,8 @@ step 2: key a
   names - ListItem "Zoom In"
   names - ListItem "Picture in Picture"
   names - ListItem "Settings"
+  names - ListItem "Saved Passwords"
+  names - ListItem "Saved Addresses"
   names - ListItem "Extensions"
   names - ListItem "Play with WebKit"
 step 3: key m

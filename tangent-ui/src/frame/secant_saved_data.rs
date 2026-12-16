@@ -669,6 +669,10 @@ fn entries(cx: &mut Cx, c: &Craft, m: &Model, host: &Rc<Host>, width: f32) -> El
 }
 
 pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -> El {
+    manager(cx, m, host, w, h, false)
+}
+
+fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, preview: bool) -> El {
     let c = super::secant_settings::page_craft(cx.theme());
     let rail = w >= 970.;
     let gutter = if w < 620. { 16. } else { 28. };
@@ -680,21 +684,19 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -
         "addresses" => ("Saved Addresses", "Edit Addresses"),
         _ => ("Payment Methods", "Edit Payment Methods"),
     };
-    let mut header = row()
-        .fill_width()
-        .align(Align::Center)
-        .gap(10.)
-        .window_drag()
-        .child(
-            text(title)
-                .grow()
-                .min_width(0.)
-                .font_size(if width < 420. { 21. } else { 27. })
-                .weight(660.)
-                .letter_spacing(-0.4)
-                .ink(Ink::Primary)
-                .wrap(),
-        );
+    let mut header = row().fill_width().align(Align::Center).gap(10.).child(
+        text(title)
+            .grow()
+            .min_width(0.)
+            .font_size(if width < 420. { 21. } else { 27. })
+            .weight(660.)
+            .letter_spacing(-0.4)
+            .ink(Ink::Primary)
+            .wrap(),
+    );
+    if !preview {
+        header = header.window_drag();
+    }
     if ready && passwords {
         header = header.child(
             push_button(
@@ -758,9 +760,6 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -
         );
     }
     let mut frame = row()
-        .key(PANEL)
-        .left(8.)
-        .top(32.)
         .size((w - 16.).max(1.), (h - 40.).max(1.))
         .radius(PANEL_RADIUS)
         .squircle()
@@ -781,6 +780,9 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -
             .padding_xy(0., if h < 480. { 12. } else { 22. })
             .child(page),
     );
+    if preview {
+        return frame.key(m.token.clone());
+    }
     stack()
         .fill_width()
         .fill_height()
@@ -790,50 +792,64 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -
                 .fill(Paint::black(if c.dark { 0.36 } else { 0.18 }))
                 .window_drag(),
         )
-        .child(frame)
+        .child(frame.key(PANEL).left(8.).top(32.))
 }
 
+fn sample(category: &str, status: &str) -> Model {
+    let rows = match category {
+        "addresses" => vec![
+            ("Ada Example", "1 Example Street", "ada@example.test"),
+            ("Studio", "2 Example Street", ""),
+        ],
+        "payments" => vec![
+            ("Visa •••• 4242", "Expires 09/30", ""),
+            ("Mastercard •••• 4444", "Expires 05/29", ""),
+        ],
+        _ => vec![
+            ("example.org", "ada@example.org", ""),
+            ("example.test", "work@example.test", ""),
+            ("shop.example", "personal", ""),
+        ],
+    };
+    Model {
+        token: format!("preview-{category}-{status}"),
+        category: category.into(),
+        status: status.into(),
+        selected: None,
+        reveal: None,
+        rows: if status == "ready" {
+            rows.into_iter()
+                .map(|(a, b, c)| Entry {
+                    title: a.into(),
+                    detail: b.into(),
+                    extra: c.into(),
+                    bank: false,
+                })
+                .collect()
+        } else {
+            vec![]
+        },
+    }
+}
+
+/// The catalog never claims real window keys or receives a production model.
+pub(super) fn preview(
+    cx: &mut Cx,
+    host: &Rc<Host>,
+    category: &str,
+    status: &str,
+    width: f32,
+    height: f32,
+) -> El {
+    let model = sample(category, status);
+    cx.component(&model.token, |cx| {
+        manager(cx, &model, host, width + 16., height + 40., true)
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::super::secant_about::tests::{host, over_wallpaper, snapshot, themes};
     use super::*;
-
-    fn sample(category: &str, status: &str) -> Model {
-        let rows = match category {
-            "addresses" => vec![
-                ("Ada Example", "123 Test Street", "ada@example.test"),
-                ("Studio", "124 Test Street", ""),
-            ],
-            "payments" => vec![
-                ("Visa •••• 1542", "Expires 09/30", ""),
-                ("Mastercard •••• 0601", "Expires 05/29", ""),
-            ],
-            _ => vec![
-                ("example.org", "ada@example.org", ""),
-                ("example.test", "work@example.test", ""),
-                ("shop.example", "personal", ""),
-            ],
-        };
-        Model {
-            token: "fixture".into(),
-            category: category.into(),
-            status: status.into(),
-            selected: None,
-            reveal: None,
-            rows: if status == "ready" {
-                rows.into_iter()
-                    .map(|(a, b, c)| Entry {
-                        title: a.into(),
-                        detail: b.into(),
-                        extra: c.into(),
-                        bank: false,
-                    })
-                    .collect()
-            } else {
-                vec![]
-            },
-        }
-    }
 
     fn build(spec: ThemeSpec, model: Model, size: (f32, f32)) -> (Ui, Rc<Host>) {
         let host = host();
@@ -898,7 +914,7 @@ mod tests {
                 host.take_requests(),
                 vec![RootRequest::BrowserSettingAction {
                     key: "saved_data_action".into(),
-                    value: format!("fixture/{action}")
+                    value: format!("preview-{category}-{status}/{action}")
                 }],
                 "{label}"
             );
@@ -941,7 +957,7 @@ mod tests {
             host.take_requests(),
             vec![RootRequest::BrowserSettingAction {
                 key: "saved_data_action".into(),
-                value: "fixture/show/2".into()
+                value: "preview-passwords-ready/show/2".into()
             }]
         );
     }
