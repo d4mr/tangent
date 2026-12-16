@@ -124,7 +124,7 @@ impl Line {
 }
 
 /// One process-local subscription. The engine owns only a weak reference.
-pub type Listener = dyn Fn(Event) + Send + Sync;
+pub type Listener = dyn Fn(Event, &Engine) + Send + Sync;
 
 #[derive(Clone, Copy)]
 pub enum Event {
@@ -483,7 +483,7 @@ impl Running {
 
     fn notify(&self, event: Event) {
         for listener in self.listeners.iter().filter_map(Weak::upgrade) {
-            listener(event);
+            listener(event, &self.engine);
         }
     }
 

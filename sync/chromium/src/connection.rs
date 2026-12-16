@@ -36,6 +36,8 @@ enum Reply {
     Committed,
     Updates,
     Failed,
+    Waiting,
+    Fatal,
 }
 
 #[repr(C)]
@@ -78,10 +80,21 @@ impl Worker {
         }
     }
 
-    fn event(&mut self, event: Event) {
+    fn arrived(&self, engine: &Engine) -> Result<bool, Error> {
+        let Some(bridge) = &self.bridge else { return Ok(false) };
+        let Some(shared) = bridge.shared(engine, "profile", &self.profile)? else { return Ok(false) };
+        let of = if self.kind == Type::Bookmarks { "" } else { &shared };
+        engine.has_arrived_for(self.kind.kind(), of)
+    }
+
+    fn event(&mut self, event: Event, engine: &Engine) {
         match event {
             Event::StepSucceeded if self.owed => self.owed = false,
-            Event::Arrived if !self.owed => {}
+            Event::Arrived if !self.owed => match self.arrived(engine) {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(error) => return self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),
+            },
             _ => return,
         }
         self.send(Reply::Ready, 0, vec![]);
@@ -117,7 +130,7 @@ impl Worker {
                 if !bridge.joined(engine, profile, kind.kind())? {
                     if engine.must_read_everything(now)? {
                         self.owed = true;
-                        self.send(Reply::Updates, 0, vec![]);
+                        self.send(Reply::Waiting, 0, vec![]);
                         return Ok(());
                     }
                     bridge.join(engine, &[profile], now)?;
@@ -149,9 +162,9 @@ pub unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u
         port: port.clone(), profile, kind, bridge: None, sink, owed: false, failures: 0,
     }));
     let weak = Arc::downgrade(&worker);
-    let listener: Arc<Listener> = Arc::new(move |event| {
+    let listener: Arc<Listener> = Arc::new(move |event, engine| {
         if let Some(worker) = weak.upgrade() {
-            worker.lock().unwrap().event(event);
+            worker.lock().unwrap().event(event, engine);
         }
     });
     if !port.watch(Arc::downgrade(&listener)) {

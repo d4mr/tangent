@@ -482,6 +482,10 @@ impl Engine {
         self.select("fresh AND profile = ?1 AND kind IN (SELECT value FROM json_each(?2))", params![profile, json!(kinds).to_string()])
     }
 
+    pub fn has_arrived_for(&self, kind: &str, profile: &str) -> Result<bool, Error> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE fresh AND kind = ? AND profile = ?)", [kind, profile], |r| r.get(0))?)
+    }
+
     pub fn has_arrived(&self) -> Result<bool, Error> {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE fresh)", [], |r| r.get(0))?)
     }
