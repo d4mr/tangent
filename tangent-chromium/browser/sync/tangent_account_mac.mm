@@ -60,6 +60,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "url/origin.h"

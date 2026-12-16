@@ -8,6 +8,8 @@
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/sync/base/pref_names.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "extensions/browser/api/storage/storage_area_namespace.h"
+#include "extensions/browser/api/storage/storage_frontend.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 
@@ -204,6 +206,31 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     return extras[@"search"] && extras[@"permission"] &&
            extras[@"site-setting/zoom"] && extras[@"word"];
   }));
+  // Service-owned settings use the same gates as the Settings UI.
+  auto set = [&](NSString* name, id value) {
+    account::ApplyForTesting(
+        snapshot(), @{
+          @"actions" : @[ @{
+            @"part" : @"setting",
+            @"id" : key,
+            @"key" : name,
+            @"value" : value
+          } ]
+        });
+  };
+  set(@"zoom", @150);
+  EXPECT_EQ([snapshot()[@"prefs"][key][@"zoom"] intValue], 150);
+  set(@"zoom", @100);
+  NSString* initial = snapshot()[@"prefs"][key][@"default-search"];
+  if (initial) {
+    NSString* other =
+        [initial isEqual:@"duckduckgo.com"] ? @"google.com" : @"duckduckgo.com";
+    set(@"default-search", other);
+    EXPECT_TRUE([snapshot()[@"prefs"][key][@"default-search"] isEqual:other]);
+    set(@"default-search", @"untrusted.example");
+    EXPECT_TRUE([snapshot()[@"prefs"][key][@"default-search"] isEqual:other]);
+    set(@"default-search", initial);
+  }
   auto apply = [&](bool remove) {
     NSMutableArray* actions = [NSMutableArray array];
     auto put = ^(NSString* part, NSString* name, id value) {
@@ -248,6 +275,67 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   map->SetZoomLevelForHost("example.org", map->GetDefaultZoomLevel());
   EXPECT_TRUE([snapshot()[@"extras"][key][@"removed"][@"site-setting/zoom"]
       containsObject:zoom]);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncReadsOnlyEligibleExtensionSyncStorage) {
+  auto* profile = browser()->GetProfile();
+  NSString* key =
+      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
+  auto installed =
+      extensions::ExtensionBuilder("Sync storage")
+          .AddAPIPermission("storage")
+          .SetLocation(extensions::mojom::ManifestLocation::kInternal)
+          .AddFlags(extensions::Extension::FROM_WEBSTORE)
+          .Build();
+  auto unpacked =
+      extensions::ExtensionBuilder("Local storage")
+          .AddAPIPermission("storage")
+          .SetLocation(extensions::mojom::ManifestLocation::kUnpacked)
+          .Build();
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+  registry->AddEnabled(installed);
+  registry->AddEnabled(unpacked);
+  auto* storage = extensions::StorageFrontend::Get(profile);
+  ASSERT_TRUE(storage);
+  using Area = extensions::StorageAreaNamespace;
+  using Status = extensions::StorageFrontend::ResultStatus;
+  auto put = [&](Area area, const std::string& field) {
+    base::test::TestFuture<Status> wrote;
+    storage->Set(installed, area, base::DictValue().Set(field, "blue"),
+                 wrote.GetCallback());
+    EXPECT_TRUE(wrote.Get().success);
+  };
+  put(Area::kLocal, "local");
+  put(Area::kSync, "palette");
+  NSString* name = base::SysUTF8ToNSString(installed->id());
+  auto snapshot = [&] { return account::SnapshotForTesting(); };
+  auto row = [&] { return snapshot()[@"extras"][key][@"storage"][name]; };
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return [row()[@"values"][@"palette"] isEqual:@"blue"]; }));
+  EXPECT_EQ(row()[@"values"][@"local"], nil);
+  EXPECT_EQ(snapshot()[@"extras"][key][@"storage"]
+                      [base::SysUTF8ToNSString(unpacked->id())],
+            nil);
+  account::ApplyForTesting(
+      snapshot(), @{
+        @"actions" : @[ @{
+          @"part" : @"extension-data",
+          @"id" : key,
+          @"key" : name,
+          @"set" : @{@"palette" : @"green"},
+          @"remove" : @[]
+        } ]
+      });
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return [row()[@"values"][@"palette"] isEqual:@"green"]; }));
+  base::test::TestFuture<Status> removed;
+  storage->Remove(installed, Area::kSync, {"palette"}, removed.GetCallback());
+  ASSERT_TRUE(removed.Get().success);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return [row()[@"removed"] containsObject:@"palette"]; }));
+  registry->RemoveEnabled(installed->id());
+  registry->RemoveEnabled(unpacked->id());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

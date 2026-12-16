@@ -3,6 +3,7 @@
 namespace {
 using base::SysNSStringToUTF8;
 using base::SysUTF8ToNSString;
+using tangent::TangentSettingsController;
 using tangent::TangentWorkspaceService;
 using tangent::browser_view_internal::VisibleProfiles;
 
@@ -62,6 +63,17 @@ NSDictionary* Snapshot() {
         values[SysUTF8ToNSString(name)] = @(value.GetInt());
       else if (value.is_string())
         values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
+    }
+    const auto provider =
+        TangentSettingsController::SyncedSearchProvider(profile);
+    if (!provider.empty())
+      values[@"default-search"] = SysUTF8ToNSString(provider);
+    if (auto* map =
+            content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
+      const auto zoom = std::lround(
+          100 * blink::ZoomLevelToZoomFactor(map->GetDefaultZoomLevel()));
+      if (zoom >= 50 && zoom <= 200)
+        values[@"zoom"] = @(zoom);
     }
     prefs[key] = values;
     extras[key] = ReadExtras(profile);
@@ -199,6 +211,20 @@ void Apply(NSDictionary* before, NSDictionary* result) {
       auto* profile = participant(key);
       if (!profile)
         continue;
+      if ([name isEqual:@"default-search"]) {
+        if (Text(action[@"value"]))
+          TangentSettingsController::SelectSyncedSearchProvider(
+              profile, SysNSStringToUTF8(action[@"value"]));
+        continue;
+      }
+      if ([name isEqual:@"zoom"]) {
+        if ([action[@"value"] isKindOfClass:NSNumber.class]) {
+          int percent = [action[@"value"] intValue];
+          if (percent >= 50 && percent <= 200)
+            TangentSettingsController::SetDefaultZoom(profile, percent);
+        }
+        continue;
+      }
       auto* prefs = profile->GetPrefs();
       const auto path = SysNSStringToUTF8(name);
       const auto* pref = prefs->FindPreference(path);

@@ -53,11 +53,34 @@ fn theme(value: &Value) -> Option<Value> {
     )
 }
 
+// These two settings belong to profile services, not PrefService.
+fn offer_setting(name: &str, value: &Value) -> Option<(String, Value)> {
+    match name {
+        "zoom" | "default-search" => Some((name.to_owned(), value.clone())),
+        _ => settings::to_record(name, value),
+    }
+}
+
 fn setting(
     name: &str,
     value: &Value,
     local: &serde_json::Map<String, Value>,
 ) -> Option<(String, Value)> {
+    if name == "zoom" {
+        return (local.get(name)?.is_u64()
+            && value.as_u64().is_some_and(|z| (50..=200).contains(&z)))
+        .then(|| (name.to_owned(), value.clone()));
+    }
+    if name == "default-search" {
+        let domain = value.as_str()?;
+        return (local.get(name)?.is_string()
+            && !domain.is_empty()
+            && domain.len() <= 253
+            && domain.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-')
+            }))
+        .then(|| (name.to_owned(), value.clone()));
+    }
     let (pref, _) = settings::to_pref(name, value, None)?;
     let current = local.get(&pref)?;
     let (pref, next) = settings::to_pref(name, value, Some(current))?;
@@ -262,7 +285,7 @@ impl Catalog {
             }
             let offered = values
                 .iter()
-                .filter_map(|(key, v)| settings::to_record(key, v))
+                .filter_map(|(key, v)| offer_setting(key, v))
                 .collect();
             bridge.offer(engine, id, "setting", offered, at)?;
             let mut needs_join = !bridge.joined(engine, id, "setting")?;
@@ -348,8 +371,12 @@ mod tests {
     use super::*;
     #[test]
     fn only_round_trippable_settings() {
-        let prefs = json!({"session.restore_on_startup":6,"intl.selected_languages":"en","enable_do_not_track":true});
+        let prefs = json!({"zoom":100,"default-search":"google.com","session.restore_on_startup":6,"intl.selected_languages":"en","enable_do_not_track":true});
         let prefs = prefs.as_object().unwrap();
+        assert!(setting("zoom", &json!(150), prefs).is_some());
+        assert!(setting("zoom", &json!(250), prefs).is_none());
+        assert!(setting("default-search", &json!("duckduckgo.com"), prefs).is_some());
+        assert!(setting("default-search", &json!("https://example.org"), prefs).is_none());
         assert_eq!(setting("startup", &json!("restore"), prefs).unwrap().1, 6);
         assert!(setting("startup", &json!("bad"), prefs).is_none());
         assert!(setting("languages", &json!(["en", "de-DE"]), prefs).is_some());

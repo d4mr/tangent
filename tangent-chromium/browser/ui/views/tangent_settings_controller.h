@@ -41,6 +41,13 @@ class TangentSettingsController : public TemplateURLServiceObserver,
   // Push the current settings snapshot for the bound profile to GPUI/Secant.
   void SyncSettings();
 
+  // The same profile services handle explicit Settings actions and sync.
+  // A device-local TemplateURLID must never leave this profile.
+  static std::string SyncedSearchProvider(Profile* profile);
+  static bool SelectSyncedSearchProvider(Profile* profile,
+                                         const std::string& domain);
+  static void SetDefaultZoom(Profile* profile, int percent);
+
   void FinishSearchSetup(const std::string& id, bool suggest);
 
   // Execute one settings mutation from Secant (`browser_setting_action` event).

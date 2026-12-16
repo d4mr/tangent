@@ -167,6 +167,43 @@ bool ParseBoolValue(const std::string& value) {
 
 }  // namespace
 
+std::string TangentSettingsController::SyncedSearchProvider(Profile* profile) {
+  auto* service = TemplateURLServiceFactory::GetForProfile(profile);
+  if (!service || !service->loaded() ||
+      !service->CanDefaultSearchProviderBeModifiedByUser())
+    return {};
+  const auto* current = service->GetDefaultSearchProvider();
+  if (!current || current->CreatedByPolicy() ||
+      current->type() != TemplateURL::NORMAL)
+    return {};
+  const auto* option = CuratedFor(*current, *service);
+  return option ? option->keyword : std::string();
+}
+
+bool TangentSettingsController::SelectSyncedSearchProvider(
+    Profile* profile,
+    const std::string& domain) {
+  if (SyncedSearchProvider(profile).empty())
+    return false;
+  for (const auto& option : kCuratedEngines) {
+    if (domain == option.keyword)
+      return SelectEngine(profile, CuratedIdFor(option.slug));
+  }
+  return false;
+}
+
+void TangentSettingsController::SetDefaultZoom(Profile* profile, int percent) {
+  percent = std::clamp(percent, 50, 200);
+  const double level =
+      blink::ZoomFactorToZoomLevel(static_cast<double>(percent) / 100.0);
+  if (ChromeZoomLevelPrefs* zoom_prefs = profile->GetZoomLevelPrefs()) {
+    zoom_prefs->SetDefaultZoomLevelPref(level);
+  } else if (content::HostZoomMap* zoom_map =
+                 content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
+    zoom_map->SetDefaultZoomLevel(level);
+  }
+}
+
 TangentSettingsController::TangentSettingsController(TangentBrowserView* view)
     : view_(view) {}
 
@@ -496,16 +533,7 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
   } else if (key == "default_zoom_percent") {
     int percent = 100;
     if (base::StringToInt(value, &percent)) {
-      percent = std::clamp(percent, 50, 200);
-      const double level =
-          blink::ZoomFactorToZoomLevel(static_cast<double>(percent) / 100.0);
-      if (ChromeZoomLevelPrefs* zoom_prefs = profile->GetZoomLevelPrefs()) {
-        zoom_prefs->SetDefaultZoomLevelPref(level);
-      } else if (content::HostZoomMap* zoom_map =
-                     content::HostZoomMap::GetDefaultForBrowserContext(
-                         profile)) {
-        zoom_map->SetDefaultZoomLevel(level);
-      }
+      SetDefaultZoom(profile, percent);
     }
   } else if (key == "memory_saver_enabled" && local_state) {
     using State =
