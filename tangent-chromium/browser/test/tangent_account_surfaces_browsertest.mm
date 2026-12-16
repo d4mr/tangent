@@ -409,12 +409,29 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return [addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10002"];
   }));
+  auto* controller = view_->SavedDataForTesting();
+  ASSERT_TRUE(controller);
+  controller->Open("addresses");
+  ASSERT_EQ(controller->status_for_testing(), "ready");
+  constexpr char kEdit[] =
+      R"(/save-address/{"index":0,"contact":{"name":"Sample Person","street":"123 Test Street","line2":"","city":"","state":"","country":"US","postal":"10003","email":"","company":"","phone":""}})";
+  controller->Action(controller->token_for_testing() + kEdit);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return controller->status_for_testing() != "saving";
+  }));
+  ASSERT_EQ(controller->status_for_testing(), "ready");
+  EXPECT_TRUE([addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10003"]);
+
   change(NSNull.null);
   ASSERT_TRUE(base::test::RunUntil([&] {
     auto* result = addresses();
     return result && !result[@"rows"][guid];
   }));
   EXPECT_FALSE([addresses()[@"removed"] containsObject:guid]);
+  controller->Action(controller->token_for_testing() + kEdit);
+  EXPECT_EQ(controller->status_for_testing(), "conflict");
+  EXPECT_FALSE(addresses()[@"rows"][guid]);
+  controller->Deactivate();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

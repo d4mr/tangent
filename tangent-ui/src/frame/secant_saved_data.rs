@@ -28,6 +28,8 @@ struct Entry {
     extra: String,
     #[serde(default)]
     bank: bool,
+    #[serde(default)]
+    contact: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -149,6 +151,18 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
             "Waiting for device unlock",
             "Continue in the system prompt.",
             None,
+        ),
+        "saving" => (
+            "map-pin",
+            "Saving address…",
+            "Waiting for the address book.",
+            None,
+        ),
+        "conflict" => (
+            "map-pin",
+            "Address changed",
+            "Reload the address book before editing again.",
+            Some(("Reload", "retry")),
         ),
         "loading" => (
             "address-book",
@@ -295,7 +309,168 @@ fn symbol(m: &Model, item: &Entry) -> &'static str {
     }
 }
 
-fn details(c: &Craft, m: &Model, host: &Rc<Host>, index: usize) -> El {
+const CONTACT_FIELDS: [(&str, &str); 10] = [
+    ("name", "Full name"),
+    ("company", "Organization"),
+    ("street", "Street address"),
+    ("line2", "Apartment, suite, etc."),
+    ("city", "City"),
+    ("state", "State or province"),
+    ("postal", "Postal code"),
+    ("country", "Country code (e.g. US)"),
+    ("email", "Email"),
+    ("phone", "Phone"),
+];
+
+fn address_editor(
+    cx: &mut Cx,
+    c: &Craft,
+    m: &Model,
+    host: &Rc<Host>,
+    editor: State<Option<usize>>,
+    index: usize,
+    width: f32,
+) -> El {
+    let original = m.rows.get(index);
+    let adding = original.is_none();
+    let title = if adding {
+        "Add Address"
+    } else {
+        "Edit Address"
+    };
+    let fields = CONTACT_FIELDS.map(|(key, _)| {
+        cx.state(key, || {
+            original
+                .and_then(|r| r.contact.get(key))
+                .cloned()
+                .unwrap_or_default()
+        })
+    });
+    let mut form = column()
+        .width(width.min(660.))
+        .gap(16.)
+        .child(text(title).font_size(18.).weight(620.).ink(Ink::Primary));
+    let mut pos = 0;
+    while pos < fields.len() {
+        let mut pair = row().fill_width().gap(14.);
+        let count = if width >= 535. { 2 } else { 1 };
+        for i in pos..pos + count {
+            let (key, label) = CONTACT_FIELDS[i];
+            pair = pair.child(
+                column()
+                    .grow()
+                    .basis(0.)
+                    .min_width(0.)
+                    .gap(6.)
+                    .child(text(label).font_size(12.5).weight(550.).ink(Ink::Quiet))
+                    .child(
+                        recessed(
+                            row()
+                                .fill_width()
+                                .height(39.)
+                                .radius(10.)
+                                .align(Align::Center)
+                                .padding_xy(12., 0.),
+                            c,
+                        )
+                        .child(
+                            field(fields[i])
+                                .key(format!("address-{key}"))
+                                .label(label)
+                                .grow()
+                                .min_width(0.)
+                                .font_size(14.)
+                                .placeholder(label),
+                        ),
+                    ),
+            );
+        }
+        pos += count;
+        form = form.child(pair);
+    }
+    let error = cx.state("error", String::new);
+    let note = error.get(cx);
+    if !note.is_empty() {
+        form = form.child(text(note).font_size(13.).ink(Ink::Primary).wrap());
+    }
+    let token = m.token.clone();
+    let target = host.clone();
+    let save = push_button(c, Weight::Raised, 36., button_label("Save Address"))
+        .label("Save Address")
+        .on_press(move |act| {
+            let mut contact = serde_json::Map::new();
+            for (i, (k, _)) in CONTACT_FIELDS.iter().enumerate() {
+                let mut value = fields[i].get(act).trim().to_string();
+                if value.len() > 1024 || value.chars().any(char::is_control) {
+                    error.set(
+                        act,
+                        "Use a single line of up to 1,024 bytes in each field.".into(),
+                    );
+                    return;
+                }
+                if *k == "country" {
+                    value.make_ascii_uppercase();
+                    if value.len() != 2 || !value.bytes().all(|b| b.is_ascii_uppercase()) {
+                        error.set(act, "Enter the two-letter country code.".into());
+                        act.focus_key("address-country");
+                        return;
+                    }
+                }
+                contact.insert(k.to_string(), value.into());
+            }
+            if ["name", "company", "street", "email", "phone"]
+                .iter()
+                .all(|k| contact[*k] == "")
+            {
+                error.set(
+                    act,
+                    "Enter a name, organization, street, email or phone number.".into(),
+                );
+                return;
+            }
+            let body = serde_json::json!({"index":index,"contact":contact});
+            target.request(RootRequest::BrowserSettingAction {
+                key: "saved_data_action".into(),
+                value: format!("{token}/save-address/{body}"),
+            });
+        });
+    let cancel = push_button(c, Weight::Quiet, 36., button_label("Cancel"))
+        .label("Cancel editing")
+        .on_press(move |act| {
+            act.blur();
+            editor.set(act, None);
+        });
+    column()
+        .fill_width()
+        .grow()
+        .min_height(0.)
+        .gap(14.)
+        .child(
+            column()
+                .grow()
+                .min_height(0.)
+                .scroll()
+                .fill_width()
+                .align(Align::Center)
+                .child(form),
+        )
+        .child(
+            row()
+                .fill_width()
+                .gap(10.)
+                .justify(Justify::End)
+                .child(cancel)
+                .child(save),
+        )
+}
+
+fn details(
+    c: &Craft,
+    m: &Model,
+    host: &Rc<Host>,
+    index: usize,
+    editor: State<Option<usize>>,
+) -> El {
     let item = &m.rows[index];
     let login = m.category == "passwords";
     let label = match m.category.as_str() {
@@ -448,10 +623,26 @@ fn details(c: &Craft, m: &Model, host: &Rc<Host>, index: usize) -> El {
                 ),
         );
     }
+    if m.category == "addresses" {
+        detail = detail.child(
+            row().fill_width().padding_xy(0., 16.).child(
+                push_button(c, Weight::Quiet, 34., button_label("Edit Address"))
+                    .label("Edit Address")
+                    .on_press(move |act| editor.set(act, Some(index))),
+            ),
+        );
+    }
     detail
 }
 
-fn entries(cx: &mut Cx, c: &Craft, m: &Model, host: &Rc<Host>, width: f32) -> El {
+fn entries(
+    cx: &mut Cx,
+    c: &Craft,
+    m: &Model,
+    host: &Rc<Host>,
+    width: f32,
+    editor: State<Option<usize>>,
+) -> El {
     let split = width >= 655.;
     let query = cx.state("query", String::new);
     let choice = cx.state("choice", || m.selected);
@@ -515,7 +706,7 @@ fn entries(cx: &mut Cx, c: &Craft, m: &Model, host: &Rc<Host>, width: f32) -> El
                     .fill_width()
                     .grow()
                     .min_height(0.)
-                    .child(details(c, m, host, index)),
+                    .child(details(c, m, host, index, editor)),
             );
     }
     let mask = hide();
@@ -650,7 +841,7 @@ fn entries(cx: &mut Cx, c: &Craft, m: &Model, host: &Rc<Host>, width: f32) -> El
         body = body
             .child(el().width(1.).fill_height().fill(c.rule()))
             .child(if let Some(index) = current {
-                details(c, m, host, index)
+                details(c, m, host, index, editor)
             } else {
                 column()
                     .grow()
@@ -726,12 +917,32 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, preview: boo
     if !rail {
         page = page.child(segments(&c, m, host, width < 412.));
     }
-    if (ready || m.status == "checking") && !m.rows.is_empty() {
-        page = page.child(cx.component(&m.token, |cx| entries(cx, &c, m, host, width)));
+    let editor = cx.component(&format!("edit-{}", m.token), |cx| {
+        cx.state("address-editor", || None::<usize>)
+    });
+    let editing = editor
+        .get(cx)
+        .filter(|_| m.category == "addresses" && ready);
+    if let Some(index) = editing {
+        page = page.child(cx.component(&format!("{}-editor-{index}", m.token), |cx| {
+            address_editor(cx, &c, m, host, editor, index, width)
+        }));
+    } else if (ready || m.status == "checking") && !m.rows.is_empty() {
+        page = page.child(cx.component(&m.token, |cx| entries(cx, &c, m, host, width, editor)));
     } else {
         page = page.child(message(&c, m, host, false));
     }
-    if ready {
+    if ready && editing.is_none() {
+        let count = m.rows.len();
+        let manage = if m.category == "addresses" {
+            push_button(&c, Weight::Raised, 34., button_label("Add Address"))
+                .label("Add Address")
+                .on_press(move |act| editor.set(act, Some(count)))
+        } else {
+            push_button(&c, Weight::Raised, 34., button_label(edit))
+                .label(edit)
+                .on_press(m.send(host, "manage"))
+        };
         let caption = if passwords && width > 540. {
             "Locks after one minute or when you leave this window.".to_string()
         } else {
@@ -752,11 +963,7 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, preview: boo
                         .ink(Ink::Quiet)
                         .wrap(),
                 )
-                .child(
-                    push_button(&c, Weight::Raised, 34., button_label(edit))
-                        .label(edit)
-                        .on_press(m.send(host, "manage")),
-                ),
+                .child(manage),
         );
     }
     let mut frame = row()
@@ -824,6 +1031,7 @@ fn sample(category: &str, status: &str) -> Model {
                     detail: b.into(),
                     extra: c.into(),
                     bank: false,
+                    contact: Default::default(),
                 })
                 .collect()
         } else {
@@ -893,7 +1101,7 @@ mod tests {
                 "show/0",
             ),
             ("passwords", "ready", "Lock passwords", "lock"),
-            ("addresses", "ready", "Edit Addresses", "manage"),
+            ("payments", "ready", "Edit Payment Methods", "manage"),
             ("payments", "ready", "Passwords", "passwords"),
             ("payments", "ready", "Close saved data", "close"),
         ] {
@@ -929,6 +1137,37 @@ mod tests {
         ui.input(Input::PointerDown { x, y });
         ui.input(Input::PointerUp { x, y });
         ui.settle(size.0, size.1, 1. / 60., 30);
+    }
+
+    #[test]
+    fn editing_an_address_keeps_the_draft_local_until_saved() {
+        let size = (1120., 720.);
+        let mut model = sample("addresses", "ready");
+        model.rows[0].contact.insert("country".into(), "IN".into());
+        model.rows[0]
+            .contact
+            .insert("name".into(), "Ada Example".into());
+        let (mut ui, host) = build(themes().next().unwrap().1, model, size);
+        click(&mut ui, size, "Add Address");
+        click(&mut ui, size, "Save Address");
+        assert!(host.take_requests().is_empty());
+        click(&mut ui, size, "Cancel editing");
+        click(&mut ui, size, "Edit Address");
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        click(&mut ui, size, "Save Address");
+        let requests = host.take_requests();
+        let [RootRequest::BrowserSettingAction { key, value }] = requests.as_slice() else {
+            panic!("expected one save")
+        };
+        assert_eq!(key, "saved_data_action");
+        let draft: serde_json::Value = serde_json::from_str(
+            value
+                .strip_prefix("preview-addresses-ready/save-address/")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(draft["index"], 0);
+        assert_eq!(draft["contact"]["name"], "Ada Example");
     }
 
     #[test]
@@ -972,6 +1211,7 @@ mod tests {
                 detail: "test".into(),
                 extra: String::new(),
                 bank: false,
+                contact: Default::default(),
             });
         }
         let (mut ui, host) = build(themes().next().unwrap().1, model, size);

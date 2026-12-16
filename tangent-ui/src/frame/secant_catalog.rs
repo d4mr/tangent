@@ -82,6 +82,7 @@ pub(crate) fn describe(request: &RootRequest) -> Option<String> {
             Some(format!("Autofill · {}", match action {
                 "unlock" => "Unlock passwords",
                 "manage" => "Open editor",
+                _ if action.starts_with("save-address/") => "Save address",
                 "close" => "Close",
                 "lock" => "Lock",
                 _ if action.starts_with("show/") => "Show password",

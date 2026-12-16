@@ -5,9 +5,12 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "build/build_config.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
@@ -41,6 +44,30 @@ std::u16string Line(const autofill::AutofillProfile& entry,
       parts.push_back(std::move(value));
   }
   return base::JoinString(parts, u", ");
+}
+
+struct ContactField {
+  const char* key;
+  autofill::FieldType type;
+};
+constexpr ContactField kContactFields[] = {
+    {"country", autofill::ADDRESS_HOME_COUNTRY},
+    {"name", autofill::NAME_FULL},
+    {"company", autofill::COMPANY_NAME},
+    {"street", autofill::ADDRESS_HOME_LINE1},
+    {"line2", autofill::ADDRESS_HOME_LINE2},
+    {"city", autofill::ADDRESS_HOME_CITY},
+    {"state", autofill::ADDRESS_HOME_STATE},
+    {"postal", autofill::ADDRESS_HOME_ZIP},
+    {"email", autofill::EMAIL_ADDRESS},
+    {"phone", autofill::PHONE_HOME_WHOLE_NUMBER},
+};
+
+base::DictValue ContactFields(const autofill::AutofillProfile& entry) {
+  base::DictValue fields;
+  for (auto [key, type] : kContactFields)
+    fields.Set(key, entry.GetRawInfo(type));
+  return fields;
 }
 
 bool Category(std::string_view value) {
@@ -77,6 +104,7 @@ void TangentSavedDataController::Reset() {
   logins_.reset();
   rows_.clear();
   ids_.clear();
+  address_ids_.clear();
   token_.clear();
   status_.clear();
   category_.clear();
@@ -134,7 +162,8 @@ void TangentSavedDataController::Action(std::string_view request) {
     Deactivate();
   } else if (Category(request)) {
     Open(request);
-  } else if (request == "retry" && status_ == "unavailable") {
+  } else if (request == "retry" &&
+             (status_ == "unavailable" || status_ == "conflict")) {
     Open(category_);
   } else if (request == "lock" && category_ == "passwords") {
     Lock();
@@ -142,7 +171,9 @@ void TangentSavedDataController::Action(std::string_view request) {
              (status_ == "locked" || status_ == "denied")) {
     Authenticate();
   } else if (status_ == "ready") {
-    if (request == "manage") {
+    if (request.starts_with("save-address/") && category_ == "addresses") {
+      SaveAddress(request.substr(std::string_view("save-address/").size()));
+    } else if (request == "manage") {
       const GURL page(
           category_ == "passwords"   ? "chrome://password-manager/passwords"
           : category_ == "addresses" ? "chrome://settings/contactInfo"
@@ -263,6 +294,91 @@ void TangentSavedDataController::Lock() {
   Open("passwords");
 }
 
+void TangentSavedDataController::SaveAddress(std::string_view payload) {
+  auto* data = autofill::PersonalDataManagerFactory::GetForBrowserContext(
+      profile_.get());
+  if (!data || !data->IsDataLoaded())
+    return Publish("unavailable");
+  auto& book = data->address_data_manager();
+  if (!book.IsAutofillProfileEnabled() ||
+      book.IsAwaitingPendingAddressChanges())
+    return Publish("conflict");
+
+  auto edit = base::JSONReader::ReadDict(payload, base::JSON_PARSE_RFC);
+  if (!edit)
+    return;
+  const auto* contact = edit->FindDict("contact");
+  const int index = edit->FindInt("index").value_or(-1);
+  if (!contact || index < 0 || static_cast<size_t>(index) > address_ids_.size())
+    return;
+  const bool adding = static_cast<size_t>(index) == address_ids_.size();
+  using Entry = autofill::AutofillProfile;
+  const Entry* current =
+      adding ? nullptr : book.GetProfileByGUID(address_ids_[index]);
+  if (!adding &&
+      (!current ||
+       current->record_type() != Entry::RecordType::kLocalOrSyncable ||
+       !rows_[index].GetDict().FindDict("contact") ||
+       *rows_[index].GetDict().FindDict("contact") != ContactFields(*current)))
+    return Publish("conflict");
+
+  const std::string* country = contact->FindString("country");
+  if (!country || country->size() != 2 || !base::IsAsciiUpper((*country)[0]) ||
+      !base::IsAsciiUpper((*country)[1]))
+    return;
+  Entry next =
+      current ? *current : Entry(autofill::AddressCountryCode(*country));
+  bool populated = false;
+  for (auto [key, type] : kContactFields) {
+    const auto* text = contact->FindString(key);
+    if (!text || text->size() > 1024 ||
+        text->find_first_of("\r\n\0", 0, 3) != std::string::npos)
+      return;
+    auto value = base::UTF8ToUTF16(*text);
+    if (type != autofill::ADDRESS_HOME_COUNTRY && !value.empty())
+      populated = true;
+    if (next.GetRawInfo(type) != value)
+      next.SetRawInfo(type, value);
+  }
+  if (!populated || !next.FinalizeAfterImport())
+    return Publish("conflict");
+  if (current && *current == next)
+    return Open("addresses");
+  Publish("saving");
+  if (adding)
+    book.AddProfile(next);
+  else
+    book.UpdateProfile(next);
+  CheckAddressSaved(next.guid(), ContactFields(next),
+                    base::TimeTicks::Now() + base::Seconds(5));
+}
+
+void TangentSavedDataController::CheckAddressSaved(std::string guid,
+                                                   base::DictValue expected,
+                                                   base::TimeTicks deadline) {
+  if (!Current())
+    return Deactivate();
+  auto* data = autofill::PersonalDataManagerFactory::GetForBrowserContext(
+      profile_.get());
+  if (!data || !data->IsDataLoaded())
+    return Publish("unavailable");
+  auto& book = data->address_data_manager();
+  if (!book.IsAwaitingPendingAddressChanges()) {
+    const auto* saved = book.GetProfileByGUID(guid);
+    if (saved && ContactFields(*saved) == expected)
+      return Open("addresses");
+    return Publish("conflict");
+  }
+  if (base::TimeTicks::Now() >= deadline)
+    return Publish("unavailable");
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&TangentSavedDataController::CheckAddressSaved,
+                     weak_.GetWeakPtr(), std::move(guid), std::move(expected),
+                     deadline),
+      base::Milliseconds(100));
+}
+
 void TangentSavedDataController::LoadAutofill() {
   auto* data = autofill::PersonalDataManagerFactory::GetForBrowserContext(
       profile_.get());
@@ -274,9 +390,11 @@ void TangentSavedDataController::LoadAutofill() {
       return Publish("unavailable");
     for (const auto* entry : book.GetProfilesByRecordType(
              autofill::AutofillProfile::RecordType::kLocalOrSyncable)) {
+      address_ids_.push_back(entry->guid());
       auto name = Line(*entry, {autofill::NAME_FULL, autofill::COMPANY_NAME});
       rows_.Append(
           base::DictValue()
+              .Set("contact", ContactFields(*entry))
               .Set("title", name.empty() ? u"Saved contact" : name)
               .Set("detail",
                    Line(*entry, {autofill::ADDRESS_HOME_STREET_ADDRESS,

@@ -48,6 +48,10 @@ class TangentSavedDataController {
   void Hide();
   void Lock();
   void LoadAutofill();
+  void SaveAddress(std::string_view payload);
+  void CheckAddressSaved(std::string guid,
+                         base::DictValue expected,
+                         base::TimeTicks deadline);
 
   const raw_ptr<TangentBrowserView> view_;
   Push push_;
@@ -57,6 +61,7 @@ class TangentSavedDataController {
   std::string status_;
   base::ListValue rows_;
   std::vector<int> ids_;
+  std::vector<std::string> address_ids_;
   std::unique_ptr<device_reauth::DeviceAuthenticator> auth_;
   scoped_refptr<extensions::PasswordsPrivateDelegate> logins_;
   base::OneShotTimer lock_;
