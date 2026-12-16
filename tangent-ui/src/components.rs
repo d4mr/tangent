@@ -8,93 +8,13 @@
 //! [`crate::host_event::HostEvent`] values (see include/tangent_gpui.h),
 //! emitted by the frame modules via `BrowserFrame::emit`.
 
-use crate::ui_types::{Hsla, Pixels};
+use crate::ui_types::Pixels;
 
 use crate::theme::Theme;
 
 // =============================================================================
 // Overlay / menu primitives
 // =============================================================================
-
-/// The glass recipe [`menu_surface`] paints, factored out so the worst-case
-/// contrast test composites EXACTLY what the surface renders.
-pub(crate) struct MenuGlass {
-    /// Surface tint (source-over, on top of the graded blur).
-    pub tint: Hsla,
-    /// Saturation multiplier for the blurred backdrop.
-    pub saturation: f32,
-    /// Linear-space luminance range the blurred backdrop is compressed into.
-    pub luma_min: f32,
-    pub luma_max: f32,
-}
-
-impl MenuGlass {
-    /// The material over a flat `backdrop`, which blurs to itself: the
-    /// shader's grade (`fs_backdrop_blur`: saturation, then the luma range,
-    /// in linear light) under the tint. Glass drawn as a plain fill (the site
-    /// menu's beak over the top bar) reads as the panel beside it.
-    pub(crate) fn over(&self, backdrop: Hsla) -> Hsla {
-        use crate::oklch::{linear_to_srgb, srgb_to_linear};
-        let bg = crate::ui_types::Rgba::from(backdrop);
-        let lin = [bg.r, bg.g, bg.b].map(srgb_to_linear);
-        let luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-        let target = self.luma_min + (self.luma_max - self.luma_min) * luma;
-        let [r, g, b] = lin.map(|c| {
-            let c = luma + (c - luma) * self.saturation;
-            linear_to_srgb((if target < luma { c * target / luma.max(1e-4) } else { c + target - luma }).clamp(0.0, 1.0))
-        });
-        Hsla::from(crate::ui_types::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
-    }
-}
-
-/// Linear-luminance clamp ranges used by the dark and light menu materials.
-/// Theme resolution uses the dangerous pole of the matching range to derive
-/// the single-knob palette curve's endpoint minimum.
-pub(crate) const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.015, 0.14);
-pub(crate) const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.50, 0.88);
-
-/// How much of the backdrop the one glass material lets through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GlassWeight {
-    /// Menus, pickers and popovers.
-    Regular,
-    /// The command bar: a large panel over arbitrary page content, darker
-    /// (or milkier) so nothing behind it resolves even at a glance.
-    Dense,
-}
-
-/// Resolve the glass recipe for the theme's appearance (keyed off the
-/// palette tint's luminance, as the old recipe was). Values are documented
-/// on [`menu_surface`].
-pub(crate) fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
-    // The tint alpha is theme-resolved (`Theme::palette_tint_alpha`): the
-    // baseline recipe values (0.62 dark / 0.55 light) eased toward the fixed
-    // endpoint derived from the one Glass knob. That endpoint incorporates
-    // the contrast minimum at this shader's luma-clamped pole; there is no
-    // live per-theme alpha clamp.
-    let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
-    let dense = weight == GlassWeight::Dense;
-    let tint_alpha = if dense {
-        (theme.palette_tint_alpha + 0.14).min(0.9)
-    } else {
-        theme.palette_tint_alpha
-    };
-    if light {
-        MenuGlass {
-            tint: theme.palette_bg.alpha(tint_alpha),
-            saturation: 1.6,
-            luma_min: if dense { 0.62 } else { MENU_GLASS_LUMA_LIGHT.0 },
-            luma_max: MENU_GLASS_LUMA_LIGHT.1,
-        }
-    } else {
-        MenuGlass {
-            tint: theme.palette_bg.alpha(tint_alpha),
-            saturation: 1.8,
-            luma_min: MENU_GLASS_LUMA_DARK.0,
-            luma_max: if dense { 0.08 } else { MENU_GLASS_LUMA_DARK.1 },
-        }
-    }
-}
 
 /// The hero field's height: the command bar's, History's and Landing's.
 pub const FIELD_HEIGHT: f32 = 50.0;
@@ -137,8 +57,84 @@ pub const ROW_CONTROL_SIZE: f32 = 18.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_types::Hsla;
 
-    // --- menu_surface worst-case composite contrast -------------------------
+    // Keep the original menu material as a contrast baseline for theme tokens.
+    struct MenuGlass {
+        /// Surface tint (source-over, on top of the graded blur).
+        tint: Hsla,
+        /// Saturation multiplier for the blurred backdrop.
+        saturation: f32,
+        /// Linear-space luminance range the blurred backdrop is compressed into.
+        luma_min: f32,
+        luma_max: f32,
+    }
+
+    impl MenuGlass {
+        /// The material over a flat `backdrop`, which blurs to itself: the
+        /// shader's grade (`fs_backdrop_blur`: saturation, then the luma range,
+        /// in linear light) under the tint.
+        fn over(&self, backdrop: Hsla) -> Hsla {
+            use crate::oklch::{linear_to_srgb, srgb_to_linear};
+            let bg = crate::ui_types::Rgba::from(backdrop);
+            let lin = [bg.r, bg.g, bg.b].map(srgb_to_linear);
+            let luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+            let target = self.luma_min + (self.luma_max - self.luma_min) * luma;
+            let [r, g, b] = lin.map(|c| {
+                let c = luma + (c - luma) * self.saturation;
+                linear_to_srgb((if target < luma { c * target / luma.max(1e-4) } else { c + target - luma }).clamp(0.0, 1.0))
+            });
+            Hsla::from(crate::ui_types::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
+        }
+    }
+
+    /// Linear-luminance clamp ranges used by the dark and light menu materials.
+    const MENU_GLASS_LUMA_DARK: (f32, f32) = (0.015, 0.14);
+    const MENU_GLASS_LUMA_LIGHT: (f32, f32) = (0.50, 0.88);
+
+    /// How much of the backdrop the one glass material lets through.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum GlassWeight {
+        /// Menus, pickers and popovers.
+        Regular,
+        /// The command bar: a large panel over arbitrary page content, darker
+        /// (or milkier) so nothing behind it resolves even at a glance.
+        Dense,
+    }
+
+    /// Resolve the glass recipe for the theme's appearance (keyed off the
+    /// palette tint's luminance).
+    fn menu_glass(theme: &Theme, weight: GlassWeight) -> MenuGlass {
+        // The tint alpha is theme-resolved (`Theme::palette_tint_alpha`): the
+        // baseline recipe values (0.62 dark / 0.55 light) eased toward the fixed
+        // endpoint derived from the one Glass knob. That endpoint incorporates
+        // the contrast minimum at this shader's luma-clamped pole; there is no
+        // live per-theme alpha clamp.
+        let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
+        let dense = weight == GlassWeight::Dense;
+        let tint_alpha = if dense {
+            (theme.palette_tint_alpha + 0.14).min(0.9)
+        } else {
+            theme.palette_tint_alpha
+        };
+        if light {
+            MenuGlass {
+                tint: theme.palette_bg.alpha(tint_alpha),
+                saturation: 1.6,
+                luma_min: if dense { 0.62 } else { MENU_GLASS_LUMA_LIGHT.0 },
+                luma_max: MENU_GLASS_LUMA_LIGHT.1,
+            }
+        } else {
+            MenuGlass {
+                tint: theme.palette_bg.alpha(tint_alpha),
+                saturation: 1.8,
+                luma_min: MENU_GLASS_LUMA_DARK.0,
+                luma_max: if dense { 0.08 } else { MENU_GLASS_LUMA_DARK.1 },
+            }
+        }
+    }
+
+    // --- worst-case composite contrast --------------------------------------
     //
     // Mirrors the render pipeline for a UNIFORM backdrop (blur of a constant
     // is that constant, and the shader's saturation mix is a no-op on gray):
