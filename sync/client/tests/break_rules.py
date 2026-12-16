@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 # What breaks, the file, the code, and the broken code.
 COOKIES = [
@@ -38,6 +39,10 @@ COOKIES = [
     ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
 ]
 ENGINE = [
+    ('an older recorded edit wins', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time == c.time'),
+    ('a recorded edit wins a tie', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time < c.time'),
+    ('the recorder ignores the base time', 'engine.rs', '.max(base + 1)', '.max(1)'),
+    ('a late confirmation hides a different record at the same time', 'engine.rs', 'self.receipt(&c).1 == *digest', 'true'),
     ('equal times: own wins', 'engine.rs', '{ gone } else { time > theirs.time }', '{ gone } else { time >= theirs.time }'),
     ('missing items are not sent again', 'engine.rs', 'if !whole.records.contains_key(&id) {\n                tx.execute', 'if false {\n                tx.execute'),
     ('a new master key makes everything here look changed', 'engine.rs', 'set(&tx, LOCAL_KEY, local.seal(&account, &self.session.master))?;', '_ = local;'),
@@ -133,8 +138,8 @@ BROWSERS = [
     ("an address that the browser kept counts as stored", ADDRESSES, REFUSED + "\n        self.save(", "self.save("),
     ("lost bookmarks aren't given again", MARKS, "bridge.present(engine, profile, KIND, &here)?;", "let _: std::collections::HashSet<String> = here;"),
     ("lost addresses aren't given again", ADDRESSES, "bridge.present(engine, profile, KIND, &here)?;", "let _ = here;"),
-    ("deleting an address that was just restored is ignored", BRIDGE, "if t != Type::Visits && !entity.deleted && known", "if t != Type::Visits && known"),
-    ("deleting a bookmark that was just restored is ignored", BRIDGE, "            if !entity.deleted && known.as_ref()", "            if known.as_ref()"),
+    ("deleting an address that was just restored is ignored", BRIDGE, "if entity.version == 0 && t != Type::Visits && !entity.deleted && known", "if entity.version == 0 && t != Type::Visits && known"),
+    ("deleting a bookmark that was just restored is ignored", BRIDGE, "if entity.version == 0 && !entity.deleted && known.as_ref()", "if entity.version == 0 && known.as_ref()"),
     ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
     ("a cookie that the site renewed at once is set back", NATIVE, "Jar::new(p.engine, p.shared).applied(&change)?;", "let _ = change;"),
     ("a password edited or deleted right after it arrived is another one", NATIVE, "receipts.put(p.engine, &local, &Receipt { name, seen, given })?;", "let _ = (name, seen, given);"),
@@ -155,10 +160,38 @@ BROWSERS = [
     ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
 ]
 
+PROCESSOR = "chromium/tests/browsers.rs"
+RECORDED = [
+    ("an unsent change takes the incoming version", PROCESSOR,
+     "if old.changes > old.sent {", "if old.changes > old.sent { part.entries.get_mut(&e.hash).unwrap().version = e.version;"),
+    ("a type marker proves every entry was stored", BRIDGE,
+     "SELECT digest, time FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version = ?",
+     "SELECT digest, time FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version >= ? ORDER BY version DESC LIMIT 1"),
+    ("the commit time replaces the edit time", PROCESSOR, "time: e.time, deleted:", "time: i64::MAX, deleted:"),
+    ("a restarted processor forgets the deletion of an unconfirmed creation", PROCESSOR,
+     "t == Type::Bookmarks && e.version == -1 && !e.bookmark_started",
+     "e.version == -1 && !e.bookmark_started && e.requested == e.sent"),
+    ("a restored database can issue old numbers", BRIDGE, "if stored > latest {", "if false && stored > latest {"),
+    ("confirmations may precede the media flush", "client/src/engine.rs", "PRAGMA fullfsync = ON;", ""),
+    ("a future recorder time can win for days", "client/src/engine.rs", "edited.min(now)", "edited"),
+    ("an old recording replaces a newer record", "client/src/engine.rs",
+     "!wins(&new.key.kind, (new.deleted, time), c)", "time == c.time"),
+    ("a recorded deletion wins a tie", "client/src/engine.rs",
+     "!wins(&new.key.kind, (new.deleted, time), c)", "time < c.time"),
+    ("a lost edit is forgotten", "client/src/engine.rs",
+     "lose(&tx, &self.session, &new, now)?;\n            if !closed", "if !closed"),
+    ("an advanced marker retires the base of an unsent edit", BRIDGE,
+     "params![profile, t.kind(), hash, marker, version]", "params![profile, t.kind(), hash, marker, marker]"),
+    ("every version stays forever", BRIDGE, "version <= ? AND version <> ?", "version <= ? AND version <> ? AND 0"),
+    ("a crash hides a recorded address edit", BRIDGE, "entity.version == 0 && t != Type::Visits && !entity.deleted", "t != Type::Visits && !entity.deleted"),
+    ("a crash hides a recorded bookmark edit", BRIDGE, "entity.version == 0 && !entity.deleted && known", "!entity.deleted && known"),
+]
+
 GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}
 
 crate = pathlib.Path(__file__).resolve().parent.parent
-copy = crate / "target" / "broken"
+scratch = tempfile.TemporaryDirectory(prefix="sync-rules-")
+copy = pathlib.Path(scratch.name)
 PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
 
 
@@ -178,9 +211,12 @@ def duplicate(source, target):
 
 
 def verdict(test, file, code, broken):
-    if test == "browsers":
+    if test in ("browsers", "recorded"):
         original, place, where = crate.parent / file, copy / "sync" / file, copy / "sync/browser"
         command = ["cargo", "test", "--release"]
+        if test == "recorded":
+            where = copy / "sync/chromium"
+            command += ["--test", "browsers"]
     else:
         original, place, where = crate / "src" / file, copy / "sync/client/src" / file, copy / "sync/client"
         command = ["cargo", "test", "--release", "--test", test]
@@ -200,19 +236,21 @@ def verdict(test, file, code, broken):
     try:
         result = subprocess.run(command, cwd=where, env=env, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
-        return True, "it never finishes"
+        return False, "timed out without a test result"
     output = (result.stdout + result.stderr).splitlines()
     if any("could not compile" in line for line in output):
         return False, "doesn't compile"
     if result.returncode == 0:
         return False, "NOBODY NOTICED"
+    if not any("test result: FAILED" in line for line in output):
+        return False, "no failing test: " + " ".join(output[-3:])[:200]
     reasons = [line for line in output if line[:1].isdigit() and ": " in line and " | " not in line] or [line for line in output if "panicked" in line]
     return True, reasons[0][:90] if reasons else "it failed"
 
 
 def unbroken(test):
     """Nothing may fail by itself, or every rule would count as noticed."""
-    file, code = GROUPS[test][0][1:3]
+    file, code = (RECORDED if test == "recorded" else GROUPS[test])[0][1:3]
     return verdict(test, file, code, code)[1] == "NOBODY NOTICED"
 
 
@@ -220,11 +258,16 @@ bad = 0
 for test, rules in GROUPS.items():
     if sys.argv[1:] and test not in sys.argv[1:]:
         continue
+    if test == "browsers":
+        if not unbroken("recorded"):
+            sys.exit("recorder histories fail without breaking anything")
+        rules = rules + RECORDED
     if not unbroken(test):
         sys.exit(f"{test} fails without breaking anything")
     for name, file, code, broken in rules:
-        good, why = verdict(test, file, code, broken)
+        suite = "recorded" if (name, file, code, broken) in RECORDED else test
+        good, why = verdict(suite, file, code, broken)
         bad += not good
         print(f"{'ok ' if good else 'BAD'} {name}: {why}", flush=True)
-shutil.rmtree(copy, ignore_errors=True)
+scratch.cleanup()
 sys.exit(f"{bad} broken rules weren't noticed" if bad else 0)
