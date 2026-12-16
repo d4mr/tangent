@@ -17,7 +17,7 @@ COOKIES = [
     ("starting again counts as joining", "cookies.rs", "cookies.is_empty() || known.contains(site) ||", "cookies.is_empty() || self.site(site)?.sign_in.is_some() ||"),
     ('joining replaces cookies', 'cookies.rs', '} else if over || (next.sign_in.is_none() && !has_cookies(&site)) {', '} else {'),
     ('joining ignores the current sign-in', 'cookies.rs', 'match self.current(site, &ended)? {', 'match None::<SignIn> {'),
-    ('joining later follows older sign-ins', 'cookies.rs', 'moved: c.time.max(self.engine.corrected(now)?), ..state', 'moved: 0 * c.time, ..state'),
+    ('joining later follows older sign-ins', 'cookies.rs', 'moved: c.time.max(self.engine.corrected(now)?), ..Site::default()', 'moved: 0 * c.time, ..Site::default()'),
     ('a joined sign-in competes with a real one', 'cookies.rs', '[("sign-in", false), ("sign-in-joined", true)]', '[("sign-in-joined", true), ("sign-in", false)]'),
     ('signing out is not recorded', 'cookies.rs', 'self.site(site)?.sign_in.map(', 'self.site(site)?.sign_in.filter(|_| false).map('),
     ('quitting halfway is forgotten', 'cookies.rs', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: true, ..next };', 'next = Site { sign_in: Some(c.id), moved: c.time, switching: !has_cookies(&site), ..next };'),
