@@ -994,23 +994,26 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   NSView* hit = [window.contentView hitTest:
       [window.contentView.superview convertPoint:point fromView:nil]];
   ASSERT_TRUE([hit isDescendantOf:renderer]);
-  auto send = [&](NSEventType type) {
-    [NSApp sendEvent:[NSEvent mouseEventWithType:type
-                                      location:point
-                                 modifierFlags:0
-                                     timestamp:NSProcessInfo.processInfo.systemUptime
-                                  windowNumber:window.windowNumber
-                                       context:nil
-                                   eventNumber:1
-                                    clickCount:type == NSEventTypeMouseMoved ? 0 : 1
-                                      pressure:1]];
+  auto event = [&](NSEventType type) {
+    return [NSEvent mouseEventWithType:type
+                              location:point
+                         modifierFlags:0
+                             timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:window.windowNumber
+                               context:nil
+                           eventNumber:1
+                            clickCount:type == NSEventTypeMouseMoved ? 0 : 1
+                              pressure:1];
   };
   auto* target = page->GetPrimaryMainFrame()->GetRenderWidgetHost();
-  send(NSEventTypeMouseMoved);
+  // AppKit tracking areas follow the hardware cursor. Deliver the move to
+  // the actual hit-tested view without warping the user's pointer. Keep
+  // the click on NSApp's full path through the native capture monitor.
+  [hit mouseMoved:event(NSEventTypeMouseMoved)];
   content::RunUntilInputProcessed(target);
   EXPECT_EQ(true, content::EvalJs(page, "seen.includes('mousemove')"));
-  send(NSEventTypeLeftMouseDown);
-  send(NSEventTypeLeftMouseUp);
+  [NSApp sendEvent:event(NSEventTypeLeftMouseDown)];
+  [NSApp sendEvent:event(NSEventTypeLeftMouseUp)];
   content::RunUntilInputProcessed(target);
   EXPECT_EQ("mousedown,mouseup,click", content::EvalJs(
       page, "seen.filter(t => t !== 'mousemove').join(',')"));
