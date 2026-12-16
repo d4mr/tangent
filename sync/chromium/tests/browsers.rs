@@ -6,7 +6,7 @@
 #[path = "../../client/tests/common/memory.rs"]
 mod memory;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory::{DAY, Dice, Net};
@@ -24,6 +24,7 @@ const BAR: &str = "0bc5d13f-2cba-5d74-951f-3f233fe6c908";
 const OTHER: &str = "82b081ec-3dd3-529c-8475-ab6c344590dd";
 
 thread_local! {
+    static CLOCK: Cell<i64> = const { Cell::new(memory::START) };
     static RANDOM: RefCell<Dice> = const { RefCell::new(Dice(0)) };
 }
 
@@ -54,6 +55,10 @@ struct Entry {
     changes: u64,
     sent: u64,
     version: i64,
+    time: i64,
+    // ProcessorEntity::InitializeCommitRequestData. Only in memory.
+    requested: u64,
+    bookmark_started: bool,
 }
 
 /// One of Chromium's change processors with its data.
@@ -64,28 +69,74 @@ struct Part {
 }
 
 impl Part {
+    // ProcessorEntityMetadata::RecordLocalUpdate and ClientTagBasedDataTypeProcessor::PutImpl.
     fn put(&mut self, hash: String, contents: Message) {
         let e = self.entries.entry(hash).or_default();
+        if e.changes == 0 && e.contents.is_none() {
+            e.version = -1; // kUncommittedVersion
+        }
+        if e.contents.as_ref() == Some(&contents) {
+            return;
+        }
+        e.time = CLOCK.get();
         e.contents = Some(contents);
         e.changes += 1;
     }
 
-    fn delete(&mut self, hash: &str) {
+    // Tangent keeps ProcessorEntity::RecordLocalDeletion even without an outstanding request.
+    // BookmarkModelObserverImpl::ProcessDelete tests whether a commit could have started.
+    fn delete(&mut self, t: Type, hash: &str) {
         let e = self.entries.get_mut(hash).unwrap();
         e.contents = None;
         e.changes += 1;
-        if e.version == 0 {
+        e.time = CLOCK.get();
+        if t == Type::Bookmarks && e.version == -1 && !e.bookmark_started {
             self.entries.remove(hash);
         }
     }
 
+    // ClearTransientSyncState drops outstanding requests. SyncedBookmarkTracker marks every loaded node as possibly sent.
+    fn disconnect(&mut self, t: Type, restart: bool) {
+        for e in self.entries.values_mut() {
+            e.requested = e.sent;
+            if t == Type::Bookmarks && restart {
+                e.bookmark_started = true;
+            }
+        }
+    }
+
+    fn fetch(&mut self, t: Type) -> Vec<(String, u64)> {
+        let changes = self.changes();
+        for (hash, n) in &changes {
+            let e = self.entries.get_mut(hash).unwrap();
+            e.requested = *n;
+            e.bookmark_started |= t == Type::Bookmarks;
+        }
+        changes
+    }
+
+    // OnCommitCompleted acknowledges only the fetched sequence and releases all outstanding requests.
+    fn confirm(&mut self, t: Type, changes: Vec<(String, u64)>, done: tangent_sync_chromium::Committed) {
+        for (hash, change) in changes.into_iter().filter(|(h, _)| !done.later.contains(h)) {
+            let e = self.entries.get_mut(&hash).unwrap();
+            assert!(change > e.sent && change <= e.changes);
+            assert!(done.number > e.version, "ReceiveCommitResponse would ignore this");
+            (e.sent, e.version) = (change, done.number);
+            if e.contents.is_none() && e.changes == e.sent {
+                self.entries.remove(&hash);
+            }
+        }
+        self.disconnect(t, false);
+        self.number = Some(done.number);
+    }
+
     fn changes(&self) -> Vec<(String, u64)> {
-        self.entries.iter().filter(|(_, e)| e.changes > e.sent).map(|(h, e)| (h.clone(), e.changes)).collect()
+        self.entries.iter().filter(|(_, e)| e.changes > e.requested.max(e.sent)).map(|(h, e)| (h.clone(), e.changes)).collect()
     }
 
     fn entity(&self, hash: &str) -> Entity {
         let e = &self.entries[hash];
-        Entity { hash: hash.into(), version: e.version, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
+        Entity { hash: hash.into(), version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
     }
 
     fn live(&self) -> impl Iterator<Item = (&String, &Message)> {
@@ -191,7 +242,7 @@ impl Profile {
 
     fn remove(&mut self, id: &str) {
         for id in self.below(id).into_iter().rev() {
-            self.marks().delete(&Type::Bookmarks.hash(&id));
+            self.marks().delete(Type::Bookmarks, &Type::Bookmarks.hash(&id));
         }
     }
 
@@ -204,6 +255,9 @@ impl Profile {
             assert!(!now.is_empty(), "folders inside each other");
             new = wait;
             for e in now {
+                if self.marks().entries.get(&e.hash).is_some_and(|old| old.changes > old.sent) {
+                    continue; // BookmarkRemoteUpdatesHandler::ProcessConflict
+                }
                 let (id, parent) = (field(&e.contents, 10), field(&e.contents, 14));
                 assert_eq!(e.hash, Type::Bookmarks.hash(&id));
                 assert!(parent == BAR || parent == OTHER || self.mark(&parent).is_some_and(|p| p.number(15) == Some(2)), "no folder to put {id} in: {parent} is {:?}", self.mark(&parent));
@@ -215,6 +269,9 @@ impl Profile {
             }
         }
         for e in gone {
+            if self.marks().entries.get(&e.hash).is_some_and(|old| old.changes > old.sent) {
+                continue;
+            }
             let Some(m) = self.parts[&Type::Bookmarks].entries.get(&e.hash).and_then(|e| e.contents.clone()) else { continue };
             for id in self.below(&field(&m, 10)) {
                 self.marks().entries.remove(&Type::Bookmarks.hash(&id));
@@ -225,6 +282,10 @@ impl Profile {
     fn give(&mut self, t: Type, e: Entity) {
         let part = self.parts.get_mut(&t).unwrap();
         if let Some(old) = part.entries.get(&e.hash) {
+            // ResolveConflict leaves the entry alone. ProcessIncrementalUpdate still writes the type state.
+            if old.changes > old.sent {
+                return;
+            }
             assert!(e.version > old.version, "Chromium ignores what it thinks it has");
             assert!(old.changes == old.sent, "a change is lost");
         }
@@ -232,7 +293,10 @@ impl Profile {
             assert!(t != Type::Visits, "that would end Chromium");
             part.entries.remove(&e.hash);
         } else {
-            part.entries.insert(e.hash, Entry { contents: Some(e.contents), changes: 0, sent: 0, version: e.version });
+            let entry = part.entries.entry(e.hash).or_default();
+            entry.contents = Some(e.contents);
+            entry.time = e.time;
+            entry.version = e.version;
         }
     }
 
@@ -255,7 +319,7 @@ impl Profile {
             };
             let visits = self.parts.entry(Type::Visits).or_default();
             visits.entries.retain(|_, e| !matches(e.contents.as_ref().unwrap()));
-            self.parts.get_mut(&Type::VisitDeletions).unwrap().delete(&hash);
+            self.parts.get_mut(&Type::VisitDeletions).unwrap().delete(Type::VisitDeletions, &hash);
         }
     }
 }
@@ -312,15 +376,32 @@ impl Browser {
     fn store(&mut self) {
         self.stored = self.profiles.clone();
         let Browser { engine: Some(engine), bridge, confirm, .. } = self else { unreachable!() };
+        for (of, profile) in &self.stored {
+            for (&t, part) in &profile.parts {
+                if let Some(marker) = part.number {
+                    let versions = part.entries.iter().map(|(hash, e)| (hash.as_str(), e.version));
+                    bridge.stored(engine, of, t, marker, versions).unwrap();
+                }
+            }
+        }
         for (profile, part, name, local, time) in confirm.drain(..) {
             bridge.taken(engine, &profile, part, &name, &local, Some(time)).unwrap();
+        }
+    }
+
+    fn stop(&mut self, restart: bool) {
+        self.running.clear();
+        for profile in self.profiles.values_mut() {
+            for (&t, part) in &mut profile.parts {
+                part.disconnect(t, restart);
+            }
         }
     }
 
     fn crash(&mut self) {
         self.profiles = self.stored.clone();
         self.confirm.clear();
-        self.running.clear();
+        self.stop(true);
         let mut engine = Engine::open(self.engine.take().unwrap().close(), self.session.clone(), choice()).unwrap();
         self.bridge = Bridge::open(&mut engine, &self.device(), if self.old { "1" } else { "2" }).unwrap();
         self.engine = Some(engine);
@@ -366,6 +447,7 @@ impl Browser {
 
     /// One round of what the browser does whenever something changed. It can end at any point.
     fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
+        CLOCK.set(now);
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
         self.joining = false;
         if !self.on {
@@ -422,23 +504,16 @@ impl Browser {
                 } else if !goes_on {
                     // Its data stays, but it's all new to the account.
                     part.entries.retain(|_, e| e.contents.is_some());
-                    part.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, sent: 0, version: 0 });
+                    part.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, version: -1, time: now, ..Entry::default() });
                     part.number = Some(0);
                     assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
                 }
                 risk()?;
-                let changes = part.changes();
+                let changes = part.fetch(t);
                 if !changes.is_empty() {
                     let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now)?;
                     risk()?;
-                    for (hash, change) in changes.into_iter().filter(|(h, _)| !done.later.contains(h)) {
-                        let e = part.entries.get_mut(&hash).unwrap();
-                        (e.sent, e.version) = (change, done.number);
-                        if e.contents.is_none() {
-                            part.entries.remove(&hash);
-                        }
-                    }
-                    part.number = Some(done.number);
+                    part.confirm(t, changes, done);
                 }
                 joined &= bridge.joined(engine, of, t.kind())?;
             }
@@ -600,6 +675,7 @@ impl Browser {
 
     /// The person does something.
     fn edit(&mut self, dice: &mut Dice, n: &mut u64, now: i64) {
+        CLOCK.set(now);
         *n += 1;
         let text = format!("{n}");
         let folders: Vec<String> = self.names.iter().map(|p| p.0.clone()).collect();
@@ -650,7 +726,7 @@ impl Browser {
                 [(2, "https://a.example/"), (3, "https://a.example/login"), (6, user.as_str()), (8, text.as_str())].iter().for_each(|(n, t)| m.add(*n, *t));
                 let hash = Type::Passwords.hash(&format!("https%3A//a.example/login||{user}||https%3A//a.example/"));
                 let part = profile.parts.entry(Type::Passwords).or_default();
-                if dice.chance(20.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) { part.delete(&hash) } else { part.put(hash, m) }
+                if dice.chance(20.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) { part.delete(Type::Passwords, &hash) } else { part.put(hash, m) }
             }
             9 => {
                 let mut m = Message::default();
@@ -973,6 +1049,7 @@ eprintln!("{step} browser {i} on={} {}", b.on, b.trace());
         settle(&mut browsers, &net, &mut dice)?;
         same(&browsers, "they differ after unreadable edits")?;
     }
+    recorded::history(seed);
     Ok(())
 }
 
@@ -1032,12 +1109,12 @@ fn browsers_agree() {
     let failed = std::sync::Mutex::new(BTreeMap::new());
     std::panic::set_hook(Box::new(|_| {}));
     std::thread::scope(|all| {
-        for t in 0..6 {
+        for t in 0..4 {
             let failed = &failed;
             all.spawn(move || {
                 // The first ones once failed: a profile deleted while another device moved a space into it, renamed it or brought it back.
                 let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| first == 0);
-                for seed in again.chain(first..first + runs).filter(|s| s % 6 == t) {
+                for seed in again.chain(first..first + runs).filter(|s| s % 4 == t) {
                     let why = match std::panic::catch_unwind(|| history(seed)) {
                         Ok(Ok(())) => continue,
                         Ok(Err(why)) => why,
@@ -1053,3 +1130,6 @@ fn browsers_agree() {
     failed.iter().take(12).for_each(|(seed, why)| println!("{seed}: {}", why.chars().take(700).collect::<String>()));
     assert_eq!(failed.len(), 0, "of {runs} histories");
 }
+
+#[path = "browsers/recorded.rs"]
+mod recorded;

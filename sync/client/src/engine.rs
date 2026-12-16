@@ -171,6 +171,9 @@ impl Engine {
             None => deleted(old),
         };
         let new = self.at(key, time, old.as_ref(), how);
+        if old.as_ref() == Some(&new) {
+            return Ok(time); // a replay after the answer was lost
+        }
         let closed = self.is_closed(&new.key)?;
         if closed || old.as_ref().is_some_and(|c| !wins(&new.key.kind, (new.deleted, time), c)) {
             let now = self.corrected(now)?;
@@ -999,7 +1002,7 @@ impl Engine {
 const LOCAL_KEY: &str = "local key";
 
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database.
-const LAYOUT: i64 = 3;
+const LAYOUT: i64 = 4;
 
 /// A database of another version of the app, older or newer, becomes that of a device that has just signed in. The account has what it had, and the
 /// browser offers its own data again (5.5). Once people use this, an update also has to bring along what wasn't sent yet.

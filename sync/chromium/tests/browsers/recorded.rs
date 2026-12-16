@@ -1,0 +1,511 @@
+//! One recorder and an account that can change independently of it.
+use super::*;
+use memory::START;
+use tangent_sync_chromium::{Committed, types};
+
+const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
+const ADDRESS: &str = "20000000-0000-4000-8000-000000000002";
+
+struct Store {
+    engine: Engine,
+    bridge: Bridge,
+    net: Net,
+    other: Engine,
+    profile: Profile,
+    t: Type,
+    key: Key,
+    hash: String,
+}
+
+impl Store {
+    fn new(t: Type) -> Store {
+        let session = Session { account: Bytes(random()), device: Device::new("test"), master: Master::from_bytes(1, random()), old: Vec::new() };
+        let other = Session { device: Device::new("other"), ..session.clone() };
+        let other = Engine::open(Connection::open_in_memory().unwrap(), other, choice()).unwrap();
+        let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
+        let mut bridge = Bridge::open(&mut engine, "test", "1").unwrap();
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        let sync = |engine: &mut Engine| memory::sync(engine, &net, &|| START).unwrap();
+        sync(&mut engine);
+        bridge.offer(&mut engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START).unwrap();
+        bridge.join(&mut engine, &[""], START).unwrap();
+        sync(&mut engine);
+        assert!(!bridge.start(&mut engine, PROFILE, t, None).unwrap());
+        bridge.commit(&mut engine, PROFILE, t, vec![], START).unwrap();
+        bridge.join(&mut engine, &[PROFILE], START).unwrap();
+        sync(&mut engine);
+        let name = match t {
+            Type::Passwords => "https://a.example/\nhttps://a.example/login\nuser\n\n",
+            Type::Forms => "q\ntext",
+            Type::ExtensionData => "ext\nkey",
+            Type::Addresses | Type::Bookmarks => ADDRESS,
+            _ => unreachable!(),
+        };
+        let key = Key::new(t.kind(), if t == Type::Bookmarks { "" } else { PROFILE }, name);
+        let hash = t.hash(&types::tag(t, name, &Message::default()));
+        let mut store = Store { engine, bridge, net, other, profile: Profile::default(), t, key, hash };
+        store.give();
+        store
+    }
+
+    fn part(&mut self) -> &mut Part {
+        self.profile.parts.entry(self.t).or_default()
+    }
+
+    fn start(&mut self) -> Result<bool, Error> {
+        let stored = self.part().number;
+        self.bridge.start(&mut self.engine, PROFILE, self.t, stored)
+    }
+
+    fn restart(&mut self) {
+        let t = self.t;
+        self.part().disconnect(t, true);
+        self.bridge = Bridge::open(&mut self.engine, "test", "1").unwrap();
+        assert!(self.start().unwrap());
+        self.store();
+    }
+
+    fn store(&self) {
+        let part = &self.profile.parts[&self.t];
+        let version = part.entries.get(&self.hash).map_or(-1, |e| e.version);
+        self.bridge.stored(&self.engine, PROFILE, self.t, part.number.unwrap(), [(self.hash.as_str(), version)]).unwrap();
+    }
+
+    fn edit(&mut self, at: i64, value: Option<&Value>) {
+        CLOCK.set(at);
+        let hash = self.hash.clone();
+        if let Some(value) = value {
+            let m = types::write(self.t, &self.key.name, value).unwrap();
+            self.part().put(hash, m);
+        } else {
+            let t = self.t;
+            self.part().delete(t, &hash);
+        }
+    }
+
+    fn arrive(&mut self, at: i64, value: Option<Value>) {
+        self.net.0.borrow_mut().now = at;
+        memory::sync(&mut self.other, &self.net, &|| at).unwrap();
+        if let Some(value) = value {
+            self.other.replace(self.key.clone(), value, at).unwrap();
+        } else {
+            self.other.delete(self.key.clone(), at).unwrap();
+        }
+        memory::sync(&mut self.other, &self.net, &|| at).unwrap();
+        memory::sync(&mut self.engine, &self.net, &|| at).unwrap();
+    }
+
+    fn backup(&self) -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        let copy = rusqlite::backup::Backup::new(self.engine.db(), &mut db).unwrap();
+        assert_eq!(copy.step(-1).unwrap(), rusqlite::backup::StepResult::Done);
+        drop(copy);
+        db
+    }
+
+    fn restore(&mut self, db: Connection) {
+        self.engine = Engine::open(db, self.engine.session().clone(), choice()).unwrap();
+        self.bridge = Bridge::open(&mut self.engine, "test", "1").unwrap();
+    }
+
+    fn give(&mut self) {
+        let updates = self.bridge.updates(&mut self.engine, PROFILE, self.t).unwrap();
+        let number = self.part().number;
+        self.part().number = updates.number.or(number);
+        if self.t == Type::Bookmarks {
+            self.profile.update_marks(updates.entities);
+        } else {
+            for entity in updates.entities {
+                self.profile.give(self.t, entity);
+            }
+        }
+    }
+
+    fn fetch(&mut self, at: i64) -> (Vec<(String, u64)>, Committed) {
+        let t = self.t;
+        let changes = self.part().fetch(t);
+        let entities = changes.iter().map(|(h, _)| self.part().entity(h)).collect();
+        let done = self.bridge.commit(&mut self.engine, PROFILE, t, entities, at).unwrap();
+        assert!(done.later.is_empty());
+        (changes, done)
+    }
+
+    fn commit(&mut self, at: i64) {
+        let t = self.t;
+        let (changes, done) = self.fetch(at);
+        self.part().confirm(t, changes, done);
+    }
+
+    fn check(&mut self, field: &str, value: &Value) {
+        let record = self.engine.get(&self.key).unwrap().unwrap();
+        assert_eq!(record.value.as_ref().map(|v| &v[field]), Some(value), "account");
+        self.give();
+        let m = self.profile.parts[&self.t].entries[&self.hash].contents.as_ref().unwrap();
+        assert_eq!(&types::read(self.t, m)[field], value, "browser");
+    }
+}
+
+#[test]
+fn the_marker_can_advance_past_an_unsent_edit() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+    s.give();
+    let version = s.profile.parts[&s.t].entries[&s.hash].version;
+    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
+    assert!(s.part().changes().is_empty());
+    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
+    s.give();
+    s.restart();
+    assert!(s.part().number.unwrap() > version);
+    assert_eq!(s.profile.parts[&s.t].entries[&s.hash].version, version);
+    s.commit(START + 4);
+    s.check("name", &json!("second"));
+    s.check("tel", &json!("2"));
+}
+
+#[test]
+fn an_old_backup_loses_but_the_edit_can_be_restored() {
+    let mut s = Store::new(Type::Passwords);
+    s.arrive(START + 1, Some(json!({"password":"first"})));
+    s.give();
+    s.edit(START + 2, Some(&json!({"password":"mine"})));
+    let backup = s.profile.clone();
+    s.arrive(START + 3, Some(json!({"password":"theirs"})));
+    s.profile = backup;
+    s.restart();
+    s.commit(START + DAY);
+    s.check("password", &json!("theirs"));
+    assert_eq!(s.engine.lost_edits().unwrap()[0].value.as_ref().unwrap()["password"], "mine");
+}
+
+#[test]
+fn a_deletion_tied_with_an_unseen_edit_loses() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first"})));
+    s.give();
+    s.edit(START + 2, None);
+    s.arrive(START + 2, Some(json!({"name":"theirs"})));
+    s.give();
+    s.commit(START + 3);
+    s.check("name", &json!("theirs"));
+}
+
+#[test]
+fn a_later_edit_before_sync_restarts_survives_a_lost_update() {
+    let mut s = Store::new(Type::Bookmarks);
+    CLOCK.set(START + 1);
+    s.profile.add(ADDRESS, BAR, 0, None, "first");
+    s.commit(START + 1);
+    let stored = s.profile.clone();
+    let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+    value["title"] = json!("theirs");
+    s.arrive(START + 2, Some(value));
+    s.give();
+    s.profile = stored;
+    CLOCK.set(START + 3);
+    s.profile.change(ADDRESS, |mut m| { m.set(11, "mine"); m });
+    s.restart();
+    s.commit(START + 4);
+    s.give();
+    assert_eq!(s.profile.mark(ADDRESS).unwrap().text(11), Some("mine"));
+}
+
+#[test]
+fn the_clock_is_corrected_once_and_bounded_by_commit() {
+    for (wall, expected) in [(START + DAY + 2, START + 2), (START + 3 * DAY, START + 5)] {
+        let mut s = Store::new(Type::ExtensionData);
+        memory::sync(&mut s.engine, &s.net, &|| START + DAY).unwrap();
+        s.edit(wall, Some(&json!({"data":"mine"})));
+        s.commit(START + DAY + 5);
+        assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, expected);
+    }
+}
+
+#[test]
+fn a_clock_set_back_still_replaces_the_version_on_screen() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first"})));
+    s.give();
+    s.edit(START - DAY, Some(&json!({"name":"mine"})));
+    s.commit(START + 8);
+    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, START + 2);
+    s.check("name", &json!("mine"));
+}
+
+#[test]
+fn deleting_after_a_lost_commit_answer_stays_deleted() {
+    for t in [Type::Bookmarks, Type::Passwords] {
+        let mut s = Store::new(t);
+        CLOCK.set(START + 1);
+        if t == Type::Bookmarks {
+            s.profile.add(ADDRESS, BAR, 0, None, "first");
+        } else {
+            s.edit(START + 1, Some(&json!({"password":"mine"})));
+        }
+        s.fetch(START + 2);
+        s.restart();
+        s.edit(START + 3, None);
+        assert_eq!(s.part().changes().len(), 1, "{t:?} dropped the deletion");
+        s.commit(START + 4);
+        s.give();
+        assert!(s.engine.get(&s.key).unwrap().unwrap().deleted);
+        assert_eq!(s.part().live().count(), 0);
+    }
+}
+
+#[test]
+fn an_older_database_cannot_resume_at_a_future_marker() {
+    let mut s = Store::new(Type::Addresses);
+    let backup = s.backup();
+    s.edit(START + 1, Some(&json!({"name":"mine"})));
+    s.commit(START + 2);
+    s.restore(backup);
+    assert!(s.start().is_err(), "must stop before clearing the recorder");
+}
+
+#[test]
+fn confirmation_requires_a_media_flush() {
+    let s = Store::new(Type::Passwords);
+    let pragma = |name| s.engine.db().pragma_query_value(None, name, |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(pragma("synchronous"), 2);
+    assert_eq!(pragma("fullfsync"), 1);
+}
+
+#[derive(Debug)]
+struct Action {
+    at: i64,
+    value: Option<Value>,
+}
+
+// An independent history of one item. A local change races a change already uploaded elsewhere.
+// Neither the version the bridge chooses nor the browsers' agreement determines the answer.
+pub(super) fn history(seed: u64) {
+    let mut dice = Dice(seed ^ 0xf071_8132);
+    let t = [Type::Passwords, Type::ExtensionData, Type::Addresses, Type::Forms][dice.roll(4)];
+    let mut s = Store::new(t);
+    let field = match t {
+        Type::Passwords => "password",
+        Type::ExtensionData => "data",
+        Type::Addresses => "name",
+        Type::Forms => "used",
+        _ => unreachable!(),
+    };
+    let action = |at, label: &str, delete: bool| Action {
+        at,
+        value: (!delete).then(|| if t == Type::Forms { json!({"used":at}) } else { json!({field:label}) }),
+    };
+    let first = action(START + 1, "first", false);
+    let mine = action(START + 2 + dice.roll(3) as i64, "mine", dice.chance(25.0));
+    let theirs = action(START + 3, "theirs", dice.chance(25.0));
+    s.arrive(first.at, first.value);
+    s.give();
+    let before = s.profile.clone();
+    let database = dice.chance(20.0).then(|| s.backup());
+    let skew = (dice.roll(5) as i64 - 2) * DAY;
+    let mode = dice.roll(4);
+    if mode == 0 {
+        s.part().disconnect(t, false);
+    } else if mode == 1 {
+        s.part().disconnect(t, true);
+    }
+    assert!(s.part().changes().is_empty());
+    s.edit(mine.at + skew, mine.value.as_ref());
+    let backup = s.profile.clone();
+    s.arrive(theirs.at, theirs.value.clone());
+    match mode {
+        0 | 1 => assert!(s.start().unwrap()),
+        2 => {
+            s.profile = before.clone();
+            s.give();
+            s.profile = backup;
+            s.restart();
+        }
+        _ => {
+            s.give();
+            s.restart();
+        }
+    }
+    memory::sync(&mut s.engine, &s.net, &|| theirs.at + skew).unwrap();
+    s.commit(START + 10 + skew);
+    s.give();
+    let expected = if mine.at > theirs.at { &mine } else { &theirs };
+    let wanted = expected.value.as_ref().map(|v| &v[field]);
+    let record = s.engine.get(&s.key).unwrap().unwrap();
+    let shown = s.part().live().map(|(_, m)| types::read(t, m)[field].clone()).collect::<Vec<_>>();
+    assert_eq!(record.value.as_ref().map(|v| &v[field]), wanted, "{t:?} {mine:?} {theirs:?}");
+    assert_eq!(shown.iter().collect::<Vec<_>>(), wanted.into_iter().collect::<Vec<_>>(), "{t:?} {mine:?} {theirs:?}");
+    s.net.0.borrow_mut().now = START + 11;
+    memory::sync(&mut s.engine, &s.net, &|| START + 11 + skew).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 11).unwrap();
+    assert_eq!(s.other.get(&s.key).unwrap(), Some(record), "the account must have the winner");
+    let lost = s.engine.lost_edits().unwrap();
+    if t != Type::Forms && mine.at <= theirs.at && let Some(value) = &mine.value {
+        assert!(lost.iter().any(|c| c.key == s.key && c.value.as_ref().is_some_and(|v| v[field] == value[field])), "{t:?} lost {value}");
+    } else {
+        assert!(lost.is_empty());
+    }
+    // The clock changes between recording and committing. A slow clock still replaces the shown
+    // version. A fast one cannot put the edit days ahead of the account.
+    if t != Type::Forms && wanted.is_some() {
+        let fast = dice.chance(50.0);
+        let wall = START + 12 + skew + if fast { DAY } else { -DAY };
+        let next = json!({field:"after"});
+        s.edit(wall, Some(&next));
+        s.commit(START + 13 + skew);
+        s.check(field, &json!("after"));
+        let expected_time = if fast { START + 13 } else { expected.at + 1 };
+        assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, expected_time);
+    }
+    if let Some(database) = database {
+        s.restore(database);
+        assert!(s.start().is_err());
+    }
+}
+
+#[test]
+fn an_answer_covers_only_the_fetched_sequence() {
+    let mut s = Store::new(Type::Addresses);
+    s.edit(START + 1, Some(&json!({"name":"first"})));
+    let (changes, answer) = s.fetch(START + 2);
+    s.edit(START + 3, Some(&json!({"name":"second"})));
+    s.part().confirm(Type::Addresses, changes, answer);
+    assert_eq!(s.part().changes().len(), 1);
+    s.restart();
+    s.commit(START + 4);
+    s.check("name", &json!("second"));
+}
+
+#[test]
+fn a_new_edit_does_not_inherit_an_unseen_deletion_time() {
+    let mut s = Store::new(Type::Passwords);
+    s.arrive(START + 1, Some(json!({"password":"first"})));
+    s.give();
+    s.edit(START + 2, Some(&json!({"password":"old"})));
+    s.arrive(START + 4, None);
+    s.give();
+    s.restart();
+    s.commit(START + 5);
+    s.give();
+    assert_eq!(s.part().live().count(), 0);
+    assert_eq!(s.engine.lost_edits().unwrap()[0].value.as_ref().unwrap()["password"], "old");
+}
+
+#[test]
+fn losing_an_update_does_not_lose_the_next_address_edit() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+    s.give();
+    let stored = s.profile.clone();
+    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
+    s.give();
+    s.profile = stored;
+    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
+    s.restart();
+    s.commit(START + 4);
+    s.check("name", &json!("second"));
+    s.check("tel", &json!("2"));
+}
+
+#[test]
+fn only_the_base_still_on_disk_survives_confirmation() {
+    let mut s = Store::new(Type::Addresses);
+    let bases = |s: &Store| {
+        let mut rows = s.engine.db().prepare("SELECT version FROM app_bases WHERE local = ? ORDER BY version").unwrap();
+        rows.query_map([&s.hash], |r| r.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let version = |s: &Store| s.profile.parts[&s.t].entries[&s.hash].version;
+    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+    s.give();
+    let first = s.profile.clone();
+    let original = version(&s);
+    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
+    s.give();
+    s.profile = first;
+    s.restart();
+    assert!(bases(&s).contains(&original), "a crash lost the incoming update");
+    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
+    s.give();
+    s.restart();
+    assert_eq!(bases(&s), [original], "an unsent edit still names its old version");
+    s.fetch(START + 4);
+    s.restart();
+    assert!(bases(&s).contains(&original), "the processor never stored the answer");
+    s.commit(START + 5);
+    s.check("tel", &json!("2"));
+    for i in 1..=40 {
+        let at = START + 10 * i;
+        s.arrive(at, Some(json!({"name":"there","tel":i.to_string()})));
+        s.give();
+        s.store();
+        s.edit(at + 1, Some(&json!({"name":"here","tel":i.to_string()})));
+        s.commit(at + 2);
+        s.store();
+        assert_eq!(bases(&s), [version(&s)]);
+    }
+}
+
+#[test]
+fn an_unconfirmed_bookmark_deletion_keeps_the_live_tab_id() {
+    let mut s = Store::new(Type::Bookmarks);
+    CLOCK.set(START + 1);
+    s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "first");
+    s.profile.change(ADDRESS, |m| with_meta(m, "tangent.tab_uuid", "live"));
+    s.commit(START + 1);
+    let stored = s.profile.clone();
+    s.edit(START + 2, None);
+    let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+    value["title"] = json!("second");
+    s.arrive(START + 3, Some(value));
+    s.fetch(START + 4);
+    s.profile = stored;
+    s.restart();
+    s.give();
+    let item = s.profile.mark(ADDRESS).unwrap();
+    assert_eq!(item.text(11), Some("second"));
+    assert_eq!(meta(item, "tangent.tab_uuid").as_deref(), Some("live"));
+}
+
+#[test]
+fn a_replayed_commit_still_gives_the_next_edit_its_floor() {
+    let mut s = Store::new(Type::Addresses);
+    s.edit(START + 2, Some(&json!({"name":"first"})));
+    s.fetch(START + 3);
+    s.restart();
+    s.commit(START + 4);
+    s.edit(START - DAY, Some(&json!({"name":"second"})));
+    s.commit(START + 5);
+    s.check("name", &json!("second"));
+    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, START + 3);
+}
+
+#[test]
+fn a_restored_browser_cannot_guess_fields_from_a_retired_base() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+    s.give();
+    let backup = s.profile.clone();
+    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
+    s.give();
+    s.store();
+    s.profile = backup;
+    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
+    s.restart();
+    let entity = s.profile.parts[&s.t].entity(&s.hash);
+    assert!(s.bridge.commit(&mut s.engine, PROFILE, s.t, vec![entity], START + 4).is_err());
+    assert_eq!(s.part().changes().len(), 1);
+    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().value.unwrap()["tel"], "2");
+}
+
+#[test]
+fn the_commit_can_precede_the_metadata_receipt() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"first","tel":"1"})));
+    s.give();
+    s.arrive(START + 2, Some(json!({"name":"first","tel":"2"})));
+    s.edit(START + 3, Some(&json!({"name":"second","tel":"1"})));
+    s.give();
+    s.commit(START + 4);
+    s.check("name", &json!("second"));
+    s.check("tel", &json!("2"));
+}
