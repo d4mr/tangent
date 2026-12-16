@@ -37,6 +37,7 @@ NSDictionary* Snapshot() {
       TangentWorkspaceService::GetInstance()->catalog_authority_unestablished())
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
+  NSMutableDictionary* extras = [NSMutableDictionary dictionary];
   NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
@@ -63,6 +64,7 @@ NSDictionary* Snapshot() {
         values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
     }
     prefs[key] = values;
+    extras[key] = ReadExtras(profile);
     if (auto* visits = SyncHistory::Get(profile))
       history[key] = visits->Read();
     if (auto* model = SyncBookmarks::Get(profile))
@@ -131,6 +133,7 @@ NSDictionary* Snapshot() {
     @"tabs" : tabs,
     @"bookmarks" : marks,
     @"history" : history,
+    @"extras" : extras,
     @"prefs" : prefs
   };
 }
@@ -172,6 +175,12 @@ void Apply(NSDictionary* before, NSDictionary* result) {
         if (auto* model = SyncBookmarks::Get(profile))
           model->Apply(profile, action, before[@"space"]);
       }
+      continue;
+    }
+    if ([part isEqual:@"word"] || [part isEqual:@"observedWords"] ||
+        [part isEqual:@"extension"]) {
+      if (auto* profile = participant(key))
+        ApplyExtra(profile, before[@"extras"][key], action);
       continue;
     }
     if ([part isEqual:@"history"]) {

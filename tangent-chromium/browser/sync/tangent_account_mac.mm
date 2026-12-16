@@ -21,8 +21,12 @@
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
+#include "chrome/browser/spellchecker/spellcheck_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_service.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
@@ -31,6 +35,13 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/service/sync_prefs.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/management_policy.h"
+#include "extensions/common/extension.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -129,8 +140,11 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 }  // namespace
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
-#include "tangent/browser/sync/browser_models_mac.inc"
+#include "tangent/browser/sync/extras_mac.inc"
 #include "tangent/browser/sync/history_mac.inc"
+
+// The snapshot consumes the profile adapters above.
+#include "tangent/browser/sync/browser_models_mac.inc"
 
 namespace {
 // Load regular profiles one at a time without creating a browser or a tab.

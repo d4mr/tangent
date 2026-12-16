@@ -258,6 +258,9 @@ impl Catalog {
                 .collect();
             bridge.offer(engine, id, "setting", offered, at)?;
             let mut needs_join = !bridge.joined(engine, id, "setting")?;
+            if let Some(model) = snapshot["extras"].get(id) {
+                needs_join |= crate::extras::exchange(bridge, engine, id, model, at, &mut actions)?;
+            }
             if let Some(model) = snapshot["bookmarks"].get(id) {
                 use crate::bookmarks::Outcome;
                 match self.bookmarks.entry(id.clone()).or_default().exchange(

@@ -3,6 +3,7 @@
 mod bookmarks;
 mod catalog;
 mod devices;
+mod extras;
 mod history;
 mod network;
 
@@ -187,6 +188,8 @@ impl Browser {
                         "tabs",
                         "visit",
                         "visits-deleted",
+                        "word",
+                        "extension",
                     ]
                     .map(String::from),
                 );
@@ -294,10 +297,12 @@ mod tests {
             tangent_sync::new_id(),
             tangent_sync::new_id(),
         );
+        let extension = "abcdefghijklmnopabcdefghijklmnop";
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
+        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","pinned":true,"enabled":true}}}});
         first["tabs"] =
             json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
         first["space"][0][1]["theme"] =
@@ -326,6 +331,7 @@ mod tests {
         );
         let local = tangent_sync::new_id();
         let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
+        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","pinned":false,"enabled":true}}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -344,6 +350,10 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
+                    "word" | "extension" => {
+                        second["extras"][&local][action["part"].as_str().unwrap()]
+                            [action["key"].as_str().unwrap()] = action["value"].clone();
+                    }
                     "item" => {
                         assert_eq!(action["id"], local);
                         assert_eq!(action["rows"][&saved]["parent"], folder);
@@ -399,6 +409,11 @@ mod tests {
                 && first["space"][0][1]["title"] == "Books"
                 && first["prefs"][&home][PREF] == false
         });
+        assert_eq!(second["extras"][&local]["word"]["Secant"], true);
+        assert_eq!(
+            second["extras"][&local]["extension"][extension]["pinned"],
+            true
+        );
         assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
         let devices = call(&mut b, json!({"op":"devices","session":signed["session"]}));
         assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
