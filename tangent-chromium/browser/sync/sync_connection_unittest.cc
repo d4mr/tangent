@@ -264,6 +264,9 @@ class Observed final : public SyncChannel {
     if (reply == Reply::kReady) {
       ++signals;
     }
+    if (reply == Reply::kUpdates && !data.empty() && incoming) {
+      std::move(incoming).Run();
+    }
     if (pause_reply == reply) {
       pause_reply.reset();
       paused = base::BindOnce(receive_, reply, number, std::move(data));
@@ -282,6 +285,7 @@ class Observed final : public SyncChannel {
   base::RepeatingClosure on_commit;
   std::optional<Request> pause_request;
   std::optional<Reply> pause_reply;
+  base::OnceClosure incoming;
   base::OnceClosure reached;
   base::OnceClosure paused;
 
@@ -474,7 +478,13 @@ TEST_F(Connected, EmptySyncFileRejoins) {
   sync_test_remote(account.get(), "remote");
   sync_test_restart(account.get(), true);
   Start();
-  Wait();
+  // The join marker comes first. The engine's next full read compares the
+  // two passwords and brings back the original and the copy.
+  base::RunLoop compared;
+  observed->incoming = compared.QuitClosure();
+  compared.Run();
+  tasks.RunUntilIdle();
+  EXPECT_GT(observed->signals, 0);
   ASSERT_EQ(observed->commits.size(), 1u);
   EXPECT_EQ(observed->commits.front().version(), -1);
   auto logins = store->GetAllLogins();
