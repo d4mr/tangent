@@ -81,6 +81,11 @@ impl Server {
         serde_json::from_slice(&answer.body_mut().read_to_vec().unwrap()).unwrap()
     }
 
+    /// A server that's deployed goes by the real time.
+    pub fn has_clock(&self) -> bool {
+        std::env::var("SYNC_SERVER").is_err()
+    }
+
     pub fn wait(&self, time: i64) {
         let ahead = self.ahead.fetch_add(time, Ordering::Relaxed) + time;
         self.hook("clock", json!({"ahead": ahead}));

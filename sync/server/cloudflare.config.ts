@@ -29,10 +29,14 @@ const SERVERS: Record<string, Server> = {
   },
 };
 
-export default defineConfig(({ mode }) => {
+/** After a server's name in `--mode`: its emails go straight to the test mailbox, and one network can make the calls of many. */
+const TESTING = "-testing";
+
+export default defineConfig(({ mode = "" }) => {
   if (mode === "mailbox") return mailbox;
-  const server = SERVERS[mode ?? ""];
-  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}, mailbox`);
+  const testing = mode === `staging${TESTING}`;
+  const server = SERVERS[testing ? mode.slice(0, -TESTING.length) : mode];
+  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}, staging${TESTING}, mailbox`);
   return {
     worker: {
       name: server.name,
@@ -50,8 +54,10 @@ export default defineConfig(({ mode }) => {
       env: {
         ACCOUNTS: bindings.durableObject({ worker: server.name, exportName: "AccountObject" }),
         ADDRESSES: bindings.durableObject({ worker: server.name, exportName: "AddressObject" }),
-        EMAIL: bindings.sendEmail({ allowedSenderAddresses: [server.from] }),
-        NETWORK_LIMIT: bindings.rateLimit({ namespace: server.limitNumber, simple: { limit: 60, period: 60 } }),
+        EMAIL: testing
+          ? bindings.worker({ worker: mailbox.worker.name, exportName: "Outbox" })
+          : bindings.sendEmail({ allowedSenderAddresses: [server.from] }),
+        NETWORK_LIMIT: bindings.rateLimit({ namespace: server.limitNumber, simple: { limit: testing ? 600 : 60, period: 60 } }),
         SERVER_SECRET: bindings.secret(),
         SECRET_CHECK: bindings.text(server.secretCheck),
         EMAIL_FROM: bindings.text(server.from),

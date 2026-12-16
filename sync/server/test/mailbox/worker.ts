@@ -1,5 +1,5 @@
 // Receives the emails that a deployed test server really sends, so that tests can find the codes in them (README.md, "Staging").
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import PostalMime from "postal-mime";
 
 interface Env { INBOX: DurableObjectNamespace<Inbox>; KEY: string }
@@ -22,6 +22,13 @@ export class Inbox extends DurableObject<Env> {
     const rows = this.ctx.storage.sql.exec<{ recipient: string; subject: string; text: string }>(
       "SELECT recipient, subject, text FROM letters WHERE recipient = ? ORDER BY number", to.toLowerCase());
     return rows.toArray().map(({ recipient, subject, text }) => ({ to: recipient, subject, text }));
+  }
+}
+
+/** Takes the place of Cloudflare's email service in `--mode staging-testing`. A new account may only send 200 real emails a day. */
+export class Outbox extends WorkerEntrypoint<Env> {
+  async send({ to, subject, text }: Letter) {
+    await this.env.INBOX.getByName("all").add({ to, subject, text });
   }
 }
 

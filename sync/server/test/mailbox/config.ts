@@ -15,7 +15,7 @@ export const mailbox = {
     workersDev: false,
     // With plus addressing, so test+anything@ arrives here as well.
     triggers: [triggers.email({ addresses: [`test@${domain}`] })],
-    exports: { Inbox: exports.durableObject({ storage: "sqlite" }) },
+    exports: { Inbox: exports.durableObject({ storage: "sqlite" }), Outbox: exports.worker() },
     env: { INBOX: bindings.durableObject({ worker: name, exportName: "Inbox" }), KEY: bindings.secret() },
   },
 };
