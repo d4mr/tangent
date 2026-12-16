@@ -239,11 +239,11 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
         << base::SysNSStringToUTF8(title) << " isn't in " << SheetText();
     Press(ButtonTitled(Sheet().contentView, title));
   }
-  NSString* Status() { return [account_ valueForKey:@"status"]; }
+  NSString* Says() { return [account_ valueForKey:@"status"]; }
   void Connected(int seconds = 60) {
     EXPECT_TRUE(
-        Until([&] { return [Status() isEqual:@"Connected"]; }, seconds))
-        << base::SysNSStringToUTF8(Status());
+        Until([&] { return [Says() isEqual:@"Connected"]; }, seconds))
+        << base::SysNSStringToUTF8(Says());
   }
 
   // Returns the recovery key.
@@ -489,7 +489,7 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
             .AddFlags(extensions::Extension::FROM_WEBSTORE)
             .Build();
     extensions::ExtensionRegistrar::Get(home_)->OnExtensionInstalled(
-        extension, syncer::StringOrdinal());
+        extension.get(), syncer::StringOrdinal());
     extension_ = extension;
     ASSERT_TRUE(Until([&] {
       return ToolbarActionsModel::Get(home_)->HasAction(kExtension);
@@ -1397,8 +1397,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
     Close();
     Connected();
   } else {
-    EXPECT_TRUE(Until([&] { return [Status() isEqual:kRemote]; }))
-        << base::SysNSStringToUTF8(Status());
+    EXPECT_TRUE(Until([&] { return [Says() isEqual:kRemote]; }))
+        << base::SysNSStringToUTF8(Says());
   }
   Meet("end of first");
 }
@@ -1435,9 +1435,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
     Open();
     Click(@"Sign out of this Mac");
     Click(@"Sign out");
-    Until([&] { return [Status() hasPrefix:@"Signed out."]; });
-    EXPECT_TRUE([Status() hasPrefix:@"Signed out."])
-        << base::SysNSStringToUTF8(Status());
+    Until([&] { return [Says() hasPrefix:@"Signed out."]; });
+    EXPECT_TRUE([Says() hasPrefix:@"Signed out."])
+        << base::SysNSStringToUTF8(Says());
     Close();
   }
   Meet("a signed out");
@@ -1484,7 +1484,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
     EXPECT_EQ(removed.Get(), Status::kOk);
   }
   EXPECT_TRUE(Until([&] { return !Space(kSchool); }))
-      << base::SysNSStringToUTF8(Status());
+      << base::SysNSStringToUTF8(Says());
   Same("space deleted");
 }
 
