@@ -105,12 +105,18 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   explicit AccountCookies(NSArray* exclusions);
   ~AccountCookies() override;
   void Read(Profile* profile, NSMutableDictionary* model) {
-    auto* partition = profile->GetDefaultStoragePartition();
-    auto* jar = partition->GetCookieManagerForBrowserProcess();
-    if (!jar)
-      return;
-    if (!receiver_.is_bound()) {
-      jar->AddGlobalChangeListener(receiver_.BindNewPipeAndPassRemote());
+    if (!context_.is_bound()) {
+      auto* context =
+          profile->GetDefaultStoragePartition()->GetNetworkContext();
+      if (!context)
+        return;
+      context->Clone(context_.BindNewPipeAndPassReceiver());
+      context_.set_disconnect_handler(
+          base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
+      context_->GetCookieManager(jar_.BindNewPipeAndPassReceiver());
+      jar_.set_disconnect_handler(
+          base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
+      jar_->AddGlobalChangeListener(receiver_.BindNewPipeAndPassRemote());
       receiver_.set_disconnect_handler(
           base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
     }
@@ -123,9 +129,9 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
         deadline_ = base::TimeTicks::Now() + base::Seconds(15);
         reading_ = true;
         dirty_ = false;
-        jar->GetAllCookies(base::BindOnce(&AccountCookies::Loaded,
-                                          weak_.GetWeakPtr(),
-                                          profile->GetWeakPtr(), version_));
+        jar_->GetAllCookies(base::BindOnce(&AccountCookies::Loaded,
+                                           weak_.GetWeakPtr(),
+                                           profile->GetWeakPtr(), version_));
       }
       return;
     }
@@ -177,8 +183,7 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
     first_read_ = false;
     [changed_ removeAllObjects];
     [removed_ removeAllObjects];
-    auto* jar = profile->GetDefaultStoragePartition()
-                    ->GetCookieManagerForBrowserProcess();
+    auto* jar = jar_.get();
     for (NSString* site in reply[@"cookies"]) {
       if (!jar || [excluded_ containsObject:site] ||
           [before[@"blocked"] containsObject:site] ||
@@ -242,6 +247,9 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   void Disconnected() {
     first_read_ = true;
     removing_.clear();
+    sessions_.reset();
+    jar_.reset();
+    context_.reset();
     receiver_.reset();
     weak_.InvalidateWeakPtrs();
     reading_ = ready_ = false;
@@ -264,17 +272,34 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
       Checked(version, {});
       return;
     }
-    auto* manager =
-        profile->GetDefaultStoragePartition()->GetDeviceBoundSessionManager();
-    if (manager)
-      manager->GetAllSessions(base::BindOnce(&AccountCookies::Checked,
-                                             weak_.GetWeakPtr(), version));
-    else
-      Checked(version, {});
+    // A NetworkContext with no hardware key service never creates a
+    // DeviceBoundSessionManager. It drops the new receiver without binding
+    // it. Distinguish this from losing the network process: only accept
+    // absence if the exact context that supplied this jar still replies.
+    context_->GetDeviceBoundSessionManager(
+        sessions_.BindNewPipeAndPassReceiver());
+    sessions_.set_disconnect_handler(base::BindOnce(
+        &AccountCookies::NoManager, weak_.GetWeakPtr(), version));
+    sessions_.QueryVersion(base::BindOnce(&AccountCookies::ManagerReady,
+                                          weak_.GetWeakPtr(), version));
+  }
+  void NoManager(uint64_t version) {
+    sessions_.reset();
+    context_.QueryVersion(base::BindOnce(&AccountCookies::ContextAlive,
+                                         weak_.GetWeakPtr(), version));
+  }
+  void ContextAlive(uint64_t version, uint32_t) { Checked(version, {}); }
+  void ManagerReady(uint64_t version, uint32_t) {
+    // Once bound, a failure or a timeout must invalidate the whole read.
+    sessions_.set_disconnect_handler(
+        base::BindOnce(&AccountCookies::Disconnected, weak_.GetWeakPtr()));
+    sessions_->GetAllSessions(
+        base::BindOnce(&AccountCookies::Checked, weak_.GetWeakPtr(), version));
   }
   void Checked(
       uint64_t version,
       const std::vector<net::device_bound_sessions::SessionKey>& sessions) {
+    sessions_.reset();
     reading_ = false;
     if (version_ != version) {
       dirty_ = true;
@@ -295,6 +320,9 @@ class AccountCookies final : public network::mojom::CookieChangeListener {
   NSSet* excluded_;
   NSMutableSet* bound_;
   NSMutableDictionary* removed_ = [NSMutableDictionary dictionary];
+  mojo::Remote<network::mojom::NetworkContext> context_;
+  mojo::Remote<network::mojom::CookieManager> jar_;
+  mojo::Remote<network::mojom::DeviceBoundSessionManager> sessions_;
   mojo::Receiver<network::mojom::CookieChangeListener> receiver_{this};
   net::CookieList cookies_;
   uint64_t version_ = 0;
