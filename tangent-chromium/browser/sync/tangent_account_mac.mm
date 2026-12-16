@@ -265,6 +265,7 @@ enum class Phase {
   NSDictionary* _key;
   NSDictionary* _record;
   NSString* _status;
+  NSDictionary* _deletions;
   NSString* _recovery;
   Phase _phase;
   BOOL _started;
@@ -328,6 +329,7 @@ enum class Phase {
   } else if (_phase == Phase::kIdle) {
     [self.sheet showEmail];
   } else {
+    self.sheet.deletions = _deletions;
     [self.sheet showMessage:@"Tangent Sync"
                      detail:_status ?: @"Connecting…"
                allowSignOut:_record[@"session"] && _phase != Phase::kStopping];
@@ -536,6 +538,7 @@ enum class Phase {
         Request(@{@"op" : @"stop"});
       });
     }
+    _deletions = nil;
     [self updateStatus:@"Waiting for eligible profiles."];
     [self schedule];
     return;
@@ -563,6 +566,11 @@ enum class Phase {
                              review[@"title"], guidance];
       } else if ([result[@"deferred"] boolValue]) {
         message = @"Some changes couldn’t be applied. Local data was kept.";
+      }
+      NSDictionary* pending = result[@"deletions"];
+      if (pending != self->_deletions && ![pending isEqual:self->_deletions]) {
+        self->_deletions = pending;
+        self->_status = nil;
       }
       [self updateStatus:message];
       Apply(facts, result);
@@ -599,11 +607,37 @@ enum class Phase {
   });
 }
 
+- (void)confirmDeletions:(NSString*)token {
+  TangentAccountSheet* sheet = self.sheet;
+  if (!_started || ![_deletions[@"token"] isEqual:token] || !Snapshot()) {
+    [sheet showMessage:@"Review needed"
+                detail:@"Sync changed while you were reviewing. Open Tangent "
+                       @"Account again to see the latest changes."
+          allowSignOut:NO];
+    return;
+  }
+  NSUInteger generation = _generation;
+  dispatch_async(_queue, ^{
+    NSDictionary* reply = Request(@{@"op" : @"confirm-deletes", @"token" : token});
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != self->_generation || sheet != self.sheet)
+        return;
+      [sheet showMessage:@"Tangent Sync"
+                  detail:[reply[@"accepted"] boolValue]
+                             ? @"Confirmed. Sync will resume automatically."
+                             : @"The changes have been updated. Open Tangent "
+                               @"Account again to review them."
+            allowSignOut:NO];
+    });
+  });
+}
+
 - (void)signOut {
   if (!_record[@"session"] || _phase == Phase::kStopping)
     return;
   ++_generation;
   _phase = Phase::kStopping;
+  _deletions = nil;
   [_timer invalidate];
   _profiles.Clear();
   removedSpaces = removedProfiles = nil;

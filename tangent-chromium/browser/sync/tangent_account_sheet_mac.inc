@@ -16,6 +16,7 @@
      password:(NSString*)password
          code:(NSString*)code;
 - (void)devicesRemovingOthersWithPassword:(NSString*)password;
+- (void)confirmDeletions:(NSString*)token;
 - (void)signOut;
 @end
 
@@ -180,7 +181,8 @@ void DrawControl(NSView* view,
   BOOL close = self.action == @selector(cancelOperation:);
   BOOL link = self.action == @selector(goBack:) || self.action == @selector(forgot:);
   BOOL destructive = self.action == @selector(signOut:) ||
-                     self.action == @selector(confirmSignOut:);
+                     self.action == @selector(confirmSignOut:) ||
+                     self.action == @selector(deleteEverywhere:);
   AccountPart part = close         ? AccountPart::Close
                      : link        ? AccountPart::Back
                      : destructive ? AccountPart::Danger
@@ -217,6 +219,7 @@ void DrawControl(NSView* view,
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab;
 @property(nonatomic, readonly) BOOL showingStatus;
+@property(nonatomic, copy) NSDictionary* deletions;
 - (void)showDevices:(NSArray*)devices;
 - (void)showEmail;
 - (void)showCode:(NSString*)preview;
@@ -545,6 +548,12 @@ void DrawControl(NSView* view,
   [self start:title detail:detail];
   _showingStatus = allow;
   if (allow) {
+    if (self.deletions) {
+      [self button:@"Review deletions…"
+            action:@selector(reviewDeletions:)
+              rect:NSMakeRect(kInset, _y, kColumn, 40)];
+      _y += 50;
+    }
     [self button:@"Devices and open tabs"
           action:@selector(devices:)
             rect:NSMakeRect(kInset, _y, kColumn, 40)];
@@ -556,6 +565,61 @@ void DrawControl(NSView* view,
   }
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
+
+- (void)showList:(NSString*)text {
+  NSScrollView* scroll = [NSTextView scrollableTextView];
+  scroll.frame = NSMakeRect(kInset, _y, kColumn, 160);
+  scroll.drawsBackground = NO;
+  NSTextView* list = (NSTextView*)scroll.documentView;
+  list.editable = NO;
+  list.drawsBackground = NO;
+  list.font = [NSFont systemFontOfSize:13];
+  list.string = text;
+  list.textColor = AccountColor(0x26273c, 0xf1f1fd);
+  [self.contentView addSubview:scroll];
+  _y += 174;
+}
+
+// Keep the question shown here fixed until the person answers or closes it.
+// A later question, even with identical counts, needs a separate decision.
+- (void)reviewDeletions:(id)sender {
+  [self start:@"Delete on all devices?"
+       detail:@"These changes were made on this Mac. Uploads will stay "
+              @"paused if you decide later."];
+  NSDictionary* labels = @{
+    @"item" : @"Bookmarks, folders and saved tabs",
+    @"profile" : @"Profiles", @"space" : @"Spaces",
+    @"address" : @"Addresses", @"form" : @"Contact suggestions",
+    @"extension" : @"Extensions", @"extension-data" : @"Extension data",
+    @"word" : @"Dictionary words", @"permission" : @"Site permissions",
+    @"setting" : @"Settings", @"site-setting" : @"Site settings",
+    @"search" : @"Search shortcuts"
+  };
+  NSMutableString* text = [NSMutableString string];
+  for (NSDictionary* count in self.deletions[@"counts"]) {
+    NSString* kind = count[@"kind"];
+    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n",
+                       labels[kind] ?: kind, count[@"deleting"], count[@"left"]];
+  }
+  [self showList:text];
+  [self button:@"Delete on all devices"
+        action:@selector(deleteEverywhere:)
+          rect:NSMakeRect(kInset, _y, kColumn, 40)];
+  _y += 50;
+  [self finish:@"Decide later" action:@selector(done:) back:nil];
+}
+
+- (void)deleteEverywhere:(id)sender {
+  NSString* token = self.deletions[@"token"];
+  if (!token)
+    return;
+  self.deletions = nil;
+  [self showMessage:@"Tangent Sync"
+             detail:@"Checking for newer changes…"
+       allowSignOut:NO];
+  [_actions confirmDeletions:token];
+}
+
 - (void)devices:(id)sender {
   [self showMessage:@"Devices"
              detail:@"Checking signed-in devices…"
@@ -574,17 +638,7 @@ void DrawControl(NSView* view,
                          tab[@"url"]];
     [text appendString:@"\n"];
   }
-  NSScrollView* scroll = [NSTextView scrollableTextView];
-  scroll.frame = NSMakeRect(kInset, _y, kColumn, 160);
-  scroll.drawsBackground = NO;
-  NSTextView* list = (NSTextView*)scroll.documentView;
-  list.editable = NO;
-  list.drawsBackground = NO;
-  list.font = [NSFont systemFontOfSize:13];
-  list.string = text;
-  list.textColor = AccountColor(0x26273c, 0xf1f1fd);
-  [self.contentView addSubview:scroll];
-  _y += 174;
+  [self showList:text];
   if (devices.count > 1) {
     [self button:@"Sign out other devices…"
           action:@selector(confirmOthers:)

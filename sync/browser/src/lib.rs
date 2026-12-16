@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::account::{Who, check_new_password};
 use tangent_sync::live::{Pace, State, When};
-use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Session};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Question, Session};
 
 pub const LAB: &str = "http://127.0.0.1:53613";
 pub const SERVICE: &str = "https://sync.tangent.place";
@@ -34,6 +34,7 @@ struct Running {
     network: Arc<Network>,
     live: Live,
     catalog: Arc<Mutex<Catalog>>,
+    review: Option<(String, Question)>,
 }
 
 fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str, Error> {
@@ -75,8 +76,24 @@ impl Browser {
     fn handle(&mut self, input: Value) -> Result<Value, Error> {
         let op = field(&input, "op")?;
         if op == "tick" {
-            let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+            let running = self.running.as_mut().ok_or(Error::SignedOut)?;
             return running.tick(input);
+        }
+        if op == "confirm-deletes" {
+            let running = self.running.as_mut().ok_or(Error::SignedOut)?;
+            let token = field(&input, "token")?;
+            // The sheet can stay open across edits, sign-out and reconnect.
+            // Only the engine's original versioned question authorizes a write.
+            if let Some((id, question)) = &running.review
+                && id == token
+                && matches!(&*running.network.state.lock().unwrap(),
+                    State::AskAboutDeletes(current) if current == question)
+            {
+                running.live.confirm_deletes(question.clone());
+                running.review = None;
+                return Ok(json!({"accepted":true}));
+            }
+            return Ok(json!({"accepted":false}));
         }
         if op == "stop" {
             if let Some(running) = self.running.take() {
@@ -209,6 +226,7 @@ impl Browser {
                     network,
                     live,
                     catalog,
+                    review: None,
                 });
                 Ok(json!({}))
             }
@@ -218,7 +236,26 @@ impl Browser {
 }
 
 impl Running {
-    fn tick(&self, input: Value) -> Result<Value, Error> {
+    fn tick(&mut self, input: Value) -> Result<Value, Error> {
+        if let State::AskAboutDeletes(question) = &*self.network.state.lock().unwrap() {
+            if self
+                .review
+                .as_ref()
+                .is_none_or(|(_, previous)| previous != question)
+            {
+                self.review = Some((tangent_sync::new_id(), question.clone()));
+            }
+            let counts: Vec<_> = question
+                .counts
+                .iter()
+                .map(|c| json!({"kind":c.kind, "deleting":c.deleting, "left":c.left}))
+                .collect();
+            return Ok(json!({
+                "status":"Uploads paused. Review the changes before deleting data on other devices.",
+                "deletions":{"token":self.review.as_ref().unwrap().0, "counts":counts}
+            }));
+        }
+        self.review = None;
         let (send, receive) = mpsc::sync_channel(1);
         let network = self.network.clone();
         let catalog = self.catalog.clone();
@@ -534,6 +571,31 @@ mod tests {
         second["profile"].as_array_mut().unwrap().pop();
         second["removed"] = json!({"profile":[work]});
         assert!(call(&mut b, second.clone())["review"].is_null());
+        // Removing the last two saved items must pause uploads. A stale
+        // response must neither dismiss the question nor authorize deletion.
+        first["bookmarks"][&home] = json!({"rows":[],"removed":[folder,saved]});
+        until(|| call(&mut a, first.clone())["deletions"].is_object());
+        let pending = call(&mut a, first.clone())["deletions"].clone();
+        assert_eq!(
+            pending["counts"],
+            json!([{"kind":"item","deleting":2,"left":0}])
+        );
+        assert_eq!(
+            call(&mut a, json!({"op":"confirm-deletes","token":"old"}))["accepted"],
+            false
+        );
+        assert_eq!(call(&mut a, first.clone())["deletions"], pending);
+        let yes = json!({"op":"confirm-deletes","token":pending["token"]});
+        assert_eq!(call(&mut a, yes.clone())["accepted"], true);
+        assert_eq!(call(&mut a, yes)["accepted"], false);
+        until(|| {
+            call(&mut b, second.clone())["actions"]
+                .as_array()
+                .is_some_and(|a| {
+                    a.iter()
+                        .any(|v| v["part"] == "item" && v["rows"].get(&saved) == Some(&Value::Null))
+                })
+        });
         let remaining = call(
             &mut a,
             json!({"op":"revoke-others","session":created["session"],"email":EMAIL,"password":PASSWORD}),

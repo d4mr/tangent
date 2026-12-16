@@ -9,6 +9,7 @@
 @property(nonatomic) int sends;
 @property(nonatomic) int enables;
 @property(nonatomic) int stops;
+@property(nonatomic) int approvals;
 @end
 
 @implementation TestAccountActions
@@ -38,6 +39,10 @@
 }
 - (void)devicesRemovingOthersWithPassword:(NSString*)password {
   assert(!password || [password isEqual:@"test secret"]);
+}
+- (void)confirmDeletions:(NSString*)token {
+  assert([token isEqual:@"sample-review"]);
+  self.approvals++;
 }
 - (void)signOut {
   self.stops++;
@@ -202,6 +207,23 @@ static void Exercise(NSString* directory, BOOL lab) {
           allowSignOut:YES];
     Capture(panel, directory, name);
   };
+  panel.deletions = @{
+    @"token" : @"sample-review",
+    @"counts" : @[
+      @{@"kind" : @"item", @"deleting" : @7, @"left" : @2},
+      @{@"kind" : @"space", @"deleting" : @2, @"left" : @0}
+    ]
+  };
+  status(@"pending", @"Tangent Sync", @"Uploads paused.");
+  [panel reviewDeletions:nil];
+  Capture(panel, directory, @"deletions");
+  assert(!panel.showingStatus);
+  press(@"primary");
+  assert(!host.approvals);
+  [panel reviewDeletions:nil];
+  [panel deleteEverywhere:nil];
+  [panel deleteEverywhere:nil];
+  assert(host.approvals == 1);
   [panel showDevices:@[
     @{@"name" : @"Laptop",
       @"current" : @YES},
