@@ -168,6 +168,7 @@ BRIDGE = "chromium/src/bridge.rs"
 PROCESSOR = "chromium/tests/browsers.rs"
 RECORDED = [
     ("a catalog deletion takes links the browser never removed", BRIDGE, "if removed.contains(item) {", "if true {"),
+    ("an offline move leaves links behind on deletion", BRIDGE, "removed.insert(self.item_name(engine, id)?);", ""),
     ("a catalog deletion misses renamed links", BRIDGE, "removed.insert(row.name);", "removed.insert(id.clone());"),
     ("a later batch cannot question the last delivery", BRIDGE, "e.version >= number) {", "e.version >= number) { engine.db().execute(\"DELETE FROM app_delivery WHERE profile = ?\", [profile])?;"),
     ("a new copy uses its old name after a rejoin", BRIDGE, "entity.version != -1 || k.digest.as_deref().is_some_and(|d| d != GONE)", "entity.version != -1 || k.digest.as_deref() != Some(GONE)"),

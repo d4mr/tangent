@@ -1450,6 +1450,9 @@ impl Bridge {
         for id in ids {
             if let Some(row) = self.known(engine, profile, "item", &Type::Bookmarks.hash(id))? {
                 removed.insert(row.name);
+            } else {
+                // A space can be copied and deleted before the destination sends its first bookmark.
+                removed.insert(self.item_name(engine, id)?);
             }
         }
         let mut open = match part {
