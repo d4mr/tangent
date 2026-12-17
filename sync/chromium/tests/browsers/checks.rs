@@ -304,7 +304,8 @@ impl Checks {
                     (Type::Visits, "device") => {
                         let device = e.session().device.id.text();
                         let local = field(m, 2);
-                        let here = ["".into(), types::id_from(&[&device, "before"]), tangent_sync_chromium::cache_guid(e)];
+                        let restored = types::id_from(&[&device, "before"]);
+                        let here = ["".into(), format!("tangent-restore:{restored}"), restored, tangent_sync_chromium::cache_guid(e)];
                         b[f] == if here.contains(&local) { device } else { local }
                     },
                     (Type::Forms, "x-chromium-first") => b[f] == a["used"] || b[f] == value[f],
