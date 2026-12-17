@@ -1724,27 +1724,37 @@ fn new_things_survive_an_unreadable_record() {
 
 #[test]
 fn browsers_agree() {
-    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
-    let (first, runs) = (number("SEED", 0), number("RUNS", 300));
     use std::io::Write;
     use std::time::Instant;
 
+    let number = |name: &str| std::env::var(name).ok().map(|v| v.parse::<u64>().expect("expected a number"));
+    let seed = number("SEED");
+    let first = seed.or_else(|| number("START_SEED")).unwrap_or(0);
+    let runs = number("RUNS").unwrap_or(300);
+    let end = first.checked_add(runs).expect("seed range too large");
+    let jobs = number("JOBS").unwrap_or(4).clamp(1, 8) as usize;
+    // A profile was deleted while another device moved a space into it, renamed it or brought it back.
+    let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| seed.unwrap_or(0) == 0);
     let start = Instant::now();
-    let progress = std::sync::Mutex::new((0, 0, 0));
+    let progress = std::sync::Mutex::new((0, 0, 0, vec![first; jobs]));
+    writeln!(std::io::stderr(), "Browser histories {first}..{end} with {jobs} workers").unwrap();
     std::panic::set_hook(Box::new(|_| {}));
     std::thread::scope(|all| {
-        for t in 0..4 {
+        for t in 0..jobs {
             let progress = &progress;
+            let again = again.clone();
             all.spawn(move || {
-                // The first ones once failed: a profile deleted while another device moved a space into it, renamed it or brought it back.
-                let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| first == 0);
-                for seed in again.chain(first..first + runs).filter(|s| s % 4 == t) {
+                let assigned = |s: &u64| s % jobs as u64 == t as u64;
+                let regressions = again.filter(assigned).map(|s| (s, first));
+                let seeds = (first..end).filter(assigned).map(|s| (s, s.saturating_add(jobs as u64).min(end)));
+                for (seed, next) in regressions.chain(seeds) {
                     let result = std::panic::catch_unwind(|| history(seed)).unwrap_or_else(|why| {
                         Err(why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|w| w.to_string())).unwrap_or_default())
                     });
                     // Write directly so the test harness doesn't hold the message until the end.
                     let mut progress = progress.lock().unwrap();
-                    let (done, failed, last) = &mut *progress;
+                    let (done, failed, last, pending) = &mut *progress;
+                    pending[t] = next;
                     *done += 1;
                     if let Err(why) = result {
                         *failed += 1;
@@ -1752,7 +1762,9 @@ fn browsers_agree() {
                     }
                     let seconds = start.elapsed().as_secs();
                     if seconds >= *last + 30 {
-                        writeln!(std::io::stderr(), "{done} browser histories in {seconds}s, {failed} failed").unwrap();
+                        // The fastest worker can be far ahead. Resume at the first unfinished seed.
+                        let resume = pending.iter().min().unwrap();
+                        writeln!(std::io::stderr(), "{done} browser histories in {seconds}s, {failed} failed. Resume with SEED={resume} RUNS={}", end - resume).unwrap();
                         *last = seconds;
                     }
                 }
@@ -1760,7 +1772,7 @@ fn browsers_agree() {
         }
     });
     drop(std::panic::take_hook());
-    let (done, failed, _) = progress.into_inner().unwrap();
+    let (done, failed, ..) = progress.into_inner().unwrap();
     assert_eq!(failed, 0, "of {done} histories");
 }
 
