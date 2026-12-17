@@ -11,6 +11,7 @@
 #include <map>
 
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/test_future.h"
@@ -198,9 +199,10 @@ class WebRows {
                                        std::unique_ptr<WDTypedResult>>;
   static constexpr char16_t kField[] = u"project|code";
   static void Name(Address& row, const std::string& name) {
-    row.SetRawInfoWithVerificationStatus(
+    EXPECT_TRUE(row.SetInfoWithVerificationStatus(
         autofill::NAME_FULL, base::UTF8ToUTF16(name),
-        autofill::VerificationStatus::kUserVerified);
+        base::i18n::GetKnownLanguageTag("en-US"),
+        autofill::VerificationStatus::kUserVerified));
     EXPECT_TRUE(row.FinalizeAfterImport());
   }
   std::vector<Address> Book() {
