@@ -34,6 +34,7 @@ ProfileTestProcess::ProfileTestProcess() {
           .Append(chrome::kFrameworkName));
   ChromeUnitTestSuite::InitializeResourceBundle();
   content::SetContentClient(&client_);
+  content::SetUtilityClientForTesting(&utility_);
   browser_.emplace();
   previous_ = content::SetBrowserClientForTesting(&*browser_);
   TestingBrowserProcess::CreateInstance();
@@ -46,6 +47,7 @@ ProfileTestProcess::~ProfileTestProcess() {
   publishers_.reset();
   content::SetBrowserClientForTesting(previous_);
   browser_.reset();
+  content::SetUtilityClientForTesting(nullptr);
   content::SetContentClient(nullptr);
   ui::ResourceBundle::CleanupSharedInstance();
   base::apple::SetOverrideFrameworkBundlePath({});
