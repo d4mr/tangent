@@ -1,0 +1,81 @@
+//! The engine can be waiting for the network when a cookie changes. The
+//! listener must not wait for that thread or depend on its in-memory queue.
+//! It can only append sealed events, never edit an account record.
+use super::*;
+use crate::crypto::{Secret, open, seal};
+use rusqlite::{Connection, OpenFlags};
+
+#[derive(Clone)]
+pub struct Journal {
+    path: Option<String>,
+    key: Secret,
+}
+
+pub struct Writer {
+    db: Connection,
+    local: String,
+    key: Secret,
+}
+
+impl Journal {
+    pub fn new(engine: &Engine) -> Self {
+        Self { path: engine.db().path().filter(|s| !s.is_empty()).map(String::from), key: engine.cookie_key() }
+    }
+
+    pub fn writer(&self, local: &str) -> Result<Writer, Error> {
+        let path = self.path.as_ref().ok_or(Error::Broken("cookie recording needs a persistent account"))?;
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute_batch("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;")?;
+        Ok(Writer { db, local: local.to_owned(), key: self.key.clone() })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    site: String,
+    event: Event,
+    at: i64,
+}
+
+fn context(local: &str) -> Vec<u8> {
+    json!(["listener", local]).to_string().into_bytes()
+}
+
+impl Writer {
+    pub fn append(&self, site: String, event: Event, at: i64) -> Result<i64, Error> {
+        let text = serde_json::to_vec(&Entry { site, event, at }).map_err(|_| Error::Broken("cookie event"))?;
+        let sealed = seal(&self.key, &context(&self.local), &text);
+        Ok(self.db.query_row("INSERT INTO cookie_events(local, sealed) VALUES (?, ?) RETURNING number", params![self.local, sealed], |r| r.get(0))?)
+    }
+
+    pub fn through(&self) -> Result<i64, Error> {
+        Ok(self.db.query_row("SELECT coalesce(max(number), 0) FROM cookie_events WHERE local = ?", [&self.local], |r| r.get(0))?)
+    }
+}
+
+impl Jar<'_> {
+    /// Consume exactly the prefix covered by the browser's barrier. Entries
+    /// arriving during a read or a write belong to the next barrier.
+    pub fn replay(&mut self, local: &str, through: i64, blocked: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
+        let mut touched = BTreeSet::new();
+        let key = self.engine.cookie_key();
+        loop {
+            let row: Option<(i64, Vec<u8>)> = self.engine.db().query_row(
+                "SELECT number, sealed FROM cookie_events WHERE local = ? AND number <= ? ORDER BY number LIMIT 1",
+                params![local, through], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            let Some((number, data)) = row else { return Ok(touched) };
+            let invalid = || Error::Broken("unreadable cookie event");
+            let text = open(&key, &context(local), &data).map_err(|_| invalid())?;
+            let Entry { site, event, at } = serde_json::from_slice(&text).map_err(|_| invalid())?;
+            if !blocked.contains(&site) && self.is_shared(&site) {
+                let mut jar = Jar::new(self.engine, self.profile);
+                jar.event = Some(number);
+                jar.record(&site, event, at)?;
+                touched.insert(site);
+            }
+            // Paused and excluded sites have no transition to commit.
+            self.engine.db().execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
+        }
+    }
+}

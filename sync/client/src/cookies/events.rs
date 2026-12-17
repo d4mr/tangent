@@ -103,6 +103,9 @@ impl Jar<'_> {
         let sealed = obs.seal(self.engine, self.profile, site);
         let tx = self.engine.db().unchecked_transaction()?;
         store(&tx, self.profile, site, obs.paused, &sealed)?;
+        if let Some(number) = self.event {
+            tx.execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
+        }
         Ok(tx.commit()?)
     }
 
@@ -154,7 +157,7 @@ impl Jar<'_> {
     // never commit this site's image with the next site's records.
     fn staged(&mut self, site: &str, obs: &Observation) -> Jar<'_> {
         let inventory = Some((obs.paused, obs.seal(self.engine, self.profile, site)));
-        Jar { engine: self.engine, profile: self.profile, inventory }
+        Jar { engine: self.engine, profile: self.profile, inventory, event: self.event }
     }
 
     /// A listener barrier, also reached after reopening. An event that was

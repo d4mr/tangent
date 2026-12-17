@@ -14,6 +14,8 @@ use crate::record::{Contents, Key, new_id};
 use crate::wire::Error;
 
 mod events;
+mod journal;
+pub use journal::{Journal, Writer};
 pub use events::{Cause, Event};
 
 /// The records this module is about.
@@ -73,11 +75,12 @@ pub struct Jar<'e> {
     engine: &'e mut Engine,
     profile: &'e str,
     inventory: Option<(bool, Vec<u8>)>,
+    event: Option<i64>,
 }
 
 impl<'e> Jar<'e> {
     pub fn new(engine: &'e mut Engine, profile: &'e str) -> Self {
-        Self { engine, profile, inventory: None }
+        Self { engine, profile, inventory: None, event: None }
     }
 
     fn is_shared(&self, site: &str) -> bool {
@@ -254,6 +257,9 @@ impl<'e> Jar<'e> {
         let inventory = self.inventory.take();
         self.engine.edit_together(edits, now, |tx| {
             Self::store_staged(tx, profile, site, inventory)?;
+            if let Some(number) = self.event {
+                tx.execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?, ?)",
                 params![profile, site, state.sign_in, state.moved, state.switching, state.was],

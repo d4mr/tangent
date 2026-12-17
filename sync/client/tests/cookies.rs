@@ -835,3 +835,42 @@ fn random_listener_histories() {
         assert_eq!(remote, expected, "seed {seed}");
     }
 }
+
+#[test]
+fn a_listener_event_outlives_the_engine_queue_and_stays_in_its_profile() {
+    use tangent_sync::cookies::Journal;
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("account");
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let open = || Engine::open(Connection::open(&path).unwrap(), session.clone(), choice()).unwrap();
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let now = net.0.borrow().now;
+    let mut e = open();
+    e.sync(&net, &|| now).unwrap();
+    let journal = Journal::new(&e);
+    let writer = journal.writer("local").unwrap();
+    let mut c = cookie("session", 1, 1);
+    c.rest.insert("http_only".into(), true.into());
+    c.value = "private listener value".into();
+    let first = writer.append(SITE.into(), Event::Used, now).unwrap();
+    let last = writer.append(SITE.into(), Event::Cookie { cause: Cause::Inserted, cookie: c.clone() }, now + 1).unwrap();
+    assert_eq!(writer.through().unwrap(), last);
+    drop(writer);
+    drop(e);
+    assert!(!std::fs::read(&path).unwrap().windows(c.value.len()).any(|s| s == c.value.as_bytes()));
+    let mut e = open();
+    let none = BTreeSet::new();
+    assert!(Jar::new(&mut e, "other").replay("elsewhere", last, &none).unwrap().is_empty());
+    Jar::new(&mut e, "p").replay("local", first, &none).unwrap();
+    assert_eq!(e.waiting(), Ok(0));
+    drop(e);
+    let mut e = open();
+    Jar::new(&mut e, "p").replay("local", last, &none).unwrap();
+    assert_eq!(e.list("sign-in", "p").unwrap().len(), 1);
+    assert_eq!(e.list("cookie", "p").unwrap()[0].value, Some(serde_json::json!(c)));
+    assert!(Jar::new(&mut e, "p").replay("local", last, &none).unwrap().is_empty());
+    drop(e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
