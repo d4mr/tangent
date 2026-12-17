@@ -28,6 +28,7 @@
   "sync-autocomplete.patch": "Keep form entries in the autocomplete table that records sync changes.",
   "sync-address-cleanup.patch": "Keep local usage and device ranking from removing shared addresses at startup.",
   "sync-address-name.patch": "Apply an incoming address name exactly, including an explicit clearing of the name.",
+  "bookmark-storage.patch": "Report completion of the local bookmark file before committing a space move.",
   "sync-bookmark-state.patch": "Save bookmark progress on empty batches and keep local tab identities across incoming edits.",
   "sync-bookmarks.patch": "Wait for bookmark icons, protect pending subtrees, reject cyclic moves and allow a million bookmarks.",
   "sync-conflicts.patch": "Keep an unsent change and the version it replaced when a different update arrives.",

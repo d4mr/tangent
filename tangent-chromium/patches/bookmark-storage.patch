@@ -1,0 +1,45 @@
+diff --git a/components/bookmarks/browser/bookmark_storage.h b/components/bookmarks/browser/bookmark_storage.h
+--- a/components/bookmarks/browser/bookmark_storage.h
++++ b/components/bookmarks/browser/bookmark_storage.h
+@@ -90,6 +90,10 @@
+   // Upon destruction, if there is a pending save, it is saved immediately.
+   ~BookmarkStorage() override;
+ 
++  // Snapshot the local store now and report its primary file replacement
++  // on the writer sequence. A failed serialization also reports failure.
++  static void SaveLocal(BookmarkModel& model, base::OnceCallback<void(bool)> done);
++
+   // Schedules saving the bookmark bar model to disk.
+   void ScheduleSave();
+ 
+diff --git a/components/bookmarks/browser/bookmark_storage.cc b/components/bookmarks/browser/bookmark_storage.cc
+--- a/components/bookmarks/browser/bookmark_storage.cc
++++ b/components/bookmarks/browser/bookmark_storage.cc
+@@ -204,6 +204,27 @@
+ 
+ BookmarkStorage::~BookmarkStorage() {
+   SaveNowIfScheduled();
++}
++
++// static
++void BookmarkStorage::SaveLocal(BookmarkModel& model,
++                                base::OnceCallback<void(bool)> done) {
++  auto* store = model.local_or_syncable_store_.get();
++  if (!store)
++    return std::move(done).Run(false);
++  // ImportantFileWriter drops both callbacks if serialization fails.
++  auto [reply, failure] = base::SplitOnceCallback(std::move(done));
++  store->writer_.RegisterOnNextWriteCallbacks(
++      {}, base::BindOnce(
++              [](base::OnceCallback<void(bool)> reply,
++                 base::ScopedClosureRunner failure, bool ok) {
++                (void)failure.Release();
++                std::move(reply).Run(ok);
++              },
++              std::move(reply),
++              base::ScopedClosureRunner(base::BindOnce(std::move(failure), false))));
++  store->ScheduleSave();
++  store->SaveNowIfScheduled();
+ }
+ 
+ void BookmarkStorage::ScheduleSave() {
