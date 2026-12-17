@@ -384,12 +384,12 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     Fill(@"confirm", kPassword);
     Next();
     Shows(@"Save your recovery key", 90);
-    const auto parts = base::SplitStringUsingSubstr(
-        SheetText(), "\n\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-    EXPECT_GE(parts.size(), 2u) << SheetText();
+    const std::string key = base::SysNSStringToUTF8(
+        static_cast<NSTextField*>([Sheet() valueForKey:@"key"]).stringValue);
+    EXPECT_FALSE(key.empty()) << SheetText();
     Close();
     Connected();
-    return parts.size() > 1 ? parts[1] : "";
+    return key;
   }
 
   void SignIn(const std::string& password) {
@@ -485,21 +485,34 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     };
   }
 
-  // How many devices the account has.
-  size_t Devices() {
+  // A button of one device in the list.
+  static NSButton* ButtonOf(NSView* view, NSString* device, NSString* ending) {
+    if ([view isKindOfClass:NSButton.class] &&
+        [view.identifier isEqual:device] &&
+        [static_cast<NSButton*>(view).title hasSuffix:ending])
+      return static_cast<NSButton*>(view);
+    for (NSView* child in view.subviews) {
+      if (NSButton* found = ButtonOf(child, device, ending))
+        return found;
+    }
+    return nil;
+  }
+  // Opens the list of devices, with this one in it.
+  NSArray<NSDictionary*>* ListDevices() {
     Open();
     Click(@"Devices and open tabs");
     EXPECT_TRUE(Until([&] {
       return [Sheet().title isEqual:@"Devices"] &&
-             SheetText().find("(this Mac)") != std::string::npos;
-    }));
-    const std::string all = SheetText();
+             SheetText().find("This Mac") != std::string::npos;
+    })) << SheetText();
+    return [Sheet() valueForKey:@"devices"];
+  }
+
+  // How many devices the account has.
+  size_t Devices() {
+    const size_t count = ListDevices().count;
     Close();
-    return base::SplitStringUsingSubstr(all, "Tangent on Mac",
-                                        base::KEEP_WHITESPACE,
-                                        base::SPLIT_WANT_ALL)
-               .size() -
-           1;
+    return count;
   }
   // Each restart in the lab signs in as a new device and leaves the old one, so
   // only the difference counts. `before` is with the other one signed in.
@@ -1823,7 +1836,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
   Meet("later edit won");
   if (a()) {
     Open();
-    Click(@"Bring back earlier data…");
+    Click(@"Bring back earlier data");
     Click(@"Changes replaced by another device");
     ASSERT_TRUE(Until([&] {
       return [Sheet().title isEqual:@"What to bring back"] ||
@@ -2511,7 +2524,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
       }
       Open();
       EXPECT_TRUE(Until([&] {
-        return ButtonTitled(Sheet().contentView, @"Review deletions…") != nil;
+        return ButtonTitled(Sheet().contentView, @"Review deletions") != nil;
       })) << SheetText();
       // Nothing has left this device yet.
       Pause(base::Seconds(4));
@@ -2521,7 +2534,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
       EXPECT_EQ(Bulk(), 8u);
     Meet("asked " + answer + " and looked");
     if (a()) {
-      Click(@"Review deletions…");
+      Click(@"Review deletions");
       Click(yes ? @"Delete on all devices" : @"Bring them back");
       Shows(@"Tangent Sync");
       Close();
@@ -2542,11 +2555,13 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   const auto theirs = *Theirs("opened");
   std::string list;
   EXPECT_TRUE(Until([&] {
-    Open();
-    Click(@"Devices and open tabs");
-    Until([&] { return [Sheet().title isEqual:@"Devices"] &&
-                       SheetText().find("(this Mac)") != std::string::npos; },
-          30);
+    for (NSDictionary* device in ListDevices()) {
+      const size_t tabs = [device[@"tabs"] count];
+      if (tabs) {
+        Press(ButtonOf(Sheet().contentView, device[@"id"],
+                       tabs == 1 ? @"open tab" : @"open tabs"));
+      }
+    }
     list = SheetText();
     Close();
     return list.find(theirs) != std::string::npos;
@@ -2555,16 +2570,28 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
 
   // Sign out the other device.
   if (a()) {
-    Open();
-    Click(@"Devices and open tabs");
-    Click(@"Sign out another device…");
-    Shows(@"Sign out another device");
+    const auto with_tab = [&](NSArray<NSDictionary*>* devices) -> NSString* {
+      for (NSDictionary* device in devices) {
+        for (NSDictionary* tab in device[@"tabs"]) {
+          if (base::SysNSStringToUTF8(tab[@"url"]) == theirs)
+            return device[@"id"];
+        }
+      }
+      return nil;
+    };
+    NSArray<NSDictionary*>* devices = ListDevices();
+    // This one is first in the list.
+    ASSERT_TRUE([devices.firstObject[@"current"] boolValue]);
+    NSString* other = with_tab(devices);
+    ASSERT_TRUE(other && ![devices.firstObject[@"id"] isEqual:other]);
+    Press(ButtonOf(Sheet().contentView, other, @"Sign out"));
+    Shows(@"Sign out this device?");
     Fill(@"first", kPassword);
     Next();
     EXPECT_TRUE(Until([&] {
-      const auto text = SheetText();
-      return text.find("(this Mac)") != std::string::npos &&
-             text.find(theirs) == std::string::npos;
+      NSArray<NSDictionary*>* left = [Sheet() valueForKey:@"devices"];
+      return [Sheet().title isEqual:@"Devices"] && left.count &&
+             !with_tab(left);
     })) << SheetText();
     Close();
     Connected();
@@ -2674,8 +2701,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   // A new password with the current one signs nobody out.
   if (a()) {
     Open();
-    Click(@"Password and account…");
-    Click(@"Change password…");
+    Click(@"Password and account");
+    Click(@"Change password");
     Shows(@"Change password");
     NSArray<NSTextField*>* fields = [Sheet() valueForKey:@"fields"];
     ASSERT_EQ(fields.count, 3u);
@@ -2704,7 +2731,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
     RemoveLink(home_, lost);
     Pause(base::Seconds(4));
     Open();
-    Click(@"Bring back earlier data…");
+    Click(@"Bring back earlier data");
     ASSERT_TRUE(Until([&] { return [Sheet() valueForKey:@"moment"] != nil; }))
         << SheetText();
     [[Sheet() valueForKey:@"moment"] setDateValue:moment];
@@ -2791,7 +2818,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   Same("profile deleted");
   if (!a()) {
     Open();
-    Click(@"Bring back earlier data…");
+    Click(@"Bring back earlier data");
     ASSERT_TRUE(Until([&] { return [Sheet() valueForKey:@"moment"] != nil; }))
         << SheetText();
     Click(@"Changes replaced by another device");

@@ -29,7 +29,7 @@ constexpr CGFloat kInset = 30;
 constexpr CGFloat kColumn = kSheetWidth - 2 * kInset;
 
 // The shared Secant controls are exported at 2x by secant_account.rs.
-// No credential or user-visible string is part of this artwork.
+// The brand is the only text in this artwork.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 constexpr unsigned char kAccountLight[] = {
@@ -49,9 +49,76 @@ enum class AccountPart {
   Danger = 5,
   Back = 8,
   Close = 11,
-  Remove = 14
+  Remove = 14,
+  Card = 17,
+  Chip = 18,
+  Laptop = 21,
+  Icons = 22
 };
-constexpr int kPartRows = 17;
+constexpr int kPartRows = 25;
+// A card's small button. The artwork has it at this size only.
+constexpr CGFloat kChipWidth = 76;
+constexpr CGFloat kChipHeight = 30;
+constexpr CGFloat kCardInset = 14;
+constexpr CGFloat kCardLimit = 330;
+constexpr CGFloat kChoiceHeight = 46;
+
+// Small pictures in the artwork, in this order, twelve in a row.
+enum class AccountIcon {
+  Key,
+  Laptop,
+  History,
+  UserRound,
+  SignOut,
+  Lock,
+  Mail,
+  Recovery,
+  KeyRenew,
+  Trash,
+  Undo,
+  Swap,
+  Bookmark,
+  Space,
+  Home,
+  Contact,
+  Puzzle,
+  Words,
+  Shield,
+  Cog,
+  Sliders,
+  CreditCard,
+  Bank,
+  Search,
+  Eye,
+  EyeOff
+};
+constexpr int kIconsInRow = 12;
+constexpr CGFloat kIconCell = 36;
+constexpr CGFloat kIconSize = 18;
+// Where a row's words start, after its icon.
+constexpr CGFloat kWords = kCardInset + kIconSize + 12;
+
+AccountIcon AccountKindIcon(NSString* kind) {
+  static NSDictionary* icons = @{
+    @"item" : @(static_cast<int>(AccountIcon::Bookmark)),
+    @"profile" : @(static_cast<int>(AccountIcon::UserRound)),
+    @"space" : @(static_cast<int>(AccountIcon::Space)),
+    @"address" : @(static_cast<int>(AccountIcon::Home)),
+    @"form" : @(static_cast<int>(AccountIcon::Contact)),
+    @"extension" : @(static_cast<int>(AccountIcon::Puzzle)),
+    @"extension-data" : @(static_cast<int>(AccountIcon::Puzzle)),
+    @"word" : @(static_cast<int>(AccountIcon::Words)),
+    @"permission" : @(static_cast<int>(AccountIcon::Shield)),
+    @"setting" : @(static_cast<int>(AccountIcon::Cog)),
+    @"site-setting" : @(static_cast<int>(AccountIcon::Sliders)),
+    @"password" : @(static_cast<int>(AccountIcon::Key)),
+    @"card" : @(static_cast<int>(AccountIcon::CreditCard)),
+    @"iban" : @(static_cast<int>(AccountIcon::Bank)),
+    @"search" : @(static_cast<int>(AccountIcon::Search))
+  };
+  NSNumber* icon = icons[kind];
+  return icon ? static_cast<AccountIcon>(icon.intValue) : AccountIcon::Cog;
+}
 
 // What the person calls a kind of data.
 NSString* AccountKind(NSString* kind) {
@@ -132,13 +199,35 @@ void DrawAccountArt(NSView* view,
                     CGFloat top,
                     CGFloat height,
                     NSRect target,
-                    CGFloat opacity = 1) {
+                    CGFloat opacity = 1,
+                    NSCompositingOperation operation =
+                        NSCompositingOperationSourceOver) {
   NSImage* image = AccountArt(view);
   NSRect source =
       NSMakeRect((kSheetWidth - NSWidth(target)) / 2,
                  image.size.height - top - height, NSWidth(target), height);
   [image drawInRect:target
             fromRect:source
+           operation:operation
+            fraction:opacity
+      respectFlipped:YES
+               hints:nil];
+}
+
+void DrawAccountIcon(NSView* view,
+                     AccountIcon icon,
+                     NSPoint origin,
+                     CGFloat opacity) {
+  NSImage* image = AccountArt(view);
+  int index = static_cast<int>(icon);
+  CGFloat row = static_cast<int>(AccountPart::Icons) + index / kIconsInRow;
+  CGFloat x = (kSheetWidth - kIconsInRow * kIconCell) / 2 +
+              (index % kIconsInRow + .5) * kIconCell - kIconSize / 2;
+  CGFloat top =
+      kPanelHeight + (row + .5) * kRowHeight - kIconSize / 2 + kIconSize;
+  [image drawInRect:NSMakeRect(origin.x, origin.y, kIconSize, kIconSize)
+            fromRect:NSMakeRect(x, image.size.height - top, kIconSize,
+                                kIconSize)
            operation:NSCompositingOperationSourceOver
             fraction:opacity
       respectFlipped:YES
@@ -148,12 +237,51 @@ void DrawAccountArt(NSView* view,
 void DrawControl(NSView* view,
                  AccountPart part,
                  int state,
-                 CGFloat opacity = 1) {
+                 CGFloat opacity = 1,
+                 NSCompositingOperation operation =
+                     NSCompositingOperationSourceOver) {
   CGFloat height = NSHeight(view.bounds);
   CGFloat top = kPanelHeight + (static_cast<int>(part) + state) * kRowHeight;
   DrawAccountArt(view, top + (kRowHeight - height) / 2, height, view.bounds,
-                 opacity);
+                 opacity, operation);
 }
+
+void DrawChevron(CGFloat x, CGFloat middle, BOOL down, CGFloat size,
+                 NSColor* ink) {
+  NSBezierPath* chevron = [NSBezierPath bezierPath];
+  if (down) {
+    [chevron moveToPoint:NSMakePoint(x - size / 2, middle - size / 2)];
+    [chevron lineToPoint:NSMakePoint(x + size / 2, middle + size / 2)];
+    [chevron lineToPoint:NSMakePoint(x + size * 1.5, middle - size / 2)];
+  } else {
+    [chevron moveToPoint:NSMakePoint(x, middle - size)];
+    [chevron lineToPoint:NSMakePoint(x + size, middle)];
+    [chevron lineToPoint:NSMakePoint(x, middle + size)];
+  }
+  chevron.lineWidth = 1.6;
+  chevron.lineCapStyle = NSLineCapStyleRound;
+  chevron.lineJoinStyle = NSLineJoinStyleRound;
+  [ink set];
+  [chevron stroke];
+}
+
+// Goes to `target` without passing it, as Secant's springs do. `period` is
+// about how long it takes.
+struct AccountSpring {
+  CGFloat value = 0;
+  CGFloat speed = 0;
+  bool Step(CGFloat target, CGFloat period, CGFloat seconds) {
+    const CGFloat rate = 2 * M_PI / period, off = value - target;
+    const CGFloat pull = speed + rate * off, left = exp(-rate * seconds);
+    value = target + (off + pull * seconds) * left;
+    speed = (speed - rate * pull * seconds) * left;
+    if (fabs(value - target) < .002 && fabs(speed) < .05) {
+      *this = {target};
+      return false;
+    }
+    return true;
+  }
+};
 }  // namespace
 
 @interface TangentAccountCanvas : NSView
@@ -171,13 +299,77 @@ void DrawControl(NSView* view,
                  NSMakeRect(0, 150, kSheetWidth, middle));
   DrawAccountArt(self, kPanelHeight - 42, 42,
                  NSMakeRect(0, 150 + middle, kSheetWidth, 42));
-  [@"Tangent" drawAtPoint:NSMakePoint(kInset + 29, 24)
-           withAttributes:@{
-             NSFontAttributeName :
-                 [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold],
-             NSForegroundColorAttributeName : NSColor.whiteColor,
-             NSKernAttributeName : @(-.55)
-           }];
+}
+@end
+
+// As wide as the column. Only the plain middle stretches.
+@interface TangentAccountCard : NSView
+@end
+
+@implementation TangentAccountCard
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+  constexpr CGFloat kEnd = 22;
+  CGFloat top = kPanelHeight + static_cast<int>(AccountPart::Card) * kRowHeight;
+  CGFloat middle = NSHeight(self.bounds) - 2 * kEnd;
+  DrawAccountArt(self, top, kEnd, NSMakeRect(0, 0, kColumn, kEnd));
+  DrawAccountArt(self, top + kEnd, kRowHeight - 2 * kEnd,
+                 NSMakeRect(0, kEnd, kColumn, middle));
+  DrawAccountArt(self, top + kRowHeight - kEnd, kEnd,
+                 NSMakeRect(0, kEnd + middle, kColumn, kEnd));
+}
+@end
+
+@interface TangentAccountLaptop : NSView
+@end
+
+@implementation TangentAccountLaptop
+- (void)drawRect:(NSRect)dirty {
+  DrawControl(self, AccountPart::Laptop, 0);
+}
+@end
+
+@interface TangentAccountIcon : NSView
+@property(nonatomic) AccountIcon icon;
+@end
+
+@implementation TangentAccountIcon
+@synthesize icon = _icon;
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+  DrawAccountIcon(self, _icon, NSZeroPoint, 1);
+}
+@end
+
+// The rows of a card, which scroll when there are many.
+@interface TangentAccountRows : NSView
+// Starts a row at the bottom, under a line, and answers where that is.
+- (CGFloat)next;
+@end
+
+@implementation TangentAccountRows {
+  NSMutableArray<NSNumber*>* _rules;
+}
+- (CGFloat)next {
+  CGFloat y = NSHeight(self.frame);
+  _rules = _rules ?: [NSMutableArray array];
+  if (y)
+    [_rules addObject:@(y)];
+  return y;
+}
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+  [[AccountColor(0x252035, 0xffffff) colorWithAlphaComponent:.1] set];
+  for (NSNumber* y in _rules)
+    NSRectFillUsingOperation(NSMakeRect(kCardInset, y.doubleValue,
+                                        kColumn - 2 * kCardInset, .5),
+                             NSCompositingOperationSourceOver);
 }
 @end
 
@@ -198,12 +390,41 @@ void DrawControl(NSView* view,
 @interface TangentAccountButton : NSButton
 // Text only, for what isn't the main way on.
 @property(nonatomic) BOOL link;
+// The same, at the end of a field's name.
+@property(nonatomic) BOOL aside;
+// An aside that shows or hides what is under it.
+@property(nonatomic) BOOL discloses;
+// A card's small button.
+@property(nonatomic) BOOL chip;
+// A whole row of a card, which leads on to another page.
+@property(nonatomic) BOOL row;
+// Only its icon, at the end of a field.
+@property(nonatomic) BOOL bare;
+@property(nonatomic) AccountIcon icon;
+// What it's drawn as, when it's made of the artwork.
+@property(nonatomic, readonly) AccountPart part;
+// It takes something away.
+@property(nonatomic, readonly) BOOL leaves;
+// It shows another page, where a row has a chevron.
+@property(nonatomic, readonly) BOOL leadsOn;
+// Moves the hover and the press on by this time. Answers whether there's more.
+- (BOOL)step:(CGFloat)seconds;
 @end
 
 @implementation TangentAccountButton {
   BOOL _hover;
+  // How much of the hover and of the press shows, from 0 to 1.
+  AccountSpring _lit;
+  AccountSpring _down;
+  CADisplayLink* _frames;
 }
 @synthesize link = _link;
+@synthesize aside = _aside;
+@synthesize discloses = _discloses;
+@synthesize chip = _chip;
+@synthesize row = _row;
+@synthesize bare = _bare;
+@synthesize icon = _icon;
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
@@ -219,44 +440,159 @@ void DrawControl(NSView* view,
 }
 - (void)mouseEntered:(NSEvent*)event {
   _hover = YES;
-  self.needsDisplay = YES;
+  [self move];
 }
 - (void)mouseExited:(NSEvent*)event {
   _hover = NO;
-  self.needsDisplay = YES;
+  [self move];
 }
-- (void)drawRect:(NSRect)dirty {
-  BOOL close = self.action == @selector(cancelOperation:);
-  BOOL link = self.link;
-  BOOL remove = self.action == @selector(confirmRemoval:);
-  BOOL destructive = self.action == @selector(signOut:) ||
-                     self.action == @selector(reviewRemoval:) ||
-                     self.action == @selector(erase:) ||
-                     self.action == @selector(confirmErase:) ||
-                     self.action == @selector(eraseByEmail:) ||
-                     self.action == @selector(deleteEverywhere:);
-  AccountPart part = close         ? AccountPart::Close
-                     : link        ? AccountPart::Back
-                     : remove      ? AccountPart::Remove
-                     : destructive ? AccountPart::Danger
-                                   : AccountPart::Primary;
+- (BOOL)step:(CGFloat)seconds {
   BOOL pressed = self.enabled && self.cell.isHighlighted;
-  DrawControl(self, part, pressed ? 2 : (self.enabled && _hover ? 1 : 0),
-              self.enabled ? 1 : .6);
-  if (close)
+  // It goes down at once, and comes back by itself.
+  if (pressed)
+    _down = {1};
+  BOOL more = _lit.Step(self.enabled && _hover, .22, seconds);
+  return (!pressed && _down.Step(0, .14, seconds)) || more;
+}
+- (void)move {
+  self.needsDisplay = YES;
+  if (_frames)
     return;
-  NSColor* ink = AccountColor(0xffffff, 0x1a1b23);
-  if (link)
-    ink = AccountColor(0x484eac, 0xb8beff);
-  if (destructive)
-    ink = AccountColor(0xb12a37, 0xffaaaa);
-  if (remove)
-    ink = NSColor.whiteColor;
+  if (!self.window.visible) {
+    while ([self step:1]) {
+    }
+    return;
+  }
+  _frames = [self displayLinkWithTarget:self selector:@selector(frame:)];
+  [_frames addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)frame:(CADisplayLink*)frames {
+  self.needsDisplay = YES;
+  if (![self step:frames.targetTimestamp - frames.timestamp])
+    [self stopFrames];
+}
+- (void)stopFrames {
+  [_frames invalidate];
+  _frames = nil;
+}
+- (void)viewWillMoveToWindow:(NSWindow*)window {
+  [super viewWillMoveToWindow:window];
+  [self stopFrames];
+}
+- (BOOL)leaves {
+  return self.action == @selector(signOut:) ||
+         self.action == @selector(reviewRemoval:) ||
+         self.action == @selector(erase:) ||
+         self.action == @selector(confirmErase:) ||
+         self.action == @selector(eraseByEmail:) ||
+         self.action == @selector(deleteEverywhere:);
+}
+- (BOOL)leadsOn {
+  return !self.leaves && self.action != @selector(keep:);
+}
+- (AccountPart)part {
+  return self.action == @selector(cancelOperation:)  ? AccountPart::Close
+         : self.chip                                 ? AccountPart::Chip
+         : self.link                                 ? AccountPart::Back
+         : self.action == @selector(confirmRemoval:) ? AccountPart::Remove
+         : self.leaves                               ? AccountPart::Danger
+                                                     : AccountPart::Primary;
+}
+- (NSRect)focusRingMaskBounds {
+  return self.row    ? NSInsetRect(self.bounds, 5, 4)
+         : self.bare ? NSInsetRect(self.bounds, 3, 3)
+                     : super.focusRingMaskBounds;
+}
+- (void)drawFocusRingMask {
+  if (self.row || self.bare)
+    [self wash];
+  else
+    [super drawFocusRingMask];
+}
+- (void)wash {
+  CGFloat radius = self.row ? 11 : 9;
+  [[NSBezierPath bezierPathWithRoundedRect:self.focusRingMaskBounds
+                                   xRadius:radius
+                                   yRadius:radius] fill];
+}
+// What lies behind a row or an icon while it's hovered or pressed.
+- (void)drawWash {
+  CGFloat alpha = .05 * _lit.value * (1 - _down.value) + .1 * _down.value;
+  if (!alpha)
+    return;
+  [[AccountColor(0x252035, 0xffffff) colorWithAlphaComponent:alpha] set];
+  [self wash];
+}
+- (void)drawAside {
+  NSColor* ink = AccountColor(0x484eac, 0xb8beff);
+  ink = [ink colorWithAlphaComponent:self.enabled ? 1 - .35 * _down.value : .5];
+  NSMutableDictionary* attrs = [@{
+    NSFontAttributeName : self.font,
+    NSForegroundColorAttributeName : ink
+  } mutableCopy];
+  if (self.enabled && _hover)
+    attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+  [self.title drawAtPoint:NSMakePoint(4, 3) withAttributes:attrs];
+  if (self.discloses)
+    DrawChevron(NSMaxX(self.bounds) - 10, NSMidY(self.bounds) + .5,
+                self.accessibilityExpanded, 3, ink);
+}
+- (void)drawRow {
+  [self drawWash];
+  CGFloat middle = NSMidY(self.bounds), alpha = self.enabled ? 1 : .5;
+  DrawAccountIcon(self, _icon,
+                  NSMakePoint(kCardInset, middle - kIconSize / 2), alpha);
+  NSDictionary* attrs = @{
+    NSFontAttributeName : [NSFont systemFontOfSize:14
+                                            weight:NSFontWeightMedium],
+    NSForegroundColorAttributeName :
+        [self.leaves ? AccountColor(0xb12a37, 0xffaaaa)
+                     : AccountColor(0x222330, 0xf7f7fa)
+            colorWithAlphaComponent:alpha]
+  };
+  NSSize size = [self.title sizeWithAttributes:attrs];
+  [self.title drawAtPoint:NSMakePoint(kWords, round(middle - size.height / 2))
+           withAttributes:attrs];
+  if (self.leadsOn)
+    DrawChevron(NSMaxX(self.bounds) - kCardInset - 7, middle, NO, 4.5,
+                [AccountColor(0x626370, 0xb1b2bf)
+                    colorWithAlphaComponent:.8 * alpha]);
+}
+- (void)drawBare {
+  [self drawWash];
+  DrawAccountIcon(self, _icon,
+                  NSMakePoint(NSMidX(self.bounds) - kIconSize / 2,
+                              NSMidY(self.bounds) - kIconSize / 2),
+                  !self.enabled ? .4 : .75 + .25 * _lit.value);
+}
+- (void)drawArt {
+  AccountPart part = self.part;
+  CGFloat alpha = self.enabled ? 1 : .6;
+  const CGFloat states[] = {(1 - _lit.value) * (1 - _down.value),
+                            _lit.value * (1 - _down.value), _down.value};
+  // One state fades into another, and what's behind them never shows through.
+  CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextBeginTransparencyLayer(context, nullptr);
+  for (int state = 0; state < 3; ++state) {
+    if (states[state] > 0)
+      DrawControl(self, part, state, states[state] * alpha,
+                  NSCompositingOperationPlusLighter);
+  }
+  CGContextEndTransparencyLayer(context);
+  if (part == AccountPart::Close)
+    return;
+  BOOL link = part == AccountPart::Back, chip = part == AccountPart::Chip;
+  NSColor* ink = link   ? AccountColor(0x484eac, 0xb8beff)
+                 : chip ? AccountColor(0x222330, 0xf7f7fa)
+                 : part == AccountPart::Danger
+                     ? AccountColor(0xb12a37, 0xffaaaa)
+                 : part == AccountPart::Remove ? NSColor.whiteColor
+                                               : AccountColor(0xffffff, 0x1a1b23);
   if (!self.enabled)
     ink = [ink colorWithAlphaComponent:.75];
   NSDictionary* attrs = @{
     NSFontAttributeName : [NSFont
-        systemFontOfSize:link ? 13 : 14
+        systemFontOfSize:chip ? 12.5 : link ? 13 : 14
                   weight:link ? NSFontWeightMedium : NSFontWeightSemibold],
     NSForegroundColorAttributeName : ink
   };
@@ -265,6 +601,33 @@ void DrawControl(NSView* view,
                               round((NSWidth(self.bounds) - size.width) / 2),
                               round((NSHeight(self.bounds) - size.height) / 2))
            withAttributes:attrs];
+}
+- (void)drawRect:(NSRect)dirty {
+  // The cell shows the press, from the mouse or a key, by drawing again.
+  BOOL pressed = self.enabled && self.cell.isHighlighted;
+  if (pressed)
+    [self step:0];
+  else if (_down.value)
+    [self move];
+  [NSGraphicsContext saveGraphicsState];
+  if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    // The smaller it is, the more it gives.
+    CGFloat width = NSWidth(self.bounds), give = width > 200 ? .015 : .05;
+    NSAffineTransform* smaller = [NSAffineTransform transform];
+    [smaller translateXBy:width / 2 yBy:NSHeight(self.bounds) / 2];
+    [smaller scaleBy:1 - give * _down.value];
+    [smaller translateXBy:-width / 2 yBy:-NSHeight(self.bounds) / 2];
+    [smaller concat];
+  }
+  if (self.row)
+    [self drawRow];
+  else if (self.aside)
+    [self drawAside];
+  else if (self.bare)
+    [self drawBare];
+  else
+    [self drawArt];
+  [NSGraphicsContext restoreGraphicsState];
 }
 @end
 
@@ -277,6 +640,8 @@ void DrawControl(NSView* view,
 @property(nonatomic, copy) NSDictionary* deletions;
 @property(nonatomic) BOOL cookies;
 @property(nonatomic, copy) NSArray<NSString*>* excludedSites;
+// Where "Copy" puts the recovery key.
+@property(nonatomic) NSPasteboard* pasteboard;
 - (void)showDevices:(NSArray*)devices;
 - (void)showEmail;
 - (void)showRemoval;
@@ -285,6 +650,11 @@ void DrawControl(NSView* view,
 - (void)showMessage:(NSString*)title
              detail:(NSString*)detail
        allowSignOut:(BOOL)allow;
+// `note` is what else the person has to know, or nil.
+- (void)showRecoveryKey:(NSString*)key
+                  title:(NSString*)title
+                 detail:(NSString*)detail
+                   note:(NSString*)note;
 - (void)clearDraft;
 @end
 
@@ -304,9 +674,14 @@ void DrawControl(NSView* view,
   // Changes with every page, so that a late reply can't fill another one.
   NSUInteger _page;
   NSArray* _devices;
+  // The IDs of the devices whose tabs are shown.
+  NSMutableSet<NSString*>* _open;
+  // The device to sign out. Nil: all others.
+  NSDictionary* _leaving;
+  // Shown only once. The next page takes it away.
+  NSTextField* _key;
   NSButton* _forgot;
   NSButton* _others;
-  NSPopUpButton* _choice;
   NSDatePicker* _moment;
   NSMutableArray<NSButton*>* _kinds;
   NSMutableArray<NSTextField*>* _fields;
@@ -330,6 +705,7 @@ void DrawControl(NSView* view,
     _actions = actions;
     _lab = lab;
     _cookies = YES;
+    _pasteboard = NSPasteboard.generalPasteboard;
     _email = lab ? @"demo@example.test" : @"";
     self.releasedWhenClosed = NO;
     self.hidesOnDeactivate = NO;
@@ -405,12 +781,6 @@ void DrawControl(NSView* view,
   return button;
 }
 
-// One of a list of choices.
-- (void)option:(NSString*)title action:(SEL)action {
-  [self button:title action:action rect:NSMakeRect(kInset, _y, kColumn, 40)];
-  _y += 50;
-}
-
 - (NSButton*)check:(NSString*)title on:(BOOL)on action:(SEL)action {
   NSButton* check = [NSButton checkboxWithTitle:title
                                          target:self
@@ -435,7 +805,7 @@ void DrawControl(NSView* view,
   self.contentView.subviews = @[];
   _first = _confirm = _error = nil;
   _back = _forgot = _others = nil;
-  _choice = nil;
+  _key = nil;
   _moment = nil;
   _kinds = nil;
   self.title = title;
@@ -450,6 +820,31 @@ void DrawControl(NSView* view,
   _y += 21;
 }
 
+// A short way out at the end of the next field's name.
+- (NSButton*)aside:(NSString*)title action:(SEL)action {
+  TangentAccountButton* button =
+      (TangentAccountButton*)[self button:title action:action rect:NSZeroRect];
+  button.aside = YES;
+  button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+  NSSize size =
+      [title sizeWithAttributes:@{NSFontAttributeName : button.font}];
+  CGFloat width = ceil(size.width) + 8;
+  button.frame =
+      NSMakeRect(kInset + kColumn - width + 4, _y - 3, width, 22);
+  return button;
+}
+
+- (NSTextField*)emptyField:(BOOL)secure {
+  NSTextField* field = secure ? [NSSecureTextField new] : [NSTextField new];
+  field.bordered = NO;
+  field.drawsBackground = NO;
+  field.focusRingType = NSFocusRingTypeNone;
+  field.delegate = self;
+  field.cell.scrollable = YES;
+  field.cell.wraps = NO;
+  return field;
+}
+
 - (NSTextField*)field:(NSString*)name
           placeholder:(NSString*)placeholder
                secure:(BOOL)secure {
@@ -458,21 +853,72 @@ void DrawControl(NSView* view,
   TangentAccountWell* box = [[TangentAccountWell alloc]
       initWithFrame:NSMakeRect(kInset, _y, kColumn, 42)];
   [self.contentView addSubview:box];
-  NSTextField* field = secure ? [NSSecureTextField new] : [NSTextField new];
-  field.bordered = NO;
-  field.drawsBackground = NO;
-  field.focusRingType = NSFocusRingTypeNone;
-  field.placeholderString = placeholder;
+  NSTextField* field = [self emptyField:secure];
+  // Never as bright as what somebody typed.
+  field.placeholderAttributedString = [[NSAttributedString alloc]
+      initWithString:placeholder
+          attributes:@{
+            NSFontAttributeName : [NSFont systemFontOfSize:15],
+            NSForegroundColorAttributeName : AccountColor(0x7d7f8e, 0x8a8c99)
+          }];
   field.accessibilityLabel = name;
   field.font = [NSFont systemFontOfSize:15];
-  field.delegate = self;
-  field.cell.scrollable = YES;
-  field.cell.wraps = NO;
-  field.frame = NSMakeRect(11, 10, kColumn - 24, 20);
+  field.frame = NSMakeRect(11, 10, kColumn - (secure ? 55 : 24), 20);
   [box addSubview:field];
   [_fields addObject:field];
+  if (secure) {
+    TangentAccountButton* eye = (TangentAccountButton*)[self
+        button:@""
+        action:@selector(reveal:)
+          rect:NSMakeRect(kColumn - 39, 3, 36, 36)];
+    eye.bare = YES;
+    [box addSubview:eye];
+    [self label:eye for:field];
+  }
   _y += 42;
   return field;
+}
+
+- (void)label:(TangentAccountButton*)eye for:(NSTextField*)field {
+  BOOL secure = [field isKindOfClass:NSSecureTextField.class];
+  eye.icon = secure ? AccountIcon::Eye : AccountIcon::EyeOff;
+  eye.needsDisplay = YES;
+  eye.toolTip = secure ? @"Show" : @"Hide";
+  eye.accessibilityLabel =
+      [NSString stringWithFormat:@"%@ %@", eye.toolTip,
+                                 field.accessibilityLabel.localizedLowercaseString];
+}
+
+// Shows what was typed, or hides it again. AppKit has a class for each.
+- (void)reveal:(TangentAccountButton*)eye {
+  TangentAccountWell* box = (TangentAccountWell*)eye.superview;
+  NSTextField* old = box.subviews.firstObject;
+  if (!old.enabled)
+    return;
+  NSTextField* field =
+      [self emptyField:![old isKindOfClass:NSSecureTextField.class]];
+  NSRange typing = old.currentEditor
+                       ? old.currentEditor.selectedRange
+                       : NSMakeRange(old.stringValue.length, 0);
+  field.placeholderAttributedString = old.placeholderAttributedString;
+  field.accessibilityLabel = old.accessibilityLabel;
+  field.font = old.font;
+  field.alignment = old.alignment;
+  field.contentType = old.contentType;
+  field.frame = old.frame;
+  field.stringValue = old.stringValue;
+  [self makeFirstResponder:nil];
+  [box replaceSubview:old with:field];
+  old.stringValue = @"";
+  _fields[[_fields indexOfObject:old]] = field;
+  if (_first == old)
+    self.initialFirstResponder = _first = field;
+  if (_confirm == old)
+    _confirm = field;
+  [self label:eye for:field];
+  [self recalculateKeyViewLoop];
+  [self makeFirstResponder:field];
+  field.currentEditor.selectedRange = typing;
 }
 
 - (void)updateFocus {
@@ -480,10 +926,23 @@ void DrawControl(NSView* view,
     TangentAccountWell* box = (TangentAccountWell*)field.superview;
     box.focused = field.currentEditor != nil;
     box.needsDisplay = YES;
+    // Nothing here is prose. What was typed is what counts.
+    NSTextView* editor = (NSTextView*)field.currentEditor;
+    editor.continuousSpellCheckingEnabled = NO;
+    editor.grammarCheckingEnabled = NO;
+    editor.automaticSpellingCorrectionEnabled = NO;
+    editor.automaticTextCompletionEnabled = NO;
+    editor.automaticTextReplacementEnabled = NO;
+    editor.automaticQuoteSubstitutionEnabled = NO;
+    editor.automaticDashSubstitutionEnabled = NO;
+    editor.automaticLinkDetectionEnabled = NO;
+    editor.automaticDataDetectionEnabled = NO;
+    editor.inlinePredictionType = NSTextInputTraitTypeNo;
   }
 }
 
 - (void)controlTextDidChange:(NSNotification*)notification {
+  // Its room stays until the next try, so that nothing moves while typing.
   _error.stringValue = @"";
 }
 
@@ -512,6 +971,15 @@ void DrawControl(NSView* view,
 }
 
 - (void)finish:(NSString*)title action:(SEL)action back:(NSString*)back {
+  [self finish:title action:action other:nil action:nil back:back];
+}
+
+// Every page has one main button. `other` is a second way on, under it.
+- (void)finish:(NSString*)title
+        action:(SEL)action
+         other:(NSString*)other
+        action:(SEL)another
+          back:(NSString*)back {
   if (_first) {
     NSInteger step = action == @selector(send:)                     ? 1
                      : action == @selector(login:)                  ? 2
@@ -529,11 +997,15 @@ void DrawControl(NSView* view,
     progress.textColor = NSColor.whiteColor;
     progress.frame = NSMakeRect(kSheetWidth - 119, 26, 59, 18);
     [self.contentView addSubview:progress];
-    _y += 5;
-    _error = [self text:@"" size:12 weight:NSFontWeightMedium muted:NO];
-    _error.frame = NSMakeRect(kInset - 2, NSMinY(_error.frame), kColumn, 18);
+    // Nothing is kept free for it. The page grows when there is an error.
+    _error = [NSTextField wrappingLabelWithString:@""];
+    _error.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     _error.textColor = AccountColor(0xb12a37, 0xffabab);
-    _y = NSMaxY(_error.frame) + 3;
+    _error.frame = NSMakeRect(
+        kInset - 2, NSMaxY(_fields.lastObject.superview.frame) + 7, kColumn, 0);
+    _error.hidden = YES;
+    [self.contentView addSubview:_error];
+    _y += 18;
   }
   _primary = [self button:title
                    action:action
@@ -541,6 +1013,13 @@ void DrawControl(NSView* view,
   _primary.keyEquivalent = @"\r";
   self.defaultButtonCell = _primary.cell;
   _y += 44;
+  if (other) {
+    _y += 10;
+    [self button:other
+          action:another
+            rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
+    _y += 44;
+  }
   if (back) {
     _y += 8;
     _back = [self link:back action:@selector(goBack:)];
@@ -557,10 +1036,16 @@ void DrawControl(NSView* view,
   NSUInteger page = _page;
   NSString* title = _primary.title;
   NSMutableArray<NSControl*>* controls = [_fields mutableCopy];
-  for (NSView* view in self.contentView.subviews) {
-    if ([view isKindOfClass:NSControl.class] &&
-        ((NSControl*)view).enabled && view != _closeButton)
-      [controls addObject:(NSControl*)view];
+  NSMutableArray<NSView*>* views = [self.contentView.subviews mutableCopy];
+  for (NSUInteger i = 0; i < views.count; i++) {
+    NSView* view = views[i];
+    if ([view isKindOfClass:NSButton.class] ||
+        [view isKindOfClass:NSDatePicker.class]) {
+      if (((NSControl*)view).enabled && view != _closeButton)
+        [controls addObject:(NSControl*)view];
+    } else if (![view isKindOfClass:NSControl.class]) {
+      [views addObjectsFromArray:view.subviews];
+    }
   }
   for (NSControl* control in controls)
     control.enabled = NO;
@@ -660,12 +1145,17 @@ void DrawControl(NSView* view,
   if (![self readEmail])
     return;
   [self start:@"Sign in" detail:_email];
+  _forgot = [self aside:@"Forgot password?" action:@selector(forgot:)];
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
-  _y += 4;
-  _forgot = [self link:@"Forgot password?" action:@selector(forgot:)];
-  [self link:@"Sign out devices, or start over"
-      action:@selector(withoutPassword:)];
   [self finish:@"Sign in" action:@selector(login:) back:@"Back"];
+  NSButton* other = [self link:@"Sign out devices, or start over"
+                        action:@selector(withoutPassword:)];
+  // The way back is last.
+  NSRect last = other.frame;
+  other.frame = _back.frame;
+  _back.frame = last;
+  [self setContentSize:NSMakeSize(kSheetWidth, _y + 17)];
+  [self recalculateKeyViewLoop];
 }
 
 - (void)forgot:(id)sender {
@@ -682,9 +1172,7 @@ void DrawControl(NSView* view,
   _forgot.enabled = NO;
   _password = [_first.stringValue copy];
   _first.stringValue = @"";
-  _committing = YES;
-  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
-  _primary.title = @"Signing in…";
+  [self hold:@"Signing in…"];
   [_actions login:_email password:_password code:nil];
 }
 
@@ -710,6 +1198,12 @@ void DrawControl(NSView* view,
   _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
+  NSMutableAttributedString* digits =
+      [_first.placeholderAttributedString mutableCopy];
+  [digits setAlignment:NSTextAlignmentCenter
+                 range:NSMakeRange(0, digits.length)];
+  _first.placeholderAttributedString = digits;
+  _first.frame = NSMakeRect(44, 10, kColumn - 88, 20);
   _first.font =
       [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium];
   [self finish:@"Continue"
@@ -730,7 +1224,6 @@ void DrawControl(NSView* view,
   _y += 13;
   _confirm =
       [self field:@"Confirm password" placeholder:@"Enter it again" secure:YES];
-  _y += 14;
   [self finish:_recovering ? @"Reset password" : @"Turn on sync"
         action:@selector(enable:)
           back:@"Back to code"];
@@ -743,30 +1236,127 @@ void DrawControl(NSView* view,
   [self start:title detail:detail];
   _showingStatus = allow;
   if (allow) {
-    if (self.deletions)
-      [self option:@"Review deletions…" action:@selector(reviewDeletions:)];
-    [self option:@"Passwords, payments and cookies…"
-          action:@selector(manageCookies:)];
-    [self option:@"Devices and open tabs" action:@selector(devices:)];
-    [self option:@"Bring back earlier data…" action:@selector(past:)];
-    [self option:@"Password and account…" action:@selector(account:)];
-    [self option:@"Sign out of this Mac" action:@selector(signOut:)];
+    TangentAccountRows* rows = [self rows];
+    [self choice:@"Passwords, payments and cookies"
+            icon:AccountIcon::Key
+          action:@selector(manageCookies:)
+              in:rows];
+    [self choice:@"Devices and open tabs"
+            icon:AccountIcon::Laptop
+          action:@selector(devices:)
+              in:rows];
+    [self choice:@"Bring back earlier data"
+            icon:AccountIcon::History
+          action:@selector(past:)
+              in:rows];
+    [self choice:@"Password and account"
+            icon:AccountIcon::UserRound
+          action:@selector(account:)
+              in:rows];
+    [self cardWith:rows];
+    rows = [self rows];
+    [self choice:@"Sign out of this Mac"
+            icon:AccountIcon::SignOut
+          action:@selector(signOut:)
+              in:rows];
+    [self cardWith:rows];
+    _y += 6;
+  }
+  // Uploads wait for this decision, so it comes before everything else.
+  if (allow && self.deletions) {
+    [self finish:@"Review deletions"
+          action:@selector(reviewDeletions:)
+            back:@"Done"];
+    _back.action = @selector(done:);
+    return;
   }
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
 
-- (void)showList:(NSString*)text {
-  NSScrollView* scroll = [NSTextView scrollableTextView];
-  scroll.frame = NSMakeRect(kInset, _y, kColumn, 160);
+// Text inside a card. `y` moves past it.
+- (NSTextField*)text:(NSString*)text
+                  in:(NSView*)parent
+                   x:(CGFloat)x
+                   y:(CGFloat*)y
+               width:(CGFloat)width
+                font:(NSFont*)font
+               color:(NSColor*)color
+               lines:(NSInteger)lines {
+  NSTextField* label = [NSTextField wrappingLabelWithString:text];
+  label.font = font;
+  label.textColor = color;
+  label.maximumNumberOfLines = lines;
+  label.cell.truncatesLastVisibleLine = YES;
+  if (lines == 1)
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+  CGFloat height = ceil([label sizeThatFits:NSMakeSize(width, 1000)].height);
+  label.frame = NSMakeRect(x - 2, *y, width, height);
+  [parent addSubview:label];
+  *y += height;
+  return label;
+}
+
+- (NSButton*)chip:(NSString*)title
+           action:(SEL)action
+               in:(NSView*)parent
+                y:(CGFloat)y {
+  TangentAccountButton* button = [[TangentAccountButton alloc]
+      initWithFrame:NSMakeRect(kColumn - kCardInset - kChipWidth, y, kChipWidth,
+                               kChipHeight)];
+  button.bordered = NO;
+  button.chip = YES;
+  button.title = title;
+  button.target = self;
+  button.action = action;
+  [parent addSubview:button];
+  return button;
+}
+
+- (TangentAccountRows*)rows {
+  return [[TangentAccountRows alloc]
+      initWithFrame:NSMakeRect(0, 0, kColumn, 0)];
+}
+
+// A row that leads on.
+- (void)choice:(NSString*)title
+          icon:(AccountIcon)icon
+        action:(SEL)action
+            in:(TangentAccountRows*)rows {
+  CGFloat y = [rows next];
+  TangentAccountButton* button = [[TangentAccountButton alloc]
+      initWithFrame:NSMakeRect(0, y, kColumn, kChoiceHeight)];
+  button.bordered = NO;
+  button.row = YES;
+  button.icon = icon;
+  button.title = title;
+  button.target = self;
+  button.action = action;
+  [rows addSubview:button];
+  [rows setFrameSize:NSMakeSize(kColumn, y + kChoiceHeight)];
+}
+
+- (void)icon:(AccountIcon)icon in:(NSView*)parent y:(CGFloat)y {
+  TangentAccountIcon* view = [[TangentAccountIcon alloc]
+      initWithFrame:NSMakeRect(kCardInset, y, kIconSize, kIconSize)];
+  view.icon = icon;
+  [parent addSubview:view];
+}
+
+// Puts `rows`, whose height is known, on a card. It scrolls past a limit.
+- (NSScrollView*)cardWith:(NSView*)rows {
+  CGFloat height = MIN(NSHeight(rows.frame), kCardLimit);
+  TangentAccountCard* card = [[TangentAccountCard alloc]
+      initWithFrame:NSMakeRect(kInset, _y, kColumn, height)];
+  NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:card.bounds];
   scroll.drawsBackground = NO;
-  NSTextView* list = (NSTextView*)scroll.documentView;
-  list.editable = NO;
-  list.drawsBackground = NO;
-  list.font = [NSFont systemFontOfSize:13];
-  list.string = text;
-  list.textColor = AccountColor(0x26273c, 0xf1f1fd);
-  [self.contentView addSubview:scroll];
-  _y += 174;
+  scroll.hasVerticalScroller = YES;
+  scroll.autohidesScrollers = YES;
+  scroll.scrollerStyle = NSScrollerStyleOverlay;
+  scroll.documentView = rows;
+  [card addSubview:scroll];
+  [self.contentView addSubview:card];
+  _y += height + 14;
+  return scroll;
 }
 
 // Keep the question shown here fixed until the person answers or closes it.
@@ -776,16 +1366,39 @@ void DrawControl(NSView* view,
        detail:
            @"These changes were made on this Mac. Uploads will stay "
            @"paused if you decide later."];
-  NSMutableString* text = [NSMutableString string];
+  TangentAccountRows* rows = [self rows];
   for (NSDictionary* count in self.deletions[@"counts"]) {
-    NSString* kind = count[@"kind"];
-    [text appendFormat:@"%@\n%@ to delete · %@ left\n\n", AccountKind(kind),
-                       count[@"deleting"], count[@"left"]];
+    CGFloat top = [rows next], y = top + 11;
+    [self icon:AccountKindIcon(count[@"kind"]) in:rows y:top + 20];
+    [self text:AccountKind(count[@"kind"])
+            in:rows
+             x:kWords
+             y:&y
+         width:kColumn - kCardInset - kWords
+          font:[NSFont systemFontOfSize:14 weight:NSFontWeightMedium]
+         color:AccountColor(0x222330, 0xf7f7fa)
+         lines:1];
+    y += 1;
+    [self text:[NSString stringWithFormat:@"%@ to delete · %@ left",
+                                          count[@"deleting"], count[@"left"]]
+            in:rows
+             x:kWords
+             y:&y
+         width:kColumn - kCardInset - kWords
+          font:[NSFont systemFontOfSize:12]
+         color:AccountColor(0x626370, 0xb1b2bf)
+         lines:1];
+    [rows setFrameSize:NSMakeSize(kColumn, y + 11)];
   }
-  [self showList:text];
-  [self option:@"Bring them back" action:@selector(restoreDeletions:)];
-  [self option:@"Delete on all devices" action:@selector(deleteEverywhere:)];
-  [self finish:@"Decide later" action:@selector(done:) back:nil];
+  [self cardWith:rows];
+  _y += 6;
+  // Return loses nothing.
+  [self finish:@"Bring them back"
+        action:@selector(restoreDeletions:)
+         other:@"Delete on all devices"
+        action:@selector(deleteEverywhere:)
+          back:@"Decide later"];
+  _back.action = @selector(done:);
 }
 
 - (void)deleteEverywhere:(id)sender {
@@ -818,51 +1431,209 @@ void DrawControl(NSView* view,
 }
 
 - (void)showDevices:(NSArray*)devices {
-  _devices = devices;
+  // This Mac is first.
+  _devices = [devices
+      sortedArrayUsingComparator:^NSComparisonResult(id one, id other) {
+        return [@([other[@"current"] boolValue])
+            compare:@([one[@"current"] boolValue])];
+      }];
+  _open = [NSMutableSet set];
+  [self layOutDevices:NSZeroPoint];
+}
+
+- (void)layOutDevices:(NSPoint)offset {
   [self start:@"Devices" detail:@"Signed-in devices and their open tabs"];
-  NSMutableString* text = [NSMutableString string];
-  for (NSDictionary* device in devices) {
-    [text appendFormat:@"%@%@\n", device[@"name"],
-                       [device[@"current"] boolValue] ? @" (this Mac)" : @""];
-    for (NSDictionary* tab in device[@"tabs"])
-      [text appendFormat:@"  %@  ·  %@\n  %@\n", tab[@"space"], tab[@"title"],
-                         tab[@"url"]];
-    [text appendString:@"\n"];
+  if (_devices.count) {
+    NSScrollView* scroll = [self cardWith:[self rows:_devices buttons:YES]];
+    [scroll.documentView scrollPoint:offset];
+    [scroll flashScrollers];
   }
-  [self showList:text];
-  if (devices.count > 1)
-    [self option:@"Sign out another device…" action:@selector(confirmOthers:)];
+  if (_devices.count > 2) {
+    _y -= 6;
+    [self link:@"Sign out all other devices…"
+        action:@selector(confirmOthers:)];
+    _y += 10;
+  } else {
+    _y += 6;
+  }
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
 
-- (void)confirmOthers:(id)sender {
-  [self start:@"Sign out another device"
+- (NSView*)rows:(NSArray*)devices buttons:(BOOL)buttons {
+  constexpr CGFloat kText = kCardInset + 56 + 14;
+  constexpr CGFloat kWide = kColumn - kCardInset - kText;
+  NSColor* ink = AccountColor(0x222330, 0xf7f7fa);
+  NSColor* muted = AccountColor(0x626370, 0xb1b2bf);
+  TangentAccountRows* rows = [self rows];
+  for (NSDictionary* device in devices) {
+    CGFloat top = [rows next] + 14, y = top, width = kWide;
+    BOOL here = [device[@"current"] boolValue];
+    NSString* name = device[@"name"];
+    [rows addSubview:[[TangentAccountLaptop alloc]
+                         initWithFrame:NSMakeRect(kCardInset, top - 1, 56, 42)]];
+    if (buttons) {
+      NSButton* leave =
+          [self chip:@"Sign out"
+              action:here ? @selector(signOut:) : @selector(confirmDevice:)
+                  in:rows
+                   y:top + 4];
+      leave.identifier = device[@"id"];
+      leave.accessibilityLabel =
+          here ? @"Sign out of this Mac"
+               : [@"Sign out " stringByAppendingString:name];
+      width -= kChipWidth + 10;
+    }
+    [self text:name
+            in:rows
+             x:kText
+             y:&y
+         width:width
+          font:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold]
+         color:ink
+         lines:2];
+    y += 2;
+    NSDate* since = [NSDate dateWithTimeIntervalSince1970:[device[@"since"]
+                                                              doubleValue] /
+                                                          1000];
+    NSString* date =
+        [NSDateFormatter localizedStringFromDate:since
+                                       dateStyle:NSDateFormatterMediumStyle
+                                       timeStyle:NSDateFormatterNoStyle];
+    [self text:[@"First signed in " stringByAppendingString:date]
+            in:rows
+             x:kText
+             y:&y
+         width:width
+          font:[NSFont systemFontOfSize:12]
+         color:muted
+         lines:2];
+    if (here) {
+      y += 3;
+      [self text:@"This Mac"
+              in:rows
+               x:kText
+               y:&y
+           width:width
+            font:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]
+           color:AccountColor(0x12704b, 0x83dbb1)
+           lines:1];
+    }
+    NSArray* tabs = device[@"tabs"];
+    if (buttons && tabs.count) {
+      y += 3;
+      [self disclose:device in:rows x:kText y:&y];
+      if ([_open containsObject:device[@"id"]]) {
+        for (NSDictionary* tab in tabs) {
+          y += 8;
+          NSString* url = tab[@"url"];
+          NSString* address = [url hasPrefix:@"https://"]
+                                  ? [url substringFromIndex:8]
+                                  : url;
+          NSString* title = tab[@"title"];
+          [self text:title.length ? title : address
+                  in:rows
+                   x:kText
+                   y:&y
+               width:kWide
+                font:[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium]
+               color:ink
+               lines:1];
+          y += 1;
+          NSTextField* where = [self
+               text:title.length
+                        ? [NSString
+                              stringWithFormat:@"%@ · %@", tab[@"space"], address]
+                        : tab[@"space"]
+                 in:rows
+                  x:kText
+                  y:&y
+              width:kWide
+               font:[NSFont systemFontOfSize:11.5]
+              color:muted
+              lines:1];
+          where.toolTip = url;
+        }
+      }
+    }
+    [rows setFrameSize:NSMakeSize(kColumn, MAX(y, top + 40) + 14)];
+  }
+  return rows;
+}
+
+// Shows or hides the tabs of one device.
+- (void)disclose:(NSDictionary*)device
+              in:(NSView*)rows
+               x:(CGFloat)x
+               y:(CGFloat*)y {
+  BOOL open = [_open containsObject:device[@"id"]];
+  NSUInteger count = [device[@"tabs"] count];
+  NSString* label =
+      count == 1 ? @"1 open tab"
+                 : [NSString stringWithFormat:@"%lu open tabs",
+                                              (unsigned long)count];
+  TangentAccountButton* button = (TangentAccountButton*)[self
+      button:label
+      action:@selector(toggleTabs:)
+        rect:NSZeroRect];
+  button.aside = button.discloses = YES;
+  button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+  button.identifier = device[@"id"];
+  button.accessibilityRole = NSAccessibilityDisclosureTriangleRole;
+  button.accessibilityLabel =
+      [NSString stringWithFormat:@"%@, %@", device[@"name"], label];
+  button.accessibilityExpanded = open;
+  CGFloat width =
+      [label sizeWithAttributes:@{NSFontAttributeName : button.font}].width;
+  // Its edges are out of sight, and it lines up with the words above.
+  button.frame = NSMakeRect(x - 4, *y - 3, ceil(width) + 20, 21);
+  [rows addSubview:button];
+  *y += 15;
+}
+
+- (void)toggleTabs:(NSButton*)sender {
+  NSString* device = sender.identifier;
+  if ([_open containsObject:device])
+    [_open removeObject:device];
+  else
+    [_open addObject:device];
+  [self layOutDevices:sender.enclosingScrollView.documentVisibleRect.origin];
+  // The same button on the new page keeps the keyboard focus.
+  for (NSView* card in self.contentView.subviews) {
+    if (![card isKindOfClass:TangentAccountCard.class])
+      continue;
+    NSScrollView* scroll = card.subviews.firstObject;
+    for (NSView* view in scroll.documentView.subviews) {
+      if ([view.identifier isEqual:device] &&
+          ((NSButton*)view).action == @selector(toggleTabs:))
+        [self makeFirstResponder:view];
+    }
+  }
+}
+
+- (void)confirmDevice:(NSButton*)sender {
+  for (NSDictionary* device in _devices) {
+    if ([device[@"id"] isEqual:sender.identifier])
+      _leaving = device;
+  }
+  [self start:@"Sign out this device?"
        detail:
            @"It stops syncing and keeps the data it has. To keep whoever has it "
            @"from signing in again, also change your password."];
-  _choice = [[NSPopUpButton alloc]
-      initWithFrame:NSMakeRect(kInset - 2, _y, kColumn + 4, 28)
-          pullsDown:NO];
-  _choice.accessibilityLabel = @"Device";
-  for (NSDictionary* device in _devices) {
-    if ([device[@"current"] boolValue])
-      continue;
-    // Two devices can have the same name, so no addItemWithTitle: here.
-    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:device[@"name"]
-                                                  action:nil
-                                           keyEquivalent:@""];
-    item.representedObject = device[@"id"];
-    [_choice.menu addItem:item];
-  }
-  if (_devices.count > 2) {
-    NSMenuItem* all = [[NSMenuItem alloc] initWithTitle:@"All other devices"
-                                                 action:nil
-                                          keyEquivalent:@""];
-    all.representedObject = @"others";
-    [_choice.menu addItem:all];
-  }
-  [self.contentView addSubview:_choice];
-  _y += 42;
+  [self cardWith:[self rows:@[ _leaving ] buttons:NO]];
+  _y += 4;
+  [self askToLeave];
+}
+
+- (void)confirmOthers:(id)sender {
+  _leaving = nil;
+  [self start:@"Sign out all other devices?"
+       detail:
+           @"They stop syncing and keep the data they have. To keep whoever has "
+           @"one from signing in again, also change your password."];
+  [self askToLeave];
+}
+
+- (void)askToLeave {
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
   [self finish:@"Sign out" action:@selector(removeOthers:) back:@"Cancel"];
   _back.action = @selector(devices:);
@@ -873,7 +1644,7 @@ void DrawControl(NSView* view,
     return;
   [self ask:@{
     @"op" : @"sign-out",
-    @"devices" : _choice.selectedItem.representedObject,
+    @"devices" : _leaving ? _leaving[@"id"] : @"others",
     @"password" : _first.stringValue
   }
        then:^(NSDictionary*) {
@@ -895,7 +1666,7 @@ void DrawControl(NSView* view,
 
 - (void)showAccount:(NSDictionary*)info {
   _email = info[@"email"];
-  NSMutableString* detail = [_email mutableCopy];
+  NSMutableArray* notes = [NSMutableArray array];
   NSDictionary* request = info[@"request"];
   BOOL pending = [request isKindOfClass:NSDictionary.class];
   if (pending) {
@@ -904,21 +1675,59 @@ void DrawControl(NSView* view,
             ? [NSString stringWithFormat:@"Your email address changes to %@",
                                          request[@"email"]]
             : @"Your recovery key changes";
-    [detail appendFormat:@"\n\n%@ on %@.", what,
-                         AccountDate(request[@"until"])];
+    [notes addObject:[NSString stringWithFormat:@"%@ on %@.", what,
+                                                AccountDate(
+                                                    request[@"until"])]];
   }
   NSString* erased = AccountDate(info[@"eraseAt"]);
   if (erased)
-    [detail appendFormat:@"\n\nYour account will be erased on %@.", erased];
-  [self start:@"Your account" detail:detail];
-  if (pending || erased)
-    [self option:erased ? @"Keep my account" : @"Cancel this change"
-          action:@selector(keep:)];
-  [self option:@"Change password…" action:@selector(changePassword:)];
-  [self option:@"Change email address…" action:@selector(changeEmail:)];
-  [self option:@"New recovery key…" action:@selector(newRecoveryKey:)];
-  [self option:@"New encryption key…" action:@selector(newKey:)];
-  [self option:@"Erase account…" action:@selector(erase:)];
+    [notes addObject:[NSString
+                         stringWithFormat:
+                             @"Your account will be erased on %@.", erased]];
+  [self start:@"Your account" detail:_email];
+  if (notes.count) {
+    TangentAccountRows* rows = [self rows];
+    CGFloat y = [rows next] + 13;
+    [self text:[notes componentsJoinedByString:@"\n\n"]
+            in:rows
+             x:kCardInset + 2
+             y:&y
+         width:kColumn - 2 * kCardInset
+          font:[NSFont systemFontOfSize:13]
+         color:AccountColor(0x222330, 0xf7f7fa)
+         lines:0];
+    [rows setFrameSize:NSMakeSize(kColumn, y + 13)];
+    [self choice:erased ? @"Keep my account" : @"Cancel this change"
+            icon:AccountIcon::Undo
+          action:@selector(keep:)
+              in:rows];
+    [self cardWith:rows];
+  }
+  TangentAccountRows* rows = [self rows];
+  [self choice:@"Change password"
+          icon:AccountIcon::Lock
+        action:@selector(changePassword:)
+            in:rows];
+  [self choice:@"Change email address"
+          icon:AccountIcon::Mail
+        action:@selector(changeEmail:)
+            in:rows];
+  [self choice:@"New recovery key"
+          icon:AccountIcon::Recovery
+        action:@selector(newRecoveryKey:)
+            in:rows];
+  [self choice:@"New encryption key"
+          icon:AccountIcon::KeyRenew
+        action:@selector(newKey:)
+            in:rows];
+  [self cardWith:rows];
+  rows = [self rows];
+  [self choice:@"Erase account"
+          icon:AccountIcon::Trash
+        action:@selector(erase:)
+            in:rows];
+  [self cardWith:rows];
+  _y += 6;
   [self finish:@"Done" action:@selector(done:) back:nil];
 }
 
@@ -950,17 +1759,17 @@ void DrawControl(NSView* view,
   [self field:@"New password" placeholder:@"At least 15 characters" secure:YES];
   _y += 13;
   [self field:@"Confirm new password" placeholder:@"Enter it again" secure:YES];
-  _y += 14;
 }
 
 - (void)changePassword:(id)sender {
   [self start:@"Change password" detail:_email];
+  _forgot = [self aside:@"Forgot password?" action:@selector(resetHere:)];
   _first = [self field:@"Current password"
            placeholder:@"Account password"
                 secure:YES];
   [self newPasswordFields];
+  _y += 14;
   _others = [self check:@"Sign out my other devices" on:NO action:nil];
-  _forgot = [self link:@"Forgot password?" action:@selector(resetHere:)];
   [self finish:@"Change password" action:@selector(savePassword:) back:@"Back"];
   _back.action = @selector(account:);
 }
@@ -1109,19 +1918,21 @@ void DrawControl(NSView* view,
          NSString* until = AccountDate(result[@"until"]);
          NSString* key = result[@"recovery"];
          if (key) {
-           [self showMessage:@"Save your new recovery key"
-                      detail:[NSString
-                                 stringWithFormat:
-                                     @"Keep this key somewhere safe. %@\n\n%@",
-                                     until
-                                         ? [NSString
-                                               stringWithFormat:
-                                                   @"It works from %@. Keep "
-                                                   @"the old one until then.",
-                                                   until]
-                                         : @"The old one no longer works.",
-                                     key]
-                allowSignOut:NO];
+           [self
+               showRecoveryKey:key
+                         title:@"Save your new recovery key"
+                        detail:
+                            [NSString
+                                stringWithFormat:
+                                    @"Keep this key somewhere safe. %@",
+                                    until
+                                        ? [NSString
+                                              stringWithFormat:
+                                                  @"It works from %@. Keep the "
+                                                  @"old one until then.",
+                                                  until]
+                                        : @"The old one no longer works."]
+                          note:nil];
            return;
          }
          NSString* address = draft[@"new"];
@@ -1159,6 +1970,60 @@ void DrawControl(NSView* view,
          }];
 }
 
+// ---- The recovery key ----
+
+- (void)showRecoveryKey:(NSString*)key
+                  title:(NSString*)title
+                 detail:(NSString*)detail
+                   note:(NSString*)note {
+  [self clearDraft];
+  [self start:title detail:detail];
+  TangentAccountRows* rows = [self rows];
+  CGFloat y = 16;
+  _key = [self
+       text:key
+         in:rows
+          x:kCardInset + 2
+          y:&y
+      width:kColumn - 2 * kCardInset - kChipWidth - 12
+       font:[NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightMedium]
+      color:AccountColor(0x222330, 0xf7f7fa)
+      lines:0];
+  _key.accessibilityLabel = @"Recovery key";
+  y += 16;
+  [self chip:@"Copy"
+      action:@selector(copyKey:)
+          in:rows
+           y:round((y - kChipHeight) / 2)];
+  [rows setFrameSize:NSMakeSize(kColumn, y)];
+  [self cardWith:rows];
+  if (note.length) {
+    [self text:note size:13 weight:NSFontWeightRegular muted:YES];
+    _y += 18;
+  }
+  _y += 4;
+  [self finish:@"Done" action:@selector(done:) back:nil];
+}
+
+// Only for this Mac, and marked so that clipboard managers don't keep it.
+- (void)copyKey:(NSButton*)sender {
+  NSPasteboard* board = self.pasteboard;
+  [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+  [board setString:_key.stringValue forType:NSPasteboardTypeString];
+  [board setString:@"" forType:@"org.nspasteboard.ConcealedType"];
+  sender.title = @"Copied";
+  NSAccessibilityPostNotificationWithUserInfo(
+      self, NSAccessibilityAnnouncementRequestedNotification, @{
+        NSAccessibilityAnnouncementKey : sender.title,
+        NSAccessibilityPriorityKey : @(NSAccessibilityPriorityHigh)
+      });
+  __weak NSButton* weak = sender;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                 dispatch_get_main_queue(), ^{
+                   weak.title = @"Copy";
+                 });
+}
+
 // ---- Without the password or a signed-in device ----
 
 - (void)withoutPassword:(id)sender {
@@ -1175,10 +2040,10 @@ void DrawControl(NSView* view,
          self->_first = [self field:@"Code"
                         placeholder:@"6 digits"
                              secure:YES];
-         self->_y += 14;
-         [self option:@"Erase account" action:@selector(eraseByEmail:)];
          [self finish:@"Sign out all devices"
                action:@selector(signOutByEmail:)
+                other:@"Erase account"
+               action:@selector(eraseByEmail:)
                  back:@"Back"];
        }];
 }
@@ -1235,8 +2100,18 @@ void DrawControl(NSView* view,
        detail:
            @"Pick a moment before something went missing or was changed. You "
            @"then choose what to bring back. Nothing is deleted."];
-  _moment =
-      [[NSDatePicker alloc] initWithFrame:NSMakeRect(kInset, _y, kColumn, 28)];
+  TangentAccountRows* rows = [self rows];
+  CGFloat y = [rows next] + 15;
+  [self text:@"Moment"
+          in:rows
+           x:kCardInset + 2
+           y:&y
+       width:100
+        font:[NSFont systemFontOfSize:14 weight:NSFontWeightMedium]
+       color:AccountColor(0x222330, 0xf7f7fa)
+       lines:1];
+  [rows setFrameSize:NSMakeSize(kColumn, y + 15)];
+  _moment = [[NSDatePicker alloc] initWithFrame:NSZeroRect];
   _moment.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
   _moment.datePickerElements =
       NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinute;
@@ -1247,10 +2122,25 @@ void DrawControl(NSView* view,
   _moment.maxDate = NSDate.date;
   _moment.dateValue =
       [since laterDate:[NSDate dateWithTimeIntervalSinceNow:-3600]];
-  [self.contentView addSubview:_moment];
-  _y += 44;
-  [self option:@"Changes replaced by another device"
-        action:@selector(replaced:)];
+  _moment.font = [NSFont systemFontOfSize:14];
+  _moment.bezeled = _moment.bordered = NO;
+  _moment.drawsBackground = NO;
+  [_moment sizeToFit];
+  [_moment
+      setFrameOrigin:NSMakePoint(kColumn - kCardInset - NSWidth(_moment.frame),
+                                 round((NSHeight(rows.frame) -
+                                        NSHeight(_moment.frame)) /
+                                       2) -
+                                     1)];
+  [rows addSubview:_moment];
+  [self cardWith:rows];
+  rows = [self rows];
+  [self choice:@"Changes replaced by another device"
+          icon:AccountIcon::Swap
+        action:@selector(replaced:)
+            in:rows];
+  [self cardWith:rows];
+  _y += 6;
   [self finish:@"Show what changed" action:@selector(compare:) back:@"Cancel"];
   _back.action = @selector(done:);
 }
@@ -1280,25 +2170,44 @@ void DrawControl(NSView* view,
   [self start:@"What to bring back"
        detail:@"What was deleted comes back, and what was changed goes back to "
               @"how it was."];
+  constexpr CGFloat kBox = 22;
   NSMutableArray* boxes = [NSMutableArray array];
-  NSMutableString* names = [NSMutableString string];
+  TangentAccountRows* rows = [self rows];
   for (NSDictionary* kind in kinds) {
-    NSString* title = AccountKind(kind[@"kind"]);
-    NSButton* box = [self
-         check:[NSString stringWithFormat:@"%@ (%@)", title, kind[@"count"]]
-            on:NO
-        action:nil];
+    CGFloat y = [rows next] + 12;
+    NSButton* box = [NSButton
+        checkboxWithTitle:[NSString stringWithFormat:@"%@ (%@)",
+                                                     AccountKind(kind[@"kind"]),
+                                                     kind[@"count"]]
+                   target:self
+                   action:nil];
+    box.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
     box.identifier = kind[@"kind"];
+    box.frame = NSMakeRect(kCardInset, y, kColumn - 2 * kCardInset, 22);
+    [rows addSubview:box];
     [boxes addObject:box];
-    [names appendFormat:@"%@\n", title];
+    y += 22;
+    NSMutableArray* names = [NSMutableArray array];
     for (NSString* name in kind[@"names"]) {
       if (name.length)
-        [names appendFormat:@"  %@\n", name];
+        [names addObject:name];
     }
+    if (names.count) {
+      y += 3;
+      [self text:[names componentsJoinedByString:@"\n"]
+              in:rows
+               x:kCardInset + kBox
+               y:&y
+           width:kColumn - 2 * kCardInset - kBox
+            font:[NSFont systemFontOfSize:12]
+           color:AccountColor(0x626370, 0xb1b2bf)
+           lines:0];
+    }
+    [rows setFrameSize:NSMakeSize(kColumn, y + 12)];
   }
   _kinds = boxes;
-  _y += 8;
-  [self showList:names];
+  [self cardWith:rows];
+  _y += 6;
   [self finish:@"Bring back" action:@selector(putBack:) back:@"Cancel"];
   _back.action = @selector(done:);
 }
@@ -1336,18 +2245,19 @@ void DrawControl(NSView* view,
   if (_primary.action == @selector(saveCookies:))
     _primary.enabled = YES;
   _error.stringValue = message;
-  // There's room for one line. What's below moves down for more.
-  CGFloat bottom = NSMaxY(_error.frame);
-  CGFloat more =
-      ceil([_error sizeThatFits:NSMakeSize(kColumn, 1000)].height) -
-      NSHeight(_error.frame);
-  if (_error && more > 0) {
+  // What's below moves down, and back up when the message is shorter.
+  NSRect frame = _error.frame;
+  CGFloat height = ceil([_error sizeThatFits:NSMakeSize(kColumn, 1000)].height);
+  CGFloat before = _error.hidden ? 0 : NSHeight(frame) + 7;
+  CGFloat more = height + 7 - before;
+  if (_error && more) {
     for (NSView* view in self.contentView.subviews) {
-      if (NSMinY(view.frame) >= bottom - 2)
+      if (view != _error && NSMinY(view.frame) >= NSMinY(frame) - 7)
         [view setFrameOrigin:NSMakePoint(NSMinX(view.frame),
                                          NSMinY(view.frame) + more)];
     }
-    [_error setFrameSize:NSMakeSize(kColumn, NSHeight(_error.frame) + more)];
+    [_error setFrameSize:NSMakeSize(kColumn, height)];
+    _error.hidden = NO;
     NSSize size = self.contentView.frame.size;
     [self setContentSize:NSMakeSize(size.width, size.height + more)];
   }
@@ -1420,9 +2330,7 @@ void DrawControl(NSView* view,
   } else if (_password) {
     NSString* password = _password;
     [self clearDraft];
-    _committing = YES;
-    _primary.enabled = _closeButton.enabled = _back.enabled = NO;
-    _primary.title = @"Signing in…";
+    [self hold:@"Signing in…"];
     [_actions login:_email password:password code:code];
   } else {
     [self showPassword];
@@ -1455,12 +2363,9 @@ void DrawControl(NSView* view,
          }];
     return;
   }
-  _committing = YES;
-  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
-  _primary.title = proofs ? @"Resetting…" : @"Turning on sync…";
+  [self hold:proofs ? @"Resetting…" : @"Turning on sync…"];
   NSString* code = _code;
   [self clearDraft];
-  _first.enabled = _confirm.enabled = NO;
   if (proofs)
     [_actions recover:_email proofs:proofs password:secret];
   else
@@ -1505,9 +2410,10 @@ void DrawControl(NSView* view,
             count == 1 ? @"it" : @"them", count == 1 ? @"it" : @"them"];
   }
   [self start:@"Sign out of this Mac?" detail:detail];
-  [self option:@"Remove data from this Mac…" action:@selector(reviewRemoval:)];
   [self finish:@"Keep data on this Mac"
         action:@selector(confirmSignOut:)
+         other:@"Remove data from this Mac…"
+        action:@selector(reviewRemoval:)
           back:@"Cancel"];
   _back.action = @selector(done:);
 }
@@ -1600,7 +2506,11 @@ void DrawControl(NSView* view,
 // Keeps the page until the coordinator shows another one.
 - (void)hold:(NSString*)title {
   _committing = YES;
-  _primary.enabled = _closeButton.enabled = NO;
+  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
+  for (NSTextField* field in _fields) {
+    for (NSControl* control in field.superview.subviews)
+      control.enabled = NO;
+  }
   _primary.title = title;
 }
 @end

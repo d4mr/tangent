@@ -169,7 +169,15 @@ impl Browser {
             return result;
         }
         match op {
-            "device" => Ok(json!({"device": Device::new("Tangent on Mac")})),
+            // A new device, or the same one under the name its computer has now.
+            "device" => {
+                let name = devices::name(input["name"].as_str().unwrap_or(""));
+                let device = match serde_json::from_value::<Device>(input["device"].clone()) {
+                    Ok(device) => Device { name, ..device },
+                    Err(_) => Device::new(&name),
+                };
+                Ok(json!({"device": device}))
+            }
             "create" => {
                 let password = field(&input, "password")?;
                 if check_new_password(password).is_err() {
@@ -212,7 +220,8 @@ impl Browser {
                 let running = self.running.as_ref().ok_or(Error::SignedOut)?;
                 let session = session()?;
                 let devices=account.info(&session)?.devices.into_iter().map(|d|json!({
-                    "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[]
+                    "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[],
+                    "since":d.established_at-devices::ESTABLISHED
                 })).collect();
                 let (send, recv) = mpsc::sync_channel(1);
                 running.live.with(When::AtOnce, move |engine| {
@@ -491,6 +500,12 @@ mod tests {
         let mut login =
             json!({"op":"login","email":email,"password":PASSWORD,"device":device["device"]});
         assert_eq!(call(&mut b, login.clone())["needsCode"], true);
+        // The computer got another name. It's still the same device.
+        let named = json!({"op":"device","name":"Ada’s laptop","device":device["device"]});
+        login["device"] = call(&mut b, named)["device"].clone();
+        for same in ["id", "token"] {
+            assert_eq!(login["device"][same], device["device"][same]);
+        }
         login["code"] = json!(server.code(email));
         let signed = call(&mut b, login);
         call(
@@ -647,6 +662,12 @@ mod tests {
         assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
         let devices = call(&mut b, json!({"op":"devices","session":signed["session"]}));
         assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
+        for device in devices["devices"].as_array().unwrap() {
+            let here = device["current"] == true;
+            assert_eq!(device["name"], if here { "Ada’s laptop" } else { "Tangent on Mac" });
+            let since = device["since"].as_i64().unwrap();
+            assert!((0..600_000).contains(&(network::now() - since)), "{since}");
+        }
         assert!(
             devices["devices"]
                 .as_array()

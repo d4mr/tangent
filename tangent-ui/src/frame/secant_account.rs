@@ -1,6 +1,7 @@
 //! Secant artwork for the native account sheet. Run scripts/render-account-controls.sh
-//! to refresh. Only the surface and empty controls are exported. AppKit lays out
-//! the form and owns all text, input, accessibility and credential handling.
+//! to refresh. Only the surface, with the brand, and empty controls are exported.
+//! AppKit lays out the form and owns all other text, input, accessibility and
+//! credential handling.
 use super::secant_about::{
     Craft, Mark, PANEL_RADIUS, Weight, mark, push_button, raised_rim, recessed,
 };
@@ -8,12 +9,16 @@ use super::secant_onboarding::{MARK, ghost_button};
 use secant::gpu::{Headless, Image};
 use secant::paint::{BorderPlace, Fit};
 use secant::prelude::*;
+use secant_kit::chrome::{Glyph, glyph};
 use std::path::PathBuf;
 
 const WIDTH: f32 = 444.;
 const COLUMN: f32 = WIDTH - 60.;
 const PANEL: f32 = 212.;
 const ROW: f32 = 52.;
+const ICON_SIZE: f32 = 18.;
+/// The small button at the end of a card's row.
+const CHIP: [f32; 2] = [76., 30.];
 
 fn panel(sky: &Bitmap, dark: bool) -> El {
     let paper = if dark {
@@ -59,6 +64,12 @@ fn panel(sky: &Bitmap, dark: bool) -> El {
                 .fill(Paint::rgb8(255, 196, 74)),
         )
         .child(
+            super::brand::wordmark(25.)
+                .left(63.)
+                .top(22.5)
+                .ink(Paint::white(1.)),
+        )
+        .child(
             el().inset(0.)
                 .radius(PANEL_RADIUS)
                 .squircle()
@@ -76,9 +87,110 @@ enum Part {
     Back,
     Close,
     Remove,
+    Card,
+    Chip,
+    Laptop,
+    Icons(usize),
 }
 
-fn control(cx: &mut Cx, part: Part) -> El {
+/// The small pictures of the native rows, in the order of `AccountIcon` there.
+/// The flag marks a row that takes something away.
+pub(super) const ICONS: [(Glyph, bool); 26] = {
+    use Glyph::*;
+    [
+        (Key, false),
+        (Laptop, false),
+        (History, false),
+        (UserRound, false),
+        (SignOut, true),
+        (Lock, false),
+        (Mail, false),
+        (Recovery, false),
+        (KeyRenew, false),
+        (Trash, true),
+        (Undo, false),
+        (Swap, false),
+        (Bookmark, false),
+        (Space, false),
+        (Home, false),
+        (Contact, false),
+        (Puzzle, false),
+        (Words, false),
+        (Shield, false),
+        (Cog, false),
+        (Sliders, false),
+        (CreditCard, false),
+        (Bank, false),
+        (Search, false),
+        (Eye, false),
+        (EyeOff, false),
+    ]
+};
+const ICONS_IN_ROW: usize = 12;
+const ICON_CELL: f32 = 36.;
+
+fn icons(dark: bool, line: usize) -> El {
+    stack().size(ICON_CELL * ICONS_IN_ROW as f32, ROW).children(
+        ICONS
+            .iter()
+            .skip(line * ICONS_IN_ROW)
+            .take(ICONS_IN_ROW)
+            .enumerate()
+            .map(|(at, (which, leaves))| {
+                let ink = match (leaves, dark) {
+                    (true, true) => Paint::rgb8(255, 170, 170),
+                    (true, false) => Paint::rgb8(177, 42, 55),
+                    (false, true) => Paint::rgb8(202, 204, 216),
+                    (false, false) => Paint::rgb8(78, 80, 96),
+                };
+                icon(&glyph(*which))
+                    .size(ICON_SIZE, ICON_SIZE)
+                    .left((at as f32 + 0.5) * ICON_CELL - ICON_SIZE * 0.5)
+                    .top((ROW - ICON_SIZE) * 0.5)
+                    .ink(ink)
+                    .decorative()
+            }),
+    )
+}
+
+/// A laptop that shows the sky.
+fn laptop(sky: &Bitmap, dark: bool) -> El {
+    let edge = if dark { 0.5 } else { 0.34 };
+    stack()
+        .size(56., 40.)
+        .child(
+            el().left(5.)
+                .top(1.)
+                .size(46., 34.)
+                .radius(6.)
+                .squircle()
+                .fill(Paint::rgb8(34, 35, 43))
+                .hairline(Paint::rgba8(147, 149, 162, (edge * 255.) as u8 + 90))
+                .border_place(BorderPlace::Inside),
+        )
+        .child(
+            image(sky)
+                .left(7.5)
+                .top(3.5)
+                .size(41., 29.)
+                .radius(3.5)
+                .fit(Fit::Cover),
+        )
+        .child(
+            el().left(0.)
+                .top(35.)
+                .size(56., 4.)
+                .radius(2.)
+                .fill(
+                    Gradient::vertical()
+                        .stop(0., Paint::rgb8(222, 223, 229))
+                        .stop(1., Paint::rgb8(133, 135, 152)),
+                )
+                .shadow(Shadow::drop(1., 2.).paint(Paint::black(0.2))),
+        )
+}
+
+fn control(cx: &mut Cx, part: Part, sky: &Bitmap) -> El {
     let mut c = Craft::of(cx.theme());
     let dark = c.dark;
     let choose = |d, l| if dark { d } else { l };
@@ -112,7 +224,7 @@ fn control(cx: &mut Cx, part: Part) -> El {
             c.wash.hover = red(37);
             c.wash.press = red(49);
             c.wash.rim = red(36);
-            push_button(&c, Weight::Quiet, 40., el()).width(COLUMN)
+            push_button(&c, Weight::Quiet, 44., el()).width(COLUMN)
         }
         Part::Remove => {
             // Solid red, under white words, in both appearances.
@@ -134,8 +246,29 @@ fn control(cx: &mut Cx, part: Part) -> El {
             10.,
         )
         .child(mark(Mark::Close, 16., Paint::white(1.))),
+        // The host stretches it between its corners.
+        Part::Card => el()
+            .size(COLUMN, ROW)
+            .radius(16.)
+            .squircle()
+            .fill(choose(Paint::white(0.055), Paint::white(1.)))
+            .hairline(choose(Paint::white(0.1), Paint::rgba8(37, 32, 53, 30)))
+            .border_place(BorderPlace::Inside),
+        Part::Chip => push_button(&c, Weight::Quiet, CHIP[1], el()).width(CHIP[0]),
+        Part::Laptop => laptop(sky, dark),
+        Part::Icons(line) => icons(dark, line),
     };
-    super::secant_about::centered(body.key("control").on_press(|_| {}))
+    // The host shrinks a pressed button, with its title.
+    super::secant_about::centered(body.key("control").press_scale(1.).on_press(|_| {}))
+}
+
+/// The native sheet finds an icon by its place, so both lists go together.
+#[test]
+fn the_icons_are_in_the_native_order() {
+    let sheet = include_str!("../../../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc");
+    let names = sheet.split_once("enum class AccountIcon {").unwrap().1.split_once('}').unwrap().0;
+    let native: Vec<&str> = names.split(',').map(str::trim).collect();
+    assert_eq!(native, ICONS.map(|(which, _)| format!("{which:?}")));
 }
 
 #[test]
@@ -164,8 +297,15 @@ fn render_account_controls() {
             Part::Back,
             Part::Close,
             Part::Remove,
+            Part::Card,
+            Part::Chip,
+            Part::Laptop,
+            Part::Icons(0),
+            Part::Icons(1),
+            Part::Icons(2),
         ] {
-            let mut ui = Ui::new(spec, move |cx| control(cx, part));
+            let bitmap = sky.clone();
+            let mut ui = Ui::new(spec, move |cx| control(cx, part, &bitmap));
             ui.frame_at(WIDTH, ROW, 0.);
             let (x, y) = (WIDTH / 2., ROW / 2.);
             let mut previous = None;
@@ -192,12 +332,12 @@ fn render_account_controls() {
                 previous = Some(sheet.rgba.len());
                 sheet.height += height;
                 sheet.rgba.extend(rgba);
-                if matches!(part, Part::Field | Part::Focus) {
+                if matches!(part, Part::Field | Part::Focus | Part::Card | Part::Laptop | Part::Icons(_)) {
                     break;
                 }
             }
         }
-        assert_eq!(sheet.height, 2 * (PANEL as u32 + 17 * ROW as u32));
+        assert_eq!(sheet.height, 2 * (PANEL as u32 + 25 * ROW as u32));
         sheet
             .write_png(dir.join(format!("account-{name}.png")))
             .unwrap();

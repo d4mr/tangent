@@ -1,6 +1,9 @@
 // Copyright 2026 The Tangent Authors
 // Run scripts/test-account-sheet.sh [optional PNG directory]. This uses the
 // product panel offscreen, with no Chromium, Keychain or service connection.
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+
 #import "../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc"
 
 #include <cassert>
@@ -65,6 +68,182 @@
 }
 @end
 
+// The pages the gallery at tangent://surfaces draws, from the real sheet: the
+// kind, the place and the words of everything on them.
+static NSMutableArray<NSDictionary*>* pages;
+
+static NSArray* Ink(NSColor* color) {
+  NSMutableArray* both = [NSMutableArray array];
+  for (NSString* name in @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
+    [[NSAppearance appearanceNamed:name] performAsCurrentDrawingAppearance:^{
+      NSColor* c = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+      const CGFloat parts[] = {c.redComponent, c.greenComponent,
+                               c.blueComponent, c.alphaComponent};
+      unsigned rgba = 0;
+      for (CGFloat part : parts)
+        rgba = rgba << 8 | static_cast<unsigned>(lround(part * 255));
+      [both addObject:@(rgba)];
+    }];
+  }
+  return both;
+}
+
+static void Describe(NSView* view, NSView* on, NSMutableArray* parts) {
+  if (view.hidden)
+    return;
+  NSRect at = [view convertRect:view.bounds toView:on];
+  NSMutableDictionary* part = [@{
+    @"at" : @[ @(NSMinX(at)), @(NSMinY(at)), @(NSWidth(at)), @(NSHeight(at)) ]
+  } mutableCopy];
+  if ([view isKindOfClass:TangentAccountButton.class]) {
+    TangentAccountButton* button = (TangentAccountButton*)view;
+    part[@"words"] = button.title;
+    part[@"enabled"] = @(button.enabled);
+    if (button.discloses) {
+      part[@"kind"] = @"tabs";
+      part[@"on"] = @(button.accessibilityExpanded);
+    } else if (button.bare) {
+      part[@"kind"] = @"eye";
+      part[@"words"] = button.accessibilityLabel;
+      part[@"icon"] = @(static_cast<int>(button.icon));
+    } else if (button.row) {
+      part[@"kind"] = @"row";
+      part[@"icon"] = @(static_cast<int>(button.icon));
+      part[@"leaves"] = @(button.leaves);
+      part[@"leads_on"] = @(button.leadsOn);
+    } else if (button.aside) {
+      part[@"kind"] = @"aside";
+    } else {
+      part[@"kind"] = @"button";
+      part[@"art"] = @(static_cast<int>(button.part));
+    }
+  } else if ([view isKindOfClass:NSButton.class]) {
+    NSButton* button = (NSButton*)view;
+    part[@"words"] = button.title;
+    part[@"kind"] = @"check";
+    part[@"size"] = @(button.font.pointSize);
+    part[@"on"] = @(button.state == NSControlStateValueOn);
+  } else if ([view isKindOfClass:TangentAccountWell.class]) {
+    NSTextField* field = view.subviews.firstObject;
+    part[@"kind"] = @"field";
+    part[@"words"] = field.placeholderAttributedString.string;
+    part[@"on"] = @(((TangentAccountWell*)view).focused);
+    part[@"typed"] =
+        [field isKindOfClass:NSSecureTextField.class]
+            ? [@"" stringByPaddingToLength:field.stringValue.length
+                                withString:@"•"
+                           startingAtIndex:0]
+            : field.stringValue;
+    part[@"centred"] = @(field.alignment == NSTextAlignmentCenter);
+    part[@"right"] = @(NSWidth(at) - NSMaxX(field.frame) + 2);
+  } else if ([view isKindOfClass:NSTextField.class]) {
+    NSTextField* label = (NSTextField*)view;
+    NSDictionary* traits =
+        [label.font.fontDescriptor objectForKey:NSFontTraitsAttribute];
+    double weight = [traits[NSFontWeightTrait] doubleValue];
+    part[@"kind"] = @"text";
+    part[@"words"] = label.stringValue;
+    part[@"size"] = @(label.font.pointSize);
+    part[@"weight"] = weight >= .3 ? @600 : weight > .1 ? @500 : @400;
+    part[@"ink"] = Ink(label.textColor);
+    part[@"line"] =
+        @(ceil([[NSLayoutManager new] defaultLineHeightForFont:label.font]));
+    part[@"lines"] = @(label.maximumNumberOfLines);
+    part[@"mono"] = @(label.font.fixedPitch);
+    part[@"right"] = @(label.alignment == NSTextAlignmentRight);
+  } else if ([view isKindOfClass:NSDatePicker.class]) {
+    NSDateFormatter* format = [NSDateFormatter new];
+    format.dateFormat = @"M/d/yyyy,   h:mm a";
+    part[@"kind"] = @"date";
+    part[@"words"] = [format stringFromDate:((NSDatePicker*)view).dateValue];
+  } else if ([view isKindOfClass:NSImageView.class]) {
+    part[@"kind"] = @"warning";
+  } else if ([view isKindOfClass:TangentAccountIcon.class]) {
+    part[@"kind"] = @"icon";
+    part[@"icon"] = @(static_cast<int>(((TangentAccountIcon*)view).icon));
+  } else if ([view isKindOfClass:TangentAccountLaptop.class]) {
+    part[@"kind"] = @"laptop";
+  } else if ([view isKindOfClass:TangentAccountCard.class]) {
+    NSView* rows = ((NSScrollView*)view.subviews.firstObject).documentView;
+    NSMutableArray* inside = [NSMutableArray array];
+    for (NSView* child in rows.subviews)
+      Describe(child, rows, inside);
+    part[@"kind"] = @"card";
+    part[@"parts"] = inside;
+    part[@"rules"] = [rows valueForKey:@"rules"] ?: @[];
+    part[@"content"] = @(NSHeight(rows.frame));
+  } else {
+    // The gallery can't draw this. Teach it, here and in secant_catalog.rs.
+    assert([view isKindOfClass:TangentAccountCanvas.class]);
+    return;
+  }
+  [parts addObject:part];
+  if ([view isKindOfClass:TangentAccountWell.class] && view.subviews.count > 1)
+    Describe(view.subviews[1], on, parts);
+}
+
+static NSBitmapImageRep* Shot(NSView* view) {
+  NSSize size = view.bounds.size;
+  NSBitmapImageRep* bitmap =
+      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                              pixelsWide:size.width * 2
+                                              pixelsHigh:size.height * 2
+                                           bitsPerSample:8
+                                         samplesPerPixel:4
+                                                hasAlpha:YES
+                                                isPlanar:NO
+                                          colorSpaceName:NSDeviceRGBColorSpace
+                                             bytesPerRow:0
+                                            bitsPerPixel:0];
+  bitmap.size = size;
+  [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+  return bitmap;
+}
+
+static NSEvent* Pointer(NSEventType type) {
+  return [NSEvent enterExitEventWithType:type
+                                location:NSZeroPoint
+                           modifierFlags:0
+                               timestamp:0
+                            windowNumber:0
+                                 context:nil
+                             eventNumber:0
+                          trackingNumber:0
+                                userData:nullptr];
+}
+
+// Every button answers the pointer, goes down at once and comes back by
+// itself. One that can't be used does nothing.
+static void Feel(NSView* view) {
+  for (NSView* child in view.subviews)
+    Feel(child);
+  if (![view isKindOfClass:TangentAccountButton.class] || view.hidden)
+    return;
+  TangentAccountButton* button = (TangentAccountButton*)view;
+  auto look = ^NSData*() {
+    return Shot(button).TIFFRepresentation;
+  };
+  NSData* rest = look();
+  [button mouseEntered:Pointer(NSEventTypeMouseEntered)];
+  NSData* hover = look();
+  [button highlight:YES];
+  NSData* down = look();
+  assert([hover isEqual:rest] != button.enabled);
+  assert([down isEqual:hover] != button.enabled);
+  [button highlight:NO];
+  assert([look() isEqual:hover]);
+  [button highlight:YES];
+  assert([look() isEqual:down]);
+  [button highlight:NO];
+  int frames = 0;
+  while ([button step:1. / 60])
+    ++frames;
+  assert(button.enabled ? frames > 5 && frames < 30 : !frames);
+  assert([look() isEqual:hover]);
+  [button mouseExited:Pointer(NSEventTypeMouseExited)];
+  assert([look() isEqual:rest]);
+}
+
 static void Capture(TangentAccountSheet* panel,
                     NSString* directory,
                     NSString* name) {
@@ -72,7 +251,28 @@ static void Capture(TangentAccountSheet* panel,
   [view layoutSubtreeIfNeeded];
   NSRect bounds = view.bounds;
   for (NSView* child in view.subviews) {
-    assert(NSContainsRect(bounds, child.frame));
+    assert(child.hidden || NSContainsRect(bounds, child.frame));
+  }
+  // Nothing above the main button leaves a hole.
+  NSView* main = panel.defaultButtonCell.controlView;
+  CGFloat above = 0;
+  for (NSView* child in view.subviews) {
+    if (!child.hidden && NSMinY(child.frame) < NSMinY(main.frame))
+      above = MAX(above, NSMaxY(child.frame));
+  }
+  assert(NSMinY(main.frame) + 4 - above <= 24);
+  if (![[pages valueForKey:@"name"] containsObject:name]) {
+    NSMutableArray* parts = [NSMutableArray array];
+    for (NSView* child in view.subviews)
+      Describe(child, view, parts);
+    if (![name isEqual:@"hover"] && ![name isEqual:@"pressed"])
+      Feel(view);
+    [pages addObject:@{
+      @"name" : name,
+      @"title" : panel.title,
+      @"height" : @(NSHeight(bounds)),
+      @"parts" : parts
+    }];
   }
   NSImageRep* art = AccountArt(view).representations.firstObject;
   assert(art.pixelsWide == kSheetWidth * 2);
@@ -81,20 +281,7 @@ static void Capture(TangentAccountSheet* panel,
     return;
   NSString* mode = AccountDark(view.effectiveAppearance) ? @"dark" : @"light";
   NSString* file = [NSString stringWithFormat:@"%@-%@.png", mode, name];
-  NSBitmapImageRep* bitmap =
-      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
-                                              pixelsWide:NSWidth(bounds) * 2
-                                              pixelsHigh:NSHeight(bounds) * 2
-                                           bitsPerSample:8
-                                         samplesPerPixel:4
-                                                hasAlpha:YES
-                                                isPlanar:NO
-                                          colorSpaceName:NSDeviceRGBColorSpace
-                                             bytesPerRow:0
-                                            bitsPerPixel:0];
-  bitmap.size = bounds.size;
-  [view cacheDisplayInRect:bounds toBitmapImageRep:bitmap];
-  NSData* png = [bitmap representationUsingType:NSBitmapImageFileTypePNG
+  NSData* png = [Shot(view) representationUsingType:NSBitmapImageFileTypePNG
                                      properties:@{}];
   assert([png writeToFile:[directory stringByAppendingPathComponent:file]
                atomically:YES]);
@@ -110,6 +297,22 @@ static void Exercise(NSString* directory, BOOL lab) {
   auto field = ^NSTextField*(NSString* key) {
     return [panel valueForKey:key];
   };
+  // The button with this title, also inside a card.
+  auto button = ^NSButton*(NSString* title) {
+    NSMutableArray<NSView*>* views = [panel.contentView.subviews mutableCopy];
+    for (NSUInteger i = 0; i < views.count; i++) {
+      if ([views[i] isKindOfClass:NSButton.class] &&
+          [((NSButton*)views[i]).title isEqual:title])
+        return (NSButton*)views[i];
+      [views addObjectsFromArray:views[i].subviews];
+    }
+    return nil;
+  };
+  auto option = ^(NSString* title) {
+    NSButton* found = button(title);
+    assert(found.enabled);
+    [found sendAction:found.action to:found.target];
+  };
   auto press = ^(NSString* key) {
     NSButton* button = [panel valueForKey:key];
     assert(button.enabled);
@@ -123,27 +326,32 @@ static void Exercise(NSString* directory, BOOL lab) {
   if (!lab) {
     TangentAccountButton* close = [panel valueForKey:@"closeButton"];
     assert([close.keyEquivalent isEqual:@"\e"]);
-    auto tracking = ^NSEvent*(NSEventType type) {
-      return [NSEvent enterExitEventWithType:type
-                                    location:NSZeroPoint
-                               modifierFlags:0
-                                   timestamp:0
-                                windowNumber:panel.windowNumber
-                                     context:nil
-                                 eventNumber:0
-                              trackingNumber:0
-                                    userData:nullptr];
-    };
-    [close mouseEntered:tracking(NSEventTypeMouseEntered)];
+    [close mouseEntered:Pointer(NSEventTypeMouseEntered)];
     Capture(panel, directory, @"hover");
     [close highlight:YES];
     Capture(panel, directory, @"pressed");
     [close highlight:NO];
-    [close mouseExited:tracking(NSEventTypeMouseExited)];
+    [close mouseExited:Pointer(NSEventTypeMouseExited)];
   }
+  // No room is kept free for an error. With one, the page grows by its height,
+  // and the error is right under the field.
+  CGFloat height = NSHeight(panel.contentView.frame);
+  assert(field(@"error").hidden);
   field(@"first").stringValue = @"invalid";
   press(@"primary");
   assert(!host.sends && field(@"error").stringValue.length);
+  NSRect said = field(@"error").frame;
+  assert(!field(@"error").hidden && NSHeight(said) > 10);
+  assert(NSMinY(said) - NSMaxY(well.frame) == 7);
+  assert(NSHeight(panel.contentView.frame) == height + NSHeight(said) + 7);
+  for (NSView* view in panel.contentView.subviews) {
+    if (view != field(@"error") && ![view isKindOfClass:TangentAccountCanvas.class])
+      assert(!NSIntersectsRect(view.frame, said));
+  }
+  Capture(panel, directory, @"invalid");
+  // The same error again doesn't move anything.
+  press(@"primary");
+  assert(NSHeight(panel.contentView.frame) == height + NSHeight(said) + 7);
   field(@"first").stringValue = @" demo@example.test ";
   press(@"primary");
   assert(host.sends == 1 && !panel.defaultButtonCell.enabled);
@@ -185,6 +393,40 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(((TangentAccountWell*)field(@"confirm").superview).focused);
   field(@"first").stringValue = @"sample password only";
   field(@"confirm").stringValue = @"a different test value";
+  // Each field shows and hides what's in it. Nothing else changes.
+  auto eye = ^TangentAccountButton*(NSString* key) {
+    return field(key).superview.subviews[1];
+  };
+  auto reveal = ^(NSString* key) {
+    NSTextField* old = field(key);
+    NSString* typed = old.stringValue;
+    BOOL secure = [old isKindOfClass:NSSecureTextField.class];
+    TangentAccountWell* box = (TangentAccountWell*)old.superview;
+    [panel makeFirstResponder:old];
+    old.currentEditor.selectedRange = NSMakeRange(3, 4);
+    [eye(key) performClick:nil];
+    NSTextField* now = field(key);
+    assert(now != old && !old.superview && !old.stringValue.length);
+    assert(now.superview == box && [now.stringValue isEqual:typed]);
+    assert([now isKindOfClass:NSSecureTextField.class] != secure);
+    assert(NSEqualRects(now.frame, old.frame) && now.delegate == old.delegate);
+    assert([now.accessibilityLabel isEqual:old.accessibilityLabel]);
+    assert(now.currentEditor && box.focused);
+    assert(NSEqualRanges(now.currentEditor.selectedRange, NSMakeRange(3, 4)));
+    assert([eye(key).accessibilityLabel hasPrefix:secure ? @"Hide" : @"Show"]);
+    assert([[panel valueForKey:@"fields"] containsObject:now]);
+    assert(![[panel valueForKey:@"fields"] containsObject:old]);
+  };
+  reveal(@"first");
+  assert(panel.initialFirstResponder == field(@"first"));
+  assert([field(@"confirm") isKindOfClass:NSSecureTextField.class]);
+  NSTextView* editor = (NSTextView*)field(@"first").currentEditor;
+  assert(!editor.automaticQuoteSubstitutionEnabled &&
+         !editor.automaticSpellingCorrectionEnabled &&
+         !editor.automaticTextReplacementEnabled &&
+         !editor.continuousSpellCheckingEnabled);
+  reveal(@"first");
+  reveal(@"confirm");
   press(@"primary");
   assert(!host.enables && field(@"error").stringValue.length);
   Capture(panel, directory, @"mismatch");
@@ -195,7 +437,13 @@ static void Exercise(NSString* directory, BOOL lab) {
   press(@"primary");
   field(@"first").stringValue = @"sample password only";
   field(@"confirm").stringValue = @"sample password only";
+  // Every page starts with it hidden, and what's shown can be sent too.
+  assert([field(@"confirm") isKindOfClass:NSSecureTextField.class]);
+  reveal(@"first");
+  Capture(panel, directory, @"shown");
   press(@"primary");
+  assert(!eye(@"first").enabled && !eye(@"confirm").enabled);
+  assert(!field(@"first").enabled);
   assert(host.enables == 1 && !field(@"first").stringValue.length &&
          !field(@"confirm").stringValue.length);
   assert(!panel.defaultButtonCell.enabled && ![panel valueForKey:@"code"]);
@@ -245,12 +493,30 @@ static void Exercise(NSString* directory, BOOL lab) {
               detail:@"Tangent is connecting your profiles."
         allowSignOut:NO];
   Capture(panel, directory, @"success");
-  auto status = ^(NSString* name, NSString* title, NSString* detail) {
-    [panel showMessage:title
-                detail:detail
-          allowSignOut:YES];
+  // What the coordinator and the engine say, in their own words.
+  auto status = ^(NSString* name, NSString* detail) {
+    [panel showMessage:@"Tangent Sync" detail:detail allowSignOut:YES];
     Capture(panel, directory, name);
   };
+  auto message = ^(NSString* name, NSString* title, NSString* detail) {
+    [panel showMessage:title detail:detail allowSignOut:NO];
+    Capture(panel, directory, name);
+  };
+  message(@"unavailable", @"Tangent Account",
+          @"Sync isn’t configured in this build. Your profiles, spaces and "
+          @"bookmarks stay on this Mac.");
+  message(@"locked", @"Tangent Sync",
+          @"Couldn’t read the session. Unlock Keychain and restart Tangent.");
+  message(@"checking", @"Tangent Sync", @"Checking for newer changes…");
+  message(@"confirmed", @"Tangent Sync",
+          @"Confirmed. Sync will resume automatically.");
+  message(@"restoring", @"Tangent Sync", @"Restoring the items on this Mac.");
+  message(@"updated", @"Tangent Sync",
+          @"The changes have been updated. Open Tangent Account again to "
+          @"review them.");
+  message(@"stale", @"Review needed",
+          @"Sync changed while you were reviewing. Open Tangent Account again "
+          @"to see the latest changes.");
   panel.deletions = @{
     @"token" : @"sample-review",
     @"counts" : @[
@@ -258,24 +524,31 @@ static void Exercise(NSString* directory, BOOL lab) {
       @{@"kind" : @"space", @"deleting" : @2, @"left" : @0}
     ]
   };
-  status(@"pending", @"Tangent Sync", @"Uploads paused.");
-  [panel reviewDeletions:nil];
+  status(@"pending",
+         @"Uploads paused. Review the changes before deleting data on other "
+         @"devices.");
+  // Deciding is the main thing to do here.
+  assert([panel.defaultButtonCell.title isEqual:@"Review deletions"]);
+  press(@"primary");
   Capture(panel, directory, @"deletions");
   assert(!panel.showingStatus);
-  press(@"primary");
+  option(@"Decide later");
   assert(!host.approvals && !host.restorations);
   NSDictionary* pending = panel.deletions;
   [panel reviewDeletions:nil];
+  // Return loses nothing.
+  press(@"primary");
   [panel restoreDeletions:nil];
   [panel deleteEverywhere:nil];
   assert(host.restorations == 1 && !host.approvals);
   panel.deletions = pending;
   [panel reviewDeletions:nil];
+  option(@"Delete on all devices");
   [panel deleteEverywhere:nil];
-  [panel deleteEverywhere:nil];
-  assert(host.approvals == 1);
+  assert(host.approvals == 1 && host.restorations == 1);
   panel.excludedSites = @[ @"example.test" ];
   [panel manageCookies:nil];
+  Capture(panel, directory, @"choices");
   NSButton* box = nil;
   for (NSView* view in panel.contentView.subviews) {
     if ([view isKindOfClass:NSButton.class] &&
@@ -286,45 +559,140 @@ static void Exercise(NSString* directory, BOOL lab) {
   [box performClick:nil];
   assert(!panel.cookies);
   press(@"primary");
-  [panel showDevices:@[
-    @{@"name" : @"Laptop",
-      @"current" : @YES},
-    @{
-      @"id" : @"home-id",
-      @"name" : @"Home",
-      @"tabs" : @[ @{
+  // Devices. The button inside a card, by its title and device.
+  auto inside = ^NSButton*(NSString* title, NSString* device) {
+    for (NSView* card in panel.contentView.subviews) {
+      if (![card isKindOfClass:TangentAccountCard.class])
+        continue;
+      NSScrollView* scroll = card.subviews.firstObject;
+      for (NSView* view in scroll.documentView.subviews) {
+        assert(NSContainsRect(scroll.documentView.bounds, view.frame));
+        if ([view isKindOfClass:NSButton.class] &&
+            [((NSButton*)view).title isEqual:title] &&
+            (!device || [view.identifier isEqual:device]))
+          return (NSButton*)view;
+      }
+    }
+    return nil;
+  };
+  auto tap = ^(NSButton* button) {
+    assert(button.enabled);
+    [button sendAction:button.action to:button.target];
+  };
+  // What the cards say, from the top.
+  auto cards = ^NSString*() {
+    NSMutableString* all = [NSMutableString string];
+    for (NSView* card in panel.contentView.subviews) {
+      if (![card isKindOfClass:TangentAccountCard.class])
+        continue;
+      NSScrollView* scroll = card.subviews.firstObject;
+      for (NSView* view in scroll.documentView.subviews) {
+        if ([view isKindOfClass:NSTextField.class])
+          [all appendFormat:@"%@|", ((NSTextField*)view).stringValue];
+      }
+    }
+    return all;
+  };
+  // 12 December 2026, at noon UTC.
+  NSNumber* since = @1797076800000;
+  NSDictionary* home = @{
+    @"id" : @"home-id",
+    @"name" : @"Home",
+    @"current" : @NO,
+    @"since" : since,
+    @"tabs" : @[
+      @{
         @"space" : @"Travel",
         @"title" : @"Trip",
         @"url" : @"https://example.com/"
-      } ]
-    }
-  ]];
+      },
+      @{
+        @"space" : @"Reading",
+        @"title" : @"",
+        @"url" : @"https://example.org/an/address/that/is/much/longer/than/its/line"
+      }
+    ]
+  };
+  NSDictionary* laptop = @{
+    @"id" : @"laptop-id",
+    @"name" : @"Laptop",
+    @"current" : @YES,
+    @"since" : since,
+    @"tabs" : @[]
+  };
+  [panel showDevices:@[ home, laptop ]];
+  // This Mac is first. Tabs are folded away, and nobody else's are missing.
+  assert([cards() isEqual:@"Laptop|First signed in Dec 12, 2026|This Mac|"
+                          @"Home|First signed in Dec 12, 2026|"]);
+  assert(!inside(@"1 open tab", nil) && inside(@"2 open tabs", @"home-id"));
   Capture(panel, directory, @"devices");
-  [panel confirmOthers:nil];
-  Capture(panel, directory, @"signoutother");
-  field(@"first").stringValue = @"test secret";
-  press(@"primary");
-  assert([host.request isEqual:(@{
-    @"op" : @"sign-out",
-    @"devices" : @"home-id",
-    @"password" : @"test secret"
-  })]);
-  host.reply(@{});
-  assert([host.request isEqual:@{@"op" : @"devices"}]);
-  host.reply(@{@"devices" : @[]});
+  tap(inside(@"2 open tabs", @"home-id"));
+  assert([cards() hasSuffix:@"Trip|Travel · example.com/|"
+                            @"example.org/an/address/that/is/much/longer/than/"
+                            @"its/line|Reading|"]);
+  NSButton* shown = inside(@"2 open tabs", @"home-id");
+  assert(shown.accessibilityExpanded && panel.firstResponder == shown);
+  Capture(panel, directory, @"devicetabs");
+  tap(shown);
+  assert(![cards() containsString:@"Trip"]);
+  // Two devices can have the same name. The button knows which one it's for.
+  NSMutableDictionary* twin = [home mutableCopy];
+  twin[@"id"] = @"twin-id";
+  auto out = ^(NSString* devices) {
+    field(@"first").stringValue = @"test secret";
+    press(@"primary");
+    assert([host.request isEqual:(@{
+      @"op" : @"sign-out",
+      @"devices" : devices,
+      @"password" : @"test secret"
+    })]);
+    host.reply(@{});
+    assert([host.request isEqual:@{@"op" : @"devices"}]);
+  };
+  for (NSString* one in @[ @"home-id", @"twin-id" ]) {
+    [panel showDevices:@[ laptop, home, twin ]];
+    tap(inside(@"Sign out", one));
+    assert([panel.title isEqual:@"Sign out this device?"]);
+    assert([cards() isEqual:@"Home|First signed in Dec 12, 2026|"]);
+    Capture(panel, directory, @"signoutother");
+    int asked = host.sends;
+    press(@"primary");
+    assert(host.sends == asked);
+    out(one);
+  }
+  // More than fit on the screen, which scroll.
+  NSMutableArray* many = [NSMutableArray arrayWithObject:laptop];
+  for (int i = 0; i < 12; i++) {
+    NSMutableDictionary* device = [home mutableCopy];
+    device[@"id"] = [NSString stringWithFormat:@"id-%d", i];
+    device[@"name"] = i ? @"Home" : @"The laptop with the very long name that "
+                                    @"its owner never thought about";
+    [many addObject:device];
+  }
+  [panel showDevices:many];
+  Capture(panel, directory, @"devicesmany");
+  tap(inside(@"2 open tabs", @"id-11"));
+  assert(inside(@"2 open tabs", @"id-11").accessibilityExpanded);
+  for (NSView* view in panel.contentView.subviews) {
+    if ([view isKindOfClass:NSButton.class] &&
+        [((NSButton*)view).title isEqual:@"Sign out all other devices…"]) {
+      tap((NSButton*)view);
+      break;
+    }
+  }
+  assert([panel.title isEqual:@"Sign out all other devices?"] &&
+         !cards().length);
+  Capture(panel, directory, @"signoutothers");
+  out(@"others");
+  // This Mac has its own questions.
+  [panel showDevices:@[ laptop ]];
+  Capture(panel, directory, @"devicesone");
+  tap(inside(@"Sign out", @"laptop-id"));
+  assert([panel.title isEqual:@"Sign out of this Mac?"]);
+  assert([host.request isEqual:@{@"op" : @"unsent"}]);
+  [panel showDevices:@[]];
 
   // The account
-  auto option = ^(NSString* title) {
-    for (NSView* view in panel.contentView.subviews) {
-      NSButton* button = (NSButton*)view;
-      if ([view isKindOfClass:NSButton.class] && [button.title isEqual:title]) {
-        assert(button.enabled);
-        [button sendAction:button.action to:button.target];
-        return;
-      }
-    }
-    assert(false);
-  };
   auto type = ^(NSArray<NSString*>* texts) {
     NSArray<NSTextField*>* fields = [panel valueForKey:@"fields"];
     assert(fields.count == texts.count);
@@ -358,7 +726,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   account(quiet);
   Capture(panel, directory, @"account");
 
-  option(@"Change password…");
+  option(@"Change password");
   Capture(panel, directory, @"changepassword");
   type(@[ @"test secret", strong, @"something else entirely" ]);
   int sent = host.sends;
@@ -380,7 +748,7 @@ static void Exercise(NSString* directory, BOOL lab) {
 
   // Forgotten, but this device is signed in
   account(quiet);
-  option(@"Change password…");
+  option(@"Change password");
   option(@"Forgot password?");
   assert([host.request[@"for"] isEqual:@"recover"]);
   host.reply(@{});
@@ -397,7 +765,8 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert([panel.title isEqual:@"Password reset"]);
 
   account(quiet);
-  option(@"Change email address…");
+  option(@"Change email address");
+  Capture(panel, directory, @"changeemail");
   type(@[ @"new@example.test", @"test secret" ]);
   press(@"primary");
   assert([host.request isEqual:(@{
@@ -426,7 +795,8 @@ static void Exercise(NSString* directory, BOOL lab) {
   Capture(panel, directory, @"waits");
 
   account(quiet);
-  option(@"New recovery key…");
+  option(@"New recovery key");
+  Capture(panel, directory, @"newrecoverykey");
   type(@[ @"test secret" ]);
   press(@"primary");
   host.reply(@{});
@@ -440,10 +810,35 @@ static void Exercise(NSString* directory, BOOL lab) {
     @"until" : NSNull.null
   });
   assert([panel.title isEqual:@"Save your new recovery key"]);
+  NSString* key = @"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ";
+  assert([field(@"key").stringValue isEqual:key] && field(@"key").selectable);
   Capture(panel, directory, @"newkey");
+  // Never the person's own clipboard.
+  assert(panel.pasteboard == NSPasteboard.generalPasteboard);
+  panel.pasteboard = [NSPasteboard pasteboardWithUniqueName];
+  tap(inside(@"Copy", nil));
+  assert([[panel.pasteboard stringForType:NSPasteboardTypeString] isEqual:key]);
+  assert([panel.pasteboard.types containsObject:@"org.nspasteboard.ConcealedType"]);
+  assert(inside(@"Copied", nil));
+  [panel.pasteboard releaseGlobally];
+  panel.pasteboard = NSPasteboard.generalPasteboard;
+  press(@"primary");
+  NSString* trouble = @"Couldn’t save the session in Keychain. Unlock it, then "
+                      @"sign out and in again.";
+  for (NSString* note in @[ @"", trouble ]) {
+    [panel showRecoveryKey:key
+                     title:@"Save your recovery key"
+                    detail:@"Keep this key somewhere safe. It can help you regain "
+                           @"access to your account."
+                      note:note];
+    Capture(panel, directory, note.length ? @"firstkeytrouble" : @"firstkey");
+  }
+  [panel showEmail];
+  assert(!field(@"key"));
 
   account(quiet);
-  option(@"New encryption key…");
+  option(@"New encryption key");
+  Capture(panel, directory, @"newencryptionkey");
   type(@[ @"test secret", strong, strong ]);
   press(@"primary");
   host.reply(@{});
@@ -463,7 +858,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   Capture(panel, directory, @"mustwait");
 
   account(quiet);
-  option(@"Erase account…");
+  option(@"Erase account");
   Capture(panel, directory, @"erase");
   type(@[ @"test secret" ]);
   press(@"primary");
@@ -500,7 +895,14 @@ static void Exercise(NSString* directory, BOOL lab) {
   // Earlier data
   [panel past:nil];
   host.reply(@{@"since" : @(([NSDate date].timeIntervalSince1970 - 86400) * 1000)});
+  // The same moment in every picture, then back to an hour ago.
+  NSDatePicker* picker = [panel valueForKey:@"moment"];
+  NSDate* hour = picker.dateValue;
+  picker.minDate = nil;
+  picker.dateValue =
+      [NSDate dateWithTimeIntervalSince1970:since.doubleValue / 1000];
   Capture(panel, directory, @"past");
+  picker.dateValue = hour;
   press(@"primary");
   long long moment = [host.request[@"moment"] longLongValue] / 1000;
   assert(llabs(moment - (long long)NSDate.date.timeIntervalSince1970 + 3600) < 90);
@@ -526,14 +928,14 @@ static void Exercise(NSString* directory, BOOL lab) {
     @"kinds" : @[ @"item" ]
   })]);
   host.reply(@{});
-  status(@"connecting", @"Connecting to sync…",
-         @"Tangent is connecting your profiles.");
-  status(@"locked", @"Your data is locked",
-         @"Unlock Keychain and restart Tangent.");
-  status(@"paused", @"Sync is paused",
-         @"Check your account and browser policy.");
-  status(@"active", @"Sync is active",
-         @"Your profiles are syncing on this Mac.");
+  status(@"connecting", @"Connecting…");
+  status(@"offline", @"Offline. Sync will retry automatically.");
+  status(@"kept", @"Some changes couldn’t be applied. Local data was kept.");
+  status(@"update", @"Update Tangent to resume syncing.");
+  status(@"remote", @"Signed out remotely. Sign in again.");
+  status(@"full", @"The account is full.");
+  status(@"attention", @"Sync needs attention.");
+  status(@"active", @"Connected");
   press(@"primary");
   assert(!host.stops);
   assert(panel.showingStatus);
@@ -547,7 +949,7 @@ static void Exercise(NSString* directory, BOOL lab) {
     return false;
   };
   auto leave = ^(NSDictionary* unsent) {
-    status(@"active", @"Sync is active", @"Connected");
+    status(@"active", @"Connected");
     option(@"Sign out of this Mac");
     assert(!panel.showingStatus);
     assert([host.request isEqual:@{@"op" : @"unsent"}]);
@@ -582,7 +984,7 @@ static void Exercise(NSString* directory, BOOL lab) {
     assert(!host.stops && !host.removals);
   }
   // Closed while it was still checking.
-  status(@"active", @"Sync is active", @"Connected");
+  status(@"active", @"Connected");
   option(@"Sign out of this Mac");
   void (^checked)(NSDictionary*) = host.reply;
   [panel showEmail];
@@ -600,7 +1002,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(!panel.defaultButtonCell.enabled);
   [panel cancelOperation:nil];
   assert(says(@"restarts and erases everything"));
-  status(@"notremoved", @"Tangent Sync",
+  status(@"notremoved",
          @"Couldn’t sign out, so nothing was removed from this Mac. Sync is "
          @"paused until you try again or restart Tangent.\n\nOffline.");
   option(@"Sign out of this Mac");
@@ -631,17 +1033,30 @@ static void Exercise(NSString* directory, BOOL lab) {
   [panel resignKeyWindow];
 }
 
+// account-sheet-test PAGES [PICTURES]
 int main(int argc, char** argv) {
   @autoreleasepool {
+    assert(argc > 1);
+    // The rest are defaults, such as -AppleLocale.
+    NSString* pictures =
+        argc > 2 && argv[2][0] != '-' ? @(argv[2]) : nil;
+    pages = [NSMutableArray array];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     for (NSString* appearance in
          @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
       NSApp.appearance = [NSAppearance appearanceNamed:appearance];
       [NSApp.appearance performAsCurrentDrawingAppearance:^{
-        Exercise(argc > 1 ? @(argv[1]) : nil, NO);
-        Exercise(argc > 1 ? @(argv[1]) : nil, YES);
+        Exercise(pictures, NO);
+        Exercise(pictures, YES);
       }];
     }
+    NSData* json = [NSJSONSerialization
+        dataWithJSONObject:pages
+                   options:NSJSONWritingPrettyPrinted |
+                           NSJSONWritingSortedKeys |
+                           NSJSONWritingWithoutEscapingSlashes
+                     error:nil];
+    assert([json writeToFile:@(argv[1]) atomically:YES]);
   }
 }

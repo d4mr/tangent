@@ -1,15 +1,16 @@
 //! The catalog `tangent://surfaces` shows beside its prompt cards: every
-//! state of the Tangent Account sheet (sign-in, recovery, sync status, the
-//! deletion review, devices and sign-out), and the window notices that can
-//! be drawn without a window of their own.
+//! state of the Tangent Account sheet (sign-in, recovery, the account, sync
+//! status, the deletion review, earlier data, devices and sign-out), and the
+//! window notices that can be drawn without a window of their own.
 //!
 //! The account sheet is AppKit's (`tangent_account_sheet_mac.inc`): AppKit
 //! lays it out and owns its text, fields and credentials. Its look is the
-//! Secant artwork `secant_account.rs` exports into that sheet. These
-//! previews draw that same exported artwork, cut as the sheet cuts it, and
-//! lay each state out with the sheet's own measures and copy. The copy is
-//! held to the native source by a test, so a state that changes there
-//! fails here until the preview follows.
+//! Secant artwork `secant_account.rs` exports into that sheet. The sheet's
+//! own test walks through it and writes down what stands where on every page
+//! (`account_pages.json`). These previews draw those pages from that same
+//! artwork, so they hold no copy or measure of their own.
+//! `scripts/test-account-sheet.sh` fails when the sheet has changed since,
+//! and its `--write` brings the pages here up to date.
 //!
 //! Nothing here can act. The sheets' fields are drawn wells that take no
 //! text, their answers only say what they would have asked, and the real
@@ -122,12 +123,16 @@ pub(crate) enum CatalogPage {
     SignIn,
     /// Resetting a password with the recovery key.
     Recovery,
+    /// The password, the email address, both keys and erasing the account.
+    Account,
     /// Signing out, and an account sheet with no sync behind it.
     SignedOut,
     /// The signed-in sheet's status lines.
     Status,
     /// Paused uploads, the deletion question and each way it ends.
     Deletions,
+    /// Bringing back what was deleted or changed.
+    Earlier,
     /// Signed-in devices and signing them out.
     Devices,
     /// The Autofill manager.
@@ -141,9 +146,11 @@ impl CatalogPage {
         match self {
             Self::SignIn => "Sign up and sign in",
             Self::Recovery => "Recovery",
+            Self::Account => "Account",
             Self::SignedOut => "Signed out and unavailable",
             Self::Status => "Status",
             Self::Deletions => "Deletion review",
+            Self::Earlier => "Earlier data",
             Self::Devices => "Devices",
             Self::Autofill => "Autofill",
             Self::Notices => "Window notices",
@@ -152,11 +159,13 @@ impl CatalogPage {
 
     pub(crate) fn note(self) -> &'static str {
         match self {
-            Self::SignIn => "The native Tangent Account sheet, drawn from its own artwork and copy. Fields take no text and nothing is sent.",
-            Self::Recovery => "Resetting a forgotten password with the recovery key saved at sign-up.",
+            Self::SignIn => "The native Tangent Account sheet, drawn from its own artwork, copy and layout. Fields take no text and nothing is sent.",
+            Self::Recovery => "The recovery key, shown once, and resetting a forgotten password with it.",
+            Self::Account => "Changing the password, the email address and both keys, and erasing the account.",
             Self::SignedOut => "Signing out of this Mac, and the sheet when sync is off or Keychain is locked.",
             Self::Status => "What the signed-in sheet says while sync runs, and when it needs attention.",
             Self::Deletions => "Uploads pause before deletions reach other devices. The review, and each way it ends.",
+            Self::Earlier => "Going back to a moment before something went missing or was changed.",
             Self::Devices => "Signed-in devices with their open tabs, and signing the others out.",
             Self::Autofill => "Try the manager with sample records. Unlock and reveal actions stay in this gallery.",
             Self::Notices => "Real chrome elements on a host of the gallery's own: their presses reach no window.",
@@ -168,7 +177,7 @@ impl CatalogPage {
         match self {
             Self::Autofill => AUTOFILL_CELLS.len(),
             Self::Notices => 1,
-            page => sheets().iter().filter(|sheet| sheet.page == page).count(),
+            page => SHOWN.iter().filter(|(shown, ..)| *shown == page).count(),
         }
     }
 }
@@ -181,10 +190,11 @@ pub(crate) fn section(cx: &mut Cx, page: CatalogPage, facts: &CatalogFacts, sand
         CatalogPage::Notices => (SHEET_W, vec![Cell { name: "Profile Rebind Notice".into(), height: NOTICE_H, element: rebind_cell(cx, facts, sandbox) }]),
         page => (
             SHEET_W,
-            sheets()
-                .into_iter()
-                .filter(|sheet| sheet.page == page)
-                .map(|sheet| Cell { name: sheet.name.to_string(), height: sheet.estimated_height(), element: sheet_element(&sheet, dark, say) })
+            SHOWN
+                .iter()
+                .filter(|(shown, ..)| *shown == page)
+                // Its heading and the room under it.
+                .filter_map(|(_, name, heading)| sheet(name).map(|sheet| Cell { name: heading.to_string(), height: sheet.height + 54.0, element: sheet_element(sheet, dark, say) }))
                 .collect(),
         ),
     };
@@ -193,15 +203,28 @@ pub(crate) fn section(cx: &mut Cx, page: CatalogPage, facts: &CatalogFacts, sand
 
 impl CatalogPage {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 8] = [Self::SignIn, Self::Recovery, Self::SignedOut, Self::Status, Self::Deletions, Self::Devices, Self::Autofill, Self::Notices];
+    pub(crate) const ALL: [Self; 10] = [
+        Self::SignIn,
+        Self::Recovery,
+        Self::Account,
+        Self::SignedOut,
+        Self::Status,
+        Self::Deletions,
+        Self::Earlier,
+        Self::Devices,
+        Self::Autofill,
+        Self::Notices,
+    ];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::SignIn => "catalog-sign-in",
             Self::Recovery => "catalog-recovery",
+            Self::Account => "catalog-account",
             Self::SignedOut => "catalog-signed-out",
             Self::Status => "catalog-status",
             Self::Deletions => "catalog-deletions",
+            Self::Earlier => "catalog-earlier",
             Self::Devices => "catalog-devices",
             Self::Autofill => "catalog-autofill",
             Self::Notices => "catalog-notices",
@@ -249,42 +272,31 @@ fn rebind_cell(cx: &mut Cx, facts: &CatalogFacts, sandbox: &Rc<Host>) -> El {
 
 /// The sheet's measures (`tangent_account_sheet_mac.inc`).
 const SHEET_W: f32 = 444.0;
-const INSET: f32 = 30.0;
-const COLUMN: f32 = SHEET_W - 2.0 * INSET;
+const CARD_INSET: f32 = 14.0;
+const ICON_SIZE: f32 = 18.0;
 const PANEL_H: f32 = 212.0;
 const ROW_H: f32 = 52.0;
 
 /// The artwork `secant_account.rs` exports and the sheet embeds: the panel,
-/// then 17 rows of controls, at twice the size.
+/// then 25 rows of controls, at twice the size.
 const ART_LIGHT: &[u8] = include_bytes!("../../../tangent-chromium/browser/sync/account-light.png");
 const ART_DARK: &[u8] = include_bytes!("../../../tangent-chromium/browser/sync/account-dark.png");
 
-/// Rows of the artwork, as `AccountPart` numbers them; a control's hover
-/// and pressed rows follow its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
-    Field = 0,
-    Focus = 1,
-    Primary = 2,
-    Danger = 5,
-    Back = 8,
-    Close = 11,
-    Remove = 14,
-}
-
-impl Part {
-    fn states(self) -> u32 {
-        if matches!(self, Part::Field | Part::Focus) { 1 } else { 3 }
-    }
-}
+/// Rows of the artwork that aren't buttons, as `AccountPart` numbers them.
+/// The pages name the others themselves; a button's hovered and pressed rows
+/// follow its own.
+const FIELD: u32 = 0;
+const FOCUS: u32 = 1;
+const CLOSE: u32 = 11;
+const CARD: u32 = 17;
+const LAPTOP: u32 = 21;
+const ICONS: u32 = 22;
+const ICONS_IN_ROW: u32 = 12;
+const ICON_CELL: f32 = 36.0;
 
 /// A cut piece's place: (dark, left, top, width, height), the measures as
 /// bits.
 type PieceKey = (bool, u32, u32, u32, u32);
-
-/// A sample device: its name, whether it is this Mac, and its tabs as
-/// (space, title, address).
-type SampleDevice = (&'static str, bool, &'static [(&'static str, &'static str, &'static str)]);
 
 thread_local! {
     static ART: RefCell<[Option<Bitmap>; 2]> = const { RefCell::new([None, None]) };
@@ -331,8 +343,9 @@ fn piece(dark: bool, left: f32, top: f32, width: f32, height: f32) -> Option<Bit
     })
 }
 
-/// A piece drawn over its box.
-fn art_layer(dark: bool, top: f32, width: f32, height: f32) -> Option<El> {
+/// A piece of one row of the artwork, over its whole box.
+fn art_layer(dark: bool, row: u32, width: f32, height: f32) -> Option<El> {
+    let top = PANEL_H + row as f32 * ROW_H + (ROW_H - height) / 2.0;
     piece(dark, (SHEET_W - width) / 2.0, top, width, height).map(|bitmap| image(&bitmap).inset(0.0).fit(Fit::Stretch).decorative())
 }
 
@@ -353,447 +366,358 @@ fn panel_art(dark: bool) -> El {
 
 /// An sRGB colour by appearance, as `AccountColor(light, dark)`.
 fn account_color(dark: bool, light: u32, on_dark: u32) -> Paint {
-    account_color_alpha(dark, light, on_dark, 255)
+    account_color_alpha(dark, light, on_dark, 1.0)
 }
 
-fn account_color_alpha(dark: bool, light: u32, on_dark: u32, alpha: u8) -> Paint {
+fn account_color_alpha(dark: bool, light: u32, on_dark: u32, alpha: f32) -> Paint {
     let rgb = if dark { on_dark } else { light };
-    Paint::rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha)
+    Paint::rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, (alpha * 255.0).round() as u8)
 }
 
-/// `NSColor.labelColor`.
-fn label_ink(dark: bool) -> Paint {
-    if dark { Paint::white(0.85) } else { Paint::black(0.85) }
-}
+const LINK: (u32, u32) = (0x484eac, 0xb8beff);
+const RED: (u32, u32) = (0xb12a37, 0xffaaaa);
+const INK: (u32, u32) = (0x222330, 0xf7f7fa);
 
-/// The sheet's muted text.
-fn muted_ink(dark: bool) -> Paint {
-    account_color(dark, 0x595b6c, 0xbfc1ce)
-}
+// --- The sheet's pages --------------------------------------------------------
 
-/// A control of the artwork, `width` × `height`, with its resting, hovered
-/// and pressed pieces, and its title over them as the sheet draws it.
-fn control(dark: bool, part: Part, width: f32, height: f32, label: &str, enabled: bool, say: &Say) -> El {
-    let row_top = |state: u32| PANEL_H + (part as u32 + state) as f32 * ROW_H + (ROW_H - height) / 2.0;
-    let opacity = if enabled { 1.0 } else { 0.6 };
-    let mut control = stack().size(width, height).children(art_layer(dark, row_top(0), width, height).map(|rest| rest.opacity(opacity)));
-    if enabled && part.states() == 3 {
-        control = control
-            .children(art_layer(dark, row_top(1), width, height).map(|hover| hover.opacity(0.0).hover(|s| s.opacity(1.0)).pressed(|s| s.opacity(0.0))))
-            .children(art_layer(dark, row_top(2), width, height).map(|pressed| pressed.opacity(0.0).pressed(|s| s.opacity(1.0))));
-    }
-    if part != Part::Close {
-        // Disabled titles keep three quarters of their ink.
-        let alpha = if enabled { 255 } else { 191 };
-        let (size, weight, ink) = match part {
-            Part::Back => (13.0, 500.0, account_color_alpha(dark, 0x484eac, 0xb8beff, alpha)),
-            Part::Danger => (14.0, 600.0, account_color_alpha(dark, 0xb12a37, 0xffaaaa, alpha)),
-            Part::Remove => (14.0, 600.0, account_color_alpha(dark, 0xffffff, 0xffffff, alpha)),
-            _ => (14.0, 600.0, account_color_alpha(dark, 0xffffff, 0x1a1b23, alpha)),
-        };
-        control = control.child(
-            row().inset(0.0).align(Align::Center).justify(Justify::Center).decorative().child(text(label.to_string()).font_size(size).weight(weight).ink(ink)),
-        );
-    }
-    if !enabled {
-        return control.role(Role::Button).label(label.to_string());
-    }
-    let say = say.clone();
-    let words = format!("Tangent Account · {label}");
-    control.role(Role::Button).label(label.to_string()).cursor(Cursor::Pointer).on_press(move |act| say(act, words.clone()))
-}
-
-/// A field's well with its placeholder: drawn, never editable.
-fn well(dark: bool, placeholder: &str, code: bool, focused: bool) -> El {
-    let part = if focused { Part::Focus } else { Part::Field };
-    let words = text(placeholder.to_string()).font_size(if code { 16.0 } else { 15.0 }).weight(if code { 500.0 } else { 400.0 }).ink(if dark {
-        Paint::white(0.3)
-    } else {
-        Paint::black(0.28)
-    });
-    let line = if code { row().justify(Justify::Center) } else { row().padding_sides([11.0, 0.0, 13.0, 0.0]) };
-    stack()
-        .size(COLUMN, 42.0)
-        .children(art_layer(dark, PANEL_H + part as u32 as f32 * ROW_H + (ROW_H - 42.0) / 2.0, COLUMN, 42.0))
-        .child(line.inset(0.0).align(Align::Center).decorative().child(words))
-}
-
-// --- The sheet's states ------------------------------------------------------------
-
-
-/// What the sheet stacks under its title, in its order.
-#[derive(Clone, Debug, PartialEq)]
-enum Block {
-    /// `-field:placeholder:secure:`: its name, then its well.
-    Field { name: &'static str, placeholder: &'static str, code: bool, focused: bool },
-    Gap(f32),
-    /// Small muted words, as the sign-in note.
-    Note(String),
-    /// A full-width answer under the text (40 points, then 10).
-    Button { label: &'static str, danger: bool },
-    /// `-warn:`: a red line with a warning sign.
-    Warn(&'static str),
-    /// The solid red answer of `-reviewRemoval:`, as large as the main one.
-    Remove(&'static str),
-    /// "Forgot password?" under the password field.
-    Forgot,
-    /// `-showList:`: the read-only list.
-    List(String),
-}
-
-/// One state of the sheet, as the sheet would show it.
-#[derive(Clone, Debug, PartialEq)]
+/// One page of the sheet, as its own test saw it (`Describe` in
+/// `scripts/account-sheet-test.mm`).
+#[derive(serde::Deserialize)]
 struct Sheet {
-    page: CatalogPage,
-    name: &'static str,
+    name: String,
     title: String,
-    detail: String,
-    /// The step in the corner; only a sheet with a field shows one.
-    progress: Option<String>,
-    body: Vec<Block>,
-    error: Option<&'static str>,
-    primary: &'static str,
-    primary_enabled: bool,
-    back: Option<&'static str>,
+    height: f32,
+    parts: Vec<Piece>,
 }
 
-impl Sheet {
-    fn new(page: CatalogPage, name: &'static str, title: impl Into<String>, detail: impl Into<String>) -> Self {
-        Sheet {
-            page,
-            name,
-            title: title.into(),
-            detail: detail.into(),
-            progress: None,
-            body: Vec::new(),
-            error: None,
-            primary: "Done",
-            primary_enabled: true,
-            back: None,
-        }
-    }
-
-    /// `-showMessage:detail:allowSignOut:`.
-    fn message(page: CatalogPage, name: &'static str, title: impl Into<String>, detail: impl Into<String>, signed_in: bool, deletions: bool) -> Self {
-        let mut sheet = Sheet::new(page, name, title, detail);
-        if signed_in {
-            if deletions {
-                sheet.body.push(Block::Button { label: "Review deletions…", danger: false });
-            }
-            sheet.body.push(Block::Button { label: "Passwords, payments and cookies…", danger: false });
-            sheet.body.push(Block::Button { label: "Devices and open tabs", danger: false });
-            sheet.body.push(Block::Button { label: "Sign out of this Mac", danger: true });
-        }
-        sheet
-    }
-
-    fn body(mut self, body: Vec<Block>) -> Self {
-        self.body = body;
-        self
-    }
-
-    fn finish(mut self, primary: &'static str, back: Option<&'static str>) -> Self {
-        self.primary = primary;
-        self.back = back;
-        self
-    }
-
-    fn busy(mut self) -> Self {
-        self.primary_enabled = false;
-        self
-    }
-
-    fn progress(mut self, progress: impl Into<String>) -> Self {
-        self.progress = Some(progress.into());
-        self
-    }
-
-    fn error(mut self, error: &'static str) -> Self {
-        self.error = Some(error);
-        self
-    }
-
-    fn has_field(&self) -> bool {
-        self.body.iter().any(|block| matches!(block, Block::Field { .. }))
-    }
-
-    /// About how tall the sheet stands, from its own arithmetic.
-    fn estimated_height(&self) -> f32 {
-        let lines = |words: &str, per_line: f32, line: f32| {
-            words.split('\n').map(|part| (part.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>() * line
-        };
-        let mut y = 104.0 + lines(&self.title, 26.0, 31.0) + 7.0 + lines(&self.detail, 50.0, 18.0) + 21.0;
-        for block in &self.body {
-            y += match block {
-                Block::Field { .. } => 16.0 + 7.0 + 42.0,
-                Block::Gap(gap) => *gap,
-                Block::Note(words) => lines(words, 56.0, 16.0),
-                Block::Button { .. } => 50.0,
-                Block::Warn(words) => lines(words, 44.0, 18.0) + 12.0,
-                Block::Remove(_) => 54.0,
-                Block::Forgot => 36.0,
-                Block::List(_) => 174.0,
-            };
-        }
-        if self.has_field() {
-            y += 26.0;
-        }
-        y += 44.0 + if self.back.is_some() { 8.0 + 30.0 + 17.0 } else { 28.0 };
-        // Its heading and the room under it.
-        y + 26.0 + 28.0
-    }
+/// One thing on a page or on a card.
+#[derive(serde::Deserialize)]
+struct Piece {
+    /// Left, top, width and height, from the page's or the card's corner.
+    at: [f32; 4],
+    #[serde(flatten)]
+    is: Is,
 }
 
-/// `%@` filled in order, as `stringWithFormat:` fills it.
-fn fill(template: &str, values: &[&str]) -> String {
-    let mut out = String::new();
-    let mut values = values.iter();
-    let mut parts = template.split("%@").peekable();
-    while let Some(part) = parts.next() {
-        out.push_str(part);
-        if parts.peek().is_some() {
-            out.push_str(values.next().copied().unwrap_or(""));
-        }
-    }
-    out
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Is {
+    Text {
+        words: String,
+        size: f32,
+        weight: f32,
+        /// RGBA in the light and the dark appearance.
+        ink: [u32; 2],
+        /// The height of a line, and how many there may be (0: any).
+        line: f32,
+        lines: u32,
+        mono: bool,
+        right: bool,
+    },
+    /// `right` is what stays free after its text.
+    Field { words: String, typed: String, on: bool, centred: bool, right: f32 },
+    /// Shows or hides what is in a field.
+    Eye { words: String, icon: u32, enabled: bool },
+    /// A button of the artwork: `art` is its first row there.
+    Button { words: String, art: u32, enabled: bool },
+    /// A whole row of a card.
+    Row { words: String, icon: u32, leaves: bool, leads_on: bool, enabled: bool },
+    /// A short link at the end of a field's name.
+    Aside { words: String, enabled: bool },
+    /// Shows or hides the tabs of one device.
+    Tabs { words: String, on: bool },
+    Check { words: String, size: f32, on: bool },
+    Date { words: String },
+    /// A list on a card, `content` tall, which scrolls when the card isn't.
+    Card { parts: Vec<Piece>, rules: Vec<f32>, content: f32 },
+    Icon { icon: u32 },
+    Laptop,
+    Warning,
 }
 
-/// A sample address: nobody's.
-const SAMPLE_EMAIL: &str = "demo@example.test";
-
-/// The deletion review's list, as `-reviewDeletions:` writes it.
-fn deletion_list(counts: &[(&str, u32, u32)]) -> String {
-    counts.iter().map(|(label, deleting, left)| format!("{}\n", fill("%@\n%@ to delete · %@ left\n", &[label, &deleting.to_string(), &left.to_string()]))).collect()
-}
-
-/// Kind labels the review shows (`-reviewDeletions:`'s `labels`).
-const DELETION_LABELS: [&str; 4] = ["Bookmarks, folders and saved tabs", "Spaces", "Addresses", "Dictionary words"];
-
-/// The devices list, as `-showDevices:` writes it: sample devices and tabs.
-fn device_list() -> String {
-    let devices: [SampleDevice; 2] = [
-        ("Studio Mac", true, &[("Home", "Example Docs", "https://example.com/docs"), ("Reading", "A long read", "https://example.org/article")]),
-        ("Travel Laptop", false, &[("Work", "Quarterly plan", "https://example.net/plan")]),
-    ];
-    let mut out = String::new();
-    for (name, current, tabs) in devices {
-        out.push_str(&format!("{name}{}\n", if current { " (this Mac)" } else { "" }));
-        for (space, title, url) in tabs {
-            out.push_str(&format!("  {space}  ·  {title}\n  {url}\n"));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// Every state the catalog shows, with sample values only.
-fn sheets() -> Vec<Sheet> {
-    use CatalogPage::{Deletions, Devices, Recovery, SignIn, SignedOut, Status};
-    let email_field = |focused| Block::Field { name: "Email address", placeholder: "you@example.com", code: false, focused };
-    let password = |focused| Block::Field { name: "Password", placeholder: "At least 15 characters", code: false, focused };
-    let confirm = Block::Field { name: "Confirm password", placeholder: "Enter it again", code: false, focused: false };
-    let account_password = |focused| Block::Field { name: "Password", placeholder: "Account password", code: false, focused };
-    let signup_detail = "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync.";
-    let signup_note = Block::Note("Your data is encrypted on this Mac. Keychain saves your session.".into());
-    let recovery_key = "SAMPLE-0000-0000-0000-0000-0000";
-    vec![
-        // Signing up and in.
-        Sheet::new(SignIn, "Sign Up · Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note.clone()])
-            .progress("1 of 3")
-            .finish("Create account", Some("Sign in instead")),
-        Sheet::new(SignIn, "Sign Up · Invalid Email", "Tangent Sync", signup_detail)
-            .body(vec![email_field(true), Block::Gap(12.0), Block::Button { label: "Sync cookies to stay signed in", danger: false }, signup_note])
-            .progress("1 of 3")
-            .error("Enter a valid email address.")
-            .finish("Create account", Some("Sign in instead")),
-        Sheet::new(SignIn, "Sign Up · Code", "Check your email", fill("We sent a code to %@. Enter it within the time shown in the email.", &[SAMPLE_EMAIL]))
-            .body(vec![Block::Field { name: "Sign-in code", placeholder: "6 digits", code: true, focused: true }])
-            .progress("2 of 3")
-            .finish("Continue", Some("Change email or resend")),
-        Sheet::new(SignIn, "Sign Up · Password", "Create a password", "Use at least 15 characters. You’ll also get a recovery key.")
-            .body(vec![password(true), Block::Gap(13.0), confirm.clone(), Block::Gap(14.0)])
-            .progress("3 of 3")
-            .error("The passwords don’t match. Try again.")
-            .finish("Turn on sync", Some("Back to code")),
-        Sheet::message(
-            SignIn,
-            "Recovery Key Shown Once",
-            "Save your recovery key",
-            fill("Keep this key somewhere safe. It can help you regain access to your account.\n\n%@\n\n%@", &[recovery_key, "Connecting…"]),
-            false,
-            false,
-        ),
-        Sheet::new(SignIn, "Sign In · Password", "Sign in", SAMPLE_EMAIL)
-            .body(vec![account_password(true), Block::Forgot])
-            .progress("2 of 3")
-            .finish("Sign in", Some("Back")),
-        // Recovery.
-        Sheet::new(Recovery, "Recovery · Key", "Use your recovery key", "Enter the key you saved when you created your account.")
-            .body(vec![Block::Field { name: "Recovery key", placeholder: "Recovery key", code: false, focused: true }])
-            .progress("Reset")
-            .finish("Continue", Some("Cancel reset")),
-        Sheet::new(Recovery, "Recovery · New Password", "Reset password", "Use at least 15 characters. Resetting signs out other devices.")
-            .body(vec![password(true), Block::Gap(13.0), confirm, Block::Gap(14.0)])
-            .progress("Reset")
-            .finish("Reset password", Some("Back to code")),
-        // Signing out, and no account at all.
-        Sheet::message(SignedOut, "Sign Out · Checking", "Sign out of this Mac?", "Checking for changes that haven’t been sent…", false, false),
-        Sheet::new(SignedOut, "Sign Out · Keep Or Remove", "Sign out of this Mac?", "Sync stops on this Mac. Keep the data that’s here, or remove it. Your account and other devices keep theirs.")
-            .body(vec![Block::Button { label: "Remove data from this Mac…", danger: true }])
-            .finish("Keep data on this Mac", Some("Cancel")),
-        Sheet::new(
-            SignedOut,
-            "Sign Out · Remove Everything",
-            "Permanently remove everything?",
-            "Every profile and space on this Mac is erased, with its passwords, cookies, history, bookmarks, tabs, extensions and settings.",
-        )
-        .body(vec![
-            Block::Warn("You can’t undo this."),
-            Block::Warn("Data that sync never sends is lost for good, such as what extensions and websites store on this Mac, your downloads list, history older than 90 days and cookies you left out of sync."),
-            Block::Warn("One change hasn’t been sent yet. It’s lost too."),
-            Block::Gap(4.0),
-            Block::Note("Your account, your other devices and the files in your Downloads folder stay as they are. Tangent restarts as if it were new.".into()),
-            Block::Gap(18.0),
-            Block::Remove("Permanently remove everything"),
-        ])
-        .finish("Cancel", None),
-        Sheet::new(SignedOut, "Sign Out · Removing", "Removing data from this Mac…", "Tangent signs out first, and removes nothing if that fails. Then it restarts and erases everything. If it’s interrupted, it goes on the next time Tangent opens.")
-            .finish("Removing…", None)
-            .busy(),
-        Sheet::message(SignedOut, "Sign Out · Done", "Tangent Sync", "Signed out. Your local data stays on this Mac.", false, false),
-        Sheet::message(SignedOut, "Unavailable", "Tangent Account", "Sync isn’t configured in this build. Your profiles, spaces and bookmarks stay on this Mac.", false, false),
-        Sheet::message(SignedOut, "Session Locked", "Tangent Sync", "Couldn’t read the session. Unlock Keychain and restart Tangent.", false, false),
-        // Signed in: status and recovery from trouble.
-        Sheet::message(Status, "Status · Connected", "Tangent Sync", "Connected", true, false),
-        Sheet::message(Status, "Status · Offline", "Tangent Sync", "Offline. Sync will retry automatically.", true, false),
-        Sheet::message(
-            Status,
-            "Status · Removed Elsewhere",
-            "Tangent Sync",
-            fill("“%@” was removed on another device. %@", &["Work", "Review its tabs and remove the space from the sidebar to continue."]),
-            true,
-            false,
-        ),
-        Sheet::message(Status, "Status · Kept Local Data", "Tangent Sync", "Some changes couldn’t be applied. Local data was kept.", true, false),
-        Sheet::message(Status, "Status · Update Needed", "Tangent Sync", "Update Tangent to resume syncing.", true, false),
-        Sheet::message(Status, "Status · Signed Out Remotely", "Tangent Sync", "Signed out remotely. Sign in again.", true, false),
-        // The deletion review (a2acea97): paused uploads, the question, and
-        // each way it ends.
-        Sheet::message(Deletions, "Deletions · Uploads Paused", "Tangent Sync", "Uploads paused. Review the changes before deleting data on other devices.", true, true),
-        Sheet::new(Deletions, "Deletions · Review", "Delete on all devices?", "These changes were made on this Mac. Uploads will stay paused if you decide later.")
-            .body(vec![
-                Block::List(deletion_list(&[(DELETION_LABELS[0], 2, 0), (DELETION_LABELS[1], 1, 3), (DELETION_LABELS[2], 4, 0), (DELETION_LABELS[3], 12, 0)])),
-                Block::Button { label: "Bring them back", danger: false },
-                Block::Button { label: "Delete on all devices", danger: true },
-            ])
-            .finish("Decide later", None),
-        Sheet::message(Deletions, "Deletions · Checking", "Tangent Sync", "Checking for newer changes…", false, false),
-        Sheet::message(Deletions, "Deletions · Confirmed", "Tangent Sync", "Confirmed. Sync will resume automatically.", false, false),
-        Sheet::message(Deletions, "Deletions · Restoring", "Tangent Sync", "Restoring the items on this Mac.", false, false),
-        Sheet::message(Deletions, "Deletions · Changed Meanwhile", "Tangent Sync", "The changes have been updated. Open Tangent Account again to review them.", false, false),
-        Sheet::message(Deletions, "Deletions · Stale Review", "Review needed", "Sync changed while you were reviewing. Open Tangent Account again to see the latest changes.", false, false),
-        // Devices.
-        Sheet::new(Devices, "Devices", "Devices", "Signed-in devices and their open tabs")
-            .body(vec![Block::List(device_list()), Block::Button { label: "Sign out other devices…", danger: false }]),
-        Sheet::message(Devices, "Devices · Checking", "Devices", "Checking signed-in devices…", false, false),
-        Sheet::new(Devices, "Devices · Sign Out Others", "Sign out other devices?", "Enter your password to keep only this Mac signed in. Local data on other devices will remain.")
-            .body(vec![account_password(true)])
-            .progress("")
-            .finish("Sign out other devices", Some("Cancel")),
-    ]
-}
-
-/// A sheet's name as a key: "Deletions · Review" is `deletions-review`.
-fn slug(name: &str) -> String {
-    name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
-}
-
-/// One state of the sheet, drawn as the sheet lays it out.
-fn sheet_element(sheet: &Sheet, dark: bool, say: &Say) -> El {
-    let text_at = |words: &str, size: f32, weight: f32, ink: Paint| {
-        row().padding_sides([INSET - 2.0, 0.0, INSET, 0.0]).child(text(words.to_string()).font_size(size).weight(weight).ink(ink).wrap().width(COLUMN))
-    };
-    let at_inset = |el: El| row().padding_sides([INSET, 0.0, 0.0, 0.0]).child(el);
-    let gap = |height: f32| el().height(height.max(0.0)).shrink(0.0);
-
-    let mut content = column()
-        .width(SHEET_W)
-        .padding_sides([0.0, 104.0, 0.0, 0.0])
-        .child(text_at(&sheet.title, 25.0, 600.0, label_ink(dark)))
-        .child(gap(7.0))
-        .child(text_at(&sheet.detail, 14.0, 400.0, muted_ink(dark)))
-        .child(gap(21.0));
-    for block in &sheet.body {
-        match block {
-            Block::Field { name, placeholder, code, focused } => {
-                content = content.child(text_at(name, 13.0, 500.0, label_ink(dark))).child(gap(7.0)).child(at_inset(well(dark, placeholder, *code, *focused).label(name.to_string())));
-            }
-            Block::Gap(height) => {
-                content = content.child(gap(*height));
-            }
-            Block::Note(words) => {
-                content = content.child(text_at(words, 13.0, 400.0, muted_ink(dark)));
-            }
-            Block::Button { label, danger } => {
-                let part = if *danger { Part::Danger } else { Part::Primary };
-                content = content.child(at_inset(control(dark, part, COLUMN, 40.0, label, true, say))).child(gap(10.0));
-            }
-            Block::Warn(words) => {
-                let red = account_color(dark, 0xb12a37, 0xffaaaa);
-                let sign = icon(&glyph(Glyph::TriangleAlert)).size(18.0, 18.0).ink(red).decorative();
-                let line = text(words.to_string()).font_size(14.0).weight(600.0).ink(red).wrap().width(COLUMN - 28.0);
-                content = content.child(at_inset(row().gap(8.0).child(sign).child(line))).child(gap(12.0));
-            }
-            Block::Remove(label) => {
-                let remove = control(dark, Part::Remove, COLUMN + 8.0, ROW_H, label, true, say);
-                content = content.child(stack().size(SHEET_W, 54.0).child(remove.left(INSET - 4.0).top(-4.0)));
-            }
-            Block::Forgot => {
-                content = content.child(gap(4.0)).child(at_inset(control(dark, Part::Back, COLUMN, 30.0, "Forgot password?", true, say))).child(gap(2.0));
-            }
-            Block::List(words) => {
-                // Scrolls, as the sheet's text view does.
-                let list = column()
-                    .size(COLUMN, 160.0)
-                    .scroll()
-                    .child(text(words.clone()).font_size(13.0).line_height(1.25).ink(account_color(dark, 0x26273c, 0xf1f1fd)).wrap().width(COLUMN));
-                content = content.child(at_inset(list)).child(gap(14.0));
-            }
-        }
-    }
-    if sheet.has_field() {
-        // The error line under the last field.
-        let error = text(sheet.error.unwrap_or("").to_string()).font_size(12.0).weight(500.0).ink(account_color(dark, 0xb12a37, 0xffabab));
-        content = content.child(gap(5.0)).child(row().height(18.0).padding_sides([INSET - 2.0, 0.0, 0.0, 0.0]).child(error)).child(gap(3.0));
-    }
-    // The answer stands 4 points above where it moves the flow, 52 tall,
-    // and the flow moves on 44 points.
-    let primary = control(dark, Part::Primary, COLUMN + 8.0, ROW_H, sheet.primary, sheet.primary_enabled, say);
-    content = content.child(stack().size(SHEET_W, 44.0).child(primary.left(INSET - 4.0).top(-4.0)));
-    content = match sheet.back {
-        Some(back) => content.child(gap(8.0)).child(at_inset(control(dark, Part::Back, COLUMN, 30.0, back, true, say))).child(gap(17.0)),
-        None => content.child(gap(28.0)),
-    };
-
-    // The corner: the app's name, the step, and the close button.
-    let name = text("Tangent").font_size(18.0).weight(600.0).letter_spacing(-0.55).ink(Paint::white(1.0)).left(INSET + 29.0).top(24.0).decorative();
-    let step = sheet.progress.as_ref().filter(|_| sheet.has_field()).map(|progress| {
-        row()
-            .left(SHEET_W - 119.0)
-            .top(26.0)
-            .size(59.0, 18.0)
-            .justify(Justify::End)
-            .decorative()
-            .child(text(progress.clone()).font_size(12.0).weight(600.0).ink(Paint::white(1.0)))
+/// Every page the sheet's test goes through, by name.
+fn recorded() -> &'static [Sheet] {
+    static PAGES: std::sync::LazyLock<Vec<Sheet>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("account_pages.json")).map_err(|error| log::error!("account pages: {error}")).unwrap_or_default()
     });
-    let close = control(dark, Part::Close, 30.0, 30.0, "Close", true, say).left(SHEET_W - 50.0).top(19.0);
+    &PAGES
+}
 
-    // A column: the content's flow sets the height, and the art and the
-    // corner, pinned, lie out of it.
-    column()
-        .key(format!("catalog-sheet-{}", slug(sheet.name)))
-        .width(SHEET_W)
+fn sheet(name: &str) -> Option<&'static Sheet> {
+    recorded().iter().find(|sheet| sheet.name == name)
+}
+
+/// The pages the gallery shows: where, the page's own name, and its heading.
+const SHOWN: [(CatalogPage, &str, &str); 58] = {
+    use CatalogPage::*;
+    [
+        (SignIn, "email", "Sign Up · Email"),
+        (SignIn, "invalid", "Sign Up · Invalid Email"),
+        (SignIn, "code", "Sign Up · Code"),
+        (SignIn, "expired", "Sign Up · Code Expired"),
+        (SignIn, "password", "Sign Up · Password"),
+        (SignIn, "shown", "Sign Up · Password Shown"),
+        (SignIn, "mismatch", "Sign Up · Passwords Differ"),
+        (SignIn, "signin", "Sign In · Password"),
+        (SignIn, "withoutpassword", "Sign In · Without The Password"),
+        (SignIn, "success", "Signed In"),
+        (Recovery, "firstkey", "Recovery Key Shown Once"),
+        (Recovery, "firstkeytrouble", "Recovery Key · Sync Stopped"),
+        (Recovery, "recoverycode", "Reset · Code"),
+        (Recovery, "recovery", "Reset · Recovery Key"),
+        (Account, "account", "Account"),
+        (Account, "accountpending", "Account · Email Change Waiting"),
+        (Account, "changepassword", "Change Password"),
+        (Account, "wrongpassword", "Change Password · Wrong Password"),
+        (Account, "changeemail", "Change Email"),
+        (Account, "proof", "Change Email · Code"),
+        (Account, "waits", "Change Email · Waiting"),
+        (Account, "newrecoverykey", "New Recovery Key"),
+        (Account, "newkey", "New Recovery Key · Shown Once"),
+        (Account, "newencryptionkey", "New Encryption Key"),
+        (Account, "mustwait", "Too Early For This Device"),
+        (Account, "erase", "Erase Account"),
+        (SignedOut, "signout", "Sign Out · Keep Or Remove"),
+        (SignedOut, "signoutunsent", "Sign Out · Changes Not Sent"),
+        (SignedOut, "signoutunknown", "Sign Out · Couldn’t Check"),
+        (SignedOut, "remove", "Sign Out · Remove Everything"),
+        (SignedOut, "removeunsent", "Sign Out · Remove Unsent Changes"),
+        (SignedOut, "removing", "Sign Out · Removing"),
+        (SignedOut, "notremoved", "Sign Out · Nothing Removed"),
+        (SignedOut, "signedout", "Sign Out · Done"),
+        (SignedOut, "unavailable", "Unavailable"),
+        (SignedOut, "locked", "Session Locked"),
+        (Status, "active", "Status · Connected"),
+        (Status, "connecting", "Status · Connecting"),
+        (Status, "offline", "Status · Offline"),
+        (Status, "kept", "Status · Kept Local Data"),
+        (Status, "update", "Status · Update Needed"),
+        (Status, "remote", "Status · Signed Out Remotely"),
+        (Status, "full", "Status · Account Full"),
+        (Status, "attention", "Status · Needs Attention"),
+        (Status, "choices", "Passwords, Payments And Cookies"),
+        (Deletions, "pending", "Deletions · Uploads Paused"),
+        (Deletions, "deletions", "Deletions · Review"),
+        (Deletions, "checking", "Deletions · Checking"),
+        (Deletions, "confirmed", "Deletions · Confirmed"),
+        (Deletions, "restoring", "Deletions · Restoring"),
+        (Deletions, "updated", "Deletions · Changed Meanwhile"),
+        (Deletions, "stale", "Deletions · Stale Review"),
+        (Earlier, "past", "Earlier Data · Moment"),
+        (Earlier, "found", "Earlier Data · What Changed"),
+        (Devices, "devices", "Devices"),
+        (Devices, "devicetabs", "Devices · Open Tabs"),
+        (Devices, "signoutother", "Devices · Sign Out One"),
+        (Devices, "signoutothers", "Devices · Sign Out All Others"),
+    ]
+};
+
+/// What a press on `words` says.
+fn said(control: El, words: &str, say: &Say) -> El {
+    let say = say.clone();
+    let heard = format!("Tangent Account · {words}");
+    control.role(Role::Button).label(words.to_string()).cursor(Cursor::Pointer).on_press(move |act| say(act, heard.clone()))
+}
+
+/// How far a pressed control shrinks: the smaller it is, the more it gives.
+fn give(width: f32) -> f32 {
+    if width > 200.0 { 0.985 } else { 0.95 }
+}
+
+/// What lies behind a row or an icon while it's hovered or pressed.
+fn wash(dark: bool, [_, _, width, height]: [f32; 4], [x, y]: [f32; 2], radius: f32) -> El {
+    let paint = move |alpha| account_color_alpha(dark, 0x252035, 0xffffff, alpha);
+    el().left(x)
+        .top(y)
+        .size(width - 2.0 * x, height - 2.0 * y)
+        .radius(radius)
+        .decorative()
+        .fill(paint(0.0))
+        .hover(move |s| s.fill(paint(0.05)))
+        .pressed(move |s| s.fill(paint(0.1)))
+        .animate_look(motion::SNAPPY)
+}
+
+/// A short link: underlined under the pointer, fainter under a press.
+fn link(words: &str, size: f32, width: f32, ink: Paint) -> El {
+    let line = ink.clone();
+    stack()
+        .decorative()
+        .pressed(|s| s.opacity(0.65))
+        .child(text(words.to_string()).font_size(size).weight(500.0).ink(ink).left(4.0).top(3.0))
+        .child(el().left(4.0).top(size + 4.5).size(width, 1.0).decorative().hover(move |s| s.fill(line.clone())))
+}
+
+/// The icon at `index` of the artwork, as `DrawAccountIcon` finds it.
+fn sheet_icon(dark: bool, index: u32) -> El {
+    let cells = ICON_CELL * ICONS_IN_ROW as f32;
+    let left = (SHEET_W - cells) / 2.0 + ((index % ICONS_IN_ROW) as f32 + 0.5) * ICON_CELL - ICON_SIZE / 2.0;
+    let top = PANEL_H + ((ICONS + index / ICONS_IN_ROW) as f32 + 0.5) * ROW_H - ICON_SIZE / 2.0;
+    stack().size(ICON_SIZE, ICON_SIZE).decorative().children(piece(dark, left, top, ICON_SIZE, ICON_SIZE).map(|bitmap| image(&bitmap).inset(0.0).decorative()))
+}
+
+/// A button of the artwork, with its resting, hovered and pressed pieces and
+/// its title over them.
+fn button(dark: bool, art: u32, [_, _, width, height]: [f32; 4], words: &str, enabled: bool, say: &Say) -> El {
+    let layer = |state| art_layer(dark, art + state, width, height);
+    let rest = layer(0).map(|rest| rest.opacity(if enabled { 1.0 } else { 0.6 }));
+    let mut button = stack().children(rest);
+    if enabled {
+        button = button
+            .children(layer(1).map(|hover| hover.opacity(0.0).hover(|s| s.opacity(1.0)).pressed(|s| s.opacity(0.0)).animate_look(motion::SNAPPY)))
+            .children(layer(2).map(|pressed| pressed.opacity(0.0).pressed(|s| s.opacity(1.0))))
+            .press_scale(give(width));
+    }
+    if art != CLOSE {
+        // Disabled titles keep three quarters of their ink.
+        let alpha = if enabled { 1.0 } else { 0.75 };
+        let (size, weight, (light, on_dark)) = match art {
+            5 => (14.0, 600.0, RED),
+            8 => (13.0, 500.0, LINK),
+            14 => (14.0, 600.0, (0xffffff, 0xffffff)),
+            18 => (12.5, 600.0, INK),
+            _ => (14.0, 600.0, (0xffffff, 0x1a1b23)),
+        };
+        let title = text(words.to_string()).font_size(size).weight(weight).ink(account_color_alpha(dark, light, on_dark, alpha));
+        button = button.child(row().inset(0.0).align(Align::Center).justify(Justify::Center).decorative().child(title));
+    }
+    if enabled { said(button, words, say) } else { button.role(Role::Button).label(words.to_string()) }
+}
+
+/// A small box with a check mark, as a system checkbox.
+fn check(dark: bool, words: &str, size: f32, on: bool) -> El {
+    let mark = icon(&glyph(Glyph::Check)).size(11.0, 11.0).ink(Paint::white(1.0)).decorative();
+    let blank = if dark { Paint::white(0.14) } else { Paint::black(0.1) };
+    let square = row()
+        .size(15.0, 15.0)
+        .radius(4.5)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .decorative()
+        .fill(if on { account_color(dark, 0x0088ff, 0x0091ff) } else { blank })
+        .children(on.then_some(mark));
+    let ink = if dark { Paint::white(0.85) } else { Paint::black(0.85) };
+    row().align(Align::Center).gap(6.0).child(square).child(text(words.to_string()).font_size(size).weight(if size > 13.0 { 500.0 } else { 400.0 }).ink(ink))
+}
+
+/// A card: its three slices of the artwork, its lines, and what is on it.
+fn card(dark: bool, [_, _, width, height]: [f32; 4], parts: &'static [Piece], rules: &[f32], content: f32, say: &Say) -> El {
+    let end = 22.0;
+    let slice = |top: f32, height: f32| {
+        piece(dark, (SHEET_W - width) / 2.0, PANEL_H + CARD as f32 * ROW_H + top, width, height).map(|bitmap| image(&bitmap).fit(Fit::Stretch).decorative())
+    };
+    let art = column()
+        .inset(0.0)
+        .decorative()
+        .pass_through()
+        .children(slice(0.0, end).map(|top| top.size(width, end)))
+        .children(slice(end, ROW_H - 2.0 * end).map(|middle| middle.width(width).grow()))
+        .children(slice(ROW_H - end, end).map(|foot| foot.size(width, end)));
+    let line = account_color_alpha(dark, 0x252035, 0xffffff, 0.1);
+    let rows = stack()
+        .size(width, content)
+        .shrink(0.0)
+        .children(rules.iter().map(|y| el().left(CARD_INSET).top(*y).size(width - 2.0 * CARD_INSET, 0.5).fill(line).decorative()))
+        .children(parts.iter().map(|part| place(dark, part, say)));
+    let list = column().inset(0.0).child(rows);
+    stack().child(art).child(if content > height { list.scroll() } else { list })
+}
+
+/// One thing of a page, where the sheet has it.
+fn place(dark: bool, part: &'static Piece, say: &Say) -> El {
+    let [left, top, width, height] = part.at;
+    let drawn = match &part.is {
+        Is::Text { words, size, weight, ink, line, lines, mono, right } => {
+            let rgba = ink[dark as usize];
+            let label = text(words.clone())
+                .font_size(*size)
+                .weight(*weight)
+                .line_height(line / size)
+                .font(if *mono { Font::Mono } else { Font::System })
+                .text_align(if *right { TextAlign::End } else { TextAlign::Start })
+                .ink(Paint::rgba8((rgba >> 24) as u8, (rgba >> 16) as u8, (rgba >> 8) as u8, rgba as u8));
+            let label = match lines {
+                0 => label.wrap(),
+                1 => label.truncate(),
+                lines => label.wrap().max_lines(*lines),
+            };
+            // AppKit keeps two points free on both sides of a label's words.
+            return label.left(left + 2.0).top(top).width(width - 4.0);
+        }
+        Is::Field { words, typed, on, centred, right } => {
+            let empty = typed.is_empty();
+            let ink = if empty { (0x7d7f8e, 0x8a8c99) } else { (0x000000, 0xffffff) };
+            let shown = text(if empty { words } else { typed }.clone()).font_size(15.0).ink(account_color(dark, ink.0, ink.1)).text_align(if *centred { TextAlign::Center } else { TextAlign::Start }).truncate().grow();
+            stack()
+                .children(art_layer(dark, if *on { FOCUS } else { FIELD }, width, height))
+                .child(row().inset(0.0).padding_sides([if *centred { *right } else { 13.0 }, 0.0, *right, 0.0]).align(Align::Center).child(shown))
+        }
+        Is::Eye { words, icon, enabled } => {
+            let mark = sheet_icon(dark, *icon).left((width - ICON_SIZE) / 2.0).top((height - ICON_SIZE) / 2.0);
+            let eye = stack();
+            if *enabled {
+                let mark = mark.opacity(0.75).hover(|s| s.opacity(1.0)).animate_look(motion::SNAPPY);
+                said(eye.child(wash(dark, part.at, [3.0, 3.0], 9.0)).child(mark).press_scale(give(width)), words, say)
+            } else {
+                eye.child(mark.opacity(0.4)).role(Role::Button).label(words.clone())
+            }
+        }
+        Is::Button { words, art, enabled } => button(dark, *art, part.at, words, *enabled, say),
+        Is::Row { words, icon: which, leaves, leads_on, enabled } => {
+            let (light, on_dark) = if *leaves { RED } else { INK };
+            let row = stack()
+                .children(enabled.then(|| wash(dark, part.at, [5.0, 4.0], 11.0)))
+                .child(sheet_icon(dark, *which).left(CARD_INSET).top((height - ICON_SIZE) / 2.0))
+                .child(
+                    row()
+                        .inset(0.0)
+                        .padding_sides([CARD_INSET + ICON_SIZE + 12.0, 0.0, 0.0, 0.0])
+                        .align(Align::Center)
+                        .decorative()
+                        .child(text(words.clone()).font_size(14.0).weight(500.0).ink(account_color(dark, light, on_dark))),
+                )
+                .children(leads_on.then(|| {
+                    let ink = account_color_alpha(dark, 0x626370, 0xb1b2bf, 0.8);
+                    icon(&glyph(Glyph::ChevronRight)).size(18.0, 18.0).left(width - CARD_INSET - 13.75).top(height / 2.0 - 9.0).ink(ink).decorative()
+                }))
+                .opacity(if *enabled { 1.0 } else { 0.5 });
+            if *enabled { said(row.press_scale(give(width)), words, say) } else { row.role(Role::Button).label(words.clone()) }
+        }
+        Is::Aside { words, enabled } => {
+            let shown = link(words, 13.0, width - 8.0, account_color_alpha(dark, LINK.0, LINK.1, if *enabled { 1.0 } else { 0.5 }));
+            let aside = stack().child(shown.inset(0.0));
+            if *enabled { said(aside.press_scale(give(width)), words, say) } else { aside.role(Role::Button).label(words.clone()) }
+        }
+        Is::Tabs { words, on } => {
+            let ink = account_color(dark, LINK.0, LINK.1);
+            let chevron = icon(&glyph(if *on { Glyph::ChevronDown } else { Glyph::ChevronRight })).size(12.0, 12.0).left(width - 14.5).top((height - 12.0) / 2.0 + 0.5).ink(ink).decorative();
+            said(stack().child(link(words, 12.0, width - 20.0, ink).inset(0.0).child(chevron)).press_scale(give(width)), words, say)
+        }
+        Is::Check { words, size, on } => check(dark, words, *size, *on),
+        Is::Date { words } => {
+            let ink = account_color(dark, INK.0, INK.1);
+            let arrow = |which| icon(&glyph(which)).size(11.0, 11.0).ink(ink).decorative();
+            let stepper = column().size(15.0, 22.0).radius(5.0).align(Align::Center).justify(Justify::Center).decorative().fill(if dark { Paint::white(0.12) } else { Paint::black(0.07) });
+            row()
+                .align(Align::Center)
+                .justify(Justify::End)
+                .gap(5.0)
+                .child(text(words.clone()).font_size(14.0).ink(ink))
+                .child(stepper.child(arrow(Glyph::ChevronUp)).child(arrow(Glyph::ChevronDown)))
+        }
+        Is::Card { parts, rules, content } => card(dark, part.at, parts, rules, *content, say),
+        Is::Icon { icon } => sheet_icon(dark, *icon),
+        Is::Laptop => stack().decorative().children(art_layer(dark, LAPTOP, width, height)),
+        Is::Warning => icon(&glyph(Glyph::TriangleAlert)).ink(account_color(dark, RED.0, RED.1)).decorative(),
+    };
+    drawn.left(left).top(top).size(width, height)
+}
+
+/// One page of the sheet, drawn as the sheet lays it out.
+fn sheet_element(sheet: &'static Sheet, dark: bool, say: &Say) -> El {
+    stack()
+        .key(format!("catalog-sheet-{}", sheet.name))
+        .size(SHEET_W, sheet.height)
         .role(Role::Group)
         .label(format!("{} preview", sheet.title))
         .shadow(Shadow::drop(6.0, 22.0).paint(Paint::black(if dark { 0.42 } else { 0.18 })))
@@ -801,10 +725,7 @@ fn sheet_element(sheet: &Sheet, dark: bool, say: &Say) -> El {
         .radius(super::secant_about::PANEL_RADIUS)
         .squircle()
         .child(panel_art(dark))
-        .child(content)
-        .child(name)
-        .children(step)
-        .child(close)
+        .children(sheet.parts.iter().map(|part| place(dark, part, say)))
 }
 
 #[cfg(test)]
@@ -889,7 +810,8 @@ mod tests {
                 return true;
             }
             let template = literal.replace("%ld", "%@");
-            if !template.contains("%@") {
+            // A format that is all values, like "%@ · %@", says nothing itself.
+            if !template.contains("%@") || template.replace("%@", "").trim().len() < 8 {
                 return false;
             }
             let parts: Vec<&str> = template.split("%@").collect();
@@ -908,81 +830,61 @@ mod tests {
         })
     }
 
-    /// A preview that drifts from the native sheet fails here: every word
-    /// it shows is the sheet's (or sample values filled into its formats).
-    #[test]
-    fn every_preview_shows_the_native_copy() {
-        let copy = native_copy();
-        assert!(copy.iter().any(|literal| literal.contains("Delete on all devices?")), "the parser reads the sheet: {:?}", &copy[..copy.len().min(8)]);
-        for sheet in sheets() {
-            let mut shown: Vec<String> = vec![sheet.title.clone(), sheet.primary.to_string()];
-            // The signed-in address is the person's own, not copy.
-            if sheet.detail != SAMPLE_EMAIL {
-                shown.push(sheet.detail.clone());
-            }
-            shown.extend(sheet.back.map(str::to_string));
-            shown.extend(sheet.error.map(str::to_string));
-            shown.extend(sheet.progress.clone().filter(|progress| !progress.is_empty()));
-            for block in &sheet.body {
-                match block {
-                    Block::Field { name, placeholder, .. } => shown.extend([name.to_string(), placeholder.to_string()]),
-                    Block::Note(words) => shown.push(words.clone()),
-                    Block::Button { label, .. } | Block::Warn(label) | Block::Remove(label) => shown.push(label.to_string()),
-                    Block::Forgot => shown.push("Forgot password?".into()),
-                    Block::Gap(_) | Block::List(_) => {}
-                }
-            }
-            for words in shown {
-                assert!(native(&copy, &words), "{}: {words:?} is not in the native sheet", sheet.name);
-            }
-        }
-        for label in DELETION_LABELS.iter().chain([&"%@\n%@ to delete · %@ left\n\n", &"  %@  ·  %@\n  %@\n", &" (this Mac)"]) {
-            assert!(copy.iter().any(|literal| literal == label), "{label:?} is not in the native sheet");
-        }
-    }
+    /// Pages that only differ in what the pointer does, in sample values, or
+    /// in a build for the local lab.
+    const LEFT_OUT: [&str; 9] = ["hover", "pressed", "devicesmany", "devicesone", "signoutone", "removeone", "removeunknown", "lab", "labcode"];
 
-    /// The drift check catches a drifted preview.
+    /// The sheet's pages are read whole, and each is shown once or left out on
+    /// purpose: a new page fails here until somebody decides.
     #[test]
-    fn the_copy_check_fails_on_drift() {
-        let copy = native_copy();
-        assert!(native(&copy, "Delete on all devices?"));
-        assert!(native(&copy, &fill("We sent a code to %@. Enter it within the time shown in the email.", &[SAMPLE_EMAIL])));
-        assert!(!native(&copy, "Delete everywhere?"));
-        assert!(!native(&copy, "We sent a code to demo@example.test. Enter it soon."));
-    }
-
-    /// Every sheet is on a page, and each page's count is what it builds.
-    #[test]
-    fn every_page_counts_what_it_shows() {
+    fn every_page_is_shown_or_left_out() {
+        let mut decided: Vec<&str> = SHOWN.iter().map(|(_, name, _)| *name).chain(LEFT_OUT).collect();
+        let mut pages: Vec<&str> = recorded().iter().map(|sheet| sheet.name.as_str()).collect();
+        decided.sort_unstable();
+        pages.sort_unstable();
+        assert_eq!(decided, pages);
         let total: usize = CatalogPage::ALL.into_iter().filter(|page| !matches!(page, CatalogPage::Autofill | CatalogPage::Notices)).map(CatalogPage::count).sum();
-        assert_eq!(total, sheets().len());
+        assert_eq!(total, SHOWN.len());
         assert!(CatalogPage::ALL.into_iter().all(|page| page.count() > 0), "no empty page");
-        assert_eq!(CatalogPage::Deletions.count(), sheets().iter().filter(|sheet| sheet.name.starts_with("Deletions")).count());
     }
 
-    /// Every state the deletion review can reach is shown.
+    /// The words under a title of `-showMessage:`.
+    fn detail(name: &str) -> &'static str {
+        let words = |part: &'static Piece| match &part.is {
+            Is::Text { words, .. } => Some(words.as_str()),
+            _ => None,
+        };
+        sheet(name).unwrap().parts.iter().filter_map(words).nth(1).unwrap()
+    }
+
+    /// The sheet's test speaks for the coordinator and the engine. What it has
+    /// the sheet show has to be what they say.
     #[test]
-    fn the_deletion_review_is_covered() {
-        let names: Vec<&str> = sheets().iter().map(|sheet| sheet.name).collect();
-        for name in ["Deletions · Uploads Paused", "Deletions · Review", "Deletions · Checking", "Deletions · Confirmed", "Deletions · Changed Meanwhile", "Deletions · Stale Review"] {
-            assert!(names.contains(&name), "no {name:?}");
+    fn the_messages_are_the_real_ones() {
+        let copy = native_copy();
+        let elsewhere = ["signout", "signoutunsent", "signoutunknown", "remove", "removeunsent", "removing", "choices", "deletions"];
+        let messages = SHOWN.iter().filter(|(page, name, _)| matches!(page, CatalogPage::SignedOut | CatalogPage::Status | CatalogPage::Deletions) && !elsewhere.contains(name));
+        // The coordinator puts the reason after an outcome that ends a paragraph.
+        let said = |words: &str| native(&copy, words) || copy.iter().any(|outcome| outcome.ends_with("\n\n") && words.starts_with(outcome.as_str()));
+        for (_, name, _) in messages.chain(&[(CatalogPage::Recovery, "firstkey", "")]) {
+            assert!(said(detail(name)), "{name}: {:?} is nowhere in the app", detail(name));
         }
-        let paused = sheets().into_iter().find(|sheet| sheet.name == "Deletions · Uploads Paused").unwrap();
-        assert_eq!(paused.body.first(), Some(&Block::Button { label: "Review deletions…", danger: false }));
+        assert!(!said("Connected at last") && !said("Couldn’t sign out, so nothing was lost.\n\nOffline."));
     }
 
     /// The artwork is the sheet's: 444 points wide, a 212-point panel and
-    /// 17 rows of controls at twice the size, cut where the sheet cuts it.
+    /// 25 rows of controls at twice the size, cut where the sheet cuts it.
     #[test]
     fn the_artwork_is_the_sheets() {
         for dark in [false, true] {
             let art = art(dark).expect("the art decodes");
-            assert_eq!((art.width(), art.height()), (888, 2 * (PANEL_H as u32 + 17 * ROW_H as u32)));
-            let primary = piece(dark, INSET - 4.0, PANEL_H + 2.0 * ROW_H, COLUMN + 8.0, ROW_H).expect("a primary piece");
-            assert_eq!((primary.width(), primary.height()), (2 * (COLUMN as u32 + 8), 2 * ROW_H as u32));
+            assert_eq!((art.width(), art.height()), (888, 2 * (PANEL_H as u32 + 25 * ROW_H as u32)));
+            let cut = || piece(dark, 26.0, PANEL_H + 2.0 * ROW_H, 392.0, ROW_H).expect("a primary piece");
+            let primary = cut();
+            assert_eq!((primary.width(), primary.height()), (784, 2 * ROW_H as u32));
             assert!(primary.pixels().iter().skip(3).step_by(4).any(|alpha| *alpha > 0), "the button is drawn");
             // A piece is cut once and kept.
-            assert_eq!(piece(dark, INSET - 4.0, PANEL_H + 2.0 * ROW_H, COLUMN + 8.0, ROW_H).unwrap().id(), primary.id());
+            assert_eq!(cut().id(), primary.id());
         }
     }
 
@@ -1007,11 +909,10 @@ mod tests {
         for dark in [false, true] {
             let (ui, _, _) = catalog_ui(dark);
             assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
-            for sheet in sheets() {
-                let key = format!("catalog-sheet-{}", slug(sheet.name));
+            for (_, name, _) in SHOWN {
+                let key = format!("catalog-sheet-{name}");
                 let [_, _, width, height] = ui.rect_of_key(&key).unwrap_or_else(|| panic!("no {key}"));
-                assert_eq!(width, SHEET_W, "{}", sheet.name);
-                assert!(height > 200.0, "{}: {height}", sheet.name);
+                assert_eq!([width, height], [SHEET_W, sheet(name).unwrap().height], "{name}");
             }
         }
     }
@@ -1021,14 +922,14 @@ mod tests {
     #[test]
     fn presses_reach_no_window() {
         let (mut ui, sandbox, said) = catalog_ui(false);
-        for label in ["Delete on all devices", "Review deletions…", "Sign out other devices…"] {
+        for label in ["Delete on all devices", "Review deletions", "Devices and open tabs"] {
             let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no {label:?}"));
             ui.input(Input::PointerMove { x, y });
             ui.input(Input::PointerDown { x, y });
             ui.input(Input::PointerUp { x, y });
             ui.settle(SHEET_W, 40_000.0, 1.0 / 60.0, 30);
         }
-        assert_eq!(said.borrow().as_slice(), ["Tangent Account · Delete on all devices", "Tangent Account · Review deletions…", "Tangent Account · Sign out other devices…"]);
+        assert_eq!(said.borrow().as_slice(), ["Tangent Account · Delete on all devices", "Tangent Account · Review deletions", "Tangent Account · Devices and open tabs"]);
         let (x, y) = ui.find_label(REBIND_SAMPLE).expect("the notice");
         ui.input(Input::PointerMove { x, y });
         ui.input(Input::PointerDown { x, y });
@@ -1048,14 +949,13 @@ mod tests {
     fn catalog_pngs() {
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
         for dark in [false, true] {
-            for sheet in sheets() {
+            for (_, name, _) in SHOWN {
                 let say: Say = Rc::new(|_, _| {});
-                let view = sheet.clone();
+                let view = sheet(name).unwrap();
                 let spec = PALETTES[0].spec(if dark { Appearance::Dark } else { Appearance::Light });
-                let mut ui = Ui::new(spec, move |_| column().padding(24.0).child(sheet_element(&view, dark, &say)));
-                let window = (SHEET_W + 48.0, sheet.estimated_height() + 48.0);
+                let mut ui = Ui::new(spec, move |_| column().padding(24.0).child(sheet_element(view, dark, &say)));
+                let window = (SHEET_W + 48.0, view.height + 48.0);
                 ui.frame_at(window.0, window.1, 10.0);
-                let name = slug(sheet.name);
                 super::super::secant_about::tests::snapshot(&mut gpu, &ui, window, &format!("account-{name}-{}", if dark { "dark" } else { "light" }));
             }
         }

@@ -43,6 +43,34 @@ pub fn publish(
     Ok(())
 }
 
+/// A device is established this long after it first signed in (section 6.1).
+pub const ESTABLISHED: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The computer's name, as the server takes it: 1 to 100 characters, none of
+/// them invisible or private.
+pub fn name(computer: &str) -> String {
+    let hidden = |c: &char| {
+        c.is_control()
+            || matches!(*c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}'
+                | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..)
+    };
+    let mut name = String::new();
+    let mut units = 0;
+    for c in computer.chars().filter(|c| !hidden(c)) {
+        // The server counts as JavaScript does.
+        units += c.len_utf16();
+        if units > 100 {
+            break;
+        }
+        name.push(c);
+    }
+    match name.trim() {
+        "" => "Tangent on Mac".into(),
+        name => name.into(),
+    }
+}
+
 // Read the current account records on demand, not on every browser tick.
 pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error> {
     for profile in engine.list("profile", "")? {
@@ -80,4 +108,22 @@ pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error
     }
     engine.applied(&engine.arrived(&["device"], "")?)?;
     Ok(json!({"devices":devices}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_name_is_one_the_server_takes() {
+        assert_eq!(name(" Ada’s MacBook Pro \n"), "Ada’s MacBook Pro");
+        // The joined emoji falls apart, and Apple's logo is a private character.
+        assert_eq!(name("\u{f8ff} 👩\u{200d}💻 आदा"), "👩💻 आदा");
+        for empty in ["", " \t", "\u{200b}\u{202e}"] {
+            assert_eq!(name(empty), "Tangent on Mac");
+        }
+        for long in ["x".repeat(300), "🙂".repeat(300)] {
+            assert_eq!(name(&long).encode_utf16().count(), 100);
+        }
+    }
 }

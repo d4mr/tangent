@@ -2,6 +2,7 @@
 #import "tangent/browser/sync/tangent_account_mac.h"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
 
 #include <algorithm>
@@ -149,6 +150,11 @@ bool Forget(NSDictionary* key) {
   SecItemDelete((__bridge CFDictionaryRef)key);
   NSData* left = nil;
   return Read(key, &left) == errSecItemNotFound;
+}
+
+// How the person knows this Mac, for the list of devices and the emails.
+NSString* ComputerName() {
+  return NSHost.currentHost.localizedName ?: @"";
 }
 
 }  // namespace
@@ -668,14 +674,13 @@ class AccountNetworkObserver final
 
 - (void)showStatus {
   if (_recovery) {
-    [self.sheet
-         showMessage:@"Save your recovery key"
-              detail:[NSString
-                         stringWithFormat:
-                             @"Keep this key somewhere safe. It can help you "
-                             @"regain access to your account.\n\n%@\n\n%@",
-                             _recovery, _status ?: @""]
-        allowSignOut:NO];
+    // This page doesn't follow the status. It only says what stopped sync.
+    const bool stopped = _phase == Phase::kIdle || _phase == Phase::kPaused;
+    [self.sheet showRecoveryKey:_recovery
+                          title:@"Save your recovery key"
+                         detail:@"Keep this key somewhere safe. It can help "
+                                @"you regain access to your account."
+                           note:stopped ? _status : nil];
     if (self.sheet)
       _recovery = nil;
   } else if (_phase == Phase::kRemoving) {
@@ -706,7 +711,7 @@ class AccountNetworkObserver final
   dispatch_async(_queue, ^{
     NSDictionary* record = ReadAccount(self->_key);
     if (record && !record[@"device"])
-      record = Request(@{@"op" : @"device"});
+      record = Request(@{@"op" : @"device", @"name" : ComputerName()});
     const bool removing = tangent::data_removal::Read([self folder]) ==
                           tangent::data_removal::Request::kConfirmed;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -840,7 +845,12 @@ class AccountNetworkObserver final
     NSMutableDictionary* request = [proofs mutableCopy];
     request[@"op"] = operation;
     request[@"email"] = email;
-    request[@"device"] = previous[@"device"];
+    // Under the name this Mac has now.
+    request[@"device"] = Request(@{
+      @"op" : @"device",
+      @"name" : ComputerName(),
+      @"device" : previous[@"device"] ?: NSNull.null
+    })[@"device"];
     NSDictionary* result = Request(request);
     NSDictionary* session = result[@"session"];
     NSString* error = AccountError(result);
