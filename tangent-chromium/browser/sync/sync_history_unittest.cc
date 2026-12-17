@@ -616,6 +616,62 @@ TEST_F(HistoryConnection, ClearWhileAnIncomingBatchIsHeld) {
   EXPECT_TRUE(Read().visits.empty());
 }
 
+class HeldHistory : public HistoryConnection,
+                    public testing::WithParamInterface<std::pair<bool, bool>> {};
+
+TEST_P(HeldHistory, RemovalBeatsAnIncomingBatch) {
+  const auto [url, range] = GetParam();
+  const auto outside = at - base::Hours(2);
+  const auto other = at + base::Seconds(1);
+  Visit(outside);
+  Visit(at);
+  Visit(other, kOther);
+  Sync();
+  SwitchMac();
+  Sync(PREFERENCES);
+  Start();
+  base::RunLoop loop;
+  observed->pause_reply = SyncChannel::Reply::kUpdates;
+  observed->reached = loop.QuitClosure();
+  loop.Run();
+  ASSERT_TRUE(observed->paused);
+  if (range) {
+    std::set<GURL> urls;
+    if (url)
+      urls.insert(GURL(kPage));
+    backend->ExpireHistoryBetween(urls, std::nullopt, at - base::Minutes(1),
+                                  at + base::Minutes(1), true);
+  } else {
+    backend->DeleteURL(GURL(kPage));
+  }
+  EXPECT_EQ(Pending(), 1);
+  std::move(observed->paused).Run();
+  Wait();
+  std::set<base::Time> expected, unrelated;
+  if (range)
+    expected.insert(outside);
+  if (url)
+    unrelated.insert(other);
+  EXPECT_EQ(Times(), expected);
+  EXPECT_EQ(Times(kOther), unrelated);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scope,
+    HeldHistory,
+    testing::Values(std::pair(true, false), std::pair(false, true),
+                    std::pair(true, true)));
+
+TEST_F(HistoryConnection, IgnoreInvalidUrlsInAnOtherwiseValidRemoval) {
+  Sync(PREFERENCES);
+  Stop();
+  backend->DeleteURLs({GURL(), GURL(kPage)});
+  EXPECT_FALSE(recorder->change_processor()->GetError());
+  EXPECT_EQ(Pending(), 1);
+  backend->DeleteURL(GURL(kOther));
+  EXPECT_EQ(Pending(), 2);
+}
+
 class HistoryStop : public HistoryConnection,
                     public testing::WithParamInterface<Cut> {
  protected:
