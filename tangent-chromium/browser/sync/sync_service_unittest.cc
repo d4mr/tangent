@@ -8,7 +8,7 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
@@ -1326,11 +1326,22 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   // event first, followed by any Ready reply on the same task runner. Count
   // only WorkFinished, never an unrelated Arrived from a network step.
   using Event = base::RepeatingCallback<void(bool)>;
-  auto work = base::MakeRefCounted<base::RefCountedData<bool>>(false);
+  struct Inbox {
+    void EventStarted(bool finished) { work = finished; }
+    void Receive(Reply reply, int64_t marker, SyncChannel::Batch batch) {
+      if (reply != Reply::kReady) {
+        future.SetValue(reply, marker, std::move(batch));
+      } else if (work) {
+        ++signals;
+      }
+    }
+    bool work = false;
+    size_t signals = 0;
+    base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
+    base::WeakPtrFactory<Inbox> weak{this};
+  } inbox;
   auto* observer = new Event(base::BindPostTaskToCurrentDefault(
-      base::BindLambdaForTesting([work](bool finished) {
-        work->data = finished;
-      })));
+      base::BindRepeating(&Inbox::EventStarted, inbox.weak.GetWeakPtr())));
   std::unique_ptr<WorkWatch, decltype(&sync_test_drop_watch)> watch(
       sync_test_watch_work(
           account.get(), reinterpret_cast<uintptr_t>(observer),
@@ -1339,36 +1350,27 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
           },
           [](uintptr_t address) { delete reinterpret_cast<Event*>(address); }),
       sync_test_drop_watch);
-  size_t signals = 0;
-  base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
   auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
                                      syncer::PREFERENCES, 1);
-  ASSERT_TRUE(channel->Listen(base::BindLambdaForTesting(
-      [&](Reply reply, int64_t marker, SyncChannel::Batch batch) {
-        if (reply == Reply::kReady) {
-          if (work->data)
-            ++signals;
-          return;
-        }
-        future.SetValue(reply, marker, std::move(batch));
-      })));
+  ASSERT_TRUE(channel->Listen(
+      base::BindRepeating(&Inbox::Receive, inbox.weak.GetWeakPtr())));
   ASSERT_TRUE(channel->Send(Request::kStart, -1, {}));
-  EXPECT_EQ(std::get<0>(future.Take()), Reply::kFirst);
+  EXPECT_EQ(std::get<0>(inbox.future.Take()), Reply::kFirst);
   ASSERT_TRUE(channel->Send(Request::kUpdates, 0, {}));
-  auto [reply, marker, batch] = future.Take();
+  auto [reply, marker, batch] = inbox.future.Take();
   ASSERT_EQ(reply, Reply::kUpdates);
   ASSERT_TRUE(batch.empty());
   // Barrier on the Rust worker, then drain initial notifications. Measure
   // only signals after the settings stream has run out of eligible rows.
   ASSERT_EQ(sync_test_count(account.get(), kSearch), 1u);
   task_environment.RunUntilIdle();
-  const size_t before = signals;
+  const size_t before = inbox.signals;
   Sync();
   ASSERT_FALSE(Find("site").empty());
   task_environment.RunUntilIdle();
-  ASSERT_GT(signals, before);
+  ASSERT_GT(inbox.signals, before);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
-  auto [next, number, updates] = future.Take();
+  auto [next, number, updates] = inbox.future.Take();
   ASSERT_EQ(next, Reply::kUpdates);
   ASSERT_EQ(updates.size(), 1u);
   sync_pb::SyncEntity entity;
