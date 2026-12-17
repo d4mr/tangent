@@ -8,6 +8,8 @@
 #   sync/check.sh against <commit>   mixes that version with this one, and updates one to the other
 #   sync/check.sh against            the same for every version listed in sync/versions
 #
+# With release builds ready and JOBS=8, the daily check takes about two minutes
+# and 3,000 browser histories take about four.
 # JOBS=1..8 sets the worker budget. START_SEED repeats a range.
 # FOR=90 sync/check.sh browsers runs for 90 seconds. Explicit RUNS uses a fixed count.
 # SEED=123 RUNS=1 sync/check.sh browsers replays one browser history.
@@ -166,6 +168,6 @@ case "${1:-quick}" in
       for commit in $listed; do against "$commit"; done
     fi
     ;;
-  *) sed -n '2,13p' check.sh; exit 2 ;;
+  *) sed -n '2,15p' check.sh; exit 2 ;;
 esac
 say "All good"
