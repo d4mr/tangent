@@ -23,6 +23,7 @@ namespace {
 
 bool Regular(const ProfileAttributesEntry& entry) {
   return !entry.IsOmitted() && !entry.IsEphemeral() &&
+         !entry.IsSigninRequired() &&
          base::Uuid::ParseLowercase(entry.GetPath().BaseName().value())
              .is_valid();
 }
@@ -286,7 +287,8 @@ bool ProfileRecorder::Authorize(std::string id, uint64_t request) const {
   return std::ranges::contains(ids, id) &&
          std::ranges::any_of(ids,
                              [&](const auto& other) {
-                               return other != id && !PendingDeletion(other);
+                               return other != id && !PendingDeletion(other) &&
+                                      host_->Allowed(other);
                              }) &&
          gate_->Ready(id);
 }
@@ -308,8 +310,7 @@ void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
   auto* entry = Find(id);
   if (!entry && !fields)
     return Finish(id);
-  if (!host_->Allowed(id) ||
-      (entry && (!Regular(*entry) || entry->IsSigninRequired())))
+  if (!host_->Allowed(id) || (entry && !Regular(*entry)))
     return;
   auto ids = Visible();
   if (!fields) {

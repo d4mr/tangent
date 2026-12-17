@@ -393,9 +393,28 @@ void SpaceRecorder::Apply(const std::string& id, const Fields* fields) {
     host_->Rebind(id, seed->profile_key.value(), request, std::move(done));
     return;
   }
-  auto* orders = Metadata().FindDict("orders");
-  auto* order = fields->FindString("order");
-  std::string position = order && ValidOrder(*order) ? *order : "8";
+  // Older senders omit theme and position. A rename from one must leave
+  // the local appearance and neighbours intact.
+  if (row != rows.end() && !fields->FindDict("theme")) {
+    seed->theme_colors = row->theme_colors;
+    seed->theme_appearance = row->theme_appearance;
+    seed->theme_grain = row->theme_grain;
+    seed->theme_translucency = row->theme_translucency;
+  }
+  const auto* orders = Metadata().FindDict("orders");
+  const auto* order = fields->FindString("order");
+  std::string position;
+  if (order && ValidOrder(*order)) {
+    position = *order;
+  } else if (row != rows.end()) {
+    position = *orders->FindString(id);
+  } else {
+    auto ids = Ids(current);
+    ids.push_back(id);
+    auto dict = Metadata().Clone();
+    Arrange(dict, ids);
+    position = *dict.FindDict("orders")->FindString(id);
+  }
   std::optional<SpaceId> before;
   for (const auto& other : rows) {
     const auto& key = other.id.value();
