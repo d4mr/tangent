@@ -1632,6 +1632,8 @@ fn a_default_engine_can_come_before_its_engine() {
         s.restart();
         s.give();
         s.turn_to(Type::SearchEngines, OTHERS);
+        s.give();
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, Type::Preferences).unwrap(), "still no engine, so no new setting after {had:?}");
         s.arrive(START + 3, Some(wiki()));
         s.give();
         s.turn_to(Type::Preferences, DEFAULT);
