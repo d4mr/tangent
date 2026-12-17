@@ -28,6 +28,7 @@
 #include "components/sync/model/forwarding_data_type_controller_delegate.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -304,6 +305,20 @@ class Store {
   std::unique_ptr<SyncConnection> connection;
   raw_ptr<Observed> observed = nullptr;
 };
+
+}  // namespace
+
+class MoveStore : public Store {
+ public:
+  using Store::Store;
+
+  std::unique_ptr<TangentSavedTabBridge> Bridge() {
+    return std::unique_ptr<TangentSavedTabBridge>(
+        new TangentSavedTabBridge(model.get(), profile_id));
+  }
+};
+
+namespace {
 
 class Bookmarks : public testing::Test {
  protected:
@@ -968,6 +983,45 @@ TEST_F(Bookmarks, LocallyBoundIncomingTabSurvivesRename) {
   EXPECT_EQ(tab, bind.id);
   EXPECT_EQ(local->parent(), r.favorites());
   EXPECT_EQ(r.Row(local).sequence_number(), 0);
+}
+
+TEST_F(Bookmarks, ReturnToProfileWithOldFolderAfterRestart) {
+  MoveStore home(File("home"), account.get(), kProfile, spaces);
+  MoveStore work(File("work"), account.get(), kSecond, spaces);
+  auto source = home.Bridge();
+  auto target = work.Bridge();
+  workspace::WorkspaceState state;
+  const auto id = base::Uuid::ParseLowercase(kSpace);
+  const auto row = home.model->AddFolder(home.Ensure(false), 0, u"old")->uuid();
+  const auto kept = home.model->AddFolder(home.Ensure(true), 0, u"keep")->uuid();
+  ASSERT_TRUE(source->CopySpaceFolderTo(*target, id, state));
+  // Work saved the copy and the catalog committed. Home's last file still
+  // contains the original. Reopen it with the same encryption key.
+  source.reset();
+  home.model.reset();
+  tasks.RunUntilIdle();
+  home.Open();
+  source = home.Bridge();
+  ASSERT_TRUE(home.Find(row));
+  ASSERT_TRUE(work.Find(row));
+  work.model->SetTitle(work.Find(row), u"current", kEdit);
+
+  EXPECT_FALSE(target->CopySpaceFolderTo(*source, id, state));
+  ASSERT_EQ(state.AddSpaceForTesting(workspace::SpaceId(kSpace),
+                                     workspace::ProfileKey(kSecond)),
+            workspace::Status::kOk);
+  EXPECT_FALSE(source->CopySpaceFolderTo(*target, id, state));
+  ASSERT_TRUE(target->CanCopySpaceFolderTo(*source, id, state));
+  ASSERT_TRUE(home.Find(row));
+  EXPECT_EQ(home.Find(row)->GetTitle(), u"old");
+  ASSERT_TRUE(target->CopySpaceFolderTo(*source, id, state));
+  ASSERT_TRUE(home.Find(row));
+  EXPECT_EQ(home.Find(row)->GetTitle(), u"current");
+  EXPECT_EQ(home.Find(row)->parent(), home.space());
+  ASSERT_TRUE(home.Find(kept));
+  EXPECT_EQ(home.Find(kept)->parent(), home.favorites());
+  ASSERT_TRUE(work.Find(row));
+  EXPECT_EQ(work.Find(row)->GetTitle(), u"current");
 }
 
 TEST_F(Bookmarks, MoveBlocksBothProfilesUntilFinished) {
