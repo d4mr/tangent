@@ -4,6 +4,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
@@ -30,6 +31,7 @@
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/test/fake_test_cert_verifier_params_factory.h"
 #include "services/network/test/test_utils.h"
+#include "tangent/browser/sync/observed_channel.h"
 #include "tangent/browser/sync/sync_test_support.h"
 
 namespace tangent::sync_test {
@@ -419,6 +421,62 @@ TEST_F(TangentSyncCookies, NewFactInvalidatesTheFullRead) {
   a.TransferTo(b);
   EXPECT_EQ(b.All().size(), 1u);
 }
+
+// Take a real replacement off the public channel. Interrupt the owner
+// between network writes, or after the final write before sending done.
+class CookieCut : public TangentSyncCookies,
+                  public testing::WithParamInterface<bool> {};
+
+TEST_P(CookieCut, ReplacementResumesBeforePublishing) {
+  SignIn();
+  b.recorder.reset();
+  int before = a.reports;
+  a.recorder->Used(GURL("https://example.test/login"));
+  a.Set("token=grace; HttpOnly; Secure; Max-Age=600");
+  a.Set("ticket=second; Secure; Max-Age=600");
+  a.recorder->PolicyChanged();
+  a.Wait(before);
+  sync_test_flush(a.account.get());
+  sync_test_flush(b.account.get());
+  {
+    const auto* api = observed::tangent_observed_api();
+    base::test::TestFuture<std::string> result;
+    std::unique_ptr<observed::Handle, void (*)(observed::Handle*)> handle(
+        api->open(sync_test_port(b.account.get()), kProfile,
+                  sizeof(kProfile) - 1,
+                  observed::Post(result.GetRepeatingCallback())),
+        api->release);
+    ASSERT_TRUE(handle);
+    constexpr std::string_view request = R"({"blocked":[]})";
+    ASSERT_TRUE(api->submit(handle.get(), request.data(), request.size()));
+    auto reply = base::JSONReader::ReadDict(result.Get(), base::JSON_PARSE_RFC);
+    ASSERT_TRUE(reply);
+    const auto* changes = reply->FindList("changes");
+    ASSERT_TRUE(changes) << *reply;
+    ASSERT_EQ(changes->size(), 1u);
+    const auto& change = changes->front().GetDict();
+    ASSERT_EQ(change.FindBool("clear"), true);
+    ASSERT_EQ(change.FindList("set")->size(), 2u);
+    b.Set("token=grace; HttpOnly; Secure; Max-Age=600");
+    if (GetParam())
+      b.Set("ticket=second; Secure; Max-Age=600");
+  }
+  b.Restart();
+  auto restored = b.All();
+  ASSERT_EQ(restored.size(), 2u);
+  for (const auto& cookie : restored)
+    EXPECT_EQ(cookie.Value(), cookie.Name() == "token" ? "grace" : "second");
+  before = b.reports;
+  b.Set("ticket=third; Secure; Max-Age=600");
+  b.Wait(before);
+  b.TransferTo(a);
+  auto there = a.All();
+  ASSERT_EQ(there.size(), 2u);
+  for (const auto& cookie : there)
+    EXPECT_EQ(cookie.Value(), cookie.Name() == "token" ? "grace" : "third");
+}
+
+INSTANTIATE_TEST_SUITE_P(TangentSyncCookies, CookieCut, testing::Bool());
 
 TEST_F(TangentSyncCookies, HttpPartitionAndExclusion) {
   int before = a.reports;

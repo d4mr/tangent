@@ -2,12 +2,14 @@
 #include "tangent/browser/sync/tab_reporter.h"
 
 #include "base/files/scoped_temp_dir.h"
+#include "base/path_service.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "content/public/browser/favicon_status.h"
@@ -44,7 +46,8 @@ class TangentSyncTabs : private sync_test::ProfileTestProcess,
   }
   content::BrowserTaskEnvironment tasks;
   content::RenderViewHostTestEnabler renderer;
-  TestingProfile profile;
+  TestingProfile profile{base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+                             .AppendASCII(sync_test::kProfile)};
   const tabs::TabModel::PreventFeatureInitializationForTesting prevent;
   TestTabStripModelDelegate delegate;
   TabStripModel strip{&delegate, &profile};
@@ -103,7 +106,7 @@ TEST_F(TangentSyncTabs, OnlyAJoinedSpaceReachesTheAccount) {
   tasks.RunUntilIdle();
   ASSERT_EQ(reports.size(), 1u);
   auto request = reports.front().Clone();
-  request.Set("profile", sync_test::kProfile);
+  ASSERT_EQ(*request.FindString("profile"), sync_test::kProfile);
   for (bool joined : {false, true}) {
     if (joined)
       sync_test_space(account.get(), space, false);
