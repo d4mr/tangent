@@ -4,11 +4,13 @@
 
 #include <optional>
 
+#include "base/apple/bundle_locations.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
 #include "base/test/scoped_path_override.h"
 #include "chrome/browser/chrome_content_browser_client.h"
+#include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/scoped_chrome_extensions_client.h"
@@ -35,9 +37,10 @@ class ProfileTestProcess {
     CHECK(dir_.CreateUniqueTempDir());
     data_.emplace(chrome::DIR_TEST_DATA, dir_.GetPath());
     user_.emplace(chrome::DIR_USER_DATA, dir_.GetPath());
-    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+    base::apple::SetOverrideFrameworkBundlePath(
         base::PathService::CheckedGet(base::DIR_EXE)
-            .AppendASCII("components_tests_resources.pak"));
+            .Append(chrome::kFrameworkName));
+    ChromeUnitTestSuite::InitializeResourceBundle();
     content::SetContentClient(&client_);
     extensions_.emplace();
     browser_.emplace();
@@ -51,6 +54,7 @@ class ProfileTestProcess {
     extensions_.reset();
     content::SetContentClient(nullptr);
     ui::ResourceBundle::CleanupSharedInstance();
+    base::apple::SetOverrideFrameworkBundlePath({});
   }
 
  private:

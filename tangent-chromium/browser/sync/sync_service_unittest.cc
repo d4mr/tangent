@@ -17,7 +17,6 @@
 #include "base/test/scoped_path_override.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/test_future.h"
-#include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
 #include "chrome/browser/extensions/extension_service.h"
@@ -27,11 +26,7 @@
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_constants.h"
-#include "chrome/common/chrome_content_client.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/common/scoped_chrome_extensions_client.h"
-#include "chrome/test/base/chrome_unit_test_suite.h"
-#include "chrome/test/base/testing_browser_process.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -52,7 +47,6 @@
 #include "components/value_store/value_store_factory_impl.h"
 #include "components/webdata/common/web_database_service.h"
 #include "content/browser/host_zoom_map_impl.h"
-#include "content/public/common/content_client.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
@@ -70,6 +64,7 @@
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_urls.h"
 #include "tangent/browser/sync/preference_recorder.h"
+#include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -1284,60 +1279,13 @@ INSTANTIATE_TEST_SUITE_P(Services,
                                          Cut::kBeforeGive,
                                          Cut::kAfterGive));
 
-// Match Chrome's unit-test bootstrap just for the tests which build a Profile.
-// The other sync fixtures supply their own resources and content clients.
-class ExtensionTestProcess {
- public:
-  class Client final : public ChromeContentBrowserClient {
-    void OnNetworkServiceCreated(network::mojom::NetworkService*) override {}
-  };
-
-  ExtensionTestProcess() {
-    static const bool registered = [] {
-      ChromeUnitTestSuite::InitializeProviders();
-      return true;
-    }();
-    CHECK(registered);
-    CHECK(dir_.CreateUniqueTempDir());
-    data_.emplace(chrome::DIR_TEST_DATA, dir_.GetPath());
-    user_.emplace(chrome::DIR_USER_DATA, dir_.GetPath());
-    base::apple::SetOverrideFrameworkBundlePath(
-        base::PathService::CheckedGet(base::DIR_EXE)
-            .Append(chrome::kFrameworkName));
-    ChromeUnitTestSuite::InitializeResourceBundle();
-    content::SetContentClient(&client_);
-    extensions_.emplace();
-    browser_.emplace();
-    previous_ = content::SetBrowserClientForTesting(&*browser_);
-    TestingBrowserProcess::CreateInstance();
-  }
-  ~ExtensionTestProcess() {
-    TestingBrowserProcess::TearDownAndDeleteInstance();
-    content::SetBrowserClientForTesting(previous_);
-    browser_.reset();
-    extensions_.reset();
-    content::SetContentClient(nullptr);
-    ui::ResourceBundle::CleanupSharedInstance();
-    base::apple::SetOverrideFrameworkBundlePath({});
-  }
-
- private:
-  base::ScopedTempDir dir_;
-  std::optional<base::ScopedPathOverride> data_;
-  std::optional<base::ScopedPathOverride> user_;
-  ChromeContentClient client_;
-  std::optional<extensions::ScopedChromeExtensionsClient> extensions_;
-  std::optional<Client> browser_;
-  raw_ptr<content::ContentBrowserClient> previous_ = nullptr;
-};
-
 constexpr char kOther[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 constexpr char kInstalled[] = "extension";
 constexpr char kRemovals[] = "tangent.extension_removals";
 constexpr char kInstall[] =
     R"({"store":"chrome","version":"2.0","enabled":true,"sites":"click"})";
 
-class ServiceExtensions : private ExtensionTestProcess,
+class ServiceExtensions : private ProfileTestProcess,
                           public extensions::ExtensionServiceTestBase {
  protected:
   using Extension = extensions::Extension;
