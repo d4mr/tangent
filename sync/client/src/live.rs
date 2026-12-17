@@ -185,6 +185,10 @@ impl Port {
         self.send(Message::Work(when, Box::new(work)))
     }
 
+    pub fn wake(&self) -> bool {
+        self.send(Message::Wake)
+    }
+
     pub fn watch(&self, listener: Weak<Listener>) -> bool {
         self.send(Message::Watch(listener))
     }
@@ -201,11 +205,18 @@ pub struct Live {
 
 impl Live {
     pub fn start(engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
+        let live = Self::paused(engine, host, pace);
+        live.wake();
+        live
+    }
+
+    /// The coordinator must own the stop handle before a persisted upload can start.
+    pub fn paused(engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
         let net = Net { host: host.clone(), gate: gate.clone() };
         let device = Running {
-            engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: Some(Instant::now()), not_before: None, failures: 0,
+            engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: None, not_before: None, failures: 0,
             signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || device.run()).expect("a thread");
@@ -233,7 +244,7 @@ impl Live {
 
     /// The computer woke up, or the network changed.
     pub fn wake(&self) {
-        self.port.send(Message::Wake);
+        self.port.wake();
     }
 
     /// Finishes all work handed over so far and tries to send it, for at most `patience`. What couldn't be sent is sent next time. After that

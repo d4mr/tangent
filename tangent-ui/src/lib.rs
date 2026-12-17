@@ -3455,6 +3455,22 @@ pub extern "C" fn tangent_gpui_account_service() -> u8 {
 
 static ACCOUNT: std::sync::Mutex<Option<tangent_sync_browser::Browser>> = std::sync::Mutex::new(None);
 
+/// This library owns both the engine and its processor subscriptions.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_sync_api() -> *const c_void {
+    std::ptr::from_ref(&tangent_sync_browser::CONNECTION_API).cast()
+}
+
+/// Called by the account queue after a paused start. The coordinator owns
+/// this incarnation until it closes and releases the port through sync_api.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_sync_port() -> *mut c_void {
+    ffi_guard("sync_port", std::ptr::null_mut, || {
+        ACCOUNT.lock().ok().and_then(|a| a.as_ref()?.port())
+            .map_or(std::ptr::null_mut(), |port| Box::into_raw(Box::new(port)).cast())
+    })
+}
+
 /// Private account coordinator, on the same serial queue as sync_request.
 ///
 /// # Safety

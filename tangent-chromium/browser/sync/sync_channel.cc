@@ -2,6 +2,8 @@
 
 #include "tangent/browser/sync/sync_connection.h"
 
+#include <optional>
+
 #include "base/containers/span.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
@@ -23,21 +25,26 @@ struct Sink {
   void (*send)(void*, SyncChannel::Reply, int64_t, const Bytes*, size_t);
   void (*release)(void*);
 };
-extern "C" {
-Handle* tangent_sync_open(const SyncPort*, Bytes, uint32_t, Sink);
-bool tangent_sync_submit(Handle*,
-                         SyncChannel::Request,
-                         int64_t,
-                         const Bytes*,
-                         size_t);
-bool tangent_sync_active(const Handle*);
-void tangent_sync_release(Handle*);
+struct Api {
+  Handle* (*open)(const SyncPort*, Bytes, uint32_t, Sink);
+  bool (*submit)(Handle*, SyncChannel::Request, int64_t, const Bytes*, size_t);
+  bool (*active)(const Handle*);
+  void (*release)(Handle*);
+  void (*stop)(const SyncPort*);
+  bool (*wake)(const SyncPort*);
+  void (*drop_port)(SyncPort*);
+};
+
+extern "C" const void* tangent_sync_api();
+
+const Api& Functions() {
+  return *static_cast<const Api*>(tangent_sync_api());
 }
 
 class RustChannel final : public SyncChannel {
  public:
   RustChannel(const SyncPort& port, std::string profile, syncer::DataType type)
-      : port_(port),
+      : port_(std::in_place, port),
         profile_(std::move(profile)),
         field_(syncer::GetSpecificsFieldNumberFromDataType(type)) {}
 
@@ -54,13 +61,14 @@ class RustChannel final : public SyncChannel {
           static_cast<Receive*>(context)->Run(reply, number, std::move(batch));
         },
         [](void* context) { delete static_cast<Receive*>(context); }};
-    handle_.reset(tangent_sync_open(
-        &port_.get(), {profile_.data(), profile_.size()}, field_, sink));
+    handle_.reset(Functions().open(
+        &port_->get(), {profile_.data(), profile_.size()}, field_, sink));
+    port_.reset();
     return !!handle_;
   }
 
   bool Active() const override {
-    return handle_ && tangent_sync_active(handle_.get());
+    return handle_ && Functions().active(handle_.get());
   }
 
   bool Send(Request request, int64_t marker, const Batch& data) override {
@@ -68,19 +76,31 @@ class RustChannel final : public SyncChannel {
     for (const auto& item : data) {
       slices.push_back({item.data(), item.size()});
     }
-    return tangent_sync_submit(handle_.get(), request, marker, slices.data(),
+    return Functions().submit(handle_.get(), request, marker, slices.data(),
                                slices.size());
   }
 
  private:
-  const raw_ref<const SyncPort> port_;
+  std::optional<raw_ref<const SyncPort>> port_;
   const std::string profile_;
   const uint32_t field_;
-  std::unique_ptr<Handle, decltype(&tangent_sync_release)> handle_{
-      nullptr, tangent_sync_release};
+  std::unique_ptr<Handle, void (*)(Handle*)> handle_{
+      nullptr, Functions().release};
 };
 
 }  // namespace
+
+extern "C" void tangent_sync_stop(const SyncPort* port) {
+  Functions().stop(port);
+}
+
+bool WakeSyncPort(const SyncPort* port) {
+  return Functions().wake(port);
+}
+
+void DropSyncPort(SyncPort* port) {
+  Functions().drop_port(port);
+}
 
 std::unique_ptr<SyncChannel> SyncChannel::Create(const SyncPort& port,
                                                  std::string profile,

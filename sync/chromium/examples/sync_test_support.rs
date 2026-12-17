@@ -242,6 +242,11 @@ unsafe extern "C" fn sync_test_record(test: &Fixture, second: bool, kind: *const
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn tangent_sync_api() -> *const tangent_sync_chromium::connection::Api {
+    &tangent_sync_chromium::connection::API
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_device(test: &Fixture, output: *mut u8, capacity: usize) -> usize {
     let id = test.session.device.id.text();
     if id.len() <= capacity {

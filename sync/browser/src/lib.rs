@@ -25,6 +25,8 @@ use tangent_sync::account::{Who, check_new_password};
 use tangent_sync::live::{Pace, State, When};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Question, Session};
 
+pub use tangent_sync_chromium::connection::API as CONNECTION_API;
+
 pub const SERVICE: &str = "https://sync.tangent.place";
 /// For tests, in builds that aren't released: a server on this computer, and
 /// the one for trying out what is released next.
@@ -270,7 +272,11 @@ impl Browser {
                 }
                 let mut engine = Engine::open(db, session, choice)?;
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
-                let live = Live::start(engine, network.clone(), Pace::default());
+                let live = if input["paused"] == true {
+                    Live::paused(engine, network.clone(), Pace::default())
+                } else {
+                    Live::start(engine, network.clone(), Pace::default())
+                };
                 self.running = Some(Running {
                     network,
                     live,

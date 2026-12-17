@@ -18,6 +18,8 @@ namespace tangent {
 
 struct SyncPort;
 extern "C" void tangent_sync_stop(const SyncPort* port);
+bool WakeSyncPort(const SyncPort* port);
+void DropSyncPort(SyncPort* port);
 
 // One ordered stream. Batches are serialized SyncEntity messages. Commit
 // replies contain the client tag hashes deferred by the bridge.

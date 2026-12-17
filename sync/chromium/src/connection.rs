@@ -153,8 +153,7 @@ pub struct Connection {
 /// # Safety
 /// Borrow a live port and profile for this call. Transfer one thread-safe sink,
 /// including on failure. Its send callback must copy all data before returning.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, sink: Sink) -> *mut Connection {
+unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, sink: Sink) -> *mut Connection {
     let (Some(kind), Ok(profile)) = (Type::from_number(field), String::from_utf8(unsafe { profile.copy() })) else {
         return std::ptr::null_mut();
     };
@@ -175,8 +174,7 @@ pub unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u
 
 /// # Safety
 /// Borrow the active handle and count slices of serialized SyncEntity for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marker: i64, data: *const Bytes, count: usize) -> bool {
+unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marker: i64, data: *const Bytes, count: usize) -> bool {
     let request = match op {
         0 => Request::Start((marker >= 0).then_some(marker)),
         1 if count > 0 => {
@@ -203,19 +201,42 @@ pub unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, m
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn tangent_sync_active(connection: &Connection) -> bool {
+extern "C" fn tangent_sync_active(connection: &Connection) -> bool {
     connection.port.is_open()
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn tangent_sync_stop(port: &Port) {
+extern "C" fn tangent_sync_stop(port: &Port) {
     port.close();
 }
 
 /// # Safety
 /// Transfer the handle returned by open, once, after the last call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_sync_release(connection: *mut Connection) {
+unsafe extern "C" fn tangent_sync_release(connection: *mut Connection) {
     drop(unsafe { Box::from_raw(connection) });
 }
+
+/// Function addresses travel with the library that owns the account. The app
+/// resolves one entry point at load time. Native tests link the fixture directly.
+#[repr(C)]
+pub struct Api {
+    open: unsafe extern "C" fn(&Port, Bytes, u32, Sink) -> *mut Connection,
+    submit: unsafe extern "C" fn(&Connection, u32, i64, *const Bytes, usize) -> bool,
+    active: extern "C" fn(&Connection) -> bool,
+    release: unsafe extern "C" fn(*mut Connection),
+    stop: extern "C" fn(&Port),
+    wake: extern "C" fn(&Port) -> bool,
+    drop_port: unsafe extern "C" fn(*mut Port),
+}
+
+extern "C" fn wake(port: &Port) -> bool {
+    port.wake()
+}
+
+unsafe extern "C" fn drop_port(port: *mut Port) {
+    drop(unsafe { Box::from_raw(port) });
+}
+
+pub static API: Api = Api {
+    open: tangent_sync_open, submit: tangent_sync_submit, active: tangent_sync_active,
+    release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port,
+};

@@ -1311,6 +1311,10 @@ typedef struct {
  * Install each: strip its key from every other main-menu item, then give it
  * to the menu's own item for `command` or, failing that, a new item. */
 uint8_t tangent_gpui_account_service(void);
+/* One library owns the function table and the engine. Transfer the port
+ * on the serial account queue after a paused start. */
+const void* tangent_gpui_sync_api(void);
+void* tangent_gpui_sync_port(void);
 /* Serial account queue only. Both buffers are borrowed through the call.
  * No reply means an invalid request or unavailable service. */
 void tangent_gpui_sync_request(const uint8_t* input, size_t length,
@@ -1607,6 +1611,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_begin_saved_tab_rename) \
   X(window_open_palette) \
   X(window_close_palette) \
+  X(sync_api) \
+  X(sync_port) \
   X(sync_models) \
   X(sync_request) \
   X(account_service) \

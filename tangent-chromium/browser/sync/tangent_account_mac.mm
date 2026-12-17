@@ -103,6 +103,10 @@
 
 #include "tangent/browser/sync/tangent_account_sheet_mac.inc"
 
+extern "C" const void* tangent_sync_api() {
+  return tangent::gpui_bridge_internal::g_api.sync_api();
+}
+
 namespace {
 bool Text(id value) {
   return [value isKindOfClass:NSString.class] && [value length] > 0;
