@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_secant_text_input_mac.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -11,6 +12,7 @@
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "ui/base/ime/composition_text.h"
+#include "ui/base/ime/text_edit_commands.h"
 #include "ui/base/ime/text_input_flags.h"
 #include "ui/base/ime/text_input_mode.h"
 #include "ui/base/ime/text_input_type.h"
@@ -38,6 +40,66 @@ constexpr uint32_t kNoLocation = std::numeric_limits<uint32_t>::max();
 
 void* Window(uintptr_t handle) {
   return reinterpret_cast<void*>(handle);
+}
+
+// `tangent_gpui_window_handle_key`'s modifiers.
+constexpr uint32_t kControl = 1;
+constexpr uint32_t kOption = 2;
+constexpr uint32_t kShift = 4;
+constexpr uint32_t kCommand = 8;
+
+// The Mac keys that make a Secant field do what a command says. Commands that
+// aren't here come with an event that already has them.
+struct Keystroke {
+  ui::TextEditCommand command;
+  const char* key;
+  uint32_t modifiers;
+};
+
+using enum ui::TextEditCommand;
+constexpr Keystroke kKeystrokes[] = {
+    {DELETE_WORD_BACKWARD, "backspace", kOption},
+    {DELETE_WORD_FORWARD, "delete", kOption},
+    {DELETE_TO_BEGINNING_OF_LINE, "backspace", kCommand},
+    {DELETE_TO_BEGINNING_OF_PARAGRAPH, "backspace", kCommand},
+    {DELETE_TO_END_OF_LINE, "delete", kCommand},
+    {DELETE_TO_END_OF_PARAGRAPH, "k", kControl},
+    {YANK, "y", kControl},
+    {MOVE_BACKWARD, "left", 0},
+    {MOVE_BACKWARD_AND_MODIFY_SELECTION, "left", kShift},
+    {MOVE_FORWARD, "right", 0},
+    {MOVE_FORWARD_AND_MODIFY_SELECTION, "right", kShift},
+    {MOVE_WORD_BACKWARD, "left", kOption},
+    {MOVE_WORD_BACKWARD_AND_MODIFY_SELECTION, "left", kOption | kShift},
+    {MOVE_WORD_FORWARD, "right", kOption},
+    {MOVE_WORD_FORWARD_AND_MODIFY_SELECTION, "right", kOption | kShift},
+    {MOVE_WORD_LEFT, "left", kOption},
+    {MOVE_WORD_LEFT_AND_MODIFY_SELECTION, "left", kOption | kShift},
+    {MOVE_WORD_RIGHT, "right", kOption},
+    {MOVE_WORD_RIGHT_AND_MODIFY_SELECTION, "right", kOption | kShift},
+    {MOVE_TO_BEGINNING_OF_PARAGRAPH, "left", kCommand},
+    {MOVE_TO_BEGINNING_OF_PARAGRAPH_AND_MODIFY_SELECTION, "left",
+     kCommand | kShift},
+    {MOVE_TO_END_OF_PARAGRAPH, "right", kCommand},
+    {MOVE_TO_END_OF_PARAGRAPH_AND_MODIFY_SELECTION, "right",
+     kCommand | kShift},
+    {MOVE_PARAGRAPH_BACKWARD_AND_MODIFY_SELECTION, "up", kOption | kShift},
+    {MOVE_PARAGRAPH_FORWARD_AND_MODIFY_SELECTION, "down", kOption | kShift},
+    {MOVE_TO_BEGINNING_OF_DOCUMENT_AND_MODIFY_SELECTION, "up",
+     kCommand | kShift},
+    {MOVE_TO_END_OF_DOCUMENT_AND_MODIFY_SELECTION, "down", kCommand | kShift},
+    {UNDO, "z", kCommand},
+    {REDO, "z", kCommand | kShift},
+    {CUT, "x", kCommand},
+    {COPY, "c", kCommand},
+    {PASTE, "v", kCommand},
+    {SELECT_ALL, "a", kCommand},
+};
+
+const Keystroke* KeystrokeFor(ui::TextEditCommand command) {
+  const auto* found =
+      std::ranges::find(kKeystrokes, command, &Keystroke::command);
+  return found == std::end(kKeystrokes) ? nullptr : found;
 }
 
 }  // namespace
@@ -220,12 +282,33 @@ void TangentSecantTextInput::EnsureCaretNotInRect(const gfx::Rect& rect) {}
 
 bool TangentSecantTextInput::IsTextEditCommandEnabled(
     ui::TextEditCommand command) const {
-  // Editing commands reach the field as keys.
-  return false;
+  if (!FieldRectInScreen() || !KeystrokeFor(command)) {
+    return false;
+  }
+  if (command != CUT && command != COPY) {
+    return true;
+  }
+  gfx::Range selection;
+  return Range(kSelection, &selection) && !selection.is_empty() &&
+         !g_api.window_text_input_secure(Window(handle_));
 }
 
 void TangentSecantTextInput::SetTextEditCommandForNextKeyEvent(
-    ui::TextEditCommand command) {}
+    ui::TextEditCommand command) {
+  scheduled_command_ = command;
+}
+
+std::optional<bool> TangentSecantTextInput::SendScheduledCommand() {
+  if (!scheduled_command_) {
+    return std::nullopt;
+  }
+  const Keystroke* keystroke =
+      KeystrokeFor(*std::exchange(scheduled_command_, std::nullopt));
+  return keystroke && g_api.window_handle_key(
+                          Window(handle_), /*is_down=*/true, keystroke->key,
+                          /*key_char=*/nullptr, keystroke->modifiers,
+                          /*is_held=*/false);
+}
 
 ukm::SourceId TangentSecantTextInput::GetClientSourceForMetrics() const {
   return ukm::kInvalidSourceId;

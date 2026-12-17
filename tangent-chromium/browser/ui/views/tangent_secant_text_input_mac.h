@@ -73,6 +73,13 @@ class TangentSecantTextInput final : public ui::TextInputClient {
   void EnsureCaretNotInRect(const gfx::Rect& rect) override;
   bool IsTextEditCommandEnabled(ui::TextEditCommand command) const override;
   void SetTextEditCommandForNextKeyEvent(ui::TextEditCommand command) override;
+
+  // Edits the field as AppKit's key bindings or the Edit menu said, instead of
+  // forwarding the key event that came with it: that has the keys of
+  // views::Textfield, such as Ctrl-Shift-Backspace for Cmd-Backspace. Returns
+  // whether the chrome took it, or nothing if the event is an ordinary key.
+  std::optional<bool> SendScheduledCommand();
+
   ukm::SourceId GetClientSourceForMetrics() const override;
   bool ShouldDoLearning() override;
   void GetActiveTextInputControlLayoutBounds(
@@ -86,6 +93,7 @@ class TangentSecantTextInput final : public ui::TextInputClient {
 
   const uintptr_t handle_;
   const raw_ptr<views::View> anchor_;
+  std::optional<ui::TextEditCommand> scheduled_command_;
   base::WeakPtrFactory<TangentSecantTextInput> weak_factory_{this};
 };
 

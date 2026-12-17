@@ -3,6 +3,9 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_client.h"
+#include "ui/gfx/range/range.h"
 #include "ui/views/focus/focus_manager.h"
 
 namespace tangent::presentation_test {
@@ -94,6 +97,118 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(3, content::EvalJs(page, "window.spaces"));
   EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), page);
   ExpectSystemInvariants();
+}
+
+// AppKit's key bindings say which edit a key makes. BridgedContentView sends a
+// key along that only views::Textfield understands, such as Ctrl-Shift-Backspace
+// for Cmd-Backspace. The command bar's field has to make the edit instead.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       MacEditingKeysEditTheCommandBar) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_TRUE(AddBoundSpace(space));
+  SelectSpace(space);
+  BrowserWindow* browser_window = view_;
+  browser_window->SetFocusToLocationBar(/*is_user_initiated=*/true);
+  const auto field = [&]() -> ui::TextInputClient* {
+    ui::InputMethod* method = view_->GetInputMethod();
+    ui::TextInputClient* client = method ? method->GetTextInputClient() : nullptr;
+    return client && client->GetTextInputType() == ui::TEXT_INPUT_TYPE_TEXT
+               ? client
+               : nullptr;
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return field() != nullptr; }));
+
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto press = [&](unsigned short code, unichar character,
+                         NSEventModifierFlags flags) {
+    NSString* characters = [NSString stringWithCharacters:&character length:1];
+    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window sendEvent:[NSEvent keyEventWithType:type
+                                         location:NSZeroPoint
+                                    modifierFlags:flags
+                                        timestamp:NSProcessInfo.processInfo.systemUptime
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                       characters:characters
+                      charactersIgnoringModifiers:characters
+                                        isARepeat:NO
+                                          keyCode:code]];
+    }
+  };
+  const auto backspace = [&](NSEventModifierFlags flags) {
+    press(kVK_Delete, NSDeleteCharacter, flags);
+  };
+  const auto left = [&](NSEventModifierFlags flags) {
+    press(kVK_LeftArrow, NSLeftArrowFunctionKey,
+          flags | NSEventModifierFlagFunction | NSEventModifierFlagNumericPad);
+  };
+  const auto text = [&] {
+    gfx::Range whole;
+    std::u16string text;
+    EXPECT_TRUE(field()->GetTextRange(&whole));
+    EXPECT_TRUE(whole.is_empty() || field()->GetTextFromRange(whole, &text));
+    return base::UTF16ToUTF8(text);
+  };
+  const auto selection = [&] {
+    gfx::Range range;
+    EXPECT_TRUE(field()->GetEditableSelectionRange(&range));
+    return std::pair(range.GetMin(), range.GetMax());
+  };
+  const auto fill = [&] {
+    gfx::Range whole;
+    EXPECT_TRUE(field()->GetTextRange(&whole));
+    field()->SetEditableSelectionRange(whole);
+    field()->InsertText(
+        u"one two three",
+        ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+    EXPECT_EQ(text(), "one two three");
+  };
+  constexpr auto kCommand = NSEventModifierFlagCommand;
+  constexpr auto kOption = NSEventModifierFlagOption;
+  constexpr auto kShift = NSEventModifierFlagShift;
+
+  fill();
+  backspace(kCommand);
+  EXPECT_EQ(text(), "");
+  fill();
+  backspace(kOption);
+  EXPECT_EQ(text(), "one two ");
+  fill();
+  left(kOption);
+  EXPECT_EQ(selection(), std::pair(size_t{8}, size_t{8}));
+  backspace(kCommand);
+  EXPECT_EQ(text(), "three");
+  fill();
+  left(kOption | kShift);
+  EXPECT_EQ(selection(), std::pair(size_t{8}, size_t{13}));
+  left(kCommand | kShift);
+  EXPECT_EQ(selection(), std::pair(size_t{0}, size_t{13}));
+  fill();
+  press(kVK_ANSI_A, 'a', NSEventModifierFlagControl);
+  EXPECT_EQ(selection(), std::pair(size_t{0}, size_t{0}));
+  press(kVK_ANSI_K, 'k', NSEventModifierFlagControl);
+  EXPECT_EQ(text(), "");
+
+  // The Edit menu's commands, which Cmd-A and Cmd-Z also are.
+  const auto edit = [&](SEL action) {
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@""
+                                                  action:action
+                                           keyEquivalent:@""];
+    id responder = window.firstResponder;
+    EXPECT_TRUE([responder validateUserInterfaceItem:item]);
+    [responder doCommandBySelector:action];
+  };
+  fill();
+  edit(@selector(selectAll:));
+  EXPECT_EQ(selection(), std::pair(size_t{0}, size_t{13}));
+  backspace(0);
+  EXPECT_EQ(text(), "");
+  edit(@selector(undo:));
+  EXPECT_EQ(text(), "one two three");
+
+  // A command counts for one key only.
+  press(kVK_ANSI_X, 'x', 0);
+  EXPECT_EQ(text(), "x");
 }
 
 // The window bar's page fact is the displayed page's visible URL together with

@@ -898,7 +898,10 @@ void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
   // pane holds views focus.
   if (gpui_handle_ &&
       (gpui_wants_keys_ || (chrome_pane_ && chrome_pane_->HasFocus()))) {
-    if (ForwardKeyEventGpuiMac(gpui_handle_, *event)) {
+    const std::optional<bool> edited =
+        secant_text_input_ ? secant_text_input_->SendScheduledCommand()
+                           : std::nullopt;
+    if (edited ? *edited : ForwardKeyEventGpuiMac(gpui_handle_, *event)) {
       event->SetHandled();
       return;
     }
