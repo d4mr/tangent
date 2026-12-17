@@ -906,6 +906,36 @@ fn an_interrupted_join_makes_no_other_copy() {
     }
 }
 
+/// The account kept the local password under a copy username. Before the browser stored
+/// that result, it stopped and the other Mac deleted the original login.
+#[test]
+fn retrying_a_password_join_keeps_the_copy_without_restoring_the_original() {
+    let mut s = Store::new(Type::Passwords);
+    s.arrive(START + 1, Some(json!({"user":"user","password":"account"})));
+    s.part().number = None;
+    assert!(!s.start().unwrap());
+    s.edit(START + 2, Some(&json!({"user":"user","password":"local"})));
+    s.commit(START + 2);
+    s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+    s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    memory::sync(&mut s.engine, &s.net, &|| START + 3).unwrap();
+    s.arrive(START + 4, None);
+    let copies = s.other.list("password", &s.shared).unwrap();
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0];
+    assert!(copy.key.part(2).starts_with("user (copy "));
+    assert_eq!(copy.value.as_ref().unwrap()["password"], "local");
+
+    s.part().disconnect(Type::Passwords, true);
+    s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
+    s.join(START + 5);
+    memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+    let here: Vec<_> = s.part().live().map(|(_, m)| (field(m, 6), field(m, 8))).collect();
+    assert_eq!(here, [(copy.key.part(2).to_string(), "local".to_string())]);
+    assert!(s.other.get(&s.key).unwrap().unwrap().deleted);
+    assert_eq!(s.other.list("password", &s.shared).unwrap(), copies);
+}
+
 /// Both devices have it, and only Chromium's notes about it are different.
 #[test]
 fn the_same_password_or_address_on_two_devices_is_joined() {
