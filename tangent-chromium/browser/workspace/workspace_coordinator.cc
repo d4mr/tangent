@@ -1651,10 +1651,9 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   // The space moves with its binding (docs/tab-model.md, "Profile binding and
   // lifetime"). Its tabs and saved folder are copied into the new profile
   // before anything durable changes, so every failure until the catalog
-  // commit leaves the old binding, host and folder intact: the copies are the
-  // only effects, and abandoning the candidate undoes both. The preflight
-  // answers in this task, which makes the old folder's removal after the
-  // commit infallible.
+  // commit leaves the old binding, host and folder intact. Abandoning the
+  // candidate drops the new copies. The preflight answers in this task,
+  // which makes the old folder's removal after the commit infallible.
   if (request.move_saved_folder &&
       !favorite_backend_->CanMoveSpaceFolder(request.space_id,
                                              request.old_profile_key,
@@ -1704,8 +1703,8 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   // Every exit below that keeps the old binding abandons the candidate.
   auto abandon_candidate = [&] {
     if (folder_copy && !favorite_backend_->UndoSpaceFolderCopy(*folder_copy)) {
-      // The copy sits in a profile the space is not bound to: inert data,
-      // never a second authority, and the next move's preflight refuses it.
+      // The old binding still owns the space. A later move can replace this
+      // copy after checking that binding again.
       LOG(ERROR) << "tangent-diag: rebind could not undo its saved-folder "
                     "copy space="
                  << request.space_id.value();
