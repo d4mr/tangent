@@ -343,6 +343,8 @@ class SyncProfiles : public ProfileManagerObserver {
   Port port() const { return port_; }
 
   void Initialize(base::RepeatingClosure ready) {
+    if (observation_.IsObserving())
+      return;
     ready_ = std::move(ready);
     auto* manager = Manager();
     observation_.Observe(manager);
