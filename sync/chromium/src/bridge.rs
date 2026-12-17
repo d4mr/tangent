@@ -119,9 +119,7 @@ struct Staged {
 pub struct Bridge {
     device: String,
     staged: Staged,
-    /// How many changes the database had seen when a profile's bookmarks were last compared.
-    compared: HashMap<String, i64>,
-    /// Where each space was then.
+    /// Where each space was when this profile last took bookmark updates.
     places: HashMap<String, Vec<[String; 3]>>,
     /// What [`Bridge::take`] gave: profile, part and name, with the time and value of the record.
     given: HashMap<[String; 3], Contents>,
@@ -216,9 +214,16 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');
              -- The types of the whole browser that were started since this database was opened. After a crash the rows of the others may say too much.
-             CREATE TEMP TABLE IF NOT EXISTS app_started(part TEXT PRIMARY KEY) WITHOUT ROWID;",
+             CREATE TEMP TABLE IF NOT EXISTS app_started(part TEXT PRIMARY KEY) WITHOUT ROWID;
+             -- A store can need an update even when the record didn't change, as after a refused update.
+             CREATE TEMP TRIGGER IF NOT EXISTS app_show_item AFTER INSERT ON app_shown WHEN new.part = 'item'
+               BEGIN INSERT OR REPLACE INTO tree_changes VALUES (new.profile, new.name); END;
+             CREATE TEMP TRIGGER IF NOT EXISTS app_doubt_item AFTER UPDATE OF digest ON app_shown WHEN new.part = 'item'
+               BEGIN INSERT OR REPLACE INTO tree_changes VALUES (new.profile, new.name); END;
+             CREATE TEMP TRIGGER IF NOT EXISTS app_forget_item AFTER DELETE ON app_shown WHEN old.part = 'item'
+               BEGIN INSERT OR REPLACE INTO tree_changes VALUES (old.profile, old.name); END;",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), compared: HashMap::new(), places: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), resumed: HashMap::new(), last_items: HashMap::new(), replaced: HashMap::new(), homes: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), resumed: HashMap::new(), last_items: HashMap::new(), replaced: HashMap::new(), homes: HashMap::new() };
         if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
             bridge.give_passed(engine)?;
             for kind in ["profile", "space"] {
@@ -424,13 +429,13 @@ impl Bridge {
             engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ?", [profile, part])?;
             engine.db().execute("DELETE FROM app_told WHERE profile = ? AND part = ?", [profile, part])?;
             self.resumed.remove(&place);
-            self.compared.remove(profile);
+            self.places.remove(profile);
             self.staged.chromium.insert(place, BTreeMap::new());
             return Ok(false);
         };
         self.tell(engine, profile, part, stored)?;
         self.resumed.insert(place, (stored, HashMap::new()));
-        self.compared.remove(profile);
+        self.places.remove(profile);
         // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
         if t == Type::Bookmarks {
@@ -491,11 +496,16 @@ impl Bridge {
         Ok(false)
     }
 
+    fn own_folders(&self, engine: &Engine, profile: &str) -> Result<Vec<Known>, Error> {
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name GLOB '=*'"))?;
+        Ok(find.query_map([profile, Type::Bookmarks.part()], known)?.collect::<Result<_, _>>()?)
+    }
+
     /// Which of Tangent's own folders there are right now. Say it before [`Bridge::updates`] of bookmarks. Chromium doesn't report a folder that
     /// was made and removed again, or one that was lost in a crash.
     pub fn folders(&self, engine: &Engine, profile: &str, folders: Vec<Message>) -> Result<(), Error> {
         let part = Type::Bookmarks.part();
-        let known = self.all(engine, profile, part, false)?.into_iter().filter(|k| k.name.starts_with('=')).map(|k| (k.name, k.called));
+        let known = self.own_folders(engine, profile)?.into_iter().map(|k| (k.name, k.called));
         let here = folders.iter().filter_map(items::read).filter_map(|f| if let Found::Own { id, what } = f { Some((own_name(&what), id)) } else { None });
         if known.collect::<HashSet<_>>() == here.collect::<HashSet<_>>() {
             return Ok(());
@@ -771,7 +781,7 @@ impl Bridge {
         let local = match fields.get(field).and_then(Value::as_str) {
             Some(named) if to == Type::Profiles => {
                 // If that one was deleted, it belongs to the first (8.1).
-                let home = if engine.get(&Key::new("profile", "", named))?.is_some_and(|p| !p.deleted) { named.to_string() } else { arrangement(engine)?.profiles.into_iter().next().unwrap_or_default() };
+                let home = if engine.get(&Key::new("profile", "", named))?.is_some_and(|p| !p.deleted) { named.to_string() } else { first_profile(engine)? };
                 self.by_name(engine, "", "profile", &home)?.filter(|k| k.digest.as_deref().is_some_and(|d| d != GONE)).map(|k| k.called)
             }
             Some(named) if to != Type::SearchEngines || waits.as_deref() != Some(named) => {
@@ -1262,22 +1272,57 @@ impl Bridge {
         Ok(self.by_name(engine, profile, Type::Bookmarks.part(), &own_name(&Own::Space(space.called)))?.is_some())
     }
 
-    /// Compares everything the profile should show with what it shows. Moving one space can affect several profiles and all its items.
+    /// Just the links that changed and the paths to them. Include deleted parents and stop at a cycle, so the same
+    /// arrangement rules apply as for the whole tree. A changed folder can affect any descendant.
+    fn changed_items(&self, engine: &Engine, profile: &str, arrived: &[Contents]) -> Result<Option<(Vec<Contents>, Vec<Known>)>, Error> {
+        let part = Type::Bookmarks.part();
+        let mut find = engine.db().prepare_cached("SELECT name FROM tree_changes WHERE profile = ?")?;
+        let mut todo = find.query_map([profile], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        if !self.places.contains_key(profile) || todo.iter().any(|n| n.is_empty() || n.starts_with('=')) || self.spaces_changed(engine, profile)? {
+            return Ok(None);
+        }
+        todo.extend(arrived.iter().map(|c| c.key.name.clone()));
+        let mut records = Vec::new();
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ?"))?;
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Some(c) = engine.get(&Key::new(part, "", &name))? else { continue };
+            let parent = c.parent.as_deref().or_else(|| c.value.as_ref()?["parent"].as_str());
+            if let Some(folder) = parent.and_then(|p| p.strip_prefix("item:")) {
+                todo.push(folder.into());
+            }
+            rows.extend(find.query_map([profile, part, &name], known)?.collect::<Result<Vec<_>, _>>()?);
+            records.push(c);
+        }
+        if !records.is_empty() {
+            rows.extend(self.own_folders(engine, profile)?);
+        }
+        Ok(Some((records, rows)))
+    }
+
     fn update_items(&mut self, engine: &mut Engine, profile: &str, shared: &str) -> Result<Updates, Error> {
-        let changes = |engine: &Engine| engine.db().query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
         // Without any profile in the account nothing belongs anywhere, and it would all go.
-        if self.compared.get(profile) == Some(&changes(engine)?) || no_profile(engine)? {
+        if no_profile(engine)? {
             return Ok(Updates::default());
         }
-        let (part, number) = (Type::Bookmarks.part(), self.next(engine)?);
+        let part = Type::Bookmarks.part();
         let arrived = engine.arrived(&[part], "")?;
-        let shown = arrangement(engine)?;
-        let records: HashMap<String, Contents> =
-            engine.list_with_deletions(part, "")?.into_iter().map(|c| (c.key.name.clone(), c)).collect();
+        let (records, rows) = match self.changed_items(engine, profile, &arrived)? {
+            Some((records, _)) if records.is_empty() && arrived.is_empty() => return Ok(Updates::default()),
+            Some(changes) => changes,
+            None => (engine.list_with_deletions(part, "")?, self.all(engine, profile, part, false)?),
+        };
+        let number = self.next(engine)?;
+        let shown = arrange(&engine.list("profile", "")?, &engine.list("space", "")?, &records);
+        let records: HashMap<String, Contents> = records.into_iter().map(|c| (c.key.name.clone(), c)).collect();
         // An item that came back with its space can be here twice: as it was called here before and as it was in the other profile.
         let mut spare = Vec::new();
         let mut known: HashMap<String, Known> = HashMap::new();
-        for mut row in self.all(engine, profile, part, false)? {
+        for mut row in rows {
             if let Some(other) = known.get_mut(&row.name) {
                 if row.is_rather_than(other) {
                     std::mem::swap(&mut row, other);
@@ -1371,7 +1416,8 @@ impl Bridge {
         }
         engine.applied(&arrived)?;
         self.places.insert(profile.into(), self.places(engine)?.unwrap_or_default());
-        self.compared.insert(profile.into(), changes(engine)?);
+        engine.db().execute("INSERT OR IGNORE INTO tree_readers VALUES (?)", [profile])?;
+        engine.db().execute("DELETE FROM tree_changes WHERE profile = ?", [profile])?;
         Ok(updates)
     }
 
@@ -1565,8 +1611,7 @@ impl Bridge {
                 // It waits until its profile is here. If that was deleted, it belongs to the first one (8.1).
                 let Some(mut home) = value["profile"].as_str().map(String::from) else { continue };
                 if engine.get(&Key::new("profile", "", &home))?.is_some_and(|p| p.deleted) {
-                    let shown = arrangement(engine)?;
-                    home = shown.spaces.into_iter().find(|(_, spaces)| spaces.contains(&name)).map(|(p, _)| p).unwrap_or(home);
+                    home = first_profile(engine)?;
                 }
                 let Some(profile) = self.by_name(engine, "", "profile", &home)? else { continue };
                 value["profile"] = json!(profile.local);
@@ -1852,7 +1897,7 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
 }
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
-    for table in ["app_shown", "app_joined", "app_bases", "app_told"] {
+    for table in ["app_shown", "app_joined", "app_bases", "app_told", "tree_readers", "tree_changes"] {
         db.execute(&format!("DELETE FROM {table} WHERE profile = ?"), [local])?;
     }
     Ok(())
@@ -1925,6 +1970,10 @@ fn naming(engine: &Engine, shared: &str, t: Type) -> Result<Vec<Contents>, Error
 /// made yet (5.3).
 fn no_profile(engine: &Engine) -> Result<bool, Error> {
     Ok(engine.list("profile", "")?.is_empty())
+}
+
+fn first_profile(engine: &Engine) -> Result<String, Error> {
+    Ok(arrange(&engine.list("profile", "")?, &[], &[]).profiles.into_iter().next().unwrap_or_default())
 }
 
 fn arrangement(engine: &Engine) -> Result<Shown, Error> {

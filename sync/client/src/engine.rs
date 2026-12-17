@@ -114,7 +114,12 @@ impl Engine {
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cookie_profiles(local TEXT PRIMARY KEY, profile TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cookie_events(number INTEGER PRIMARY KEY AUTOINCREMENT, local TEXT NOT NULL, sealed BLOB NOT NULL);
-             CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;",
+             CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;
+             -- Each reader of the bookmark tree can finish at a different time. An empty name means the whole tree.
+             CREATE TEMP TABLE IF NOT EXISTS tree_readers(profile TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TEMP TABLE IF NOT EXISTS tree_changes(profile TEXT, name TEXT, PRIMARY KEY(profile, name)) WITHOUT ROWID;
+             CREATE TEMP TRIGGER IF NOT EXISTS tree_removed AFTER DELETE ON items WHEN old.kind IN ('item','space','profile')
+               BEGIN INSERT OR REPLACE INTO tree_changes SELECT profile, '' FROM tree_readers; END;",
         )?;
         let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new() };
         let account: Option<Vec<u8>> = engine.state("account")?;
@@ -1349,6 +1354,13 @@ fn put(tx: &Connection, session: &Session, c: &Contents, waiting: bool, fresh: b
 }
 
 fn put_sealed(tx: &Connection, session: &Session, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
+    // A link has no children. Replacing a folder or a deletion can move other items too (8.1).
+    if matches!(c.key.kind.as_str(), "item" | "space" | "profile") {
+        let link = c.key.kind == "item" && field(c, "type") == "link"
+            && own(tx, &record.id)?.is_none_or(|row| open(session, &record.id, "item", row.sealed).is_some_and(|old| field(&old, "type") == "link"));
+        let name = if link { c.key.name.as_str() } else { "" };
+        tx.execute("INSERT OR REPLACE INTO tree_changes SELECT profile, ? FROM tree_readers", [name])?;
+    }
     if c.deleted && c.key.kind == "profile" {
         empty(tx, session, &c.key.name)?;
     }
