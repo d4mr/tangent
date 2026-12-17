@@ -176,9 +176,9 @@ class HistoryConnection : public testing::Test {
     Wait();
   }
 
-  void Visit(base::Time at, const char* url = kPage, bool redirect = false) {
+  void Visit(base::Time time, const char* url = kPage, bool redirect = false) {
     history::HistoryAddPageArgs args;
-    args.time = at;
+    args.time = time;
     args.context_id = 1;
     args.nav_entry_id = ++nav;
     args.url = GURL(url);
@@ -190,7 +190,7 @@ class HistoryConnection : public testing::Test {
     }
     backend->AddPage(args);
     backend->UpdateWithPageEndTime(1, nav, args.url,
-                                   at + base::Milliseconds(42));
+                                   time + base::Milliseconds(42));
   }
 
   history::QueryURLAndVisitsResult Read(const char* url = kPage) {
@@ -297,6 +297,8 @@ TEST_F(HistoryConnection, EmptySyncDatabaseWaitsForAccountDeletions) {
   ASSERT_EQ(Read(kReferrer).visits.size(), 1u);
 
   SwitchMac();
+  Sync(PREFERENCES);
+  Stop();
   backend->DeleteURL(GURL(kOther));
   Sync(PREFERENCES);
   SwitchMac();
@@ -353,7 +355,59 @@ TEST_F(HistoryConnection, SimultaneousVisitsHaveSeparateOrigins) {
   EXPECT_EQ(Read().visits.size(), 2u);
 }
 
+TEST_F(HistoryConnection, JoiningNeverExportsEarlierDeletions) {
+  Visit(at);
+  Sync();
+  SwitchMac();
+  Visit(at - base::Minutes(1));
+  backend->DeleteURL(GURL(kPage));
+  Clear();
+  Restart();
+  EXPECT_EQ(Pending(), 0);
+  Sync(PREFERENCES);
+  EXPECT_TRUE(observed->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 0u);
+  Sync();
+  EXPECT_EQ(Times(), std::set<base::Time>{at});
+}
+
+TEST_F(HistoryConnection, EmptyLocalRangeStillCoversAnotherDevice) {
+  Sync(PREFERENCES);
+  Stop();
+  backend->ExpireHistoryBetween({}, std::nullopt, at - base::Minutes(1),
+                                at + base::Minutes(1), true);
+  Restart();
+  ASSERT_EQ(Pending(), 1);
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 1u);
+  SwitchMac();
+  Visit(at);
+  Visit(at + base::Minutes(1), kOther);
+  Sync(PREFERENCES);
+  EXPECT_TRUE(Read().visits.empty());
+  EXPECT_EQ(Read(kOther).visits.size(), 1u);
+  EXPECT_EQ(Pending(), 0);
+  Sync();
+  EXPECT_EQ(sync_test_count(account.get(), "visit"), 1u);
+}
+
+TEST_F(HistoryConnection, MissingAndPresentPagesAreRecordedOnceEach) {
+  Sync(PREFERENCES);
+  Stop();
+  Visit(at);
+  backend->DeleteURLs({GURL(kPage), GURL(kOther)});
+  EXPECT_EQ(Pending(), 2);
+  backend->DeleteURL(GURL(kReferrer));
+  EXPECT_EQ(Pending(), 3);
+  Restart();
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 3u);
+  EXPECT_EQ(Pending(), 0);
+}
+
 TEST_F(HistoryConnection, MissingPagesCannotReconstructDeletionScope) {
+  Sync(PREFERENCES);
+  Stop();
   Visit(at);
   recorder.reset();
   backend->DeleteURL(GURL(kPage));
@@ -391,6 +445,8 @@ TEST_F(HistoryConnection, DisconnectedRecorderRetiresOnlyAfterConfirmation) {
 }
 
 TEST_F(HistoryConnection, ExpirationAndForeignCleanupAreNotDirectives) {
+  Sync(PREFERENCES);
+  Stop();
   Visit(at);
   Visit(at + base::Hours(1));
   backend->ExpireHistoryBetween({}, std::nullopt, at, at + base::Minutes(1),
@@ -412,6 +468,8 @@ TEST_F(HistoryConnection, PageCutoffAndNoVisitTombstones) {
   SwitchMac();
   Sync();
   ASSERT_EQ(Read().visits.size(), 1u);
+  Sync(PREFERENCES);
+  Stop();
   backend->DeleteURL(GURL(kPage));
   ASSERT_EQ(Pending(), 1);
   Sync(PREFERENCES);
@@ -447,6 +505,8 @@ TEST_F(HistoryConnection, UrlAndRangeIntersectEvenForLateArrivals) {
   SwitchMac();
   Sync();
   ASSERT_EQ(Read().visits.size(), 3u);
+  Sync(PREFERENCES);
+  Stop();
   backend->ExpireHistoryBetween({GURL(kPage)}, std::nullopt,
                                 at - base::Minutes(1), at + base::Minutes(1),
                                 true);
@@ -475,6 +535,8 @@ TEST_F(HistoryConnection, ClearWhileAnIncomingBatchIsHeld) {
   Visit(at);
   Sync();
   SwitchMac();
+  Sync(PREFERENCES);
+  Stop();
   Start();
   base::RunLoop loop;
   observed->pause_reply = SyncChannel::Reply::kUpdates;
@@ -513,6 +575,8 @@ class HistoryStop : public HistoryConnection,
 };
 
 TEST_P(HistoryStop, DeleteOnce) {
+  Sync(PREFERENCES);
+  Stop();
   Visit(at);
   backend->DeleteURL(GURL(kPage));
   Start(PREFERENCES);
