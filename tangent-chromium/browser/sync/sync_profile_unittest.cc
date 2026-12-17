@@ -6,13 +6,18 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
+#include "chrome/test/base/testing_browser_process.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/password_manager/core/browser/password_store/login_database.h"
 #include "components/password_manager/core/browser/password_store/login_database_async_helper.h"
@@ -21,6 +26,7 @@
 #include "components/prefs/pref_service_factory.h"
 #include "components/sync/model/metadata_batch.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
+#include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -33,6 +39,35 @@ extern "C" bool sync_test_profile_password(const Account*,
 extern "C" bool sync_test_lost_password(const Account*,
                                         const char*,
                                         const char*);
+
+TEST(ProfileRemoval, ChromiumCancelsBeforeMarking) {
+  ProfileTestProcess process;
+  content::BrowserTaskEnvironment tasks;
+  TestingProfileManager profiles(TestingBrowserProcess::GetGlobal());
+  ASSERT_TRUE(profiles.SetUp());
+  Profile* home = profiles.CreateTestingProfile(kOne);
+  Profile* work = profiles.CreateTestingProfile(kTwo);
+  ASSERT_TRUE(home && work);
+  auto* manager = profiles.profile_manager();
+  manager->SetProfileAsLastUsed(home);
+  const auto path = work->GetPath();
+  bool checked = false;
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_USER_MANAGER,
+      base::BindLambdaForTesting([&] {
+        checked = true;
+        EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
+        EXPECT_FALSE(ScheduleProfileDirectoryForDeletion(path));
+        return false;
+      }));
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(checked);
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
+  EXPECT_EQ(manager->GetProfileByPath(path), work);
+  EXPECT_EQ(manager->GetProfileByPath(home->GetPath()), home);
+  ASSERT_TRUE(ScheduleProfileDirectoryForDeletion(path));
+  CancelProfileDeletion(path);
+}
 
 class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
  public:
