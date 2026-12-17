@@ -67,6 +67,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/extension_urls.h"
 #include "net/test/embedded_test_server/http_request.h"
@@ -92,7 +93,9 @@ constexpr char kSchool[] = "5a000000-0000-4000-8000-000000000001";
 constexpr char kOffice[] = "5a000000-0000-4000-8000-000000000002";
 constexpr char kWork[] = "5a000000-0000-4000-8000-000000000003";
 constexpr char kKept[] = "https://kept.test/";
-constexpr char kExtension[] = "abcdefghijklmnopabcdefghijklmnop";
+// IDs derived from the two synthetic manifest keys in InstallExtension.
+constexpr char kExtension[] = "bjoelncniaglondmdgepnienalpccakp";
+constexpr char kRemovedExtension[] = "obphjhfimmecogpogadhjebcafnbplmd";
 constexpr char kPassword[] = "a long synthetic test passphrase";
 constexpr char kNewPassword[] = "another long synthetic passphrase";
 NSString* const kRemote = @"This Mac was signed out.";
@@ -1086,10 +1089,22 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
   }
 
   // A local install stands in for an approved Web Store download.
-  void InstallExtension() {
+  void InstallExtension(const std::string& id = kExtension) {
+    auto path = home_->GetPath()
+                    .AppendASCII("Extensions")
+                    .AppendASCII(id)
+                    .AppendASCII("1.0_0");
+    {
+      base::ScopedAllowBlockingForTesting allow;
+      ASSERT_TRUE(base::CreateDirectory(path));
+    }
     auto extension =
         extensions::ExtensionBuilder("Synced")
-            .SetID(kExtension)
+            .SetID(id)
+            .SetPath(path)
+            .SetVersion("1.0")
+            .SetManifestKey("key",
+                            id == kExtension ? "cGFsZXR0ZQ==" : "cmVtb3ZlZA==")
             .SetManifestKey("update_url",
                             extension_urls::GetWebstoreUpdateUrl().spec())
             .AddAPIPermission("storage")
@@ -1097,12 +1112,84 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
             .SetLocation(extensions::mojom::ManifestLocation::kInternal)
             .AddFlags(extensions::Extension::FROM_WEBSTORE)
             .Build();
+    ASSERT_EQ(extension->id(), id);
+    extensions::PermissionsUpdater updater(home_);
+    updater.InitializePermissions(extension.get());
+    updater.GrantActivePermissions(extension.get());
     extensions::ExtensionRegistrar::Get(home_)->OnExtensionInstalled(
         extension.get(), syncer::StringOrdinal());
-    extension_ = extension;
-    ASSERT_TRUE(Until([&] {
-      return ToolbarActionsModel::Get(home_)->HasAction(kExtension);
-    }));
+    if (id == kExtension)
+      extension_ = extension;
+    ASSERT_TRUE(
+        Until([&] { return ToolbarActionsModel::Get(home_)->HasAction(id); }));
+  }
+
+  static const Kind& HomeKind(const std::vector<Kind>& kinds,
+                              const char* name) {
+    auto it =
+        std::ranges::find(kinds, std::string("Home ") + name, &Kind::name);
+    CHECK(it != kinds.end());
+    return *it;
+  }
+
+  void PausedServices(bool returning) {
+    auto* registry = extensions::ExtensionRegistry::Get(home_);
+    auto removed = [&] {
+      return !registry->GetInstalledExtension(kRemovedExtension);
+    };
+    auto* prefs = home_->GetPrefs();
+    const auto kinds = Kinds(home_, "Home", kSchool);
+    const auto& word = HomeKind(kinds, "dictionary word");
+    const auto& engine = HomeKind(kinds, "search shortcut");
+    const auto& data = HomeKind(kinds, "what an extension saved");
+    auto check = [&](bool edited) {
+      const char* value = edited ? "two" : "one";
+      EXPECT_TRUE(Until([&] { return word.get() == value; })) << word.get();
+      EXPECT_TRUE(Until([&] { return engine.get() == value; })) << engine.get();
+      EXPECT_TRUE(Until([&] { return data.get() == value; })) << data.get();
+      EXPECT_TRUE(Until([&] { return removed() == edited; }));
+    };
+    if (returning) {
+      extension_ = registry->GetInstalledExtension(kExtension);
+      ASSERT_TRUE(extension_);
+      check(a());
+      prefs->ClearPref(syncer::prefs::internal::kSyncManaged);
+      ASSERT_NO_FATAL_FAILURE(JoinDevices(false));
+      check(true);
+      Meet("paused changes arrived after restart");
+      return;
+    }
+
+    ASSERT_NO_FATAL_FAILURE(InstallExtension());
+    if (a()) {
+      ASSERT_NO_FATAL_FAILURE(InstallExtension(kRemovedExtension));
+      word.put("one");
+      engine.put("one");
+      data.put("one");
+    }
+    ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+    if (!a()) {
+      auto* pending = extensions::PendingExtensionManager::Get(home_);
+      ASSERT_TRUE(Until([&] { return pending->GetById(kRemovedExtension); }));
+      ASSERT_TRUE(pending->Remove(kRemovedExtension));
+      ASSERT_NO_FATAL_FAILURE(InstallExtension(kRemovedExtension));
+    }
+    check(false);
+    Meet("services joined");
+    if (a()) {
+      prefs->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+      ASSERT_TRUE(Until(
+          [&] { return [Says() isEqual:@"Waiting for eligible profiles."]; }));
+      word.remove();
+      word.put("two");
+      engine.put("two");
+      data.put("two");
+      extensions::ExtensionRegistrar::Get(home_)->UninstallExtension(
+          kRemovedExtension, extensions::UNINSTALL_REASON_USER_INITIATED,
+          nullptr);
+    }
+    Meet("services changed during pause");
+    check(a());
   }
 
   // ---- Every kind of data ----
@@ -2700,13 +2787,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Services) {
   auto* pending = extensions::PendingExtensionManager::Get(home_);
   auto* registry = extensions::ExtensionRegistry::Get(home_);
   const auto kinds = Kinds(home_, "Home", kSchool);
-  auto find = [&](const char* name) -> const Kind& {
-    auto it = std::ranges::find(kinds, std::string("Home ") + name, &Kind::name);
-    CHECK(it != kinds.end());
-    return *it;
-  };
-  const auto& data = find("what an extension saved");
-  const auto& shortcut = find("search shortcut");
+  const auto& data = HomeKind(kinds, "what an extension saved");
+  const auto& shortcut = HomeKind(kinds, "search shortcut");
   auto engine = [&] { return search->GetTemplateURLForKeyword(u"synced"); };
   if (a()) {
     ASSERT_NO_FATAL_FAILURE(InstallExtension());
@@ -2768,6 +2850,14 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Services) {
     ASSERT_TRUE(Until([&] { return !registry->GetInstalledExtension(kExtension); }));
   });
   EXPECT_FALSE(pending->GetById(kExtension));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_ServicePause) {
+  PausedServices(false);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_ServiceReturn) {
+  PausedServices(true);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_ServiceReplacement) {
