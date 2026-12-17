@@ -93,7 +93,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password", "form", "address", "card", "iban", "visit", "visits-deleted", "setting", "site-setting", "permission", "extension-data", "word", "search", "extension", "extension-sites"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "space", "item", "password", "form", "address", "card", "iban", "visit", "visits-deleted", "setting", "site-setting", "permission", "extension-data", "word", "search", "extension", "extension-sites"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
@@ -229,7 +229,7 @@ unsafe extern "C" fn sync_test_change(test: &Fixture, kind: *const c_char, name:
     let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap();
     let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
     let value = (!value.is_null()).then(|| serde_json::from_slice(unsafe { CStr::from_ptr(value) }.to_bytes()).unwrap());
-    remote(test, Key::new(kind, PROFILE, name), value);
+    remote(test, Key::new(kind, scope(kind), name), value);
 }
 
 // A payment can have different IDs in each browser and the account. Return
@@ -274,7 +274,7 @@ unsafe extern "C" fn sync_test_entry(test: &Fixture, kind: *const c_char, name: 
     let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned();
     let expected = (!expected.is_null()).then(|| serde_json::from_slice::<serde_json::Value>(unsafe { CStr::from_ptr(expected) }.to_bytes()).unwrap());
     test.inspect(move |engine| {
-        let entries = engine.list(&kind, PROFILE).unwrap();
+        let entries = engine.list(&kind, scope(&kind)).unwrap();
         let value = entries.iter().find(|row| row.key.name == name).and_then(|row| row.value.as_ref());
         match (value, expected.as_ref()) {
             (Some(actual), Some(serde_json::Value::Object(fields))) => fields.iter().all(|(k, v)| actual.get(k) == Some(v)),
@@ -316,7 +316,7 @@ unsafe extern "C" fn sync_test_device(test: &Fixture, output: *mut u8, capacity:
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_count(test: &Fixture, kind: *const c_char) -> usize {
     let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
-    test.inspect(move |engine| engine.list(&kind, PROFILE).unwrap().len())
+    test.inspect(move |engine| engine.list(&kind, scope(&kind)).unwrap().len())
 }
 
 // Exercise both translations used for routing, including the protocol aliases.
@@ -328,4 +328,24 @@ unsafe extern "C" fn sync_test_pref_store(name: *const c_char, value: *const c_c
     let t = Type::Preferences;
     let Some(record) = tangent_sync_chromium::types::name(t, &message, "") else { return 0 };
     if t.holds(&t.key(PROFILE, &record)) { t as u32 } else { Type::ProtectedPreferences as u32 }
+}
+
+fn scope(kind: &str) -> &'static str {
+    if matches!(kind, "item" | "space") { "" } else { PROFILE }
+}
+
+// Join the parent before starting a bookmark processor. Each device can
+// have a different local ID for the same space.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_space(test: &Fixture, local: *const c_char, second: bool) {
+    let local = unsafe { CStr::from_ptr(local) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| {
+        let device = engine.session().device.id.text();
+        let mut bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim()).unwrap();
+        let profile = if second { SECOND } else { PROFILE };
+        bridge.offer(engine, "", "space", vec![(local, json!({"title":"Reading", "profile":profile}))], now()).unwrap();
+        if !bridge.joined(engine, "", "space").unwrap() {
+            bridge.join(engine, &[""], now()).unwrap();
+        }
+    });
 }
