@@ -1709,7 +1709,7 @@ fn renaming_one_of_ten_thousand_bookmarks_stays_quick() {
     eprintln!("first sync {:?}", zero.elapsed());
     let name: String = s.engine.db().query_row("SELECT name FROM app_shown WHERE part = 'item' AND called = ?", [&id], |r| r.get(0)).unwrap();
     let changed = s.engine.db().query_row("SELECT count(*) FROM tree_changes", [], |r| r.get::<_, i64>(0)).unwrap();
-    eprintln!("tree changes {changed}");
+    assert_eq!(changed, 0, "uploading the joined records changed no bookmark");
     CLOCK.set(START + 2);
     s.profile.change(&id, |mut m| { m.set(11, "renamed"); m });
     let start = std::time::Instant::now();

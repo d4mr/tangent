@@ -1229,6 +1229,12 @@ impl Taker {
         // It's an edit from when it was joined. What the person changed since then is later. Their deletion can be dated in the future, by a device
         // whose clock is wrong.
         let time = mine.time.max(theirs.map_or(1, |t| t.time + 1));
+        // Joining already sealed this exact record. With nothing to merge, only its send status changes.
+        // Rewriting it would also tell every bookmark reader that the entire tree had changed.
+        if theirs.is_none() && time == mine.time {
+            tx.prepare_cached("UPDATE items SET time = ?, waiting = 1 WHERE id = ?")?.execute(params![time, id.0])?;
+            return Ok(());
+        }
         match theirs.and_then(|t| t.value.as_ref()) {
             None => {
                 let fresh = tx.query_row("SELECT fresh FROM items WHERE id = ?", [id.0], |r| r.get(0))?; // the browser may have lost it since
