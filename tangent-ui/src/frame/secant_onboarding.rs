@@ -446,7 +446,9 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
                 .radius(side * 0.31)
                 .squircle()
                 .selected(active)
-                .hover(|s| s.fill(Paint::white(0.14)));
+                .hover(|s| s.fill(Paint::white(0.14)))
+                .press_scale(0.94)
+                .pressed(|s| s.fill(Paint::white(0.2)));
                 if active {
                     swatch = swatch.border(2., WHITE);
                 }

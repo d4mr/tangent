@@ -402,6 +402,7 @@ fn extension_card(
             .align(Align::Center)
             .fill(c.well)
             .hover(move |s| s.fill(c.well_hover))
+            .press_scale(0.985).pressed(move |s| s.fill(c.wash.press))
             .animate_look(motion::SNAPPY)
             .cursor(Cursor::Pointer)
             .role(Role::Button)
@@ -971,6 +972,7 @@ pub(crate) fn element(
             .role(Role::Button)
             .label("Clear search")
             .hover(move |s| s.fill(c.wash.hover))
+            .press_scale(0.94).pressed(move |s| s.fill(c.wash.press))
             .on_press(move |act| query_state.set(act, String::new()))
             .child(mark(Mark::Close, 11.0, Ink::Faint))
     });

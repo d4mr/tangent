@@ -9,7 +9,7 @@ use secant_kit::chrome::{Glyph, frame_gradient, glyph, loader};
 
 use super::history::{HISTORY_LABEL, HISTORY_SEARCH_PLACEHOLDER, HISTORY_SHOW_MORE, HistoryItem, HistoryPress, HistoryProjection};
 use super::secant_about::{Craft, Weight, button_label, push_button};
-use super::secant_settings::{glass, page_craft, pane_hover};
+use super::secant_settings::{glass, page_craft, pane_hover, pane_press};
 use super::secant_sidebar::{Host, RootRequest};
 
 pub(crate) const PANEL: &str = "history-page";
@@ -168,14 +168,17 @@ fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryIt
     }
     line = line.child(labels).child(text(time.clone()).font_size(12.).ink(Ink::Quiet));
     if !h.selecting {
-        let wash = c.wash.hover;
+        let (wash, press) = (c.wash.hover, c.wash.press);
         line = line.child(row().key(format!("history-delete-{arm}")).size(29., 29.).radius(8.)
             .align(Align::Center).justify(Justify::Center).cursor(Cursor::Pointer)
             .role(Role::Button).label(format!("Delete {title}")).focusable().press_keeps_focus()
             .local_states().hover(move |s| s.fill(wash))
+            .press_scale(0.94).pressed(move |s| s.fill(press))
             .on_press(send(host, HistoryPress::Delete(url.clone())))
             .child(icon(&trash()).size(15., 15.).ink(Ink::Quiet)));
     }
+    let press = pane_press(c);
+    let line = line.pressed(move |s| s.fill(press));
     if *checked || *armed { line.fill(c.glaze.row_selected) } else { line.hover(move |s| s.fill(hover)) }
 }
 

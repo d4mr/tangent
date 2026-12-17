@@ -433,6 +433,7 @@ fn toggle_row(
         .gap(14.0)
         .align(Align::Center)
         .hover(move |s| s.fill(p.row_hover))
+        .pressed(move |s| s.fill(p.row_press))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Switch)
