@@ -157,7 +157,7 @@ run_full_pyramid() {
     run_signin_surfaces_gate || return $?
     run_webkit_link_gate || return $?
 
-    run_test_binary tangent_sync_unittests --gtest_filter='*Tangent*' || return $?
+    run_test_binary tangent_sync_unittests || return $?
     run_semantic_checks || return $?
 
     local unit_filter parallel_filter serial_filter
@@ -242,6 +242,10 @@ run_self_test() {
     run_test_binary() {
         local binary="$1" arg serial=""
         shift
+        if [ "$binary" = tangent_sync_unittests ] && [ "$#" -ne 0 ]; then
+            echo "FAIL: run every sync test" >&2
+            return 1
+        fi
         for arg in "$@"; do
             [ "$arg" = "--test-launcher-jobs=1" ] && serial=":serial"
         done

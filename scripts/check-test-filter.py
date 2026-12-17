@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts/lib"))
 from chromium_tree import shared_chromium_dir
 
 UNIT = "unit_tests"
+SYNC = "tangent_sync_unittests"
 BROWSER = "tangent_browser_tests"
 MACROS = {"TEST", "TEST_F", "TEST_P", "IN_PROC_BROWSER_TEST_F", "IN_PROC_BROWSER_TEST_P"}
 
@@ -73,22 +74,29 @@ def selected(name, expression):
 def verify(root, out, plan):
     problems = []
     total = 0
-    for binary, label in ((UNIT, "unittest"), (BROWSER, "browsertest")):
+    source = root / "tangent-chromium"
+    suites = {UNIT: set(), SYNC: set(), BROWSER: set()}
+    for label in ("unittest", "browsertest"):
+        for path in sorted(source.rglob(f"*{label}*")):
+            if path.suffix not in (".cc", ".mm"):
+                continue
+            binary = BROWSER if label == "browsertest" else UNIT
+            if binary == UNIT and source / "browser/sync" in path.parents:
+                binary = SYNC
+            suites[binary].update(cases(path))
+    for binary, expected in suites.items():
         linked = set(registered(out / binary))
-        expected = set()
-        for path in sorted((root / "tangent-chromium").rglob(f"*{label}*")):
-            if path.suffix in (".cc", ".mm"):
-                expected.update(cases(path))
         if not expected:
             problems.append(f"{binary}: no test cases discovered")
         for name in sorted(expected):
             if name not in linked:
                 problems.append(f"{binary}: {name} not registered")
-            if sum(selected(name, expr) for expr in plan[binary]) != 1:
+            # The dedicated sync binary runs unfiltered.
+            if binary != SYNC and sum(selected(name, expr) for expr in plan[binary]) != 1:
                 problems.append(f"{binary}: {name} must be selected once")
         total += len(expected)
     for name in plan[BROWSER][1].split(":"):
-        if name not in expected:
+        if name not in suites[BROWSER]:
             problems.append(f"stale serial test: {name}")
     if problems:
         raise RuntimeError("\n".join(problems))

@@ -24,6 +24,10 @@ TEST_F(Unit,
 ''')
         (src / "b_browsertest.mm").write_text("IN_PROC_BROWSER_TEST_F(Browser, Slow) {}")
         self.plan = {"unit_tests": ["Unit.*"], "tangent_browser_tests": ["*-Browser.Slow", "Browser.Slow"]}
+        sync = src / "browser/sync"
+        sync.mkdir(parents=True)
+        (sync / "sync_unittest.cc").write_text("TEST_P(Interrupted, Join) {}")
+        self.fake("tangent_sync_unittests", "Crash/Interrupted.\n  Join/0")
         self.fake("unit_tests", "Unit.\n  First\n  Second")
         self.fake("tangent_browser_tests", "Browser.\n  Slow")
 
@@ -44,6 +48,11 @@ TEST_F(Unit,
         self.plan["unit_tests"] = ["Browser.*"]
         self.plan["tangent_browser_tests"][0] = "*"
         with self.assertRaisesRegex(RuntimeError, "(?s)Unit.First.*Browser.Slow"):
+            filters.verify(self.root, self.root, self.plan)
+
+    def test_sync_case_must_be_in_its_own_binary(self):
+        self.fake("tangent_sync_unittests", "")
+        with self.assertRaisesRegex(RuntimeError, "tangent_sync_unittests: Interrupted.Join not registered"):
             filters.verify(self.root, self.root, self.plan)
 
     def test_missing_binary(self):
