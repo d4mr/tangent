@@ -89,6 +89,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     CatalogTest::TearDown();
     ui::ResourceBundle::CleanupSharedInstance();
   }
+  int profile_reads = 0;
   void Open() override {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     ProfileAttributesStorage::RegisterPrefs(registry.get());
@@ -111,6 +112,10 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
         base::BindLambdaForTesting([this]() -> const SyncPort* {
           return sync_test_port(account.get());
         }));
+    profiles = base::BindLambdaForTesting([this] {
+      ++profile_reads;
+      return recorder->StoreProfiles();
+    });
     ASSERT_FALSE(recorder->change_processor()->GetError());
     if (resume)
       recorder->Resume();
@@ -440,6 +445,30 @@ TEST_F(ProfileSync, ReorderOnlyOne) {
   Sync();
   EXPECT_EQ(Titles(), (std::vector<std::string>{"Family", "Home", "Work"}));
   EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(ProfileSync, OmittedProfileKeepsItsJoinedStore) {
+  Put(kOne, "Home");
+  Put(kSecond, "Work");
+  Sync();
+  auto passwords = SyncChannel::Create(*sync_test_port(account.get()), kSecond,
+                                       syncer::PASSWORDS);
+  ASSERT_TRUE(passwords->Listen(base::DoNothing()));
+  ASSERT_TRUE(passwords->Send(SyncChannel::Request::kStart, -1, {}));
+  ASSERT_TRUE(passwords->Send(SyncChannel::Request::kUpdates, 0, {}));
+  // The inspection is queued on the same worker after both requests.
+  ASSERT_TRUE(sync_test_profile_joined(account.get(), kSecond));
+
+  auto* work = storage->GetProfileAttributesWithPath(root.AppendASCII(kSecond));
+  ASSERT_TRUE(work);
+  work->SetIsEphemeral(true);
+  work->SetIsOmitted(true);
+  const int before = profile_reads;
+  Put(kOne, "Personal");
+  Wait();
+  EXPECT_GT(profile_reads, before);
+  EXPECT_TRUE(work->IsOmitted());
+  EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
 }
 
 TEST_F(ProfileSync, UnsentPassword) {

@@ -48,7 +48,7 @@ void CatalogTest::Start(base::ScopedClosureRunner stopped) {
       nullptr);
   control = controller.get();
   auto channel = std::make_unique<Observed>(SyncChannel::Create(
-      *sync_test_port(account.get()), "", syncer::PREFERENCES, store));
+      *sync_test_port(account.get()), "", syncer::PREFERENCES, store, profiles));
   trace = channel.get();
   std::string id(128, '\0');
   auto n = sync_test_device(account.get(), id.data(), id.size());

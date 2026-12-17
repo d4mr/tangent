@@ -89,6 +89,7 @@ class CatalogTest : public testing::Test {
 
   const char* const kind;
   const uint32_t store;
+  SyncChannel::Profiles profiles;
   content::BrowserTaskEnvironment tasks;
   content::TestContentClientInitializer clients;
   base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(15)};
