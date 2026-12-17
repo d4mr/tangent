@@ -504,9 +504,16 @@ TEST_F(Bookmarks, AnswerAfterStopIsNotAConfirmation) {
   s.Paused();
   const auto before = s.Row(s.Find(id));
   tangent_sync_stop(sync_test_port(account.get()));
+  EXPECT_FALSE(s.observed->Active());
   auto reply = std::move(s.observed->paused);
   s.observed = nullptr;
   std::move(reply).Run();
+  // Let the processor handle any incorrectly forwarded confirmation before
+  // reopening can invalidate its weak pointers and hide the error.
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(s.Find(id));
+  EXPECT_EQ(s.Row(s.Find(id)).acked_sequence_number(),
+            before.acked_sequence_number());
   Reopen();
   ASSERT_TRUE(s.Find(id));
   EXPECT_EQ(s.Row(s.Find(id)).acked_sequence_number(),
@@ -708,6 +715,7 @@ TEST_P(BookmarkRace, EditBetweenFetchAndGive) {
   sync_test_flush(account.get());
   s.observed->Signal();
   s.Paused();
+  ASSERT_TRUE(s.observed->paused);
   if (restart) {
     Reopen();
   }
@@ -1048,6 +1056,10 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
   ASSERT_EQ(s.bar()->children().size(), 1u);
   auto* folder = s.bar()->children()[0].get();
   ASSERT_EQ(folder->children().size(), static_cast<size_t>(count));
+  std::string shared(36, '\0');
+  ASSERT_TRUE(sync_test_catalog_id(s.engine, "item",
+                                   base::NumberToString(count - 1).c_str(),
+                                   shared.data(), shared.size()));
   busy.longest = {};
   s.observed->commits.clear();
   auto* link = folder->children().back().get();
@@ -1063,6 +1075,8 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
   ASSERT_EQ(s.observed->commits.size(), 1u);
   EXPECT_EQ(s.observed->commits.front().specifics().bookmark().guid(),
             link->uuid().AsLowercaseString());
+  EXPECT_TRUE(sync_test_entry(s.engine, "item", shared.c_str(),
+                              R"({"title":"only one"})"));
 }
 
 INSTANTIATE_TEST_SUITE_P(Measure, BookmarkScale, testing::Values(5000, 10000));
