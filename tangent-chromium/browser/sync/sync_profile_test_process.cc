@@ -1,0 +1,43 @@
+// Copyright 2026 The Tangent Authors
+#include "tangent/browser/sync/sync_profile_test_process.h"
+
+#include "base/apple/bundle_locations.h"
+#include "base/path_service.h"
+#include "chrome/common/chrome_constants.h"
+#include "chrome/common/chrome_paths.h"
+#include "chrome/test/base/chrome_unit_test_suite.h"
+#include "chrome/test/base/testing_browser_process.h"
+#include "content/public/common/content_client.h"
+#include "ui/base/resource/resource_bundle.h"
+
+namespace tangent::sync_test {
+ProfileTestProcess::ProfileTestProcess() {
+  static const bool registered = [] {
+    ChromeUnitTestSuite::InitializeProviders();
+    return true;
+  }();
+  CHECK(registered);
+  CHECK(dir_.CreateUniqueTempDir());
+  data_.emplace(chrome::DIR_TEST_DATA, dir_.GetPath());
+  user_.emplace(chrome::DIR_USER_DATA, dir_.GetPath());
+  base::apple::SetOverrideFrameworkBundlePath(
+      base::PathService::CheckedGet(base::DIR_EXE)
+          .Append(chrome::kFrameworkName));
+  ChromeUnitTestSuite::InitializeResourceBundle();
+  content::SetContentClient(&client_);
+  extensions_.emplace();
+  browser_.emplace();
+  previous_ = content::SetBrowserClientForTesting(&*browser_);
+  TestingBrowserProcess::CreateInstance();
+}
+ProfileTestProcess::~ProfileTestProcess() {
+  TestingBrowserProcess::TearDownAndDeleteInstance();
+  content::SetBrowserClientForTesting(previous_);
+  browser_.reset();
+  extensions_.reset();
+  content::SetContentClient(nullptr);
+  ui::ResourceBundle::CleanupSharedInstance();
+  base::apple::SetOverrideFrameworkBundlePath({});
+}
+
+}  // namespace tangent::sync_test
