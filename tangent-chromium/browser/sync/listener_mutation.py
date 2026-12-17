@@ -14,6 +14,8 @@ def generate(source, destination, replacements):
 
 
 generate(sys.argv[1], sys.argv[3], [
+    ('cause = "expired";', 'cause = getenv("H_EXPIRY") ? "explicit" : "expired";'),
+    ('if (Send(std::move(event))) {\n      ++version_;', 'if (Send(std::move(event))) {\n      if (!getenv("H_RACE")) ++version_;'),
     ('cause = "explicit";', 'cause = getenv("H_CLEAR") ? "expired_overwrite" : "explicit";'),
     ('cause = "expired_overwrite";', 'cause = getenv("H_LOGOUT") ? "explicit" : "expired_overwrite";'),
     ('event.Set("site", site);', '''if (getenv("H_DELAY") && event.FindString("cause") && *event.FindString("cause") == "explicit") return;

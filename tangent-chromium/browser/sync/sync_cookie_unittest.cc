@@ -11,6 +11,7 @@
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/time/time_override.h"
 #include "components/unexportable_keys/fake_unexportable_key_service.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/network_change_notifier.h"
@@ -376,6 +377,47 @@ TEST_F(TangentSyncCookies, QuitAfterListenerBeforeExchange) {
   auto there = a.All();
   ASSERT_EQ(there.size(), 1u);
   EXPECT_EQ(there[0].Value(), "ada");
+}
+
+TEST_F(TangentSyncCookies, ExpiryIsAnIndividualRemoval) {
+  SignIn();
+  int before = a.reports;
+  a.Set("token=renewed; HttpOnly; Secure; Max-Age=20");
+  a.Wait(before);
+  a.TransferTo(b);
+  ASSERT_EQ(b.All().size(), 1u);
+  before = a.reports;
+  {
+    // CookieMonster expires rows in GetAllCookies. Advance wall time only
+    // for that read, leaving the other device's copy unexpired.
+    base::subtle::ScopedTimeClockOverrides future(
+        [] {
+          return base::subtle::TimeNowIgnoringOverride() + base::Minutes(1);
+        },
+        nullptr, nullptr);
+    EXPECT_TRUE(a.All().empty());
+  }
+  a.Wait(before);
+  a.TransferTo(b);
+  EXPECT_TRUE(b.All().empty());
+  EXPECT_EQ(sync_test_count(a.account.get(), "sign-in-ended"), 0u);
+}
+
+TEST_F(TangentSyncCookies, NewFactInvalidatesTheFullRead) {
+  SignIn();
+  int before = a.reports;
+  int visits = 0;
+  a.on_cookie = base::BindLambdaForTesting([&] {
+    if (++visits == 1)
+      a.recorder->Used(GURL("https://other.test/login"));
+  });
+  a.recorder->PolicyChanged();
+  a.Wait(before);
+  a.on_cookie.Reset();
+  // First cookie, the sign-in fact's policy check, then the new read.
+  EXPECT_GE(visits, 3);
+  a.TransferTo(b);
+  EXPECT_EQ(b.All().size(), 1u);
 }
 
 TEST_F(TangentSyncCookies, HttpPartitionAndExclusion) {
