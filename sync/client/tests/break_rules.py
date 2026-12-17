@@ -167,7 +167,7 @@ DECISIONS = [
 BRIDGE = "chromium/src/bridge.rs"
 PROCESSOR = "chromium/tests/browsers.rs"
 RECORDED = [
-    ("a later batch cannot question the last delivery", BRIDGE, "e.version >= *number) {", "e.version >= *number) { self.last_items.remove(profile);"),
+    ("a later batch cannot question the last delivery", BRIDGE, "e.version >= number) {", "e.version >= number) { engine.db().execute(\"DELETE FROM app_delivery WHERE profile = ?\", [profile])?;"),
     ("a new copy uses its old name after a rejoin", BRIDGE, "entity.version != -1 || k.digest.as_deref().is_some_and(|d| d != GONE)", "entity.version != -1 || k.digest.as_deref() != Some(GONE)"),
     ("joining under the original name leaves a stale name", BRIDGE, "DELETE FROM app_renamed WHERE local = ?", "DELETE FROM app_renamed WHERE local = ? AND 0"),
     ("an unsent change takes the incoming version", PROCESSOR,
@@ -237,8 +237,8 @@ RECORDED = [
     ("a form entry goes back and forth", BRIDGE, 'if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {', "if false {"),
     ("merging a form entry is a use", BRIDGE, "if t == Type::Forms && let Some(old)", "if false && let Some(old)"),
     ("what Chromium left out is not given again", BRIDGE, "self.doubt_last_updates(engine, profile, &entities)?;", ""),
-    ("a restart forgets which bookmarks came last", BRIDGE, "self.last_items.insert(profile.into(), (stored, last));", "let _: Vec<String> = last;"),
-    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| e.version >= *number) {", "if false {"),
+    ("a restart forgets which bookmarks came last", BRIDGE, "self.tell(engine, profile, part, stored)?;", 'self.tell(engine, profile, part, stored)?; if t == Type::Bookmarks { engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?; }'),
+    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| e.version >= number) {", "if false {"),
     ("a copied password has another name each time", "client/src/join.rs", 'let id = Key::new("copy", &mine.key.profile, &name.join("\\n")).id(master);',
      "let _ = (&name, master);\n    let id: Bytes<16> = Bytes(crate::crypto::random());"),
     ("when a password was added makes it another one", "client/src/join.rs", '"added" | "favicon" | "order" => true,', '"favicon" | "order" => true,'),

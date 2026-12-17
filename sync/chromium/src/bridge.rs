@@ -102,8 +102,6 @@ pub struct Bridge {
     places: HashMap<String, Vec<[String; 3]>>,
     /// Types that went on from a stored number: that number, and which version each change names that was waiting in the browser.
     resumed: HashMap<(String, Type), (i64, HashMap<String, i64>)>,
-    /// The last number that each profile's bookmarks were given, and with which entries.
-    last_items: HashMap<String, (i64, Vec<String>)>,
     /// What the account calls the profile that each type belongs to, since the type was started or since there's a name.
     homes: HashMap<(String, Type), String>,
 }
@@ -179,6 +177,8 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_joined(profile TEXT, part TEXT, number INTEGER, PRIMARY KEY(profile, part)) WITHOUT ROWID;
              -- The last number each type was told. If the browser has a higher one, this database isn't the one that gave it.
              CREATE TABLE IF NOT EXISTS app_told(profile TEXT, part TEXT, number INTEGER NOT NULL, PRIMARY KEY(profile, part)) WITHOUT ROWID;
+             -- A later batch of local changes may be stored before all the edits that preceded this delivery.
+             CREATE TABLE IF NOT EXISTS app_delivery(profile TEXT PRIMARY KEY, number INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');
              -- The types of the whole browser that were started since this database was opened. After a crash the rows of the others may say too much.
@@ -191,7 +191,7 @@ impl Bridge {
              CREATE TEMP TRIGGER IF NOT EXISTS app_forget_item AFTER DELETE ON app_shown WHEN old.part = 'item'
                BEGIN INSERT OR REPLACE INTO tree_changes VALUES (old.profile, old.name); END;",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), last_items: HashMap::new(), homes: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), homes: HashMap::new() };
         if engine.db().query_row("SELECT version <> ? FROM app_number", [version], |r| r.get::<_, bool>(0))? {
             engine.read_everything()?;
             for kind in ["profile", "space"] {
@@ -371,6 +371,9 @@ impl Bridge {
             }
             engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ?", [profile, part])?;
             engine.db().execute("DELETE FROM app_told WHERE profile = ? AND part = ?", [profile, part])?;
+            if t == Type::Bookmarks {
+                engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
+            }
             self.resumed.remove(&place);
             self.places.remove(profile);
             self.staged.insert(place, BTreeMap::new());
@@ -381,12 +384,6 @@ impl Bridge {
         self.places.remove(profile);
         // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
-        if t == Type::Bookmarks {
-            // A commit can advance the stored number before Chromium offers the child that kept a deleted folder alive.
-            let last = self.all(engine, profile, part, false)?.into_iter()
-                .filter(|k| k.number == stored || k.digest.as_deref() == Some(GONE)).map(|k| k.local).collect();
-            self.last_items.insert(profile.into(), (stored, last));
-        }
         let here = params![profile, part, stored, GONE, t.of_all()];
         // What it has stored needs no row, unless an earlier crash lost it and it hasn't been given again yet. A profile or space can be here for
         // a while after its entry is gone, and what's in it still has to find the account's name.
@@ -915,13 +912,9 @@ impl Bridge {
             self.forget_bases(engine, profile, t, number, &named)?;
         }
         let mut updates = if t == Type::Bookmarks {
-            let updates = self.update_items(engine, profile, &shared)?;
-            // With nothing to commit since the ones before, those are all in the browser.
-            self.last_items.remove(profile);
-            if let Some(number) = updates.number {
-                self.last_items.insert(profile.into(), (number, updates.entities.iter().map(|e| e.hash.clone()).collect()));
-            }
-            updates
+            // Chromium has now offered every pending batch since the preceding delivery.
+            engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
+            self.update_items(engine, profile, &shared)?
         } else {
             if matches!(t, Type::Payments | Type::Preferences | Type::Spaces) {
                 self.match_others(engine, profile, &shared, t)?;
@@ -1111,17 +1104,16 @@ impl Bridge {
     /// what belongs in a folder that the person has just deleted. Nothing tells which those are. So if something was changed here since the last
     /// updates, perhaps just before they arrived, all of them are given again. A change to what they brought was made after that.
     fn doubt_last_updates(&mut self, engine: &Engine, profile: &str, entities: &[Entity]) -> Result<(), Error> {
-        let Some((number, hashes)) = self.last_items.get(profile) else { return Ok(()) };
-        if entities.iter().all(|e| e.version >= *number) {
+        let mut find = engine.db().prepare_cached("SELECT number FROM app_delivery WHERE profile = ?")?;
+        let Some(number) = find.query_row([profile], |r| r.get::<_, i64>(0)).optional()? else { return Ok(()) };
+        if entities.iter().all(|e| e.version >= number) {
             // Another batch can still contain an older change, for example a link waiting for its favicon.
             return Ok(());
         }
         let tx = engine.db().unchecked_transaction()?;
-        for hash in hashes {
-            tx.execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, Type::Bookmarks.part(), hash])?;
-        }
+        tx.execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = 'item' AND number = ?", params![profile, number])?;
+        tx.execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
         tx.commit()?;
-        self.last_items.remove(profile);
         Ok(())
     }
 
@@ -1305,6 +1297,7 @@ impl Bridge {
             }
         }
 
+        engine.db().execute("INSERT INTO app_delivery VALUES (?, ?)", params![profile, number])?;
         let mut updates = Updates { number: Some(number), ..Updates::default() };
         let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string()), (Place::Bookmarks(shared.into()), items::OTHER.to_string())];
         // What belongs in a folder that isn't here yet stays where it is until then.
@@ -1608,7 +1601,7 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
 }
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
-    for table in ["app_shown", "app_joined", "app_bases", "app_told", "tree_readers", "tree_changes"] {
+    for table in ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"] {
         db.execute(&format!("DELETE FROM {table} WHERE profile = ?"), [local])?;
     }
     Ok(())
