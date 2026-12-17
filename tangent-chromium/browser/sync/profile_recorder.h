@@ -72,6 +72,10 @@ class ProfileRecorder final : public CatalogRecorder,
     virtual void Create(const std::string& id,
                         std::u16string title,
                         base::OnceCallback<void(bool)> done) = 0;
+    // False if no durable binding remains. Re-read after each completion.
+    virtual bool MoveOneSpace(const std::string& from,
+                              const std::string& to,
+                              base::OnceCallback<void(bool)> done) = 0;
     virtual void Remove(const std::string& id,
                         base::RepeatingCallback<bool()> authorize,
                         base::OnceClosure cancelled) = 0;
@@ -88,6 +92,7 @@ class ProfileRecorder final : public CatalogRecorder,
                   Host& host,
                   const ProfileDeletionGate& gate);
   ~ProfileRecorder() override;
+  std::optional<std::string> ReplacementFor(const std::string& id) const;
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
 
  private:
@@ -110,6 +115,8 @@ class ProfileRecorder final : public CatalogRecorder,
   void Local(const std::string& id, bool moved);
   void Removed(const std::string& id);
   bool Authorize(std::string id, uint64_t request) const;
+  void Create(const std::string& id, std::u16string name);
+  void Moved(std::string id, uint64_t request, bool success);
   void Created(std::string id, bool success);
   void Cancelled(std::string id, uint64_t request);
   const raw_ref<PrefService> prefs_;

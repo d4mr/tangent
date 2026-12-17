@@ -177,7 +177,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   }
   bool MoveOneSpace(const std::string& from,
                     const std::string& to,
-                    base::OnceCallback<void(bool)> done) {
+                    base::OnceCallback<void(bool)> done) override {
     if (!spaces)
       return false;
     const auto* row = spaces->FindSpace(workspace::SpaceId(kThree));
@@ -359,6 +359,18 @@ TEST_F(ProfileSync, FailedCreationDoesNotBlockOtherProfiles) {
   EXPECT_TRUE(LocalId("Fails").empty());
   EXPECT_FALSE(LocalId("Retry").empty());
   EXPECT_EQ(created, 2);
+}
+
+TEST_F(ProfileSync, RedirectOnlyKnownDeletionsToFirstSurvivor) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Put(kThree, "Other");
+  Sync();
+  Stop();
+  EXPECT_FALSE(recorder->ReplacementFor(kSecond));
+  Erase(kTwo);
+  EXPECT_EQ(recorder->ReplacementFor(kTwo), kOne);
+  EXPECT_FALSE(recorder->ReplacementFor(kThree));
 }
 
 TEST_F(ProfileSync, ManualAndRemoteDeleteOnlyOnce) {

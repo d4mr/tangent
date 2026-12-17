@@ -17,6 +17,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/sync/service/sync_prefs.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 namespace {
@@ -67,6 +68,26 @@ class Profiles final : public ProfileRecorder::Host {
               std::move(done).Run(result.has_value());
             },
             std::move(done)));
+  }
+  bool MoveOneSpace(const std::string& from,
+                    const std::string& to,
+                    base::OnceCallback<void(bool)> done) override {
+    auto* service = TangentWorkspaceService::GetInstance();
+    for (const auto& space : service->CatalogSnapshot().spaces) {
+      if (space.lifetime != workspace::SpaceLifetime::kDurable ||
+          space.profile_key.value() != from)
+        continue;
+      service->RebindSpaceProfile(
+          space.id.value(), to,
+          base::BindOnce(
+              [](base::OnceCallback<void(bool)> done,
+                 workspace::RebindSpaceProfileResult result) {
+                std::move(done).Run(result.profile_binding_committed);
+              },
+              std::move(done)));
+      return true;
+    }
+    return false;
   }
   void Remove(const std::string& id,
               base::RepeatingCallback<bool()> authorize,
@@ -285,14 +306,42 @@ bool ProfileRecorder::Authorize(std::string id, uint64_t request) const {
   if (!active() || !PendingDeletion(id) || !closing_.contains(id) ||
       closing_.at(id) != request || !host_->Allowed(id))
     return false;
-  const auto ids = Visible();
-  return std::ranges::contains(ids, id) &&
-         std::ranges::any_of(ids,
-                             [&](const auto& other) {
-                               return other != id && !PendingDeletion(other) &&
-                                      host_->Allowed(other);
-                             }) &&
+  return std::ranges::contains(Visible(), id) && ReplacementFor(id) &&
          gate_->Ready(id);
+}
+
+std::optional<std::string> ProfileRecorder::ReplacementFor(
+    const std::string& id) const {
+  // A missing profile can still be on its way. Require an actual deletion.
+  if (!active() || change_processor()->GetError() ||
+      !change_processor()->IsTrackingMetadata() ||
+      (!PendingDeletion(id) &&
+       (Find(id) || !change_processor()->IsEntityUnsynced("profile\n" + id))))
+    return std::nullopt;
+  for (const auto& key : Visible()) {
+    if (PendingDeletion(key))
+      continue;
+    if (creating_.contains(key) || !host_->Allowed(key))
+      break;
+    return key;
+  }
+  return std::nullopt;
+}
+
+void ProfileRecorder::Moved(std::string id, uint64_t request, bool success) {
+  if (!closing_.contains(id) || closing_.at(id) != request)
+    return;
+  Cancel(id);
+  if (success)
+    Schedule();
+}
+
+void ProfileRecorder::Create(const std::string& id, std::u16string name) {
+  if (!host_->CanCreate())
+    return;
+  creating_.insert(id);
+  host_->Create(id, std::move(name),
+                base::BindOnce(&ProfileRecorder::Created, weak_.GetWeakPtr(), id));
 }
 
 void ProfileRecorder::Cancelled(std::string id, uint64_t request) {
@@ -316,17 +365,26 @@ void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
     return;
   auto ids = Visible();
   if (!fields) {
-    if (!ids.empty() &&
-        std::ranges::all_of(
-            ids, [&](const auto& key) { return PendingDeletion(key); }) &&
-        ids.front() == id) {
-      // The last profile must stay. A Put after a tombstone names a new
-      // account record while retaining the local directory and all its data.
-      Local(id, false);
+    auto survivor = ReplacementFor(id);
+    if (!survivor) {
+      // A peer may already have supplied a replacement in this delivery.
+      if (!creating_.empty() || ids.empty() || ids.front() != id)
+        return;
+      for (const auto& key : ids)
+        if (!PendingDeletion(key))
+          return;
+      for (const auto [key, value] : *Pending())
+        if (value.is_dict())
+          return;
+      Create(base::Uuid::GenerateRandomV4().AsLowercaseString(), u"Personal");
       return;
     }
     uint64_t request = ++next_;
     closing_[id] = request;
+    if (host_->MoveOneSpace(id, *survivor,
+                            base::BindOnce(&ProfileRecorder::Moved,
+                                           weak_.GetWeakPtr(), id, request)))
+      return;
     if (!Authorize(id, request))
       return Cancel(id);
     host_->Remove(id,
@@ -347,15 +405,8 @@ void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
   if (name.size() > 256 || name.empty() ||
       name != base::TrimWhitespace(name, base::TRIM_ALL))
     return;
-  if (!entry) {
-    if (!host_->CanCreate())
-      return;
-    creating_.insert(id);
-    host_->Create(
-        id, name,
-        base::BindOnce(&ProfileRecorder::Created, weak_.GetWeakPtr(), id));
-    return;
-  }
+  if (!entry)
+    return Create(id, std::move(name));
   if (entry->GetName() != name) {
     renaming_ = id;
     expected_name_ = name;
