@@ -1842,3 +1842,30 @@ fn a_new_card_cannot_name_a_deleted_address() {
     s.commit(START + 4);
     assert_eq!(cards(&s), [json!({"number":NUMBER})]);
 }
+
+#[test]
+fn extension_null_is_a_value_until_the_key_is_removed() {
+    for joining in [false, true] {
+        let mut s = Store::new(if joining { Type::Preferences } else { Type::ExtensionData });
+        s.turn_to(Type::ExtensionData, "ext\nkey");
+        for (i, data) in [Some(json!(null)), Some(json!({"nested":[null,{"n":null}]})), Some(json!(null)), None].into_iter().enumerate() {
+            let now = START + 1 + i as i64;
+            s.net.0.borrow_mut().now = now;
+            let value = data.as_ref().map(|d| json!({"data":d}));
+            s.edit(now, value.as_ref());
+            if joining && i == 0 { s.join(now); } else { s.commit(now); }
+            memory::sync(&mut s.engine, &s.net, &|| now).unwrap();
+            memory::sync(&mut s.other, &s.net, &|| now).unwrap();
+            let remote = s.other.get(&s.key).unwrap().expect("a record even for null");
+            assert_eq!((remote.deleted, remote.value), (data.is_none(), value), "{joining} {i}");
+            s.give();
+            assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+        }
+        s.arrive(START + 6, Some(json!({"data":null})));
+        s.give();
+        assert_eq!(s.part().live().next().unwrap().1.text(3), Some("null"));
+        s.arrive(START + 7, None);
+        s.give();
+        assert_eq!(s.part().live().count(), 0);
+    }
+}

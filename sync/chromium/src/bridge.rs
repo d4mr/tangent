@@ -258,7 +258,10 @@ impl Bridge {
                 } else {
                     for (hash, (m, version)) in entities {
                         let Some(name) = types::name(*t, m, &self.device) else { continue };
-                        let mut value = without_nulls(types::read(*t, m));
+                        let mut value = types::read(*t, m);
+                        if *t != Type::ExtensionData {
+                            value = without_nulls(value);
+                        }
                         let digest = types::marks(engine, &types::core(*t, &value));
                         let other = names_other(*t, &name).filter(|(_, to)| *to != Type::Profiles).and_then(|(field, _)| value[field].as_str()).map(String::from);
                         self.name_other(engine, of, *t, &name, &mut value)?;
@@ -660,7 +663,7 @@ impl Bridge {
         }
         let mut stored = engine.get(&key)?.and_then(|c| c.value).map_or(json!({}), |v| t.wrap(v, &key));
         self.local_other(engine, profile, t, &name, &mut stored, &mut other)?;
-        let mut shown = over(&stored, &value);
+        let mut shown = if t == Type::ExtensionData { value.clone() } else { over(&stored, &value) };
         if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {
             shown["used"] = stored["used"].clone(); // Chromium would keep its own
         }

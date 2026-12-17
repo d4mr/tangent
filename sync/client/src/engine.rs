@@ -156,7 +156,8 @@ impl Engine {
     /// The person changed an item. Fields of an object value that aren't mentioned are kept, and `null` removes one,
     /// so an app that doesn't know a field can't lose it.
     pub fn edit(&mut self, key: Key, value: Value, now: i64) -> Result<(), Error> {
-        self.change(key, now, |old| Change::Value(overlay(old.and_then(|c| c.value.clone()), value)))
+        let extension = key.kind == "extension-data";
+        self.change(key, now, |old| Change::Value(overlay(old.and_then(|c| c.value.clone()), value, extension)))
     }
 
     /// The same, but fields that aren't mentioned are gone. For values whose fields have no meaning here, like those of extensions.
@@ -178,9 +179,10 @@ impl Engine {
         }
         let old = self.get(&key)?;
         let whole = whole(&key.kind);
+        let extension = key.kind == "extension-data";
         let how = |old: Option<&Contents>| match value {
             Some(value) if whole => Change::Value(value),
-            Some(value) => Change::Value(overlay(old.and_then(|c| c.value.clone()), value)),
+            Some(value) => Change::Value(overlay(old.and_then(|c| c.value.clone()), value, extension)),
             None => deleted(old),
         };
         let new = self.at(key, time, old.as_ref(), how);
@@ -1437,12 +1439,12 @@ fn set(db: &Connection, name: &str, value: impl rusqlite::ToSql) -> Result<(), E
     Ok(())
 }
 
-fn overlay(old: Option<Value>, new: Value) -> Value {
+fn overlay(old: Option<Value>, new: Value, extension: bool) -> Value {
     match (old, new) {
         (old, Value::Object(new)) => {
             let mut old = if let Some(Value::Object(old)) = old { old } else { Default::default() };
             for (name, value) in new {
-                if value.is_null() { old.remove(&name) } else { old.insert(name, value) };
+                if value.is_null() && !(extension && name == "data") { old.remove(&name) } else { old.insert(name, value) };
             }
             Value::Object(old)
         }

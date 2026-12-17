@@ -265,8 +265,7 @@ pub fn read(t: Type, m: &Message) -> Value {
             value.insert("x-chromium-first".into(), ms(times.iter().min().filter(|_| times.len() > 1)));
         }
         Type::ExtensionData => {
-            value.insert("data".into(), m.text(3).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default());
-            rest = Message::default();
+            return json!({"data": m.text(3).and_then(|t| serde_json::from_str::<Value>(t).ok())});
         }
         Type::Extensions => {
             value.insert("store".into(), json!("chrome"));
@@ -438,7 +437,8 @@ pub fn core(t: Type, value: &Value) -> Value {
             fields.insert(REST.into(), json!(rest.to_base64()));
         }
     }
-    fields.retain(|_, v| !v.is_null());
+    // storage.sync stores any JSON value. Only removing the key deletes it.
+    fields.retain(|name, v| !v.is_null() || t == Type::ExtensionData && name == "data");
     core
 }
 
