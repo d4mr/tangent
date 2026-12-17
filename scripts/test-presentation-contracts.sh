@@ -47,6 +47,7 @@ tests=(
     TangentWorkspacePresentationTest.WebRequestIdsRoundTripAcrossSpaces
     TangentWorkspacePresentationTest.NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab
     TangentWorkspacePresentationTest.IncognitoViewportCreatesAndClosesASplit
+    TangentPeekNavigationBrowserTest.RendererCrossSiteClickOpensLivePeekWithoutNavigatingFavoriteAndDismisses
     TangentPeekPageCommandTest.SplitUsesThisWindowsLastSingleTab
     TangentPeekPageCommandTest.TranslateReopensOnThePeekAndUsesOriginalText
 )

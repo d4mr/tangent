@@ -3,6 +3,9 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "ui/gfx/geometry/point_conversions.h"
+
 namespace tangent::presentation_test {
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -252,18 +255,44 @@ IN_PROC_BROWSER_TEST_F(
     ExpectSystemInvariants();
   }
 
-  // Non-Peek fallthrough must distinguish an explicit background open from
-  // foreground selection even while the viewport shows the favorite.
+  // Command-click goes through Chromium's OpenURLFromTab even for _blank.
+  // The favorite's physical host must never receive the new tab.
+  auto *model = space_host->tab_strip_model();
+  for (bool blank : {false, true}) {
+    const GURL background = embedded_test_server()->GetURL(
+        blank ? "anchor.test" : "destination.test", blank ? "/blank" : "/bg");
+    ASSERT_TRUE(content::ExecJs(
+        anchor_contents,
+        content::JsReplace("link.target = $1; link.href = $2;",
+                           blank ? "_blank" : "_self", background)));
+    const int before = model->count();
+    auto *active = model->GetActiveWebContents();
+    content::TestNavigationObserver opened(background);
+    opened.StartWatchingNewWebContents();
+    content::SimulateMouseClickAt(
+        anchor_contents, blink::WebInputEvent::kMetaKey,
+        blink::WebMouseEvent::Button::kLeft,
+        gfx::ToRoundedPoint(content::GetCenterCoordinatesOfElementWithId(
+            anchor_contents, "peek-link")));
+    opened.Wait();
+    ASSERT_TRUE(opened.last_navigation_succeeded());
+    ASSERT_EQ(model->count(), before + 1);
+    EXPECT_EQ(model->GetWebContentsAt(before)->GetLastCommittedURL(), background);
+    if (active) {
+      EXPECT_EQ(model->GetActiveWebContents(), active);
+    }
+    EXPECT_TRUE(service_->CatalogSnapshot().peeks.empty());
+    EXPECT_EQ(anchor_contents->GetLastCommittedURL(), anchor_url);
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), anchor_contents);
+    ExpectSystemInvariants();
+  }
+
   const workspace::ViewportId id(view_->viewport_id());
-  const GURL background = embedded_test_server()->GetURL("anchor.test", "/bg");
-  service_->OpenFavoriteFallthroughTab(id, background, false);
-  ASSERT_EQ(space_host->tab_strip_model()->count(), original_count + 1);
-  EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), anchor_contents);
   const GURL foreground = embedded_test_server()->GetURL("anchor.test", "/fg");
   service_->OpenFavoriteFallthroughTab(id, foreground, true);
-  ASSERT_EQ(space_host->tab_strip_model()->count(), original_count + 2);
+  ASSERT_EQ(model->count(), original_count + 3);
   EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()),
-            space_host->tab_strip_model()->GetWebContentsAt(original_count + 1));
+            model->GetWebContentsAt(original_count + 2));
   ExpectSystemInvariants();
 }
 
