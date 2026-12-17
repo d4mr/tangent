@@ -1677,8 +1677,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
   EXPECT_EQ(Passwords(work), (Secrets{{"same", "office"}}));
   EXPECT_EQ(Passwords(home_), expected);
 
+  const auto device = DeviceId();
   if (a()) {
-    const auto device = DeviceId();
     ASSERT_FALSE(device.empty());
     Open();
     Click(@"Sign out of this Mac");
@@ -1692,19 +1692,22 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
       return SheetText().find("Signed out.") != std::string::npos;
     })) << SheetText();
     Close();
-    EXPECT_EQ(Ask("silent " + device), "quiet");
   }
   Meet("signed out with a pending edit");
   if (!a()) {
     EXPECT_EQ(Passwords(home_), expected);
   }
   Meet("unsent");
-  if (a())
+  if (a()) {
+    EXPECT_EQ(Ask("silent " + device), "quiet");
     SignIn(kPassword);
+  }
   expected["same"] = "pending";
   ExpectLogins(home_, expected);
   ExpectLogins(work, {{"same", "office"}});
   Meet("sent on return");
+  EXPECT_EQ(Passwords(home_), expected);
+  EXPECT_EQ(Passwords(work), (Secrets{{"same", "office"}}));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordForms) {
@@ -1788,8 +1791,11 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordReturn) {
   EXPECT_EQ(Passwords(home_)["kept"],
             a() ? "just before quitting" : "original");
   JoinPasswords(false);
-  ExpectLogins(home_, {{"kept", "just before quitting"}});
+  const Secrets expected{{"kept", "just before quitting"}};
+  ExpectLogins(home_, expected);
   Meet("quit edit arrived");
+  // A already had the edit on disk. Check again after B has applied it.
+  EXPECT_EQ(Passwords(home_), expected);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordSeed) {
