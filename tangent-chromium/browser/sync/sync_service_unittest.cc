@@ -432,6 +432,41 @@ class ServiceSync : public testing::Test {
   ServiceStream stream;
 };
 
+TEST_F(ServiceSync, ProfileClosesWhileExtensionStorageLoads) {
+  Open(EXTENSION_SETTINGS, false);
+  syncer::DataTypeStore::InitCallback pending;
+  recorder = std::make_unique<ServiceRecorder>(
+      current,
+      base::BindLambdaForTesting(
+          [&](Type, syncer::DataTypeStore::InitCallback callback) {
+            pending = std::move(callback);
+          }),
+      extensions::GetBackendTaskRunner(),
+      base::BindOnce(&Backend::AsWeakPtr, base::Unretained(storage.get())));
+  stream.Start(*recorder, account.get(), current);
+  tasks.RunUntilIdle();
+  ASSERT_EQ(stream.control->state(), syncer::DataTypeController::MODEL_STARTING);
+  auto delegate = stream.control->GetDelegateForTesting(syncer::SyncMode::kFull)
+                      ->GetWeakPtr();
+  auto counts = recorder->Delegate();
+
+  // ProfileImpl destroys its recorders before StorageFrontend posts cache
+  // deletion on this same backend. The controller still owns its delegates.
+  recorder.reset();
+  extensions::GetBackendTaskRunner()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        ASSERT_TRUE(pending);
+        EXPECT_TRUE(pending.IsCancelled());
+        pending.Reset();
+        storage.reset();
+      }));
+  counts->GetUnsyncedDataCount(
+      base::BindOnce([](size_t) { ADD_FAILURE() << "closed model"; }));
+  stream.Stop();
+  tasks.RunUntilIdle();
+  EXPECT_FALSE(delegate);
+}
+
 TEST_F(ServiceSync, ExtensionDataJoinUnopenedStore) {
   Remote(kData, DataName("remote"), R"({"data":{"nested":[null,false,7]}})");
   Open(EXTENSION_SETTINGS, false);

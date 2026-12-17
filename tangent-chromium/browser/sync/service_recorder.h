@@ -12,9 +12,8 @@ class SyncableService;
 
 namespace tangent {
 
-// One per service in a regular profile. The service and its store factory's
-// dependencies must outlive the recorder and all its delegates. Release the
-// connection and counting delegate before releasing the recorder.
+// One per service in a regular profile. Close before the service is destroyed
+// on its sequence. Outstanding delegates then have no model to call.
 class ServiceRecorder {
  public:
   using Provider = base::OnceCallback<base::WeakPtr<syncer::SyncableService>()>;
@@ -31,7 +30,8 @@ class ServiceRecorder {
 
  private:
   const scoped_refptr<base::SequencedTaskRunner> sequence_;
-  const syncer::ProxyDataTypeControllerDelegate::DelegateProvider delegate_;
+  class Model;
+  const scoped_refptr<Model> model_;
 };
 
 }  // namespace tangent
