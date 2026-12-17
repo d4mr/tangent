@@ -1536,8 +1536,13 @@ fn only_news(engine: &Engine, old: &Contents, value: &Value, edit: &mut Value, n
     let first = |v: &Value| v["x-chromium-first"].as_i64().or(v["used"].as_i64());
     let used = value["used"].as_i64().map_or(Ok(0), |used| engine.corrected(used.min(now)))?;
     if let (Some(old_value), Value::Object(fields)) = (&old.value, edit) {
-        if first(value) >= first(old_value) {
-            fields.remove("x-chromium-first");
+        if let Some(previous) = first(old_value) && first(value) >= Some(previous) {
+            // A single use stands for both dates until we replace it with a later one.
+            if used > old.time && old_value["x-chromium-first"].is_null() && fields.contains_key("used") {
+                fields.insert("x-chromium-first".into(), json!(previous));
+            } else {
+                fields.remove("x-chromium-first");
+            }
         }
         if used <= old.time {
             fields.remove("used");

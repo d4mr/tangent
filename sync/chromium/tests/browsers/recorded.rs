@@ -945,6 +945,19 @@ fn an_equal_address_takes_the_place_of_one_that_goes() {
     assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [LOWER]);
 }
 
+#[test]
+fn the_second_use_of_a_form_keeps_the_first() {
+    let mut s = Store::new(Type::Forms);
+    s.edit(START + 1, Some(&json!({"used":START + 1})));
+    s.commit(START + 1);
+    s.give();
+    s.edit(START + 2, Some(&json!({"used":START + 2, "x-chromium-first":START + 1})));
+    s.commit(START + 2);
+    let value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+    assert_eq!(value["used"], START + 2);
+    assert_eq!(value["x-chromium-first"], START + 1);
+}
+
 /// This device's clock is a day ahead, so its own last use stays the latest here, although another device used the text later.
 #[test]
 fn merging_a_form_entry_is_not_a_use() {
