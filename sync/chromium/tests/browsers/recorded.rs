@@ -135,7 +135,13 @@ impl Store {
     }
 
     fn give(&mut self) {
+        self.give_during(|_| ());
+    }
+
+    /// The person does something while the updates are on their way.
+    fn give_during(&mut self, act: impl FnOnce(&mut Profile)) {
         let updates = self.bridge.updates(&mut self.engine, PROFILE, self.t).unwrap();
+        act(&mut self.profile);
         let number = self.part().number;
         self.part().number = updates.number.or(number);
         self.profile.update(self.t, updates.entities);
@@ -143,7 +149,8 @@ impl Store {
 
     fn fetch(&mut self, at: i64) -> (Vec<(String, u64)>, Committed) {
         let t = self.t;
-        let changes = self.part().fetch(t);
+        self.part().no_icon.clear();
+        let changes = self.part().fetch(t).0;
         let entities = changes.iter().map(|(h, _)| self.part().entity(h)).collect();
         let done = self.bridge.commit(&mut self.engine, PROFILE, t, entities, at).unwrap();
         (changes, done)
@@ -784,7 +791,7 @@ fn bookmarks_wait_until_the_spaces_have_joined() {
     s.restore(Connection::open_in_memory().unwrap());
     assert!(!s.start().unwrap());
     s.part().start_over(START + 2);
-    let changes = s.part().fetch(Type::Bookmarks);
+    let changes = s.part().fetch(Type::Bookmarks).0;
     let entities = changes.iter().map(|(h, _)| s.part().entity(h)).collect();
     let early = s.bridge.commit(&mut s.engine, PROFILE, Type::Bookmarks, entities, START + 2);
     assert_eq!(early, Err(Error::Broken("join the spaces first")));
@@ -916,4 +923,130 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
             assert_eq!(record.value.unwrap()["tel"], "1");
         }
     }
+}
+
+/// Another device replaced an address with an equal one under a lower ID. Chromium would drop the new one in favour of the one that goes.
+#[test]
+fn an_equal_address_takes_the_place_of_one_that_goes() {
+    const HIGHER: &str = "f0000000-0000-4000-8000-000000000000";
+    const LOWER: &str = "10000000-0000-4000-8000-000000000000";
+    let mut s = Store::new(Type::Addresses);
+    s.key = Key::new("address", PROFILE, HIGHER);
+    s.arrive(START + 1, Some(json!({"name":"Ada"})));
+    s.give();
+    s.net.0.borrow_mut().now = START + 2;
+    s.other.delete(s.key.clone(), START + 2).unwrap();
+    s.other.replace(Key::new("address", PROFILE, LOWER), json!({"name":"Ada"}), START + 2).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 2).unwrap();
+    memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
+    s.give();
+    s.commit(START + 3);
+    assert_eq!(s.engine.list("address", PROFILE).unwrap().into_iter().map(|c| c.key.name).collect::<Vec<_>>(), [LOWER]);
+    assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [LOWER]);
+}
+
+/// This device's clock is a day ahead, so its own last use stays the latest here, although another device used the text later.
+#[test]
+fn merging_a_form_entry_is_not_a_use() {
+    let mut s = Store::new(Type::Forms);
+    s.net.0.borrow_mut().now = START + 1;
+    memory::sync(&mut s.engine, &s.net, &|| START + 1 + DAY).unwrap();
+    s.edit(START + 1 + DAY, Some(&json!({"used":START + 1 + DAY})));
+    s.commit(START + 1 + DAY);
+    memory::sync(&mut s.engine, &s.net, &|| START + 1 + DAY).unwrap();
+    s.net.0.borrow_mut().now = START + 5;
+    memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+    s.other.replace(s.key.clone(), json!({"used":START + 5}), START + 5).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+    memory::sync(&mut s.engine, &s.net, &|| START + 5 + DAY).unwrap();
+    let wanted = s.engine.get(&s.key).unwrap().unwrap();
+    assert_eq!(wanted.time, START + 5);
+    for _ in 0..3 {
+        s.give();
+        s.commit(START + 6 + DAY);
+    }
+    assert!(s.part().changes().is_empty());
+    let there = s.engine.get(&s.key).unwrap().unwrap();
+    assert_eq!((there.time, &there.value.as_ref().unwrap()["used"]), (START + 5, &json!(START + 5)), "nobody used it since");
+    assert!(s.engine.lost_edits().unwrap().is_empty());
+}
+
+/// Chromium says nothing about an update that it leaves out because of what the person did in that moment.
+#[test]
+fn bookmarks_that_chromium_left_out_are_given_again() {
+    for restarts in [false, true] {
+        // The account moves one into a folder that the person has just deleted. So it goes to where the folder was.
+        let mut s = Store::new(Type::Bookmarks);
+        CLOCK.set(START + 1);
+        s.profile.add(ADDRESS, BAR, 0, None, "folder");
+        s.profile.add(OTHERS, OTHER, 0, Some("https://a.example/"), "moves");
+        s.commit(START + 1);
+        s.give();
+        s.key.name = OTHERS.into();
+        let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+        value["parent"] = json!(format!("item:{ADDRESS}"));
+        s.arrive(START + 2, Some(value));
+        s.give_during(|profile| {
+            CLOCK.set(START + 3);
+            profile.parts.get_mut(&Type::Bookmarks).unwrap().delete(Type::Bookmarks, &Type::Bookmarks.hash(ADDRESS));
+        });
+        let place = |s: &Store| field(s.profile.mark(OTHERS).unwrap(), 14);
+        assert_eq!(place(&s), OTHER, "left out");
+        if restarts {
+            s.restart();
+        }
+        s.commit(START + 4);
+        s.give();
+        assert_eq!(place(&s), BAR);
+
+        // The account deletes a folder in which the person has just put something. That stays, where the folder was.
+        let mut s = Store::new(Type::Bookmarks);
+        CLOCK.set(START + 1);
+        s.profile.add(ADDRESS, BAR, 0, None, "folder");
+        s.commit(START + 1);
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        s.arrive(START + 2, None);
+        s.give_during(|profile| {
+            CLOCK.set(START + 3);
+            profile.add(OTHERS, ADDRESS, 0, Some("https://b.example/"), "new");
+        });
+        assert!(s.profile.mark(ADDRESS).is_some(), "left out");
+        if restarts {
+            s.restart();
+        }
+        s.commit(START + 4);
+        s.give();
+        assert_eq!((s.profile.mark(ADDRESS), place(&s)), (None, BAR.into()));
+    }
+}
+
+/// What was left out can only be among the last ones, and only if the person did something before they were there.
+#[test]
+fn bookmarks_that_arrived_are_not_given_again() {
+    let mut s = Store::new(Type::Bookmarks);
+    CLOCK.set(START + 1);
+    s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "first");
+    s.profile.add(OTHERS, BAR, 1, Some("https://b.example/"), "other");
+    s.commit(START + 1);
+    s.give();
+    for id in [ADDRESS, OTHERS] {
+        s.key.name = id.into();
+        let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+        value["title"] = json!("theirs");
+        s.arrive(START + 2, Some(value));
+    }
+    s.give();
+    let rename = |s: &mut Store, id: &str, at: i64| {
+        CLOCK.set(at);
+        s.profile.change(id, |mut m| { m.set(11, at.to_string().as_str()); m });
+        s.commit(at);
+        let updates = s.bridge.updates(&mut s.engine, PROFILE, Type::Bookmarks).unwrap();
+        let given = updates.entities.len();
+        s.part().number = updates.number.or(s.part().number);
+        s.profile.update(Type::Bookmarks, updates.entities);
+        given
+    };
+    assert_eq!(rename(&mut s, ADDRESS, START + 3), 0, "it was changed after the account's");
+    assert_eq!(rename(&mut s, OTHERS, START + 4), 0, "nothing was on its way any more");
 }

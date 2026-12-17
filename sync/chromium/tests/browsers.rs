@@ -38,6 +38,9 @@ fn new_id() -> String {
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
+/// For [`Browser::pump`]: the person goes on while it's at work, but nothing ends.
+const BUSY: f64 = f64::MIN_POSITIVE;
+
 /// The process ended here, or it has to try again after the next sync.
 struct Crash;
 
@@ -66,6 +69,8 @@ struct Entry {
 struct Part {
     entries: BTreeMap<String, Entry>,
     number: Option<i64>,
+    /// Links whose icon wasn't read from disk yet. Only in memory.
+    no_icon: BTreeSet<String>,
 }
 
 impl Part {
@@ -97,6 +102,9 @@ impl Part {
 
     // ClearTransientSyncState drops outstanding requests. SyncedBookmarkTracker marks every loaded node as possibly sent.
     fn disconnect(&mut self, t: Type, restart: bool) {
+        if t == Type::Bookmarks && restart {
+            self.no_icon = self.live().filter(|(_, m)| m.number(15) == Some(1)).map(|(h, _)| h.clone()).collect();
+        }
         for e in self.entries.values_mut() {
             e.requested = e.sent;
             if t == Type::Bookmarks && restart {
@@ -105,14 +113,16 @@ impl Part {
         }
     }
 
-    fn fetch(&mut self, t: Type) -> Vec<(String, u64)> {
-        let changes = self.changes();
+    /// Returns also whether there's more. BookmarkLocalChangesBuilder leaves out a link until its icon was read from disk.
+    fn fetch(&mut self, t: Type) -> (Vec<(String, u64)>, bool) {
+        let no_icon = std::mem::take(&mut self.no_icon);
+        let (more, changes): (Vec<_>, Vec<_>) = self.changes().into_iter().partition(|(hash, _)| no_icon.contains(hash) && self.entries[hash].contents.is_some());
         for (hash, n) in &changes {
             let e = self.entries.get_mut(hash).unwrap();
             e.requested = *n;
             e.bookmark_started |= t == Type::Bookmarks;
         }
-        changes
+        (changes, !more.is_empty())
     }
 
     // OnCommitCompleted acknowledges only the fetched sequence and releases all outstanding requests.
@@ -256,6 +266,7 @@ impl Profile {
     /// Like Chromium: parents before what's in them, and deletions at the end. Panics where Chromium would ignore an update.
     fn update_marks(&mut self, entities: Vec<Entity>) {
         let (gone, mut new): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted);
+        let mut left = BTreeSet::new();
         while !new.is_empty() {
             let coming: BTreeSet<String> = new.iter().map(|e| field(&e.contents, 10)).collect();
             let (now, wait): (Vec<_>, Vec<_>) = new.into_iter().partition(|e| !coming.contains(&field(&e.contents, 14)));
@@ -267,6 +278,17 @@ impl Profile {
                 }
                 let (id, parent) = (field(&e.contents, 10), field(&e.contents, 14));
                 assert_eq!(e.hash, Type::Bookmarks.hash(&id));
+                // GetParentNode finds none, because the person has just deleted it, or it was left out here for such a reason. Nothing says so.
+                if left.contains(&parent) || (self.mark(&parent).is_none() && self.unsent(&parent)) {
+                    if self.mark(&id).is_none() {
+                        left.insert(id);
+                    }
+                    continue;
+                }
+                // Tangent leaves it where it is. BookmarkModel::Move would end Chromium.
+                if self.below(&id).contains(&parent) && self.below(&id).iter().any(|id| self.unsent(id)) {
+                    continue;
+                }
                 assert!(parent == BAR || parent == OTHER || self.mark(&parent).is_some_and(|p| p.number(15) == Some(2)), "no folder to put {id} in: {parent} is {:?}", self.mark(&parent));
                 assert!(!self.below(&id).contains(&parent), "into itself");
                 if let Some(tab) = self.mark(&id).and_then(|m| meta(m, "tangent.tab_uuid")) {
@@ -280,10 +302,19 @@ impl Profile {
                 continue;
             }
             let Some(m) = self.parts[&Type::Bookmarks].entries.get(&e.hash).and_then(|e| e.contents.clone()) else { continue };
-            for id in self.below(&field(&m, 10)) {
+            // Tangent leaves a folder if there's something in it that was never sent.
+            let all = self.below(&field(&m, 10));
+            if all.iter().any(|id| self.unsent(id)) {
+                continue;
+            }
+            for id in all {
                 self.marks().entries.remove(&Type::Bookmarks.hash(&id));
             }
         }
+    }
+
+    fn unsent(&self, id: &str) -> bool {
+        self.parts[&Type::Bookmarks].entries.get(&Type::Bookmarks.hash(id)).is_some_and(|e| e.changes > e.sent)
     }
 
     fn update(&mut self, t: Type, entities: Vec<Entity>) {
@@ -511,6 +542,7 @@ impl Browser {
     /// One round of what the browser does whenever something changed. It can end at any point.
     fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
         CLOCK.set(now);
+        let mut window = Dice(now as u64 ^ 0x5bd1_e995);
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
         self.joining = false;
         if !self.on {
@@ -560,7 +592,7 @@ impl Browser {
                     confirm.push((of.clone(), part, given.name, local, given.time));
                 }
             }
-            let (mut joined, mut later) = (bridge.joined(engine, of, "setting")?, BTreeSet::new());
+            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "setting")?, BTreeSet::new(), false);
             for t in Type::ALL {
                 let part = profile.parts.entry(t).or_default();
                 let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
@@ -574,7 +606,8 @@ impl Browser {
                     assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
                 }
                 risk()?;
-                let changes = part.fetch(t);
+                let (changes, waits) = part.fetch(t);
+                more |= waits;
                 if !changes.is_empty() {
                     let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
                     if done.is_err() {
@@ -588,7 +621,9 @@ impl Browser {
                 joined &= bridge.joined(engine, of, t.kind())?;
             }
             if !joined {
-                collected.push(of.as_str());
+                if !more {
+                    collected.push(of.as_str());
+                }
                 continue;
             }
             let visits = stored.get(of).and_then(|p| p.parts.get(&Type::Visits)).filter(|p| p.number.is_some());
@@ -597,33 +632,46 @@ impl Browser {
                 risk()?;
             }
             for t in Type::ALL {
-                loop {
-                    let changes = self.profiles[of].parts[&t].changes();
-                    let engine = self.engine.as_mut().unwrap();
-                    if changes.iter().any(|(hash, _)| !later.contains(&(t, hash.clone()))) {
-                        break; // made by an update just now, so they're committed first
+                if t == Type::Bookmarks && more {
+                    continue;
+                }
+                let changes = self.profiles[of].parts[&t].changes();
+                let engine = self.engine.as_mut().unwrap();
+                if changes.iter().any(|(hash, _)| !later.contains(&(t, hash.clone()))) {
+                    continue; // made by an update just now, so they're committed first
+                }
+                if t == Type::Bookmarks {
+                    self.bridge.folders(engine, of, self.profiles[of].parts[&t].live().map(|(_, m)| m.clone()).collect())?;
+                }
+                let updates = self.bridge.updates(engine, of, t)?;
+                risk()?;
+                // The person goes on while that's on its way.
+                let action = match t {
+                    Type::Bookmarks => Some(0),
+                    Type::Passwords => Some(8),
+                    Type::Forms => Some(9),
+                    Type::Addresses => Some(10),
+                    Type::ExtensionData => Some(11),
+                    _ => None,
+                };
+                if crashes > 0.0 && !updates.entities.is_empty() && action.is_some() && window.chance(40.0) {
+                    let mut n = 1_000_000 + window.roll(1_000_000_000) as u64;
+                    (0..1 + window.roll(3)).for_each(|_| self.edit_in(of.clone(), action, &mut window, &mut n, now));
+                }
+                let profile = self.profiles.get_mut(of).unwrap();
+                assert!(updates.number.is_some() || updates.entities.is_empty());
+                profile.update(t, updates.entities);
+                let part = profile.parts.get_mut(&t).unwrap();
+                part.number = updates.number.or(part.number);
+                if t == Type::Bookmarks {
+                    profile.name_tabs();
+                    if updates.needs_favorites {
+                        profile.ensure("tangent.favorites", "1");
                     }
-                    if t == Type::Bookmarks {
-                        self.bridge.folders(engine, of, self.profiles[of].parts[&t].live().map(|(_, m)| m.clone()).collect())?;
-                    }
-                    let updates = self.bridge.updates(engine, of, t)?;
-                    risk()?;
-                    let profile = self.profiles.get_mut(of).unwrap();
-                    assert!(updates.number.is_some() || updates.entities.is_empty());
-                    profile.update(t, updates.entities);
-                    let part = profile.parts.get_mut(&t).unwrap();
-                    part.number = updates.number.or(part.number);
-                    if t == Type::Bookmarks {
-                        profile.name_tabs();
-                        if updates.needs_favorites {
-                            profile.ensure("tangent.favorites", "1");
-                        }
-                        updates.needs_spaces.iter().for_each(|s| { profile.ensure("tangent.space_uuid", s); });
-                    }
-                    if t == Type::VisitDeletions {
-                        profile.follow_deletions();
-                    }
-                    break;
+                    updates.needs_spaces.iter().for_each(|s| { profile.ensure("tangent.space_uuid", s); });
+                }
+                if t == Type::VisitDeletions {
+                    profile.follow_deletions();
                 }
             }
         }
@@ -745,16 +793,20 @@ impl Browser {
 
     /// The person does something.
     fn edit(&mut self, dice: &mut Dice, n: &mut u64, now: i64) {
+        let of = self.names[dice.roll(self.names.len())].0.clone();
+        self.edit_in(of, None, dice, n, now);
+    }
+
+    fn edit_in(&mut self, of: String, action: Option<usize>, dice: &mut Dice, n: &mut u64, now: i64) {
         CLOCK.set(now);
         *n += 1;
         let text = format!("{n}");
         let folders: Vec<String> = self.names.iter().map(|p| p.0.clone()).collect();
-        let of = folders[dice.roll(folders.len())].clone();
         let device = self.device();
         let spaces: Vec<String> = self.spaces.iter().filter(|s| s.2 == of).map(|s| s.0.clone()).collect();
         let any_space = (!self.spaces.is_empty()).then(|| dice.roll(self.spaces.len()));
         let profile = self.profiles.get_mut(&of).unwrap();
-        match dice.roll(20) {
+        match action.unwrap_or_else(|| dice.roll(20)) {
             0..8 => {
                 let mut places = vec![BAR.to_string(), OTHER.to_string(), profile.ensure("tangent.favorites", "1")];
                 places.extend(spaces.iter().map(|s| profile.ensure("tangent.space_uuid", s)));
@@ -1095,6 +1147,24 @@ fn history(seed: u64) -> Result<(), String> {
         other.map_or(Ok(view), |d| Err(format!("{what}: {d}")))
     };
     same(&browsers, "they differ")?;
+
+    // Everyone works at the same time, and what the others do keeps arriving meanwhile.
+    let (mut busy, mut n_busy) = (Dice(seed ^ 0x2545_f491_4f6c_dd1d), 1_000_000);
+    for _ in 0..8 {
+        for b in &mut browsers {
+            net.0.borrow_mut().now += 1 + busy.roll(1000) as i64;
+            b.edit(&mut busy, &mut n_busy, now());
+            b.pump(&mut busy, BUSY, now()).ok();
+            b.engine.as_mut().unwrap().sync(&net, &now).ok();
+            b.pump(&mut busy, BUSY, now()).ok();
+            if busy.chance(25.0) {
+                b.store();
+                b.crash();
+            }
+        }
+    }
+    settle(&mut browsers, &net, &mut busy)?;
+    same(&browsers, "they differ after a busy time")?;
 
     // With everyone up to date, whatever one does is what all get.
     for _ in 0..3 {

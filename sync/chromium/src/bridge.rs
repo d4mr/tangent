@@ -125,6 +125,8 @@ pub struct Bridge {
     ordered: HashMap<String, Vec<String>>,
     /// Types that went on from a stored number: that number, and which version each change names that was waiting in the browser.
     resumed: HashMap<(String, Type), (i64, HashMap<String, i64>)>,
+    /// The last number that each profile's bookmarks were given, and with which entries.
+    last_items: HashMap<String, (i64, Vec<String>)>,
     /// What each entry of the last [`Bridge::updates`] replaced, for [`Bridge::refused`].
     replaced: HashMap<(String, Type), HashMap<String, Option<Known>>>,
 }
@@ -182,7 +184,7 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), resumed: HashMap::new(), replaced: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), compared: HashMap::new(), given: HashMap::new(), ordered: HashMap::new(), resumed: HashMap::new(), last_items: HashMap::new(), replaced: HashMap::new() };
         if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
             bridge.give_passed(engine)?;
         }
@@ -347,6 +349,10 @@ impl Bridge {
         self.compared.remove(profile);
         // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
+        if t == Type::Bookmarks {
+            let last = self.all(engine, profile, part, false)?.into_iter().filter(|k| k.number == stored).map(|k| k.local).collect();
+            self.last_items.insert(profile.into(), (stored, last));
+        }
         let here = params![profile, part, stored, GONE];
         // What it has stored needs no row, unless an earlier crash lost it and it hasn't been given again yet.
         engine.db().execute(
@@ -441,7 +447,10 @@ impl Bridge {
             return Ok(Committed { number, later: entities.into_iter().map(|e| e.hash).collect() });
         };
         let later = match t {
-            Type::Bookmarks => self.commit_items(engine, profile, &shared, entities, number, now)?,
+            Type::Bookmarks => {
+                self.doubt_last_updates(engine, profile, &entities)?;
+                self.commit_items(engine, profile, &shared, entities, number, now)?
+            }
             Type::VisitDeletions => {
                 for entity in entities.iter().filter(|e| !e.deleted) {
                     for (i, (value, until)) in types::deletions(&entity.contents).into_iter().enumerate() {
@@ -625,7 +634,17 @@ impl Bridge {
         if let Some((number, named)) = self.resumed.remove(&place) {
             self.forget_bases(engine, profile, t, number, &named)?;
         }
-        let mut updates = if t == Type::Bookmarks { self.update_items(engine, profile, &shared)? } else { self.update_others(engine, profile, &shared, t)? };
+        let mut updates = if t == Type::Bookmarks {
+            let updates = self.update_items(engine, profile, &shared)?;
+            // With nothing to commit since the ones before, those are all in the browser.
+            self.last_items.remove(profile);
+            if let Some(number) = updates.number {
+                self.last_items.insert(profile.into(), (number, updates.entities.iter().map(|e| e.hash.clone()).collect()));
+            }
+            updates
+        } else {
+            self.update_others(engine, profile, &shared, t)?
+        };
         if updates.number.is_some() {
             self.replaced.insert(place, std::mem::take(&mut updates.replaced));
         }
@@ -781,6 +800,21 @@ impl Bridge {
     }
 
     // ---- Bookmarks ----
+
+    /// Chromium leaves an entry with an unsent change as it is, and then also what depends on it: a folder that goes but has something new in it, or
+    /// what belongs in a folder that the person has just deleted. Nothing tells which those are. So if something was changed here since the last
+    /// updates, perhaps just before they arrived, all of them are given again. A change to what they brought was made after that.
+    fn doubt_last_updates(&mut self, engine: &Engine, profile: &str, entities: &[Entity]) -> Result<(), Error> {
+        let Some((number, hashes)) = self.last_items.remove(profile) else { return Ok(()) };
+        if entities.iter().all(|e| matches!(e.version, v if v == 0 || v == number)) {
+            return Ok(()); // 0 is for snapshots, which have `refused`
+        }
+        let tx = engine.db().unchecked_transaction()?;
+        for hash in hashes {
+            tx.execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, Type::Bookmarks.kind(), &hash])?;
+        }
+        Ok(tx.commit()?)
+    }
 
     fn commit_items(&self, engine: &mut Engine, profile: &str, shared: &str, entities: Vec<Entity>, number: i64, now: i64) -> Result<Vec<String>, Error> {
         let part = Type::Bookmarks.kind();
