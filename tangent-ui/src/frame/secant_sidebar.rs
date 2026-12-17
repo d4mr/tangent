@@ -2517,6 +2517,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         top += ROW_PITCH;
         at += 1;
     }
+    let today_end = today.len();
     today_starts.push(model.today.len());
     let keys: Vec<crate::state::TabKey> =
         model.today.iter().filter_map(|entry| if let EntryId::Live(key) = &entry.id { Some(key.clone()) } else { None }).collect();
@@ -2553,6 +2554,10 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // New Tab, and the gap under it, are Today's first slot to a drag.
     let new_tab = column().key("new-tab-slot").fill_width().padding_sides([0.0, 0.0, 0.0, ROW_GAP]).child(new_tab);
     let new_tab = if drag_on { today.catch(new_tab, 0) } else { new_tab };
+    // Let the last tab scroll five rows clear of the rail. Keep this space
+    // outside the tab list so it adds no keyboard stop or insertion slot.
+    let tail = el().fill_width().height(5.0 * ROW_PITCH - 2.0 * FOOTER_GAP);
+    let tail = if drag_on { today.catch(tail, today_end) } else { tail.decorative() };
     let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
     // Zero height, out of the column's flow (no gap of its own): where the
@@ -2567,7 +2572,8 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         .children(reading)
         .child(rule)
         .child(new_tab)
-        .child(today);
+        .child(today)
+        .child(tail);
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
     let body = if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
@@ -3364,17 +3370,42 @@ mod drag_drop_tests {
     }
 
     #[test]
+    fn dropping_in_the_scroll_tail_appends_the_tab() {
+        let (mut ui, _, tabs) = large_sidebar(false, 10);
+        let max = ui.scroll_state(&format!("{SIDEBAR_BODY}-0")).unwrap().max;
+        jump(&mut ui, max);
+        let [x, y, _, _] = ui.rect_of_key(&tabs[0]).unwrap();
+        let [_, footer, _, _] = ui.rect_of_key(probe_keys::SIDEBAR_FOOTER).unwrap();
+        let (x, start, end) = (x + 80.0, y + 16.0, footer - 80.0);
+        ui.input(Input::PointerDown { x, y: start });
+        for i in 1..=10 {
+            ui.input(Input::PointerMove { x, y: start + (end - start) * i as f32 / 10.0 });
+            ui.frame(1028.0, 800.0, 1.0 / 120.0);
+        }
+        ui.input(Input::PointerUp { x, y: end });
+        ui.frame(1028.0, 800.0, 1.0 / 120.0);
+        let events = test_frame::take_events();
+        let reorder = events.iter().find(|event| event.contains("tab_reordered")).unwrap_or_else(|| panic!("{events:?}"));
+        let reorder: serde_json::Value = serde_json::from_str(reorder).unwrap();
+        assert_eq!(reorder["target"]["tab_id"], test_frame::tab(0).key.uuid().to_string());
+        assert_eq!(reorder.get("before_tab_id"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
     fn virtual_today_shares_the_scroll_extent_and_keeps_keyboard_stops() {
         let (mut ui, saved, tabs) = large_sidebar(true, 200);
         let key = format!("{SIDEBAR_BODY}-0");
         let max = ui.scroll_state(&key).unwrap().max;
         assert!(ui.rect_of_key(&tabs[0]).is_none());
+        let footer = ui.rect_of_key(probe_keys::SIDEBAR_FOOTER).unwrap();
         jump(&mut ui, max);
         assert!(ui.rect_of_key(&saved[125]).is_none());
         assert!(ui.rect_of_key(&tabs[0]).is_none());
         let last = tabs.last().unwrap();
         let rect = ui.rect_of_key(last).unwrap();
-        assert!(rect[1] > 600.0 && rect[1] < 800.0, "{rect:?}");
+        assert_eq!(ui.rect_of_key(probe_keys::SIDEBAR_FOOTER), Some(footer));
+        let gap = footer[1] - (rect[1] + rect[3]);
+        assert_eq!(gap, 5.0 * ROW_PITCH);
         assert!(ui.focus_key(last));
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
         assert!(ui.rect_of_key(&tabs[0]).is_some());
