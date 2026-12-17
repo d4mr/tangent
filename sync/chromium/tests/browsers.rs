@@ -888,6 +888,7 @@ impl Browser {
             if !bridge.start(engine, of, t, part.number)? {
                 begin(&bridge, part, checks);
             }
+            checks.writes(engine, of, None, false);
             connections.insert(place.clone(), bridge);
             risk()?;
         }
@@ -897,6 +898,7 @@ impl Browser {
             let part = profile.parts.entry(t).or_default();
             if bridge.moved(engine, of, t)? {
                 bridge.start(engine, of, t, None)?;
+                checks.writes(engine, of, None, false);
                 part.number = None;
                 begin(bridge, part, checks);
                 deferred.clear();
@@ -971,6 +973,9 @@ impl Browser {
             } else {
                 None
             };
+            if matches!(t, Type::Preferences | Type::SearchEngines) {
+                checks.waiting_default(engine, of);
+            }
             let updates = bridge.updates(engine, of, t);
             checks.writes(engine, of, None, false);
             if let Some(full) = full {

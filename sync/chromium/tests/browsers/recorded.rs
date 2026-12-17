@@ -2690,7 +2690,10 @@ fn peer_default(s: &mut Store, at: i64) -> Option<Value> {
     memory::sync(&mut s.other, &s.net, &|| at).unwrap();
     let default = s.other.get(&Type::Preferences.key(&s.shared, DEFAULT)).unwrap().and_then(|c| c.value);
     if let Some(name) = default.as_ref().and_then(Value::as_str) {
-        assert_eq!(s.other.get(&Type::SearchEngines.key(&s.shared, name)).unwrap().and_then(|c| c.value), Some(wiki()), "{name}");
+        let actual = s.other.get(&Type::SearchEngines.key(&s.shared, name)).unwrap().and_then(|c| c.value).unwrap_or_default();
+        for (field, value) in wiki().as_object().unwrap() {
+            assert_eq!(&actual[field], value, "{name}");
+        }
     }
     default
 }

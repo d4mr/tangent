@@ -22,6 +22,7 @@ pub(super) struct Checks {
     victims: BTreeSet<String>,
     copies: Vec<Contents>,
     addresses: BTreeMap<String, String>,
+    default: Option<String>,
     checked: BTreeSet<Vec<u8>>,
 }
 
@@ -160,6 +161,15 @@ impl Checks {
         }
     }
 
+    // Updates can publish a choice made while the engine was still local.
+    // Read the receipt before that same operation clears it.
+    pub fn waiting_default(&mut self, e: &Engine, of: &str) {
+        if self.dice.is_none() { return; }
+        self.default = e.db().prepare_cached(
+            "SELECT tab FROM app_shown WHERE profile = ? AND part = 'preferences' AND tab IS NOT NULL"
+        ).unwrap().query_row([of], |r| r.get(0)).optional().unwrap();
+    }
+
     pub fn writes(&mut self, e: &Engine, of: &str, store: Option<(Type, &Part)>, joining: bool) {
         if self.dice.is_none() { return; }
         let mut query = e.db().prepare_cached("SELECT id, kind, before, after FROM edits").unwrap();
@@ -169,6 +179,16 @@ impl Checks {
             any = true;
             let mut r = Record { id: Bytes(row.get(0).unwrap()), days: days(&row.get::<_, String>(1).unwrap()), sealed: Blob(row.get(3).unwrap()) };
             let new = open(e, &r).unwrap();
+            if let Some(value) = &new.value {
+                let key = &new.key;
+                let valid = match key.kind.as_str() {
+                    "space" => reference(e, "", "profile", &value["profile"]),
+                    "card" => reference(e, &key.profile, "address", &value["address"]),
+                    "setting" if key.name == "default-search" => reference(e, &key.profile, "search", value),
+                    _ => true,
+                };
+                assert!(valid, "step {} unresolved account reference in {new:?}", self.step);
+            }
             self.checked.insert(std::mem::take(&mut r.sealed.0));
             let old = row.get::<_, Option<Vec<u8>>>(2).unwrap().and_then(|bytes| { r.sealed = Blob(bytes); open(e, &r) });
             if joining && matches!(new.key.kind.as_str(), "password" | "card") && !new.deleted {
@@ -190,6 +210,7 @@ impl Checks {
             }
         }
         self.addresses.clear();
+        self.default = None;
         if any { e.db().prepare_cached("DELETE FROM edits").unwrap().execute([]).unwrap(); }
     }
 
@@ -222,9 +243,10 @@ impl Checks {
         if let (Some(a), Some(b)) = (old.and_then(|o| o.value.as_ref()), new.value.as_ref()) {
             if kind == "card" && without_address(a) == without_address(b) && a["address"] != b["address"]
                 && reference(e, &key.profile, "address", &b["address"]) { return true; }
-            if kind == "setting" && key.name == "default-search" && (reference(e, &key.profile, "search", b)
-                || e.db().query_row("SELECT EXISTS(SELECT 1 FROM app_shown WHERE profile=? AND part='preferences' AND tab=?)",
-                        [of, b.as_str().unwrap_or_default()], |r| r.get::<_, bool>(0)).unwrap()) { return true; }
+        }
+        if kind == "setting" && key.name == "default-search" && let Some(local) = &self.default {
+            let target = mapping(e, of, Type::SearchEngines, &Type::SearchEngines.hash(local));
+            return target.is_some() && target.as_deref() == new.value.as_ref().and_then(Value::as_str);
         }
         let Some((t, part)) = store else { return false };
         if !t.kinds().contains(&kind) { return false; }
@@ -287,7 +309,7 @@ fn without_address(v: &Value) -> Value {
 }
 
 fn reference(e: &Engine, profile: &str, kind: &str, v: &Value) -> bool {
-    v.is_null() || v.as_str().is_some_and(|name| e.has(&Key::new(kind, profile, name)).unwrap())
+    v.is_null() || v.as_str().is_some_and(|name| kind == "search" && tangent_sync::record::is_built_in(name) || e.has(&Key::new(kind, profile, name)).unwrap())
 }
 
 fn fields(t: Type, m: &Message) -> Value {
