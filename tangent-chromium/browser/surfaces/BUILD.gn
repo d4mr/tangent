@@ -8,6 +8,7 @@
 
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//tangent/sources.gni")
+import("//testing/test.gni")
 
 # The renderer's one report that a page's DRM key system was refused. Blink
 # links the _blink variant; the browser side is tangent_protected_media.cc.
@@ -87,4 +88,20 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//third_party/blink/public/common",
   ]
+}
+
+# Run the real Chrome harness without building unrelated Chromium unit suites.
+if (is_mac) {
+  test("tangent_fedcm_unittests") {
+    sources = [ "tangent_fedcm_unittest.cc" ]
+    include_dirs = tangent_ui_include_dirs
+    deps = [
+      "//chrome:packed_resources",
+      "//chrome/browser/ui:core",
+      "//chrome/browser/ui/webid",
+      "//chrome/test:test_support_unit",
+      "//components/tabs:test_support",
+      "//testing/gmock",
+    ]
+  }
 }

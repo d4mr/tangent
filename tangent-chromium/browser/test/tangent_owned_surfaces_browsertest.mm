@@ -1421,6 +1421,21 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     EXPECT_FALSE([subview
         respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")]);
   }
+
+  // A second Space has its own strip. No selection event on the original
+  // strip can dismiss this popup.
+  view->OnGpuiEvent(click);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return ExtensionViewPage(profile, extension->id()) != nullptr;
+  }));
+  auto* service = TangentWorkspaceService::GetInstance();
+  auto* original = service->DisplayedContents(view->viewport_id());
+  ASSERT_TRUE(original);
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, profile));
+  EXPECT_NE(service->DisplayedContents(view->viewport_id()), original);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return !ExtensionViewPage(profile, extension->id());
+  }));
 }
 
 class TangentPasswordSaveTest : public TangentOwnedSurfacesTest {
@@ -1951,6 +1966,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     // Judged when built, so expected only until then.
     surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_dialog(
         std::string(model_host->GetContentsView()->GetClassName()));
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_parked(
+        "hidden-host:" + std::string(model_host->GetContentsView()->GetClassName()));
     return tabs::TabDialogManager::From(page_tab)->CreateAndShowDialog(
         model_host.release(), std::make_unique<tabs::TabDialogManager::Params>());
   };
@@ -2059,8 +2076,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
         }));
     base::ScopedClosureRunner clear_hook(base::BindOnce(
         [] { SetSurfacesPushCallbackForTesting({}); }));
-    IdentityDialogController controller(page);
-    ASSERT_TRUE(controller.ShowLoadingDialog(
+    auto controller = std::make_unique<IdentityDialogController>(page);
+    ASSERT_TRUE(controller->ShowLoadingDialog(
         content::RelyingPartyData(u"rp.test", u""), "idp.test",
         blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
         base::DoNothing()));
@@ -2091,6 +2108,29 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     EXPECT_FALSE(projected);
     EXPECT_FALSE(dialog->IsVisible());
     EXPECT_FALSE(tabs::TabDialogManager::From(page_tab)->UpdateDialogVisibility());
+    EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(sibling).empty());
+    EXPECT_TRUE(std::ranges::any_of(TangentTabSurfaces::SurfacesOf(page),
+        [](const auto& row) {
+          return std::holds_alternative<surfaces::FedCmFacts>(row.facts);
+        }));
+
+    // Repeat initial creation while A is still host-active but unattached.
+    dialog->CloseNow();
+    dialog.reset();
+    controller.reset();
+    EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(page).empty());
+    controller = std::make_unique<IdentityDialogController>(page);
+    ASSERT_TRUE(controller->ShowLoadingDialog(
+        content::RelyingPartyData(u"rp.test", u""), "idp.test",
+        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+        base::DoNothing()));
+    dialog = show_tab_modal();
+    ASSERT_TRUE(dialog);
+    EXPECT_FALSE(dialog->IsVisible());
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+    EXPECT_FALSE(dialog->IsVisible());
+    EXPECT_FALSE(projected);
     EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(sibling).empty());
     EXPECT_TRUE(std::ranges::any_of(TangentTabSurfaces::SurfacesOf(page),
         [](const auto& row) {
@@ -2179,6 +2219,22 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
            "presenting its host's active tab";
     EXPECT_EQ(count_of(stranded_name), stranded_before + 1);
     background_bubble->CloseNow();
+
+    // A plain delegate carries no tab identity. Even a single presenter
+    // for this host is insufficient evidence that it owns the request.
+    const std::string plain_name = "hidden-host:UnownedTestSurfaceView";
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected_plain(
+        plain_name);
+    const int plain_before = count_of(plain_name);
+    views::BubbleDialogDelegate plain(BrowserView::GetBrowserViewForBrowser(host),
+                                      views::BubbleBorder::TOP_LEFT);
+    plain.SetContentsView(std::make_unique<UnownedTestSurfaceView>());
+    auto plain_widget = views::BubbleDialogDelegate::CreateBubble(&plain);
+    ASSERT_TRUE(plain_widget);
+    EXPECT_EQ(plain_widget->parent(), host_widget);
+    EXPECT_NE(plain_widget->parent(), viewport_widget);
+    EXPECT_EQ(count_of(plain_name), plain_before + 1);
+    plain_widget->CloseNow();
   }
 }
 

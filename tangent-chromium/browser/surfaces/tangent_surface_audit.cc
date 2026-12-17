@@ -20,6 +20,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
@@ -31,6 +32,7 @@
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/base/class_property.h"
 #include "ui/views/view.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 
@@ -193,12 +195,19 @@ SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
   observer_.set_initialized_callback(base::BindRepeating(
       [](SurfaceAudit* audit, views::Widget* widget) {
         if (IsDialog(widget)) {
+          if (auto* bubble = views::AsViewClass<LocationBarBubbleDelegateView>(
+                  widget->widget_delegate()->GetContentsView())) {
+            TrackPageWidget(widget, bubble->web_contents());
+          }
           audit->Judge(widget);
         }
       },
       base::Unretained(this)));
   observer_.set_shown_callback(base::BindRepeating(
       [](SurfaceAudit* audit, views::Widget* widget) {
+        if (IsDialog(widget)) {
+          CheckPageWidgets();
+        }
         if (!IsDialog(widget) ||
             (OnHiddenHost(widget) && !widget->GetProperty(kReportedHiddenHost))) {
           audit->Judge(widget);
@@ -206,6 +215,43 @@ SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
       },
       base::Unretained(this)));
   TangentTabSurfaces::AddObserver(this);
+}
+
+// static
+void SurfaceAudit::TrackPageWidget(views::Widget* widget,
+                                   content::WebContents* page) {
+  if (!g_audit || !page) {
+    return;
+  }
+  std::erase_if(g_audit->page_widgets_, [widget](const PageWidget& entry) {
+    return !entry.widget || entry.widget.get() == widget;
+  });
+  g_audit->page_widgets_.push_back({widget->GetWeakPtr(), page->GetWeakPtr()});
+}
+
+// static
+void SurfaceAudit::CheckPageWidgets() {
+  if (!g_audit) {
+    return;
+  }
+  for (const auto& [widget, page] : g_audit->page_widgets_) {
+    if (!widget || widget->IsClosed() || !widget->IsVisible()) {
+      continue;
+    }
+    for (auto* parent = widget->parent(); parent; parent = parent->parent()) {
+      auto* view = BrowserView::GetBrowserViewForNativeWindow(
+          parent->GetNativeWindow());
+      auto* registry = DisplayContextRegistry::GetInstance();
+      if (!view || !parent->IsVisible() || !registry->IsViewport(view->browser())) {
+        continue;
+      }
+      if (!page || registry->ForContents(page.get()).viewport_browser !=
+                       BrowserForInterface(view->browser())) {
+        ReportUnowned(base::StrCat({"wrong-viewport:", SurfaceNameOf(widget.get())}));
+      }
+      break;
+    }
+  }
 }
 
 SurfaceAudit::~SurfaceAudit() {

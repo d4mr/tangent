@@ -17,6 +17,7 @@ tests=(
     TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
     TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned
     TangentOwnedSurfacesTest.ExtensionSidePanelDefaultSurvivesInvokerClose
+    TangentOwnedSurfacesTest.ExtensionPopupIsATangentPanelInTheWindow
     TangentOwnedSurfacesTest.ExtensionSidePanelRespectsTabScope
     TangentOwnedSurfacesTest.EveryBrowserTestRunsWithStrictSurfaces
     TangentOwnedSurfacesTest.UnownedSurfacesShowOnThePresentingViewport

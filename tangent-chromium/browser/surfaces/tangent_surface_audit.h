@@ -9,6 +9,9 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "base/memory/weak_ptr.h"
 
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "ui/views/widget/any_widget_observer.h"
@@ -64,6 +67,10 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
  public:
   static void EnsureStarted();
 
+  // From the initiating tab, never inferred from the widget's parent.
+  static void TrackPageWidget(views::Widget* widget, content::WebContents* page);
+  static void CheckPageWidgets();
+
   static SurfaceDisposition Classify(views::Widget* widget,
                                      std::string_view surface_name);
   static SurfaceReach ReachOf(content::WebContents* contents,
@@ -109,6 +116,11 @@ class SurfaceAudit : public TangentTabSurfaces::Observer {
   // dismissed, so the page's request ends instead of hanging.
   void OnTabSurfacesChanged(content::WebContents* contents) override;
 
+  struct PageWidget {
+    base::WeakPtr<views::Widget> widget;
+    base::WeakPtr<content::WebContents> page;
+  };
+  std::vector<PageWidget> page_widgets_;
   views::AnyWidgetObserver observer_;
   // Surface ids are minted in order and every registration notifies, so
   // every id up to this one has been judged.

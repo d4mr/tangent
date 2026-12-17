@@ -322,7 +322,23 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return !pip->GetMuteStatus(); }));
   EXPECT_EQ(true, content::EvalJs(page, "!first.muted && !second.muted"));
   EXPECT_FALSE(page->IsAudioMuted());
-  ASSERT_TRUE(content::ExecJs(page, "document.exitPictureInPicture()"));
+  // The original host stays active. Returning to its page, even across
+  // strips, hands playback back to the inline element.
+  const auto other_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* other_host = AddBoundSpace(other_space);
+  ASSERT_TRUE(other_host);
+  const auto other_tab = AddTab(other_host, true);
+  SelectSpace(other_space);
+  SelectTab(other_tab);
+  auto* sibling = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(sibling && sibling != page);
+  EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+  EXPECT_EQ(true, content::EvalJs(page, "document.pictureInPictureElement === first"));
+  SelectSpace(space);
+  SelectTab(tab);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !page->HasPictureInPictureVideo(); }));
+  EXPECT_EQ(other_host->tab_strip_model()->GetActiveWebContents(), sibling);
+
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

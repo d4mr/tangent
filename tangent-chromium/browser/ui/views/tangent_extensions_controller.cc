@@ -644,7 +644,7 @@ void TangentExtensionsController::RunAction(const base::DictValue& event) {
   const DisplayContext display = CommittedDisplayContext(
       BrowserForInterface(view_->browser()), view_->viewport_id_,
       view_->ActiveSpaceIdString());
-  Browser* action_browser = display.owner_browser;
+  Browser* action_browser = display.contents_host;
   content::WebContents* web_contents = display.contents;
   if (display.profile != profile || !action_browser || !web_contents) {
     // An empty or uncommitted space has no tab to grant. Never fall back to
@@ -728,7 +728,7 @@ void TangentExtensionsController::RunAction(const base::DictValue& event) {
     return;
   }
   popup_ = std::make_unique<surfaces::ExtensionPopupPanel>(
-      this, view_->GetWidget(), action_browser, std::move(host));
+      this, view_->GetWidget(), web_contents, std::move(host));
 }
 
 bool TangentExtensionsController::FocusPopup() {

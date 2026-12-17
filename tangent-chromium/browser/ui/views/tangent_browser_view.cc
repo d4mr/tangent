@@ -1152,20 +1152,6 @@ void TangentBrowserView::OnTabStripModelChanged(
   if (ghost_active_ && !tab_strip_model->empty()) {
     ClearGhostMode();
   }
-  if (selection.active_tab_changed() && selection.old_contents &&
-      selection.new_contents) {
-    PictureInPictureWindowManager* pip_manager =
-        PictureInPictureWindowManager::GetInstance();
-    if (pip_manager->GetWebContents() == selection.new_contents) {
-      // Returning to the PiP'd tab: the inline player takes over again.
-      pip_manager->ExitPictureInPicture();
-    } else if (!selection.old_contents->IsBeingDestroyed() &&
-               selection.old_contents->IsCurrentlyAudible() &&
-               !pip_manager->GetWebContents()) {
-      content::MediaSession::Get(selection.old_contents)
-          ->EnterPictureInPicture();
-    }
-  }
   // No-NTP empty state, SPACE-aware (see UpdateSpaceEmptyState): the shared
   // strip holding other spaces' tabs must not mask this space going empty
   // (closing a space's last tab would paint the model's cross-space

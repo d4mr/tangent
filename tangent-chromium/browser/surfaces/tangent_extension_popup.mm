@@ -12,9 +12,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/extensions/extension_view_host.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/web_modal/web_modal_utils.h"
 #include "content/public/browser/navigation_handle.h"
@@ -114,12 +112,31 @@ struct ExtensionPopupPanel::Layer {
   id __strong monitor = nil;
 };
 
+// The panel itself observes the extension document, a different page.
+class ExtensionPopupPanel::ActionPageObserver
+    : public content::WebContentsObserver {
+ public:
+  ActionPageObserver(ExtensionPopupPanel* panel, content::WebContents* page)
+      : WebContentsObserver(page), panel_(panel) {}
+
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::HIDDEN) {
+      panel_->Close();
+    }
+  }
+  void WebContentsDestroyed() override { panel_->Close(); }
+
+ private:
+  raw_ptr<ExtensionPopupPanel> panel_;
+};
+
 ExtensionPopupPanel::ExtensionPopupPanel(
     Owner* owner,
     views::Widget* window,
-    Browser* action_browser,
+    content::WebContents* action_page,
     std::unique_ptr<extensions::ExtensionViewHost> host)
-    : owner_(owner),
+    : action_page_(std::make_unique<ActionPageObserver>(this, action_page)),
+      owner_(owner),
       window_(window),
       host_(std::move(host)),
       loaded_(host_->has_loaded_once()) {
@@ -134,7 +151,6 @@ ExtensionPopupPanel::ExtensionPopupPanel(
       weak_factory_.GetWeakPtr()));
   registry_observation_.Observe(
       extensions::ExtensionRegistry::Get(host_->browser_context()));
-  action_browser->tab_strip_model()->AddObserver(this);
   host_->CreateRendererSoon();
 }
 
@@ -334,20 +350,6 @@ void ExtensionPopupPanel::OnExtensionUnloaded(
 
 void ExtensionPopupPanel::OnShutdown(extensions::ExtensionRegistry* registry) {
   registry_observation_.Reset();
-}
-
-void ExtensionPopupPanel::OnTabStripModelChanged(
-    TabStripModel* tab_strip_model,
-    const TabStripModelChange& change,
-    const TabStripSelectionChange& selection) {
-  if (!tab_strip_model->empty() && selection.active_tab_changed()) {
-    Close();
-  }
-}
-
-void ExtensionPopupPanel::OnTabStripModelDestroyed(
-    TabStripModel* tab_strip_model) {
-  Close();
 }
 
 }  // namespace tangent::surfaces

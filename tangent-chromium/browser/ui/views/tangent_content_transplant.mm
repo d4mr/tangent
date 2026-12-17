@@ -15,6 +15,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/browser.h"
@@ -29,12 +30,15 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
+#include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/referrer.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
+#include "tangent/browser/tabs/tab_targets.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -52,6 +56,30 @@
 namespace tangent {
 
 namespace {
+
+// Native attachment precedes commit. Recheck after the transaction so a
+// rollback, split rebuild or transfer to another viewport cannot pop out a
+// player that is still presented.
+void ScheduleAutoPip(content::WebContents* contents, bool attached) {
+  if (!attached && !contents->IsCurrentlyAudible()) {
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([](base::WeakPtr<content::WebContents> page,
+                                  bool attached) {
+        if (!page || page->IsBeingDestroyed() ||
+            !!PresentationTarget::ForPage(page.get()).window() != attached) {
+          return;
+        }
+        auto* pip = PictureInPictureWindowManager::GetInstance();
+        if (attached && pip->GetWebContents() == page.get()) {
+          pip->ExitPictureInPicture();
+        } else if (!attached && !pip->GetWebContents() &&
+                   page->IsCurrentlyAudible()) {
+          content::MediaSession::Get(page.get())->EnterPictureInPicture();
+        }
+      }, contents->GetWeakPtr(), attached));
+}
 
 // Diagnostic-only uuid rendering; never stamps an identity (GetOrCreate is
 // forbidden here — a fresh discard-replacement contents must reach the
@@ -935,6 +963,7 @@ bool TransplantController::AttachPane(int pane_index,
   // pane invalidates before anything can deref a freed WebContents). The owning
   // Browser is never cached — derived fresh via OwningBrowserOf at every use.
   pane.observer->Observe(contents);
+  ScheduleAutoPip(contents, /*attached=*/true);
   // The tab's unowned infobars show where the tab does. Every pane that held
   // it has released it (claims are exclusive; a transfer detaches first).
   pane.stock->Present(contents);
@@ -1039,6 +1068,11 @@ void TransplantController::DetachPane(int pane_index) {
   // The same primitive used by Peek parks the NSView parentless, rebinds only
   // a visible non-internal active owner, otherwise hides, and restores dialog
   // ownership to the tab's freshly derived current Browser.
+  // Judge after visibility callbacks and the workspace commit, including
+  // when the same native window now displays another host.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&surfaces::SurfaceAudit::CheckPageWidgets));
+  ScheduleAutoPip(contents, /*attached=*/false);
   DetachNativeContents(pane.host, contents,
                        host_view_ ? host_view_->browser() : nullptr);
 }

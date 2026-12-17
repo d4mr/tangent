@@ -10,7 +10,6 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/extensions/extension_view.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
@@ -18,8 +17,6 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
-
-class Browser;
 
 namespace extensions {
 class ExtensionViewHost;
@@ -42,15 +39,13 @@ namespace tangent::surfaces {
 // that sorts above the GPUI chrome (-tangentAboveOverlay, as Peek's page is),
 // at that place, rounded to the panel's inner radius.
 //
-// Authority ledger: the page, its size and its lifetime are Chromium's (the
-// host); where it shows is GPUI's (Place). The owner relays both ways and
-// destroys the popup once it says it closed. It closes on Escape,
-// window.close(), its extension unloading, the active tab changing, and
-// GPUI's dismissal (a click outside it) unless a dialog of the page or
-// DevTools inspecting it holds it open.
+// The page, its size and its lifetime are Chromium's (the host); where it shows
+// is GPUI's (Place). The owner relays both ways and destroys the popup once it
+// says it closed. It closes on Escape, window.close(), its extension unloading,
+// its invoking page hiding, and GPUI's dismissal (a click outside it) unless a
+// dialog of the page or DevTools inspecting it holds it open.
 class ExtensionPopupPanel : public extensions::ExtensionView,
                             public extensions::ExtensionRegistryObserver,
-                            public TabStripModelObserver,
                             public content::WebContentsObserver {
  public:
   class Owner {
@@ -65,11 +60,11 @@ class ExtensionPopupPanel : public extensions::ExtensionView,
     virtual ~Owner() = default;
   };
 
-  // Shows `host`'s page in `window` once it has loaded. `action_browser` is
-  // the Browser the action ran in (its active tab changing closes the popup).
+  // Shows `host`'s page in `window` once it has loaded. Close when the
+  // page that received the action leaves presentation.
   ExtensionPopupPanel(Owner* owner,
                       views::Widget* window,
-                      Browser* action_browser,
+                      content::WebContents* action_page,
                       std::unique_ptr<extensions::ExtensionViewHost> host);
   ExtensionPopupPanel(const ExtensionPopupPanel&) = delete;
   ExtensionPopupPanel& operator=(const ExtensionPopupPanel&) = delete;
@@ -109,12 +104,8 @@ class ExtensionPopupPanel : public extensions::ExtensionView,
                            extensions::UnloadedExtensionReason reason) override;
   void OnShutdown(extensions::ExtensionRegistry* registry) override;
 
-  // TabStripModelObserver:
-  void OnTabStripModelChanged(
-      TabStripModel* tab_strip_model,
-      const TabStripModelChange& change,
-      const TabStripSelectionChange& selection) override;
-  void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override;
+  class ActionPageObserver;
+  std::unique_ptr<ActionPageObserver> action_page_;
 
   // content::WebContentsObserver: the popup's document commits in a new main
   // frame, which becomes the primary one here, not at RenderFrameCreated.
