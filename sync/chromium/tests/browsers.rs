@@ -1217,6 +1217,11 @@ impl Browser {
                 let all = part.entries.clone();
                 profile.follow_deletions();
                 profile.parts.get_mut(&Type::VisitDeletions).unwrap().entries = all;
+                // HistoryBackend commits a user deletion before the next task can list visits.
+                let stored = &mut self.stored.get_mut(&of).unwrap().parts;
+                for t in [Type::Visits, Type::VisitDeletions] {
+                    stored.insert(t, profile.parts[&t].clone());
+                }
             }
             15 => {
                 let state = json!({"state": (["allow", "ask", "block"][dice.roll(3)])});
