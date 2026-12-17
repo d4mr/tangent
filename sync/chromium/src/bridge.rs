@@ -380,7 +380,9 @@ impl Bridge {
         // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
         if t == Type::Bookmarks {
-            let last = self.all(engine, profile, part, false)?.into_iter().filter(|k| k.number == stored).map(|k| k.local).collect();
+            // A commit can advance the stored number before Chromium offers the child that kept a deleted folder alive.
+            let last = self.all(engine, profile, part, false)?.into_iter()
+                .filter(|k| k.number == stored || k.digest.as_deref() == Some(GONE)).map(|k| k.local).collect();
             self.last_items.insert(profile.into(), (stored, last));
         }
         let here = params![profile, part, stored, GONE, t.of_all()];
@@ -1093,15 +1095,18 @@ impl Bridge {
     /// what belongs in a folder that the person has just deleted. Nothing tells which those are. So if something was changed here since the last
     /// updates, perhaps just before they arrived, all of them are given again. A change to what they brought was made after that.
     fn doubt_last_updates(&mut self, engine: &Engine, profile: &str, entities: &[Entity]) -> Result<(), Error> {
-        let Some((number, hashes)) = self.last_items.remove(profile) else { return Ok(()) };
-        if entities.iter().all(|e| e.version == number) {
+        let Some((number, hashes)) = self.last_items.get(profile) else { return Ok(()) };
+        if entities.iter().all(|e| e.version == *number) {
+            // Another batch can still contain an older change, for example a link waiting for its favicon.
             return Ok(());
         }
         let tx = engine.db().unchecked_transaction()?;
         for hash in hashes {
-            tx.execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, Type::Bookmarks.part(), &hash])?;
+            tx.execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, Type::Bookmarks.part(), hash])?;
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.last_items.remove(profile);
+        Ok(())
     }
 
     fn commit_items(&self, engine: &mut Engine, profile: &str, shared: &str, entities: Vec<Entity>, number: i64, now: i64) -> Result<Vec<String>, Error> {
