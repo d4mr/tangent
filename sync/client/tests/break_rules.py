@@ -191,6 +191,7 @@ RECORDED = [
     ("what waits for its space while joining is dropped", BRIDGE,
      "later = items.iter().filter(|(_, item)| waits.contains(&item.id))", "later = items.iter().filter(|(_, item)| false && waits.contains(&item.id))"),
     ("moving a space edits the title of each bookmark", BRIDGE, "let copied = if entity.version == -1 && old.is_some() {", "let copied = if false {"),
+    ("a nested move skips the unchanged folder connecting two updates", BRIDGE, "next = skipped.remove(&item.parent);", "next = None;"),
     ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
     ("the ID of a deleted space is used again", BRIDGE, 'while engine.get(&Key::new(part, "", &name))?', 'while false && engine.get(&Key::new(part, "", &name))?'),
     ("one record twice in a profile", BRIDGE, "spare.push(row);", "drop(row);"),
