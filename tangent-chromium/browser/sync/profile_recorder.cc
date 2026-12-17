@@ -171,13 +171,16 @@ ProfileAttributesEntry* ProfileRecorder::Find(const std::string& id) const {
   return nullptr;
 }
 
-CatalogRecorder::Rows ProfileRecorder::Read() const {
+CatalogRecorder::Rows ProfileRecorder::Read(
+    const std::set<std::string>* selected) const {
   Rows rows;
   auto* orders = Metadata().FindDict("orders");
   for (auto* entry : storage_->GetAllProfilesAttributes()) {
     if (!Regular(*entry))
       continue;
     const auto id = entry->GetPath().BaseName().value();
+    if (selected && !selected->contains(id))
+      continue;
     if (auto* order = orders ? orders->FindString(id) : nullptr)
       rows.emplace(id, FieldsFor(*entry, *order));
   }

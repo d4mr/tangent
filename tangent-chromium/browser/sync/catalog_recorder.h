@@ -31,7 +31,8 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   using Rows = std::map<std::string, Fields>;
   virtual const Fields& Metadata() const = 0;
   virtual bool Save(Fields metadata) = 0;
-  virtual Rows Read() const = 0;
+  // Only startup validation and a new join need all entries.
+  virtual Rows Read(const std::set<std::string>* selected) const = 0;
   virtual void Apply(const std::string& id, const Fields* fields) = 0;
   virtual void Cancel(const std::string& id) = 0;
   static std::set<std::string> Arrange(Fields& dict,
@@ -48,6 +49,7 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
  private:
   using Changes = std::unique_ptr<syncer::MetadataChangeList>;
   using Error = std::optional<syncer::ModelError>;
+  std::unique_ptr<syncer::DataBatch> Batch(const Rows& rows);
   void RunScheduled();
   bool ValidKey(const std::string& key) const;
   void Transfer(Fields& dict, Changes changes);

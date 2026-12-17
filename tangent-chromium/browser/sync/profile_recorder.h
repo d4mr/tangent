@@ -92,7 +92,7 @@ class ProfileRecorder final : public CatalogRecorder,
  private:
   const Fields& Metadata() const override;
   bool Save(Fields metadata) override;
-  Rows Read() const override;
+  Rows Read(const std::set<std::string>* selected) const override;
   void Apply(const std::string& id, const Fields* fields) override;
   void Cancel(const std::string& id) override;
 

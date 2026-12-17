@@ -54,7 +54,7 @@ class SpaceRecorder final : public CatalogRecorder,
   Snapshot Current() const;
   const Fields& Metadata() const override;
   bool Save(Fields metadata) override;
-  Rows Read() const override;
+  Rows Read(const std::set<std::string>* selected) const override;
   void Apply(const std::string& id, const Fields* fields) override;
   void Cancel(const std::string& id) override;
   void Answer(std::string id, uint64_t request, bool yes);

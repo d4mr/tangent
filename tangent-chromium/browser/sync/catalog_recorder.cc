@@ -136,7 +136,7 @@ void CatalogRecorder::Load() {
   const auto& dict = Metadata();
   sync_pb::DataTypeState state;
   bool valid = Decode(dict.Find(kState), state);
-  auto rows = Read();
+  auto rows = Read(nullptr);
   const auto* pending = Pending();
   if (dict.contains(kPending) && !pending)
     valid = false;
@@ -338,25 +338,38 @@ CatalogRecorder::Error CatalogRecorder::ApplyIncrementalSyncChanges(
 
 std::unique_ptr<syncer::DataBatch> CatalogRecorder::GetDataForCommit(
     StorageKeyList keys) {
-  auto batch = std::make_unique<syncer::MutableDataBatch>();
-  auto rows = Read();
+  std::set<std::string> selected;
   for (const auto& key : keys) {
-    auto it = rows.find(key.substr(prefix_.size()));
-    auto json = it != rows.end() ? base::WriteJson(it->second) : std::nullopt;
+    if (!ValidKey(key)) {
+      Fail();
+      return nullptr;
+    }
+    selected.insert(key.substr(prefix_.size()));
+  }
+  auto rows = Read(&selected);
+  if (rows.size() != selected.size()) {
+    Fail();
+    return nullptr;
+  }
+  return Batch(rows);
+}
+
+std::unique_ptr<syncer::DataBatch> CatalogRecorder::Batch(const Rows& rows) {
+  auto batch = std::make_unique<syncer::MutableDataBatch>();
+  for (const auto& [id, fields] : rows) {
+    auto json = base::WriteJson(fields);
     if (!json) {
       Fail();
       return nullptr;
     }
+    const auto key = prefix_ + id;
     batch->Put(key, Entity(key, *json));
   }
   return batch;
 }
 
 std::unique_ptr<syncer::DataBatch> CatalogRecorder::GetAllDataForDebugging() {
-  StorageKeyList keys;
-  for (const auto& [id, fields] : Read())
-    keys.push_back(prefix_ + id);
-  return GetDataForCommit(std::move(keys));
+  return Batch(Read(nullptr));
 }
 
 std::string CatalogRecorder::GetStorageKey(

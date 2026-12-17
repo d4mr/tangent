@@ -208,11 +208,14 @@ void SpaceRecorder::Rejected() {
   Fail();
 }
 
-CatalogRecorder::Rows SpaceRecorder::Read() const {
+CatalogRecorder::Rows SpaceRecorder::Read(
+    const std::set<std::string>* selected) const {
   Rows rows;
   auto* orders = Metadata().FindDict("orders");
   for (const auto& row : Current().contents.spaces) {
     const auto& id = row.id.value();
+    if (selected && !selected->contains(id))
+      continue;
     if (auto* order = orders ? orders->FindString(id) : nullptr)
       rows.emplace(id, Encode(row, *order));
   }
