@@ -232,6 +232,24 @@ unsafe extern "C" fn sync_test_change(test: &Fixture, kind: *const c_char, name:
     remote(test, Key::new(kind, PROFILE, name), value);
 }
 
+// A payment can have different IDs in each browser and the account. Return
+// the account ID only if there is exactly one live record of the given kind.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_payment_name(test: &Fixture, second: bool, kind: *const c_char, output: *mut u8, capacity: usize) -> bool {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    let name = test.inspect(move |engine| {
+        let rows = engine.list(&kind, if second { SECOND } else { PROFILE }).unwrap();
+        match rows.as_slice() {
+            [row] if row.value.is_some() => Some(row.key.name.clone()),
+            _ => None,
+        }
+    });
+    let Some(name) = name.filter(|n| n.len() == capacity) else { return false };
+    // SAFETY: the caller provides a writable buffer of exactly capacity bytes.
+    unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), output, capacity) };
+    true
+}
+
 // Check cardinality, identity and the requested fields in the engine itself.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_record(test: &Fixture, second: bool, kind: *const c_char, name: *const c_char, fields: *const c_char) -> bool {
