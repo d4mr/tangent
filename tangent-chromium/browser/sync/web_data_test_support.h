@@ -29,6 +29,7 @@
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_table.h"
 #include "components/autofill/core/browser/webdata/autofill_sync_metadata_table.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/browser/webdata/payments/payments_autofill_table.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -140,6 +141,7 @@ class WebStore {
         base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}));
     database_->AddTable(std::make_unique<autofill::AutocompleteTable>());
     database_->AddTable(std::make_unique<autofill::AddressAutofillTable>());
+    database_->AddTable(std::make_unique<autofill::PaymentsAutofillTable>());
     database_->AddTable(
         std::make_unique<autofill::AutofillSyncMetadataTable>());
     database_->LoadDatabase(crypt_.get());

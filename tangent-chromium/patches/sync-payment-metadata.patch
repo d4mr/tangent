@@ -1,0 +1,13 @@
+diff --git a/components/autofill/core/browser/webdata/autofill_sync_metadata_table.cc b/components/autofill/core/browser/webdata/autofill_sync_metadata_table.cc
+--- a/components/autofill/core/browser/webdata/autofill_sync_metadata_table.cc
++++ b/components/autofill/core/browser/webdata/autofill_sync_metadata_table.cc
+@@ -70,7 +70,8 @@
+ // static
+ bool AutofillSyncMetadataTable::SupportsMetadataForDataType(
+     syncer::DataType data_type) {
+-  return data_type == syncer::AUTOFILL ||
++  return data_type == syncer::PREFERENCES ||
++         data_type == syncer::AUTOFILL ||
+          data_type == syncer::AUTOFILL_PROFILE ||
+          data_type == syncer::AUTOFILL_VALUABLE ||
+          data_type == syncer::AUTOFILL_VALUABLE_METADATA ||
