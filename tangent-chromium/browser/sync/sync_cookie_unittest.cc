@@ -260,12 +260,13 @@ TEST_F(TangentSyncCookies, FailedJournalWriteStopsTheListener) {
   ASSERT_TRUE(a.last.contains("error"));
   int delivered = 0;
   a.on_cookie = base::BindLambdaForTesting([&] { ++delivered; });
-  a.recorder->Used(GURL("https://example.test/login"));
+  a.Reconnect();
+  tasks.RunUntilIdle();
   a.Set("visitor=second");
   tasks.RunUntilIdle();
   a.on_cookie.Reset();
   EXPECT_EQ(a.reports, before + 1);
-  EXPECT_EQ(delivered, 1);  // Only the synchronous policy check from Used.
+  EXPECT_EQ(delivered, 0);
 }
 
 // The policy callback runs inside OnCookieChange. Charge only the tasks
