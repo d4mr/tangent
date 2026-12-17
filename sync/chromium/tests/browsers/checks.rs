@@ -8,13 +8,6 @@ use tangent_sync_chromium::{Updates, types};
 pub(super) const KNOWN: &[(u64, &str, &str, &str)] = &[
     (32831, "K", "repeat deletion", "84818c16"),
     (37266, "K", "repeat deletion", "ed6b53a5"),
-    (37947, "K", "repeat deletion", "702ab38c"),
-    (9, "R", "profile cleanup", "3a3b897a"),
-    (41116, "R", "profile cleanup", "c9bc74e9"),
-    (77880, "R", "profile cleanup", "394ce20c"),
-    (102320, "R", "profile cleanup", "a3e043e0"),
-    (2, "R", "profile cleanup", "4aa2321b"),
-    (3572400148, "R", "profile cleanup", "ad9d33d6"),
 ];
 
 pub(super) fn known(seed: u64, failure: &str) -> Option<&'static str> {
