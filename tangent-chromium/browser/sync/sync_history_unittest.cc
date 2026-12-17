@@ -32,7 +32,6 @@ using history::HistoryRecorder;
 using syncer::HISTORY;
 using syncer::PREFERENCES;
 extern "C" size_t sync_test_device(const Account*, char*, size_t);
-extern "C" size_t sync_test_count(const Account*, const char*);
 
 constexpr char kPage[] = "https://page.example/";
 constexpr char kOther[] = "https://other.example/";
@@ -371,17 +370,20 @@ TEST_F(HistoryConnection, JoiningNeverExportsEarlierDeletions) {
 }
 
 TEST_F(HistoryConnection, EmptyLocalRangeStillCoversAnotherDevice) {
+  const auto end = base::Time::FromMillisecondsSinceUnixEpoch(
+                       at.InMillisecondsSinceUnixEpoch()) +
+                   base::Minutes(1);
   Sync(PREFERENCES);
   Stop();
-  backend->ExpireHistoryBetween({}, std::nullopt, at - base::Minutes(1),
-                                at + base::Minutes(1), true);
+  backend->ExpireHistoryBetween({}, std::nullopt, at - base::Minutes(1), end,
+                                true);
   Restart();
   ASSERT_EQ(Pending(), 1);
   Sync(PREFERENCES);
   EXPECT_EQ(observed->commits.size(), 1u);
   SwitchMac();
   Visit(at);
-  Visit(at + base::Minutes(1), kOther);
+  Visit(end, kOther);
   Sync(PREFERENCES);
   EXPECT_TRUE(Read().visits.empty());
   EXPECT_EQ(Read(kOther).visits.size(), 1u);
@@ -464,13 +466,16 @@ TEST_F(HistoryConnection, AfterProcessorErrorAndLostAccountFile) {
 }
 
 TEST_F(HistoryConnection, OneRequestSpanningMultipleExpirationBatches) {
+  const auto end = base::Time::FromMillisecondsSinceUnixEpoch(
+                       at.InMillisecondsSinceUnixEpoch()) +
+                   base::Seconds(2);
   Sync(PREFERENCES);
   Stop();
   for (int i = 0; i < 1001; ++i) {
     Visit(at + base::Milliseconds(i));
   }
   backend->ExpireHistoryBetween({GURL(kPage), GURL(kOther)}, std::nullopt, at,
-                                at + base::Seconds(2), true);
+                                end, true);
   ASSERT_TRUE(Read().visits.empty());
   ASSERT_EQ(Pending(), 2);
   Restart();
@@ -480,10 +485,10 @@ TEST_F(HistoryConnection, OneRequestSpanningMultipleExpirationBatches) {
   for (int i = 0; i < 1001; ++i) {
     Visit(at + base::Milliseconds(i));
   }
-  Visit(at + base::Seconds(2));
+  Visit(end);
   Visit(at, kOther);
   Sync(PREFERENCES);
-  EXPECT_EQ(Times(), std::set<base::Time>{at + base::Seconds(2)});
+  EXPECT_EQ(Times(), std::set<base::Time>{end});
   EXPECT_TRUE(Read(kOther).visits.empty());
   EXPECT_EQ(Pending(), 0);
 }
