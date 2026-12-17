@@ -45,7 +45,8 @@ SyncConnection::~SyncConnection() {
   Stop();
 }
 
-void SyncConnection::Start() {
+void SyncConnection::Start(base::ScopedClosureRunner stopped) {
+  stopped_ = std::move(stopped);
   CHECK(phase_ == Phase::kNew);
   if (device_.empty() || !channel_->Listen(base::BindRepeating(
                              &SyncConnection::Receive, weak_.GetWeakPtr()))) {
@@ -345,8 +346,9 @@ void SyncConnection::Stop() {
   auto* controller = controller_.get();
   controller->Stop(syncer::KEEP_METADATA,
                    base::BindPostTaskToCurrentDefault(base::BindOnce(
-                       [](std::unique_ptr<syncer::DataTypeController>) {},
-                       std::move(controller_))));
+                       [](std::unique_ptr<syncer::DataTypeController>,
+                          base::ScopedClosureRunner) {},
+                       std::move(controller_), std::move(stopped_))));
 }
 
 }  // namespace tangent

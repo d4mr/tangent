@@ -224,7 +224,7 @@ class Connected : public Recorder {
     tasks.RunUntilIdle();
   }
 
-  void Start() {
+  void Start(base::ScopedClosureRunner stopped = {}) {
     auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
                                        syncer::PASSWORDS);
     auto trace = std::make_unique<Observed>(std::move(channel));
@@ -232,7 +232,7 @@ class Connected : public Recorder {
     connection = std::make_unique<SyncConnection>(
         Controller(), std::move(trace), "device",
         base::BindRepeating(&Connected::Reported, base::Unretained(this)));
-    connection->Start();
+    connection->Start(std::move(stopped));
   }
 
   void Reported(Result result, std::string error) {
@@ -624,8 +624,14 @@ TEST_P(InFlight, ReopenEitherSideOfAnIncomingDeletion) {
 INSTANTIATE_TEST_SUITE_P(Recovery, InFlight, testing::Bool());
 
 TEST_F(Connected, StopWhileLoading) {
-  Start();
-  Stop();
+  bool stopped = false;
+  Start(base::ScopedClosureRunner(
+      base::BindLambdaForTesting([&] { stopped = true; })));
+  observed = nullptr;
+  connection.reset();
+  EXPECT_FALSE(stopped);
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(stopped);
   ASSERT_TRUE(store->AddLogin(Login()).has_value());
   Start();
   Wait();

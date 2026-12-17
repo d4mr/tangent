@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "components/sync/engine/commit_queue.h"
 #include "components/sync/engine/data_type_activation_response.h"
@@ -78,7 +79,9 @@ class SyncConnection final : public syncer::CommitQueue {
                  List list = {},
                  BookmarkFolders folders = {});
   ~SyncConnection() override;
-  void Start();
+  // A controller stopped during loading may outlive this connection. Release
+  // its successor only once OnSyncStopping is queued on the model sequence.
+  void Start(base::ScopedClosureRunner stopped = {});
   void Stop();
   void NudgeForCommit() override;
   bool IsSettled() const { return phase_ == Phase::kSettled; }
@@ -112,6 +115,7 @@ class SyncConnection final : public syncer::CommitQueue {
   bool Give(int64_t number, const Batch& data);
   void Fail(std::string error);
 
+  base::ScopedClosureRunner stopped_;
   std::unique_ptr<syncer::DataTypeController> controller_;
   std::unique_ptr<SyncChannel> channel_;
   const std::string device_;
