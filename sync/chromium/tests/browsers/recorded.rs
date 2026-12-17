@@ -2378,3 +2378,49 @@ fn a_skipped_subtree_survives_a_crash_between_bookmark_batches() {
         assert!(siblings.iter().all(|id| s.profile.mark(id).unwrap().text(11) == Some("edited")));
     }
 }
+
+/// The account has delivered the new link to Rust, but the person deleted
+/// its space before Chromium could apply it. Only the old contents were seen.
+#[test]
+fn a_skipped_link_survives_deletion_of_its_space() {
+    let mut results = Vec::new();
+    for (apply, restart) in [(true, false), (true, true), (false, true)] {
+        let mut two = super::places::Two::with_work();
+        let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Work"));
+        let [office, remote] = [0, 1].map(|i| two.id(i, Type::Spaces, "Office"));
+        let link = new_id();
+        let t = Type::Bookmarks;
+        two.act(1, |b| {
+            let p = b.profiles.get_mut(&there).unwrap();
+            let folder = p.own("tangent.space_uuid", Some(&remote)).unwrap();
+            p.add(&link, &folder, 0, Some("https://unseen.example/"), "Unseen");
+        });
+        two.round_of(1, &there, t);
+        two.sync(1);
+        two.sync(0);
+        two.act(0, |b| {
+            let bridge = b.connections.get_mut(&(here.clone(), t)).unwrap();
+            let updates = bridge.updates(b.engine.as_mut().unwrap(), &here, t).unwrap();
+            assert!(updates.entities.iter().any(|e| e.hash == t.hash(&link) && !e.deleted));
+            b.drop_space(&office);
+            let p = b.profiles.get_mut(&here).unwrap();
+            if apply {
+                p.marks().number = updates.number;
+                p.update(t, updates.entities);
+            }
+            assert!(p.mark(&link).is_none());
+            if restart {
+                b.store();
+                b.crash();
+            }
+        });
+        two.round(0, Type::Spaces);
+        let view = two.settle();
+        let links = bookmarks(&view);
+        assert!(!links.iter().any(|l| l.contains("in the office")));
+        assert!(links.iter().any(|l| l.contains("work bar")));
+        let alive = two.browsers.iter().filter(|b| b.engine.as_ref().unwrap().get(&Key::new("item", "", &link)).unwrap().is_some_and(|c| !c.deleted)).count();
+        results.push((alive, links.iter().filter(|l| l.contains("Unseen")).count()));
+    }
+    assert_eq!(results, [(2, 1); 3], "both account copies and one visible link");
+}

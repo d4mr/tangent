@@ -1,8 +1,8 @@
 //! Two browsers, and what happens to a space or profile that one of them deletes, moves or gets too early.
 use super::*;
 
-struct Two {
-    browsers: Vec<Browser>,
+pub(super) struct Two {
+    pub(super) browsers: Vec<Browser>,
     net: Net,
     dice: Dice,
 }
@@ -31,20 +31,20 @@ impl Two {
     }
 
     /// Something happens in one browser. The other one doesn't know yet.
-    fn act(&mut self, i: usize, act: impl FnOnce(&mut Browser)) {
+    pub(super) fn act(&mut self, i: usize, act: impl FnOnce(&mut Browser)) {
         self.net.0.borrow_mut().now += 1000;
         CLOCK.set(self.now());
         act(&mut self.browsers[i]);
     }
 
-    fn settle(&mut self) -> Value {
+    pub(super) fn settle(&mut self) -> Value {
         settle(&mut self.browsers, &self.net, &mut self.dice).unwrap();
         let [a, b] = [0, 1].map(|i| self.browsers[i].view());
         assert_eq!(difference(&a, &b, String::new()), None);
         a
     }
 
-    fn sync(&mut self, i: usize) {
+    pub(super) fn sync(&mut self, i: usize) {
         let (now, engine) = (self.now(), self.browsers[i].engine.as_mut().unwrap());
         loop {
             match engine.sync(&self.net, &|| now).unwrap() {
@@ -56,17 +56,17 @@ impl Two {
     }
 
     /// One store's round.
-    fn round(&mut self, i: usize, t: Type) {
+    pub(super) fn round(&mut self, i: usize, t: Type) {
         self.round_of(i, APP, t);
     }
 
-    fn round_of(&mut self, i: usize, of: &str, t: Type) {
+    pub(super) fn round_of(&mut self, i: usize, of: &str, t: Type) {
         let now = self.now();
         assert!(self.browsers[i].exchange(of, t, &mut || Ok(()), None, now).is_ok());
     }
 
     /// The ID in that browser.
-    fn id(&self, i: usize, t: Type, title: &str) -> String {
+    pub(super) fn id(&self, i: usize, t: Type, title: &str) -> String {
         let all = self.browsers[i].all(t);
         all.iter().find(|(_, v)| v["title"] == title).unwrap_or_else(|| panic!("no {title} in {all:?}")).0.clone()
     }
@@ -81,7 +81,7 @@ impl Two {
     }
 
     /// With a second profile and a space in it, which has a link, as everything else has.
-    fn with_work() -> Two {
+    pub(super) fn with_work() -> Two {
         let mut two = Two::new();
         two.act(0, |b| {
             let work = b.new_profile("Work");
