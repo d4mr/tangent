@@ -1421,3 +1421,57 @@ fn missing_tracker_base_keeps_the_unsent_title() { no_bookmark_base(false, true)
 fn missing_copy_base_keeps_the_unsent_title() { no_bookmark_base(true, true); }
 #[test]
 fn missing_copy_base_does_not_report_a_new_position() { no_bookmark_base(true, false); }
+
+/// An upgrade alone does not distinguish an old move from an individual delete.
+/// The file may still contain the old tombstone after the new build offered it.
+#[test]
+fn legacy_removal_needs_a_durable_delivery() {
+    for save in [false, true] {
+        let mut two = Two::with_work();
+        let t = Type::Bookmarks;
+        let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+        let office = two.id(0, Type::Spaces, "Office");
+        let id = office_link(&two.browsers[0], &work);
+        let key = account_link(&two.browsers[0], &work, &id);
+        // The old build stored an unmarked removal. Its database predates the new table.
+        two.act(0, |b| {
+            b.move_space(&office, &home);
+            for e in b.profiles.get_mut(&work).unwrap().marks().entries.values_mut() { e.retired = false; }
+            b.store();
+            b.engine.as_ref().unwrap().db().execute_batch("DROP TABLE IF EXISTS app_retirement").unwrap();
+            b.crash();
+        });
+        for pass in 0..2 {
+            two.round(0, Type::Profiles);
+            two.round(0, Type::Spaces);
+            two.round_of(0, &work, t);
+            assert_eq!(account_title(&two.browsers[0], &key), "in the office");
+            if pass == 0 {
+                if save { two.browsers[0].store(); }
+                two.browsers[0].crash();
+            }
+        }
+        let db = two.browsers[0].engine.as_ref().unwrap().db();
+        let first: i64 = db.query_row("SELECT number FROM app_retirement WHERE profile = ?", [&work], |r| r.get(0)).unwrap();
+        assert_eq!(first == 0, save);
+    }
+}
+
+#[test]
+fn a_revived_link_can_be_deleted_individually() {
+    let mut two = Two::with_work();
+    let t = Type::Bookmarks;
+    let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let id = office_link(&two.browsers[0], &work);
+    let key = account_link(&two.browsers[0], &work, &id);
+    two.act(0, |b| {
+        b.move_space(&office, &home);
+        b.move_space(&office, &work);
+        b.profiles.get_mut(&work).unwrap().remove(&id);
+        b.move_space(&office, &home);
+    });
+    two.round(0, Type::Spaces);
+    two.round_of(0, &work, t);
+    assert!(two.browsers[0].engine.as_ref().unwrap().get(&key).unwrap().unwrap().deleted);
+}
