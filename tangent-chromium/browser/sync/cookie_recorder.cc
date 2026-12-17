@@ -483,8 +483,14 @@ class CookieRecorder::Listener final
         if (!row.is_dict())
           return Fail("Invalid cookie");
         auto c = Decode(*site, row.GetDict());
-        if (!c || !allowed_.Run(Source(*c)))
+        if (!c)
           return Fail("Cookie cannot be installed");
+        if (!allowed_.Run(Source(*c))) {
+          // A site with no local cookies was absent from the policy
+          // inventory. Replan without it before issuing any writes.
+          blocked_.insert(*site);
+          return Again();
+        }
         auto id = *Key(row.GetDict());
         if (!writes.emplace(id, std::move(c)).second)
           return Fail("Duplicate cookie");

@@ -501,6 +501,26 @@ TEST_P(CookieCut, ReplacementResumesBeforePublishing) {
 
 INSTANTIATE_TEST_SUITE_P(TangentSyncCookies, CookieCut, testing::Bool());
 
+TEST_F(TangentSyncCookies, IncomingExcludedSiteDoesNotStopOtherSites) {
+  b.exclude = "example.test";
+  int before = a.reports;
+  a.Set("secret=private; Secure");
+  a.Wait(before);
+  before = a.reports;
+  a.Set("color=blue; Secure", GURL("https://other.test/"));
+  a.Wait(before);
+  a.TransferTo(b);
+  auto received = b.All();
+  ASSERT_EQ(received.size(), 1u);
+  EXPECT_EQ(received[0].DomainWithoutDot(), "other.test");
+  EXPECT_EQ(received[0].Value(), "blue");
+  b.exclude.clear();
+  before = b.reports;
+  b.recorder->PolicyChanged();
+  b.Wait(before);
+  EXPECT_EQ(b.All().size(), 2u);
+}
+
 TEST_F(TangentSyncCookies, HttpPartitionAndExclusion) {
   int before = a.reports;
   a.Set("color=blue; Priority=High", GURL("http://example.test:8181/"));
