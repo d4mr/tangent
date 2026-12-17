@@ -1303,6 +1303,11 @@ TEST_F(ServiceSearch, DefaultDeletionWaitsForReplacement) {
   EXPECT_TRUE(sync_test_entry(account.get(), kSearch, old_id.c_str(), nullptr));
 }
 
+struct Arrivals;
+extern "C" Arrivals* sync_test_watch_arrivals(const Account*);
+extern "C" size_t sync_test_arrivals(const Arrivals*);
+extern "C" void sync_test_drop_watch(Arrivals*);
+
 TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   Remote(kGuid, kRemoteEngine);
   sync_test_change(account.get(), "setting", "default-search",
@@ -1310,7 +1315,9 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   sync_test_flush(account.get());
   using Reply = SyncChannel::Reply;
   using Request = SyncChannel::Request;
-  int signals = 0;
+  std::unique_ptr<Arrivals, decltype(&sync_test_drop_watch)> arrivals(
+      sync_test_watch_arrivals(account.get()), sync_test_drop_watch);
+  size_t signals = 0;
   base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
   auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
                                      syncer::PREFERENCES, 1);
@@ -1332,11 +1339,13 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   // only signals after the settings stream has run out of eligible rows.
   ASSERT_EQ(sync_test_count(account.get(), kSearch), 1u);
   task_environment.RunUntilIdle();
-  const int before = signals;
+  const size_t before = signals;
   Sync();
   ASSERT_FALSE(Find("site").empty());
   task_environment.RunUntilIdle();
-  ASSERT_GT(signals, before);
+  // A network step can also produce one Ready per Arrived. Even counting
+  // every such event, search must wake settings independently of the server.
+  ASSERT_GT(signals, before + sync_test_arrivals(arrivals.get()));
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
   auto [next, number, updates] = future.Take();
   ASSERT_EQ(next, Reply::kUpdates);
