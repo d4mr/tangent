@@ -33,6 +33,7 @@
 #include "components/zoom/zoom_event_manager.h"
 #include "content/browser/host_zoom_map_impl.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_content_client_initializer.h"
 #include "services/preferences/public/mojom/preferences.mojom.h"
 #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
 #include "tangent/browser/sync/sync_test_support.h"
@@ -326,6 +327,7 @@ class PreferenceSync : public testing::Test {
   }
 
   content::BrowserTaskEnvironment tasks;
+  content::TestContentClientInitializer clients;
   base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(15)};
   base::ScopedTempDir dir;
   AccountPtr account{nullptr, sync_test_drop}, peer{nullptr, sync_test_drop};
@@ -422,10 +424,15 @@ class PreferenceCut
     auto [store, cut] = GetParam();
     auto* path = Path(store);
     files->service->SetBoolean(path, true);
-    if (join)
+    std::string token;
+    if (join) {
       stream.Start(*files, account.get(), store);
-    else {
+    } else {
       Sync(store);
+      auto initial = files->Read(store);
+      token = initial.Token();
+      ASSERT_FALSE(token.empty());
+      ASSERT_GT(initial.Entry(Name(store)).server_version(), 0);
       if (erase)
         files->service->ClearPref(path);
       else
@@ -436,6 +443,10 @@ class PreferenceCut
     auto disk = files->Read(store);
     EXPECT_EQ(disk.file.FindBoolByDottedPath(path),
               erase ? std::nullopt : std::optional(join));
+    if (cut == Cut::kAfterGive)
+      EXPECT_FALSE(disk.Token().empty());
+    else if (!join)
+      EXPECT_EQ(disk.Token(), token);
     const bool pending =
         cut == Cut::kBeforeCommit || cut == Cut::kBeforeConfirmation;
     if (!pending && erase)
@@ -957,11 +968,15 @@ class PreferenceRace : public PreferenceSync,
                        public testing::WithParamInterface<int> {};
 TEST_P(PreferenceRace, UnseenUpdateKeepsOldBase) {
   const int test = GetParam();
-  Store store = test >= 3 ? kSecure : kPreferences;
+  Store store = test == 3 || test == 4 ? kSecure : kPreferences;
   auto local = [&](bool before) {
     switch (test) {
       case 0:
-        files->service->SetInteger(prefs::kUserColor, before ? 10 : 20);
+      case 5:
+        if (!before && test == 5)
+          files->service->ClearPref(prefs::kUserColor);
+        else
+          files->service->SetInteger(prefs::kUserColor, before ? 10 : 20);
         break;
       case 1:
         files->zoom->SetZoomLevelForHost(kHost, Level(before ? 110 : 125));
@@ -991,7 +1006,7 @@ TEST_P(PreferenceRace, UnseenUpdateKeepsOldBase) {
   base::RunLoop loop;
   stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
   stream.trace->reached = loop.QuitClosure();
-  if (test == 0)
+  if (test == 0 || test == 5)
     sync_test_change(account.get(), "setting",
                      "x-chromium.browser.theme.user_color2", "30");
   else if (test == 1)
@@ -1012,19 +1027,20 @@ TEST_P(PreferenceRace, UnseenUpdateKeepsOldBase) {
   EXPECT_NE(after.Token(), before.Token());
   auto entry = after.Entry(name);
   EXPECT_EQ(entry.server_version(), version);
+  EXPECT_EQ(entry.is_deleted(), test >= 4);
   EXPECT_GT(entry.sequence_number(), entry.acked_sequence_number());
   Sync(store);
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   auto& wire = stream.trace->commits.front();
   EXPECT_EQ(wire.version(), version);
-  EXPECT_EQ(wire.deleted(), test == 4);
-  if (test != 4) {
+  EXPECT_EQ(wire.deleted(), test >= 4);
+  if (test < 4) {
     auto expected = std::vector<std::string>{
         "20", "125", R"({"state":"block"})", "\"https://local.example/\""};
     EXPECT_EQ(wire.specifics().preference().value(), expected.at(test));
   }
 }
-INSTANTIATE_TEST_SUITE_P(Recovery, PreferenceRace, testing::Range(0, 5));
+INSTANTIATE_TEST_SUITE_P(Recovery, PreferenceRace, testing::Range(0, 6));
 
 TEST_P(PreferenceFile, EqualMillisecondEditsConverge) {
   auto store = GetParam();
