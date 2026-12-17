@@ -1,0 +1,164 @@
+//! The regular profile's network store. Every listener call appends before
+//! returning. Only Live may interpret an event or issue a replacement.
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tangent_sync::cookies::{Change, KINDS, Writer};
+use tangent_sync::live::{Event, Listener, Port, When};
+use tangent_sync::{Cookie, Engine, Error, Jar};
+
+use crate::Bridge;
+
+#[repr(C)]
+pub struct Sink {
+    context: *mut c_void,
+    send: extern "C" fn(*mut c_void, *const u8, usize),
+    release: extern "C" fn(*mut c_void),
+}
+
+// The native callback only posts a copy to its owner sequence.
+unsafe impl Send for Sink {}
+impl Drop for Sink {
+    fn drop(&mut self) { (self.release)(self.context); }
+}
+
+struct Worker {
+    sink: Sink,
+    port: Port,
+    local: String,
+    bridge: Option<Bridge>,
+    profile: Option<String>,
+    waiting: bool,
+    occupied: BTreeSet<String>,
+}
+
+impl Worker {
+    fn send(&self, value: Value) {
+        if self.port.is_open() {
+            let data = value.to_string();
+            (self.sink.send)(self.sink.context, data.as_ptr(), data.len());
+        }
+    }
+
+    fn wake(&mut self, event: Event, engine: &Engine) -> Result<(), Error> {
+        let ready = match event {
+            Event::WorkFinished if self.waiting && self.profile.is_none() => {
+                let Some(bridge) = &self.bridge else { return Ok(()) };
+                bridge.shared(engine, "profile", &self.local)?.is_some()
+            }
+            Event::StepSucceeded if self.waiting => true,
+            Event::Arrived => {
+                let Some(profile) = &self.profile else { return Ok(()) };
+                let mut found = false;
+                for kind in KINDS { found |= engine.has_arrived_for(kind, profile)?; }
+                found
+            }
+            _ => false,
+        };
+        if ready {
+            self.waiting = false;
+            self.send(json!({"wake":true}));
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, engine: &mut Engine, mut request: Value, through: i64) -> Result<Value, Error> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;
+        if self.bridge.is_none() {
+            let device = engine.session().device.id.text();
+            self.bridge = Some(Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?);
+        }
+        let bridge = self.bridge.as_ref().unwrap();
+        self.profile = bridge.shared(engine, "profile", &self.local)?;
+        self.waiting = self.profile.is_none() || engine.must_read_everything(now)?;
+        if self.waiting { return Ok(json!({"waiting":true})); }
+        let profile = self.profile.as_deref().unwrap();
+        let mut jar = Jar::new(engine, profile);
+        if let Some(done) = request.get_mut("done") {
+            let changes: Vec<Change> = serde_json::from_value(done.take()).map_err(|_| Error::Broken("cookie confirmations"))?;
+            for change in changes {
+                jar.confirm(&change, now)?;
+                if change.clear && change.set.is_empty() { self.occupied.remove(&change.site); }
+                if !change.set.is_empty() { self.occupied.insert(change.site); }
+            }
+            return Ok(json!({"confirmed":true}));
+        }
+        let blocked: BTreeSet<String> = serde_json::from_value(request["blocked"].take()).map_err(|_| Error::Broken("cookie policy"))?;
+        let touched = jar.replay(&self.local, through, &blocked)?;
+        if let Some(sites) = request.get_mut("sites") {
+            let sites: BTreeMap<String, Vec<Cookie>> = serde_json::from_value(sites.take()).map_err(|_| Error::Broken("cookie inventory"))?;
+            jar.reconcile(&sites, &blocked, now)?;
+            self.occupied = sites.keys().cloned().collect();
+        } else {
+            for site in touched {
+                jar.settle(&site, now)?;
+                if jar.occupied(&site)? { self.occupied.insert(site); } else { self.occupied.remove(&site); }
+            }
+        }
+        let mut changes = jar.changes(&|s| self.occupied.contains(s) || blocked.contains(s), now)?;
+        changes.retain(|change| !blocked.contains(&change.site));
+        Ok(json!({"changes":changes, "paused":Jar::paused(engine)?}))
+    }
+}
+
+pub struct Channel {
+    port: Port,
+    worker: Arc<Mutex<Worker>>,
+    _listener: Arc<Listener>,
+    writer: Writer,
+}
+
+unsafe extern "C" fn open(port: &Port, bytes: *const u8, size: usize, sink: Sink) -> *mut Channel {
+    let Ok(local) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, size) }) else { return std::ptr::null_mut() };
+    let Ok(writer) = port.cookie_writer(local) else { return std::ptr::null_mut() };
+    let worker = Arc::new(Mutex::new(Worker {
+        sink, port: port.clone(), local: local.into(), bridge: None, profile: None, waiting: false, occupied: BTreeSet::new(),
+    }));
+    let weak = Arc::downgrade(&worker);
+    let listener: Arc<Listener> = Arc::new(move |event, engine| {
+        if let Some(worker) = weak.upgrade() {
+            let mut worker = worker.lock().unwrap();
+            if let Err(error) = worker.wake(event, engine) { worker.send(json!({"error":format!("{error:?}")})); }
+        }
+    });
+    if !port.watch(Arc::downgrade(&listener)) { return std::ptr::null_mut(); }
+    Box::into_raw(Box::new(Channel { port: port.clone(), worker, _listener: listener, writer }))
+}
+
+unsafe extern "C" fn submit(channel: &Channel, data: *const u8, size: usize) -> bool {
+    if !channel.port.is_open() { return false; }
+    let Ok(request) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, size) }) else { return false };
+    if request.get("event").is_some() {
+        let (Some(site), Some(at)) = (request["site"].as_str(), request["at"].as_i64()) else { return false };
+        let site = site.to_owned();
+        let Ok(event) = serde_json::from_value(request) else { return false };
+        return channel.writer.append(site, event, at).is_ok();
+    }
+    let Ok(through) = channel.writer.through() else { return false };
+    let worker = Arc::downgrade(&channel.worker);
+    channel.port.with(When::AtOnce, move |engine| {
+        let Some(worker) = worker.upgrade() else { return };
+        let mut worker = worker.lock().unwrap();
+        if !worker.port.is_open() { return; }
+        let result = worker.run(engine, request, through).unwrap_or_else(|error| json!({"error":format!("{error:?}")}));
+        worker.send(result);
+    })
+}
+
+extern "C" fn active(channel: &Channel) -> bool { channel.port.is_open() }
+unsafe extern "C" fn release(channel: *mut Channel) { drop(unsafe { Box::from_raw(channel) }); }
+
+/// The native owner borrows all slices for one call, transfers its posting
+/// callback on open (including failure), and releases each live handle once.
+#[repr(C)]
+pub struct Api {
+    open: unsafe extern "C" fn(&Port, *const u8, usize, Sink) -> *mut Channel,
+    submit: unsafe extern "C" fn(&Channel, *const u8, usize) -> bool,
+    active: extern "C" fn(&Channel) -> bool,
+    release: unsafe extern "C" fn(*mut Channel),
+}
+
+pub static API: Api = Api { open, submit, active, release };

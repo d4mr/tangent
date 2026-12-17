@@ -72,6 +72,10 @@ fn store(tx: &Transaction, profile: &str, site: &str, paused: bool, sealed: &[u8
 }
 
 impl Jar<'_> {
+    pub fn occupied(&self, site: &str) -> Result<bool, Error> {
+        Ok(!self.observation(site)?.here.is_empty())
+    }
+
     pub fn paused(engine: &Engine) -> Result<Vec<(String, String)>, Error> {
         let mut rows = engine.db().prepare("SELECT profile, site FROM cookie_observations WHERE paused ORDER BY profile, site")?;
         Ok(rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)

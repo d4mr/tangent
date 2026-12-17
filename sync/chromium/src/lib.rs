@@ -3,6 +3,7 @@
 pub mod bridge;
 pub mod connection;
 mod items;
+pub mod observed;
 mod own;
 pub mod position;
 mod proto;
