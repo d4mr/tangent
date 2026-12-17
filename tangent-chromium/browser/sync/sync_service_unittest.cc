@@ -30,14 +30,18 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/search_engines/choice_made_location.h"
+#include "components/search_engines/default_search_manager.h"
 #include "components/search_engines/keyword_table.h"
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/search_engines/search_terms_data.h"
+#include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_service_client.h"
 #include "components/search_engines/template_url_service_test_util.h"
+#include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/data_type_store_service_impl.h"
+#include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/string_ordinal.h"
 #include "components/translate/core/browser/translate_prefs.h"
 #include "components/value_store/leveldb_value_store.h"
@@ -191,6 +195,41 @@ struct ServiceStream {
   base::OnceClosure waiting;
   std::deque<std::pair<Result, std::string>> replies;
 };
+
+// Read the copy through a second handle, after the owner sequence has
+// drained. The account's version can already be different at this point.
+sync_pb::EntityMetadata Saved(syncer::DataTypeStoreServiceImpl& copy,
+                              Type type,
+                              const std::string& tag) {
+  std::unique_ptr<syncer::DataTypeStore> store;
+  base::RunLoop open;
+  copy.GetStoreFactory().Run(
+      type, base::BindLambdaForTesting(
+                [&](const std::optional<syncer::ModelError>& error,
+                    std::unique_ptr<syncer::DataTypeStore> result) {
+                  EXPECT_FALSE(error);
+                  store = std::move(result);
+                  open.Quit();
+                }));
+  open.Run();
+  if (!store)
+    return {};
+  sync_pb::EntityMetadata data;
+  base::RunLoop read;
+  store->ReadAllMetadata(base::BindLambdaForTesting(
+      [&](const std::optional<syncer::ModelError>& error,
+          std::unique_ptr<syncer::MetadataBatch> batch) {
+        EXPECT_FALSE(error);
+        auto hash = syncer::ClientTagHash::FromUnhashed(type, tag).value();
+        if (batch && batch->GetAllMetadata().contains(hash))
+          data = *batch->GetAllMetadata().at(hash);
+        else
+          ADD_FAILURE() << "No metadata for " << tag;
+        read.Quit();
+      }));
+  read.Run();
+  return data;
+}
 
 void VerifyFailureIsolation(ServiceStream& failing,
                             Account* account,
@@ -491,6 +530,9 @@ TEST_F(ServiceSync, LocalWriteWhileGiveIsInFlight) {
   Connect();
   stream.Stop();
   tasks.RunUntilIdle();
+  auto version =
+      Saved(*copy, current, std::string(kExtension) + "/key").server_version();
+  ASSERT_GT(version, 0);
   Remote(kData, DataName("key"), R"({"data":2})");
   stream.Start(*recorder, account.get(), current);
   stream.CutAt(Cut::kBeforeGive);
@@ -501,7 +543,7 @@ TEST_F(ServiceSync, LocalWriteWhileGiveIsInFlight) {
   ASSERT_FALSE(stream.trace->commits.empty());
   const auto& edit = stream.trace->commits.front();
   EXPECT_EQ(edit.specifics().extension_setting().value(), "3");
-  EXPECT_GT(edit.version(), 0);
+  EXPECT_EQ(edit.version(), version);
   Restart();
   Connect();
   EXPECT_TRUE(Entry(kData, DataName("key"), R"({"data":3})"));
@@ -1027,6 +1069,59 @@ TEST_F(ServiceSearch, IncomingEnginePersistsAndWaitingDefaultResolves) {
   EXPECT_EQ(engines().GetTemplateURLForGUID(kGuid)->url(), kUrl);
 }
 
+TEST_F(ServiceSearch, PolicyDefaultStaysLocal) {
+  auto* chosen = Add();
+  ASSERT_TRUE(chosen);
+  engines().SetUserSelectedDefaultSearchProvider(
+      chosen, search_engines::ChoiceMadeLocation::kOther);
+  auto guid = chosen->sync_guid();
+  ASSERT_EQ(pref_service().GetString(prefs::kDefaultSearchProviderGUID), guid);
+  TemplateURLData policy;
+  policy.SetShortName(u"Managed");
+  policy.SetKeyword(u"managed");
+  policy.SetURL("https://managed.example?q={searchTerms}");
+  auto& service = static_cast<sync_preferences::TestingPrefServiceSyncable&>(
+      pref_service());
+  service.SetManagedPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName,
+      TemplateURLDataToDictionary(policy));
+  ASSERT_TRUE(engines().is_default_search_managed());
+  Sync();
+  EXPECT_EQ(engines().GetDefaultSearchProvider()->keyword(), u"managed");
+  EXPECT_TRUE(Find("managed", policy.url().c_str()).empty());
+  EXPECT_FALSE(Find("site").empty());
+  EXPECT_EQ(pref_service().GetString(prefs::kDefaultSearchProviderGUID), guid);
+  service.RemoveManagedPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName);
+  EXPECT_EQ(engines().GetDefaultSearchProvider()->sync_guid(), guid);
+}
+
+TEST_F(ServiceSearch, GiveCannotRebaseUnseenLocalEdit) {
+  auto* engine = Add();
+  ASSERT_TRUE(engine);
+  auto guid = engine->sync_guid();
+  Sync();
+  auto id = Find("site");
+  ASSERT_FALSE(id.empty());
+  auto version = Saved(*copy, syncer::SEARCH_ENGINES, guid).server_version();
+  ASSERT_GT(version, 0);
+  stream.Stop();
+  task_environment.RunUntilIdle();
+  Remote(id.c_str(), kRemoteEngine);
+  Start();
+  stream.CutAt(Cut::kBeforeGive);
+  engines().ResetTemplateURL(engine, u"Mine", u"mine", kUrl);
+  std::move(stream.trace->paused).Run();
+  Restart();
+  Sync();
+  auto it = std::ranges::find_if(stream.trace->commits, [&](const auto& wire) {
+    return wire.specifics().search_engine().sync_guid() == guid;
+  });
+  ASSERT_NE(it, stream.trace->commits.end());
+  EXPECT_EQ(it->version(), version);
+  EXPECT_EQ(it->specifics().search_engine().keyword(), "mine");
+}
+
 TEST_F(ServiceSearch, SameKeywordAndUrlJoinOnlyOnce) {
   auto* existing = Add();
   ASSERT_TRUE(existing);
@@ -1550,6 +1645,27 @@ TEST_F(ServiceExtensions, LateAnswerLeavesEditUnconfirmed) {
   EXPECT_EQ(stream.trace->commits.front().specifics().extension().id(),
             kExtension);
   EXPECT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+}
+
+TEST_F(ServiceExtensions, GiveCannotRebaseUnseenUserDisable) {
+  Install(*Make(kExtension, "2.0"));
+  Sync();
+  auto version = Saved(*copy, syncer::EXTENSIONS, kExtension).server_version();
+  ASSERT_GT(version, 0);
+  stream.Stop();
+  Drain();
+  Remote(kExtension);
+  Start();
+  stream.CutAt(Cut::kBeforeGive);
+  registrar()->DisableExtension(
+      kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
+  std::move(stream.trace->paused).Run();
+  Close();
+  sync_test_restart(account.get(), false);
+  Sync();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_EQ(stream.trace->commits.front().version(), version);
+  EXPECT_FALSE(stream.trace->commits.front().specifics().extension().enabled());
 }
 
 TEST_F(ServiceExtensions, WithdrawPendingInstall) {
