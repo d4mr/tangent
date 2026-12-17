@@ -1104,7 +1104,9 @@ TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   std::move(r.observed->paused).Run();
   r.Wait(before);
   sync_test_flush(peer.get());
-  sync_test_flush(account.get());
+  // The test server has no socket. Let Live download and announce the
+  // peer edit. A direct fixture flush bypasses its arrival notification.
+  ASSERT_TRUE(WakeSyncPort(sync_test_port(account.get())));
   ASSERT_TRUE(base::test::RunUntil([&] {
     return work.Find(id) && work.Find(id)->GetTitle() == u"after" &&
            work.connection->IsSettled();
