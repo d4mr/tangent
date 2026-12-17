@@ -3,6 +3,8 @@
 #ifndef TANGENT_BROWSER_SYNC_SYNC_TEST_SUPPORT_H_
 #define TANGENT_BROWSER_SYNC_SYNC_TEST_SUPPORT_H_
 
+#include <optional>
+
 #include "base/functional/bind.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/sync/protocol/sync_entity.pb.h"
@@ -42,67 +44,12 @@ constexpr char kSecond[] = "10000000-0000-4000-8000-000000000002";
 // All requests and replies pass through unchanged except in the later test.
 class Observed final : public SyncChannel {
  public:
-  explicit Observed(std::unique_ptr<SyncChannel> channel)
-      : channel_(std::move(channel)) {}
+  explicit Observed(std::unique_ptr<SyncChannel> channel);
+  ~Observed() override;
 
-  bool Listen(Receive receive) override {
-    receive_ = std::move(receive);
-    return channel_->Listen(
-        base::BindRepeating(&Observed::ReplyReceived, weak_.GetWeakPtr()));
-  }
-  bool Active() const override { return channel_->Active(); }
-
-  bool Send(Request request, int64_t marker, const Batch& data) override {
-    if (request == Request::kCommit) {
-      for (const auto& bytes : data) {
-        sync_pb::SyncEntity wire;
-        EXPECT_TRUE(wire.ParseFromString(bytes));
-        commits.push_back(wire);
-      }
-      if (on_commit) {
-        on_commit.Run();
-      }
-      if (defer) {
-        defer = false;
-        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-            FROM_HERE, base::BindOnce(receive_, Reply::kCommitted,
-                                      commits.back().version() + 1,
-                                      Batch{commits.back().client_tag_hash()}));
-        return true;
-      }
-    }
-    if (request == Request::kUpdates) {
-      ++updates;
-    }
-    if (pause_request == request) {
-      pause_request.reset();
-      paused = base::BindOnce(&Observed::Forward, weak_.GetWeakPtr(), request,
-                              marker, data);
-      std::move(reached).Run();
-      return true;
-    }
-    return channel_->Send(request, marker, data);
-  }
-
-  void Forward(Request request, int64_t marker, Batch data) {
-    EXPECT_TRUE(channel_->Send(request, marker, data));
-  }
-
-  void ReplyReceived(Reply reply, int64_t number, Batch data) {
-    if (reply == Reply::kReady) {
-      ++signals;
-    }
-    if (reply == Reply::kUpdates && !data.empty() && incoming) {
-      std::move(incoming).Run();
-    }
-    if (pause_reply == reply) {
-      pause_reply.reset();
-      paused = base::BindOnce(receive_, reply, number, std::move(data));
-      std::move(reached).Run();
-      return;
-    }
-    receive_.Run(reply, number, std::move(data));
-  }
+  bool Listen(Receive receive) override;
+  bool Active() const override;
+  bool Send(Request request, int64_t marker, const Batch& data) override;
 
   void Signal() { receive_.Run(Reply::kReady, 0, {}); }
 
@@ -118,6 +65,9 @@ class Observed final : public SyncChannel {
   base::OnceClosure paused;
 
  private:
+  void Forward(Request request, int64_t marker, Batch data);
+  void ReplyReceived(Reply reply, int64_t number, Batch data);
+
   std::unique_ptr<SyncChannel> channel_;
   Receive receive_;
   base::WeakPtrFactory<Observed> weak_{this};
@@ -131,24 +81,7 @@ enum class Cut {
   kAfterGive
 };
 
-inline void PauseAt(Observed& observed, Cut cut) {
-  switch (cut) {
-    case Cut::kBeforeCommit:
-      observed.pause_request = SyncChannel::Request::kCommit;
-      break;
-    case Cut::kBeforeConfirmation:
-      observed.pause_reply = SyncChannel::Reply::kCommitted;
-      break;
-    case Cut::kAfterConfirmation:
-      observed.pause_request = SyncChannel::Request::kUpdates;
-      break;
-    case Cut::kBeforeGive:
-      observed.pause_reply = SyncChannel::Reply::kUpdates;
-      break;
-    case Cut::kAfterGive:
-      break;
-  }
-}
+void PauseAt(Observed& observed, Cut cut);
 
 }  // namespace tangent::sync_test
 #endif  // TANGENT_BROWSER_SYNC_SYNC_TEST_SUPPORT_H_
