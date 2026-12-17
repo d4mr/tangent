@@ -83,7 +83,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password", "form", "address", "visit", "visits-deleted"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "password", "form", "address", "visit", "visits-deleted", "setting", "site-setting", "permission"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
@@ -259,4 +259,15 @@ unsafe extern "C" fn sync_test_device(test: &Fixture, output: *mut u8, capacity:
 unsafe extern "C" fn sync_test_count(test: &Fixture, kind: *const c_char) -> usize {
     let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
     test.inspect(move |engine| engine.list(&kind, PROFILE).unwrap().len())
+}
+
+// Exercise both translations used for routing, including the protocol aliases.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_pref_store(name: *const c_char, value: *const c_char) -> u32 {
+    let mut message = Message::default();
+    message.add(1, unsafe { CStr::from_ptr(name) }.to_str().unwrap());
+    message.add(2, unsafe { CStr::from_ptr(value) }.to_str().unwrap());
+    let t = Type::Preferences;
+    let Some(record) = tangent_sync_chromium::types::name(t, &message, "") else { return 0 };
+    if t.holds(&t.key(PROFILE, &record)) { t as u32 } else { Type::ProtectedPreferences as u32 }
 }
