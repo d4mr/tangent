@@ -424,6 +424,8 @@ class PreferenceCut
     auto [store, cut] = GetParam();
     auto* path = Path(store);
     files->service->SetBoolean(path, true);
+    int64_t sequence = 0;
+    int64_t version = -1;
     std::string token = "0";  // A fresh connection starts with Give(0).
     if (join) {
       stream.Start(*files, account.get(), store);
@@ -432,7 +434,11 @@ class PreferenceCut
       auto initial = files->Read(store);
       token = initial.Token();
       ASSERT_FALSE(token.empty());
-      ASSERT_GT(initial.Entry(Name(store)).server_version(), 0);
+      auto entry = initial.Entry(Name(store));
+      sequence = entry.sequence_number();
+      version = entry.server_version();
+      ASSERT_EQ(entry.acked_sequence_number(), sequence);
+      ASSERT_GT(version, 0);
       if (erase)
         files->service->ClearPref(path);
       else
@@ -457,7 +463,12 @@ class PreferenceCut
     else {
       auto data = disk.Entry(Name(store));
       EXPECT_EQ(data.is_deleted(), erase);
-      EXPECT_EQ(data.sequence_number() > data.acked_sequence_number(), pending);
+      EXPECT_EQ(data.sequence_number(), sequence + 1);
+      EXPECT_EQ(data.acked_sequence_number(), pending ? sequence : sequence + 1);
+      if (pending)
+        EXPECT_EQ(data.server_version(), version);
+      else
+        EXPECT_GT(data.server_version(), version);
     }
     Restart();
     Sync(store);
