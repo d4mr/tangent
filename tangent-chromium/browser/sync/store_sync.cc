@@ -144,10 +144,8 @@ void StoreSync::Initialize(Profile* profile) {
       profile->GetPrefs()->ReadOnly())
     return;
   // A previously joined database must record offline edits from the first
-  // local write, including while the account is still opening. Managed
-  // payment policy applies before the first window opens.
-  if (PaymentsAllowed(*profile->GetPrefs()))
-    PaymentService(profile);
+  // local write. Managed payment policy gates the account connection only.
+  PaymentService(profile);
   profile->SetUserData(&kRecorders, std::make_unique<Recorders>(*profile));
 }
 
