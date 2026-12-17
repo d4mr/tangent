@@ -110,14 +110,6 @@ std::unique_ptr<ProfileRecorder::Host> ProfileRecorder::BrowserHost(
   return std::make_unique<Profiles>(manager, std::move(remove));
 }
 
-ProfileDeletionGate::ProfileDeletionGate(Checks checks)
-    : checks_(std::move(checks)) {}
-ProfileDeletionGate::~ProfileDeletionGate() = default;
-bool ProfileDeletionGate::Ready(const std::string& id) const {
-  return std::ranges::all_of(
-      checks_, [&](const Check& check) { return check && check.Run(id); });
-}
-
 void ProfileRecorder::RegisterPrefs(PrefRegistrySimple& registry) {
   registry.RegisterDictionaryPref(kMetadata);
 }
@@ -125,12 +117,12 @@ void ProfileRecorder::RegisterPrefs(PrefRegistrySimple& registry) {
 ProfileRecorder::ProfileRecorder(PrefService& prefs,
                                  ProfileAttributesStorage& storage,
                                  Host& host,
-                                 const ProfileDeletionGate& gate)
+                                 Settled settled)
     : CatalogRecorder("profile\n"),
       prefs_(prefs),
       storage_(storage),
       host_(host),
-      gate_(gate) {
+      settled_(std::move(settled)) {
   if (prefs.ReadOnly()) {
     Fail();
     return;
@@ -307,7 +299,7 @@ bool ProfileRecorder::Authorize(std::string id, uint64_t request) const {
       closing_.at(id) != request || !host_->Allowed(id))
     return false;
   return std::ranges::contains(Visible(), id) && ReplacementFor(id) &&
-         gate_->Ready(id);
+         settled_ && settled_.Run(id);
 }
 
 std::optional<std::string> ProfileRecorder::ReplacementFor(

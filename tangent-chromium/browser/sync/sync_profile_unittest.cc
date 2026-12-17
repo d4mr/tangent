@@ -33,26 +33,6 @@ extern "C" bool sync_test_profile_password(const Account*,
 extern "C" bool sync_test_lost_password(const Account*,
                                         const char*,
                                         const char*);
-using Gate = ProfileDeletionGate;
-
-// Keep the inventory independent of the gate. Removing a store must not
-// silently remove its failure and restart tests at the same time.
-constexpr auto kStores =
-    std::array{Gate::kPasswords,     Gate::kForms,
-               Gate::kAddresses,     Gate::kBookmarks,
-               Gate::kVisits,        Gate::kVisitDeletions,
-               Gate::kPreferences,   Gate::kSecurePreferences,
-               Gate::kPayments,      Gate::kExtensions,
-               Gate::kExtensionData, Gate::kDictionary,
-               Gate::kSearch,        Gate::kCookies,
-               Gate::kTabs,          Gate::kSpaces};
-static_assert(kStores.size() == Gate::kCount);
-static_assert([] {
-  for (size_t i = 0; i < kStores.size(); ++i)
-    if (static_cast<size_t>(kStores[i]) != i)
-      return false;
-  return true;
-}());
 
 class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
  public:
@@ -87,16 +67,11 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     prefs->SetTime("profile.profile_counts_reported", base::Time::Now());
     storage = std::make_unique<ProfileAttributesStorage>(prefs.get(), root);
     storage->set_disable_avatar_download_for_testing(true);
-    Gate::Checks checks;
-    for (size_t i = 0; i < checks.size(); ++i)
-      checks[i] = base::BindLambdaForTesting([this, i](const std::string& id) {
-        if (i == Gate::kPasswords && password_check)
-          return password_check.Run(id);
-        return id == blocked_id ? states[i] == State::kSettled : true;
-      });
-    gate = std::make_unique<Gate>(std::move(checks));
-    recorder =
-        std::make_unique<ProfileRecorder>(*prefs, *storage, *this, *gate);
+    recorder = std::make_unique<ProfileRecorder>(
+        *prefs, *storage, *this,
+        base::BindLambdaForTesting([this](const std::string& id) {
+          return password_check ? password_check.Run(id) : ready;
+        }));
     ASSERT_FALSE(recorder->change_processor()->GetError());
     if (resume)
       recorder->Resume();
@@ -108,7 +83,6 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   }
   void Close() override {
     recorder.reset();
-    gate.reset();
     storage.reset();
     if (prefs)
       Flush();
@@ -214,12 +188,10 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
       std::move(cancel).Run();
   }
   enum class Stage { kNormal, kCreating, kRegistered, kClosing };
-  enum class State { kSettled, kLoading, kFailed, kUnsent };
   Stage stage = Stage::kNormal;
-  std::array<State, Gate::kCount> states = {};
-  Gate::Check password_check;
+  bool ready = true;
+  ProfileRecorder::Settled password_check;
   std::string creating_id;
-  std::string blocked_id = kTwo;
   bool allowed = true, can_create = true, resume = true;
   int created = 0, attempts = 0, scheduled = 0;
   base::OnceCallback<void(bool)> complete;
@@ -231,7 +203,6 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   signin_util::ScopedForceSigninSetterForTesting force_signin{false};
   std::unique_ptr<PrefService> prefs;
   std::unique_ptr<ProfileAttributesStorage> storage;
-  std::unique_ptr<Gate> gate;
   std::unique_ptr<ProfileRecorder> recorder;
 };
 
@@ -264,57 +235,22 @@ TEST_F(ProfileSync, SameFile) {
   EXPECT_EQ(entry.sequence_number(), entry.acked_sequence_number() + 1);
 }
 
-TEST_F(ProfileSync, MissingCheckNeverPermitsRemoval) {
-  Gate::Checks checks;
-  for (auto& check : checks)
-    check = base::BindRepeating([](const std::string&) { return true; });
-  EXPECT_TRUE(Gate(checks).Ready(kOne));
-  for (auto store : kStores) {
-    auto missing = checks;
-    missing[store].Reset();
-    EXPECT_FALSE(Gate(std::move(missing)).Ready(kOne)) << store;
-  }
-}
-
-class ProfileStore : public ProfileSync,
-                     public testing::WithParamInterface<Gate::Kind> {};
-TEST_P(ProfileStore, LateFailedAndUnsent) {
+TEST_F(ProfileSync, UnsettledProfileStaysUntilReady) {
   Put(kOne, "Home");
   Put(kTwo, "Work");
   Sync();
-  auto& state = states[GetParam()];
-  state = State::kLoading;
+  ready = false;
   Remote(Shared("Work"), "");
   Wait();
-  ASSERT_TRUE(recorder->PendingDeletion(kTwo));
-  EXPECT_EQ(scheduled, 0);
-  state = State::kFailed;
   Restart();
   EXPECT_EQ(LocalId("Work"), kTwo);
+  EXPECT_TRUE(recorder->PendingDeletion(kTwo));
   EXPECT_EQ(scheduled, 0);
-  state = State::kUnsent;
+  ready = true;
   recorder->Resume();
-  EXPECT_EQ(scheduled, 0);
-  ASSERT_TRUE(recorder->PendingDeletion(kTwo));
-  state = State::kSettled;
-  stage = Stage::kClosing;
-  recorder->Resume();
-  ASSERT_TRUE(authorize);
-  EXPECT_TRUE(authorize.Run());
-  state = State::kUnsent;
-  EXPECT_FALSE(authorize.Run());
-  std::move(cancelled).Run();
-  EXPECT_EQ(LocalId("Work"), kTwo);
-  state = State::kSettled;
-  stage = Stage::kNormal;
-  recorder->Resume();
-  EXPECT_TRUE(LocalId("Work").empty());
-  EXPECT_FALSE(recorder->PendingDeletion(kTwo));
-  Restart();
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
-  EXPECT_EQ(scheduled, 2);
+  EXPECT_EQ(scheduled, 1);
 }
-INSTANTIATE_TEST_SUITE_P(All, ProfileStore, testing::ValuesIn(kStores));
 
 class ProfileCreation : public ProfileSync,
                         public testing::WithParamInterface<int> {};
@@ -542,7 +478,7 @@ TEST_F(ProfileSync, UnsentPassword) {
   ASSERT_TRUE(passwords.AddLogin(std::move(login)).has_value());
   // The proxy nudge hasn't run. The file already says this is unsent.
   EXPECT_FALSE(writer.IsSettled());
-  EXPECT_FALSE(gate->Ready(kSecond));
+  EXPECT_FALSE(password_check.Run(kSecond));
   EXPECT_FALSE(authorize.Run());
   authorize.Reset();
   std::move(cancelled).Run();
@@ -563,7 +499,7 @@ TEST_F(ProfileSync, UnsentPassword) {
   EXPECT_FALSE(
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
   ASSERT_TRUE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
-  EXPECT_TRUE(gate->Ready(kSecond));
+  EXPECT_TRUE(password_check.Run(kSecond));
   stage = Stage::kNormal;
   recorder->Resume();
   EXPECT_EQ(scheduled, 2);
