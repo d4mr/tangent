@@ -35,6 +35,10 @@ pub struct Entity {
 }
 
 impl Entity {
+    fn belongs_elsewhere(&self, profile: &str) -> bool {
+        !self.deleted && self.local.first().is_some_and(|owner| owner != profile)
+    }
+
     pub fn read(t: Type, entity: &Message) -> Option<Entity> {
         let deleted = entity.number(18) == Some(1);
         let contents = entity.message(21).and_then(|all| all.message(t.field()));
@@ -583,6 +587,10 @@ impl Bridge {
             }
             let mut items = Vec::new();
             for entity in &entities {
+                if entity.belongs_elsewhere(profile) {
+                    later.push(entity.hash.clone());
+                    continue;
+                }
                 match items::read(&entity.contents).filter(|_| !entity.deleted) {
                     Some(Found::Own { id, what }) => self.show(engine, profile, t.part(), &entity.hash, &own_name(&what), Some(OWN), number, &id, None)?,
                     Some(Found::Item(item)) => items.push((&entity.hash, item)),
@@ -590,7 +598,7 @@ impl Bridge {
                 }
             }
             let waits = self.without_space(engine, profile, items.iter().map(|(_, item)| item))?;
-            later = items.iter().filter(|(_, item)| waits.contains(&item.id)).map(|(hash, _)| (*hash).clone()).collect();
+            later.extend(items.iter().filter(|(_, item)| waits.contains(&item.id)).map(|(hash, _)| (*hash).clone()));
         }
         let all = self.staged.entry((profile.into(), t)).or_default();
         for entity in entities.into_iter().filter(|e| !later.contains(&e.hash)) {
@@ -1124,6 +1132,10 @@ impl Bridge {
         let part = Type::Bookmarks.part();
         let (mut found, mut gone, mut later) = (Vec::new(), Vec::new(), Vec::new());
         for entity in entities {
+            if entity.belongs_elsewhere(profile) {
+                later.push(entity.hash);
+                continue;
+            }
             let known = self.known(engine, profile, part, &entity.hash)?;
             if entity.deleted {
                 if let Some(known) = known {

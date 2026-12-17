@@ -158,24 +158,23 @@ impl Part {
         self.number = Some(done.number);
     }
 
-    // SyncConnection::Fetched and StoreSync::Counted. A leftover under a missing
-    // space stays unsent and will be offered again on the next exchange.
-    fn quiet(&self, t: Type, browser: &Browser) -> bool {
-        self.entries.iter().all(|(hash, e)| e.changes == e.sent ||
-            (t == Type::Bookmarks && self.under_missing_space(hash, browser)))
+    // SyncConnection::Fetched and StoreSync::Counted. The change stays unsent until the next exchange.
+    fn quiet(&self, t: Type, browser: &Browser, of: &str) -> bool {
+        self.entries.iter().all(|(hash, e)| e.changes == e.sent || (t == Type::Bookmarks &&
+            self.space(hash).is_some_and(|space| !browser.spaces().iter().any(|s| s.0 == space && s.2 == of))))
     }
 
-    fn under_missing_space(&self, hash: &str, browser: &Browser) -> bool {
+    fn space(&self, hash: &str) -> Option<String> {
         let mut entry = self.entries.get(hash);
         while let Some(mark) = entry.and_then(|e| e.contents.as_ref()) {
-            let Some(parent) = mark.text(14) else { break };
+            let parent = mark.text(14)?;
             entry = self.entries.get(&Type::Bookmarks.hash(parent));
             if let Some(space) = meta(mark, "tangent.space_uuid") {
-                return entry.and_then(|e| e.contents.as_ref()).and_then(|m| meta(m, "tangent.root")).is_some()
-                    && !browser.spaces().iter().any(|s| s.0 == space);
+                meta(entry?.contents.as_ref()?, "tangent.root")?;
+                return Some(space);
             }
         }
-        false
+        None
     }
 
     fn changes(&self) -> Vec<(String, u64)> {
@@ -853,6 +852,7 @@ impl Browser {
     /// One round of a store's SyncConnection, see connection.rs. `person`: goes on while it's at work.
     fn exchange(&mut self, of: &str, t: Type, risk: &mut impl FnMut() -> Result<(), Crash>, person: Option<&mut Dice>, now: i64) -> Result<(), Crash> {
         let (device, version) = (self.device(), self.version());
+        let spaces = (t == Type::Bookmarks).then(|| self.spaces());
         self.checks.step += 1;
         let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, checks, session, .. } = &mut *self else { unreachable!() };
         let present = (t == Type::Profiles).then(|| profiles.keys().filter(|id| !id.is_empty()).cloned().collect::<Vec<_>>());
@@ -896,7 +896,15 @@ impl Browser {
             let (mut changes, more) = part.fetch(t);
             changes.retain(|c| !deferred.contains(c));
             if !changes.is_empty() && !(t == Type::Bookmarks && bridge.waits(engine, of, t)?) {
-                let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
+                let entries = changes.iter().map(|(h, _)| {
+                    let mut e = part.entity(h);
+                    if let Some(spaces) = &spaces && let Some(space) = part.space(h)
+                        && let Some((_, _, owner)) = spaces.iter().find(|s| s.0 == space) {
+                        e.local.push(owner.clone());
+                    }
+                    e
+                }).collect();
+                let done = bridge.commit(engine, of, t, entries, now);
                 if done.is_err() {
                     part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
                 }
@@ -1067,7 +1075,7 @@ impl Browser {
                     self.drop_space(&id);
                 }
             } else {
-                let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].quiet(*t, self);
+                let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].quiet(*t, self, &id);
                 if Type::ALL.iter().filter(|t| !t.of_all()).all(sent) {
                     self.drop_profile(&id);
                 }
@@ -1565,7 +1573,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             let e = b.engine.as_ref().unwrap();
             let names = b.names();
             let history = names.iter().any(|p| b.bridge.wants_visits(e, &p.0).unwrap());
-            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.iter().all(|(t, p)| p.quiet(*t, b));
+            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.iter().all(|(t, p)| p.quiet(*t, b, of));
             b.joining.is_empty() && !history && e.waiting().unwrap() == 0 && !b.has_arrived() && sent(APP) && names.iter().all(|p| sent(&p.0))
         });
         let after: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();

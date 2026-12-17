@@ -318,20 +318,31 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     return;
   }
   Batch batch;
-  absent_space_changes_ = 0;
+  outside_space_changes_ = 0;
   for (auto& change : changes) {
     auto& entity = *change->entity;
     const auto& hash = entity.client_tag_hash.value();
+    Batch local;
+    bool outside = false;
+    if (folders_.space_for_bookmark && !entity.is_deleted()) {
+      auto space = folders_.space_for_bookmark.Run(
+          entity.specifics.bookmark().guid());
+      if (space) {
+        auto owner = folders_.find_space.Run(*space);
+        if (owner) {
+          local.push_back(owner->profile_key.value());
+        }
+        outside = !owner || local.front() != folders_.profile;
+      }
+    } else if (deleted_links_ && entity.is_deleted()) {
+      local = deleted_links_.Run(hash);
+    }
     auto it = deferred_.find(hash);
     if (it != deferred_.end() && it->second == change->sequence_number) {
-      // Count only the exact sequences the bridge withheld. IsMoving above
-      // also guards catalog load, incoming installs and uncommitted spaces.
-      // The processor keeps these changes for the next catalog wake.
-      if (folders_.space_for_bookmark && !entity.is_deleted()) {
-        auto space = folders_.space_for_bookmark.Run(
-            entity.specifics.bookmark().guid());
-        if (space && !folders_.find_space.Run(*space))
-          ++absent_space_changes_;
+      // Only this exact deferred sequence is allowed to sleep until the
+      // catalog wakes us. IsMoving above also guards an incomplete catalog.
+      if (outside) {
+        ++outside_space_changes_;
       }
       continue;
     }
@@ -344,10 +355,6 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     batch.push_back(wire.SerializeAsString());
     // Our local commit reader (Entity::read) is the only reader of this
     // additional field. It is outside EntitySpecifics and the account format.
-    Batch local;
-    if (deleted_links_ && wire.deleted()) {
-      local = deleted_links_.Run(hash);
-    }
     if (!local.empty()) {
       google::protobuf::io::StringOutputStream stream(&batch.back());
       google::protobuf::io::CodedOutputStream output(&stream);
