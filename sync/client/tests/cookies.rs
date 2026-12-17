@@ -1315,3 +1315,55 @@ fn a_removal_after_a_gap_cannot_end_a_different_sign_in() {
         }
     }
 }
+
+#[test]
+fn a_stale_disk_cannot_roll_back_a_site_edit_or_a_confirmed_switch() {
+    use tangent_sync::cookies::Journal;
+    for switched in [false, true] {
+        let (net, mut a, _, old) = pair();
+        let now = net.0.borrow().now + HOUR;
+        net.0.borrow_mut().now = now;
+        let dir = std::env::temp_dir().join(tangent_sync::new_id());
+        std::fs::create_dir(&dir).unwrap();
+        let session = a.session().clone();
+        let open = || Engine::open(Connection::open(dir.join("account")).unwrap(), session.clone(), choice()).unwrap();
+        let mut b = open();
+        let none = BTreeSet::new();
+        let receive = |e: &mut Engine, now| {
+            e.sync(&net, &|| now).unwrap();
+            let mut jar = Jar::new(e, "p");
+            let change = jar.changes_except(&|_| false, &none, now).unwrap().remove(0);
+            jar.confirm(&change, now).unwrap();
+            change
+        };
+        receive(&mut b, now);
+        if switched {
+            sign_in(&mut a, &fresh(2).into_values().collect::<Vec<_>>(), now + 1);
+            a.sync(&net, &|| now + 1).unwrap();
+            assert!(receive(&mut b, now + 2).clear);
+        } else {
+            let changed = cookie("token", 1, 1);
+            let writer = Journal::new(&b).writer("local").unwrap();
+            let n = writer.append(SITE.into(), Event::Cookie { cause: Cause::Inserted, cookie: changed.clone() }, now + 1).unwrap();
+            let mut jar = Jar::new(&mut b, "p");
+            jar.replay("local", n, &none).unwrap();
+            jar.settle(SITE, now + 2).unwrap();
+            b.sync(&net, &|| now + 2).unwrap();
+            assert_eq!(receive(&mut a, now + 2).set, [changed]);
+        }
+        drop(b);
+        // The store had not yet flushed. Only the old persistent cookies survived.
+        let mut b = open();
+        let disk = BTreeMap::from([(SITE.into(), old[1..].to_vec())]);
+        let mut jar = Jar::new(&mut b, "p");
+        jar.reconcile(&disk, &none, now + 10).unwrap();
+        let local = jar.changes_except(&|_| true, &none, now + 10).unwrap();
+        b.sync(&net, &|| now + 10).unwrap();
+        a.sync(&net, &|| now + 10).unwrap();
+        let peer = Jar::new(&mut a, "p").changes_except(&|_| true, &none, now + 10).unwrap();
+        drop(b);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(peer.is_empty(), "restart changed the peer, switched={switched}");
+        assert!(local.is_empty(), "restart changed the site");
+    }
+}
