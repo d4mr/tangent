@@ -534,6 +534,14 @@ fn mark(engine: &Engine, name: &str, value: &Value) -> [u8; MARK] {
     mark
 }
 
+/// A copy assigns a new Chromium position before the person can reorder it.
+pub fn copied_position(engine: &Engine, marks: &mut [u8], position: &[u8]) {
+    let order = mark(engine, "order", &json!(position));
+    if let Some(old) = marks.as_chunks_mut::<MARK>().0.iter_mut().find(|m| m[..NAME] == order[..NAME]) {
+        *old = order;
+    }
+}
+
 /// Whether a field said this.
 pub fn says(engine: &Engine, marks: &[u8], field: &str, value: &Value) -> bool {
     marks.as_chunks::<MARK>().0.contains(&mark(engine, field, value))

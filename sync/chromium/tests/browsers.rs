@@ -19,7 +19,7 @@ use tangent_sync::crypto::Master;
 use tangent_sync::tree::between;
 use tangent_sync::wire::Bytes;
 use tangent_sync::{Choice, Device, Engine, Error, Key, Progress, Session};
-use tangent_sync_chromium::bridge::in_order;
+use tangent_sync_chromium::bridge::{Copied, copied, in_order};
 use tangent_sync_chromium::position::{from_order, read as read_position, to_order, write as write_position};
 use tangent_sync_chromium::types::{to_micros, to_ms};
 use tangent_sync_chromium::{Bridge, Entity, Message, Type};
@@ -1144,7 +1144,19 @@ impl Browser {
 
     /// Returns where it was.
     fn copy_space(&mut self, space: &str, to: &str) -> String {
-        self.save_space_copy(space, to)
+        let from = self.save_space_copy(space, to);
+        let target = &self.profiles[to];
+        if self.on && let Some(folder) = target.own("tangent.space_uuid", Some(space)) {
+            let source = self.profiles.get(&from).and_then(|p| p.parts.get(&Type::Bookmarks));
+            let rows = target.below(&folder).into_iter().filter(|id| id != &folder).map(|id| {
+                let hash = Type::Bookmarks.hash(&id);
+                let source = source.and_then(|p| p.entries.get(&hash)).map(|e| e.version);
+                let target = &target.parts[&Type::Bookmarks].entries[&hash];
+                Copied { hash, source, target: target.version, position: bytes(target.contents.as_ref().unwrap()) }
+            }).collect::<Vec<_>>();
+            copied(self.engine.as_ref().unwrap(), &from, to, &rows).unwrap();
+        }
+        from
     }
 
     fn save_space_copy(&mut self, space: &str, to: &str) -> String {

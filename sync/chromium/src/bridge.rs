@@ -408,24 +408,7 @@ impl Bridge {
     /// its own keeps the version it was changed in. All of those were just committed.
     fn forget_bases(&self, engine: &Engine, profile: &str, t: Type, number: i64, named: &HashMap<String, i64>) -> Result<(), Error> {
         let part = t.part();
-        let mut waiting: Vec<String> = named.keys().cloned().collect();
-        if t == Type::Bookmarks {
-            // After a move, the source can restart with the removal stored before the destination
-            // has committed its copy. Keep the last base until that happens or the account deletes it.
-            let mut find = engine.db().prepare(
-                "SELECT local, name FROM app_shown AS old WHERE profile = ?1 AND part = 'item' AND digest = ?2 AND number <= ?3
-                 AND NOT EXISTS (SELECT 1 FROM app_shown AS other WHERE other.part = 'item' AND other.name = old.name
-                     AND other.profile <> ?1 AND other.digest <> ?2)"
-            )?;
-            let rows = find.query_map(params![profile, GONE, number], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows {
-                let (local, name) = row?;
-                if engine.get(&Key::new(part, "", &name))?.is_some_and(|c| !c.deleted) {
-                    waiting.push(local);
-                }
-            }
-        }
-        let waiting = json!(waiting).to_string();
+        let waiting = json!(named.keys().collect::<Vec<_>>()).to_string();
         let tx = engine.db().unchecked_transaction()?;
         for (hash, version) in named {
             tx.execute(
@@ -440,8 +423,9 @@ impl Bridge {
         tx.execute(
             "DELETE FROM app_bases AS old WHERE profile = ?1 AND part = ?2 AND version <= ?3 AND
              (version < (SELECT max(version) FROM app_bases WHERE profile = ?1 AND part = ?2 AND local = old.local AND version <= ?3)
-               OR NOT EXISTS (SELECT 1 FROM app_shown WHERE profile = ?1 AND part = ?2 AND local = old.local))",
-            params![profile, part, number],
+               OR ((version = -1 OR NOT EXISTS (SELECT 1 FROM app_shown WHERE profile = ?1 AND part = ?2 AND local = old.local))
+                   AND local NOT IN (SELECT value FROM json_each(?4))))",
+            params![profile, part, number, waiting],
         )?;
         Ok(tx.commit()?)
     }
@@ -1175,27 +1159,14 @@ impl Bridge {
             let here = items::shown(&item.value, &item.parent, &item.position);
             let mut value = item.value;
             (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
-            // CopySpaceFolderTo keeps each UUID. Chromium calls the copy new, even if we just recorded the removal
-            // in the other profile. Use that UUID's last non-deletion there, including its time, for any edits it carries.
-            let copied = if entity.version == -1 && old.is_some() {
-                engine.db().prepare_cached(
-                    "SELECT b.digest, b.time FROM app_shown s JOIN app_bases b USING(profile, part, local)
-                     WHERE s.part = 'item' AND s.name = ? AND s.local = ? AND s.profile <> ? AND b.digest <> ? ORDER BY b.version DESC LIMIT 1"
-                )?.query_row(params![name, hash, profile, GONE], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?
-            } else {
-                None
-            };
-            let moved = copied.is_some();
-            let (before, replaces) = match copied {
-                Some((digest, time)) => (digest, Some(time)),
-                None => base(engine.db(), profile, part, &entity, known.as_ref())?,
-            };
+            let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
             let mut time = replaces.unwrap_or(0);
-            let mut edit = types::changed(engine, &before, &here, &value);
-            // Chromium assigns positions again while copying. The space move doesn't reorder its contents (8.1).
-            if moved && edit.get("parent").is_none() && let Some(fields) = edit.as_object_mut() {
-                fields.remove("order");
-            }
+            // With no base a new local UUID proves no edit to a record already in the account.
+            let mut edit = if old.is_some() && replaces.is_none() {
+                json!({})
+            } else {
+                types::changed(engine, &before, &here, &value)
+            };
             // For an item in a space or folder the profile only says where it belongs if that folder is gone.
             if edit.get("parent").is_some() && !parent.contains(':') {
                 edit["profile"] = json!(shared);
@@ -1665,6 +1636,36 @@ fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The tracker keys immediately after CopySpaceFolderTo. A missing source means that the old profile's files are gone.
+pub struct Copied {
+    pub hash: String,
+    pub source: Option<i64>,
+    pub target: i64,
+    pub position: Vec<u8>,
+}
+
+/// The destination bookmark file is saved. Before binding the space, carry exactly what each source edit was based on.
+/// A return can revive a tombstone, so the destination key is not necessarily -1.
+pub fn copied(engine: &Engine, from: &str, to: &str, rows: &[Copied]) -> Result<(), Error> {
+    let tx = engine.db().unchecked_transaction()?;
+    if !tx.prepare_cached("SELECT 1 FROM app_joined WHERE profile = ? AND part = 'item'")?.exists([to])? {
+        return Ok(());
+    }
+    for row in rows {
+        let prior = tx.prepare_cached(
+            "SELECT digest, time FROM app_bases WHERE profile = ? AND part = 'item' AND local = ? AND version = ?"
+        )?.query_row(params![from, row.hash, row.source], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?;
+        if let Some((mut marks, time)) = prior {
+            types::copied_position(engine, &mut marks, &row.position);
+            remember(&tx, to, "item", &row.hash, row.target, &marks, time)?;
+        } else {
+            tx.execute("DELETE FROM app_bases WHERE profile = ? AND part = 'item' AND local = ? AND version = ?",
+                       params![to, row.hash, row.target])?;
+        }
+    }
+    Ok(tx.commit()?)
+}
+
 fn remember(db: &Connection, profile: &str, part: &str, local: &str, version: i64, digest: &[u8], time: i64) -> Result<(), Error> {
     db.execute("INSERT OR REPLACE INTO app_bases VALUES (?, ?, ?, ?, ?, ?)", params![profile, part, local, version, digest, time])?;
     Ok(())
@@ -1676,7 +1677,7 @@ fn base(db: &Connection, profile: &str, part: &str, entity: &Entity, known: Opti
     if part == "visit" {
         return Ok((known.and_then(|k| k.digest.clone()).unwrap_or_default(), Some(0)));
     }
-    if entity.version == -1 {
+    if entity.version == -1 && part != "item" {
         return Ok((Vec::new(), Some(0)));
     }
     let mut find = db.prepare_cached("SELECT digest, time FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version = ?")?;
