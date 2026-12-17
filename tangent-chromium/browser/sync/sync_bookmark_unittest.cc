@@ -20,6 +20,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -1213,7 +1214,7 @@ class MoveDevice : public SpaceRecorder::Host {
         work(root.AppendASCII("work"), account, kSecond, space) {}
   ~MoveDevice() override { Close(); }
 
-  void StartCatalog() {
+  void LoadCatalog() {
     registry = SpaceRegistry::CreateForTesting(
         root.AppendASCII("TangentSpaces.json"),
         base::BindLambdaForTesting([](const base::FilePath& path,
@@ -1231,8 +1232,6 @@ class MoveDevice : public SpaceRecorder::Host {
     }
     state = std::make_unique<WorkspaceState>();
     ASSERT_EQ(state->InitializeCatalog(std::move(seeds)), Status::kOk);
-    recorder = std::make_unique<SpaceRecorder>(*registry, *this);
-    ASSERT_FALSE(recorder->change_processor()->GetError());
     if (loaded.spaces.empty()) {
       auto next = Candidate();
       ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kSpace), ProfileKey(kProfile),
@@ -1241,6 +1240,12 @@ class MoveDevice : public SpaceRecorder::Host {
                 Status::kOk);
       ASSERT_TRUE(Commit(std::move(next), {Edit::kCreate, SpaceId(kSpace)}));
     }
+  }
+
+  void StartCatalog() {
+    ASSERT_NO_FATAL_FAILURE(LoadCatalog());
+    recorder = std::make_unique<SpaceRecorder>(*registry, *this);
+    ASSERT_FALSE(recorder->change_processor()->GetError());
     recorder->Resume();
     auto controller = std::make_unique<syncer::DataTypeController>(
         syncer::PREFERENCES,
@@ -1390,6 +1395,86 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   std::unique_ptr<SyncConnection> catalog;
 };
+
+TEST_F(Bookmarks, BookmarkMoveWithoutSyncSurvivesSourceWrite) {
+  MoveDevice a(File("offline"), account.get());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  const auto tab = a.home.model->AddURL(a.home.Ensure(false), 0, u"Book",
+                                        GURL(kPage))->uuid();
+  a.home.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  ASSERT_TRUE(a.work.Find(tab));
+  ASSERT_FALSE(a.home.Find(tab));
+  // Let Home's scheduled write win. Capture the real files before shutdown
+  // can flush Work's delayed write.
+  a.home.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  for (auto* store : {&a.home, &a.work})
+    ASSERT_TRUE(base::CopyDirectory(store->path, store->path.AddExtension("cut"),
+                                    true));
+  a.Close();
+  tasks.RunUntilIdle();
+  for (auto* store : {&a.home, &a.work}) {
+    ASSERT_TRUE(base::DeletePathRecursively(store->path));
+    ASSERT_TRUE(base::Move(store->path.AddExtension("cut"), store->path));
+    store->Open();
+  }
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  ASSERT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(), kSecond);
+  EXPECT_FALSE(a.home.Find(tab));
+  EXPECT_TRUE(a.work.Find(tab));
+}
+
+TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("device"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  auto next = a.Candidate();
+  ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kPeerSpace), ProfileKey(kProfile),
+                                       "Home", "phosphor:star", {}, 0, 0, 0},
+                                      true), Status::kOk);
+  ASSERT_TRUE(a.Commit(std::move(next), {Edit::kCreate, SpaceId(kPeerSpace)}));
+  a.home.Stop();
+  a.work.Stop();
+  const auto child = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                             u"Projects")->uuid();
+  a.home.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  // Lose Home's write. Work and the catalog survive.
+  ASSERT_TRUE(base::CopyDirectory(a.home.path, File("before"), true));
+  a.Close();
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(base::DeletePathRecursively(a.home.path));
+  ASSERT_TRUE(base::Move(File("before"), a.home.path));
+  sync_test_restart(engine.get(), false);
+  a.work.Open();
+  ASSERT_NO_FATAL_FAILURE(a.StartCatalog());
+  a.work_bridge = a.work.Bridge();
+  ASSERT_TRUE(a.work.Find(child));
+  next = a.Candidate();
+  ASSERT_EQ(next->RemoveSpace(SpaceId(kSpace)), Status::kOk);
+  ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRemove, SpaceId(kSpace)}));
+  ASSERT_TRUE(a.work_bridge->RemoveSpaceFolder(base::Uuid::ParseLowercase(kSpace)));
+  a.home.Open();
+  a.home_bridge = a.home.Bridge();
+  ASSERT_TRUE(a.home.Find(child));
+  a.Connect(a.home, *a.home_bridge);
+  a.Connect(a.work, *a.work_bridge);
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  auto delegate = a.home.client().local.GetBookmarkSyncControllerDelegate(
+      &a.home.icons);
+  base::test::TestFuture<size_t> count;
+  delegate->GetUnsyncedDataCount(count.GetCallback());
+  EXPECT_EQ(count.Get(), 0u);
+  ASSERT_TRUE(a.home.Find(child));
+  auto row = a.home.Row(a.home.Find(child));
+  EXPECT_GT(row.sequence_number(), row.acked_sequence_number());
+}
 
 TEST(BookmarkProfile, SendsEditsThroughChromiumService) {
   ProfileTestProcess process;
