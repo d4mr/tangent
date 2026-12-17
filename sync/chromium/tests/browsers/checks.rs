@@ -229,7 +229,21 @@ impl Checks {
                 ).unwrap();
                 return query.query_map([&key.profile], |r| Ok(Record {
                     id: Bytes(r.get(0)?), days: days("visits-deleted"), sealed: Blob(r.get(1)?),
-                })).unwrap().any(|r| open(e, &r.unwrap()).is_some_and(|d| tangent_sync::visit_deleted(v, &[d])));
+                })).unwrap().any(|r| open(e, &r.unwrap()).is_some_and(|mut d| {
+                    // Only the deleting Mac's own visits share its uncorrected wall clock.
+                    let device = e.session().device.id.text();
+                    if v.value.as_ref().is_some_and(|visit| visit["device"] == device)
+                        && d.value.as_ref().is_some_and(|rule| rule["url"].is_string() && rule["from"].is_null() && rule["to"].is_null()) {
+                        let mut cutoff = e.db().prepare_cached(
+                            "SELECT cutoff FROM app_visit_cutoffs WHERE profile=? AND shared=? AND device=? AND name=? AND time=?"
+                        ).unwrap();
+                        let args = rusqlite::params![of, key.profile, device, d.key.name, d.time];
+                        if let Some(at) = cutoff.query_row(args, |r| r.get(0)).optional().unwrap() {
+                            d.time = at;
+                        }
+                    }
+                    tangent_sync::visit_deleted(v, &[d])
+                }));
             }
         }
         if old.is_some_and(|o| o.value == new.value && o.deleted == new.deleted) && store.is_none() {
