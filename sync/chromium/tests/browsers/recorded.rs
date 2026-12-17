@@ -2768,3 +2768,73 @@ fn an_unresolved_choice_leaves_the_previous_account_default_alone() {
     s.commit(START + 4);
     assert_eq!(peer_default(&mut s, START + 5), Some(json!(ENGINE)));
 }
+
+#[test]
+fn a_newer_default_ends_the_wait_even_if_search_never_starts() {
+    let mut s = Store::new(Type::Preferences);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 1, Some(&json!(ENGINE)));
+    s.commit(START + 1);
+    s.arrive(START + 2, Some(json!(BUILT_IN)));
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
+    s.restart();
+    s.give();
+    assert_eq!(default_search(&s).1.as_deref(), Some(BUILT_IN));
+}
+
+#[test]
+fn an_old_local_name_in_the_account_changes_neither_browser() {
+    let mut s = Store::new(Type::Preferences);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 1, Some(&json!(ENGINE)));
+    s.commit(START + 1);
+    // Earlier builds recorded the same GUID in the setting and in app_shown.tab
+    // before the engine had a record. The other Mac already chose a built-in.
+    s.engine.replace(s.key.clone(), json!(ENGINE), START + 1).unwrap();
+    let sync = |e: &mut Engine, net: &Net| memory::sync(e, net, &|| START + 2).unwrap();
+    sync(&mut s.engine, &s.net);
+    let mut peer = Bridge::open(&mut s.other, "peer", "1").unwrap();
+    sync(&mut s.other, &s.net);
+    start_catalog(&mut peer, &mut s.other, START + 2);
+    assert_eq!(peer.shared(&s.other, "profile", PROFILE).unwrap(), Some(s.shared.clone()));
+    assert!(!peer.start(&mut s.other, PROFILE, s.t, None).unwrap());
+    let mut choice = catalog_entry(s.t, DEFAULT, json!({"": BUILT_IN}), START + 2);
+    choice.hash.clone_from(&s.hash);
+    peer.commit(&mut s.other, PROFILE, s.t, vec![choice], START + 2).unwrap();
+    peer.join(&mut s.other, &[PROFILE], START + 2).unwrap();
+    s.restart();
+    let before = s.engine.get(&s.key).unwrap();
+    s.give();
+    assert_eq!(default_search(&s), (json!(ENGINE), Some(ENGINE.into())));
+    assert!(peer.updates(&mut s.other, PROFILE, s.t).unwrap().entities.is_empty());
+    assert_eq!(s.other.get(&s.key).unwrap(), before);
+    assert_eq!(s.engine.get(&s.key).unwrap(), before);
+    s.arrive(START + 3, Some(json!(BUILT_IN)));
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
+    assert_eq!(s.other.get(&s.key).unwrap().unwrap().value, Some(json!(BUILT_IN)));
+}
+
+#[test]
+fn choosing_an_engine_as_its_deletion_arrives_does_not_wait_forever() {
+    let mut s = Store::new(Type::SearchEngines);
+    s.arrive(START + 1, Some(wiki()));
+    s.give();
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.join(START + 2);
+    s.arrive(START + 3, Some(json!(BUILT_IN)));
+    s.give();
+    s.turn_to(Type::SearchEngines, ENGINE);
+    s.arrive(START + 4, None);
+    // Chromium keeps the chosen engine until the preference changes.
+    let deletion = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    assert_eq!(deletion.entities.len(), 1);
+    assert!(deletion.entities[0].deleted);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 5, Some(&json!(ENGINE)));
+    s.commit(START + 5);
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
+    assert_eq!(s.engine.get(&s.key).unwrap(), s.other.get(&s.key).unwrap());
+}
