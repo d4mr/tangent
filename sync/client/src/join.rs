@@ -116,7 +116,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
         panes.insert(key.name.clone(), pages(own.iter().filter(|o| o.0.kind == "item" && place(&o.1) == inside).map(|o| (&o.1, o.0.name.as_str())).collect()));
     }
     let with_order = |v: &Value| json!(["type", "title", "url", "split", "order"].map(|f| &v[f])).to_string();
-    let exact: HashSet<String> = own.iter().filter(|o| o.0.kind == "item").map(|o| with_order(&o.1)).collect();
+    // A known ID already has its match. Its order cannot reserve another one.
+    let exact: HashSet<String> = own.iter().filter(|o| o.0.kind == "item" && !ids.contains(&o.0)).map(|o| with_order(&o.1)).collect();
     while !open.is_empty() {
         let before = open.len();
         open.retain(|i| {
