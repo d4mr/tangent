@@ -77,6 +77,10 @@ bool SpaceHostBackend::IsProfileRestoreCompleteForTesting(
   return false;
 }
 
+std::string FavoriteBackend::SpaceFolderUuid(const SpaceId &, const ProfileKey &) {
+  return {};
+}
+
 SavedSpaceLiveResolution FavoriteBackend::ResolveSavedSpaceLiveInstance(
     const SpaceId &, const SpaceId &, const ProfileKey &, const TabId &) {
   return {};
@@ -1652,8 +1656,8 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
 
   // The space moves with its binding (docs/tab-model.md, "Profile binding and
   // lifetime"). Its tabs and saved folder are copied into the new profile
-  // before anything durable changes, so every failure until the catalog
-  // commit leaves the old binding, host and folder intact. Abandoning the
+  // after recording the candidate. Until the binding commits, the old
+  // binding, host and folder remain intact. Abandoning the
   // candidate drops the new copies. The save receipt invalidates
   // the copy if either bookmark model changes while the write is in flight.
   if (request.move_saved_folder &&
@@ -1687,20 +1691,21 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       return;
     }
   }
-  if (!folder_copy)
-    return OnRebindCopySaved(generation, std::move(prepared), {}, true, true);
   favorite_backend_->SaveSpaceFolderCopy(
-      *folder_copy, base::BindOnce(
+      request.space_id,
+      folder_copy ? std::make_optional(request.old_profile_key) : std::nullopt,
+      request.new_profile_key, base::BindOnce(
           [](base::WeakPtr<WorkspaceCoordinator> coordinator,
              uint64_t generation, HostPreparationResult prepared,
-             SpaceFolderCopyReceipt receipt, bool saved, bool unchanged) {
+             std::optional<SpaceFolderCopyReceipt> receipt, bool saved,
+             bool unchanged) {
             if (coordinator)
               coordinator->Enqueue(base::BindOnce(
                   &WorkspaceCoordinator::OnRebindCopySaved, coordinator,
                   generation, std::move(prepared), std::move(receipt), saved, unchanged));
           },
           weak_factory_.GetWeakPtr(), generation, std::move(prepared),
-          *folder_copy));
+          folder_copy));
 }
 
 void WorkspaceCoordinator::OnRebindCopySaved(
@@ -1724,7 +1729,7 @@ void WorkspaceCoordinator::OnRebindCopySaved(
   };
 
   if (saved && !unchanged && ++request.copy_attempts < 3) {
-    if (favorite_backend_->UndoSpaceFolderCopy(*folder_copy))
+    if (!folder_copy || favorite_backend_->UndoSpaceFolderCopy(*folder_copy))
       return OnRebindHostPrepared(generation, std::move(prepared));
     folder_copy.reset();
     LOG(ERROR) << "Could not discard disturbed saved-folder copy";

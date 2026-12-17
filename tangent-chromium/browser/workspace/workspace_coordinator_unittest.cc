@@ -928,7 +928,8 @@ public:
 
   int disturbed = 0, saves = 0;
   bool save_copy = true;
-  void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt&,
+  void SaveSpaceFolderCopy(const SpaceId&, const std::optional<ProfileKey>&,
+                           const ProfileKey&,
                            base::OnceCallback<void(bool, bool)> done) override {
     std::move(done).Run(save_copy, ++saves > disturbed);
   }

@@ -365,6 +365,7 @@ void StoreSync::StartBookmarks(Profile* profile,
         auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
         if (!bridge)
           return owner->Finish(Result::kFailed);
+        bridge->SetBookmarkSync(port);
         SyncConnection::BookmarkFolders folders{
             base::BindRepeating(
                 [](bookmarks::BookmarkModel* model) {

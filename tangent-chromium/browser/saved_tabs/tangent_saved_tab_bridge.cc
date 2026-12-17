@@ -23,12 +23,15 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/bookmarks/browser/bookmark_client.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_storage.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/sync/sync_connection.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -641,19 +644,82 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
   return LookupSpaceFolder(space_id).state == LookupState::kAbsent;
 }
 
-void TangentSavedTabBridge::SaveSpaceCopy(TangentSavedTabBridge& target,
-                                          base::OnceCallback<void(bool, bool)> done) {
+void TangentSavedTabBridge::SaveSpaceCopy(
+    TangentSavedTabBridge& target,
+    const base::Uuid& space_id,
+    base::OnceCallback<void(bool, bool)> done) {
   if (!ready() || !target.ready())
     return std::move(done).Run(false, false);
   bookmarks::BookmarkStorage::SaveLocal(
       *target.model_, base::BindPostTaskToCurrentDefault(base::BindOnce(
           [](base::WeakPtr<TangentSavedTabBridge> from,
-             base::WeakPtr<TangentSavedTabBridge> to,
+             base::WeakPtr<TangentSavedTabBridge> to, base::Uuid space,
              base::OnceCallback<void(bool, bool)> done, bool saved) {
-            std::move(done).Run(saved, from && to);
+            if (!saved || !from || !to)
+              return std::move(done).Run(saved, false);
+            to->CopyBases(space, from.get(), std::move(done));
           },
-          unchanged_.GetWeakPtr(), target.unchanged_.GetWeakPtr(),
+          unchanged_.GetWeakPtr(), target.unchanged_.GetWeakPtr(), space_id,
           std::move(done))));
+}
+
+void TangentSavedTabBridge::CopyBases(
+    const base::Uuid& space,
+    TangentSavedTabBridge* source,
+    base::OnceCallback<void(bool, bool)> done) {
+  if (!ready())
+    return std::move(done).Run(false, false);
+  auto port = sync_port_.lock();
+  const auto folder = LookupSpaceFolder(space);
+  if (!port || folder.state == LookupState::kAbsent)
+    return std::move(done).Run(true, true);
+
+  // Read the same local tracker metadata the bookmark file stores. A
+  // re-added UUID can revive a tombstone with a positive server version.
+  sync_pb::BookmarkModelMetadata before, after;
+  std::vector<TraversedBookmarkNode> nodes;
+  if (folder.state != LookupState::kFound ||
+      !CollectSubtreeDepthFirst(folder.node, false, 0, &nodes) ||
+      !after.ParseFromString(
+          model_->client()->EncodeLocalOrSyncableBookmarkSyncMetadata()) ||
+      (source && !before.ParseFromString(source->model_->client()
+                                            ->EncodeLocalOrSyncableBookmarkSyncMetadata())))
+    return std::move(done).Run(false, false);
+  if (after.bookmarks_metadata().empty())
+    return std::move(done).Run(true, true);  // No tracker yet.
+
+  std::map<std::string, int64_t> versions;
+  for (const auto& row : before.bookmarks_metadata()) {
+    if (!row.metadata().is_deleted())
+      versions.emplace(row.metadata().client_tag_hash(),
+                       row.metadata().server_version());
+  }
+  std::set<int64_t> copied;
+  for (const auto& node : nodes)
+    copied.insert(node.node->id());
+  std::vector<BookmarkCopy> rows;
+  for (const auto& row : after.bookmarks_metadata()) {
+    if (!copied.erase(row.id()))
+      continue;
+    const auto& entry = row.metadata();
+    auto it = versions.find(entry.client_tag_hash());
+    rows.push_back({entry.client_tag_hash(),
+                    entry.unique_position().SerializeAsString(),
+                    it == versions.end() ? -2 : it->second,
+                    entry.server_version()});
+  }
+  if (!copied.empty())
+    return std::move(done).Run(false, false);
+  CopyBookmarkBases(
+      *port, source ? source->profile_key_ : std::string(), profile_key_, rows,
+      base::BindOnce(
+          [](base::WeakPtr<TangentSavedTabBridge> from,
+             base::WeakPtr<TangentSavedTabBridge> to,
+             base::OnceCallback<void(bool, bool)> done, bool ok) {
+            std::move(done).Run(ok, from && to);
+          },
+          (source ? source : this)->unchanged_.GetWeakPtr(),
+          unchanged_.GetWeakPtr(), std::move(done)));
 }
 
 bool TangentSavedTabBridge::CanCopySpaceFolderTo(
@@ -667,8 +733,8 @@ bool TangentSavedTabBridge::CanCopySpaceFolderTo(
   std::set<const bookmarks::BookmarkNode*> replaceable;
   const FolderLookup previous = target.LookupSpaceFolder(space_id);
   if (previous.state == LookupState::kFound) {
-    // The catalog and either bookmark file can reach disk first. Only the
-    // committed source binding authorizes replacing an old destination.
+    // An interrupted copy or a restored file can leave an old destination.
+    // Only the committed source binding authorizes replacing it.
     const auto* space =
         state.FindSpace(workspace::SpaceId(space_id.AsLowercaseString()));
     std::vector<TraversedBookmarkNode> old_nodes;
@@ -707,15 +773,20 @@ TangentSavedTabBridge::CopySpaceFolderTo(
     const base::Uuid& space_id,
     const workspace::WorkspaceState& state,
     SpaceRegistry& registry) const {
-  if (!CanCopySpaceFolderTo(target, space_id, state))
+  if (projection_invalid_ || !CanCopySpaceFolderTo(target, space_id, state))
     return std::nullopt;
-  const FolderLookup source = LookupSpaceFolder(space_id);
-  if (source.state == LookupState::kFound &&
-      !registry.RecordFolderCopy(state, space_id.AsLowercaseString(),
-                                 target.profile_key_,
-                                 source.node->uuid().AsLowercaseString()))
+  const auto folder = SpaceFolderUuid(space_id);
+  if (folder && !registry.RecordFolderCopy(state, space_id.AsLowercaseString(),
+                                           target.profile_key_,
+                                           folder->AsLowercaseString()))
     return std::nullopt;
   if (!target.RemoveSpaceFolder(space_id))
+    return std::nullopt;
+  // Removing the old copy ran observers. Reacquire the source by the UUID
+  // we recorded, without carrying a node pointer across those callbacks.
+  const FolderLookup source = LookupSpaceFolder(space_id);
+  if (source.state == LookupState::kConflict ||
+      (source.node ? std::make_optional(source.node->uuid()) : std::nullopt) != folder)
     return std::nullopt;
   if (source.state == LookupState::kAbsent) {
     return SpaceFolderCopyCounts{};

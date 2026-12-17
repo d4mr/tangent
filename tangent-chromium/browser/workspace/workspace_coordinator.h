@@ -344,9 +344,7 @@ public:
   // folder is absent or unique.
   virtual bool CanRemoveSpaceFolder(const SpaceId &space_id,
                                     const ProfileKey &profile_key) = 0;
-  virtual std::string SpaceFolderUuid(const SpaceId &, const ProfileKey &) {
-    return {};
-  }
+  virtual std::string SpaceFolderUuid(const SpaceId &, const ProfileKey &);
   virtual bool RemoveSpaceFolder(const SpaceId &space_id,
                                  const ProfileKey &profile_key) = 0;
   // Profile rebind moves the space's saved folder. The preflight answers in
@@ -359,8 +357,13 @@ public:
   CopySpaceFolderToProfile(const SpaceId &space_id,
                            const ProfileKey &source_profile_key,
                            const ProfileKey &target_profile_key) = 0;
-  virtual void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt& receipt,
-                                   base::OnceCallback<void(bool, bool)> done) = 0;
+  // With a missing source no new copy is made. Clear the bases of the old
+  // target folder before this binding can expose it.
+  virtual void SaveSpaceFolderCopy(
+      const SpaceId& id,
+      const std::optional<ProfileKey>& source,
+      const ProfileKey& target,
+      base::OnceCallback<void(bool, bool)> done) = 0;
   // Removes the copy from the target profile; the source is untouched.
   virtual bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) = 0;
 };

@@ -42,6 +42,7 @@
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "content/public/test/browser_task_environment.h"
+#include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/sync/space_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
@@ -1446,6 +1447,9 @@ class MoveDevice : public SpaceRecorder::Host {
   }
 
   void Connect(MoveStore& store, TangentSavedTabBridge& bridge) {
+    if (!port)
+      port = std::shared_ptr<const SyncPort>(sync_test_port(account), [](const SyncPort*) {});
+    bridge.SetBookmarkSync(port);
     store.StartWith({
         base::BindLambdaForTesting(
             [&store] { return ReadBookmarkFolders(*store.other()); }),
@@ -1472,6 +1476,7 @@ class MoveDevice : public SpaceRecorder::Host {
     base::RunLoop().RunUntilIdle();
     recorder.reset();
     registry.reset();
+    port.reset();
     home_bridge.reset();
     work_bridge.reset();
     home.model.reset();
@@ -1552,7 +1557,7 @@ class MoveDevice : public SpaceRecorder::Host {
           EXPECT_TRUE(from.RemoveSpaceFolder(uuid));
           std::move(done).Run(true);
         });
-    from.SaveSpaceCopy(to, base::BindLambdaForTesting(
+    from.SaveSpaceCopy(to, uuid, base::BindLambdaForTesting(
         [this, finish = std::move(finish)](bool saved, bool unchanged) mutable {
           if (hold_write)
             held_write = base::BindOnce(std::move(finish), saved && unchanged);
@@ -1576,6 +1581,7 @@ class MoveDevice : public SpaceRecorder::Host {
            home.connection->IsSettled() && work.connection->IsSettled();
   }
 
+  std::shared_ptr<const SyncPort> port;
   bool reject_catalog = false;
   bool legacy = false;
   bool hold_write = false;
@@ -1736,6 +1742,87 @@ TEST_F(Bookmarks, BookmarkMoveRecordsBeforeReplacingAndGuardsRecovery) {
   EXPECT_TRUE(a.registry->recording().contains("folder_moves"));
 }
 
+TEST_F(Bookmarks, BookmarkMoveTrackerRetiresOnlyWholeFolders) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("origins"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  const auto space = base::Uuid::ParseLowercase(kSpace);
+  ASSERT_TRUE(a.home.Ensure(false));
+  const auto child = a.home.model->AddFolder(a.home.space(), 0, u"nested")->uuid();
+  const auto tab = a.home.model->AddFolder(a.home.Find(child), 0, u"link")->uuid();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 2;
+  }));
+  a.home.Stop();
+  a.work.Stop();
+  const auto row = a.home.Row(a.home.Find(tab));
+  auto check = [&](bool retired) {
+    auto data = a.home.Metadata();
+    for (const auto& entry : data.bookmarks_metadata()) {
+      const auto& metadata = entry.metadata();
+      if (metadata.client_tag_hash() != row.client_tag_hash())
+        continue;
+      ASSERT_TRUE(metadata.is_deleted());
+      ASSERT_TRUE(metadata.has_deletion_origin());
+      auto origin = metadata.deletion_origin();
+      EXPECT_EQ(IsSpaceFolderRetirement(origin), retired);
+      origin.set_file_line_number(origin.file_line_number() + 10);
+      origin.set_chromium_version("older-build");
+      EXPECT_EQ(IsSpaceFolderRetirement(origin), retired);
+      return;
+    }
+    ADD_FAILURE() << "missing removal";
+  };
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  check(true);
+  a.home_bridge.reset();
+  a.home.model.reset();
+  tasks.RunUntilIdle();
+  a.home.Open();
+  a.home_bridge = a.home.Bridge();
+  check(true);
+  ASSERT_NO_FATAL_FAILURE(a.Move(kProfile));
+  ASSERT_TRUE(a.home.Find(tab));
+  a.home.model->Remove(a.home.Find(tab), kEdit, FROM_HERE);
+  check(false);
+  // Revive the same UUID, then exercise rollback, replacement and recovery.
+  auto restore = [&] {
+    a.home.model->AddFolder(a.home.Ensure(false), 0, u"link", nullptr,
+                            std::nullopt, tab);
+  };
+  restore();
+  ASSERT_TRUE(a.home_bridge->RemoveSpaceFolder(space));
+  check(true);
+  restore();
+  auto candidate = a.Candidate();
+  ASSERT_EQ(candidate->CommitRebindSpaceProfile(SpaceId(kSpace),
+             ProfileKey(kSecond), std::nullopt, {}, {}), Status::kOk);
+  // Work has an empty authoritative folder. Replacing the stale Home copy
+  // must retire its children even though none will be copied back.
+  ASSERT_TRUE(a.work.Ensure(false));
+  auto hold = a.registry->BeginSpaceMove();
+  ASSERT_TRUE(a.work_bridge->CopySpaceFolderTo(*a.home_bridge, space,
+                                              *candidate, *a.registry));
+  check(true);
+  hold.RunAndReset();
+  restore();
+  const auto current = a.home.space()->uuid();
+  auto recording = a.registry->recording().Clone();
+  recording.EnsureDict("folder_moves")->EnsureDict(kSpace)->EnsureDict("sources")
+      ->Set(kProfile, current.AsLowercaseString());
+  ASSERT_TRUE(a.registry->PersistRecording(
+      workspace::ProjectDurableCatalogSnapshot(candidate->Snapshot()),
+      std::move(recording)));
+  a.registry->RecoverFolderMoves(*candidate, kProfile, [&](const std::string& key) {
+    return key == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+  });
+  check(true);
+  restore();
+  ASSERT_TRUE(a.home_bridge->RemoveSpaceFolder(space));  // Catalog deletion.
+  check(true);
+}
+
 TEST_F(Bookmarks, BookmarkMoveFullCatalogWrite) {
   MoveDevice a(File("large"), account.get());
   ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
@@ -1789,7 +1876,7 @@ TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
                                               *a.registry);
   ASSERT_TRUE(copy);
   base::test::TestFuture<bool, bool> saved;
-  a.home_bridge->SaveSpaceCopy(*a.work_bridge, saved.GetCallback());
+  a.home_bridge->SaveSpaceCopy(*a.work_bridge, space, saved.GetCallback());
   ASSERT_EQ(saved.Get(), std::make_tuple(true, true));
   if (cut >= 1) {
     next = a.Candidate();
@@ -1980,7 +2067,7 @@ TEST_F(Bookmarks, BookmarkMove500Tabs) {
     ASSERT_TRUE(copy);
     if (ordered) {
       base::test::TestFuture<bool, bool> saved;
-      a.home_bridge->SaveSpaceCopy(*a.work_bridge, saved.GetCallback());
+      a.home_bridge->SaveSpaceCopy(*a.work_bridge, space, saved.GetCallback());
       ASSERT_EQ(saved.Get(), std::make_tuple(true, true));
     }
     ASSERT_EQ(next->CommitRebindSpaceProfile(SpaceId(kSpace), ProfileKey(kSecond),

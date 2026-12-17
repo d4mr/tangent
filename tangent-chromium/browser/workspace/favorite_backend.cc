@@ -372,15 +372,22 @@ public:
         counts->folder_uuid};
   }
 
-  void SaveSpaceFolderCopy(const workspace::SpaceFolderCopyReceipt& receipt,
+  void SaveSpaceFolderCopy(const SpaceId& id,
+                           const std::optional<ProfileKey>& from,
+                           const ProfileKey& to,
                            base::OnceCallback<void(bool, bool)> done) override {
-    auto* source = TangentSavedTabBridge::GetForProfile(
-        LoadedProfileForKey(receipt.source_profile_key.value()));
     auto* target = TangentSavedTabBridge::GetForProfile(
-        LoadedProfileForKey(receipt.target_profile_key.value()));
-    if (!source || !target)
+        LoadedProfileForKey(to.value()));
+    if (!target)
       return std::move(done).Run(false, false);
-    source->SaveSpaceCopy(*target, std::move(done));
+    const auto space = base::Uuid::ParseLowercase(id.value());
+    if (!from)
+      return target->CopyBases(space, nullptr, std::move(done));
+    auto* source = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(from->value()));
+    if (!source)
+      return std::move(done).Run(false, false);
+    source->SaveSpaceCopy(*target, space, std::move(done));
   }
 
   bool UndoSpaceFolderCopy(

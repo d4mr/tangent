@@ -502,7 +502,8 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
     return SpaceFolderCopyReceipt{space_id, source_profile_key,
                                   target_profile_key};
   }
-  void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt&,
+  void SaveSpaceFolderCopy(const SpaceId&, const std::optional<ProfileKey>&,
+                           const ProfileKey&,
                            base::OnceCallback<void(bool, bool)> done) override {
     std::move(done).Run(true, true);
   }

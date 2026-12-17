@@ -32,6 +32,19 @@ bool WakeSyncPort(const SyncPort* port);
 void DropSyncPort(SyncPort* port);
 void ForgetDeletedProfile(const SyncPort& port, const std::string& profile);
 
+struct BookmarkCopy {
+  std::string hash;
+  std::string position;
+  int64_t source_version;  // -2 when no source tracker row exists.
+  int64_t target_version;
+};
+
+void CopyBookmarkBases(const SyncPort& port,
+                       const std::string& from,
+                       const std::string& to,
+                       const std::vector<BookmarkCopy>& rows,
+                       base::OnceCallback<void(bool)> done);
+
 // In display order, one (previous order or empty, native ID) per row.
 std::vector<std::string> ArrangeCatalog(
     const std::vector<std::pair<std::string, std::string>>& entries);

@@ -303,6 +303,7 @@ pub struct Api {
     drop_port: unsafe extern "C" fn(*mut Port),
     arrange: unsafe extern "C" fn(*const Bytes, usize, *mut c_void, extern "C" fn(*mut c_void, *const Bytes, usize)),
     forget: unsafe extern "C" fn(&Port, Bytes),
+    copied: unsafe extern "C" fn(&Port, Bytes, Bytes, *const CopyRow, usize, Sink),
 }
 
 /// The browser has removed the files of a profile that another device deleted. Nothing about what was in it stays here either. Does nothing to a
@@ -317,6 +318,34 @@ unsafe extern "C" fn forget(port: &Port, profile: Bytes) {
         let done = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim()).and_then(|bridge| bridge.forget_deleted(engine, &profile));
         done.ok(); // a broken database fails every connection, too
     });
+}
+
+#[repr(C)]
+struct CopyRow {
+    hash: Bytes,
+    position: Bytes,
+    source: i64,
+    target: i64,
+}
+
+impl Sink {
+    fn copied(self, success: bool) {
+        (self.send)(self.context, if success { Reply::Committed } else { Reply::Failed }, 0, std::ptr::null(), 0);
+    }
+}
+
+/// # Safety
+/// Borrow the profiles and the nonempty slice of tracker rows for the call. The sink owns its completion,
+/// including a negative answer if the account closes before the job runs.
+unsafe extern "C" fn copied(port: &Port, from: Bytes, to: Bytes, rows: *const CopyRow, count: usize, sink: Sink) {
+    let Ok(from) = String::from_utf8(unsafe { from.copy() }) else { return };
+    let Ok(to) = String::from_utf8(unsafe { to.copy() }) else { return };
+    let Some(rows) = unsafe { std::slice::from_raw_parts(rows, count) }.iter().map(|r| {
+        let hash = String::from_utf8(unsafe { r.hash.copy() }).ok()?;
+        let position = crate::position::read(&Message::read(&unsafe { r.position.copy() })?)?;
+        Some(crate::bridge::Copied { hash, source: (r.source >= -1).then_some(r.source), target: r.target, position })
+    }).collect::<Option<Vec<_>>>() else { return };
+    port.with(When::AtOnce, move |engine| sink.copied(crate::bridge::copied(engine, &from, &to, &rows).is_ok()));
 }
 
 /// Takes spaces or profiles as the person arranged them: for each its order, or an empty text if it has none yet, and its ID. Gives all of them an
@@ -341,7 +370,7 @@ unsafe extern "C" fn drop_port(port: *mut Port) {
 
 pub static API: Api = Api {
     open: tangent_sync_open, submit: tangent_sync_submit, active: tangent_sync_active,
-    release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port, arrange, forget,
+    release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port, arrange, forget, copied,
 };
 
 #[cfg(test)]

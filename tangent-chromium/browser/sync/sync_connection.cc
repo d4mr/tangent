@@ -7,7 +7,6 @@
 #include <limits>
 
 #include "base/functional/bind.h"
-#include "base/hash/hash.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
@@ -338,8 +337,7 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
       }
     } else if (controller_->type() == syncer::BOOKMARKS && entity.is_deleted() &&
                entity.deletion_origin &&
-               entity.deletion_origin->file_name_hash() ==
-                   base::PersistentHash(SpaceFolderRetirement().file_name())) {
+               IsSpaceFolderRetirement(*entity.deletion_origin)) {
       local.emplace_back("retired");
     } else if (deleted_links_ && entity.is_deleted()) {
       local = deleted_links_.Run(hash);

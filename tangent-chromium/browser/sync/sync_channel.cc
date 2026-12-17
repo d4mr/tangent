@@ -25,6 +25,12 @@ struct Sink {
   void (*send)(void*, SyncChannel::Reply, int64_t, const Bytes*, size_t);
   void (*release)(void*);
 };
+struct CopyRow {
+  Bytes hash;
+  Bytes position;
+  int64_t source;
+  int64_t target;
+};
 struct Api {
   Handle* (*open)(const SyncPort*, Bytes, uint32_t, Sink);
   bool (*submit)(Handle*, SyncChannel::Request, int64_t, const Bytes*, size_t);
@@ -36,6 +42,7 @@ struct Api {
   void (*arrange)(const Bytes*, size_t, void*,
                   void (*)(void*, const Bytes*, size_t));
   void (*forget)(const SyncPort*, Bytes);
+  void (*copied)(const SyncPort*, Bytes, Bytes, const CopyRow*, size_t, Sink);
 };
 
 extern "C" const void* tangent_sync_api();
@@ -116,6 +123,35 @@ std::vector<std::string> ArrangeCatalog(
           values.emplace_back(bytes.data, bytes.size);
       });
   return result;
+}
+
+void CopyBookmarkBases(const SyncPort& port,
+                       const std::string& from,
+                       const std::string& to,
+                       const std::vector<BookmarkCopy>& rows,
+                       base::OnceCallback<void(bool)> done) {
+  if (rows.empty())
+    return std::move(done).Run(true);
+  std::vector<CopyRow> batch;
+  auto bytes = [](const std::string& s) { return Bytes{s.data(), s.size()}; };
+  for (const auto& row : rows) {
+    batch.push_back({bytes(row.hash), bytes(row.position), row.source_version,
+                     row.target_version});
+  }
+  using Done = base::OnceCallback<void(bool)>;
+  Sink sink{
+      new Done(base::BindPostTaskToCurrentDefault(std::move(done))),
+      [](void* context, SyncChannel::Reply reply, int64_t, const Bytes*, size_t) {
+        std::move(*static_cast<Done*>(context))
+            .Run(reply == SyncChannel::Reply::kCommitted);
+      },
+      [](void* context) {
+        std::unique_ptr<Done> callback(static_cast<Done*>(context));
+        if (*callback)  // The worker closed or rejected the request.
+          std::move(*callback).Run(false);
+      }};
+  Functions().copied(&port, bytes(from), bytes(to), batch.data(), batch.size(),
+                     sink);
 }
 
 void ForgetDeletedProfile(const SyncPort& port, const std::string& profile) {

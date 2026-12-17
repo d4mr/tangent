@@ -5,9 +5,11 @@
 #define TANGENT_BROWSER_SAVED_TABS_TANGENT_SAVED_TAB_BRIDGE_H_
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -30,6 +32,7 @@ class Profile;
 namespace tangent {
 
 class SpaceRegistry;
+struct SyncPort;
 
 namespace sync_test {
 class MoveStore;
@@ -300,7 +303,15 @@ class TangentSavedTabBridge final
 
   // Fail the move if either model changes while the copy reaches disk.
   void SaveSpaceCopy(TangentSavedTabBridge& target,
+                     const base::Uuid& space_id,
                      base::OnceCallback<void(bool, bool)> done);
+  void SetBookmarkSync(std::weak_ptr<const SyncPort> port) {
+    sync_port_ = std::move(port);
+  }
+  // A missing source profile clears bases for any leftover now being adopted.
+  void CopyBases(const base::Uuid& space,
+                 TangentSavedTabBridge* source,
+                 base::OnceCallback<void(bool, bool)> done);
 
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. The row lands in front of `before` (another favorite), or
@@ -704,6 +715,7 @@ class TangentSavedTabBridge final
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
   // Durable profile identity only; no raw Profile survives an async task.
   std::string profile_key_;
+  std::weak_ptr<const SyncPort> sync_port_;
   base::ScopedObservation<bookmarks::BookmarkModel,
                           bookmarks::BookmarkModelObserver>
       model_observation_{this};
