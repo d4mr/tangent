@@ -3,14 +3,17 @@
 #include "tangent/browser/sync/store_sync.h"
 
 #include <deque>
+#include <functional>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/task/bind_post_task.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/api/storage/settings_sync_util.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -19,11 +22,13 @@
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
 #include "chrome/browser/sync/data_type_store_service_factory.h"
+#include "chrome/browser/sync/local_or_syncable_bookmark_sync_service_factory.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
+#include "components/bookmarks/browser/bookmark_model.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
@@ -33,23 +38,29 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/sync/model/data_type_local_change_processor.h"
 #include "components/sync/model/data_type_store_service.h"
+#include "components/sync/model/forwarding_data_type_controller_delegate.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/model/syncable_service.h"
+#include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "components/translate/core/browser/translate_prefs.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/sync/bookmark_folders.h"
 #include "tangent/browser/sync/history_recorder.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/service_recorder.h"
+#include "tangent/browser/sync/space_recorder.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 namespace {
 
 // One processor must finish stopping before its next start or reset. In
 // particular, a stop during LoadModels can be deferred beyond account teardown.
-class StoreQueue {
+class StoreQueue : public base::SupportsUserData::Data {
  public:
   using Task = base::OnceCallback<void(base::ScopedClosureRunner)>;
 
@@ -78,6 +89,19 @@ class StoreQueue {
   std::deque<Task> pending_;
   base::WeakPtrFactory<StoreQueue> weak_{this};
 };
+
+base::WeakPtr<syncer::DataTypeControllerDelegate> BookmarkDelegate(
+    base::WeakPtr<Profile> profile) {
+  if (!profile || profile->ShutdownStarted())
+    return {};
+  auto* service =
+      LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(profile.get());
+  auto* icons = FaviconServiceFactory::GetForProfile(
+      profile.get(), ServiceAccessType::IMPLICIT_ACCESS);
+  if (!service || !icons)
+    return {};
+  return service->GetBookmarkSyncControllerDelegate(icons);
+}
 
 using WebService = scoped_refptr<autofill::AutofillWebDataService>;
 
@@ -288,6 +312,60 @@ void StoreSync::StartService(Profile* profile,
       base::Unretained(service)));
 }
 
+void StoreSync::StartBookmarks(Profile* profile,
+                               std::shared_ptr<const SyncPort> port,
+                               const std::string& cache_guid,
+                               SpaceRecorder& spaces) {
+  CHECK_EQ(type_, syncer::BOOKMARKS);
+  static const char kBookmarkQueue = 0;
+  if (!profile->GetUserData(&kBookmarkQueue))
+    profile->SetUserData(&kBookmarkQueue, std::make_unique<StoreQueue>());
+  auto* queue = static_cast<StoreQueue*>(profile->GetUserData(&kBookmarkQueue));
+  queue->Run(base::BindOnce(
+      [](base::WeakPtr<StoreSync> owner, Profile* profile,
+         std::shared_ptr<const SyncPort> port, const std::string& cache_guid,
+         SpaceRecorder& spaces,
+         base::ScopedClosureRunner stopped) {
+        if (!owner)
+          return;
+        auto* model = BookmarkModelFactory::GetForBrowserContext(profile);
+        auto delegate = BookmarkDelegate(profile->GetWeakPtr());
+        if (!model || !delegate)
+          return owner->Finish(Result::kFailed);
+        auto* bridge = TangentSavedTabBridge::GetForProfile(profile);
+        if (!bridge)
+          return owner->Finish(Result::kFailed);
+        SyncConnection::BookmarkFolders folders{
+            base::BindRepeating(
+                [](bookmarks::BookmarkModel* model) {
+                  return ReadBookmarkFolders(*model->other_node());
+                },
+                base::Unretained(model)),
+            profile->GetPath().BaseName().value(),
+            base::BindRepeating([](const std::string& id) {
+              return TangentWorkspaceService::GetInstance()->FindSpace(id);
+            }),
+            base::BindRepeating(&TangentSavedTabBridge::EnsureSyncFolder,
+                                base::Unretained(bridge)),
+            base::BindRepeating(&SpaceRecorder::IsMoving,
+                                base::Unretained(&spaces)),
+            base::BindOnce(&SpaceRecorder::OnMovesFinished,
+                           base::Unretained(&spaces))};
+        // Count after the posted model writes. A metadata reset invalidates
+        // the controller weak pointer, so reacquire it on the model sequence.
+        auto counts = std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+            base::SequencedTaskRunner::GetCurrentDefault(),
+            base::BindRepeating(&BookmarkDelegate, profile->GetWeakPtr()));
+        owner->Start(
+            profile, *port, cache_guid,
+            std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+                delegate.get()),
+            std::move(counts), 0, {}, std::move(stopped), {}, std::move(folders));
+      },
+      weak_.GetWeakPtr(), profile, std::move(port), cache_guid,
+      std::ref(spaces)));
+}
+
 void StoreSync::StartPasswords(Profile* profile,
                                const SyncPort& port,
                                const std::string& cache_guid) {
@@ -495,7 +573,8 @@ void StoreSync::Start(Profile* profile,
                       uint32_t store,
                       SyncConnection::List list,
                       base::ScopedClosureRunner stopped,
-                      Delegate transport) {
+                      Delegate transport,
+                      SyncConnection::BookmarkFolders folders) {
   CHECK(profile->IsRegularProfile() && !profile->IsOffTheRecord());
   if (!delegate || !counts) {
     return Finish(Result::kFailed);
@@ -508,7 +587,7 @@ void StoreSync::Start(Profile* profile,
       SyncChannel::Create(port, profile->GetPath().BaseName().value(), type_,
                           store),
       cache_guid, base::BindRepeating(&StoreSync::Round, weak_.GetWeakPtr()),
-      std::move(list));
+      std::move(list), std::move(folders));
   connection_->Start(std::move(stopped));
 }
 

@@ -867,10 +867,12 @@ TEST_F(Bookmarks, MissingContainersDoNotBlockOtherUpdates) {
   EXPECT_EQ(other.Find(c)->parent(), other.bar());
   EXPECT_FALSE(other.Find(a));
   EXPECT_FALSE(other.favorites());
+  EXPECT_TRUE(other.connection->WaitingForBookmarkFolders());
   other.allow_favorites = true;
   other.Ensure(true);
   other.Wait(other.delivered);
   ASSERT_TRUE(other.Find(a));
+  EXPECT_FALSE(other.connection->WaitingForBookmarkFolders());
   EXPECT_EQ(other.Find(a)->parent(), other.favorites());
   EXPECT_EQ(sync_test_count(peer.get(), "item"), 3u);
   for (const Node* destination : {s.space(), s.bar(), s.favorites()}) {
@@ -1410,14 +1412,20 @@ TEST(BookmarkProfile, SendsEditsThroughChromiumService) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
   const auto root = dir.GetPath();
-  AccountPtr account(sync_test_new(root.AppendASCII("db").value().c_str()),
-                     sync_test_drop);
+  std::shared_ptr<Account> account(
+      sync_test_new(root.AppendASCII("db").value().c_str()), sync_test_drop);
   MoveDevice device(root.AppendASCII("catalog"), account.get());
   ASSERT_NO_FATAL_FAILURE(device.StartCatalog());
   StoreSync store(syncer::BOOKMARKS, "Bookmarks", base::DoNothing());
-  bookmarks::test::WaitForBookmarkModelToLoad(model);
+  std::shared_ptr<const SyncPort> port(account, sync_test_port(account.get()));
+  store.StartBookmarks(profile, port, "bookmark-test", *device.recorder);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return store.Seen() || store.result() == Result::kFailed;
+  }));
+  ASSERT_TRUE(store.Seen());
   model->AddFolder(model->bookmark_bar_node(), 0, u"Reading list");
-  tasks.RunUntilIdle();
+  EXPECT_FALSE(store.Seen());
+  ASSERT_TRUE(base::test::RunUntil([&] { return store.Seen(); }));
   EXPECT_TRUE(service->IsTrackingMetadata());
   EXPECT_TRUE(store.Seen());
   EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);

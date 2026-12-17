@@ -22,6 +22,8 @@ class DataTypeControllerDelegate;
 
 namespace tangent {
 
+class SpaceRecorder;
+
 // One kind in one regular profile, on the browser UI sequence. Each delegate
 // posts to the model sequence. The second counts behind the first one's writes.
 class StoreSync {
@@ -46,6 +48,11 @@ class StoreSync {
   void StartService(Profile* profile,
                     std::shared_ptr<SyncPort> port,
                     const std::string& cache_guid);
+  // The account keeps the recorder alive until all stores have stopped.
+  void StartBookmarks(Profile* profile,
+                      std::shared_ptr<const SyncPort> port,
+                      const std::string& cache_guid,
+                      SpaceRecorder& spaces);
   void StartPasswords(Profile* profile,
                       const SyncPort& port,
                       const std::string& cache_guid);
@@ -68,7 +75,8 @@ class StoreSync {
   static void LeaveHistory(Profile* profile, std::string membership);
   void Disable();
   bool Seen() const {
-    return settled_ && connection_ && connection_->IsSettled();
+    return settled_ && connection_ && connection_->IsSettled() &&
+           !connection_->WaitingForBookmarkFolders();
   }
 
   const std::string& name() const { return name_; }
@@ -89,7 +97,8 @@ class StoreSync {
              uint32_t store = 0,
              SyncConnection::List list = {},
              base::ScopedClosureRunner stopped = {},
-             Delegate transport = {});
+             Delegate transport = {},
+             SyncConnection::BookmarkFolders folders = {});
   void StartVisits(Profile* profile,
                    std::shared_ptr<SyncPort> port,
                    const std::string& cache_guid,

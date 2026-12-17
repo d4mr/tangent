@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,152 @@ if (is_android) {
+@@ -1228,6 +1228,144 @@ if (is_android) {
    }
  }
  
@@ -115,12 +115,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_profile_test_process.cc",
 +        "//tangent/browser/sync/tangent_sync_tabs.cc",
 +        "//tangent/browser/sync/sync_test_api_mac.mm",
-+        "//tangent/browser/sync/catalog_recorder.cc",
-+        "//tangent/browser/sync/catalog_recorder.h",
-+        "//tangent/browser/sync/profile_recorder.cc",
-+        "//tangent/browser/sync/profile_recorder.h",
-+        "//tangent/browser/sync/space_recorder.cc",
-+        "//tangent/browser/sync/space_recorder.h",
 +        "//tangent/browser/sync/sync_catalog_test.h",
 +        "//tangent/browser/sync/sync_profile_unittest.cc",
 +        "//tangent/browser/sync/sync_space_unittest.cc",
@@ -129,8 +123,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_test_support.h",
 +        "//tangent/browser/sync/sync_connection.h",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
-+        "//tangent/browser/sync/bookmark_folders.cc",
-+        "//tangent/browser/sync/bookmark_folders.h",
 +        "//tangent/browser/sync/sync_bookmark_unittest.cc",
 +        "//tangent/browser/sync/bookmark_conflict_unittest.cc",
 +        "//components/sync_bookmarks/test_bookmark_model_view.cc",
@@ -224,7 +216,7 @@ index 6f6d03b..4001121 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3167,18 @@ test("unit_tests") {
+@@ -3021,6 +3159,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",

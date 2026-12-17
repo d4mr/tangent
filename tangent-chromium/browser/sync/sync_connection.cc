@@ -172,6 +172,7 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
   }
   switch (reply) {
     case Reply::kFolders:
+      awaiting_folders_ = true;
       if (number) {
         folders_.ensure.Run(std::nullopt, "");
       }
@@ -351,6 +352,7 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
   }
   phase_ = Phase::kUpdating;
   if (controller_->type() == syncer::BOOKMARKS) {
+    awaiting_folders_ = false;
     return Send(Request::kUpdates, 0, folders_.read.Run());
   }
   Send(Request::kUpdates);
