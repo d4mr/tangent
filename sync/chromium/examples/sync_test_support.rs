@@ -259,6 +259,14 @@ unsafe extern "C" fn sync_test_has(test: &Fixture, second: bool, password: *cons
     })
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_profile_joined(test: &Fixture, profile: *const c_char) -> bool {
+    let profile = unsafe { CStr::from_ptr(profile) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| {
+        engine.db().query_row("SELECT EXISTS(SELECT 1 FROM app_joined WHERE profile = ?)", [profile], |r| r.get::<_, bool>(0)).unwrap()
+    })
+}
+
 // A profile joined by the native recorder has an account ID of its own.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_profile_password(test: &Fixture, profile: *const c_char, password: *const c_char) -> bool {
