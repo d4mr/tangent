@@ -1,7 +1,7 @@
 //! Chromium's preferences as settings (section 8.4).
 //!
 //! The browser offers the preferences that Chromium itself would sync, and only accepts those. A record can come from any app, so a
-//! value of the wrong type is refused here, and the browser calls [`crate::Bridge::passed`].
+//! value of the wrong type is refused here.
 
 use serde_json::{Value, json};
 

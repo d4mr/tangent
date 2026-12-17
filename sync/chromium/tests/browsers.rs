@@ -165,8 +165,6 @@ impl Part {
 #[derive(Clone, Default)]
 struct Profile {
     parts: BTreeMap<Type, Part>,
-    /// A kind that the browser has no recorder for, so it says everything that's here each time.
-    plain: BTreeMap<String, Value>,
     /// Spaces and profiles that another device has deleted. They're still here, because something in them has to be sent or the person said "Not Now".
     leaving: BTreeMap<(Type, String), Value>,
 }
@@ -507,14 +505,12 @@ impl Profile {
 
 struct Browser {
     engine: Option<Engine>,
-    /// For what has no connection.
+    /// For the names shared by all stores.
     bridge: Bridge,
     session: Session,
     /// With [`APP`].
     profiles: BTreeMap<String, Profile>,
     stored: BTreeMap<String, Profile>,
-    /// Said once it's stored.
-    confirm: Vec<(String, &'static str, String, String, i64)>,
     /// Each store of each profile has its own.
     connections: BTreeMap<(String, Type), Bridge>,
     on: bool,
@@ -532,7 +528,7 @@ impl Browser {
         let bridge = Bridge::open(&mut engine, &session.device.id.text(), "1").unwrap();
         let app = BTreeMap::from([(APP.to_string(), Profile::default())]);
         let mut b = Browser {
-            engine: Some(engine), bridge, session, profiles: app.clone(), stored: app, confirm: Vec::new(), connections: BTreeMap::new(), on: false,
+            engine: Some(engine), bridge, session, profiles: app.clone(), stored: app, connections: BTreeMap::new(), on: false,
             joining: Vec::new(), old: false, deleted: BTreeMap::new(),
         };
         let first = b.new_profile("Personal");
@@ -628,10 +624,6 @@ impl Browser {
 
     fn store(&mut self) {
         self.stored = self.profiles.clone();
-        let Browser { engine: Some(engine), bridge, confirm, .. } = self else { unreachable!() };
-        for (profile, part, name, local, time) in confirm.drain(..) {
-            bridge.taken(engine, &profile, part, &name, &local, Some(time)).unwrap();
-        }
     }
 
     fn stop(&mut self, restart: bool) {
@@ -649,7 +641,6 @@ impl Browser {
 
     fn crash(&mut self) {
         self.profiles = self.stored.clone();
-        self.confirm.clear();
         self.stop(true);
         let db = self.engine.take().unwrap().close();
         db.execute_batch("DROP TABLE IF EXISTS temp.app_started").unwrap(); // it ends with the process
@@ -670,7 +661,7 @@ impl Browser {
         let what = match file {
             0 => { empty(&[Type::Bookmarks]); "bookmarks" }
             1 => { empty(&[Type::Passwords]); "passwords" }
-            2 => { empty(&[Type::Forms, Type::Addresses, Type::Payments, Type::SearchEngines]); profile.plain.clear(); "forms, addresses, cards and search engines" }
+            2 => { empty(&[Type::Forms, Type::Addresses, Type::Payments, Type::SearchEngines]); "forms, addresses, cards and search engines" }
             3 => { empty(&[Type::ExtensionData]); "extension data" }
             4 => { empty(&[[Type::Preferences, Type::ProtectedPreferences][dice.roll(2)]]); "settings" }
             5 => {
@@ -740,9 +731,6 @@ impl Browser {
             if !spaces_first && (of == APP || self.names().iter().any(|p| p.0 == of)) {
                 self.exchange(&of, t, &mut risk, (crashes > 0.0).then_some(&mut window), now)?;
             }
-        }
-        for (of, _) in self.names() {
-            self.exchange_plain(&of, &mut risk, now)?;
         }
         self.carry_out((crashes > 0.0).then_some(&mut window));
         Ok(())
@@ -876,37 +864,6 @@ impl Browser {
         Ok(())
     }
 
-    fn exchange_plain(&mut self, of: &str, risk: &mut impl FnMut() -> Result<(), Crash>, now: i64) -> Result<(), Crash> {
-        let Browser { engine: Some(engine), bridge, profiles, confirm, old, joining, .. } = &mut *self else { unreachable!() };
-        if bridge.shared(engine, "profile", of)?.is_none() {
-            return Ok(());
-        }
-        let profile = profiles.get_mut(of).unwrap();
-        bridge.offer(engine, of, "passkey", profile.plain.clone().into_iter().collect(), now)?;
-        risk()?;
-        for given in bridge.take(engine, of, "passkey")? {
-            if *old && given.value.as_ref().is_some_and(|v| v["site"] == "s2") {
-                bridge.passed(engine, of, "passkey", &given)?;
-                continue;
-            }
-            let local = given.local.unwrap_or(given.name.clone());
-            match given.value {
-                Some(value) => profile.plain.insert(local.clone(), value),
-                _ => profile.plain.remove(&local),
-            };
-            bridge.taken(engine, of, "passkey", &given.name, &local, None)?;
-            confirm.push((of.into(), "passkey", given.name, local, given.time));
-        }
-        if !bridge.joined(engine, of, "passkey")? {
-            // Works once the first sync is finished.
-            if bridge.join(engine, &[of], now).is_err() {
-                joining.push((of.into(), "passkey"));
-            }
-            risk()?;
-        }
-        Ok(())
-    }
-
     fn update_places(&mut self, t: Type, entities: Vec<Entity>) {
         for e in entities {
             let before = self.profiles[APP].parts[&t].entries.get(&e.hash).cloned().unwrap_or_default();
@@ -981,7 +938,6 @@ impl Browser {
         }
         self.connections.retain(|c, _| c.0 != id);
         self.profiles.remove(id);
-        self.confirm.retain(|c| c.0 != id);
         self.drop_entry(Type::Profiles, id);
     }
 
@@ -1200,17 +1156,7 @@ impl Browser {
                     part.put(hash, m);
                 }
             }
-            16 => {
-                let id = profile.plain.keys().next().cloned().filter(|_| dice.chance(50.0)).unwrap_or_else(new_id);
-                if dice.chance(60.0) {
-                    profile.edit_engine(dice, &text);
-                } else if dice.chance(20.0) {
-                    profile.plain.remove(&id);
-                    self.bridge.removed(self.engine.as_mut().unwrap(), &of, "passkey", &id, now).unwrap();
-                } else {
-                    profile.plain.insert(id, json!({"site": format!("s{}", dice.roll(if self.old { 2 } else { 3 }))}));
-                }
-            }
+            16 => profile.edit_engine(dice, &text),
             17 => match (dice.roll(4), any_space) {
                 (0, _) | (_, None) => {
                     let id = new_id();
@@ -1268,9 +1214,7 @@ impl Browser {
     /// Whether something came that a connection hasn't given to its store.
     fn has_arrived(&self) -> bool {
         let engine = self.engine.as_ref().unwrap();
-        let plain = |of: &str| Ok(self.bridge.shared(engine, "profile", of)?.map(|of| engine.arrived(&["passkey"], &of)).transpose()?.is_some_and(|all| !all.is_empty()));
-        let arrived = self.connections.iter().map(|((of, t), c)| c.has_arrived(engine, of, *t)).chain(self.names().into_iter().map(|p| plain(&p.0)));
-        arrived.into_iter().any(|a: Result<bool, Error>| a.unwrap_or(true))
+        self.connections.iter().any(|((of, t), c)| c.has_arrived(engine, of, *t).unwrap_or(true))
     }
 
     fn trace(&self) -> String {
@@ -1330,7 +1274,7 @@ impl Browser {
                     "addresses": set(Type::Addresses, &|m| json!(field(m, 21))), "cards": set(Type::Payments, &|m| p.card(m)),
                     "data": set(Type::ExtensionData, &|m| json!([field(m, 2), field(m, 3)])),
                     "visits": set(Type::Visits, &|m| json!([m.messages(3)[0].text(2), to_ms(m.number(1).unwrap())])),
-                    "settings": settings, "plain": p.plain.values().map(Value::to_string).collect::<BTreeSet<_>>(),
+                    "settings": settings,
                     "words": set(Type::Words, &|m| json!(field(m, 1))), "extensions": set(Type::Extensions, &|m| json!([field(m, 2), m.number(4)])),
                     "engines": set(Type::SearchEngines, &|m| json!([field(m, 2), field(m, 1), default.as_deref() == m.text(18)])),
                 })
@@ -1357,7 +1301,7 @@ fn bookmarks(view: &Value) -> Vec<String> {
 }
 
 fn choice() -> Choice {
-    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search", "card", "iban", "word", "extension", "extension-sites", "passkey"];
+    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search", "card", "iban", "word", "extension", "extension-sites"];
     Choice { kinds: kinds.map(String::from).into(), ..Default::default() }
 }
 
