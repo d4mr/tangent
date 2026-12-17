@@ -1395,8 +1395,8 @@ class MoveDevice : public SpaceRecorder::Host {
         });
     from.SaveSpaceCopy(to, base::BindLambdaForTesting(
         [this, finish = std::move(finish)](bool saved, bool unchanged) mutable {
-          if (hold_write && saved && unchanged)
-            held_write = std::move(finish);
+          if (hold_write)
+            held_write = base::BindOnce(std::move(finish), saved && unchanged);
           else
             std::move(finish).Run(saved && unchanged);
         }));
@@ -1419,7 +1419,7 @@ class MoveDevice : public SpaceRecorder::Host {
 
   bool legacy = false;
   bool hold_write = false;
-  Done held_write;
+  base::OnceClosure held_write;
   const base::FilePath root;
   const raw_ptr<Account> account;
   Spaces space{kSpace};
@@ -1688,6 +1688,21 @@ TEST_P(HeldBookmarkMove, BothProfilesWaitForDestinationWrite) {
   MoveDevice b(File("b"), remote.get());
   ASSERT_NO_FATAL_FAILURE(b.Start());
   ASSERT_TRUE(base::test::RunUntil([&] { return b.Settled() && b.home.Find(tab); }));
+  // A file in place of the directory makes the real atomic write fail.
+  auto block_write = [&](MoveDevice& device) {
+    device.work.model->CommitPendingWriteForTest();
+    tasks.RunUntilIdle();
+    const auto& path = device.work.path;
+    ASSERT_TRUE(base::Move(path, path.AddExtension("held")));
+    ASSERT_TRUE(base::WriteFile(path, "blocked"));
+  };
+  auto unblock = [&](MoveDevice& device) {
+    const auto& path = device.work.path;
+    ASSERT_TRUE(base::DeleteFile(path));
+    ASSERT_TRUE(base::Move(path.AddExtension("held"), path));
+  };
+  if (!GetParam())
+    ASSERT_NO_FATAL_FAILURE(block_write(a));
   a.hold_write = true;
   base::test::TestFuture<bool> moved;
   a.Rebind(kSpace, kSecond, 0, moved.GetCallback());
@@ -1712,11 +1727,32 @@ TEST_P(HeldBookmarkMove, BothProfilesWaitForDestinationWrite) {
   EXPECT_TRUE(b.home.Find(tab));
   EXPECT_FALSE(b.work.Find(tab));
   EXPECT_EQ(sync_test_count(engine.get(), "item"), 1u);
-  std::move(a.held_write).Run(GetParam());
+  if (!GetParam())
+    ASSERT_NO_FATAL_FAILURE(unblock(a));
+  std::move(a.held_write).Run();
   EXPECT_EQ(moved.Get(), GetParam());
   ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  if (GetParam()) {
+    ASSERT_NO_FATAL_FAILURE(block_write(b));
+    b.hold_write = true;
+  }
   sync_test_flush(engine.get());
   ASSERT_TRUE(WakeSyncPort(sync_test_port(remote.get())));
+  if (GetParam()) {
+    ASSERT_TRUE(base::test::RunUntil([&] { return !!b.held_write; }));
+    ASSERT_NO_FATAL_FAILURE(unblock(b));
+    b.hold_write = false;
+    std::move(b.held_write).Run();
+    tasks.RunUntilIdle();
+    EXPECT_TRUE(b.home.Find(tab));
+    EXPECT_FALSE(b.work.Find(tab));
+    EXPECT_FALSE(b.Settled());
+    EXPECT_TRUE(b.recorder->IsMoving());
+    EXPECT_TRUE(b.home.connection->WaitingForBookmarkFolders());
+    EXPECT_TRUE(b.work.connection->WaitingForBookmarkFolders());
+    // Same wake as StoresChanged(), with the original pending delivery.
+    b.recorder->Resume();
+  }
   ASSERT_TRUE(base::test::RunUntil([&] {
     return b.Settled() && !!b.work.Find(tab) == GetParam();
   }));
