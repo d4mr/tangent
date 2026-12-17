@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -21,6 +22,10 @@ struct SyncPort;
 extern "C" void tangent_sync_stop(const SyncPort* port);
 bool WakeSyncPort(const SyncPort* port);
 void DropSyncPort(SyncPort* port);
+
+// In display order, one (previous order or empty, native ID) per row.
+std::vector<std::string> ArrangeCatalog(
+    const std::vector<std::pair<std::string, std::string>>& entries);
 
 // One ordered stream. Batches are serialized SyncEntity messages. Commit
 // replies contain the client tag hashes deferred by the bridge.

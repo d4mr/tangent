@@ -33,6 +33,8 @@ struct Api {
   void (*stop)(const SyncPort*);
   bool (*wake)(const SyncPort*);
   void (*drop_port)(SyncPort*);
+  void (*arrange)(const Bytes*, size_t, void*,
+                  void (*)(void*, const Bytes*, size_t));
 };
 
 extern "C" const void* tangent_sync_api();
@@ -89,6 +91,25 @@ class RustChannel final : public SyncChannel {
 };
 
 }  // namespace
+
+std::vector<std::string> ArrangeCatalog(
+    const std::vector<std::pair<std::string, std::string>>& entries) {
+  std::vector<Bytes> input;
+  for (const auto& [order, id] : entries) {
+    input.push_back({order.data(), order.size()});
+    input.push_back({id.data(), id.size()});
+  }
+  std::vector<std::string> result;
+  Functions().arrange(
+      input.data(), entries.size(), &result,
+      [](void* out, const Bytes* orders, size_t count) {
+        auto& values = *static_cast<std::vector<std::string>*>(out);
+        // SAFETY: arrange borrows exactly count slices until this returns.
+        for (auto bytes : UNSAFE_BUFFERS(base::span(orders, count)))
+          values.emplace_back(bytes.data, bytes.size);
+      });
+  return result;
+}
 
 extern "C" void tangent_sync_stop(const SyncPort* port) {
   Functions().stop(port);
