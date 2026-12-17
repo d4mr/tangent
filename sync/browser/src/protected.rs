@@ -223,6 +223,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cookie_refusal_reaches_the_native_status_reply() {
+        use tangent_sync::cookies::{Cause, Event};
+        use tangent_sync::live::When;
+
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let net = Net::new(1, 2);
+        net.0.borrow_mut().faults = false;
+        let mut peer = device(&net, allow_cookies());
+        let mut session = peer.session().clone();
+        session.device = Device::new("receiver");
+        let mut browser = crate::Browser::new(crate::LABS[0]).unwrap();
+        let start = json!({"op":"start","paused":true,"session":session,"directory":root});
+        let owner = json!({"account":session.account,"cookies":true,"except":[]});
+        assert!(browser.native_request(start, owner).0["error"].is_null());
+
+        let site = "example.test";
+        Jar::new(&mut peer, SHARED).signed_in(site, &[fixture()], START + 1000).unwrap();
+        sync(&net, &mut peer);
+        let port = browser.port().unwrap();
+        assert!(port.with(When::AtOnce, move |engine| {
+            sync(&net, engine);
+            let now = net.0.borrow().now;
+            let mut jar = Jar::new(engine, SHARED);
+            let change = jar.changes(&|_| false, now).unwrap().remove(0);
+            jar.confirm(&change, now).unwrap();
+            let refusal = Event::Cookie { cause: Cause::ExpiredOverwrite, cookie: fixture() };
+            jar.record(site, refusal, now + 1).unwrap();
+        }));
+        let tick = json!({"op":"tick","profile":[[SHARED,{"title":"Home"}]],"space":[]});
+        let owner = json!({"account":session.account,"models":{}});
+        let (reply, _) = browser.native_request(tick, owner);
+        assert_eq!(reply["pausedCookieSites"], json!([[SHARED, site]]));
+        port.close();
+        assert!(browser.request(json!({"op":"stop","immediate":true}))["error"].is_null());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn only_authorized_cookie_fields_and_sites_participate() {
         let net = Net::new(1, 2);
         net.0.borrow_mut().faults = false;
