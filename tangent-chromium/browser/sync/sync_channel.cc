@@ -43,10 +43,10 @@ const Api& Functions() {
 
 class RustChannel final : public SyncChannel {
  public:
-  RustChannel(const SyncPort& port, std::string profile, syncer::DataType type)
+  RustChannel(const SyncPort& port, std::string profile, uint32_t store)
       : port_(std::in_place, port),
         profile_(std::move(profile)),
-        field_(syncer::GetSpecificsFieldNumberFromDataType(type)) {}
+        store_(store) {}
 
   bool Listen(Receive receive) override {
     Sink sink{
@@ -62,7 +62,7 @@ class RustChannel final : public SyncChannel {
         },
         [](void* context) { delete static_cast<Receive*>(context); }};
     handle_.reset(Functions().open(
-        &port_->get(), {profile_.data(), profile_.size()}, field_, sink));
+        &port_->get(), {profile_.data(), profile_.size()}, store_, sink));
     port_.reset();
     return !!handle_;
   }
@@ -83,7 +83,7 @@ class RustChannel final : public SyncChannel {
  private:
   std::optional<raw_ref<const SyncPort>> port_;
   const std::string profile_;
-  const uint32_t field_;
+  const uint32_t store_;
   std::unique_ptr<Handle, void (*)(Handle*)> handle_{
       nullptr, Functions().release};
 };
@@ -104,8 +104,13 @@ void DropSyncPort(SyncPort* port) {
 
 std::unique_ptr<SyncChannel> SyncChannel::Create(const SyncPort& port,
                                                  std::string profile,
-                                                 syncer::DataType type) {
-  return std::make_unique<RustChannel>(port, std::move(profile), type);
+                                                 syncer::DataType type,
+                                                 uint32_t store) {
+  // Several independent stores can use the same Chromium processor type.
+  if (!store) {
+    store = syncer::GetSpecificsFieldNumberFromDataType(type);
+  }
+  return std::make_unique<RustChannel>(port, std::move(profile), store);
 }
 
 }  // namespace tangent

@@ -43,7 +43,8 @@ class SyncChannel {
 
   static std::unique_ptr<SyncChannel> Create(const SyncPort& port,
                                              std::string profile,
-                                             syncer::DataType type);
+                                             syncer::DataType type,
+                                             uint32_t store = 0);
   virtual ~SyncChannel() = default;
   virtual bool Listen(Receive receive) = 0;
   virtual bool Active() const = 0;
