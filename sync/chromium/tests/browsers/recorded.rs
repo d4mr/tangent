@@ -1468,6 +1468,7 @@ fn an_address_whose_id_is_in_use_comes_back() {
     s.give();
     s.commit(START + 4);
     s.give();
+    s.restart(); // from here on, nothing here knows the record that went
     let names = |s: &Store| -> BTreeSet<(String, String)> { s.profile.parts[&s.t].live().map(|(_, m)| (field(m, 15), field(m, 21))).collect() };
     assert_eq!(names(&s), [(ADDRESS.into(), "Ada".into())].into());
     assert!(s.engine.get(&s.key).unwrap().unwrap().deleted);
