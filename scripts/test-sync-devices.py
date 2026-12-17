@@ -38,7 +38,8 @@ LOCAL = "http://127.0.0.1:53613"
 # leaves this request to remove its data.
 PARTS = {
     "passwords": (("Passwords", "ab", None), ("PasswordOffline", "ab", None),
-                  ("PasswordProfiles", "ab", None), ("PasswordForms", "ab", None),
+                  ("PasswordProfiles", "ab", None), ("PasswordAfterProfileRemoval", "ab", None),
+                  ("PasswordForms", "ab", None),
                   ("PasswordQuit", "ab", None), ("PasswordReturn", "ab", None),
                   ("PasswordSeed", "ab", None), ("PasswordRestart", "ab", None),
                   ("PasswordEmpty", "ab", None), ("PasswordBulk", "ab", None)),
