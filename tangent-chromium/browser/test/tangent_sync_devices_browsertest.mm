@@ -2904,6 +2904,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_ServiceReplacement) {
   ASSERT_TRUE(Until([&] {
     return Link(home_, a() ? "https://b.test/" : "https://a.test/");
   }));
+  Meet("both received the other edit");
   if (!a()) {
     EXPECT_TRUE(extensions::ExtensionRegistry::Get(home_)->GetInstalledExtension(
         kExtension));
