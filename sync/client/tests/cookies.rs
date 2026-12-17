@@ -168,6 +168,7 @@ fn choice() -> Choice {
 }
 
 fn history(seed: u64) -> Result<(), String> {
+    if Dice(seed).chance(10.) { random_barrier(seed)?; }
     let mut dice = Dice(seed.wrapping_mul(0x9876_5432_1fed_cba9));
     let net = Net::new(1, seed);
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
@@ -608,6 +609,106 @@ fn joining_later_shares_nothing() {
     }
 }
 
+// A barrier can reach the worker after the listener has already stamped
+// the next event. Its prefix contains the cookie but not the use signal.
+fn delayed_use(worker: i64, used: i64, late: bool) -> Result<(), String> {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let [mut a, mut b, mut c] = [(); 3].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    let clock = || net.0.borrow().now;
+    a.sync(&net, &clock).unwrap();
+    let token = cookie("session", 1, 0);
+    event(&mut a, Cause::Inserted, &token, clock());
+    let mut jar = Jar::new(&mut a, "p");
+    jar.settle(SITE, clock() + worker).unwrap();
+    jar.record(SITE, Event::Used, clock() + used).unwrap();
+    jar.settle(SITE, clock() + worker.max(used)).unwrap();
+    net.0.borrow_mut().now += HOUR;
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let none = BTreeSet::new();
+    let mut peer = Jar::new(&mut b, "p");
+    let change = peer.changes_except(&|_| false, &none, clock()).unwrap().remove(0);
+    assert_eq!(change.set, [token.clone()]);
+    peer.confirm(&change, clock()).unwrap();
+    net.0.borrow_mut().now += HOUR;
+    event(&mut a, Cause::ExpiredOverwrite, &token, clock());
+    a.sync(&net, &clock).unwrap();
+    if late {
+        c.sync(&net, &clock).unwrap();
+        let mut new = Jar::new(&mut c, "p");
+        new.reconcile(&BTreeMap::new(), &none, clock()).unwrap();
+        if !new.changes_except(&|_| false, &none, clock()).unwrap().is_empty() {
+            return Err("the third Mac received cookies after sign-out".into());
+        }
+    }
+    b.sync(&net, &clock).unwrap();
+    let changes = Jar::new(&mut b, "p").changes_except(&|_| true, &none, clock()).unwrap();
+    if !matches!(&changes[..], [c] if c.clear && c.set.is_empty()) {
+        return Err(format!("the second Mac kept the login after sign-out, worker {worker}, use {used}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_delayed_barrier_cannot_undo_sign_out() {
+    delayed_use(9, 2, false).unwrap();
+}
+
+#[test]
+fn first_sync_after_sign_out_does_not_restore_the_join() {
+    delayed_use(1, 10, true).unwrap();
+}
+
+// C finished the initial read before A signed in and then went offline.
+// Its independent join is later than A's sign-in, earlier than A's sign-out.
+#[test]
+fn an_offline_join_stays_local_when_another_mac_signs_out() {
+    for ahead in [0, HOUR] {
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let [mut a, mut b, mut c, mut d] = [(); 4].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+        let clock = || net.0.borrow().now;
+        let none = BTreeSet::new();
+        for mac in [&mut a, &mut c] { mac.sync(&net, &clock).unwrap(); }
+        let first = cookie("session", 1, 0);
+        sign_in(&mut a, std::slice::from_ref(&first), clock());
+        a.sync(&net, &clock).unwrap();
+        b.sync(&net, &clock).unwrap();
+        let mut peer = Jar::new(&mut b, "p");
+        let change = peer.changes_except(&|_| false, &none, clock()).unwrap().remove(0);
+        peer.confirm(&change, clock()).unwrap();
+        let own = |id| BTreeMap::from([(SITE.to_string(), vec![cookie("session", id, 0)])]);
+        Jar::new(&mut c, "p").reconcile(&own(2), &none, clock() + 50).unwrap();
+        c.sync(&net, &clock).unwrap();
+        a.sync(&net, &clock).unwrap();
+        event(&mut a, Cause::ExpiredOverwrite, &first, clock() + 100 + ahead);
+        a.sync(&net, &clock).unwrap();
+        b.sync(&net, &clock).unwrap();
+        let mut peer = Jar::new(&mut b, "p");
+        let clear = peer.changes_except(&|_| true, &none, clock()).unwrap().remove(0);
+        assert!(clear.clear && clear.set.is_empty(), "B took C's offline login");
+        peer.confirm(&clear, clock()).unwrap();
+        c.sync(&net, &clock).unwrap();
+        assert!(Jar::new(&mut c, "p").changes_except(&|_| true, &none, clock()).unwrap().is_empty());
+        d.sync(&net, &clock).unwrap();
+        Jar::new(&mut d, "p").reconcile(&own(3), &none, clock() + 200).unwrap();
+        d.sync(&net, &clock).unwrap();
+        b.sync(&net, &clock).unwrap();
+        let changes = Jar::new(&mut b, "p").changes_except(&|_| false, &none, clock()).unwrap();
+        assert_eq!(changes[0].set, own(3)[SITE], "a new join after sign-out, skew {ahead}");
+    }
+}
+
+fn random_barrier(seed: u64) -> Result<(), String> {
+    let mut order = Dice(seed);
+    let delay = order.roll(50) as i64;
+    let use_at = order.roll(50) as i64;
+    delayed_use(delay, use_at, order.chance(50.))
+}
+
 #[test]
 fn random_cookie_histories() {
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
@@ -615,8 +716,9 @@ fn random_cookie_histories() {
         return history(one).unwrap();
     }
     let runs = number("RUNS").unwrap_or(500);
-    let failed: Vec<(u64, String)> = (0..runs).filter_map(|seed| history(seed).err().map(|why| (seed, why))).collect();
-    failed.iter().take(6).for_each(|(seed, why)| println!("{seed}: {why}"));
+    let start = number("START_SEED").unwrap_or(0);
+    let failed: Vec<(u64, String)> = (start..start + runs).filter_map(|seed| history(seed).err().map(|why| (seed, why))).collect();
+    failed.iter().for_each(|(seed, why)| println!("{seed}: {why}"));
     assert_eq!(failed.len(), 0, "of {runs} histories");
 }
 
@@ -851,6 +953,7 @@ fn random_listener_histories() {
     let runs = std::env::var("RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     for seed in 0..runs {
         let mut dice = Dice(seed);
+        if Dice(seed).chance(20.) { random_barrier(seed).unwrap_or_else(|why| panic!("seed {seed}: {why}")); }
         let (net, mut a, mut b, all) = pair();
         let refusing = dice.chance(20.);
         let now = net.0.borrow().now + if refusing { 1 } else { HOUR };
