@@ -19,6 +19,7 @@
 #include "components/history/core/browser/expire_history_backend.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_backend_client.h"
+#include "components/history/core/browser/history_constants.h"
 #include "components/history/core/browser/history_database_params.h"
 #include "components/history/core/browser/in_memory_history_backend.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
@@ -170,6 +171,9 @@ class HistoryConnection : public testing::Test {
             [this](int64_t before, SyncConnection::Page reply) {
               const auto start = base::TimeTicks::Now();
               recorder->List(before, std::move(reply));
+              if (!pages) {
+                first_duration = base::TimeTicks::Now() - start;
+              }
               if (first_page) {
                 std::move(first_page).Run();
               }
@@ -246,6 +250,7 @@ class HistoryConnection : public testing::Test {
   int nav = 0;
   base::OnceClosure first_page;
   size_t pages = 0;
+  base::TimeDelta first_duration;
   base::TimeDelta longest;
   const base::Time at = base::Time::Now() - base::Hours(6);
 };
@@ -821,6 +826,40 @@ INSTANTIATE_TEST_SUITE_P(Recovery,
                                          Cut::kBeforeGive,
                                          Cut::kAfterGive));
 
+TEST_F(HistoryConnection, OnlyTheFirstPageCommitsEarlierVisits) {
+  // History holds an exclusive lock. Open the files a restart would see,
+  // copied on the backend sequence while no other task can write them.
+  auto check_stored = [&](int expected) {
+    const auto path =
+        dir.GetPath().AppendASCII(device).Append(history::kHistoryFilename);
+    base::ScopedTempDir copy;
+    ASSERT_TRUE(copy.CreateUniqueTempDir());
+    const auto saved = copy.GetPath().Append(history::kHistoryFilename);
+    ASSERT_TRUE(base::CopyFile(path, saved));
+    for (auto sidecar :
+         {sql::Database::JournalPath, sql::Database::WriteAheadLogPath}) {
+      if (base::PathExists(sidecar(path))) {
+        ASSERT_TRUE(base::CopyFile(sidecar(path), sidecar(saved)));
+      }
+    }
+    sql::Database db("History");
+    ASSERT_TRUE(db.Open(saved));
+    sql::Statement count(db.GetUniqueStatement("SELECT count(*) FROM visits"));
+    ASSERT_TRUE(count.Step());
+    EXPECT_EQ(count.ColumnInt(0), expected);
+  };
+  Visit(at);
+  check_stored(0);
+  first_page = base::BindLambdaForTesting([&] {
+    check_stored(1);
+    Visit(at + base::Seconds(1), kOther);
+  });
+  Sync();
+  ASSERT_GE(pages, 2u);
+  EXPECT_EQ(Times(kOther), std::set<base::Time>{at + base::Seconds(1)});
+  check_stored(1);
+}
+
 TEST_F(HistoryConnection, InterruptedListingStartsOver) {
   for (int i = 0; i < 130; ++i) {
     Visit(at + base::Seconds(i));
@@ -850,7 +889,8 @@ TEST_F(HistoryConnection, FiftyThousandEarlierVisits) {
   const auto elapsed = base::TimeTicks::Now() - start;
   ASSERT_EQ(getrusage(RUSAGE_SELF, &after), 0);
   LOG(INFO) << "History join: " << elapsed.InMilliseconds() << " ms, " << pages
-            << " pages, longest " << longest.InMicroseconds()
+            << " pages, first " << first_duration.InMicroseconds()
+            << " us, longest " << longest.InMicroseconds()
             << " us, peak RSS " << prior.ru_maxrss << " -> " << after.ru_maxrss
             << " bytes";
   EXPECT_GE(pages, 782u);

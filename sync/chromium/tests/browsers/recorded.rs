@@ -1277,6 +1277,31 @@ fn visit_hash(m: &Message) -> String {
 }
 
 #[test]
+fn a_visit_offered_only_by_the_initial_list_survives_a_crash() {
+    let session = Session { account: Bytes(random()), device: Device::new("test"), master: Master::from_bytes(1, random()), old: Vec::new() };
+    let mut b = Browser { on: true, ..Browser::new(session, false) };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    settle(std::slice::from_mut(&mut b), &net, &mut Dice(1)).unwrap();
+    let of = b.names()[0].0.clone();
+    let now = net.0.borrow().now;
+    let mut n = 0;
+    b.edit_in(of.clone(), Some(12), &mut Dice(1), &mut n, now);
+    b.edit_in(of.clone(), Some(9), &mut Dice(1), &mut n, now);
+    // Starting over forgets the unsent sequence. Only the list offers this visit.
+    b.connections.remove(&(of.clone(), Type::Visits));
+    b.profiles.get_mut(&of).unwrap().parts.get_mut(&Type::Visits).unwrap().number = None;
+    assert!(b.exchange(&of, Type::Visits, &mut || Ok(()), None, now).is_ok());
+    let engine = b.engine.as_ref().unwrap();
+    let shared = b.bridge.shared(engine, "profile", &of).unwrap().unwrap();
+    assert_eq!(engine.list("visit", &shared).unwrap().len(), 1);
+    b.crash();
+    let parts = &b.profiles[&of].parts;
+    assert_eq!(parts[&Type::Visits].live().count(), 1);
+    assert_eq!(parts[&Type::Forms].live().count(), 0, "forms belong to another database");
+}
+
+#[test]
 fn a_completed_history_deletion_survives_a_crash() {
     let session = Session { account: Bytes(random()), device: Device::new("test"), master: Master::from_bytes(1, random()), old: Vec::new() };
     let mut b = Browser::new(session, false);
