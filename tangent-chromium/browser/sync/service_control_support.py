@@ -41,7 +41,7 @@ change("bridge.rs", commit, commit + '''
         let entities = entities.into_iter().filter(|e|
             !((''' + fault('DELETE') + ''' && e.deleted)
             || (''' + fault('EDIT') + ''' && e.version > 0)
-            || (''' + fault('CREATE') + ''' && e.version == 0)
+            || (''' + fault('CREATE') + ''' && e.version <= 0)
             || (''' + fault('WORD') + ''' && t == Type::Words))
         ).collect::<Vec<_>>();''')
 encode = 'let encode = |entities: Vec<Entity>| entities.into_iter().map(|e| e.write(kind).write()).collect();'
