@@ -1017,7 +1017,11 @@ TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
     needles.push_back(bytes);
     needles.push_back(base::HexEncode(bytes));
     needles.push_back(base::HexEncodeLower(bytes));
-    needles.push_back(base::Base64Encode(bytes));
+    auto encoded = base::Base64Encode(bytes);
+    while (encoded.ends_with('=')) {
+      encoded.pop_back();
+    }
+    needles.push_back(encoded);
   };
   auto check_value = [&](std::string bytes) {
     include(bytes);
@@ -1039,21 +1043,28 @@ TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
               base::Base64Encode(hash));
     include(hash);
   }
-  auto scan = [&] {
+  auto scan = [&](bool writing) {
     std::set<std::string> files;
     base::FileEnumerator all(dir.GetPath(), true, base::FileEnumerator::FILES);
     for (auto path = all.Next(); !path.empty(); path = all.Next()) {
       files.insert(path.BaseName().value());
       std::string bytes;
       ASSERT_TRUE(base::ReadFileToString(path, &bytes));
+      if (writing && path.BaseName().value() == "Web Data-journal") {
+        EXPECT_FALSE(bytes.empty());
+      }
       for (const auto& needle : needles) {
         EXPECT_EQ(bytes.find(needle), std::string::npos) << path.BaseName();
       }
     }
     EXPECT_TRUE(files.contains("Web Data"));
     EXPECT_TRUE(files.contains("sync"));
+    if (writing) {
+      EXPECT_TRUE(files.contains("Web Data-journal") ||
+                  files.contains("Web Data-wal"));
+    }
   };
-  scan();
+  scan(false);
   stream.Stop();
   auto card = Card();
   card.SetNickname(u"Edited");
@@ -1066,10 +1077,29 @@ TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
   ASSERT_FALSE(entry.base_specifics_hash().empty());
   needles.push_back(entry.specifics_hash());
   needles.push_back(entry.base_specifics_hash());
-  scan();
+  // Force both pages into a real rollback journal. After a normal commit
+  // SQLite may have already truncated or unlinked it.
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+        auto* db = backend->GetDatabase()->GetSQLConnection();
+        const bool enclosing = db->HasActiveTransactions();
+        sql::Transaction transaction(db);
+        ASSERT_TRUE(transaction.Begin());
+        ASSERT_TRUE(db->Execute("UPDATE credit_cards SET nickname='journal'"));
+        ASSERT_EQ(db->GetLastChangeCount(), 1);
+        ASSERT_TRUE(db->Execute("DELETE FROM autofill_sync_metadata"));
+        ASSERT_EQ(db->GetLastChangeCount(), 2);
+        scan(true);
+        transaction.Rollback();
+        if (enclosing) {
+          backend->CommitChanges();
+        }
+      }));
+  tasks.RunUntilIdle();
+  EXPECT_EQ(Read()->metadata.GetAllMetadata().size(), 2u);
   store.reset();
   account.reset();
-  scan();
+  scan(false);
 }
 
 }  // namespace
