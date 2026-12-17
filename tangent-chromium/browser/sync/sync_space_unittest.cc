@@ -347,6 +347,11 @@ TEST_F(SpaceSync, SameFileOrNeither) {
   EXPECT_FALSE(Commit(std::move(next), {Edit::kUpdate, SpaceId(kOne)}));
   EXPECT_TRUE(recorder->change_processor()->GetError());
   EXPECT_EQ(ReadFile(), before);
+  std::string backup;
+  ASSERT_TRUE(base::ReadFileToString(File().AddExtensionASCII("bak"), &backup));
+  auto recovered = base::JSONReader::ReadDict(backup, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(recovered);
+  EXPECT_EQ(*recovered, before);
   fail = false;
   Restart();
   Sync();
