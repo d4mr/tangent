@@ -952,15 +952,37 @@ TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   r.Start();
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return r.Find(id) && r.connection->IsSettled(); }));
+  Store work(File("work"), account.get(), kSecond, kSpace);
+  work.Start();
+  work.Wait();
+  ASSERT_FALSE(work.Find(id));
+  const int home_signals = s.observed->signals;
+  const int work_signals = work.observed->signals;
+
+  // The peer hasn't heard of the move. Keep its rename out of the account
+  // until the catalog change alone has woken both bookmark subscriptions.
+  PauseAt(*r.observed, Cut::kBeforeCommit);
+  r.observed->reached = base::DoNothing();
   sync_test_space(account.get(), kSpace, true);
   r.model->SetTitle(r.Find(id), u"after", kEdit);
   ASSERT_TRUE(r.client().SimulateEmptyFaviconLoaded(GURL(kPage)));
-  r.Wait(r.delivered);
-  Exchange(r, s);
-  Store work(File("work"), account.get(), kSecond, kSpace);
-  work.Start();
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return work.Find(id) && work.connection->IsSettled(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !s.Find(id) && work.Find(id) && s.connection->IsSettled() &&
+           work.connection->IsSettled();
+  }));
+  EXPECT_GT(s.observed->signals, home_signals);
+  EXPECT_GT(work.observed->signals, work_signals);
+  EXPECT_EQ(work.Find(id)->GetTitle(), u"before");
+  r.Paused();
+  int before = r.delivered;
+  std::move(r.observed->paused).Run();
+  r.Wait(before);
+  sync_test_flush(peer.get());
+  sync_test_flush(account.get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return work.Find(id) && work.Find(id)->GetTitle() == u"after" &&
+           work.connection->IsSettled();
+  }));
   ASSERT_TRUE(work.space());
   EXPECT_EQ(work.Find(id)->parent(), work.space());
   EXPECT_EQ(work.Find(id)->GetTitle(), u"after");
