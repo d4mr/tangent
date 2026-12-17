@@ -597,6 +597,29 @@ fn a_space_that_has_moved_is_deleted_with_everything() {
     assert_eq!((titles(&view, "spaces"), view.to_string().contains("in the office")), (vec!["Home".into()], false), "{view}");
 }
 
+/// A failed commit gets an empty OnCommitCompleted, so the next fetch can offer the same change.
+#[test]
+fn an_unreadable_bookmark_does_not_hold_its_rename_in_flight() {
+    let mut two = Two::new();
+    let profile = two.id(0, Type::Profiles, "Personal");
+    let link = new_id();
+    two.act(0, |b| b.profiles.get_mut(&profile).unwrap().add(&link, BAR, 0, Some("https://a.example/"), "before"));
+    two.settle();
+    two.act(0, |b| b.profiles.get_mut(&profile).unwrap().change(&link, |mut m| { m.set(11, "after"); m }));
+    let now = two.now();
+    let b = &mut two.browsers[0];
+    let t = Type::Bookmarks;
+    let pending = b.profiles[&profile].parts[&t].changes();
+    assert_eq!(pending.len(), 1);
+    let db = b.engine.as_ref().unwrap().db();
+    assert!(db.execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE kind = 'item'", []).unwrap() > 0);
+    assert!(b.exchange(&profile, t, &mut || Ok(()), None, now).is_err());
+    assert_eq!(b.profiles[&profile].parts[&t].changes(), pending);
+    two.sync(0);
+    two.round_of(0, &profile, t);
+    assert_eq!(two.settle()["profiles"][0]["bar"][0][0], "after");
+}
+
 /// The profile deletion arrives before its space moves. Looking for the first surviving profile
 /// must not lose that delivery just because a bookmark needs another download.
 #[test]
