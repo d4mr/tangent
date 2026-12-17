@@ -255,6 +255,20 @@ IN_PROC_BROWSER_TEST_F(
     ExpectSystemInvariants();
   }
 
+  // Give another window of this profile the most recent focus. A lookup by
+  // profile would put the background tab in that window's space.
+  const auto other_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *other_host = AddBoundSpace(other_space);
+  ASSERT_TRUE(other_host);
+  auto *other = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(other->viewport_id(), other_space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(other->viewport_id(), focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  const int other_count = other_host->tab_strip_model()->count();
+
   // Command-click goes through Chromium's OpenURLFromTab even for _blank.
   // The favorite's physical host must never receive the new tab.
   auto *model = space_host->tab_strip_model();
@@ -276,6 +290,7 @@ IN_PROC_BROWSER_TEST_F(
             anchor_contents, "peek-link")));
     opened.Wait();
     ASSERT_TRUE(opened.last_navigation_succeeded());
+    EXPECT_EQ(other_host->tab_strip_model()->count(), other_count);
     ASSERT_EQ(model->count(), before + 1);
     EXPECT_EQ(model->GetWebContentsAt(before)->GetLastCommittedURL(), background);
     if (active) {

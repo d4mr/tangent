@@ -89,6 +89,17 @@ Browser* LiveHostFor(const OpenTarget& target) {
   return host;
 }
 
+// Modified link clicks arrive through OpenURLFromTab, bypassing the
+// CanCreateWindow hook for Peek. The favorite's host owns the source page
+// but has no space of its own for the new tab.
+bool IsFavoriteBackgroundOpen(const NavigateParams& params) {
+  return params.disposition ==
+             ui::mojom::WindowOpenDisposition::kNewBackgroundTab &&
+         params.browser && params.source_contents &&
+         GetInternalBrowserRole(params.browser->GetSessionID().id()) ==
+             InternalBrowserRole::kFavoritesHost;
+}
+
 bool IsTabDisposition(WindowOpenDisposition disposition) {
   switch (disposition) {
     case ui::mojom::WindowOpenDisposition::kCurrentTab:
@@ -449,8 +460,20 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
   CHECK(new_window || IsTabDisposition(params->disposition));
   Profile* profile = params->initiating_profile;
   const BrowserWindowInterface* named = params->browser;
+  const bool from_favorite = IsFavoriteBackgroundOpen(*params);
   params->browser = nullptr;
   params->navigated_or_inserted_contents = nullptr;
+  if (from_favorite) {
+    // A profile can have several windows. Only the one actually displaying
+    // this favorite can supply the destination, even if another has focus.
+    const DisplayContext shown = DisplayContextRegistry::GetInstance()->ForContents(
+        params->source_contents);
+    if (shown.contents_host.get() != named || shown.space_id.empty()) {
+      return nullptr;
+    }
+    return OpenInSpace(params,
+                       {shown.viewport_id, shown.space_id, shown.profile_key});
+  }
   if (new_window) {
     if (params->window_action == NavigateParams::WindowAction::kNoAction) {
       params->window_action = NavigateParams::WindowAction::kShowWindow;
@@ -476,7 +499,8 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
   if (!IsTabDisposition(params.disposition)) {
     return false;
   }
-  if (!params.browser || IsViewportShell(params.browser)) {
+  if (!params.browser || IsViewportShell(params.browser) ||
+      IsFavoriteBackgroundOpen(params)) {
     return true;
   }
   // Stock navigates the named Browser's own tab for these, even in a window

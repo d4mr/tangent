@@ -52,7 +52,8 @@ BrowserWindowInterface* VisibleWindowForContents(
 // disposition whose Browser stock code would choose by profile, because the
 // open names no Browser, names a viewport shell, or names one that cannot
 // hold tabs (`window_can_open_tabs`, stock's own test). An open that names a
-// space host (a page link in one of its tabs) is not one.
+// space host (a page link in one of its tabs) is not one. A background
+// link from a favorite also needs routing to its presenting window's space.
 bool IsWindowlessTabOpen(const NavigateParams& params,
                          bool window_can_open_tabs);
 
@@ -61,11 +62,11 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
 // open IsWindowlessTabOpen admits; nothing else may insert a tab for such an
 // open.
 //
-// The open lands in the space a named shell shows (a window acts for the
-// profile it shows), else in the space shown by the most recently focused
-// window that shows `params->initiating_profile`: inserted in the background
-// into that space's host, prepared first when the space has none, then
-// presented in that window through the workspace's tab-selection gateway.
+// A favorite's background link requires its exact presenting window and
+// leaves the selection alone. Other opens use the space of a named shell
+// or the most recently focused window showing `params->initiating_profile`.
+// The gateway prepares the space's host if needed, inserts in the background
+// and presents foreground requests through the workspace's tab selection.
 // With no such window, a new window opens on the profile's last-used space;
 // the open lands in that space's host now and the window displays it once
 // the space commits. A new Incognito window is its own space's host and takes
