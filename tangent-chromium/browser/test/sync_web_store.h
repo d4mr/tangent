@@ -69,22 +69,15 @@ class StoreEvents {
 class HistoryEvents final : public history::HistoryServiceObserver,
                             public StoreEvents {
  public:
-  explicit HistoryEvents(history::HistoryService* service) {
-    observation_.Observe(service);
-  }
+  explicit HistoryEvents(history::HistoryService* service);
+  ~HistoryEvents() override;
 
  private:
   void OnURLVisited(history::HistoryService*,
-                    const history::VisitedURLInfo&) override {
-    Changed();
-  }
-  void OnURLsModified(history::HistoryService*, const history::URLRows&) override {
-    Changed();
-  }
+                    const history::VisitedURLInfo&) override;
+  void OnURLsModified(history::HistoryService*, const history::URLRows&) override;
   void OnHistoryDeletions(history::HistoryService*,
-                          const history::DeletionInfo&) override {
-    Changed();
-  }
+                          const history::DeletionInfo&) override;
   base::ScopedObservation<history::HistoryService, history::HistoryServiceObserver>
       observation_{this};
 };

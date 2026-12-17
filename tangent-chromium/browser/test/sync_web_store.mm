@@ -7,6 +7,24 @@ namespace tangent::presentation_test {
 StoreEvents::StoreEvents() = default;
 StoreEvents::~StoreEvents() = default;
 
+HistoryEvents::HistoryEvents(history::HistoryService* service) {
+  observation_.Observe(service);
+}
+HistoryEvents::~HistoryEvents() = default;
+
+void HistoryEvents::OnURLVisited(history::HistoryService*,
+                                 const history::VisitedURLInfo&) {
+  Changed();
+}
+void HistoryEvents::OnURLsModified(history::HistoryService*,
+                                   const history::URLRows&) {
+  Changed();
+}
+void HistoryEvents::OnHistoryDeletions(history::HistoryService*,
+                                       const history::DeletionInfo&) {
+  Changed();
+}
+
 StoreWrites::StoreWrites(Profile* profile, const char* file) {
   base::ScopedAllowBlockingForTesting allow;
   auto path = profile->GetPath().AppendASCII(file);

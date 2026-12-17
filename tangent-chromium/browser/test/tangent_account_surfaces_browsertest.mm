@@ -388,7 +388,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Peer("history local");
   visit("live");
   Peer("history live");
-  visits->DeleteURL(GURL("https://history.test/live"));
+  visits->DeleteURLs({GURL("https://history.test/live")});
   Peer("history removed");
   const GURL remote("https://history.test/incoming");
   Peer("history incoming");
