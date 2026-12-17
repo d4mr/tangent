@@ -771,9 +771,16 @@ fn an_offline_join_stays_local_when_another_mac_signs_out() {
         d.sync(&net, &clock).unwrap();
         Jar::new(&mut d, "p").reconcile(&own(3), &none, clock() + 200).unwrap();
         d.sync(&net, &clock).unwrap();
-        b.sync(&net, &clock).unwrap();
-        let changes = Jar::new(&mut b, "p").changes_except(&|_| false, &none, clock()).unwrap();
-        assert_eq!(changes[0].set, own(3)[SITE], "a new join after sign-out, skew {ahead}");
+        // A new Mac learns of the ended replacement and the later join together.
+        let mut late = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
+        for mac in [&mut b, &mut late] {
+            mac.sync(&net, &clock).unwrap();
+            let mut jar = Jar::new(mac, "p");
+            let changes = jar.changes_except(&|_| false, &none, clock()).unwrap();
+            assert_eq!(changes[0].set, own(3)[SITE], "a new join after sign-out, skew {ahead}");
+            jar.confirm(&changes[0], clock()).unwrap();
+            assert!(jar.changes_except(&|_| true, &none, clock()).unwrap().is_empty(), "the same join was applied again");
+        }
     }
 }
 

@@ -18,6 +18,10 @@ import tempfile
 # What breaks, the file, the code, and the broken code.
 EVENTS = "cookies/events.rs"
 COOKIES = [
+    ("a delayed event puts a marker before an earlier one", "cookies.rs", "Ok(now + (latest + 1 - self.engine.corrected(now)?).max(0))", "Ok(now)"),
+    ("an obsolete join comes back after sign-out", "cookies.rs", "if joined && c.time <= cutoff { return Ok(None); }", ""),
+    ("a sleeping device keeps a login whose replacement ended", "cookies.rs", " || replacement > next.moved", ""),
+    ("an ended replacement clears a later join again", "cookies.rs", "next.moved.max(replacement)", "next.moved"),
     ("an unrecognized manual clear is undone", EVENTS, "if cause == Cause::Explicit {", "if false {"),
     ("deleting another account's cookie ends this sign-in", EVENTS, "c.value != cookie.value", "false"),
     ("a sign-in wakes every exchange", "cookies.rs", "if !markers.is_empty() { self.engine.applied(&markers)?; }", "drop(markers);"),
