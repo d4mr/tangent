@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tangent_sync::live::{Event, Listener, Port, When};
 use tangent_sync::{Engine, Error};
 
+use crate::bridge::in_order;
 use crate::{Bridge, Entity, Message, Type};
 
 #[repr(C)]
@@ -85,31 +86,33 @@ impl Worker {
         }
     }
 
-    fn arrived(&self, engine: &Engine) -> Result<bool, Error> {
-        self.bridge.as_ref().map_or(Ok(false), |bridge| bridge.has_arrived(engine, &self.profile, self.kind))
+    fn event(&mut self, event: Event, engine: &Engine) {
+        match self.wakes(event, engine) {
+            Ok(true) => self.send(Reply::Ready, 0, vec![]),
+            Ok(false) => {}
+            Err(error) => self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),
+        }
     }
 
-    fn event(&mut self, event: Event, engine: &Engine) {
+    fn wakes(&mut self, event: Event, engine: &Engine) -> Result<bool, Error> {
+        let Some(bridge) = &mut self.bridge else { return Ok(false) };
         match event {
             Event::WorkFinished if self.awaiting_profile => {
-                let Some(bridge) = &self.bridge else { return };
-                match bridge.shared(engine, "profile", &self.profile) {
-                    Ok(None) => return,
-                    Ok(Some(_)) => self.awaiting_profile = false,
-                    Err(error) => return self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),
-                }
+                self.awaiting_profile = bridge.waits(engine, &self.profile, self.kind)?;
+                Ok(!self.awaiting_profile)
             }
-            Event::StepSucceeded if self.owed => self.owed = false,
-            // Addresses and search engines have connections of their own. What comes there can change a card or which engine is the default.
-            Event::WorkFinished if !matches!(self.kind, Type::Payments | Type::Preferences) => return,
-            Event::Arrived | Event::WorkFinished if !self.owed => match self.arrived(engine) {
-                Ok(false) => return,
-                Ok(true) => {}
-                Err(error) => return self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),
-            },
-            _ => return,
+            Event::WorkFinished if bridge.moved(engine, &self.profile, self.kind)? => Ok(true),
+            Event::StepSucceeded if self.owed => {
+                self.owed = false;
+                Ok(true)
+            }
+            Event::WorkFinished if self.kind == Type::Bookmarks => bridge.spaces_changed(engine, &self.profile),
+            // Addresses, search engines and profiles have connections of their own. What comes there can change a card, which engine is the default
+            // or where a space belongs.
+            Event::WorkFinished if !matches!(self.kind, Type::Payments | Type::Preferences | Type::Spaces) => Ok(false),
+            Event::Arrived | Event::WorkFinished if !self.owed => bridge.has_arrived(engine, &self.profile, self.kind),
+            _ => Ok(false),
         }
-        self.send(Reply::Ready, 0, vec![]);
     }
 
     fn run(&mut self, engine: &mut Engine, request: Request) -> Result<(), Error> {
@@ -126,12 +129,23 @@ impl Worker {
             return Ok(());
         }
         let bridge = self.bridge.as_mut().ok_or(Error::Broken("start the processor first"))?;
+        if bridge.moved(engine, profile, kind)? {
+            bridge.start(engine, profile, kind, None)?;
+            let first = encode(bridge.first(kind));
+            self.send(Reply::First, 0, first);
+            return Ok(());
+        }
         match request {
             Request::Start(_) => unreachable!(),
             Request::Commit(bytes) => {
                 let entries = bytes.iter().map(|data| {
                     Message::read(data).and_then(|m| Entity::read(kind, &m)).ok_or(Error::Broken("invalid local SyncEntity"))
                 }).collect::<Result<_, _>>()?;
+                if kind == Type::Bookmarks && bridge.waits(engine, profile, kind)? {
+                    self.awaiting_profile = true;
+                    self.send(Reply::Waiting, 0, vec![]);
+                    return Ok(());
+                }
                 let done = bridge.commit(engine, profile, kind, entries, now)?;
                 self.owed |= !done.later.is_empty();
                 self.send(Reply::Committed, done.number, done.later.into_iter().map(String::into_bytes).collect());
@@ -147,7 +161,7 @@ impl Worker {
             Request::Updates(folders) => {
                 // Even stores with no join marker need the account profile
                 // before their first fetch can finish.
-                if bridge.shared(engine, "profile", profile)?.is_none() {
+                if bridge.waits(engine, profile, kind)? {
                     self.awaiting_profile = true;
                     self.send(Reply::Waiting, 0, vec![]);
                     return Ok(());
@@ -275,6 +289,34 @@ pub struct Api {
     stop: extern "C" fn(&Port),
     wake: extern "C" fn(&Port) -> bool,
     drop_port: unsafe extern "C" fn(*mut Port),
+    arrange: unsafe extern "C" fn(*const Bytes, usize, *mut c_void, extern "C" fn(*mut c_void, *const Bytes, usize)),
+    forget: unsafe extern "C" fn(&Port, Bytes),
+}
+
+/// The browser has removed the files of a profile that another device deleted. Nothing about what was in it stays here either. Does nothing to a
+/// profile that wasn't deleted, so it can be said again after a crash.
+///
+/// # Safety
+/// Borrow the profile for this call.
+unsafe extern "C" fn forget(port: &Port, profile: Bytes) {
+    let Ok(profile) = String::from_utf8(unsafe { profile.copy() }) else { return };
+    port.with(When::AtOnce, move |engine| {
+        let device = engine.session().device.id.text();
+        let done = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim()).and_then(|bridge| bridge.forget_deleted(engine, &profile));
+        done.ok(); // a broken database fails every connection, too
+    });
+}
+
+/// Takes spaces or profiles as the person arranged them: for each its order, or an empty text if it has none yet, and its ID. Gives all of them an
+/// order that sorts like that, and changes as few as possible.
+///
+/// # Safety
+/// Borrow two slices for each, and copy what's given before `give` returns.
+unsafe extern "C" fn arrange(all: *const Bytes, count: usize, context: *mut c_void, give: extern "C" fn(*mut c_void, *const Bytes, usize)) {
+    let texts = if count == 0 { vec![] } else { unsafe { std::slice::from_raw_parts(all, 2 * count) }.iter().map(|b| String::from_utf8_lossy(&unsafe { b.copy() }).into_owned()).collect() };
+    let orders = in_order(texts.chunks(2).map(|e| (Some(e[0].clone()).filter(|o| !o.is_empty()), e[1].clone())).collect());
+    let orders: Vec<Bytes> = orders.iter().map(|o| Bytes::from(o.as_bytes())).collect();
+    give(context, orders.as_ptr(), orders.len());
 }
 
 extern "C" fn wake(port: &Port) -> bool {
@@ -287,5 +329,5 @@ unsafe extern "C" fn drop_port(port: *mut Port) {
 
 pub static API: Api = Api {
     open: tangent_sync_open, submit: tangent_sync_submit, active: tangent_sync_active,
-    release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port,
+    release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port, arrange, forget,
 };

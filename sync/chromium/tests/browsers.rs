@@ -16,6 +16,7 @@ use tangent_sync::crypto::Master;
 use tangent_sync::tree::between;
 use tangent_sync::wire::Bytes;
 use tangent_sync::{Choice, Device, Engine, Error, Key, Progress, Session};
+use tangent_sync_chromium::bridge::in_order;
 use tangent_sync_chromium::position::{from_order, read as read_position, to_order, write as write_position};
 use tangent_sync_chromium::types::{to_micros, to_ms};
 use tangent_sync_chromium::{Bridge, Entity, Message, Type};
@@ -166,6 +167,24 @@ struct Profile {
     parts: BTreeMap<Type, Part>,
     /// A kind that the browser has no recorder for, so it says everything that's here each time.
     plain: BTreeMap<String, Value>,
+    /// Spaces and profiles that another device has deleted. They're still here, because something in them has to be sent or the person said "Not Now".
+    leaving: BTreeMap<(Type, String), Value>,
+}
+
+/// In place of a profile: what belongs to the whole browser.
+const APP: &str = "";
+
+/// The ID and value of an entry for a space or profile.
+fn place(m: &Message) -> (String, Value) {
+    (field(m, 1).split_once('\n').unwrap().1.into(), serde_json::from_str(&field(m, 2)).unwrap())
+}
+
+fn entry_name(t: Type, id: &str) -> String {
+    format!("{}\n{id}", t.kinds()[0])
+}
+
+fn entry_hash(t: Type, id: &str) -> String {
+    t.hash(&entry_name(t, id))
 }
 
 /// Every browser comes with this one, under this ID.
@@ -484,34 +503,36 @@ impl Profile {
 
 struct Browser {
     engine: Option<Engine>,
+    /// For what has no connection.
     bridge: Bridge,
     session: Session,
-    /// In the order of the sidebar: what it's called here, the title, the profile.
-    spaces: Vec<(String, String, String)>,
-    names: Vec<(String, String)>,
+    /// With [`APP`].
     profiles: BTreeMap<String, Profile>,
     stored: BTreeMap<String, Profile>,
     /// Said once it's stored.
     confirm: Vec<(String, &'static str, String, String, i64)>,
-    running: BTreeSet<(String, Type)>,
+    /// Each store of each profile has its own.
+    connections: BTreeMap<(String, Type), Bridge>,
     on: bool,
-    joining: bool,
+    /// The profile and part of what waits for the first sync or for the account's name of a profile.
+    joining: Vec<(String, &'static str)>,
     /// A version that has fewer settings, and can't use some of what it's offered.
     old: bool,
     /// The account's names of the profiles and spaces that the person deleted here.
-    deleted: Vec<String>,
+    deleted: BTreeMap<(Type, String), String>,
 }
 
 impl Browser {
     fn new(session: Session) -> Browser {
         let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
         let bridge = Bridge::open(&mut engine, &session.device.id.text(), "1").unwrap();
+        let app = BTreeMap::from([(APP.to_string(), Profile::default())]);
         let mut b = Browser {
-            engine: Some(engine), bridge, session, spaces: Vec::new(), names: Vec::new(), profiles: BTreeMap::new(), stored: BTreeMap::new(),
-            confirm: Vec::new(), running: BTreeSet::new(), on: false, joining: false, old: false, deleted: Vec::new(),
+            engine: Some(engine), bridge, session, profiles: app.clone(), stored: app, confirm: Vec::new(), connections: BTreeMap::new(), on: false,
+            joining: Vec::new(), old: false, deleted: BTreeMap::new(),
         };
         let first = b.new_profile("Personal");
-        b.spaces.push((new_id(), "Home".into(), first));
+        b.new_space(&new_id(), "Home", &first, 0);
         b
     }
 
@@ -519,16 +540,86 @@ impl Browser {
         self.session.device.id.text()
     }
 
+    /// All spaces or profiles in the order that the person sees.
+    fn all(&self, t: Type) -> Vec<(String, Value)> {
+        let app = &self.profiles[APP];
+        let leaving = app.leaving.iter().filter(|((of, _), _)| *of == t).map(|((_, id), v)| (id.clone(), v.clone()));
+        let mut all: Vec<(String, Value)> = app.parts.get(&t).into_iter().flat_map(|p| p.live()).map(|(_, m)| place(m)).chain(leaving).collect();
+        all.sort_by_key(|(id, v)| (v["order"].as_str().unwrap().to_string(), id.clone()));
+        all
+    }
+
+    /// The ID, title and profile of each.
+    fn spaces(&self) -> Vec<(String, String, String)> {
+        self.all(Type::Spaces).into_iter().map(|(id, v)| (id, v["title"].as_str().unwrap().into(), v["profile"].as_str().unwrap().into())).collect()
+    }
+
+    fn names(&self) -> Vec<(String, String)> {
+        self.all(Type::Profiles).into_iter().map(|(id, v)| (id, v["title"].as_str().unwrap().into())).collect()
+    }
+
+    /// Records a change together with what it changes. It's lost in a crash unless [`Browser::store_app`] follows.
+    fn put(&mut self, t: Type, id: &str, fields: Value) {
+        let mut value = self.all(t).into_iter().find(|p| p.0 == id).map_or(json!({}), |p| p.1);
+        fields.as_object().unwrap().iter().for_each(|(name, v)| value[name] = v.clone());
+        let app = self.profiles.get_mut(APP).unwrap();
+        if let Some(leaving) = app.leaving.get_mut(&(t, id.into())) {
+            *leaving = value; // an edit brings nothing back
+            return;
+        }
+        let mut m = Message::default();
+        m.add(1, entry_name(t, id).as_str());
+        m.add(2, value.to_string().as_str());
+        app.parts.entry(t).or_default().put(entry_hash(t, id), m);
+    }
+
+    /// Changes as few as possible, as the browser does.
+    fn arrange(&mut self, t: Type, ids: Vec<String>) {
+        let all: BTreeMap<String, Value> = self.all(t).into_iter().collect();
+        let order = |id: &String| all.get(id).and_then(|v| v["order"].as_str()).map(String::from);
+        let orders = in_order(ids.iter().map(|id| (order(id), id.clone())).collect());
+        for (id, new) in ids.iter().zip(orders) {
+            if order(id).as_ref() != Some(&new) {
+                self.put(t, id, json!({"order": new}));
+            }
+        }
+    }
+
+    /// Those that nobody has deleted.
+    fn staying(&self, t: Type) -> Vec<String> {
+        self.all(t).into_iter().map(|p| p.0).filter(|id| !self.profiles[APP].leaving.contains_key(&(t, id.clone()))).collect()
+    }
+
+    fn insert(&mut self, t: Type, id: &str, at: usize) {
+        let mut ids = self.staying(t);
+        ids.retain(|i| i != id);
+        ids.insert(at.min(ids.len()), id.into());
+        self.arrange(t, ids);
+    }
+
+    fn new_space(&mut self, id: &str, title: &str, profile: &str, at: usize) {
+        self.insert(Type::Spaces, id, at);
+        self.put(Type::Spaces, id, json!({"title": title, "profile": profile}));
+        self.store_app();
+    }
+
     fn new_profile(&mut self, title: &str) -> String {
         let id = new_id();
-        self.add_profile(&id, title);
+        self.make_folder(&id);
+        self.insert(Type::Profiles, &id, 99);
+        self.put(Type::Profiles, &id, json!({"title": title}));
+        self.store_app();
         id
     }
 
-    fn add_profile(&mut self, id: &str, title: &str) {
-        self.names.push((id.into(), title.into()));
-        self.profiles.insert(id.into(), Profile::default());
-        self.stored.insert(id.into(), Profile::default());
+    /// Where a profile's files are. They can be there already, from before a crash.
+    fn make_folder(&mut self, id: &str) {
+        self.profiles.entry(id.into()).or_default();
+        self.stored.entry(id.into()).or_default();
+    }
+
+    fn store_app(&mut self) {
+        self.stored.insert(APP.into(), self.profiles[APP].clone());
     }
 
     fn store(&mut self) {
@@ -540,7 +631,7 @@ impl Browser {
     }
 
     fn stop(&mut self, restart: bool) {
-        self.running.clear();
+        self.connections.clear();
         for profile in self.profiles.values_mut() {
             for (&t, part) in &mut profile.parts {
                 part.disconnect(t, restart);
@@ -548,12 +639,18 @@ impl Browser {
         }
     }
 
+    fn version(&self) -> &'static str {
+        if self.old { "1" } else { "2" }
+    }
+
     fn crash(&mut self) {
         self.profiles = self.stored.clone();
         self.confirm.clear();
         self.stop(true);
-        let mut engine = Engine::open(self.engine.take().unwrap().close(), self.session.clone(), choice()).unwrap();
-        self.bridge = Bridge::open(&mut engine, &self.device(), if self.old { "1" } else { "2" }).unwrap();
+        let db = self.engine.take().unwrap().close();
+        db.execute_batch("DROP TABLE IF EXISTS temp.app_started").unwrap(); // it ends with the process
+        let mut engine = Engine::open(db, self.session.clone(), choice()).unwrap();
+        self.bridge = Bridge::open(&mut engine, &self.device(), self.version()).unwrap();
         self.engine = Some(engine);
     }
 
@@ -561,8 +658,8 @@ impl Browser {
     fn lose(&mut self, dice: &mut Dice) -> String {
         self.store();
         self.crash();
-        let i = dice.roll(self.names.len());
-        let of = self.names[i].0.clone();
+        let names = self.names();
+        let of = names[dice.roll(names.len())].0.clone();
         let file = dice.roll(8);
         let profile = self.profiles.get_mut(&of).unwrap();
         let mut empty = |types: &[Type]| types.iter().for_each(|t| drop(profile.parts.insert(*t, Part::default())));
@@ -579,12 +676,13 @@ impl Browser {
                 part.number = None;
                 "a protected setting"
             }
-            6 => { self.spaces.clear(); "spaces" }
+            6 => { self.profiles.get_mut(APP).unwrap().parts.remove(&Type::Spaces); "spaces" }
             _ => {
-                self.names.truncate(1);
-                let first = &self.names[0].0;
-                self.profiles.retain(|p, _| p == first);
-                self.spaces.retain(|s| s.2 == *first);
+                let first = &names[0].0;
+                self.profiles.retain(|p, _| p == first || p == APP);
+                let list = self.profiles.get_mut(APP).unwrap().parts.get_mut(&Type::Profiles).unwrap();
+                list.entries.retain(|_, e| place(e.contents.as_ref().unwrap()).0 == *first);
+                list.number = None;
                 "all profiles but one, not"
             }
         };
@@ -616,219 +714,295 @@ impl Browser {
         some.into_iter().map(|s| s.1.clone()).collect()
     }
 
-    /// One round of what the browser does whenever something changed. It can end at any point.
+    /// What the browser does whenever something changed, for all stores. It can end at any point.
     fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
         CLOCK.set(now);
         let mut window = Dice(now as u64 ^ 0x5bd1_e995);
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
-        self.joining = false;
+        self.joining.clear();
         if !self.on {
             return Ok(());
         }
-        let Browser { engine: Some(engine), bridge, .. } = self else { unreachable!() };
-        let (names, mut spaces) = (self.names.clone(), self.spaces.clone());
-        // Spaces and bookmarks come from different places, so what's in a new space can be here first.
-        if crashes > 0.0 && bridge.joined(engine, "", "space")? && Dice(now as u64).chance(50.0) {
-            spaces.retain(|s| bridge.shared(engine, "space", &s.0).unwrap().is_some());
+        let per_profile = || Type::ALL.into_iter().filter(|t| !t.of_all());
+        let mut all: Vec<(String, Type)> = [Type::Profiles, Type::Spaces].map(|t| (APP.into(), t)).into();
+        all.extend(self.names().into_iter().flat_map(|(of, _)| per_profile().map(move |t| (of.clone(), t))));
+        // None waits for another.
+        if crashes > 0.0 && window.chance(50.0) {
+            (1..all.len()).for_each(|i| all.swap(i, window.roll(i + 1)));
         }
-        bridge.offer(engine, "", "profile", names.iter().map(|(f, t)| (f.clone(), json!({"title": t}))).collect(), now)?;
-        bridge.offer(engine, "", "space", spaces.iter().map(|(id, t, p)| (id.clone(), json!({"title": t, "profile": p}))).collect(), now)?;
-        risk()?;
-        if !bridge.joined(engine, "", "profile")? {
-            let _ = bridge.join(engine, &[""], now);
-            return Ok(());
+        for (of, t) in all {
+            // Only the list of spaces tells that one was moved, and not deleted with everything in it.
+            let spaces_first = t == Type::Bookmarks && self.profiles[APP].parts.get(&Type::Spaces).is_some_and(|p| !p.changes().is_empty());
+            if !spaces_first && (of == APP || self.names().iter().any(|p| p.0 == of)) {
+                self.exchange(&of, t, &mut risk, (crashes > 0.0).then_some(&mut window), now)?;
+            }
         }
-        self.take_profiles(&mut risk)?;
-        self.take_spaces(&mut risk)?;
+        for (of, _) in self.names() {
+            self.exchange_plain(&of, &mut risk, now)?;
+        }
+        self.carry_out((crashes > 0.0).then_some(&mut window));
+        Ok(())
+    }
 
-        let all: Vec<String> = self.profiles.keys().cloned().collect();
-        let mut collected = Vec::new();
-        for of in &all {
-            let Browser { engine: Some(engine), bridge, profiles, stored, running, confirm, old, .. } = &mut *self else { unreachable!() };
-            let profile = profiles.get_mut(of).unwrap();
-            bridge.offer(engine, of, "passkey", profile.plain.clone().into_iter().collect(), now)?;
+    /// One round of a store's SyncConnection, see connection.rs. `person`: goes on while it's at work.
+    fn exchange(&mut self, of: &str, t: Type, risk: &mut impl FnMut() -> Result<(), Crash>, person: Option<&mut Dice>, now: i64) -> Result<(), Crash> {
+        let (device, version) = (self.device(), self.version());
+        let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, .. } = &mut *self else { unreachable!() };
+        let place = (of.to_string(), t);
+        let part = profiles.get_mut(of).unwrap().parts.entry(t).or_default();
+        let mut begin = |bridge: &Bridge, part: &mut Part| {
+            deleted.retain(|(of, hash), _| *of != t || part.entries.get(hash).is_none_or(|e| e.contents.is_some())); // then it forgets that, too
+            if t == Type::Visits && part.number.is_none() {
+                part.entries.values_mut().for_each(|e| e.sent = e.changes); // it only offers visits from then on
+                part.number = Some(0);
+            } else {
+                part.start_over(now); // its data stays, but it's all new to the account
+            }
+            assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
+        };
+        if !connections.contains_key(&place) {
+            let mut bridge = Bridge::open(engine, &device, version)?;
+            if !bridge.start(engine, of, t, part.number)? {
+                begin(&bridge, part);
+            }
+            connections.insert(place.clone(), bridge);
             risk()?;
-            for given in bridge.take(engine, of, "passkey")? {
-                if *old && given.value.as_ref().is_some_and(|v| v["site"] == "s2") {
-                    bridge.passed(engine, of, "passkey", &given)?;
-                    continue;
-                }
-                let local = given.local.unwrap_or(given.name.clone());
-                match given.value {
-                    Some(value) => profile.plain.insert(local.clone(), value),
-                    _ => profile.plain.remove(&local),
-                };
-                bridge.taken(engine, of, "passkey", &given.name, &local, None)?;
-                confirm.push((of.clone(), "passkey", given.name, local, given.time));
-            }
-            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "passkey")?, BTreeSet::new(), false);
-            for t in Type::ALL {
-                let part = profile.parts.entry(t).or_default();
-                let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
-                running.insert((of.clone(), t));
-                if t == Type::Visits && part.number.is_none() {
-                    part.entries.values_mut().for_each(|e| e.sent = e.changes); // it only offers visits from then on
-                    part.number = Some(0);
-                } else if !goes_on {
-                    // Its data stays, but it's all new to the account.
-                    part.start_over(now);
-                    assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
-                }
+        }
+        let bridge = connections.get_mut(&place).unwrap();
+        let mut deferred = BTreeSet::new();
+        let updates = loop {
+            if bridge.moved(engine, of, t)? {
+                bridge.start(engine, of, t, None)?;
+                part.number = None;
+                begin(bridge, part);
+                deferred.clear();
                 risk()?;
-                let (changes, waits) = part.fetch(t);
-                more |= waits;
-                if !changes.is_empty() {
-                    let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
-                    if done.is_err() {
-                        part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
-                    }
-                    let done = done?;
-                    risk()?;
-                    later.extend(done.later.iter().map(|hash| (t, hash.clone())));
-                    part.confirm(t, changes, done);
-                }
-                joined &= bridge.joined(engine, of, t.part())?;
             }
-            if !joined {
-                if !more {
-                    collected.push(of.as_str());
+            let (mut changes, more) = part.fetch(t);
+            changes.retain(|c| !deferred.contains(c));
+            if !changes.is_empty() && !(t == Type::Bookmarks && bridge.waits(engine, of, t)?) {
+                let done = bridge.commit(engine, of, t, changes.iter().map(|(h, _)| part.entity(h)).collect(), now);
+                if done.is_err() {
+                    part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
                 }
+                let done = done?;
+                risk()?;
+                deferred.extend(changes.iter().filter(|(h, _)| done.later.contains(h)).cloned());
+                part.confirm(t, changes, done);
                 continue;
             }
-            let visits = stored.get(of).and_then(|p| p.parts.get(&Type::Visits)).filter(|p| p.number.is_some());
-            if let Some(visits) = visits && bridge.wants_visits(engine, of)? && !engine.must_read_everything(now)? {
-                bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now)?;
-                risk()?;
+            part.disconnect(t, false);
+            if more {
+                return Ok(()); // it says so once an icon was read
             }
-            for t in Type::ALL {
-                if t == Type::Bookmarks && more {
+            if bridge.waits(engine, of, t)? {
+                joining.push((of.into(), t.part()));
+                return Ok(());
+            }
+            let listing = t == Type::Visits && bridge.wants_visits(engine, of)?;
+            if listing || !bridge.joined(engine, of, t.part())? {
+                let visits = stored.get(of).and_then(|p| p.parts.get(&t)).filter(|p| p.number.is_some());
+                if engine.must_read_everything(now)? || listing && visits.is_none() {
+                    joining.push((of.into(), t.part()));
+                    return Ok(());
+                }
+                if let Some(visits) = visits.filter(|_| listing) {
+                    bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now)?;
+                    risk()?;
                     continue;
                 }
-                let changes = self.profiles[of].parts[&t].changes();
-                let engine = self.engine.as_mut().unwrap();
-                if changes.iter().any(|(hash, _)| !later.contains(&(t, hash.clone()))) {
-                    continue; // made by an update just now, so they're committed first
-                }
-                if t == Type::Bookmarks {
-                    self.bridge.folders(engine, of, self.profiles[of].parts[&t].live().map(|(_, m)| m.clone()).collect())?;
-                }
-                let updates = self.bridge.updates(engine, of, t)?;
+                bridge.join(engine, &[of], now)?;
                 risk()?;
-                // The person goes on while that's on its way.
-                let action = match t {
-                    Type::Bookmarks => Some(0),
-                    Type::Passwords => Some(8),
-                    Type::Forms => Some(9),
-                    Type::Addresses => Some(10),
-                    Type::ExtensionData | Type::Extensions | Type::Words => Some(11),
-                    Type::SearchEngines => Some(16),
-                    Type::Preferences | Type::ProtectedPreferences => Some(15),
-                    Type::Payments => Some(20),
-                    Type::Visits | Type::VisitDeletions => None,
-                };
-                if crashes > 0.0 && !updates.entities.is_empty() && action.is_some() && window.chance(40.0) {
-                    let mut n = 1_000_000 + window.roll(1_000_000_000) as u64;
-                    (0..1 + window.roll(3)).for_each(|_| self.edit_in(of.clone(), action, &mut window, &mut n, now));
-                }
-                let profile = self.profiles.get_mut(of).unwrap();
-                assert!(updates.number.is_some() || updates.entities.is_empty());
-                profile.update(t, updates.entities);
-                let part = profile.parts.get_mut(&t).unwrap();
-                part.number = updates.number.or(part.number);
-                if t == Type::Bookmarks {
-                    profile.name_tabs();
-                    if updates.needs_favorites {
-                        profile.ensure("tangent.favorites", "1");
-                    }
-                    updates.needs_spaces.iter().for_each(|s| { profile.ensure("tangent.space_uuid", s); });
-                }
-                if t == Type::VisitDeletions {
-                    profile.follow_deletions();
-                }
+            }
+            if t == Type::Bookmarks {
+                bridge.folders(engine, of, part.live().map(|(_, m)| m.clone()).collect())?;
+            }
+            break bridge.updates(engine, of, t)?;
+        };
+        risk()?;
+        // The person goes on while that's on its way.
+        let action = match t {
+            Type::Bookmarks => Some(0),
+            Type::Passwords => Some(8),
+            Type::Forms => Some(9),
+            Type::Addresses => Some(10),
+            Type::ExtensionData | Type::Extensions | Type::Words => Some(11),
+            Type::SearchEngines => Some(16),
+            Type::Preferences | Type::ProtectedPreferences => Some(15),
+            Type::Payments => Some(20),
+            Type::Spaces => Some(17),
+            Type::Profiles => Some(19),
+            Type::Visits | Type::VisitDeletions => None,
+        };
+        if let Some(window) = person.filter(|_| !updates.entities.is_empty() && action.is_some())
+            && window.chance(40.0)
+        {
+            let mut n = 1_000_000 + window.roll(1_000_000_000) as u64;
+            for _ in 0..1 + window.roll(3) {
+                let names = self.names();
+                let of = if t.of_all() { names[window.roll(names.len())].0.clone() } else { of.into() };
+                self.edit_in(of, action, window, &mut n, now);
             }
         }
-        if !collected.is_empty() {
+        assert!(updates.number.is_some() || updates.entities.is_empty());
+        if t.of_all() {
+            self.update_places(t, updates.entities);
+            // Moving a space stores what's done until then, so the number comes last.
+            let part = self.profiles.get_mut(of).unwrap().parts.get_mut(&t).unwrap();
+            part.number = updates.number.or(part.number);
+            return Ok(());
+        }
+        let homes: Vec<(String, String)> = self.spaces().into_iter().map(|(id, _, home)| (id, home)).collect();
+        let profile = self.profiles.get_mut(of).unwrap();
+        let part = profile.parts.get_mut(&t).unwrap();
+        part.number = updates.number.or(part.number);
+        profile.update(t, updates.entities);
+        if t == Type::Bookmarks {
+            profile.name_tabs();
+            if updates.needs_favorites {
+                profile.ensure("tangent.favorites", "1");
+            }
+            // Only where the space is. See tangent_saved_tab_bridge.cc, EnsureSyncFolder.
+            let here: Vec<String> = updates.needs_spaces.into_iter().filter(|s| homes.contains(&(s.clone(), of.to_string()))).collect();
+            here.iter().for_each(|s| { profile.ensure("tangent.space_uuid", s); });
+        }
+        if t == Type::VisitDeletions {
+            profile.follow_deletions();
+        }
+        Ok(())
+    }
+
+    fn exchange_plain(&mut self, of: &str, risk: &mut impl FnMut() -> Result<(), Crash>, now: i64) -> Result<(), Crash> {
+        let Browser { engine: Some(engine), bridge, profiles, confirm, old, joining, .. } = &mut *self else { unreachable!() };
+        if bridge.shared(engine, "profile", of)?.is_none() {
+            return Ok(());
+        }
+        let profile = profiles.get_mut(of).unwrap();
+        bridge.offer(engine, of, "passkey", profile.plain.clone().into_iter().collect(), now)?;
+        risk()?;
+        for given in bridge.take(engine, of, "passkey")? {
+            if *old && given.value.as_ref().is_some_and(|v| v["site"] == "s2") {
+                bridge.passed(engine, of, "passkey", &given)?;
+                continue;
+            }
+            let local = given.local.unwrap_or(given.name.clone());
+            match given.value {
+                Some(value) => profile.plain.insert(local.clone(), value),
+                _ => profile.plain.remove(&local),
+            };
+            bridge.taken(engine, of, "passkey", &given.name, &local, None)?;
+            confirm.push((of.into(), "passkey", given.name, local, given.time));
+        }
+        if !bridge.joined(engine, of, "passkey")? {
             // Works once the first sync is finished.
-            self.joining = self.bridge.join(self.engine.as_mut().unwrap(), &collected, now).is_err();
-            risk()?;
-        }
-        Ok(())
-    }
-
-    fn take_profiles(&mut self, risk: &mut impl FnMut() -> Result<(), Crash>) -> Result<(), Crash> {
-        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "profile")? {
-            let local = given.local.clone().unwrap_or(given.name.clone());
-            match &given.value {
-                Some(value) => {
-                    let title = value["title"].as_str().unwrap_or("").to_string();
-                    if let Some(p) = self.names.iter_mut().find(|p| p.0 == local) {
-                        p.1 = title;
-                    } else {
-                        self.add_profile(&local, &title);
-                    }
-                }
-                None => self.drop_profile(&local),
+            if bridge.join(engine, &[of], now).is_err() {
+                joining.push((of.into(), "passkey"));
             }
-            self.bridge.taken(self.engine.as_mut().unwrap(), "", "profile", &given.name, &local, Some(given.time))?;
             risk()?;
         }
-        let order = self.bridge.order(self.engine.as_ref().unwrap(), "profile")?;
-        self.names.sort_by_key(|p| order.iter().position(|o| *o == p.0));
         Ok(())
     }
 
-    /// Its spaces move to the first of the others. If it's the last one, that's a new one.
-    fn drop_profile(&mut self, local: &str) {
-        if !self.profiles.contains_key(local) {
-            return;
+    fn update_places(&mut self, t: Type, entities: Vec<Entity>) {
+        for e in entities {
+            let before = self.profiles[APP].parts[&t].entries.get(&e.hash).cloned().unwrap_or_default();
+            if before.changes > before.sent {
+                continue; // the person has just changed it
+            }
+            let before = before.contents.as_ref().map(place);
+            if e.deleted {
+                let app = self.profiles.get_mut(APP).unwrap();
+                app.leaving.extend(before.map(|(id, value)| ((t, id), value)));
+                app.give(t, e);
+                continue;
+            }
+            let (id, value) = place(&e.contents);
+            let (mut from, mut to) = (None, None);
+            if t == Type::Profiles {
+                self.make_folder(&id);
+            } else {
+                let mut home = value["profile"].as_str().unwrap().to_string();
+                if !self.names().iter().any(|p| p.0 == home) {
+                    let deleted = self.profiles[APP].parts[&Type::Profiles].entries.get(&entry_hash(Type::Profiles, &home)).is_some_and(|e| e.contents.is_none());
+                    assert!(deleted, "a space came before its profile: {id} in {home}, {}", self.trace_of("profile"));
+                    home = self.staying(Type::Profiles).into_iter().chain(self.names().into_iter().map(|p| p.0)).next().unwrap();
+                    to = Some(home.clone()); // the person has just deleted it, and its spaces moved there
+                }
+                if before.is_some_and(|(_, v)| v["profile"] != *home) {
+                    from = Some((self.copy_space(&id, &home), home));
+                }
+            }
+            let app = self.profiles.get_mut(APP).unwrap();
+            app.leaving.remove(&(t, id.clone()));
+            app.give(t, e);
+            if let Some(to) = to {
+                self.put(t, &id, json!({"profile": to}));
+            }
+            if let Some((from, home)) = from {
+                self.moved(&id, &from, &home);
+            }
         }
-        if self.names.len() == 1 {
-            self.new_profile("Personal");
+    }
+
+    /// What another device has deleted goes as soon as nothing is lost with it. If that was the only space, it's put again with what's in it, as a
+    /// new one for the account. If it was the only profile, there's a new one first.
+    fn carry_out(&mut self, mut person: Option<&mut Dice>) {
+        let leaving: Vec<(Type, String)> = self.profiles[APP].leaving.keys().cloned().collect();
+        for (t, id) in leaving {
+            if t == Type::Spaces && self.staying(t).is_empty() {
+                let value = self.profiles.get_mut(APP).unwrap().leaving.remove(&(t, id.clone())).unwrap();
+                self.put(t, &id, value);
+                self.store_app();
+            } else if t == Type::Spaces {
+                // It asks if there are open tabs.
+                if person.as_mut().is_none_or(|dice| dice.chance(70.0)) {
+                    self.drop_space(&id);
+                }
+            } else {
+                let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].entries.values().all(|e| e.changes == e.sent);
+                if Type::ALL.iter().filter(|t| !t.of_all()).all(sent) {
+                    self.drop_profile(&id);
+                    self.bridge.forget_deleted(self.engine.as_ref().unwrap(), &id).unwrap();
+                }
+            }
         }
-        self.running.retain(|r| r.0 != local);
-        self.names.retain(|p| p.0 != local);
-        let moving: Vec<String> = self.spaces.iter().filter(|s| s.2 == local).map(|s| s.0.clone()).collect();
-        for space in moving {
-            let to = self.names[0].0.clone();
+    }
+
+    /// Its spaces move to the first of the others. If nobody keeps any, that's a new one.
+    fn drop_profile(&mut self, id: &str) {
+        let first = self.staying(Type::Profiles).into_iter().find(|p| p != id);
+        let to = first.unwrap_or_else(|| self.new_profile("Personal"));
+        for (space, ..) in self.spaces().into_iter().filter(|s| s.2 == id) {
             self.move_space(&space, &to);
         }
-        self.profiles.remove(local);
-        self.stored.remove(local);
-        self.confirm.retain(|c| c.0 != local);
+        self.connections.retain(|c, _| c.0 != id);
+        self.profiles.remove(id);
+        self.confirm.retain(|c| c.0 != id);
+        self.drop_entry(Type::Profiles, id);
     }
 
-    fn take_spaces(&mut self, risk: &mut impl FnMut() -> Result<(), Crash>) -> Result<(), Crash> {
-        for given in self.bridge.take(self.engine.as_ref().unwrap(), "", "space")? {
-            let local = given.local.clone().unwrap_or(given.name.clone());
-            if let Some(value) = &given.value {
-                let (title, home) = (value["title"].as_str().unwrap_or("").to_string(), value["profile"].as_str().unwrap().to_string());
-                if !self.spaces.iter().any(|s| s.0 == local) {
-                    self.spaces.push((local.clone(), String::new(), home.clone()));
-                }
-                if self.spaces.iter().any(|s| s.0 == local && s.2 != home) {
-                    self.move_space(&local, &home);
-                }
-                self.spaces.iter_mut().find(|s| s.0 == local).unwrap().1 = title;
-            } else {
-                self.drop_space(&local);
-            }
-            self.bridge.taken(self.engine.as_mut().unwrap(), "", "space", &given.name, &local, Some(given.time))?;
-            risk()?;
+    /// The person deleted it, or it goes because another device did.
+    fn drop_entry(&mut self, t: Type, id: &str) {
+        let app = self.profiles.get_mut(APP).unwrap();
+        if app.leaving.remove(&(t, id.into())).is_none() {
+            app.parts.get_mut(&t).unwrap().delete(t, &entry_hash(t, id));
         }
-        let order = self.bridge.order(self.engine.as_ref().unwrap(), "space")?;
-        self.spaces.sort_by_key(|s| order.iter().position(|o| *o == s.0).unwrap_or(order.len()));
-        Ok(())
+        self.stored = self.profiles.clone();
     }
 
-    /// As in Tangent: copy, switch, remove. All of it is stored before anything else happens.
+    /// As in Tangent: copy, switch, remove. The list of spaces is stored between, and each profile's bookmarks whenever it likes. See
+    /// WorkspaceCoordinator::FinishRebind in workspace_coordinator.cc.
     fn move_space(&mut self, space: &str, to: &str) {
-        self.copy_space(space, to);
-        self.finish_moving(space, to);
+        let from = self.copy_space(space, to);
+        self.put(Type::Spaces, space, json!({"profile": to}));
+        self.moved(space, &from, to);
     }
 
-    fn copy_space(&mut self, space: &str, to: &str) {
-        let from = self.spaces.iter().find(|s| s.0 == space).unwrap().2.clone();
-        let source = self.profiles[&from].clone();
+    /// Returns where it was.
+    fn copy_space(&mut self, space: &str, to: &str) -> String {
+        let from = self.spaces().into_iter().find(|s| s.0 == space).unwrap().2;
+        self.drop_folder(space, to); // still there after a crash
+        let Some(source) = self.profiles.get(&from).cloned() else { return from }; // the list of profiles was lost
         let target = self.profiles.get_mut(to).unwrap();
         if let Some(folder) = source.own("tangent.space_uuid", Some(space)) {
             let new = target.ensure("tangent.space_uuid", space);
@@ -840,43 +1014,50 @@ impl Browser {
                 target.marks().put(Type::Bookmarks.hash(id), m);
             }
         }
+        from
     }
 
-    fn finish_moving(&mut self, space: &str, to: &str) {
-        let here = self.spaces.iter_mut().find(|s| s.0 == space).unwrap();
-        let from = std::mem::replace(&mut here.2, to.into());
-        self.drop_folder(space, &from);
-        self.stored = self.profiles.clone();
+    fn moved(&mut self, space: &str, from: &str, to: &str) {
+        self.drop_folder(space, from);
+        self.store_app();
+        let mut dice = Dice(CLOCK.get() as u64 ^ 0x2545_f491_4f6c_dd1d);
+        for of in [from, to] {
+            if let Some(profile) = self.profiles.get(of).filter(|_| dice.chance(50.0)) {
+                self.stored.insert(of.into(), profile.clone());
+            }
+        }
     }
 
     fn drop_folder(&mut self, space: &str, profile: &str) {
-        let profile = self.profiles.get_mut(profile).unwrap();
+        let Some(profile) = self.profiles.get_mut(profile) else { return };
         if let Some(folder) = profile.own("tangent.space_uuid", Some(space)) {
             profile.remove(&folder);
         }
     }
 
     fn drop_space(&mut self, space: &str) {
-        let Some(i) = self.spaces.iter().position(|s| s.0 == space) else { return };
-        let (_, _, profile) = self.spaces.remove(i);
+        let all = self.spaces();
+        let Some((_, _, profile)) = all.iter().find(|s| s.0 == space).cloned() else { return };
+        if all.len() == 1 {
+            self.new_space(&new_id(), "Home", &profile, 0);
+        }
         self.drop_folder(space, &profile);
-        self.stored = self.profiles.clone();
+        self.drop_entry(Type::Spaces, space);
     }
 
     /// The person does something.
     fn edit(&mut self, dice: &mut Dice, n: &mut u64, now: i64) {
-        let of = self.names[dice.roll(self.names.len())].0.clone();
-        self.edit_in(of, None, dice, n, now);
+        let names = self.names();
+        self.edit_in(names[dice.roll(names.len())].0.clone(), None, dice, n, now);
     }
 
     fn edit_in(&mut self, of: String, action: Option<usize>, dice: &mut Dice, n: &mut u64, now: i64) {
         CLOCK.set(now);
         *n += 1;
         let text = format!("{n}");
-        let folders: Vec<String> = self.names.iter().map(|p| p.0.clone()).collect();
-        let device = self.device();
-        let spaces: Vec<String> = self.spaces.iter().filter(|s| s.2 == of).map(|s| s.0.clone()).collect();
-        let any_space = (!self.spaces.is_empty()).then(|| dice.roll(self.spaces.len()));
+        let (folders, device, all_spaces) = (self.names().len(), self.device(), self.spaces());
+        let spaces: Vec<String> = all_spaces.iter().filter(|s| s.2 == of).map(|s| s.0.clone()).collect();
+        let any_space = (!all_spaces.is_empty()).then(|| all_spaces[dice.roll(all_spaces.len())].clone());
         let profile = self.profiles.get_mut(&of).unwrap();
         match action.unwrap_or_else(|| dice.roll(20)) {
             0..8 => {
@@ -1028,67 +1209,78 @@ impl Browser {
             17 => match (dice.roll(4), any_space) {
                 (0, _) | (_, None) => {
                     let id = new_id();
-                    self.spaces.insert(dice.roll(self.spaces.len() + 1), (id.clone(), format!("S{}", dice.roll(3)), of));
                     if Dice(now as u64).chance(50.0) {
                         let folder = profile.ensure("tangent.space_uuid", &id);
                         profile.add(&new_id(), &folder, 0, Some("https://new.example/"), &text);
                         profile.name_tabs();
                     }
+                    self.new_space(&id, &format!("S{}", dice.roll(3)), &of, dice.roll(all_spaces.len() + 1));
                 }
-                (1, Some(i)) => self.spaces[i].1 = text,
-                (2, Some(i)) => {
-                    let space = self.spaces.remove(i);
-                    self.spaces.insert(dice.roll(self.spaces.len() + 1), space);
+                (1, Some((id, ..))) => self.put(Type::Spaces, &id, json!({"title": text})),
+                (2, Some((id, ..))) => {
+                    if self.staying(Type::Spaces).contains(&id) {
+                        self.insert(Type::Spaces, &id, dice.roll(all_spaces.len()));
+                    }
                 }
-                (_, Some(i)) => {
-                    let id = self.spaces[i].0.clone();
+                (_, Some((id, ..))) => {
+                    self.will_delete(Type::Spaces, &id);
                     self.drop_space(&id);
-                    self.removed("space", &id, now);
                 }
             },
             18 => {
-                if let Some((id, _, home)) = any_space.map(|i| self.spaces[i].clone()).filter(|s| s.2 != of) {
-                    self.copy_space(&id, &of);
-                    // Others can look at it halfway.
-                    if dice.chance(50.0) && self.pump(dice, 0.0, now).is_err() {}
-                    if self.profiles.contains_key(&of) {
-                        match self.spaces.iter().find(|s| s.0 == id) {
-                            Some(space) if space.2 == home => self.finish_moving(&id, &of),
-                            Some(space) if space.2 == of => {}
-                            _ => self.drop_folder(&id, &of), // others moved or deleted it meanwhile
-                        }
-                    }
+                if let Some((id, ..)) = any_space.filter(|s| s.2 != of) {
+                    self.move_space(&id, &of);
                 }
             }
             20 => profile.edit_card(dice, &text),
             _ => match dice.roll(4) {
-                0 | 1 if folders.len() < 4 => {
+                0 | 1 if folders < 4 => {
                     self.new_profile(&format!("P{}", dice.roll(3)));
                 }
                 2 => {
+                    self.will_delete(Type::Profiles, &of);
                     self.drop_profile(&of);
-                    self.removed("profile", &of, now);
                 }
-                _ => self.names.iter_mut().find(|p| p.0 == of).unwrap().1 = text,
+                3 if folders > 1 && Dice(now as u64).chance(50.0) => {
+                    if self.staying(Type::Profiles).contains(&of) {
+                        self.insert(Type::Profiles, &of, dice.roll(folders));
+                    }
+                }
+                _ => self.put(Type::Profiles, &of, json!({"title": text})),
             },
         }
     }
 
-    fn removed(&mut self, part: &str, local: &str, now: i64) {
-        self.deleted.extend(self.bridge.shared(self.engine.as_ref().unwrap(), part, local).unwrap());
-        self.bridge.removed(self.engine.as_mut().unwrap(), "", part, local, now).unwrap();
+    /// Until all of them have joined, nothing here knows what was deleted.
+    fn will_delete(&mut self, t: Type, id: &str) {
+        let engine = self.engine.as_ref().unwrap();
+        if self.connections.get(&(APP.into(), t)).is_some_and(|c| c.joined(engine, APP, t.part()).unwrap()) {
+            let name = self.bridge.shared(engine, t.part(), id).unwrap();
+            self.deleted.extend(name.map(|name| ((t, entry_hash(t, id)), name)));
+        }
+    }
+
+    /// Whether something came that a connection hasn't given to its store.
+    fn has_arrived(&self) -> bool {
+        let engine = self.engine.as_ref().unwrap();
+        let plain = |of: &str| Ok(self.bridge.shared(engine, "profile", of)?.map(|of| engine.arrived(&["passkey"], &of)).transpose()?.is_some_and(|all| !all.is_empty()));
+        let arrived = self.connections.iter().map(|((of, t), c)| c.has_arrived(engine, of, *t)).chain(self.names().into_iter().map(|p| plain(&p.0)));
+        arrived.into_iter().any(|a: Result<bool, Error>| a.unwrap_or(true))
     }
 
     fn trace(&self) -> String {
+        self.trace_of(&std::env::var("TRACE").unwrap())
+    }
+
+    fn trace_of(&self, kind: &str) -> String {
         let e = self.engine.as_ref().unwrap();
-        let kind = std::env::var("TRACE").unwrap();
         let mut rows = e.db().prepare("SELECT profile, time, gone, waiting, fresh FROM items WHERE kind = ?").unwrap();
-        let rows: Vec<String> = rows.query_map([&kind], |r| Ok(format!("{}/{}{}{}{}", &r.get::<_, String>(0)?.get(..4).unwrap_or(""), r.get::<_, i64>(1)? % 10_000_000, if r.get(2)? { " gone" } else { "" }, if r.get(3)? { " waiting" } else { "" }, if r.get(4)? { " fresh" } else { "" }))).unwrap().map(Result::unwrap).collect();
-        let parts: Vec<String> = self.profiles.iter().map(|(f, p)| format!("{f}={}: {:?}", self.bridge.shared(e, "profile", f).unwrap().unwrap_or_default().get(..4).unwrap_or(""), p.parts.iter().filter(|(t, _)| t.kinds().contains(&kind.as_str())).map(|(_, p)| (p.number, p.entries.values().map(|e| (e.contents.is_some(), e.changes, e.sent, e.version)).collect::<Vec<_>>())).collect::<Vec<_>>())).collect();
-        let own = if kind == "space" { format!("{:?}", self.spaces) } else if kind == "profile" { format!("{:?}", self.names) } else { format!("{parts:?}") };
-        let records: Vec<String> = e.list_with_deletions(&kind, "").unwrap_or_default().iter().map(|c| format!("{} {}{}", &c.key.name[..4], c.time % 10_000_000, c.value.as_ref().map(|v| format!(" {} {} {}", v["title"], v["order"], v["profile"])).unwrap_or_default())).collect();
+        let rows: Vec<String> = rows.query_map([kind], |r| Ok(format!("{}/{}{}{}{}", &r.get::<_, String>(0)?.get(..4).unwrap_or(""), r.get::<_, i64>(1)? % 10_000_000, if r.get(2)? { " gone" } else { "" }, if r.get(3)? { " waiting" } else { "" }, if r.get(4)? { " fresh" } else { "" }))).unwrap().map(Result::unwrap).collect();
+        let parts: Vec<String> = self.profiles.iter().map(|(f, p)| format!("{f}={}: {:?}", self.bridge.shared(e, "profile", f).unwrap().unwrap_or_default().get(..4).unwrap_or(""), p.parts.iter().filter(|(t, _)| t.kinds().contains(&kind)).map(|(_, p)| (p.number, p.entries.values().map(|e| (e.contents.is_some(), e.changes, e.sent, e.version)).collect::<Vec<_>>())).collect::<Vec<_>>())).collect();
+        let own = if kind == "space" { format!("{:?}", self.spaces()) } else if kind == "profile" { format!("{:?}", self.names()) } else { format!("{parts:?}") };
+        let records: Vec<String> = e.list_with_deletions(kind, "").unwrap_or_default().iter().map(|c| format!("{} {}{}", &c.key.name[..4], c.time % 10_000_000, c.value.as_ref().map(|v| format!(" {} {} {}", v["title"], v["order"], v["profile"])).unwrap_or_default())).collect();
         let mut known = e.db().prepare("SELECT profile, name, called, number, CASE WHEN digest IS NULL THEN 'again' WHEN length(digest) = 1 THEN hex(digest) ELSE '' END FROM app_shown WHERE part = ?").unwrap();
-        let known: Vec<String> = known.query_map([&kind], |r| Ok(format!("{} {}={} {}{}", r.get::<_, String>(0)?, &r.get::<_, String>(1)?.get(..4).unwrap_or(""), &r.get::<_, String>(2)?.get(..4).unwrap_or(""), r.get::<_, i64>(3)?, r.get::<_, String>(4)?))).unwrap().map(Result::unwrap).collect();
+        let known: Vec<String> = known.query_map([kind], |r| Ok(format!("{} {}={} {}{}", r.get::<_, String>(0)?, &r.get::<_, String>(1)?.get(..4).unwrap_or(""), &r.get::<_, String>(2)?.get(..4).unwrap_or(""), r.get::<_, i64>(3)?, r.get::<_, String>(4)?))).unwrap().map(Result::unwrap).collect();
         format!("records {records:?} {rows:?} known {known:?} browser {own}")
     }
 
@@ -1101,11 +1293,17 @@ impl Browser {
         let engine = self.engine.as_ref().unwrap();
         let shared = |part: &str, local: &str| self.bridge.shared(engine, part, local).unwrap().unwrap_or_default();
         let folder = |profile: &Profile, key: &str, text: Option<&str>| profile.own(key, text).map_or(json!([]), |id| list(profile, &id));
+        // Two can still have the same order, after one was lost and joined as a new one. Then each browser sorts by its own IDs.
+        let ordered = |t: Type| {
+            let mut all = self.all(t);
+            all.sort_by_key(|(id, v)| (v["order"].as_str().unwrap().to_string(), shared(t.part(), id)));
+            all.into_iter().map(|(id, v)| (id, v["title"].as_str().unwrap().to_string(), v["profile"].as_str().unwrap_or_default().to_string()))
+        };
         let spaces: Vec<Value> =
-            self.spaces.iter().map(|(id, title, p)| json!([shared("space", id), title, shared("profile", p), folder(&self.profiles[p], "tangent.space_uuid", Some(id))])).collect();
-        let profiles: Vec<Value> = (self.names.iter())
-            .map(|(id, title)| {
-                let p = &self.profiles[id];
+            ordered(Type::Spaces).map(|(id, title, p)| json!([shared("space", &id), title, shared("profile", &p), folder(&self.profiles[&p], "tangent.space_uuid", Some(&id))])).collect();
+        let profiles: Vec<Value> = ordered(Type::Profiles)
+            .map(|(id, title, _)| {
+                let p = &self.profiles[&id];
                 let set = |t: Type, show: &dyn Fn(&Message) -> Value| -> Vec<String> {
                     let mut all: Vec<String> = p.parts.get(&t).into_iter().flat_map(|p| p.live()).map(|(_, m)| show(m).to_string()).collect();
                     all.sort();
@@ -1116,12 +1314,12 @@ impl Browser {
                 settings[0].retain(|s| !s.contains("default_search_provider"));
                 // Whose engine was deleted says nothing any more, and each browser keeps the one it had.
                 let named = || {
-                    let name = engine.get(&Key::new("setting", &shared("profile", id), "default-search"))?.and_then(|c| c.value).unwrap_or_default();
-                    Ok(engine.get(&Key::new("search", &shared("profile", id), name.as_str().unwrap_or_default()))?.is_some_and(|c| !c.deleted))
+                    let name = engine.get(&Key::new("setting", &shared("profile", &id), "default-search"))?.and_then(|c| c.value).unwrap_or_default();
+                    Ok(engine.get(&Key::new("search", &shared("profile", &id), name.as_str().unwrap_or_default()))?.is_some_and(|c| !c.deleted))
                 };
                 let default = p.default_search().filter(|_| named().unwrap_or_else(|why: Error| why == Error::Unreadable));
                 json!({
-                    "id": shared("profile", id), "title": title, "bar": list(p, BAR), "other": list(p, OTHER), "favorites": folder(p, "tangent.favorites", None),
+                    "id": shared("profile", &id), "title": title, "bar": list(p, BAR), "other": list(p, OTHER), "favorites": folder(p, "tangent.favorites", None),
                     "passwords": set(Type::Passwords, &|m| json!([field(m, 6), field(m, 8)])),
                     "forms": set(Type::Forms, &|m| json!([field(m, 2), m.numbers(3).iter().max()])),
                     "addresses": set(Type::Addresses, &|m| json!(field(m, 21))), "cards": set(Type::Payments, &|m| p.card(m)),
@@ -1135,6 +1333,22 @@ impl Browser {
             .collect();
         json!({"spaces": spaces, "profiles": profiles})
     }
+}
+
+/// All of them, wherever they are.
+fn bookmarks(view: &Value) -> Vec<String> {
+    let lists = |v: &Value, what: &[&str]| what.iter().map(|w| v[*w].clone()).collect::<Vec<_>>();
+    let mut open: Vec<Value> = view["profiles"].as_array().unwrap().iter().flat_map(|p| lists(p, &["bar", "other", "favorites"])).collect();
+    open.extend(view["spaces"].as_array().unwrap().iter().map(|s| s[3].clone()));
+    let mut all = Vec::new();
+    while let Some(list) = open.pop() {
+        for item in list.as_array().unwrap() {
+            all.push(json!([item[0], item[1], item[2]]).to_string());
+            open.push(item[3].clone());
+        }
+    }
+    all.sort();
+    all
 }
 
 fn choice() -> Choice {
@@ -1162,8 +1376,10 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
         net.0.borrow_mut().now += 1000;
         let quiet = browsers.iter().filter(|b| b.on).all(|b| {
             let e = b.engine.as_ref().unwrap();
-            let history = b.names.iter().any(|p| b.bridge.wants_visits(e, &p.0).unwrap());
-            !b.joining && !history && e.waiting().unwrap() == 0 && !e.has_arrived().unwrap() && b.profiles.values().all(|p| p.parts.values().all(|p| p.changes().is_empty()))
+            let names = b.names();
+            let history = names.iter().any(|p| b.bridge.wants_visits(e, &p.0).unwrap());
+            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.values().all(|p| p.changes().is_empty());
+            b.joining.is_empty() && !history && e.waiting().unwrap() == 0 && !b.has_arrived() && sent(APP) && names.iter().all(|p| sent(&p.0))
         });
         let after: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();
         if quiet && before == after && round > 2 {
@@ -1175,7 +1391,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
                 let mut rows = e.db().prepare("SELECT kind, profile, time, gone FROM items WHERE fresh OR waiting").unwrap();
                 let rows: Vec<String> = rows.query_map([], |r| Ok(format!("{} {} {} gone={}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?))).unwrap().map(Result::unwrap).collect();
                 let changes: Vec<String> = b.profiles.iter().flat_map(|(f, p)| p.parts.iter().filter(|(_, p)| !p.changes().is_empty()).map(move |(t, p)| format!("{f} {t:?} {}", p.changes().len()))).collect();
-                format!("joining={} {rows:?} {changes:?}", b.joining)
+                format!("joining={:?} {rows:?} {changes:?}", b.joining)
             });
             return Err(format!("they never stop: {}", why.collect::<Vec<_>>().join(" / ")));
         }
@@ -1239,7 +1455,7 @@ fn history(seed: u64) -> Result<(), String> {
     let same = |browsers: &[Browser], what: &str| {
         let view = browsers[0].view();
         let shown = view.to_string();
-        if let Some(back) = browsers.iter().flat_map(|b| &b.deleted).find(|d| shown.contains(*d)) {
+        if let Some(back) = browsers.iter().flat_map(|b| b.deleted.values()).find(|d| shown.contains(*d)) {
             return Err(format!("{back} was deleted and is back"));
         }
         // Each edit has its own text, so one that's there twice is a copy too many.
@@ -1251,7 +1467,7 @@ fn history(seed: u64) -> Result<(), String> {
         }
         // Nobody here deletes an address, so the last one of a profile never goes.
         let (first, engine) = (&browsers[0], browsers[0].engine.as_ref().unwrap());
-        for (local, _) in &first.names {
+        for (local, _) in &first.names() {
             let Some(profile) = first.bridge.shared(engine, "profile", local).unwrap() else { continue };
             let Ok(all) = engine.list_with_deletions("address", &profile) else { continue }; // the next full read brings back what can't be read
             if !all.is_empty() && all.iter().all(|c| c.deleted) {
@@ -1299,6 +1515,36 @@ fn history(seed: u64) -> Result<(), String> {
         }
     }
 
+    // A space moves with everything in it, wherever the browser ends. All browsers could agree on having lost something, so this counts.
+    let mut moves = Dice(seed ^ 0x6a09_e667_f3bc_c908);
+    for _ in 0..3 {
+        net.0.borrow_mut().now += 1000;
+        CLOCK.set(now());
+        let b = moves.roll(browsers.len());
+        let b = &mut browsers[b];
+        let wanted = bookmarks(&b.view());
+        let (id, _, from) = b.spaces()[moves.roll(b.spaces().len())].clone();
+        let others: Vec<String> = b.names().into_iter().map(|p| p.0).filter(|p| *p != from).collect();
+        if others.is_empty() {
+            break;
+        }
+        let to = &others[moves.roll(others.len())];
+        b.move_space(&id, to);
+        for _ in 0..6 {
+            let (of, t) = [(APP, Type::Spaces), (&from[..], Type::Bookmarks), (&to[..], Type::Bookmarks)][moves.roll(3)];
+            let mut risk = || if moves.chance(10.0) { Err(Crash) } else { Ok(()) };
+            if b.exchange(of, t, &mut risk, None, now()).is_err() {
+                b.crash();
+            }
+            b.engine.as_mut().unwrap().sync(&net, &now).ok();
+        }
+        settle(&mut browsers, &net, &mut moves)?;
+        let left = bookmarks(&same(&browsers, "they differ after a space has moved")?);
+        if left != wanted {
+            return Err(format!("a space has moved and lost something: {wanted:?} and {left:?}"));
+        }
+    }
+
     // Files that come up empty are no deletions. All of it comes back.
     for _ in 0..3 {
         let i = dice.roll(browsers.len());
@@ -1331,7 +1577,8 @@ fn history(seed: u64) -> Result<(), String> {
         browsers[i].edit(&mut dice, &mut n, now());
         browsers[i].pump(&mut dice, 0.0, now()).ok();
         browsers[i].spoil("waiting AND NOT gone AND kind NOT LIKE 'visit%'", &mut dice);
-        settle(&mut browsers, &net, &mut dice)?;
+        // If that was the only profile, the deletion of the one before waits until this one is offered again at the next start.
+        settle(&mut browsers, &net, &mut dice).ok();
         browsers[i].store();
         browsers[i].crash();
         settle(&mut browsers, &net, &mut dice)?;
@@ -1377,9 +1624,9 @@ fn new_things_survive_an_unreadable_record() {
     settle(&mut browsers, &net, &mut dice).unwrap();
 
     let b = &mut browsers[0];
-    let first = b.names[0].0.clone();
+    let first = b.names()[0].0.clone();
     let work = b.new_profile("Work");
-    b.spaces.push((new_id(), "Office".into(), work.clone()));
+    b.new_space(&new_id(), "Office", &work, 1);
     for (of, title) in [(&first, "mine"), (&work, "ours")] {
         let profile = b.profiles.get_mut(of).unwrap();
         let folder = new_id();
@@ -1398,18 +1645,24 @@ fn new_things_survive_an_unreadable_record() {
     b.store();
     let wanted = b.view();
     let e = b.engine.as_ref().unwrap();
-    let kinds: BTreeSet<String> = e.db().prepare("SELECT kind FROM items WHERE waiting").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let kinds: BTreeSet<String> = e.db().prepare("SELECT kind FROM items WHERE waiting OR time <= 0").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
     assert_eq!(kinds, ["item", "password", "profile", "setting", "space"].map(String::from).into(), "all of it waits");
-    e.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE waiting", []).unwrap();
+    e.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE waiting OR time <= 0", []).unwrap();
     assert!(e.get(&Key::new("profile", "", &work)).is_err());
 
     settle(&mut browsers, &net, &mut dice).unwrap();
-    assert_eq!(difference(&wanted, &browsers[0].view(), String::new()), None, "nothing changed here");
+    let unnamed = |mut view: Value| {
+        view["profiles"].as_array_mut().unwrap().iter_mut().for_each(|p| p["id"] = json!(null));
+        view["spaces"].as_array_mut().unwrap().iter_mut().for_each(|s| (s[0], s[2]) = (json!(null), json!(null)));
+        view
+    };
+    let wanted = unnamed(wanted); // joining again names them by their titles
+    assert_eq!(difference(&wanted, &unnamed(browsers[0].view()), String::new()), None, "nothing changed here");
     browsers[0].store();
     browsers[0].crash();
     settle(&mut browsers, &net, &mut dice).unwrap();
-    assert_eq!(difference(&wanted, &browsers[0].view(), String::new()), None, "nothing changed here after a new start");
-    assert_eq!(difference(&wanted, &browsers[1].view(), String::new()), None, "and the other one has it");
+    assert_eq!(difference(&wanted, &unnamed(browsers[0].view()), String::new()), None, "nothing changed here after a new start");
+    assert_eq!(difference(&wanted, &unnamed(browsers[1].view()), String::new()), None, "and the other one has it");
 }
 
 #[test]
@@ -1443,3 +1696,6 @@ fn browsers_agree() {
 
 #[path = "browsers/recorded.rs"]
 mod recorded;
+
+#[path = "browsers/places.rs"]
+mod places;

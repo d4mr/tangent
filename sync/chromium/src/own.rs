@@ -7,6 +7,8 @@
 //! - `extension-sites` and the extension's ID: the sites where it may always run, if it has to wait for a click on all others
 //! - `visits-deleted` and a random ID
 //! - `card` or `iban` and its ID. Which address goes with a card is an ID too, see bridge.rs
+//! - `space` or `profile` and its ID. A space names its profile by ID. What an entry doesn't mention stays as it is in the account, and `null`
+//!   removes it
 //!
 //! The browser says what it has and takes what it's given. What both mean in the account is decided here.
 
@@ -71,6 +73,7 @@ pub fn to_record(name: &str, value: &Value) -> Option<(String, Value)> {
         "extension-sites" => (rest.to_string(), sites(rest, value)?),
         "visits-deleted" => (rest.to_string(), deletion(value)?),
         "card" | "iban" => (rest.to_string(), payment(kind, rest, value)?),
+        "space" | "profile" => (rest.to_string(), place(kind, value)?),
         _ => return None,
     };
     Some((format!("{kind}\n{rest}"), value))
@@ -89,9 +92,14 @@ pub fn to_entry(name: &str, value: &Value) -> Option<(String, Value)> {
         }
         "extension-sites" => sites(rest, value)?,
         "visits-deleted" => deletion(value)?,
-        "card" | "iban" => {
-            let mut value = payment(kind, rest, value)?;
-            value.as_object_mut()?.retain(|_, v| !v.is_null());
+        "card" | "iban" | "space" | "profile" => {
+            let here = matches!(kind, "space" | "profile");
+            let mut value = if here { place(kind, value)? } else { payment(kind, rest, value)? };
+            let fields = value.as_object_mut()?;
+            fields.retain(|_, v| !v.is_null());
+            if here {
+                fields.entry("title").or_insert(json!(""));
+            }
             value
         }
         _ => return None,
@@ -210,6 +218,44 @@ fn payment(kind: &str, name: &str, value: &Value) -> Option<Value> {
     (!all[fields[0]].is_null()).then_some(Value::Object(all))
 }
 
+/// A space or a profile. An empty text is the same as none, except that a title can be empty.
+fn place(kind: &str, value: &Value) -> Option<Value> {
+    const LONGEST: usize = 1024; // as in workspace_state.h
+    let fields: &[&str] = if kind == "space" { &["profile", "title", "icon", "theme", "order"] } else { &["title", "icon", "color", "order"] };
+    let (value, mut all) = (value.as_object()?, Map::new());
+    for field in fields {
+        let Some(said) = value.get(*field) else { continue };
+        let fits = match *field {
+            "theme" => is_theme(said),
+            "color" => is_color(said),
+            "order" => said.as_str().is_some_and(|o| !o.ends_with('0') && o.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))),
+            _ if said.is_null() || said.as_str().is_some_and(|t| t.len() <= LONGEST) => true,
+            _ => return None,
+        };
+        if *field == "title" {
+            all.insert((*field).into(), json!(said.as_str().unwrap_or("")));
+        } else if said.is_null() || said == "" {
+            all.insert((*field).into(), Value::Null);
+        } else if fits {
+            all.insert((*field).into(), said.clone());
+        } // It can do without a theme, a color or an order.
+    }
+    (kind == "profile" || all.get("profile").is_some_and(Value::is_string)).then_some(Value::Object(all))
+}
+
+fn is_color(value: &Value) -> bool {
+    let digits = value.as_str().and_then(|c| c.strip_prefix('#'));
+    digits.is_some_and(|d| d.len() == 6 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+fn is_theme(theme: &Value) -> bool {
+    let percent = |field: &str| theme[field].as_u64().is_some_and(|n| n <= 100);
+    theme["colors"].as_array().is_some_and(|all| all.len() <= 3 && all.iter().all(is_color))
+        && matches!(theme["appearance"].as_str(), Some("light" | "dark"))
+        && percent("grain")
+        && percent("translucency")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +345,38 @@ mod tests {
         ] {
             assert_eq!(to_record(&name, &value), None, "{name} {value}");
             assert_eq!(to_entry(&name, &value), None, "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn spaces_and_profiles() {
+        let theme = json!({"colors": ["#010abc"], "grain": 15, "appearance": "dark", "translucency": 40});
+        let space = json!({"profile": "p", "title": "Home", "icon": "🌱", "theme": theme, "order": "8"});
+        assert_eq!(to_record("space\ns", &space), Some(("space\ns".into(), space.clone())));
+        assert_eq!(to_entry("space\ns", &space), Some(("space\ns".into(), space)));
+        let profile = json!({"title": "Work", "icon": "📚", "color": "#010abc", "order": "48"});
+        assert_eq!(to_record("profile\np", &profile), Some(("profile\np".into(), profile.clone())));
+        // What isn't mentioned stays as it is. Nothing is something to remove.
+        assert_eq!(to_record("profile\np", &json!({"title": "Work", "icon": "", "theme": theme})).unwrap().1, json!({"title": "Work", "icon": null}));
+        assert_eq!(to_entry("profile\np", &json!({"title": "Work", "icon": null})).unwrap().1, json!({"title": "Work"}));
+        // A name can be empty.
+        let nameless = json!({"profile": "p", "title": ""});
+        assert_eq!((to_record("space\ns", &nameless), to_entry("space\ns", &nameless)), (Some(("space\ns".into(), nameless.clone())), Some(("space\ns".into(), nameless.clone()))));
+        assert_eq!(to_entry("space\ns", &json!({"profile": "p"})).unwrap().1, nameless);
+        // Both can do without what this version can't use.
+        for (field, bad) in [
+            ("order", json!("80")), ("order", json!("x")), ("order", json!(5)), ("theme", json!("dark")), ("theme", json!({"colors": []})),
+            ("theme", json!({"colors": ["red"], "grain": 15, "appearance": "dark", "translucency": 40})),
+            ("theme", json!({"colors": [], "grain": 101, "appearance": "dark", "translucency": 40})),
+        ] {
+            assert_eq!(to_entry("space\ns", &json!({"profile": "p", "title": "Home", field: bad})).unwrap().1, json!({"profile": "p", "title": "Home"}), "{field} {bad}");
+        }
+        assert_eq!(to_entry("profile\np", &json!({"title": "Work", "color": "#01ABCD"})).unwrap().1, json!({"title": "Work"}));
+        for (name, bad) in [
+            ("space\ns", json!({"title": "Home"})), ("space\ns", json!({"profile": null, "title": "Home"})), ("space\ns", json!({"profile": "", "title": "Home"})), ("profile\np", json!("Work")), ("profile\np", json!({"title": "long".repeat(300)})), ("profile\np", json!({"title": "Work", "icon": 5})),
+        ] {
+            assert_eq!(to_record(name, &bad), None, "{name} {bad}");
+            assert_eq!(to_entry(name, &bad), None, "{name} {bad}");
         }
     }
 

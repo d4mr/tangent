@@ -34,12 +34,15 @@ pub enum Type {
     ProtectedPreferences = 2,
     /// Cards and IBANs.
     Payments = 3,
+    /// These two belong to the whole browser, so their profile is `""`.
+    Spaces = 4,
+    Profiles = 5,
 }
 
 impl Type {
-    pub const ALL: [Type; 13] = [
+    pub const ALL: [Type; 15] = [
         Type::Bookmarks, Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Extensions, Type::Words, Type::SearchEngines,
-        Type::Visits, Type::VisitDeletions, Type::Preferences, Type::ProtectedPreferences, Type::Payments,
+        Type::Visits, Type::VisitDeletions, Type::Preferences, Type::ProtectedPreferences, Type::Payments, Type::Spaces, Type::Profiles,
     ];
 
     pub fn from_number(number: u32) -> Option<Type> {
@@ -48,7 +51,12 @@ impl Type {
 
     /// Whether the bridge for it is our own. Those all use Chromium's type for preferences, see own.rs.
     pub fn own(self) -> bool {
-        matches!(self, Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments)
+        matches!(self, Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles)
+    }
+
+    /// Whether it belongs to the whole browser and not to one profile.
+    pub fn of_all(self) -> bool {
+        matches!(self, Type::Spaces | Type::Profiles)
     }
 
     pub fn field(self) -> u32 {
@@ -81,6 +89,8 @@ impl Type {
             Type::Preferences => &["setting", "site-setting", "permission"],
             Type::ProtectedPreferences => &["setting", "permission", "extension-sites"],
             Type::Payments => &["card", "iban"],
+            Type::Spaces => &["space"],
+            Type::Profiles => &["profile"],
         }
     }
 
@@ -93,9 +103,9 @@ impl Type {
         }
     }
 
-    /// The record. In a store of our own, names start with the kind.
+    /// The record. In a store with several kinds, names start with the kind.
     pub fn key(self, profile: &str, name: &str) -> Key {
-        match name.split_once('\n').filter(|_| self.own()) {
+        match name.split_once('\n').filter(|_| self.kinds().len() > 1) {
             Some((kind, name)) => Key::new(kind, profile, name),
             None => Key::new(self.kinds()[0], profile, name),
         }
@@ -103,7 +113,13 @@ impl Type {
 
     /// The opposite.
     pub fn name(self, key: &Key) -> String {
-        if self.own() { format!("{}\n{}", key.kind, key.name) } else { key.name.clone() }
+        if self.kinds().len() > 1 { format!("{}\n{}", key.kind, key.name) } else { key.name.clone() }
+    }
+
+    /// In a store of our own, a record's name with its kind.
+    fn full_name(self, name: &str) -> String {
+        let key = self.key("", name);
+        format!("{}\n{}", key.kind, key.name)
     }
 
     /// A record's value as fields.
@@ -131,7 +147,8 @@ impl Type {
             Type::Addresses => &ADDRESSES,
             Type::Extensions => &EXTENSIONS,
             Type::SearchEngines => &SEARCH_ENGINES,
-            Type::ExtensionData | Type::Words | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => &NOTHING,
+            Type::ExtensionData | Type::Words => &NOTHING,
+            Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles => &NOTHING,
             Type::Visits => &VISITS,
         }
     }
@@ -199,7 +216,7 @@ const REST: &str = "x-chromium";
 /// A record's value for Chromium's fields. Those that aren't there are `null`, so that an edit removes them.
 pub fn read(t: Type, m: &Message) -> Value {
     if t.own() {
-        return entry(m).map(|(name, value)| own::fields(t.key("", &name).kind.as_str(), value)).unwrap_or_default();
+        return entry(m).map(|(key, value)| own::fields(&key.kind, value)).unwrap_or_default();
     }
     if t == Type::Words {
         return own::fields("word", json!(true));
@@ -272,7 +289,7 @@ pub fn read(t: Type, m: &Message) -> Value {
             }
         }
         Type::Bookmarks | Type::Addresses | Type::SearchEngines => {}
-        Type::Words | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => unreachable!("read above"),
+        Type::Words | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles => unreachable!("read above"),
     }
     value.insert(REST.into(), Value::Null);
     if !rest.is_empty() {
@@ -395,8 +412,8 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             }
         }
         Type::Bookmarks => {}
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => {
-            let (name, value) = own::to_entry(name, &own::value(&t.key("", name).kind, value.clone()))?;
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles => {
+            let (name, value) = own::to_entry(&t.full_name(name), &own::value(&t.key("", name).kind, value.clone()))?;
             m.set(1, name.as_str());
             m.set(2, value.to_string().as_str());
         }
@@ -405,8 +422,10 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
 }
 
 /// The record's kind, name and value.
-fn entry(m: &Message) -> Option<(String, Value)> {
-    own::to_record(m.text(1)?, &serde_json::from_str(m.text(2)?).ok()?)
+fn entry(m: &Message) -> Option<(Key, Value)> {
+    let (name, value) = own::to_record(m.text(1)?, &serde_json::from_str(m.text(2)?).ok()?)?;
+    let (kind, name) = name.split_once('\n')?;
+    Some((Key::new(kind, "", name), value))
 }
 
 /// What a record says once everything is left out that changes by mere use. Two with the same core need no edit.
@@ -440,7 +459,7 @@ pub fn name(t: Type, m: &Message, device: &str) -> Option<String> {
         Type::SearchEngines => parts(&[18]),
         // Always the same for one visit, because Chromium can report it several times.
         Type::Visits => Some(id_from(&["visit", device, &m.number(1)?.to_string()])),
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => entry(m).map(|(name, _)| name).filter(|n| t.kinds().contains(&t.key("", n).kind.as_str())),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles => entry(m).filter(|(key, _)| t.kinds().contains(&key.kind.as_str())).map(|(key, _)| t.name(&key)),
     }
 }
 
@@ -456,7 +475,7 @@ pub fn tag(t: Type, name: &str, m: &Message) -> String {
         Type::Forms => ["autofill_entry".into(), escape(part(0)), escape(part(1))].join("|"),
         Type::ExtensionData => format!("{}/{}", part(0), part(1)),
         Type::Visits => m.number(1).unwrap_or(0).to_string(),
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => own::entry_name(name).unwrap_or_default(),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments | Type::Spaces | Type::Profiles => own::entry_name(&t.full_name(name)).unwrap_or_default(),
         Type::Bookmarks | Type::Addresses | Type::Extensions | Type::Words | Type::SearchEngines => name.into(),
     }
 }
@@ -513,6 +532,11 @@ fn mark(engine: &Engine, name: &str, value: &Value) -> [u8; MARK] {
     mark[..NAME].copy_from_slice(&digest(&json!(name))[..NAME]);
     mark[NAME..].copy_from_slice(&engine.digest(&["mark", &STANDARD_NO_PAD.encode(digest(value))])[..MARK - NAME]);
     mark
+}
+
+/// Whether a field said this.
+pub fn says(engine: &Engine, marks: &[u8], field: &str, value: &Value) -> bool {
+    marks.as_chunks::<MARK>().0.contains(&mark(engine, field, value))
 }
 
 /// The fields of `new` that say something else in its `core` than in the marks from before. The others may be outdated here.

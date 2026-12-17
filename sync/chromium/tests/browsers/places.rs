@@ -1,0 +1,360 @@
+//! Two browsers, and what happens to a space or profile that one of them deletes, moves or gets too early.
+use super::*;
+
+struct Two {
+    browsers: Vec<Browser>,
+    net: Net,
+    dice: Dice,
+}
+
+impl Two {
+    /// Both have a profile with one space in it, and haven't synced yet.
+    fn apart() -> Two {
+        RANDOM.set(Dice(1));
+        let (account, master) = (Bytes(random()), Master::from_bytes(1, random()));
+        let session = || Session { account, device: Device { id: Bytes(random()), ..Device::new("test") }, master: master.clone(), old: Vec::new() };
+        let browsers = (0..2).map(|_| Browser { on: true, ..Browser::new(session()) }).collect();
+        let two = Two { browsers, net: Net::new(1, 1), dice: Dice(1) };
+        two.net.0.borrow_mut().faults = false;
+        two
+    }
+
+    /// Those two are one in the account.
+    fn new() -> Two {
+        let mut two = Two::apart();
+        two.settle();
+        two
+    }
+
+    fn now(&self) -> i64 {
+        self.net.0.borrow().now
+    }
+
+    /// Something happens in one browser. The other one doesn't know yet.
+    fn act(&mut self, i: usize, act: impl FnOnce(&mut Browser)) {
+        self.net.0.borrow_mut().now += 1000;
+        CLOCK.set(self.now());
+        act(&mut self.browsers[i]);
+    }
+
+    fn settle(&mut self) -> Value {
+        settle(&mut self.browsers, &self.net, &mut self.dice).unwrap();
+        let [a, b] = [0, 1].map(|i| self.browsers[i].view());
+        assert_eq!(difference(&a, &b, String::new()), None);
+        a
+    }
+
+    fn sync(&mut self, i: usize) {
+        let now = self.now();
+        memory::sync(self.browsers[i].engine.as_mut().unwrap(), &self.net, &|| now).unwrap();
+    }
+
+    /// One store's round.
+    fn round(&mut self, i: usize, t: Type) {
+        self.round_of(i, APP, t);
+    }
+
+    fn round_of(&mut self, i: usize, of: &str, t: Type) {
+        let now = self.now();
+        assert!(self.browsers[i].exchange(of, t, &mut || Ok(()), None, now).is_ok());
+    }
+
+    /// The ID in that browser.
+    fn id(&self, i: usize, t: Type, title: &str) -> String {
+        let all = self.browsers[i].all(t);
+        all.iter().find(|(_, v)| v["title"] == title).unwrap_or_else(|| panic!("no {title} in {all:?}")).0.clone()
+    }
+
+    fn link(&mut self, i: usize, profile: &str, space: Option<&str>, title: &str) {
+        self.act(i, |b| {
+            let profile = b.profiles.get_mut(profile).unwrap();
+            let folder = space.map_or(BAR.into(), |s| profile.ensure("tangent.space_uuid", s));
+            profile.add(&new_id(), &folder, 99, Some("https://a.example/"), title);
+            profile.name_tabs();
+        });
+    }
+
+    /// With a second profile and a space in it, which has a link, as everything else has.
+    fn with_work() -> Two {
+        let mut two = Two::new();
+        two.act(0, |b| {
+            let work = b.new_profile("Work");
+            b.new_space(&new_id(), "Office", &work, 1);
+        });
+        let [personal, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+        let [home, office] = ["Home", "Office"].map(|s| two.id(0, Type::Spaces, s));
+        two.link(0, &personal, None, "personal bar");
+        two.link(0, &work, None, "work bar");
+        two.link(0, &personal, Some(&home), "at home");
+        two.link(0, &work, Some(&office), "in the office");
+        two.settle();
+        two
+    }
+}
+
+fn titles(view: &Value, what: &str) -> Vec<String> {
+    let title = |v: &Value| if what == "spaces" { v[1].clone() } else { v["title"].clone() };
+    view[what].as_array().unwrap().iter().map(|v| title(v).as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn an_edit_brings_nothing_deleted_back() {
+    for (t, title, what) in [(Type::Spaces, "Office", "spaces"), (Type::Profiles, "Work", "profiles")] {
+        // The edit is made before the deletion arrives, while it's on its way to the store, or when the store has it but waits with it.
+        for moment in 0..3 {
+            let mut two = Two::with_work();
+            let here = two.id(1, t, title);
+            let there = two.id(0, t, title);
+            two.act(0, |b| if t == Type::Spaces { b.drop_space(&there) } else { b.drop_profile(&there) });
+            let edit = |b: &mut Browser| b.put(t, &here, json!({"title": "edited"}));
+            if moment == 0 {
+                two.act(1, edit);
+                two.round(1, t);
+            } else {
+                two.round(0, t);
+                two.sync(0);
+                two.sync(1);
+                let b = &mut two.browsers[1];
+                let bridge = b.connections.get_mut(&(APP.into(), t)).unwrap();
+                let given = bridge.updates(b.engine.as_mut().unwrap(), APP, t).unwrap();
+                assert!(given.entities.iter().any(|e| e.deleted), "{what} {moment}");
+                if moment == 1 {
+                    two.act(1, edit);
+                    two.browsers[1].update_places(t, given.entities);
+                } else {
+                    two.browsers[1].update_places(t, given.entities);
+                    two.act(1, edit);
+                }
+            }
+            let view = two.settle();
+            assert_eq!(titles(&view, what).len(), 1, "{what} {moment}: {view}");
+            let lost = two.browsers[1].engine.as_ref().unwrap().lost_edits().unwrap();
+            assert_eq!(lost.iter().any(|c| c.value.as_ref().unwrap()["title"] == "edited"), moment < 2, "{what} {moment}: {lost:?}");
+        }
+    }
+}
+
+#[test]
+fn a_deleted_profile_leaves_its_spaces() {
+    let mut two = Two::with_work();
+    let work = two.id(0, Type::Profiles, "Work");
+    two.act(0, |b| b.drop_profile(&work));
+    let view = two.settle();
+    assert_eq!((titles(&view, "profiles"), titles(&view, "spaces")), (vec!["Personal".into()], vec!["Home".into(), "Office".into()]));
+    let text = view.to_string();
+    assert!(text.contains("in the office") && !text.contains("work bar"), "{text}");
+    for b in &two.browsers {
+        let rows = |table: &str| b.engine.as_ref().unwrap().db().query_row(&format!("SELECT count(DISTINCT profile) FROM {table} WHERE profile <> ''"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(["app_shown", "app_joined", "app_bases", "app_told"].map(rows), [1; 4], "nothing about the deleted one stays");
+    }
+}
+
+/// Each deletes the one that the other keeps.
+#[test]
+fn there_is_always_a_profile_and_a_space() {
+    let mut two = Two::with_work();
+    let (personal, work) = (two.id(0, Type::Profiles, "Personal"), two.id(1, Type::Profiles, "Work"));
+    two.act(0, |b| b.drop_profile(&personal));
+    two.act(1, |b| b.drop_profile(&work));
+    let view = two.settle();
+    assert!(titles(&view, "profiles").iter().all(|p| p == "Personal"), "only new ones are left: {view}");
+    assert_eq!(titles(&view, "spaces"), ["Home", "Office"], "no space goes with its profile");
+    let text = view.to_string();
+    assert!(["at home", "in the office"].iter().all(|t| text.contains(t)) && !text.contains(" bar"), "{text}");
+
+    let mut two = Two::with_work();
+    let (home, office) = (two.id(0, Type::Spaces, "Home"), two.id(1, Type::Spaces, "Office"));
+    two.act(0, |b| b.drop_space(&home));
+    two.act(1, |b| b.drop_space(&office));
+    let view = two.settle();
+    let mut left = titles(&view, "spaces");
+    left.sort();
+    assert_eq!(left, ["Home", "Office"], "each browser puts its last one again, as a new one");
+}
+
+/// Each store has a connection of its own, and any can be first.
+#[test]
+fn a_space_comes_after_its_profile() {
+    for crash in [false, true] {
+        let mut two = Two::new();
+        two.act(0, |b| {
+            let work = b.new_profile("Work");
+            b.new_space(&new_id(), "Office", &work, 1);
+        });
+        two.round(0, Type::Profiles);
+        two.round(0, Type::Spaces);
+        two.sync(0);
+        two.sync(1);
+        let spaces = |two: &Two| two.browsers[1].spaces().len();
+        if crash {
+            // The browser ends before it has stored the profile. The sync database says that it was given.
+            two.round(1, Type::Profiles);
+            two.browsers[1].crash();
+            assert_eq!(two.browsers[1].names().len(), 1);
+        }
+        two.round(1, Type::Spaces);
+        assert_eq!(spaces(&two), 1, "its profile isn't here yet");
+        two.round(1, Type::Profiles);
+        two.round(1, Type::Spaces);
+        assert_eq!(spaces(&two), 2);
+        two.settle();
+    }
+}
+
+/// Without its sync database a browser finds its own again by title. If two have the same one, their order says which is which.
+#[test]
+fn two_with_one_title_are_told_apart() {
+    let mut two = Two::with_work();
+    for (t, title) in [(Type::Profiles, "Work"), (Type::Spaces, "Office")] {
+        let id = two.id(0, t, title);
+        two.act(0, |b| b.put(t, &id, json!({"title": if t == Type::Profiles { "Personal" } else { "Home" }})));
+    }
+    let names = two.browsers[0].names().into_iter().map(|p| p.0).collect::<Vec<_>>();
+    two.act(0, |b| {
+        b.insert(Type::Profiles, &names[1], 0);
+        let space = b.spaces()[1].0.clone();
+        b.insert(Type::Spaces, &space, 0);
+    });
+    let before = two.settle();
+    for i in [0, 1] {
+        two.browsers[i].replace_database(Connection::open_in_memory().unwrap());
+        let after = two.settle();
+        assert_eq!(difference(&before, &after, String::new()), None, "{i}");
+    }
+}
+
+#[test]
+fn two_browsers_can_put_one_in_the_same_place() {
+    let mut two = Two::with_work();
+    for i in [0, 1] {
+        let of = two.id(i, Type::Profiles, "Work");
+        two.act(i, |b| b.new_space(&new_id(), &format!("new {i}"), &of, 1));
+    }
+    two.settle();
+    let shown = [0, 1].map(|i| two.browsers[i].spaces().into_iter().map(|s| s.1).collect::<Vec<_>>());
+    assert_eq!(shown[0], shown[1]);
+    assert_eq!((&shown[0][0][..], &shown[0][3][..]), ("Home", "Office"));
+}
+
+/// Both had the same bookmark before they joined, so one has it under an ID that isn't the account's. In its other profiles it would have the
+/// account's. So if its space goes to one of them and comes back at once, it's there under both.
+#[test]
+fn what_is_there_twice_is_one() {
+    for deleted in [false, true] {
+        let mut two = Two::apart();
+        for i in [0, 1] {
+            two.act(i, |b| {
+                let (space, _, profile) = b.spaces()[0].clone();
+                let profile = b.profiles.get_mut(&profile).unwrap();
+                let folder = profile.ensure("tangent.space_uuid", &space);
+                profile.add(&new_id(), &folder, 99, Some("https://a.example/"), "the same");
+                profile.name_tabs();
+            });
+        }
+        two.settle();
+        let name = two.browsers[0].engine.as_ref().unwrap().list("item", "").unwrap()[0].key.name.clone();
+        let ids = |b: &Browser| b.profiles[&b.names()[0].0].parts[&Type::Bookmarks].live().filter(|(_, m)| field(m, 11) == "the same").map(|(_, m)| field(m, 10)).collect::<Vec<_>>();
+        let i = two.browsers.iter().position(|b| ids(b) != [name.clone()]).unwrap();
+        let old = ids(&two.browsers[i]).remove(0);
+        two.act(i, |b| {
+            let profile = b.names()[0].0.clone();
+            let profile = b.profiles.get_mut(&profile).unwrap();
+            let mut copy = profile.mark(&old).unwrap().clone();
+            copy.set(10, name.as_str());
+            profile.marks().put(Type::Bookmarks.hash(&name), copy);
+        });
+        if deleted {
+            two.act(i, |b| {
+                let profile = b.names()[0].0.clone();
+                b.profiles.get_mut(&profile).unwrap().remove(&old);
+            });
+        }
+        let view = two.settle();
+        assert_eq!(view.to_string().matches("the same").count(), 1, "{deleted}: {view}");
+    }
+}
+
+/// The list of spaces and the bookmarks of both profiles have connections of their own. The browser lets the list go first. Even if it didn't, nothing
+/// may be lost, wherever it ends.
+#[test]
+fn a_space_moves_with_everything_in_any_order() {
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for crash in 0..3 {
+            let mut two = Two::with_work();
+            let [personal, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+            let office = two.id(0, Type::Spaces, "Office");
+            two.act(0, |b| drop(b.copy_space(&office, &personal)));
+            two.act(0, |b| b.put(Type::Spaces, &office, json!({"profile": personal})));
+            two.act(0, |b| b.drop_folder(&office, &work));
+            two.browsers[0].store();
+            for (n, i) in order.into_iter().enumerate() {
+                let (of, t) = [(APP, Type::Spaces), (&work[..], Type::Bookmarks), (&personal[..], Type::Bookmarks)][i];
+                two.round_of(0, of, t);
+                if n + 1 == crash {
+                    two.sync(0);
+                    two.sync(1);
+                    two.browsers[0].crash();
+                }
+            }
+            let view = two.settle();
+            assert_eq!(view.to_string().matches("in the office").count(), 1, "{order:?} {crash}: {view}");
+        }
+    }
+}
+
+/// The browser moves the folder with its live tabs, and refuses if the other profile has one for that space already.
+#[test]
+fn bookmarks_wait_for_a_space_that_moves() {
+    for crash in [false, true] {
+        let mut two = Two::with_work();
+        let homes = |two: &Two, i: usize| ["Personal", "Work"].map(|p| two.id(i, Type::Profiles, p));
+        let ([to, from], office) = (homes(&two, 0), two.id(0, Type::Spaces, "Office"));
+        two.act(0, |b| b.move_space(&office, &to));
+        two.link(0, &to, Some(&office), "added there");
+        for (of, t) in [(APP, Type::Spaces), (&from, Type::Bookmarks), (&to, Type::Bookmarks)] {
+            two.round_of(0, of, t);
+        }
+        two.sync(0);
+        two.sync(1);
+
+        let homes = homes(&two, 1);
+        let marks = |two: &Two| homes.each_ref().map(|of| two.browsers[1].profiles[of].parts[&Type::Bookmarks].live().map(|(_, m)| field(m, 11)).collect::<BTreeSet<_>>());
+        let wakes = |two: &Two| homes.each_ref().map(|of| two.browsers[1].connections[&(of.clone(), Type::Bookmarks)].spaces_changed(two.browsers[1].engine.as_ref().unwrap(), of).unwrap());
+        let before = marks(&two);
+        let bookmarks = |two: &mut Two| homes.iter().for_each(|of| two.round_of(1, of, Type::Bookmarks));
+        bookmarks(&mut two);
+        assert_eq!((marks(&two), wakes(&two)), (before.clone(), [false; 2]));
+        if crash {
+            // The browser ends before it has stored the move. The sync database says that it was given.
+            let stored = two.browsers[1].profiles.clone();
+            two.round(1, Type::Spaces);
+            two.browsers[1].stored = stored;
+            two.browsers[1].crash();
+            bookmarks(&mut two);
+            assert_eq!(marks(&two), before);
+            two.round(1, Type::Profiles);
+        }
+        two.round(1, Type::Spaces);
+        let has = |two: &Two, what: &str| marks(two).map(|all| all.contains(what));
+        assert_eq!(has(&two, "in the office"), [true, false], "the browser moves them itself");
+        if !crash {
+            assert_eq!(wakes(&two), [true; 2]);
+        }
+        bookmarks(&mut two);
+        assert_eq!((has(&two, "added there"), wakes(&two)), ([true, false], [false; 2]));
+        two.settle();
+    }
+}
+
+/// What's in a space says which profile it was made in. That doesn't count, so it goes with the space.
+#[test]
+fn a_space_that_has_moved_is_deleted_with_everything() {
+    let mut two = Two::with_work();
+    let (personal, office) = (two.id(0, Type::Profiles, "Personal"), two.id(0, Type::Spaces, "Office"));
+    two.act(0, |b| b.move_space(&office, &personal));
+    two.settle();
+    let office = two.id(1, Type::Spaces, "Office");
+    two.act(1, |b| b.drop_space(&office));
+    let view = two.settle();
+    assert_eq!((titles(&view, "spaces"), view.to_string().contains("in the office")), (vec!["Home".into()], false), "{view}");
+}

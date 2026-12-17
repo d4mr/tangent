@@ -54,7 +54,7 @@ impl Store {
             Type::Extensions => "abcdefghijklmnopabcdefghijklmnop",
             Type::Words => "tangent",
             Type::SearchEngines => ENGINE,
-            Type::VisitDeletions => unreachable!(),
+            Type::VisitDeletions | Type::Spaces | Type::Profiles => unreachable!(),
         };
         let shared = bridge.shared(&engine, "profile", PROFILE).unwrap().unwrap();
         let key = t.key(if t == Type::Bookmarks { "" } else { &shared }, name);

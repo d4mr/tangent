@@ -4,11 +4,11 @@ mod memory;
 
 use memory::{Net, START};
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{Value, json};
 use tangent_sync::crypto::Master;
 use tangent_sync::wire::Bytes;
 use tangent_sync::{Choice, Device, Engine, Session};
-use tangent_sync_chromium::{Bridge, Entity, Message, Type};
+use tangent_sync_chromium::{Bridge, Entity, Message, Type, types};
 
 const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 
@@ -18,10 +18,34 @@ fn join(engine: &mut Engine, bridge: &mut Bridge, server: &dyn Transport, profil
         engine.edit(Key::new("profile", "", id), json!({"title":title}), now()).unwrap();
     }
     memory::sync(engine, server, now).unwrap();
-    let own = profiles.iter().map(|(id, title)| (id.to_string(), json!({"title":title}))).collect();
-    bridge.offer(engine, "", "profile", own, now()).unwrap();
-    bridge.join(engine, &[""], now()).unwrap();
+    let own = profiles.iter().map(|(id, title)| (*id, json!({"title":title}))).collect();
+    record(engine, bridge, Type::Profiles, own, now());
     memory::sync(engine, server, now).unwrap();
+}
+
+/// A browser's list of spaces or profiles starts where it was stopped. Returns `None` if it starts over.
+fn resume(engine: &mut Engine, bridge: &mut Bridge, t: Type) -> Option<i64> {
+    let stored = engine.db().query_row("SELECT number FROM app_told WHERE profile = '' AND part = ?", [t.part()], |r| r.get(0)).ok();
+    if bridge.start(engine, "", t, stored).unwrap() { stored } else { None }
+}
+
+/// What a browser's list of spaces or profiles does when some were made or edited.
+fn record(engine: &mut Engine, bridge: &mut Bridge, t: Type, entries: Vec<(&str, Value)>, now: i64) {
+    let stored = resume(engine, bridge, t);
+    let changes: Vec<Entity> = entries.into_iter().map(|(id, value)| {
+        let mut contents = Message::default();
+        contents.add(1, &format!("{}\n{id}", t.part())[..]);
+        contents.add(2, &value.to_string()[..]);
+        let hash = t.hash(&types::tag(t, id, &contents));
+        // A browser's store keeps the number that each entry was last confirmed or given with.
+        let version = engine.db().query_row("SELECT max(version) FROM app_bases WHERE profile = '' AND part = ? AND local = ?", [t.part(), &hash], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        Entity { hash, contents, version: version.unwrap_or(-1), time: now, ..Entity::default() }
+    }).collect();
+    bridge.commit(engine, "", t, changes, now).unwrap();
+    if stored.is_none() {
+        bridge.join(engine, &[""], now).unwrap();
+    }
+    bridge.updates(engine, "", t).unwrap();
 }
 
 fn account() -> (Engine, Bridge, Net) {
@@ -105,6 +129,11 @@ impl Fixture {
         memory::sync(&mut engine, &*self.server, &now).unwrap();
         if self.seed_profiles && !bridge.joined(&engine, "", "profile").unwrap() {
             join(&mut engine, &mut bridge, &*self.server, &[(PROFILE, "Home"), (SECOND, "Work")], &now);
+        }
+        for t in [Type::Profiles, Type::Spaces] {
+            if self.seed_profiles && bridge.joined(&engine, "", t.part()).unwrap() {
+                resume(&mut engine, &mut bridge, t);
+            }
         }
         let pace = Pace { retry: Duration::from_millis(30), at_once: Duration::from_millis(10), ..Pace::default() };
         let live = Live::start(engine, self.server.clone(), pace);
@@ -423,18 +452,15 @@ fn scope(kind: &str) -> &'static str {
 }
 
 // Join the parent before starting a bookmark processor. Each device can
-// have a different local ID for the same space.
+// have a different local ID for the same space. Said again, it was edited.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_space(test: &Fixture, local: *const c_char, second: bool) {
     let local = unsafe { CStr::from_ptr(local) }.to_str().unwrap().to_owned();
     test.inspect(move |engine| {
         let device = engine.session().device.id.text();
         let mut bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim()).unwrap();
-        let profile = if second { SECOND } else { PROFILE };
-        bridge.offer(engine, "", "space", vec![(local, json!({"title":"Reading", "profile":profile}))], now()).unwrap();
-        if !bridge.joined(engine, "", "space").unwrap() {
-            bridge.join(engine, &[""], now()).unwrap();
-        }
+        let home = if second { SECOND } else { PROFILE };
+        record(engine, &mut bridge, Type::Spaces, vec![(&local, json!({"title":"Reading", "profile":home}))], now());
     });
 }
 
