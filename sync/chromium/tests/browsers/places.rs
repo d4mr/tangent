@@ -890,3 +890,54 @@ fn deleting_a_space_or_profile_leaves_unseen_bookmarks() {
         }
     }
 }
+
+/// A child added while its parent's deletion was on the way, then removed before the next fetch.
+#[test]
+fn a_folder_deletion_survives_the_removal_of_its_unsent_child() {
+    for (remove_first, remove_second) in [(true, false), (false, true), (true, true)] {
+        let mut two = Two::new();
+        let t = Type::Bookmarks;
+        let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Personal"));
+        let [folder, first, second] = [(); 3].map(|_| new_id());
+        two.act(0, |b| {
+            let p = b.profiles.get_mut(&here).unwrap();
+            let favorites = p.ensure("tangent.favorites", "1");
+            p.add(&folder, &favorites, 0, None, "folder");
+        });
+        two.settle();
+        two.act(1, |b| b.profiles.get_mut(&there).unwrap().remove(&folder));
+        two.round_of(1, &there, t);
+        two.sync(1);
+        two.sync(0);
+        two.act(0, |b| {
+            let bridge = b.connections.get_mut(&(here.clone(), t)).unwrap();
+            let updates = bridge.updates(b.engine.as_mut().unwrap(), &here, t).unwrap();
+            assert!(updates.entities.iter().any(|e| e.deleted && e.hash == t.hash(&folder)));
+            let p = b.profiles.get_mut(&here).unwrap();
+            p.add(&first, &folder, 0, None, "first");
+            p.add(&second, &folder, 1, None, "second");
+            p.marks().number = updates.number;
+            p.update(t, updates.entities);
+            assert_eq!(p.children(&folder).len(), 2);
+            if remove_first {
+                p.remove(&first);
+            }
+            if remove_second {
+                p.remove(&second);
+            }
+        });
+        two.round_of(0, &here, t);
+        assert!(two.browsers[0].profiles[&here].mark(&folder).is_none(), "the skipped deletion was lost");
+        two.settle();
+        for (b, of) in two.browsers.iter().zip([here, there]) {
+            let p = &b.profiles[&of];
+            assert!(p.mark(&folder).is_none());
+            for (child, removed) in [(&first, remove_first), (&second, remove_second)] {
+                assert_eq!(p.mark(child).is_none(), removed);
+                if !removed {
+                    assert_eq!(p.mark(child).unwrap().text(14), p.own("tangent.favorites", Some("1")).as_deref());
+                }
+            }
+        }
+    }
+}

@@ -133,6 +133,15 @@ class Client final : public bookmarks::TestBookmarkClient {
                      kMustRemoveAccountPermanentFolders;
   }
 
+  void OnBookmarkNodeRemovedUndoable(const Node*,
+                                      size_t,
+                                      std::unique_ptr<Node> node) override {
+    if (on_remove) {
+      std::move(on_remove).Run(std::move(node));
+    }
+  }
+
+  base::OnceCallback<void(std::unique_ptr<Node>)> on_remove;
   raw_ptr<Model> owner = nullptr;
   Service local{Wipe::kNever};
   Service account{Wipe::kAlways};
@@ -873,6 +882,99 @@ INSTANTIATE_TEST_SUITE_P(Replay,
                                                           Race::kMissingParent,
                                                           Race::kCycle),
                                           testing::Bool()));
+
+enum class RemoveChild { kOnly, kFirst, kSecond, kBoth, kUndo };
+class PendingBookmarkChild : public Bookmarks,
+                             public testing::WithParamInterface<RemoveChild> {};
+
+TEST_P(PendingBookmarkChild, RemoveBeforeFirstFetch) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  const auto folder = s.model->AddFolder(s.Ensure(true), 0, u"Old")->uuid();
+  s.Wait(s.delivered);
+  Peer();
+  auto& remote = *second;
+  remote.Start();
+  remote.Wait();
+  ASSERT_TRUE(remote.Find(folder));
+  remote.model->Remove(remote.Find(folder), kEdit, FROM_HERE);
+  remote.Wait(remote.delivered);
+
+  const auto how = GetParam();
+  const bool pair = how != RemoveChild::kOnly && how != RemoveChild::kUndo;
+  base::Uuid one, two;
+  const auto marker = [&] {
+    return s.Metadata().data_type_state().progress_marker().token();
+  };
+  const auto before = marker();
+  s.observed->incoming = base::BindLambdaForTesting([&] {
+    // Hold the next fetch at the existing move barrier. The deletion
+    // already on its way still reaches Chromium.
+    spaces.phase = Spaces::kMoving;
+    one = s.model->AddFolder(s.Find(folder), 0, u"One")->uuid();
+    if (pair) {
+      two = s.model->AddFolder(s.Find(folder), 1, u"Two")->uuid();
+    }
+  });
+  sync_test_flush(peer.get());
+  sync_test_flush(account.get());
+  s.observed->Signal();
+  ASSERT_TRUE(base::test::RunUntil([&] { return marker() != before; }));
+  ASSERT_TRUE(s.Find(folder));
+  ASSERT_TRUE(s.Find(one));
+  ASSERT_EQ(s.Find(one)->parent(), s.Find(folder));
+  if (pair) {
+    ASSERT_TRUE(s.Find(two));
+  }
+
+  if (how == RemoveChild::kUndo) {
+    std::unique_ptr<Node> removed;
+    s.client().on_remove = base::BindLambdaForTesting(
+        [&](std::unique_ptr<Node> node) { removed = std::move(node); });
+    s.model->Remove(s.Find(one), kEdit, FROM_HERE);
+    ASSERT_TRUE(removed);
+    bookmarks::BookmarkUndoProvider& undo = *s.model;
+    undo.RestoreRemovedNode(s.Find(folder), 0, std::move(removed));
+    ASSERT_TRUE(s.Find(one));
+  } else {
+    if (how != RemoveChild::kSecond) {
+      s.model->Remove(s.Find(one), kEdit, FROM_HERE);
+    }
+    if (how == RemoveChild::kSecond || how == RemoveChild::kBoth) {
+      s.model->Remove(s.Find(two), kEdit, FROM_HERE);
+    }
+  }
+  const int delivered = s.delivered;
+  spaces.phase = Spaces::kIdle;
+  spaces.finished.Notify();
+  s.Wait(delivered);
+  Exchange(s, remote);
+
+  for (auto* device : {&s, &remote}) {
+    EXPECT_FALSE(device->Find(folder));
+    // A surviving child moves up to Favorites (8.1).
+    const auto check = [&](const base::Uuid& id, bool stays) {
+      const auto* child = device->Find(id);
+      ASSERT_EQ(child != nullptr, stays);
+      if (stays) {
+        EXPECT_EQ(child->parent(), device->favorites());
+      }
+    };
+    check(one, how == RemoveChild::kSecond || how == RemoveChild::kUndo);
+    if (pair) {
+      check(two, how == RemoveChild::kFirst);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Replay,
+                         PendingBookmarkChild,
+                         testing::Values(RemoveChild::kOnly,
+                                         RemoveChild::kFirst,
+                                         RemoveChild::kSecond,
+                                         RemoveChild::kBoth,
+                                         RemoveChild::kUndo));
 
 TEST_F(Bookmarks, MissingContainersDoNotBlockOtherUpdates) {
   auto& s = *first;
