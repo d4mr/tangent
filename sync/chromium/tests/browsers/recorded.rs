@@ -1276,6 +1276,32 @@ fn visit_hash(m: &Message) -> String {
     Type::Visits.hash(&types::tag(Type::Visits, "", m))
 }
 
+#[test]
+fn a_completed_history_deletion_survives_a_crash() {
+    let session = Session { account: Bytes(random()), device: Device::new("test"), master: Master::from_bytes(1, random()), old: Vec::new() };
+    let mut b = Browser::new(session, false);
+    let of = b.names()[0].0.clone();
+    let mut n = 0;
+    for at in [START - 2 * DAY, START] {
+        b.edit_in(of.clone(), Some(12), &mut Dice(1), &mut n, at);
+    }
+    b.profiles.get_mut(&of).unwrap().parts.entry(Type::VisitDeletions).or_default().number = Some(1);
+    b.store();
+    let times = |b: &Browser| b.profiles[&of].parts[&Type::Visits].live().map(|(_, m)| to_ms(m.number(1).unwrap())).collect::<BTreeSet<_>>();
+    assert_eq!(times(&b), BTreeSet::from([START - 2 * DAY, START]));
+
+    // A form edit is pending in a different database.
+    b.edit_in(of.clone(), Some(9), &mut Dice(1), &mut n, START + 10);
+    // Delete the last day, then crash before the next periodic save.
+    b.edit_in(of.clone(), Some(14), &mut Dice(2), &mut n, START + 100);
+    assert_eq!(times(&b), BTreeSet::from([START - 2 * DAY]));
+    b.crash();
+    assert_eq!(times(&b), BTreeSet::from([START - 2 * DAY]));
+    let parts = &b.profiles[&of].parts;
+    assert_eq!(parts[&Type::VisitDeletions].live().count(), 1);
+    assert!(!parts.contains_key(&Type::Forms));
+}
+
 /// Chromium tells visits apart only by the microsecond.
 #[test]
 fn two_devices_can_visit_at_the_same_microsecond() {
