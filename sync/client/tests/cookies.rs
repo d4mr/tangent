@@ -830,6 +830,11 @@ fn confirming_a_cookie_does_not_hide_the_account_winner_of_a_tie() {
     let next = Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap();
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].set, [cookie("token", 1, 1)]);
+
+    // On reconnect the browser still lists the last confirmed value until it applies the winner.
+    let mut jar = Jar::new(b, "p");
+    jar.reconcile(&BTreeMap::from([(SITE.into(), given.set)]), &BTreeSet::new(), clock() + 1).unwrap();
+    assert_eq!(jar.changes_except(&|_| true, &BTreeSet::new(), clock() + 1).unwrap(), next);
 }
 
 /// Seed 51068. The last report before sign-in 5 must not replay a deletion from sign-in 1.
