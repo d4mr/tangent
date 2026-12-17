@@ -917,6 +917,8 @@ impl Browser {
                 }).collect();
                 if t == Type::Addresses {
                     checks.address_batch(engine, of, part, &changes);
+                } else if t == Type::SearchEngines {
+                    checks.waiting_default(engine, of);
                 }
                 let done = bridge.commit(engine, of, t, entries, now);
                 if done.is_err() {
