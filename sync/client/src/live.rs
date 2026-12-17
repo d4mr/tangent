@@ -2,6 +2,7 @@
 //!
 //! The engine lives on one thread. Everyone else hands it work, so nothing waits for the network except that thread.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -138,12 +139,11 @@ pub enum Event {
 #[derive(Default)]
 struct Deadline {
     end: Option<Instant>,
-    signed_out: bool,
     interrupt: Option<Sender<Option<Result<Answer, NoAnswer>>>>,
 }
 
 #[derive(Clone, Default)]
-struct Gate(Arc<Mutex<Deadline>>);
+struct Gate(Arc<Mutex<Deadline>>, Arc<AtomicBool>);
 
 impl Gate {
     fn over(&self) -> bool {
@@ -160,15 +160,14 @@ pub struct Port {
 }
 
 impl Port {
-    /// Admit under the same gate as stop. The queue drains independently of network calls.
+    /// No deadline lock on the listener thread. Stop drains the FIFO up to its closing marker.
     pub fn post_cookie(&self, local: String, job: impl FnOnce(Result<&crate::cookies::Writer, Error>) + Send + 'static) -> bool {
-        let gate = self.gate.0.lock().unwrap();
-        gate.end.is_none() && !gate.signed_out && self.cookie_queue.as_ref().is_some_and(|q| q.post(local, Box::new(job)))
+        self.is_open() && self.cookie_queue.as_ref().is_some_and(|q| q.post(local, Box::new(job)))
     }
 
     pub fn is_open(&self) -> bool {
-        let gate = self.gate.0.lock().unwrap();
-        gate.end.is_none() && !gate.signed_out
+        // Admission closes immediately, even when the worker has time left to finish.
+        !self.gate.1.load(Ordering::Acquire)
     }
 
     pub fn close(&self) {
@@ -182,6 +181,7 @@ impl Port {
         if gate.end.is_some_and(|earlier| earlier <= end) {
             return;
         }
+        self.gate.1.store(true, Ordering::Release);
         gate.end = Some(end);
         if let Some(interrupt) = &gate.interrupt {
             let _ = interrupt.send(None); // The call may already have answered.
@@ -478,7 +478,7 @@ impl Running {
         let host = self.host.clone();
         let result = self.engine.step(&self.net, &|| host.now());
         if matches!(result, Err(Error::SignedOut)) {
-            self.net.gate.0.lock().unwrap().signed_out = true;
+            self.net.gate.1.store(true, Ordering::Release);
             (self.signed_out, self.socket) = (true, None);
             return self.set_state(State::SignedOut);
         }
