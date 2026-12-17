@@ -147,6 +147,7 @@ TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   const auto& members = *split.FindList("tabs");
   ASSERT_EQ(members.size(), 2u);
   const auto& left = members[0].GetDict();
+  EXPECT_EQ(left.FindBool("active"), false);
   ASSERT_TRUE(left.FindString("label"));
   EXPECT_EQ(*left.FindString("label"), "Read later");
   ASSERT_TRUE(left.FindString("favicon"));

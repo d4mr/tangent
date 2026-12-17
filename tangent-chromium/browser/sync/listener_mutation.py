@@ -32,6 +32,7 @@ generate(sys.argv[1], sys.argv[3], [
 ])
 
 generate(sys.argv[2], sys.argv[4], [
+    ('i == strip.active_index()', 'getenv("H_ACTIVE") || i == strip.active_index()'),
     ('if (phase_ != Phase::kIdle)', 'if (getenv("H_RESTORE") && phase_ == Phase::kLoading) phase_ = Phase::kIdle; if (phase_ != Phase::kIdle)'),
     ('url.has_username() ||\n      url.has_password()', '(!getenv("H_ADDRESS") && (url.has_username() || url.has_password()))'),
     ('if (!split) {', 'if (!split || getenv("H_SPLIT")) {'),
