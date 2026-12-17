@@ -256,8 +256,10 @@ TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_tab
 tangent::TangentBrowserView::OnTabStripModelChanged -> TabStripSelectionChange::active_tab_changed
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::GetActiveWebContents
 Snapshot -> TabStripModel::active_index
+tangent::Page -> TabStripModel::active_index
 # Profile-level confirmations have no initiating tab.
 SpaceDeletedElsewhere -> tangent::surfaces::WindowConfirmation::WindowToAskIn
+tangent::WorkspaceHost::Ask -> tangent::surfaces::WindowConfirmation::WindowToAskIn
 presentItself -> tangent::surfaces::WindowConfirmation::WindowToAskIn
 # Only stock windows use activation in this branch.
 tabs::TabDialogManager::BrowserWindowWidgetObserver::OnWidgetShowStateChanged -> tabs::TabInterface::IsActivated
