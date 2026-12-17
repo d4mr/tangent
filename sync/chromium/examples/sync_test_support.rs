@@ -250,6 +250,23 @@ unsafe extern "C" fn sync_test_payment_name(test: &Fixture, second: bool, kind: 
     true
 }
 
+// Resolve the account identity independently of the browser's local GUID.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_search_name(test: &Fixture, keyword: *const c_char, url: *const c_char, output: *mut u8, size: usize) -> bool {
+    let keyword = unsafe { CStr::from_ptr(keyword) }.to_str().unwrap().to_owned();
+    let url = unsafe { CStr::from_ptr(url) }.to_str().unwrap().to_owned();
+    let id = test.inspect(move |engine| {
+        let rows = engine.list("search", PROFILE).unwrap();
+        let mut matches = rows.iter().filter(|e| e.value.as_ref().is_some_and(|v| v["keyword"] == keyword && v["url"] == url));
+        let id = matches.next()?.key.name.clone();
+        matches.next().is_none().then_some(id)
+    });
+    let Some(id) = id.filter(|id| id.len() == size) else { return false };
+    // SAFETY: caller supplies a writable buffer of exactly size bytes.
+    unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), output, size) };
+    true
+}
+
 // Check a named entry even when a join produces several entries of one kind.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_entry(test: &Fixture, kind: *const c_char, name: *const c_char, expected: *const c_char) -> bool {
