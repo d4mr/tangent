@@ -1285,12 +1285,12 @@ impl Bridge {
 
         engine.db().execute("INSERT INTO app_delivery VALUES (?, ?)", params![profile, number])?;
         let mut updates = Updates { number: Some(number), ..Updates::default() };
-        let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string()), (Place::Bookmarks(shared.into()), items::OTHER.to_string())];
+        let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string(), false), (Place::Bookmarks(shared.into()), items::OTHER.to_string(), false)];
         // What belongs in a folder that isn't here yet stays where it is until then.
         let mut waits = Vec::new();
         let favorites = Place::Favorites(shared.into());
         match known.get(&own_name(&Own::Favorites)) {
-            Some(folder) => open.push((favorites, folder.called.clone())),
+            Some(folder) => open.push((favorites, folder.called.clone(), false)),
             None => {
                 updates.needs_favorites = shown.items.contains_key(&favorites);
                 waits.push(favorites);
@@ -1300,7 +1300,7 @@ impl Bridge {
             let place = Place::Space(space.clone());
             let here = self.by_name(engine, "", "space", space)?.map(|k| k.called);
             match here.as_ref().and_then(|here| known.get(&own_name(&Own::Space(here.clone())))) {
-                Some(folder) => open.push((place, folder.called.clone())),
+                Some(folder) => open.push((place, folder.called.clone(), false)),
                 None => {
                     updates.needs_spaces.extend(here.filter(|_| shown.items.contains_key(&place)));
                     waits.push(place);
@@ -1315,7 +1315,11 @@ impl Bridge {
                 waits.push(Place::Folder(name.clone()));
             }
         }
-        while let Some((place, parent)) = open.pop() {
+        // Chromium orders only the updates it receives. Without the unchanged folders
+        // between two moves, it can try to put a folder inside itself before the other
+        // move has lifted its new parent out. Keep each such path until first needed.
+        let mut skipped = HashMap::new();
+        while let Some((place, parent, below_update)) = open.pop() {
             let mut previous = Vec::new();
             for name in shown.items.get(&place).into_iter().flatten() {
                 let Some(record) = records.get(name) else { continue };
@@ -1338,7 +1342,6 @@ impl Bridge {
                 if unknown && row.is_some() {
                     continue;
                 }
-                open.push((Place::Folder(name.clone()), id.to_string()));
                 let order = value["order"].as_str().unwrap_or("");
                 // arrange breaks ties by account name. Chromium only compares position bytes.
                 let mut position = position::from_order(order, name);
@@ -1348,16 +1351,31 @@ impl Bridge {
                 }
                 previous.clone_from(&position);
                 let digest = types::marks(engine, &items::shown(value, &parent, &position));
-                if row.is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
+                let changed = !row.is_some_and(|k| k.digest.as_deref() == Some(&digest));
+                let folder = value["type"] == "folder";
+                if folder {
+                    open.push((Place::Folder(name.clone()), id.to_string(), below_update || changed));
+                }
+                if !changed && !(below_update && folder) {
                     continue;
                 }
                 let tab = row.and_then(|k| k.tab.clone());
                 let item = Item { id: id.into(), parent: parent.clone(), position, value: value.clone(), tab };
-                let Some(contents) = items::write(&item).filter(|_| types::is_id(id)) else { continue };
-                let hash = Type::Bookmarks.hash(id);
-                remember(engine.db(), profile, part, &hash, number, &digest, record.time)?;
-                self.show(engine, profile, part, &hash, name, Some(&digest), number, id, item.tab.as_deref())?;
-                updates.entities.push(Entity { hash, version: number, time: record.time, contents, ..Entity::default() });
+                let update = (name, item, digest, record.time);
+                if !changed {
+                    skipped.insert(id.to_owned(), update);
+                    continue;
+                }
+                let mut next = Some(update);
+                while let Some((name, item, digest, time)) = next {
+                    let id = &item.id;
+                    let Some(contents) = items::write(&item).filter(|_| types::is_id(id)) else { break };
+                    let hash = Type::Bookmarks.hash(id);
+                    remember(engine.db(), profile, part, &hash, number, &digest, time)?;
+                    self.show(engine, profile, part, &hash, name, Some(&digest), number, id, item.tab.as_deref())?;
+                    updates.entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
+                    next = skipped.remove(&item.parent);
+                }
             }
         }
         // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
