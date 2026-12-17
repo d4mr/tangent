@@ -116,6 +116,8 @@ class ProfileFiles {
     registry->RegisterIntegerPref(prefs::kUserColor, 0);
     registry->RegisterDictionaryPref(prefs::kExtensionCommands);
     registry->RegisterListPref(kPins);
+    registry->RegisterDictionaryPref("extensions.settings");
+    registry->RegisterDictionaryPref("tangent.extension_removals");
     registry->RegisterStringPref(kDefaultSearch, "");
     registry->RegisterStringPref("unrelated", "");
     if (future)
@@ -848,7 +850,23 @@ TEST_F(PreferenceSync, TwoDevicesAllForms) {
 TEST_F(PreferenceSync, PinsPreserveOrderIncludingUninstalledExtensions) {
   constexpr char a[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   constexpr char b[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  files->service->SetDict(
+      "extensions.settings",
+      base::DictValue().Set(a, base::DictValue().Set("state", 1)));
+  files->service->SetDict("tangent.extension_removals",
+                          base::DictValue().Set(b, true));
   files->service->SetList(kPins, base::ListValue().Append(b).Append(a));
+  auto secure = files->Read(kSecure);
+  auto ordinary = files->Read(kPreferences);
+  ASSERT_TRUE(secure.file.FindDictByDottedPath("extensions.settings"));
+  EXPECT_TRUE(
+      secure.file.FindDictByDottedPath("extensions.settings")->contains(a));
+  ASSERT_TRUE(secure.file.FindDictByDottedPath("tangent.extension_removals"));
+  EXPECT_TRUE(secure.file.FindDictByDottedPath("tangent.extension_removals")
+                  ->contains(b));
+  EXPECT_FALSE(ordinary.file.FindByDottedPath("extensions.settings"));
+  EXPECT_FALSE(ordinary.file.FindByDottedPath("tangent.extension_removals"));
+  EXPECT_TRUE(ordinary.file.FindByDottedPath(kPins));
   Sync(kPreferences);
   ASSERT_TRUE(sync_test_entry(
       account.get(), "setting", "pinned-extensions",

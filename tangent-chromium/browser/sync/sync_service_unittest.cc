@@ -441,6 +441,19 @@ TEST_F(ServiceSync, PendingFirstKeyAndLastRemoval) {
   EXPECT_TRUE(Read().empty());
 }
 
+TEST_F(ServiceSync, UninstallConfirmsLastKeys) {
+  Open(EXTENSION_SETTINGS);
+  Write("gone", 3);
+  Connect();
+  ASSERT_TRUE(Entry(kData, DataName("gone"), R"({"data":3})"));
+  OnBackend([&] { storage->DeleteStorage(kExtension); });
+  stream.Wait();
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(Entry(kData, DataName("gone"), nullptr));
+  Close();
+  EXPECT_TRUE(Pending().empty());
+}
+
 TEST_F(ServiceSync, StorageNeverExposesMarksOrChargesQuota) {
   Open(EXTENSION_SETTINGS, false);
   Write("", 4);
@@ -959,6 +972,21 @@ TEST_F(ServiceSearch, JoinLocalEditAndDeletionBeforeStart) {
   Sync();
   EXPECT_TRUE(sync_test_entry(account.get(), kSearch, id.c_str(), nullptr));
   EXPECT_FALSE(engines().GetTemplateURLForGUID(guid));
+}
+
+TEST_F(ServiceSearch, LateAnswerLeavesEditUnconfirmed) {
+  Sync();
+  stream.trace->commits.clear();
+  stream.Interrupt(Cut::kBeforeConfirmation, [&] { ASSERT_TRUE(Add()); });
+  auto late = std::move(stream.trace->paused);
+  tangent_sync_stop(sync_test_port(account.get()));
+  std::move(late).Run();
+  Restart();
+  Sync();
+  EXPECT_TRUE(std::ranges::any_of(stream.trace->commits, [](const auto& wire) {
+    return wire.specifics().search_engine().keyword() == "site";
+  }));
+  EXPECT_FALSE(Find("site").empty());
 }
 
 TEST_F(ServiceSearch, IncomingEnginePersistsAndWaitingDefaultResolves) {
@@ -1508,6 +1536,22 @@ TEST_F(ServiceExtensions, CopyAheadOfPreferencesAndIncomingReplay) {
   Sync();
   EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
   EXPECT_TRUE(Has(kExtension, kInstall));
+}
+
+TEST_F(ServiceExtensions, LateAnswerLeavesEditUnconfirmed) {
+  Sync();
+  stream.Interrupt(Cut::kBeforeConfirmation,
+                   [&] { Install(*Make(kExtension, "1.0")); });
+  auto late = std::move(stream.trace->paused);
+  tangent_sync_stop(sync_test_port(account.get()));
+  std::move(late).Run();
+  Close();
+  sync_test_restart(account.get(), false);
+  Sync();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_EQ(stream.trace->commits.front().specifics().extension().id(),
+            kExtension);
+  EXPECT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
 }
 
 TEST_F(ServiceExtensions, WithdrawPendingInstall) {

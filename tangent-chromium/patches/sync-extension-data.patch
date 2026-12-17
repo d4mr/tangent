@@ -184,7 +184,11 @@ diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.h b/c
  #include "components/value_store/value_store_change.h"
  #include "extensions/buildflags/buildflags.h"
  #include "extensions/common/extension_id.h"
-@@ -47,7 +48,8 @@
+@@ -44,10 +45,12 @@
+ 
+   // Initializes this with the initial state of sync.
+   void Init(const base::DictValue& initial_state);
++  void ReportError(const syncer::ModelError& error);
  
    // Sends `changes` to sync.
    std::optional<syncer::ModelError> SendChanges(
@@ -197,9 +201,14 @@ diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.h b/c
 diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.cc b/chrome/browser/extensions/api/storage/settings_sync_processor.cc
 --- a/chrome/browser/extensions/api/storage/settings_sync_processor.cc
 +++ b/chrome/browser/extensions/api/storage/settings_sync_processor.cc
-@@ -50,7 +50,8 @@
+@@ -49,8 +49,13 @@
+   initialized_ = true;
  }
  
++void SettingsSyncProcessor::ReportError(const syncer::ModelError& error) {
++  sync_processor_->ReportError(error);
++}
++
  std::optional<syncer::ModelError> SettingsSyncProcessor::SendChanges(
 -    const value_store::ValueStoreChangeList& changes) {
 +    const value_store::ValueStoreChangeList& changes,
@@ -207,7 +216,7 @@ diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.cc b/
    CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
    CHECK(initialized_) << "Init not called";
  
-@@ -82,12 +83,13 @@
+@@ -82,12 +87,13 @@
      }
    }
  
@@ -322,10 +331,30 @@ diff --git a/chrome/browser/extensions/api/storage/syncable_settings_storage.cc 
    CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
  }
  
-@@ -148,6 +152,28 @@
+@@ -60,12 +64,11 @@
+ template <class T>
+ T SyncableSettingsStorage::HandleResult(T result) {
+   if (result.status().restore_status != RESTORE_NONE) {
+-    // If we're syncing, stop - we don't want to push the deletion of any data.
+-    // At next startup, when we start up the sync service, we'll get back any
+-    // data which was stored intact on Sync.
+-    // TODO(devlin): Investigate if there's a way we can trigger
+-    // MergeDataAndStartSyncing() to immediately get back any data we can, and
+-    // continue syncing.
++    // Never interpret repair of a corrupt store as explicit removals.
++    if (sync_processor_) {
++      sync_processor_->ReportError(syncer::ModelError(
++          FROM_HERE, syncer::ModelError::Type::kSettingsFailedToGetLocalSettings));
++    }
+     StopSyncing();
+   }
    return result;
- }
- 
+@@ -146,6 +149,28 @@
+   }
+   SyncResultIfEnabled(result);
+   return result;
++}
++
 +std::optional<syncer::ModelError> SyncableSettingsStorage::Send(
 +    const value_store::ValueStoreChangeList& changes) {
 +  if (sync_type_ != syncer::EXTENSION_SETTINGS) {
@@ -346,20 +375,20 @@ diff --git a/chrome/browser/extensions/api/storage/syncable_settings_storage.cc 
 +                     return std::nullopt;
 +                   },
 +                   writes_.GetWeakPtr()));
-+}
-+
+ }
+ 
  void SyncableSettingsStorage::SyncResultIfEnabled(
-     const ValueStore::WriteResult& result) {
-   if (result.changes().empty()) {
-@@ -156,7 +182,7 @@
+@@ -156,8 +181,9 @@
  
    if (sync_processor_.get()) {
      std::optional<syncer::ModelError> error =
 -        sync_processor_->SendChanges(result.changes());
 +        Send(result.changes());
      if (error.has_value()) {
++      sync_processor_->ReportError(*error);
        StopSyncing();
      }
+   } else {
 @@ -172,7 +198,8 @@
  
  std::optional<syncer::ModelError> SyncableSettingsStorage::StartSyncing(
@@ -533,18 +562,49 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
    CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
    CHECK(sync_type_ == syncer::EXTENSION_SETTINGS ||
              sync_type_ == syncer::APP_SETTINGS,
-@@ -127,6 +132,10 @@
-   storage_objs_.erase(extension_id);
- }
+@@ -110,6 +115,7 @@
+             std::move(sync_data), CreateSettingsSyncProcessor(extension_id));
+     if (error.has_value()) {
+       raw_syncable_storage->StopSyncing();
++      sync_processor_->ReportError(*error);
+     }
+   }
+   return raw_syncable_storage;
+@@ -118,13 +124,26 @@
+ void SyncStorageBackend::DeleteStorage(const ExtensionId& extension_id) {
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
  
-+void SyncStorageBackend::WillStartInitialSync() {
-+  initial_ = true;
+-  // Clear settings when the extension is uninstalled.  Leveldb implementations
+-  // will also delete the database from disk when the object is destroyed as a
+-  // result of being removed from |storage_objs_|. Note that we always
+-  // GetStorage here (rather than only clearing if it exists) since the storage
+-  // area may have been unloaded, but we still want to clear the data from disk.
+-  GetStorage(extension_id)->Clear();
+-  storage_objs_.erase(extension_id);
++  auto result = GetStorage(extension_id)->Clear();
++  if (!result.status().ok()) {
++    syncer::ModelError error(
++        FROM_HERE, syncer::ModelError::Type::kSettingsFailedToApplySyncDelete);
++    if (sync_processor_) {
++      sync_processor_->ReportError(error);
++    } else {
++      LOG(ERROR) << error.ToString();
++    }
++    return;
++  }
++  // The last removal is still pending until the copy replies. Closing
++  // this store cancels that confirmation, so keep it available for reuse.
++  if (sync_type_ != syncer::EXTENSION_SETTINGS || !sync_processor_) {
++    storage_objs_.erase(extension_id);
++  }
 +}
 +
++void SyncStorageBackend::WillStartInitialSync() {
++  initial_ = true;
+ }
+ 
  void SyncStorageBackend::WaitUntilReadyToSync(base::OnceClosure done) {
-   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
-   // This class is ready to sync immediately upon construction.
-@@ -167,7 +176,27 @@
+@@ -167,7 +186,27 @@
    CHECK(!sync_processor_.get(), base::NotFatalUntil::M161);
    CHECK(sync_processor.get(), base::NotFatalUntil::M161);
  
@@ -573,7 +633,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
  
    // Group the initial sync data by extension id.
    std::map<ExtensionId, base::DictValue> grouped_sync_data;
-@@ -186,33 +215,18 @@
+@@ -186,33 +225,18 @@
      settings.Set(data.key(), data.ExtractValue());
    }
  
@@ -619,7 +679,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
    }
  
    return std::nullopt;
-@@ -225,9 +239,7 @@
+@@ -225,9 +249,7 @@
    CHECK(sync_processor_.get(), base::NotFatalUntil::M161);
  
    // Group changes by extension, to pass all changes in a single method call.
@@ -630,7 +690,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
  
    for (const syncer::SyncChange& change : sync_changes) {
      auto data = std::make_unique<SettingSyncData>(change);
-@@ -236,21 +248,22 @@
+@@ -236,21 +258,22 @@
                 << data->extension_id();
        continue;
      }
