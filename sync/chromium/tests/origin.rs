@@ -1,0 +1,293 @@
+//! What the recorder saw and what the account already knows can differ.
+#[path = "../../client/tests/common/memory.rs"]
+mod memory;
+
+use memory::{Net, START};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tangent_sync::crypto::Master;
+use tangent_sync::wire::Bytes;
+use tangent_sync::{Choice, Contents, Device, Engine, Key, Session};
+use tangent_sync_chromium::{Bridge, Entity, Message, Type, cache_guid, types};
+
+const HOME: &str = "10000000-0000-4000-8000-000000000001";
+const WORK: &str = "10000000-0000-4000-8000-000000000002";
+const SPACE: &str = "20000000-0000-4000-8000-000000000001";
+const PAGE: &str = "https://page.test/";
+const OTHER: &str = "https://other.test/";
+const HOUR: i64 = 3_600_000;
+
+struct Store {
+    engine: Engine,
+    bridge: Bridge,
+    net: Net,
+    home: String,
+}
+
+fn entry(t: Type, name: &str, value: Value, version: i64, time: i64) -> Entity {
+    let contents = types::write(t, name, &value).unwrap();
+    let hash = t.hash(&types::tag(t, name, &contents));
+    Entity { hash, contents, version, time, ..Entity::default() }
+}
+
+impl Store {
+    fn new() -> Self {
+        let session = Session { account: Bytes([1; 16]), device: Device::new("here"), master: Master::new(1), old: vec![] };
+        let kinds = ["profile", "space", "visit", "visits-deleted", "form", "password", "tabs"].map(String::from).into();
+        let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, Choice { kinds, ..Default::default() }).unwrap();
+        let mut bridge = Bridge::open(&mut engine, "here", "1").unwrap();
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        memory::sync(&mut engine, &net, &|| START).unwrap();
+        let profiles = [(HOME, "Home"), (WORK, "Work")].map(|(id, title)| entry(Type::Profiles, id, json!({"title":title}), -1, START));
+        let space = entry(Type::Spaces, SPACE, json!({"title":"Study","profile":HOME}), -1, START);
+        for (t, rows) in [(Type::Profiles, profiles.to_vec()), (Type::Spaces, vec![space])] {
+            bridge.start(&mut engine, "", t, None).unwrap();
+            bridge.commit(&mut engine, "", t, rows, START).unwrap();
+            bridge.join(&mut engine, &[""], START).unwrap();
+            bridge.updates(&mut engine, "", t).unwrap();
+        }
+        memory::sync(&mut engine, &net, &|| START).unwrap();
+        let home = bridge.shared(&engine, "profile", HOME).unwrap().unwrap();
+        Self { engine, bridge, net, home }
+    }
+
+    fn sync(&mut self, server: i64, local: i64) {
+        self.net.0.borrow_mut().now = server;
+        memory::sync(&mut self.engine, &self.net, &|| local).unwrap();
+    }
+
+    fn commit(&mut self, t: Type, e: Entity, now: i64) -> i64 {
+        let done = self.bridge.commit(&mut self.engine, HOME, t, vec![e], now).unwrap();
+        assert!(done.later.is_empty());
+        done.number
+    }
+
+    fn list(&mut self, visits: Vec<Message>, now: i64) {
+        self.bridge.add_visits(&mut self.engine, HOME, visits, now).unwrap();
+    }
+
+    fn urls(&self) -> Vec<String> {
+        let mut urls: Vec<_> = self.engine.list("visit", &self.home).unwrap().into_iter().filter_map(|c| Some(c.value?["url"].as_str()?.to_owned())).collect();
+        urls.sort();
+        urls
+    }
+
+    fn get(&self, key: &Key) -> Contents {
+        self.engine.get(key).unwrap().unwrap()
+    }
+
+    fn updates(&mut self) -> Vec<Entity> {
+        self.bridge.updates(&mut self.engine, HOME, Type::Visits).unwrap().entities
+    }
+}
+
+// A separate chain end, even if its timestamp coincides with another one.
+fn visit(origin: &str, id: i64, micros: i64, url: &str) -> Message {
+    let (mut row, mut end) = (Message::default(), Message::default());
+    end.add(1, id);
+    end.add(2, url);
+    end.add(3, "Title");
+    row.add(1, types::to_micros(START).unwrap() + micros);
+    row.add(2, origin);
+    row.add(3, end);
+    let mut transition = Message::default();
+    transition.add(1, 0);
+    row.add(4, transition);
+    row
+}
+
+fn record(home: &str, row: &Message) -> (Key, Value) {
+    let origin = row.text(2).unwrap();
+    let mut value = types::read(Type::Visits, row);
+    value["device"] = json!(origin);
+    (Key::new("visit", home, &types::name(Type::Visits, row, origin).unwrap()), value)
+}
+
+#[test]
+fn a_clear_during_listing_keeps_the_revisit_and_the_other_url() {
+    let mut s = Store::new();
+    let old = visit("here", 1, 7, PAGE);
+    let other = visit("here", 2, 8, OTHER);
+    s.list(vec![old.clone(), other.clone()], START);
+    let untouched = s.get(&record(&s.home, &other).0);
+    let clear = entry(Type::VisitDeletions, "clear", json!({"url":PAGE}), -1, START + 1);
+    s.commit(Type::VisitDeletions, clear.clone(), START + 1);
+    let again = visit("here", 3, 2000, PAGE);
+    s.list(vec![old.clone(), again.clone()], START + 2);
+    s.commit(Type::VisitDeletions, clear, START + 3);
+    assert_eq!(s.get(&record(&s.home, &other).0), untouched);
+    assert!(s.get(&record(&s.home, &old).0).deleted);
+    assert!(!s.get(&record(&s.home, &again).0).deleted);
+    assert_eq!(s.urls(), [OTHER, PAGE]);
+}
+
+#[test]
+#[ignore = "URL cutoff uses the corrected clock while visits use local time"]
+fn a_fast_clock_does_not_bring_back_a_cleared_page() {
+    let mut s = Store::new();
+    s.sync(START, START + HOUR);
+    let at = START + HOUR + 60_000;
+    let clear = entry(Type::VisitDeletions, "clear", json!({"url":PAGE}), -1, at);
+    s.commit(Type::VisitDeletions, clear, at);
+    s.list(vec![visit("here", 1, HOUR * 1000, PAGE), visit("here", 2, HOUR * 1000 + 1, OTHER)], at + 1);
+    assert_eq!(s.urls(), [OTHER]);
+}
+
+#[test]
+#[ignore = "two chain IDs at one local time share an account key"]
+fn two_chain_ends_on_this_device_can_share_a_microsecond() {
+    let mut s = Store::new();
+    s.list(vec![visit("here", 2, 7, OTHER), visit("here", 1, 7, PAGE)], START);
+    assert_eq!(s.urls(), [OTHER, PAGE]);
+}
+
+#[test]
+#[ignore = "rejoining names the same chain by its displaced timestamp"]
+fn a_shifted_foreign_visit_keeps_its_name_after_rejoining() {
+    let mut s = Store::new();
+    let own = visit("here", 1, 7, PAGE);
+    s.list(vec![own.clone()], START);
+    let untouched = s.get(&record(&s.home, &own).0);
+    let (key, value) = record(&s.home, &visit("peer", 2, 7, OTHER));
+    s.engine.edit(key.clone(), value, START).unwrap();
+    s.engine.arrive_again_one(&key).unwrap();
+    let [given]: [Entity; 1] = s.updates().try_into().unwrap();
+    assert_ne!(given.contents.number(1), own.number(1));
+    assert_eq!(given.contents.messages(3)[0].number(1), Some(2));
+    s.sync(START, START);
+    assert!(!s.bridge.start(&mut s.engine, HOME, Type::Visits, None).unwrap());
+    s.sync(START, START);
+    s.list(vec![given.contents, own], START + 1);
+    assert_eq!(s.get(&untouched.key), untouched);
+    assert_eq!(s.urls(), [OTHER, PAGE]);
+}
+
+#[test]
+#[ignore = "an older local listing gets a new edit time"]
+fn listing_an_old_local_title_does_not_overwrite_a_newer_one() {
+    let mut s = Store::new();
+    let own = visit("here", 1, 7, PAGE);
+    let other = visit("peer", 2, 8, OTHER);
+    for row in [&own, &other] {
+        let (key, mut value) = record(&s.home, row);
+        value["title"] = json!("New title");
+        s.engine.edit(key, value, START).unwrap();
+    }
+    let newer = s.get(&record(&s.home, &own).0);
+    let untouched = s.get(&record(&s.home, &other).0);
+    s.list(vec![own, other], START + 1);
+    assert_eq!(s.get(&untouched.key), untouched);
+    assert_eq!(s.get(&newer.key), newer);
+}
+
+fn offer(contents: Message) -> Entity {
+    Entity { hash: Type::Visits.hash(&types::tag(Type::Visits, "", &contents)), contents, version: -1, time: START, ..Entity::default() }
+}
+
+#[test]
+fn the_history_marker_replays_only_the_unconfirmed_visit() {
+    let mut s = Store::new();
+    let guid = cache_guid(&s.engine);
+    let saved = visit(&guid, 1, 7, PAGE);
+    let pending = visit(&guid, 2, 8, OTHER);
+    let marker = s.commit(Type::Visits, offer(saved.clone()), START);
+    s.commit(Type::Visits, offer(pending.clone()), START);
+    s.list(vec![pending.clone(), saved], START);
+    assert!(s.updates().is_empty());
+    s.bridge = Bridge::open(&mut s.engine, "here", "1").unwrap();
+    assert!(s.bridge.start(&mut s.engine, HOME, Type::Visits, Some(marker)).unwrap());
+    let replay = s.updates();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].contents.number(1), pending.number(1));
+    assert_eq!(replay[0].contents.messages(3)[0].text(2), Some(OTHER));
+    assert_eq!(s.urls(), [OTHER, PAGE]);
+    assert!(s.engine.list("visit", &s.home).unwrap().iter().all(|c| c.value.as_ref().unwrap()["device"] == "here"));
+}
+
+#[test]
+fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
+    let mut s = Store::new();
+    let local = visit("here", 1, 7, PAGE);
+    let peer = visit("peer", 2, 8, OTHER);
+    for row in [&local, &peer] {
+        let (key, value) = record(&s.home, row);
+        s.engine.edit(key, value, START).unwrap();
+    }
+    let (key, _) = record(&s.home, &peer);
+    s.engine.edit(key.clone(), json!({"title":"Updated"}), START + 1).unwrap();
+    s.sync(START + 1, START + 1);
+    s.engine.arrive_again("visit", &s.home).unwrap();
+    s.list(vec![peer.clone()], START + 2);
+    let restored = s.updates().into_iter().find(|e| e.contents.number(1) == local.number(1)).unwrap();
+    assert_eq!(restored.contents.messages(3)[0].text(2), Some(PAGE));
+    assert_eq!(s.get(&key).value.unwrap()["title"], "Updated");
+    assert_eq!(s.engine.waiting().unwrap(), 0);
+    assert!(!s.bridge.start(&mut s.engine, HOME, Type::Visits, None).unwrap());
+    s.sync(START + 3, START + 3);
+    // History reconstructs specifics from its columns, including the stored origin.
+    let listed = visit(restored.contents.text(2).unwrap(), 1, 7, PAGE);
+    s.list(vec![listed, peer], START + 4);
+    assert_eq!(s.urls(), [OTHER, PAGE]);
+    assert_eq!(s.get(&key).value.unwrap()["title"], "Updated");
+    assert_eq!(s.engine.waiting().unwrap(), 0);
+}
+
+#[test]
+#[ignore = "the next visit from the same origin is skipped at its occupied time"]
+fn a_displaced_visit_does_not_hide_its_origins_next_visit() {
+    let mut s = Store::new();
+    let own = visit("here", 1, 7, PAGE);
+    s.list(vec![own.clone()], START);
+    let untouched = s.get(&record(&s.home, &own).0);
+    for (id, micros) in [(2, 7), (3, 8)] {
+        let (key, value) = record(&s.home, &visit("peer", id, micros, OTHER));
+        s.engine.edit(key.clone(), value, START).unwrap();
+        s.engine.arrive_again_one(&key).unwrap();
+        let given = s.updates();
+        assert_eq!(s.get(&untouched.key), untouched);
+        assert_eq!(given.len(), 1, "missing chain {id}");
+        assert_eq!(given[0].contents.messages(3)[0].number(1), Some(id));
+    }
+}
+
+#[test]
+#[ignore = "restart discards listed visits before comparing them"]
+fn a_crash_after_listing_does_not_restore_the_visit_still_in_history() {
+    recover_after_listing(false);
+}
+
+#[test]
+#[ignore = "the comparison is marked done before its first receipt"]
+fn an_interrupted_comparison_still_recovers_only_the_missing_visit() {
+    recover_after_listing(true);
+}
+
+fn recover_after_listing(interrupt_comparison: bool) {
+    let mut s = Store::new();
+    let present = visit("here", 1, 7, PAGE);
+    let missing = visit("here", 2, 8, OTHER);
+    for row in [&present, &missing] {
+        let (key, value) = record(&s.home, row);
+        s.engine.edit(key, value, START).unwrap();
+    }
+    s.sync(START, START);
+    let marker = s.commit(Type::Visits, offer(present.clone()), START);
+    s.list(vec![present.clone()], START);
+    let untouched = s.get(&record(&s.home, &present).0);
+    if interrupt_comparison {
+        // Fail the first receipt after the last page, before any delivery.
+        s.engine.db().execute_batch("CREATE TEMP TRIGGER full BEFORE INSERT ON app_shown
+            WHEN NEW.part = 'visit' BEGIN SELECT RAISE(ABORT, 'full'); END").unwrap();
+        assert!(s.bridge.updates(&mut s.engine, HOME, Type::Visits).is_err());
+        s.engine.db().execute_batch("DROP TRIGGER full").unwrap();
+    }
+    s.bridge = Bridge::open(&mut s.engine, "here", "1").unwrap();
+    assert!(s.bridge.start(&mut s.engine, HOME, Type::Visits, Some(marker)).unwrap());
+    if s.bridge.wants_visits(&s.engine, HOME).unwrap() {
+        s.list(vec![present], START);
+    }
+    let given = s.updates();
+    assert_eq!(s.get(&untouched.key), untouched);
+    assert_eq!(given.iter().map(|e| e.contents.number(1)).collect::<Vec<_>>(), [missing.number(1)]);
+}
