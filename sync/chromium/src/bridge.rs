@@ -707,30 +707,44 @@ impl Bridge {
     /// one that goes (protocol 8). If that's the other one, they trade records here. Returns the one to delete, and the name of the one that stays.
     fn twin(&self, engine: &Engine, profile: &str, shared: &str, known: &Known) -> Result<Option<(Contents, String)>, Error> {
         let part = Type::Addresses.part();
-        let live = |name: &str| Ok::<_, Error>(engine.get(&Key::new(part, shared, name))?.and_then(|c| Some((c.value.clone()?, c))));
-        let Some((value, record)) = live(&known.name)? else { return Ok(None) };
+        let Some(record) = engine.get(&Key::new(part, shared, &known.name))? else { return Ok(None) };
+        let Some(value) = &record.value else { return Ok(None) };
         let mut others = self.all(engine, profile, part, false)?;
         others.retain(|k| k.name != known.name);
         others.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut swap = None;
         for twin in others {
-            let Some((other, lower)) = live(&twin.name)? else { continue };
-            let digest = types::marks(engine, &types::core(Type::Addresses, &other));
-            if seen(part, &other) != seen(part, &value) || twin.digest.as_ref() != Some(&digest) {
+            let Some(lower) = engine.get(&Key::new(part, shared, &twin.name))? else { continue };
+            // Chromium dropped the smaller local GUID. The account may already have
+            // deleted the lower name or edited the higher one since it saw this pair.
+            let paired = twin.name < known.name && twin.called > known.called
+                && known.digest.as_deref().is_some_and(|d| d != GONE) && twin.digest == known.digest;
+            if lower.deleted {
+                if paired && swap.is_none() {
+                    swap = Some((twin, lower));
+                }
+                continue; // prefer a live duplicate
+            }
+            let Some(other) = &lower.value else { continue };
+            let digest = types::marks(engine, &types::core(Type::Addresses, other));
+            if (!paired && seen(part, other) != seen(part, value)) || twin.digest.as_ref() != Some(&digest) {
                 continue;
             }
             if twin.name > known.name {
                 return Ok(Some((record, twin.name)));
             }
-            let tx = engine.db().unchecked_transaction()?;
-            let rename = |local: &str, name: &str| tx.execute("UPDATE app_shown SET name = ? WHERE profile = ? AND part = ? AND local = ?", [name, profile, part, local]);
-            rename(&twin.local, &known.name)?;
-            rename(&known.local, &twin.name)?;
-            // What's changed there next replaces that record now.
-            tx.execute("UPDATE app_bases SET time = ? WHERE profile = ? AND part = ? AND local = ? AND digest = ?", params![record.time, profile, part, twin.local, digest])?;
-            tx.commit()?;
-            return Ok(Some((lower, known.name.clone())));
+            swap = Some((twin, lower));
+            break;
         }
-        Ok(None)
+        let Some((twin, lower)) = swap else { return Ok(None) };
+        let tx = engine.db().unchecked_transaction()?;
+        let rename = |local: &str, name: &str| tx.execute("UPDATE app_shown SET name = ? WHERE profile = ? AND part = ? AND local = ?", [name, profile, part, local]);
+        rename(&twin.local, &known.name)?;
+        rename(&known.local, &twin.name)?;
+        // What's changed there next replaces that record now.
+        tx.execute("UPDATE app_bases SET time = ? WHERE profile = ? AND part = ? AND local = ? AND digest = ?", params![record.time, profile, part, twin.local, twin.digest])?;
+        tx.commit()?;
+        Ok(Some((lower, known.name.clone())))
     }
 
     // A card names its billing address, and a setting the default search engine. The browser calls both something else. Each of these is stored and
