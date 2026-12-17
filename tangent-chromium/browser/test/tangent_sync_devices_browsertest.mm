@@ -992,15 +992,15 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     }
     return "";
   }
-  // The site keeps someone signed in with this. Without a value it removes it,
-  // as it does when they sign out.
+  // The site expires the named cookie by sending an empty value.
   static void SetCookie(Profile* profile,
                         const std::string& site,
-                        const std::string& value) {
+                        const std::string& value,
+                        const std::string& name = "sid") {
     const GURL url("https://" + site + "/");
     auto cookie = net::CanonicalCookie::CreateForTesting(
         url,
-        "sid=" + value + "; Secure; Path=/; Max-Age=" +
+        name + "=" + value + "; Secure; Path=/; Max-Age=" +
             (value.empty() ? "0" : "864000"),
         base::Time::Now(), net::CookieSourceType::kHTTP);
     ASSERT_TRUE(cookie);
@@ -1559,8 +1559,13 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     }
 
     add(
-        "sign-in to a site",
-        [=](const std::string& v) { SetCookie(profile, "shop.test", v); },
+        "site cookie",
+        [=](const std::string& v) {
+          // Expiring the last cookie just received is a refusal (8.2).
+          // Exercise individual removal here. CookieEvents covers refusal.
+          SetCookie(profile, "shop.test", "en", "language");
+          SetCookie(profile, "shop.test", v);
+        },
         [=] { return Cookie(profile, "shop.test"); },
         [=] { SetCookie(profile, "shop.test", ""); });
 
