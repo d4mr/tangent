@@ -444,6 +444,15 @@ fn moving_a_space_does_not_edit_its_bookmarks() {
             assert!(titles.contains(&title), "{rounds} {restart} {local} {titles:?}");
             let view = two.settle().to_string();
             assert_eq!(view.matches(title).count(), 1, "{view}");
+            if restart {
+                two.browsers[0].crash();
+                two.round(0, Type::Profiles);
+                two.round(0, Type::Spaces);
+                two.round_of(0, &from, t);
+                let db = two.browsers[0].engine.as_ref().unwrap().db();
+                let count: i64 = db.query_row("SELECT count(*) FROM app_bases WHERE profile = ? AND part = 'item'", [&from], |r| r.get(0)).unwrap();
+                assert_eq!(count, 1, "only the personal bar still needs a base here");
+            }
         }
     }
 }

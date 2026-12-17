@@ -203,7 +203,7 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_bases(
                profile TEXT, part TEXT, local TEXT, version INTEGER, digest BLOB NOT NULL, time INTEGER NOT NULL,
                PRIMARY KEY(profile, part, local, version)) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS item_bases ON app_bases(local, version) WHERE part = 'item';
+             CREATE INDEX IF NOT EXISTS item_names ON app_shown(name) WHERE part = 'item';
              CREATE INDEX IF NOT EXISTS app_by_name ON app_shown(profile, part, name);
              CREATE INDEX IF NOT EXISTS app_again ON app_shown(profile, part) WHERE digest IS NULL;
              -- Items that got another ID when they were joined. Moving a space copies them to another profile with the ID they have here.
@@ -459,7 +459,25 @@ impl Bridge {
     /// Forgets the versions that no change can name any more. The browser stored everything up to this number, except that an entry with a change of
     /// its own keeps the version it was changed in. All of those were just committed.
     fn forget_bases(&self, engine: &Engine, profile: &str, t: Type, number: i64, named: &HashMap<String, i64>) -> Result<(), Error> {
-        let (part, waiting) = (t.part(), json!(named.keys().collect::<Vec<_>>()).to_string());
+        let part = t.part();
+        let mut waiting: Vec<String> = named.keys().cloned().collect();
+        if t == Type::Bookmarks {
+            // After a move, the source can restart with the removal stored before the destination
+            // has committed its copy. Keep the last base until that happens or the account deletes it.
+            let mut find = engine.db().prepare(
+                "SELECT local, name FROM app_shown AS old WHERE profile = ?1 AND part = 'item' AND digest = ?2 AND number <= ?3
+                 AND NOT EXISTS (SELECT 1 FROM app_shown AS other WHERE other.part = 'item' AND other.name = old.name
+                     AND other.profile <> ?1 AND other.digest <> ?2)"
+            )?;
+            let rows = find.query_map(params![profile, GONE, number], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (local, name) = row?;
+                if engine.get(&Key::new(part, "", &name))?.is_some_and(|c| !c.deleted) {
+                    waiting.push(local);
+                }
+            }
+        }
+        let waiting = json!(waiting).to_string();
         let tx = engine.db().unchecked_transaction()?;
         for (hash, version) in named {
             tx.execute(
@@ -1210,7 +1228,9 @@ impl Bridge {
         for (entity, item) in found {
             let hash = entity.hash.clone();
             let known = self.known(engine, profile, part, &hash)?;
-            let name = if let Some(known) = &known { known.name.clone() } else { self.item_name(engine, &item.id)? };
+            // A rejoin in another profile can have given the UUID a new record since it left this one.
+            let current = known.as_ref().filter(|k| entity.version != -1 || k.digest.as_deref() != Some(GONE));
+            let name = if let Some(k) = current { k.name.clone() } else { self.item_name(engine, &item.id)? };
             let Some(parent) = self.parent(engine, profile, &item.parent)?.filter(|_| !waits.contains(&item.id)) else {
                 later.push(hash);
                 continue;
@@ -1229,8 +1249,9 @@ impl Bridge {
             // in the other profile. Use that UUID's last non-deletion there, including its time, for any edits it carries.
             let copied = if entity.version == -1 && old.is_some() {
                 engine.db().prepare_cached(
-                    "SELECT digest, time FROM app_bases WHERE part = 'item' AND local = ? AND profile <> ? AND digest <> ? ORDER BY version DESC LIMIT 1"
-                )?.query_row(params![hash, profile, GONE], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?
+                    "SELECT b.digest, b.time FROM app_shown s JOIN app_bases b USING(profile, part, local)
+                     WHERE s.part = 'item' AND s.name = ? AND s.local = ? AND s.profile <> ? AND b.digest <> ? ORDER BY b.version DESC LIMIT 1"
+                )?.query_row(params![name, hash, profile, GONE], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?
             } else {
                 None
             };
