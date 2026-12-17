@@ -753,6 +753,10 @@ impl Bridge {
         let mut shown = if t == Type::ExtensionData { value.clone() } else { over(&stored, &value) };
         if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {
             shown["used"] = stored["used"].clone(); // Chromium would keep its own
+            // WebData sends just one timestamp when the two coincide.
+            if shown["x-chromium-first"] == shown["used"] {
+                shown["x-chromium-first"] = Value::Null;
+            }
         }
         let shown = types::core(t, &shown);
         if shown != types::core(t, &stored) {

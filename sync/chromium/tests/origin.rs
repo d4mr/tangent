@@ -405,9 +405,8 @@ fn check_form(s: &mut Store, key: &Key, mut local: Entity, now: i64) {
     s.sync(now, now);
     s.engine.arrive_again_one(key).unwrap();
     // WebData puts the earliest and latest dates back if they differ.
-    for step in 1..=2 {
-        let updates = s.bridge.updates(&mut s.engine, HOME, t).unwrap().entities;
-        if updates.is_empty() { break; }
+    let updates = s.bridge.updates(&mut s.engine, HOME, t).unwrap().entities;
+    if !updates.is_empty() {
         let [incoming]: [Entity; 1] = updates.try_into().unwrap();
         assert_eq!(incoming.hash, local.hash);
         assert_eq!(incoming.contents.text(1), Some("q"));
@@ -419,8 +418,8 @@ fn check_form(s: &mut Store, key: &Key, mut local: Entity, now: i64) {
         if dates.len() > 1 {
             local.contents.add(3, *dates.last().unwrap());
         }
-        local.time = now + step;
-        local.version = s.commit(t, local.clone(), now + step);
+        local.time = now + 1;
+        local.version = s.commit(t, local.clone(), now + 1);
     }
     assert_eq!(s.get(key), before);
     assert_eq!(s.engine.waiting().unwrap(), 0);
@@ -479,7 +478,6 @@ fn a_pending_form_merge_cannot_restore_a_fully_removed_suggestion() {
 }
 
 #[test]
-#[ignore = "a tie causes WebData to receive the same dates after every merge"]
 fn a_tie_with_the_form_edit_clock_keeps_the_suggestion() {
     let mut s = Store::new();
     // First device was one second slow. The next use here falls in the
@@ -494,6 +492,7 @@ fn a_tie_with_the_form_edit_clock_keeps_the_suggestion() {
 fn clearing_only_recent_uses_keeps_the_earlier_suggestion() {
     let mut s = Store::new();
     let (key, shown) = s.form(json!({"x-chromium-first":START - 9000,"used":START}), START);
+    assert_eq!(shown.contents.numbers(3), [types::to_micros(START - 9000).unwrap(), types::to_micros(START).unwrap()]);
     // AutocompleteTable clips the last use to one second before the range.
     let dates = json!({"x-chromium-first":START - 9000,"used":START - 3000});
     let mut trimmed = entry(Type::Forms, &key.name, dates, shown.version, START + 1000);
