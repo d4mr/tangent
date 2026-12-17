@@ -1467,6 +1467,9 @@ class BookmarkMove : public testing::TestWithParam<StopAt> {
       return b.Settled() && b.home.Find(right);
     }));
     ASSERT_NO_FATAL_FAILURE(Check(b, false, u"left"));
+    std::string item(36, '\0');
+    ASSERT_TRUE(sync_test_catalog_id(peer.get(), "item", "left", item.data(),
+                                     item.size()));
 
     const auto cut = GetParam();
     if (cut == StopAt::kHomeSent || cut == StopAt::kWorkSent) {
@@ -1518,6 +1521,13 @@ class BookmarkMove : public testing::TestWithParam<StopAt> {
       std::move(b.home.observed->paused).Run();
       b.home.Wait(prior);
       sync_test_flush(peer.get());
+      // Moving the space did not edit the title. Check the merged account
+      // record before waiting for either bookmark model to display it.
+      ASSERT_TRUE(sync_test_entry(peer.get(), "item", item.c_str(),
+                                  R"({"title":"renamed"})"))
+          << "The merged account kept the old title: "
+          << sync_test_entry(peer.get(), "item", item.c_str(),
+                             R"({"title":"left"})");
       ASSERT_TRUE(WakeSyncPort(sync_test_port(account.get())));
     }
     ASSERT_TRUE(WakeSyncPort(sync_test_port(peer.get())));
