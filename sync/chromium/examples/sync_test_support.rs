@@ -496,3 +496,15 @@ unsafe extern "C" fn sync_test_space(test: &Fixture, local: *const c_char, secon
 extern "C" fn sync_test_observed_api() -> *const tangent_sync_chromium::observed::Api {
     &tangent_sync_chromium::observed::API
 }
+
+/// Take the same SQLite write lock as an account transaction, independently
+/// of the listener and Live. Return only once the lock is held.
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_hold_cookie_write_lock(test: &Fixture) {
+    let db = Connection::open(&test.path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        db.execute_batch("ROLLBACK").unwrap();
+    });
+}
