@@ -1605,20 +1605,23 @@ TEST_F(Bookmarks, IndependentlyNamedCopiesJoinOnceInOrder) {
   }
 }
 
-class LongestTask final : public base::TaskObserver {
+class ControllerTime final : public base::TaskObserver {
  public:
-  LongestTask() { base::CurrentThread::Get()->AddTaskObserver(this); }
-  ~LongestTask() override {
+  ControllerTime() { base::CurrentThread::Get()->AddTaskObserver(this); }
+  ~ControllerTime() override {
     base::CurrentThread::Get()->RemoveTaskObserver(this);
   }
   void WillProcessTask(const base::PendingTask&, bool) override {
     start = base::TimeTicks::Now();
   }
   void DidProcessTask(const base::PendingTask&) override {
-    longest = std::max(longest, base::TimeTicks::Now() - start);
+    const auto elapsed = base::TimeTicks::Now() - start;
+    longest = std::max(longest, elapsed);
+    total += elapsed;
   }
   base::TimeTicks start;
   base::TimeDelta longest;
+  base::TimeDelta total;
 };
 
 class BookmarkScale : public Bookmarks,
@@ -1629,7 +1632,7 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
   auto& s = *first;
   Populate(s, count);
   Reopen();
-  LongestTask busy;
+  ControllerTime busy;
   const auto start = base::TimeTicks::Now();
   s.Start();
   base::TimeTicks sent;
@@ -1653,16 +1656,20 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
                                    base::NumberToString(count - 1).c_str(),
                                    shared.data(), shared.size()));
   busy.longest = {};
+  busy.total = {};
   s.observed->commits.clear();
   auto* link = folder->children().back().get();
   sent = {};
   const auto rename = base::TimeTicks::Now();
   s.model->SetTitle(link, u"only one", kEdit);
+  const auto edit = base::TimeTicks::Now() - rename;
   s.Wait(s.delivered);
+  const auto settled = base::TimeTicks::Now() - rename;
   s.observed->on_commit.Reset();
   ASSERT_FALSE(sent.is_null());
   LOG(INFO) << count << " links, rename sent in " << sent - rename
-            << ", settled in " << base::TimeTicks::Now() - rename
+            << ", settled in " << settled << ", SetTitle " << edit
+            << ", controller tasks " << busy.total
             << ", longest controller task " << busy.longest;
   ASSERT_EQ(s.observed->commits.size(), 1u);
   EXPECT_EQ(s.observed->commits.front().specifics().bookmark().guid(),
