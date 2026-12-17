@@ -203,6 +203,7 @@ impl Bridge {
              CREATE TABLE IF NOT EXISTS app_bases(
                profile TEXT, part TEXT, local TEXT, version INTEGER, digest BLOB NOT NULL, time INTEGER NOT NULL,
                PRIMARY KEY(profile, part, local, version)) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS item_bases ON app_bases(local, version) WHERE part = 'item';
              CREATE INDEX IF NOT EXISTS app_by_name ON app_shown(profile, part, name);
              CREATE INDEX IF NOT EXISTS app_again ON app_shown(profile, part) WHERE digest IS NULL;
              -- Items that got another ID when they were joined. Moving a space copies them to another profile with the ID they have here.
@@ -1224,9 +1225,26 @@ impl Bridge {
             let here = items::shown(&item.value, &item.parent, &item.position);
             let mut value = item.value;
             (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
-            let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
+            // CopySpaceFolderTo keeps each UUID. Chromium calls the copy new, even if we just recorded the removal
+            // in the other profile. Use that UUID's last non-deletion there, including its time, for any edits it carries.
+            let copied = if entity.version == -1 && old.is_some() {
+                engine.db().prepare_cached(
+                    "SELECT digest, time FROM app_bases WHERE part = 'item' AND local = ? AND profile <> ? AND digest <> ? ORDER BY version DESC LIMIT 1"
+                )?.query_row(params![hash, profile, GONE], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?
+            } else {
+                None
+            };
+            let moved = copied.is_some();
+            let (before, replaces) = match copied {
+                Some((digest, time)) => (digest, Some(time)),
+                None => base(engine.db(), profile, part, &entity, known.as_ref())?,
+            };
             let mut time = replaces.unwrap_or(0);
             let mut edit = types::changed(engine, &before, &here, &value);
+            // Chromium assigns positions again while copying. The space move doesn't reorder its contents (8.1).
+            if moved && edit.get("parent").is_none() && let Some(fields) = edit.as_object_mut() {
+                fields.remove("order");
+            }
             // For an item in a space or folder the profile only says where it belongs if that folder is gone.
             if edit.get("parent").is_some() && !parent.contains(':') {
                 edit["profile"] = json!(shared);
