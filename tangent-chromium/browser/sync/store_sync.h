@@ -10,6 +10,9 @@ class Profile;
 namespace autofill {
 class AutofillWebDataService;
 }
+namespace history {
+class HistoryService;
+}
 namespace password_manager {
 class PasswordStoreInterface;
 }
@@ -38,6 +41,14 @@ class StoreSync {
                     const SyncPort& port,
                     const std::string& cache_guid,
                     scoped_refptr<autofill::AutofillWebDataService> service);
+  // Start the visit processor exactly once, behind the first confirmed
+  // removal round including any directives recorded while disconnected.
+  void StartHistory(Profile* profile,
+                    std::shared_ptr<SyncPort> port,
+                    const std::string& cache_guid,
+                    std::string membership,
+                    StoreSync& visits);
+  static void LeaveHistory(Profile* profile, std::string membership);
   void Disable();
   bool Seen() const {
     return settled_ && connection_ && connection_->IsSettled();
@@ -51,7 +62,13 @@ class StoreSync {
              const SyncPort& port,
              const std::string& cache_guid,
              Delegate delegate,
-             Delegate counts);
+             Delegate counts,
+             uint32_t store = 0,
+             SyncConnection::List list = {});
+  void StartVisits(Profile* profile,
+                   std::shared_ptr<SyncPort> port,
+                   const std::string& cache_guid,
+                   base::WeakPtr<history::HistoryService> service);
   void Round(Result result, std::string error);
   void Counted(size_t count);
   void Finish(Result result);
@@ -62,6 +79,7 @@ class StoreSync {
   std::optional<Result> result_;
   bool settled_ = false;
   scoped_refptr<password_manager::PasswordStoreInterface> passwords_;
+  base::OnceClosure after_first_round_;
   Delegate counts_;
   std::unique_ptr<SyncConnection> connection_;
   base::WeakPtrFactory<StoreSync> weak_{this};
