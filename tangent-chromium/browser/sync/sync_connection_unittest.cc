@@ -294,6 +294,30 @@ TEST_F(Connected, JoinAndReopen) {
   EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
 }
 
+TEST_F(Connected, FreshStartDuringPasswordCommit) {
+  Start();
+  Wait();
+  base::RunLoop offered;
+  PauseAt(*observed, Cut::kBeforeCommit);
+  observed->reached = offered.QuitClosure();
+  ASSERT_TRUE(store->AddLogin(Login()).has_value());
+  offered.Run();
+  ASSERT_EQ(observed->commits.size(), 1u);
+  observed->paused.Reset();
+  // Request the same First response as a change of account profile. The
+  // processor will reuse sequence one for the same hash on the new join.
+  ASSERT_TRUE(observed->Send(SyncChannel::Request::kStart, -1, {}));
+  Wait();
+  ASSERT_EQ(observed->commits.size(), 2u);
+  EXPECT_EQ(observed->commits.back().version(), -1);
+  auto batch = Metadata();
+  ASSERT_EQ(batch->GetAllMetadata().size(), 1u);
+  const auto& row = *batch->GetAllMetadata().begin()->second;
+  EXPECT_EQ(row.acked_sequence_number(), row.sequence_number());
+  Check(u"first");
+  EXPECT_TRUE(sync_test_has(account.get(), false, "first"));
+}
+
 TEST_F(Connected, JoinFetchesTheLastPage) {
   for (int i = 0; i < 129; ++i) {
     auto login = Login();
