@@ -1023,6 +1023,143 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
     }
 }
 
+const LOCAL: &str = "10000000-0000-4000-8000-000000000001";
+const HIGH: &str = "90000000-0000-4000-8000-000000000001";
+
+/// This browser calls HIGH by a smaller GUID than the duplicate it receives later.
+fn address_pair() -> Store {
+    let mut s = Store::new(Type::Preferences);
+    s.turn_to(Type::Addresses, HIGH);
+    s.arrive(START + 1, Some(json!({"name": "Ada"})));
+    s.turn_to(Type::Addresses, LOCAL);
+    s.edit(START, Some(&json!({"name": "Ada"})));
+    s.join(START + 2);
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.arrive(START + 3, Some(json!({"name": "Ada"})));
+    s
+}
+
+#[test]
+fn an_unseen_change_to_the_higher_address_survives_deduplication() {
+    for lower_deleted in [false, true] {
+        let mut s = address_pair();
+        CLOCK.set(START + 6);
+        s.give(); // Chromium removes LOCAL.
+        s.turn_to(Type::Addresses, HIGH);
+        s.arrive(START + 4, Some(json!({"name": "Grace"})));
+        if lower_deleted {
+            s.turn_to(Type::Addresses, ADDRESS);
+            s.arrive(START + 5, None);
+        }
+        s.commit(START + 7);
+        s.give();
+        let high = s.engine.get(&Key::new("address", &s.shared, HIGH)).unwrap().unwrap();
+        assert_eq!(high.value, Some(json!({"name":"Grace"})), "lower deleted {lower_deleted}");
+        assert!(s.part().live().any(|(_, m)| field(m, 21) == "Grace"));
+    }
+}
+
+#[test]
+fn a_deleted_lower_address_cannot_take_the_higher_one_with_it() {
+    for named in [ADDRESS, HIGH] {
+        let mut s = address_pair();
+        CLOCK.set(START + 4);
+        s.give();
+        assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [ADDRESS]);
+        s.turn_to(Type::Payments, CARD);
+        s.join(START + 5);
+        s.arrive(START + 6, Some(json!({"number": NUMBER, "address": named})));
+        s.give();
+        s.turn_to(Type::Addresses, ADDRESS);
+        s.arrive(START + 7, None); // before the browser reports dropping LOCAL
+        s.commit(START + 8);
+        s.give();
+        let left: Vec<_> = s.engine.list("address", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect();
+        assert_eq!(left, [HIGH]);
+        assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [ADDRESS]);
+        s.turn_to(Type::Payments, CARD);
+        s.give();
+        assert_eq!(cards(&s)[0]["address"], HIGH);
+        assert_eq!(card_here(&s)["address"], ADDRESS);
+
+        s.turn_to(Type::Addresses, ADDRESS);
+        s.edit(START + 9, Some(&json!({"name":"Grace"})));
+        s.commit(START + 9);
+        assert_eq!(s.engine.get(&Key::new("address", &s.shared, HIGH)).unwrap().unwrap().value.unwrap()["name"], "Grace");
+        assert!(s.engine.get(&s.key).unwrap().unwrap().deleted);
+    }
+}
+
+#[test]
+fn a_live_third_address_takes_precedence_over_a_deleted_duplicate() {
+    let mut s = address_pair();
+    s.turn_to(Type::Addresses, OTHERS);
+    s.arrive(START + 4, Some(json!({"name":"Ada"})));
+    CLOCK.set(START + 5);
+    s.give();
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.arrive(START + 6, None);
+    s.commit(START + 7);
+    s.give();
+    let left: Vec<_> = s.engine.list("address", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect();
+    assert_eq!(left, [HIGH]);
+    assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [OTHERS]);
+}
+
+#[test]
+fn a_person_can_still_delete_the_higher_address() {
+    // The browser discarded the lower one. Someone deleted the higher one on another Mac.
+    let mut s = Store::new(Type::Addresses);
+    s.turn_to(Type::Addresses, HIGH);
+    s.arrive(START + 1, Some(json!({"name":"Ada"})));
+    s.give();
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.arrive(START + 2, Some(json!({"name":"Ada"})));
+    CLOCK.set(START + 3);
+    s.give();
+    s.turn_to(Type::Addresses, HIGH);
+    s.arrive(START + 4, None);
+    s.commit(START + 5);
+    s.give();
+    assert!(s.engine.list("address", &s.shared).unwrap().is_empty());
+    assert_eq!(s.part().live().count(), 0);
+
+    // With ordinary GUID order, deleting the higher row is a person's edit too.
+    let mut s = Store::new(Type::Addresses);
+    for id in [ADDRESS, HIGH] {
+        s.turn_to(Type::Addresses, id);
+        s.arrive(START + 1, Some(json!({"name":"Ada"})));
+    }
+    s.give(); // both new in one batch
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.arrive(START + 2, None);
+    s.turn_to(Type::Addresses, HIGH);
+    s.edit(START + 3, None);
+    s.commit(START + 3);
+    assert!(s.engine.list("address", &s.shared).unwrap().is_empty());
+
+    // The lower one's deletion has already reached the browser, or the two were never equal.
+    for delivered in [false, true] {
+        let mut s = address_pair();
+        s.arrive(START + 4, Some(json!({"name":"Grace"})));
+        s.give();
+        if delivered {
+            s.arrive(START + 5, Some(json!({"name":"Ada"})));
+            s.give(); // updating an existing row can make an equal pair
+        }
+        s.arrive(START + 6, None);
+        if delivered {
+            s.give();
+        }
+        s.turn_to(Type::Addresses, LOCAL);
+        s.edit(START + 7, None);
+        s.commit(START + 8);
+        s.give();
+        assert!(s.engine.list("address", &s.shared).unwrap().is_empty());
+        assert_eq!(s.part().live().count(), 0);
+    }
+}
+
 /// The browser can have different GUIDs for the same addresses after matching
 /// duplicates. With a fresh sync database the old local value of the home
 /// address must not cause Chromium to discard the work address as a duplicate.
