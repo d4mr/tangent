@@ -1899,3 +1899,34 @@ fn deleting_a_hundred_pages_from_fifty_thousand_visits() {
     assert!((0..100).all(|i| !left.contains(&url(i))));
     assert!(elapsed < std::time::Duration::from_secs(2), "deletion took {elapsed:?}");
 }
+
+/// A join can give another account ID to a copy that has kept its full Chromium position.
+#[test]
+fn bookmarks_with_the_same_position_follow_their_account_names() {
+    let mut s = Store::new(Type::Bookmarks);
+    let order = to_order(&from_order("8", OTHERS));
+    for (i, name) in [OTHERS, ADDRESS].into_iter().enumerate() {
+        s.key.name = name.into();
+        s.arrive(START + 1 + i as i64, Some(json!({"type":"link","title":name,"url":"https://a.example/",
+            "profile":s.shared,"parent":"bar","order":order})));
+        s.give();
+    }
+    let check = |s: &Store| {
+        assert!(bytes(s.profile.mark(ADDRESS).unwrap()) < bytes(s.profile.mark(OTHERS).unwrap()));
+        for name in [ADDRESS, OTHERS] {
+            assert_eq!(s.engine.get(&Key::new("item", "", name)).unwrap().unwrap().value.unwrap()["order"], order);
+        }
+    };
+    check(&s);
+    CLOCK.set(START + 3);
+    s.profile.change(OTHERS, |mut m| { m.set(11, "renamed"); m });
+    s.commit(START + 3);
+    s.give();
+    check(&s);
+    s.restart();
+    assert!(s.bridge.updates(&mut s.engine, PROFILE, Type::Bookmarks).unwrap().entities.is_empty());
+    s.key.name = ADDRESS.into();
+    s.arrive(START + 4, None);
+    s.give();
+    assert_eq!(bytes(s.profile.mark(OTHERS).unwrap()), from_order(&order, OTHERS));
+}
