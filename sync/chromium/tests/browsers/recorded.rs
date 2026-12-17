@@ -1664,3 +1664,40 @@ fn a_built_in_engine_that_was_removed_stays_away_when_a_device_joins() {
         assert_eq!(s.engine.list("search", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect::<Vec<_>>(), [BUILT_IN]);
     }
 }
+
+fn links(count: usize, folder: &str) -> Vec<Entity> {
+    (0..count).map(|i| {
+        let id = new_id();
+        let mut m = Message::default();
+        m.add(15, 1);
+        m.add(1, "https://a.example/");
+        m.add(10, id.as_str());
+        m.add(11, format!("link {i}").as_str());
+        m.add(14, folder);
+        m.add(16, write_position(from_order(&format!("{i:04x}1"), &id)));
+        Entity { hash: Type::Bookmarks.hash(&id), contents: m, version: -1, time: START + 1, ..Entity::default() }
+    }).collect()
+}
+
+#[test]
+fn renaming_one_of_ten_thousand_bookmarks_stays_quick() {
+    let mut s = Store::new(Type::Bookmarks);
+    s.profile.add(ADDRESS, BAR, 0, None, "folder");
+    let entries = links(10_000, ADDRESS);
+    let id = field(&entries[0].contents, 10);
+    for e in entries {
+        s.part().put(e.hash, e.contents);
+    }
+    s.commit(START + 1);
+    s.give();
+    CLOCK.set(START + 2);
+    s.profile.change(&id, |mut m| { m.set(11, "renamed"); m });
+    let start = std::time::Instant::now();
+    s.commit(START + 2);
+    s.give();
+    let elapsed = start.elapsed();
+    eprintln!("rename {elapsed:?}");
+    assert_eq!(s.engine.get(&Key::new("item", "", &id)).unwrap().unwrap().value.unwrap()["title"], "renamed");
+    assert_eq!(s.part().entries.len(), 10_001);
+    assert!(elapsed < std::time::Duration::from_millis(50), "rename took {elapsed:?}");
+}
