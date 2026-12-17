@@ -1047,9 +1047,8 @@ fn restart_finishes_only_a_committed_space_move() {
     let original = folder(&before[&work]).unwrap();
     b.copy_space(&office, &home);
     b.crash();
-    for of in [&work, &home] {
-        assert_eq!(folder(&b.profiles[of]), Some(original.clone()));
-    }
+    assert_eq!(folder(&b.profiles[&work]), Some(original.clone()));
+    assert_eq!(folder(&b.profiles[&home]), None, "the binding never committed");
 
     // Restart with the catalog committed and the old source file still on disk.
     b.move_space(&office, &home);
@@ -1170,12 +1169,21 @@ fn returning(cut: Return) {
         Return::Base => { b.copy_space(&office, &work); }
         _ => { b.save_space_copy(&office, &work); }
     });
+    // A pre-upgrade or lost recording leaves the copy in place. A newly interrupted copy is recovered.
+    let recover = matches!(cut, Return::Favorites);
+    if !recover {
+        two.browsers[0].stored.get_mut(APP).unwrap().folder_moves.remove(&(office.clone(), work.clone()));
+    }
     two.browsers[0].crash();
     two.round(0, Type::Profiles);
     two.round(0, Type::Spaces);
     let b = &mut two.browsers[0];
     assert_eq!(version(b), old);
-    assert_eq!(field(b.profiles[&work].mark(&id).unwrap(), 11), "B");
+    if recover {
+        assert!(b.profiles[&work].mark(&id).is_none());
+    } else {
+        assert_eq!(field(b.profiles[&work].mark(&id).unwrap(), 11), "B");
+    }
     if matches!(cut, Return::MissingSource) {
         // RebindSpaceProfile cannot load the old profile and its directory is gone.
         b.profiles.remove(&home);
