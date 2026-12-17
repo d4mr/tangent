@@ -813,6 +813,40 @@ TEST_P(ServiceRecovery, StopWhileLoadingThenRetryWithoutEdit) {
   Verify(true);
 }
 
+TEST_P(ServiceRecovery, DeleteWhileGivingKeepsThePreviousBase) {
+  Open(GetParam());
+  Add();
+  Connect();
+  Verify(true);
+  stream.Stop();
+  tasks.RunUntilIdle();
+  const bool data = current == EXTENSION_SETTINGS;
+  const auto tag = data ? std::string(kExtension) + "/value" : "value";
+  const auto version = Saved(*copy, current, tag).server_version();
+  ASSERT_GT(version, 0);
+  if (data) {
+    Remote(kData, DataName("value"), R"({"data":9})");
+  } else {
+    // A word has no editable fields. Fetch a different word on the same page.
+    Remote(kWord, "incoming", "true");
+  }
+  stream.Start(*recorder, account.get(), current);
+  stream.CutAt(Cut::kBeforeGive);
+  Remove();
+  std::move(stream.trace->paused).Run();
+  Restart();
+  const auto pending = Saved(*copy, current, tag);
+  EXPECT_TRUE(pending.is_deleted());
+  EXPECT_GT(pending.sequence_number(), pending.acked_sequence_number());
+  EXPECT_EQ(pending.server_version(), version);
+  Connect();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  EXPECT_EQ(stream.trace->commits.front().version(), version);
+  if (!data)
+    EXPECT_TRUE(dictionary->HasWord("incoming"));
+}
+
 TEST_P(ServiceRecovery, EmptyOwnerIsNotDeletion) {
   Open(GetParam());
   Add();
