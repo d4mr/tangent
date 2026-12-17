@@ -692,7 +692,14 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     const auto* first = forms ? "first" : "Ada M. Lovelace";
     const auto* edited = forms ? "updated" : "Ada Lovelace";
     store.Seed(role_);
-    store.Seed("common");
+    // One use captured on both devices. Different timestamps would be
+    // two uses, which Chromium correctly merges into an updated entry.
+    int64_t used = (base::Time::Now() - base::Hours(1))
+                       .InMillisecondsSinceUnixEpoch();
+    Meet("shared use", base::NumberToString(used));
+    if (!a())
+      ASSERT_TRUE(base::StringToInt64(*Theirs("shared use"), &used));
+    store.Seed("common", base::Time::FromMillisecondsSinceUnixEpoch(used));
     store.Seed("edit " + role_);
     ASSERT_EQ(store.Read().size(), 3u);
     WebRows::Rows expected{{"a", first},

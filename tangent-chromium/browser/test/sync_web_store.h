@@ -134,9 +134,9 @@ class WebRows {
     }
   }
 
-  void Seed(const std::string& key) {
+  void Seed(const std::string& key,
+            base::Time past = base::Time::Now() - base::Hours(1)) {
     if (forms_) {
-      auto past = base::Time::Now() - base::Hours(1);
       service_->UpdateAutocompleteEntries(
           {{{kField, base::UTF8ToUTF16(key)}, past, past}});
     } else {
