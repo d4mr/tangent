@@ -108,6 +108,18 @@ impl Engine {
              CREATE INDEX IF NOT EXISTS is_waiting ON items(time, id) WHERE waiting;
              CREATE INDEX IF NOT EXISTS is_new ON items(id) WHERE time <= 0;
              CREATE INDEX IF NOT EXISTS is_fresh ON items(profile, kind) WHERE fresh;
+             -- A join can replace a deletion. Keep it only while that join can still be undone.
+             CREATE TABLE IF NOT EXISTS before_join(
+               id BLOB PRIMARY KEY, time INTEGER NOT NULL, waiting INTEGER NOT NULL, fresh INTEGER NOT NULL,
+               sealed BLOB NOT NULL, home TEXT) WITHOUT ROWID;
+             CREATE TEMP TRIGGER IF NOT EXISTS join_compared AFTER UPDATE OF time ON items WHEN old.time = 0 AND new.time <> 0
+               BEGIN DELETE FROM before_join WHERE id = old.id; END;
+             CREATE TEMP TRIGGER IF NOT EXISTS join_discarded AFTER DELETE ON items WHEN old.time = 0
+               BEGIN DELETE FROM before_join WHERE id = old.id; END;
+             -- INSERT OR REPLACE need not fire a delete trigger.
+             CREATE TEMP TRIGGER IF NOT EXISTS join_replaced BEFORE INSERT ON items
+               WHEN EXISTS (SELECT 1 FROM before_join WHERE id = new.id) AND (SELECT time FROM items WHERE id = new.id) = 0
+               BEGIN DELETE FROM before_join WHERE id = new.id; END;
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
              -- What [`crate::Jar`] remembers about each site.
@@ -459,13 +471,13 @@ impl Engine {
                 lost.push(mine);
             } else {
                 // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
-                match theirs.filter(|c| !c.deleted || key.kind == "search" && is_built_in(&key.name)) {
+                match theirs.as_ref().filter(|c| !c.deleted || key.kind == "search" && is_built_in(&key.name)) {
                     // Someone removed it, and here it only came with the browser.
                     Some(theirs) if theirs.deleted => {
                         time = theirs.time;
                         again.push(key.clone());
                     }
-                    Some(theirs) if !differs(&mine, &theirs) => time = theirs.time,
+                    Some(theirs) if !differs(&mine, theirs) => time = theirs.time,
                     Some(_) if !copied(&key.kind) => {
                         time = 0;
                         lost.push(mine);
@@ -475,15 +487,23 @@ impl Engine {
                         again.push(key.clone());
                         copies.push((names.len(), join::copy(mine, &self.session.master)));
                     }
-                    None => new.push((names.len(), mine)),
+                    None => new.push((names.len(), mine, theirs.is_some())),
                 }
             }
             names.push((key, Some(time)));
         }
         let tx = self.db.transaction()?;
-        for (i, c) in &new {
+        for (i, c, replaces_deletion) in &new {
             let compared = days(&c.key.kind) != 0;
+            let saved = *replaces_deletion && !compared
+                && tx.execute(
+                    "INSERT OR IGNORE INTO before_join SELECT id, time, waiting, fresh, sealed, home FROM items WHERE id = ? AND gone",
+                    [c.key.id(&self.session.master).0],
+                )? != 0;
             if !put_or_lose(&tx, &self.session, c, now, compared, false)? {
+                if saved {
+                    tx.execute("DELETE FROM before_join WHERE id = ?", [c.key.id(&self.session.master).0])?;
+                }
                 names[*i].1 = None;
             } else if !compared {
                 tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
@@ -514,7 +534,17 @@ impl Engine {
     pub fn unjoin(&mut self, keys: &[Key]) -> Result<(), Error> {
         let tx = self.db.transaction()?;
         for key in keys {
-            tx.execute("DELETE FROM items WHERE id = ? AND time = 0", [key.id(&self.session.master).0])?;
+            let id = key.id(&self.session.master);
+            let restored = tx.execute(
+                "UPDATE items SET (time, gone, waiting, fresh, sealed, home) = (b.time, 1, b.waiting, b.fresh, b.sealed, b.home)
+                 FROM before_join b WHERE items.id = ? AND items.time = 0 AND b.id = items.id",
+                [id.0],
+            )?;
+            if restored == 0 {
+                tx.execute("DELETE FROM items WHERE id = ? AND time = 0", [id.0])?;
+            } else if key.kind == "item" {
+                tx.execute("INSERT OR REPLACE INTO tree_changes SELECT profile, '' FROM tree_readers", [])?;
+            }
             // A copy has another name. What's joined together is of one kind and profile, so all of them go.
             tx.execute("DELETE FROM items WHERE kind = ? AND profile = ? AND time = -1", [&key.kind, &key.profile])?;
         }
@@ -1020,7 +1050,7 @@ impl Engine {
         let old = self.session.old_key(number).ok_or(Error::Broken("the key of this device's data is missing"))?.clone();
         let account = self.session.account.0;
         let tx = self.db.transaction()?;
-        for table in ["items", "lost"] {
+        for table in ["items", "before_join", "lost"] {
             let kind = if table == "items" { "kind" } else { "''" };
             let mut rows = tx.prepare(&format!("SELECT id, sealed, {kind} FROM {table}"))?;
             let rows: Vec<([u8; 16], Vec<u8>, String)> = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
