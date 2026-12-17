@@ -1,0 +1,61 @@
+diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
+--- a/components/history/core/browser/history_backend.h
++++ b/components/history/core/browser/history_backend.h
+@@ -881,6 +881,8 @@
+   friend class base::RefCountedThreadSafe<HistoryBackend>;
+   friend class TestHistoryBackend;
+   friend class HistoryBackendTest;
++  friend class HistoryRecorder;
++  base::RepeatingCallback<void(const DeletionInfo&)> record_deletion_;
+   friend class HistoryBackendDBBaseTest;
+   FRIEND_TEST_ALL_PREFIXES(OrderingHistoryServiceTest, EnsureCorrectOrder);
+ 
+diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -3689,6 +3689,10 @@
+       restrict_urls.empty() && !restrict_app_id) {
+     // Special case deleting all history so it can be faster and to reduce the
+     // possibility of an information leak.
++    if (record_deletion_ && user_initiated) {
++      record_deletion_.Run(DeletionInfo::ForAllHistory());
++      Commit();
++    }
+     DeleteAllHistory();
+   } else {
+     // Clearing parts of history, have the expirer do the dependency following.
+@@ -3923,6 +3927,10 @@
+ }
+ 
+ void HistoryBackend::NotifyDeletions(DeletionInfo deletion_info) {
++  if (record_deletion_ && (!deletion_info.IsAllHistory() ||
++                           deletion_info.restrict_urls().has_value())) {
++    record_deletion_.Run(deletion_info);
++  }
+   std::set<GURL> origins;
+   for (const URLRow& row : deletion_info.deleted_rows()) {
+     origins.insert(row.url().DeprecatedGetOriginAsURL());
+diff --git a/components/history/core/browser/history_database.h b/components/history/core/browser/history_database.h
+--- a/components/history/core/browser/history_database.h
++++ b/components/history/core/browser/history_database.h
+@@ -258,6 +258,7 @@
+ 
+  private:
+   friend class ::InMemoryURLIndexTest;
++  friend class HistoryRecorder;
+ 
+   // Overridden from URLDatabase, DownloadDatabase, VisitDatabase,
+   // VisitAnnotationsDatabase, VisitedLinkDatabase, VisitSegmentDatabase, and
+diff --git a/components/history/core/browser/sync/history_sync_bridge.h b/components/history/core/browser/sync/history_sync_bridge.h
+--- a/components/history/core/browser/sync/history_sync_bridge.h
++++ b/components/history/core/browser/sync/history_sync_bridge.h
+@@ -92,6 +92,9 @@
+   void OnDatabaseError();
+ 
+  private:
++  friend class HistoryRecorder;
++  base::Time cleared_through_;
++
+   // Synchronously loads sync metadata from the HistorySyncMetadataDatabase and
+   // passes it to the processor so that it can start tracking changes.
+   void LoadMetadata();

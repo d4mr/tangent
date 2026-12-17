@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,97 @@ if (is_android) {
+@@ -1228,6 +1228,102 @@ if (is_android) {
    }
  }
  
@@ -104,6 +104,9 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/data_removal_mac.h",
 +        "//tangent/browser/sync/data_removal_mac.mm",
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
++        "//tangent/browser/sync/history_recorder.cc",
++        "//tangent/browser/sync/history_recorder.h",
++        "//tangent/browser/sync/sync_history_unittest.cc",
 +        "//tangent/browser/sync/sync_autofill_unittest.cc",
 +        "//tangent/browser/sync/sync_test_support.h",
 +        "//tangent/browser/sync/sync_channel.cc",
@@ -116,6 +119,8 @@ index 6f6d03b..4001121 100644
 +      deps += [
 +        "//chrome/common:constants",
 +        ":sync_test_support",
++        "//components/history/core/browser",
++        "//sql",
 +        "//components/autofill/core/browser",
 +        "//components/autofill/core/common",
 +        "//components/sync_preferences:test_support",

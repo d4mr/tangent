@@ -1,0 +1,434 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/history_recorder.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <string_view>
+
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/uuid.h"
+#include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
+#include "components/history/core/browser/sync/history_sync_bridge.h"
+#include "components/sync/model/client_tag_based_data_type_processor.h"
+#include "components/sync/model/metadata_batch.h"
+#include "components/sync/model/mutable_data_batch.h"
+#include "components/sync/model/sync_metadata_store_change_list.h"
+#include "components/sync/protocol/entity_metadata.pb.h"
+#include "sql/database.h"
+#include "sql/statement.h"
+#include "sql/transaction.h"
+
+namespace history {
+namespace {
+
+constexpr std::string_view kPrefix = "visits-deleted\n";
+constexpr char kState[] = "tangent_history_deletions_state";
+
+syncer::ModelError DatabaseError() {
+  return {FROM_HERE, syncer::ModelError::Type::kHistoryDatabaseError};
+}
+
+std::unique_ptr<syncer::EntityData> Directive(const std::string& name,
+                                              const std::string& value,
+                                              base::Time cutoff) {
+  auto data = std::make_unique<syncer::EntityData>();
+  data->name = name;
+  data->creation_time = data->modification_time = cutoff;
+  auto* pref = data->specifics.mutable_preference();
+  pref->set_name(name);
+  pref->set_value(value);
+  return data;
+}
+
+struct Scope {
+  std::set<GURL> urls;
+  base::Time begin;
+  base::Time end;
+};
+
+std::optional<Scope> Parse(const syncer::EntityData& entity) {
+  auto value = base::JSONReader::ReadDict(entity.specifics.preference().value(),
+                                          base::JSON_PARSE_RFC);
+  if (!value) {
+    return std::nullopt;
+  }
+  Scope scope;
+  if (value->contains("url")) {
+    auto* url = value->FindString("url");
+    if (!url || !GURL(*url).is_valid()) {
+      return std::nullopt;
+    }
+    scope.urls.emplace(*url);
+  }
+  if (value->contains("from") || value->contains("to")) {
+    auto from = value->FindDouble("from");
+    auto to = value->FindDouble("to");
+    if (!from || !to || *from < 0 || *from > *to || *to > 253402300799999.0 ||
+        *from != std::floor(*from) || *to != std::floor(*to)) {
+      return std::nullopt;
+    }
+    scope.begin =
+        base::Time::FromMillisecondsSinceUnixEpoch(static_cast<int64_t>(*from));
+    scope.end = base::Time::FromMillisecondsSinceUnixEpoch(
+        static_cast<int64_t>(*to) + 1);
+  } else {
+    if (scope.urls.empty() || entity.modification_time.is_null()) {
+      return std::nullopt;
+    }
+    scope.end = entity.modification_time + base::Milliseconds(1);
+  }
+  return scope;
+}
+
+}  // namespace
+
+HistoryRecorder::HistoryRecorder(HistoryBackend& backend)
+    : DataTypeSyncBridge(
+          std::make_unique<syncer::ClientTagBasedDataTypeProcessor>(
+              syncer::PREFERENCES,
+              base::DoNothing())),
+      backend_(backend) {
+  CHECK(!backend.record_deletion_);
+  if (!backend.db_ || !Load()) {
+    Fail();
+    return;
+  }
+  backend.record_deletion_ =
+      base::BindRepeating(&HistoryRecorder::Record, base::Unretained(this));
+}
+
+HistoryRecorder::~HistoryRecorder() {
+  backend_->record_deletion_.Reset();
+}
+
+sql::Database& HistoryRecorder::db() const {
+  return backend_->db_->GetDB();
+}
+
+void HistoryRecorder::Fail() {
+  change_processor()->ReportError(DatabaseError());
+}
+
+bool HistoryRecorder::Load() {
+  if (!db().Execute("CREATE TABLE IF NOT EXISTS tangent_history_deletions("
+                    "name TEXT PRIMARY KEY,value TEXT NOT NULL,"
+                    "cutoff INTEGER NOT NULL,metadata BLOB)")) {
+    return false;
+  }
+  auto batch = std::make_unique<syncer::MetadataBatch>();
+  std::string bytes;
+  if (backend_->db_->meta_table_.GetValue(kState, &bytes)) {
+    sync_pb::DataTypeState state;
+    if (!state.ParseFromString(bytes)) {
+      return false;
+    }
+    batch->SetDataTypeState(state);
+  }
+  sql::Statement rows(db().GetUniqueStatement(
+      "SELECT name,metadata FROM tangent_history_deletions WHERE metadata IS "
+      "NOT NULL"));
+  while (rows.Step()) {
+    auto metadata = std::make_unique<sync_pb::EntityMetadata>();
+    if (!metadata->ParseFromString(rows.ColumnString(1))) {
+      return false;
+    }
+    batch->AddMetadata(rows.ColumnString(0), std::move(metadata));
+  }
+  if (!rows.Succeeded()) {
+    return false;
+  }
+  change_processor()->ModelReadyToSync(std::move(batch));
+  return true;
+}
+
+void HistoryRecorder::List(int64_t before,
+                           tangent::SyncConnection::Page reply) {
+  if (!backend_->db_ || !backend_->history_sync_bridge_ ||
+      !backend_->history_sync_bridge_->change_processor()
+           ->IsTrackingMetadata()) {
+    return std::move(reply).Run(-1, {});
+  }
+  // Page by immutable visit ID, including when several chains have the same
+  // timestamp. Bound rows scanned even if most are older than 90 days.
+  sql::Statement ids(db().GetUniqueStatement(
+      "SELECT id,visit_time FROM visits WHERE id<? ORDER BY id DESC LIMIT 64"));
+  ids.BindInt64(0, before);
+  const base::Time since = base::Time::Now() - base::Days(90);
+  tangent::SyncChannel::Batch page;
+  int64_t next = 0;
+  while (ids.Step()) {
+    next = ids.ColumnInt64(0);
+    if (ids.ColumnTime(1) < since) {
+      continue;
+    }
+    VisitRow row;
+    if (!backend_->db_->GetRowForVisit(next, &row)) {
+      return std::move(reply).Run(-1, {});
+    }
+    if (!(row.transition & ui::PAGE_TRANSITION_CHAIN_END) ||
+        backend_->db_->GetVisitSource(next) == SOURCE_ACTOR) {
+      continue;
+    }
+    for (auto& data :
+         backend_->history_sync_bridge_->QueryRedirectChainAndMakeEntityData(
+             row, nullptr)) {
+      page.push_back(data->specifics.history().SerializeAsString());
+    }
+  }
+  std::move(reply).Run(ids.Succeeded() ? next : -1, std::move(page));
+}
+
+void HistoryRecorder::Record(const DeletionInfo& info) {
+  if (info.is_from_expiration() ||
+      info.deletion_reason() == DeletionInfo::Reason::kDeleteAllForeignVisits) {
+    return;
+  }
+  const auto now = base::Time::Now();
+  const auto& range = info.time_range();
+  base::DictValue fields;
+  if (range.IsValid()) {
+    const auto from = std::max(now - base::Days(90), range.begin());
+    const auto end = range.end().is_null() ? now : std::min(now, range.end());
+    if (end <= from) {
+      return;
+    }
+    fields.Set("from",
+               static_cast<double>(from.InMillisecondsSinceUnixEpoch()));
+    fields.Set(
+        "to",
+        static_cast<double>(
+            (end - base::Microseconds(1)).InMillisecondsSinceUnixEpoch()));
+  }
+  sql::Transaction transaction(&db());
+  if (!transaction.Begin()) {
+    return Fail();
+  }
+  auto save = [&](const GURL& url) {
+    if (!url.is_empty()) {
+      fields.Set("url", url.spec());
+    }
+    auto json = base::WriteJsonWithOptions(
+        fields, base::OPTIONS_OMIT_DOUBLE_TYPE_PRESERVATION);
+    return json && Store(*json, now);
+  };
+  if (info.restrict_urls() && !info.restrict_urls()->empty()) {
+    for (const auto& url : *info.restrict_urls()) {
+      if (!save(url)) {
+        return Fail();
+      }
+    }
+  } else if (range.IsValid()) {
+    if (!save(GURL())) {
+      return Fail();
+    }
+    if (info.IsAllHistory()) {
+      backend_->history_sync_bridge_->cleared_through_ = now;
+    }
+  } else {
+    for (const auto& row : info.deleted_rows()) {
+      if (!save(row.url())) {
+        return Fail();
+      }
+    }
+  }
+  if (!transaction.Commit()) {
+    Fail();
+  }
+}
+
+bool HistoryRecorder::Store(std::string value, base::Time cutoff) {
+  const auto name =
+      std::string(kPrefix) + base::Uuid::GenerateRandomV4().AsLowercaseString();
+  sql::Statement insert(db().GetUniqueStatement(
+      "INSERT INTO tangent_history_deletions(name,value,cutoff) "
+      "VALUES(?,?,?)"));
+  insert.BindString(0, name);
+  insert.BindString(1, value);
+  insert.BindTime(2, cutoff);
+  if (!insert.Run()) {
+    return false;
+  }
+  if (change_processor()->IsTrackingMetadata() &&
+      !change_processor()->GetError()) {
+    auto changes = CreateMetadataChangeList();
+    change_processor()->Put(name, Directive(name, value, cutoff),
+                            changes.get());
+    return !ApplyIncrementalSyncChanges(std::move(changes), {}).has_value();
+  }
+  return true;
+}
+
+HistoryRecorder::Error HistoryRecorder::MergeFullSyncData(
+    Changes changes,
+    syncer::EntityChangeList incoming) {
+  auto rows = GetAllDataForDebugging();
+  if (!rows) {
+    changes->DropAllChanges();
+    return DatabaseError();
+  }
+  while (rows->HasNext()) {
+    auto [name, data] = rows->Next();
+    change_processor()->Put(name, std::move(data), changes.get());
+  }
+  return ApplyIncrementalSyncChanges(std::move(changes), std::move(incoming));
+}
+
+bool HistoryRecorder::Apply(const syncer::EntityData& data) {
+  auto scope = Parse(data);
+  if (!scope) {
+    return false;
+  }
+  // No intermediate commit. This operation and its progress marker must be
+  // durable together. Expiration never emits another local directive.
+  backend_->expirer_.ExpireHistoryBetween(scope->urls, std::nullopt,
+                                          scope->begin, scope->end, false);
+  sql::Statement remaining(db().GetUniqueStatement(
+      "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
+      "WHERE visit_time>=? AND visit_time<? AND (?='' OR urls.url=?) LIMIT 1"));
+  remaining.BindTime(0, scope->begin);
+  remaining.BindTime(1, scope->end);
+  const auto url =
+      scope->urls.empty() ? std::string() : scope->urls.begin()->spec();
+  remaining.BindString(2, url);
+  remaining.BindString(3, url);
+  return !remaining.Step() && remaining.Succeeded();
+}
+
+HistoryRecorder::Error HistoryRecorder::ApplyIncrementalSyncChanges(
+    Changes changes,
+    syncer::EntityChangeList incoming) {
+  if (!backend_->db_) {
+    changes->DropAllChanges();
+    return DatabaseError();
+  }
+  sql::Transaction transaction(&db());
+  if (!transaction.Begin()) {
+    changes->DropAllChanges();
+    return DatabaseError();
+  }
+  for (const auto& change : incoming) {
+    if (change->type() != syncer::EntityChange::ACTION_DELETE &&
+        !Apply(change->data())) {
+      changes->DropAllChanges();
+      return DatabaseError();
+    }
+  }
+  syncer::SyncMetadataStoreChangeList store(
+      this, syncer::PREFERENCES,
+      base::BindRepeating(&syncer::DataTypeLocalChangeProcessor::ReportError,
+                          change_processor()->GetWeakPtr()));
+  changes->TransferChangesTo(&store);
+  if (auto error = change_processor()->GetError()) {
+    return error;
+  }
+  if (!transaction.Commit()) {
+    return DatabaseError();
+  }
+  for (const auto& key : change_processor()->GetAllTrackedStorageKeys()) {
+    if (!change_processor()->IsEntityUnsynced(key)) {
+      change_processor()->UntrackEntityForStorageKey(key);
+    }
+  }
+  backend_->ScheduleCommit();
+  return std::nullopt;
+}
+
+std::unique_ptr<syncer::DataBatch> HistoryRecorder::GetAllDataForDebugging() {
+  auto batch = std::make_unique<syncer::MutableDataBatch>();
+  sql::Statement rows(db().GetUniqueStatement(
+      "SELECT name,value,cutoff FROM tangent_history_deletions"));
+  while (rows.Step()) {
+    batch->Put(rows.ColumnString(0),
+               Directive(rows.ColumnString(0), rows.ColumnString(1),
+                         rows.ColumnTime(2)));
+  }
+  if (!rows.Succeeded()) {
+    Fail();
+    return nullptr;
+  }
+  return batch;
+}
+
+std::unique_ptr<syncer::DataBatch> HistoryRecorder::GetDataForCommit(
+    StorageKeyList keys) {
+  auto batch = std::make_unique<syncer::MutableDataBatch>();
+  sql::Statement row(db().GetUniqueStatement(
+      "SELECT value,cutoff FROM tangent_history_deletions WHERE name=?"));
+  for (const auto& key : keys) {
+    row.Reset(true);
+    row.BindString(0, key);
+    if (!row.Step()) {
+      Fail();
+      return nullptr;
+    }
+    batch->Put(key, Directive(key, row.ColumnString(0), row.ColumnTime(1)));
+  }
+  return batch;
+}
+
+std::string HistoryRecorder::GetStorageKey(
+    const syncer::EntityData& data) const {
+  return data.specifics.preference().name();
+}
+
+std::string HistoryRecorder::GetClientTag(
+    const syncer::EntityData& data) const {
+  return GetStorageKey(data);
+}
+
+bool HistoryRecorder::IsEntityDataValid(const syncer::EntityData& data) const {
+  const auto name = GetStorageKey(data);
+  return name.starts_with(kPrefix) &&
+         base::Uuid::ParseLowercase(name.substr(kPrefix.size())).is_valid() &&
+         Parse(data).has_value();
+}
+
+sync_pb::EntitySpecifics
+HistoryRecorder::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics&) const {
+  return {};
+}
+
+bool HistoryRecorder::UpdateEntityMetadata(
+    syncer::DataType,
+    const std::string& key,
+    const sync_pb::EntityMetadata& metadata) {
+  // These immutable entries have no local value after confirmation. Remote
+  // entries have no row to retire.
+  if (metadata.sequence_number() == metadata.acked_sequence_number()) {
+    sql::Statement remove(db().GetUniqueStatement(
+        "DELETE FROM tangent_history_deletions WHERE name=?"));
+    remove.BindString(0, key);
+    return remove.Run();
+  }
+  sql::Statement save(db().GetUniqueStatement(
+      "UPDATE tangent_history_deletions SET metadata=? WHERE name=?"));
+  save.BindString(0, metadata.SerializeAsString());
+  save.BindString(1, key);
+  return save.Run() && db().GetLastChangeCount() == 1;
+}
+
+bool HistoryRecorder::ClearEntityMetadata(syncer::DataType,
+                                          const std::string& key) {
+  sql::Statement clear(db().GetUniqueStatement(
+      "UPDATE tangent_history_deletions SET metadata=NULL WHERE name=?"));
+  clear.BindString(0, key);
+  return clear.Run();
+}
+
+bool HistoryRecorder::UpdateDataTypeState(syncer::DataType,
+                                          const sync_pb::DataTypeState& state) {
+  return backend_->db_->meta_table_.SetValue(kState, state.SerializeAsString());
+}
+
+bool HistoryRecorder::ClearDataTypeState(syncer::DataType) {
+  return backend_->db_->meta_table_.DeleteKey(kState);
+}
+
+}  // namespace history
