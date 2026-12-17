@@ -32,7 +32,10 @@ const PROTECTED: &[&str] = &[
 pub fn is_protected(key: &Key) -> bool {
     match key.kind.as_str() {
         "setting" => PROTECTED.contains(&key.name.as_str()),
-        "permission" => key.name.starts_with("x-chromium.file-system-"),
+        "permission" => matches!(
+            key.name.split('\n').next(),
+            Some("x-chromium.file-system-read-guard" | "x-chromium.file-system-write-guard" | "x-chromium.file-system-access-extended-permission")
+        ),
         _ => false,
     }
 }
@@ -166,6 +169,19 @@ fn deletion(value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_system_restore_has_no_tracked_preference() {
+        for (what, protected) in [
+            ("file-system-read-guard", true), ("file-system-write-guard", true),
+            ("file-system-access-extended-permission", true), ("file-system-access-restore-permission", false),
+        ] {
+            for site in ["*", "https://a.example"] {
+                let key = Key::new("permission", "", &format!("x-chromium.{what}\n{site}\n*"));
+                assert_eq!(is_protected(&key), protected, "{what}");
+            }
+        }
+    }
 
     #[test]
     fn every_entry_comes_back_under_its_name() {
