@@ -17,6 +17,7 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
+#include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -26,7 +27,8 @@ namespace tangent {
 namespace {
 extern "C" void sync_test_space(const sync_test::Account*, const char*, bool);
 
-class TangentSyncTabs : public testing::Test {
+class TangentSyncTabs : private sync_test::ProfileTestProcess,
+                        public testing::Test {
  protected:
   content::WebContents* Add(std::string url) {
     auto page =
