@@ -187,6 +187,14 @@ struct Observer {
     release: extern "C" fn(usize),
 }
 
+impl Observer {
+    // Capture the owner in the listener. Capturing just the two Copy fields
+    // would release the native callback when sync_test_watch_work returns.
+    fn notify(&self, event: Event) {
+        (self.send)(self.context, matches!(event, Event::WorkFinished));
+    }
+}
+
 impl Drop for Observer {
     fn drop(&mut self) {
         (self.release)(self.context);
@@ -196,9 +204,7 @@ impl Drop for Observer {
 #[unsafe(no_mangle)]
 extern "C" fn sync_test_watch_work(test: &Fixture, context: usize, send: extern "C" fn(usize, bool), release: extern "C" fn(usize)) -> *mut Arc<Listener> {
     let observer = Observer { context, send, release };
-    let listener: Arc<Listener> = Arc::new(move |event, _| {
-        (observer.send)(observer.context, matches!(event, Event::WorkFinished));
-    });
+    let listener: Arc<Listener> = Arc::new(move |event, _| observer.notify(event));
     assert!(test.port.as_ref().unwrap().watch(Arc::downgrade(&listener)));
     Box::into_raw(Box::new(listener))
 }
