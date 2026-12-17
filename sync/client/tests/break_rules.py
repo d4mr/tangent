@@ -115,6 +115,8 @@ LIVE = [
 ]
 
 HISTORY = [
+    ("undoing a join loses the deletion it replaced", "engine.rs", "FROM before_join b WHERE items.id = ?", "FROM before_join b WHERE 0 AND items.id = ?"),
+    ("joining gives a deleted item a new ID", "join.rs", "!stays_deleted(kind) && self.used.contains(own)", "false && !stays_deleted(kind) && self.used.contains(own)"),
     ("joining again replaces what someone did with the copy", "engine.rs", "lose(tx, session, mine, now)?;", "return Ok(false);"),
     ("a copy that is too large holds everything up", "engine.rs", "put_or_lose(tx, &self.session, &mine, self.now, true, true)?;", "put(tx, &self.session, &mine, true, true)?;"),
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
@@ -161,6 +163,9 @@ DECISIONS = [
 BRIDGE = "chromium/src/bridge.rs"
 PROCESSOR = "chromium/tests/browsers.rs"
 RECORDED = [
+    ("a later batch cannot question the last delivery", BRIDGE, "e.version >= *number) {", "e.version >= *number) { self.last_items.remove(profile);"),
+    ("a new copy uses its old name after a rejoin", BRIDGE, "entity.version != -1 || k.digest.as_deref().is_some_and(|d| d != GONE)", "entity.version != -1 || k.digest.as_deref() != Some(GONE)"),
+    ("joining under the original name leaves a stale name", BRIDGE, "DELETE FROM app_renamed WHERE local = ?", "DELETE FROM app_renamed WHERE local = ? AND 0"),
     ("an unsent change takes the incoming version", PROCESSOR,
      "if old.changes > old.sent {", "if old.changes > old.sent { part.entries.get_mut(&e.hash).unwrap().version = e.version;"),
     ("a type marker proves every entry was stored", BRIDGE,
