@@ -2424,3 +2424,76 @@ fn a_skipped_link_survives_deletion_of_its_space() {
     }
     assert_eq!(results, [(2, 1); 3], "both account copies and one visible link");
 }
+
+#[test]
+fn a_space_removal_spares_a_link_that_moved_out_on_either_mac() {
+    for mover in [0, 1] {
+        let mut two = super::places::Two::with_work();
+        let work = two.id(mover, Type::Profiles, "Work");
+        let office = two.id(0, Type::Spaces, "Office");
+        two.act(mover, |b| {
+            let p = b.profiles.get_mut(&work).unwrap();
+            let id = field(p.marks().live().find(|(_, m)| field(m, 11) == "in the office").unwrap().1, 10);
+            p.change(&id, |mut m| { m.set(14, BAR); m });
+        });
+        if mover == 1 {
+            two.round_of(1, &work, Type::Bookmarks);
+            two.sync(1);
+        }
+        two.act(0, |b| b.drop_space(&office));
+        two.sync(0);
+        two.round(0, Type::Spaces);
+        let items = two.browsers[0].engine.as_ref().unwrap().list("item", "").unwrap();
+        assert!(items.iter().any(|c| c.value.as_ref().is_some_and(|v| v["title"] == "in the office")), "mover {mover}");
+        let view = two.settle();
+        assert!(view.to_string().contains("in the office"), "mover {mover}");
+    }
+}
+
+#[test]
+fn a_catalog_removal_after_restart_uses_only_the_bookmarks_recorded_at_deletion() {
+    for t in [Type::Spaces, Type::Profiles] {
+        let mut results = Vec::new();
+        for unknown in [false, true] {
+            let mut pair = super::places::Two::with_work();
+            let work = pair.id(0, Type::Profiles, "Work");
+            let office = pair.id(0, Type::Spaces, "Office");
+            let id = if t == Type::Spaces { &office } else { &work };
+            pair.act(0, |b| {
+                if t == Type::Spaces { b.drop_space(id) } else { b.drop_profile(id) }
+                if unknown {
+                    b.stored.get_mut(APP).unwrap().parts.get_mut(&t).unwrap().entries.get_mut(&entry_hash(t, id)).unwrap().removed.clear();
+                }
+                b.crash();
+                if t == Type::Spaces {
+                    assert!(b.profiles[&work].own("tangent.space_uuid", Some(&office)).is_none());
+                }
+            });
+            pair.round(0, t);
+            let title = if t == Type::Spaces { "in the office" } else { "work bar" };
+            let items = pair.browsers[0].engine.as_ref().unwrap().list("item", "").unwrap();
+            results.push(items.iter().any(|c| c.value.as_ref().is_some_and(|v| v["title"] == title)));
+        }
+        assert_eq!(results, [false, true], "{t:?}");
+    }
+}
+
+#[test]
+fn profile_removal_follows_a_renamed_bookmark_only_in_its_own_profile() {
+    let mut s = Store::new(Type::Bookmarks);
+    s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "Reading");
+    s.profile.add(OTHERS, OTHER, 0, None, "Keep");
+    s.part().number = None;
+    s.join(START + 1);
+    let name = |id: &str| s.engine.db().query_row(
+        "SELECT name FROM app_renamed WHERE local = ?", [id], |r| r.get::<_, String>(0)).unwrap();
+    let (reading, keep) = (name(ADDRESS), name(OTHERS));
+    assert_ne!(reading, ADDRESS);
+    let deletion = Entity {
+        hash: entry_hash(Type::Profiles, PROFILE), deleted: true, time: START + 2,
+        local: vec![PROFILE.into(), ADDRESS.into(), new_id()], ..Entity::default()
+    };
+    s.bridge.commit(&mut s.engine, APP, Type::Profiles, vec![deletion], START + 2).unwrap();
+    assert!(s.engine.get(&Key::new("item", "", &reading)).unwrap().unwrap().deleted);
+    assert!(!s.engine.get(&Key::new("item", "", &keep)).unwrap().unwrap().deleted);
+}
