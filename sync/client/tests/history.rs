@@ -376,6 +376,22 @@ fn deleting_a_profile_asks_nothing_more() {
     assert_eq!(a.waiting().unwrap(), 0);
 }
 
+/// The first link keeps its ID even though it now has the second link's order. Only the other link still needs a match.
+#[test]
+fn a_bookmark_with_an_account_id_cannot_reserve_another_match() {
+    let ([mut mac, _], net) = two();
+    let now = net.0.borrow().now;
+    let link = |id: &str, order: &str| (Key::new("item", "", id), json!({
+        "type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":"first", "order":order
+    }), now);
+    for (key, value, time) in [link("one", "4"), link("two", "8")] {
+        mac.edit(key, value, time).unwrap();
+    }
+    let names = mac.join(vec![link("one", "8"), link("local", "4")], now).unwrap();
+    assert_eq!(names, [link("one", "4").0, link("two", "8").0]);
+    assert_eq!(mac.list("item", "").unwrap().len(), 2);
+}
+
 /// A browser that stopped before it stored what came out of joining joins again, and another device can have the same old password.
 #[test]
 fn joining_again_makes_no_other_copy() {
