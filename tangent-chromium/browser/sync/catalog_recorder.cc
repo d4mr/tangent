@@ -239,13 +239,6 @@ bool CatalogRecorder::Record(Fields& dict,
   return !change_processor()->GetError();
 }
 
-bool CatalogRecorder::ReadMetadata(const Fields& dict,
-                                   const std::string& id,
-                                   sync_pb::EntityMetadata& data) const {
-  const auto* entities = dict.FindDict(kEntities);
-  return entities && Decode(entities->Find(prefix_ + id), data);
-}
-
 void CatalogRecorder::Finish(const std::string& id) {
   auto dict = Metadata().Clone();
   if (auto* pending = dict.FindDict(kPending); pending && pending->Remove(id)) {

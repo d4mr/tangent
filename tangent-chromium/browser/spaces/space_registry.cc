@@ -813,8 +813,6 @@ bool SpaceRegistry::PersistSnapshotNow(
     *error = "the requested space change was cancelled";
     return false;
   }
-  // A local edit may supersede the last pending incoming installation.
-  const bool was_moving = recorder_ && recorder_->IsMoving();
   base::DictValue previous;
   if (recorder_) {
     auto candidate = recording_.Clone();
@@ -860,7 +858,7 @@ bool SpaceRegistry::PersistSnapshotNow(
   persistence_receipt_ = {PersistenceStatus::kClean,
                           snapshot.source_revision, 1, std::string()};
   UpdateProfileKeepAlives();
-  if (was_moving && recorder_ && !recorder_->IsMoving())
+  if (recorder_ && !recorder_->IsMoving())
     recorder_->MovesFinished();
   return true;
 }

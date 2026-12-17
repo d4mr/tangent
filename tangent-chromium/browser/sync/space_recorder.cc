@@ -6,7 +6,6 @@
 #include <cmath>
 
 #include "base/functional/bind.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -211,8 +210,16 @@ const CatalogRecorder::Fields& SpaceRecorder::Metadata() const {
   return registry_->recording();
 }
 bool SpaceRecorder::IsMoving() const {
-  if (registry_->moving() || Metadata().contains("moves"))
+  if (registry_->moving() || change_processor()->GetError() ||
+      !change_processor()->IsTrackingMetadata())
     return true;
+  // The order keys are the durable space IDs from the same checked write.
+  // Tombstones have no binding and must not hold bookmark deletions.
+  if (const auto* orders = Metadata().FindDict("orders")) {
+    for (auto [id, order] : *orders)
+      if (change_processor()->IsEntityUnsynced("space\n" + id))
+        return true;
+  }
   // Incoming installations stay durable through profile loading, rebind and
   // the final install. A deletion awaiting consent has no incoming fields.
   if (const auto* pending = Pending()) {
@@ -233,32 +240,9 @@ void SpaceRecorder::MovesFinished() {
 }
 
 bool SpaceRecorder::Save(Fields dict) {
-  const bool was_moving = IsMoving();
-  if (auto* moves = dict.FindDict("moves")) {
-    std::vector<std::string> confirmed;
-    for (auto [id, target] : *moves) {
-      // First starts a new sequence for every live row.
-      if (!dict.contains("state")) {
-        target = base::Value("1");
-        continue;
-      }
-      sync_pb::EntityMetadata data;
-      int64_t sequence;
-      if (!target.is_string() ||
-          !base::StringToInt64(target.GetString(), &sequence) ||
-          !ReadMetadata(dict, id, data))
-        return false;
-      if (data.acked_sequence_number() >= sequence)
-        confirmed.push_back(id);
-    }
-    for (const auto& id : confirmed)
-      moves->Remove(id);
-    if (moves->empty())
-      dict.Remove("moves");
-  }
   if (!registry_->PersistRecording(Current(), std::move(dict)))
     return false;
-  if (was_moving && !IsMoving())
+  if (!IsMoving())
     MovesFinished();
   return true;
 }
@@ -358,11 +342,6 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
   }
   if (edit.kind == Edit::kRemove) {
     orders->Remove(id);
-    if (auto* moves = dict.FindDict("moves")) {
-      moves->Remove(id);
-      if (moves->empty())
-        dict.Remove("moves");
-    }
     return Record(dict, id, nullptr);
   }
   std::set<std::string> changed;
@@ -381,21 +360,6 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
     auto fields = Encode(row, *order);
     if (!Record(dict, key, &fields))
       return false;
-    if ((edit.kind == Edit::kCreate || edit.kind == Edit::kRebind) &&
-        key == id) {
-      // A later rename must not extend the wait, and confirmation of an
-      // earlier move must not clear a newer one. Before First the next Put
-      // will be the first recorded version.
-      sync_pb::EntityMetadata data;
-      if (change_processor()->IsTrackingMetadata()) {
-        if (!ReadMetadata(dict, key, data))
-          return false;
-      } else {
-        data.set_sequence_number(1);
-      }
-      dict.EnsureDict("moves")->Set(
-          key, base::NumberToString(data.sequence_number()));
-    }
   }
   return true;
 }
