@@ -50,10 +50,10 @@ unsafe extern "C" fn sync_test_join(data: *const u8, size: usize) -> bool {
 
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc::channel};
+use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tangent_sync::live::{Line, News, Pace, Port, Socket, When};
+use tangent_sync::live::{Event, Line, Listener, News, Pace, Port, Socket, When};
 use tangent_sync::wire::{Answer, NoAnswer};
 use tangent_sync::{Host, Key, Live, Transport};
 
@@ -147,6 +147,37 @@ unsafe fn new_fixture(path: *const c_char, seed_profiles: bool) -> *mut Fixture 
     let mut fixture = Box::new(Fixture { seed_profiles, session, server: Arc::new(Server(Mutex::new(net))), path, live: None, port: None });
     fixture.start();
     Box::into_raw(fixture)
+}
+
+// Each network arrival can independently wake a native processor. Count
+// those events before registering the processor, so a test can distinguish
+// them from the extra notification due to another processor finishing work.
+struct Arrivals {
+    count: Arc<AtomicUsize>,
+    _listener: Arc<Listener>,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_watch_arrivals(test: &Fixture) -> *mut Arrivals {
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let listener: Arc<Listener> = Arc::new(move |event, _| {
+        if matches!(event, Event::Arrived) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    assert!(test.port.as_ref().unwrap().watch(Arc::downgrade(&listener)));
+    Box::into_raw(Box::new(Arrivals { count, _listener: listener }))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_arrivals(watch: &Arrivals) -> usize {
+    watch.count.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_drop_watch(watch: *mut Arrivals) {
+    drop(unsafe { Box::from_raw(watch) });
 }
 
 #[unsafe(no_mangle)]
