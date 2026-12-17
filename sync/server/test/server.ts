@@ -48,6 +48,10 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
   });
   const logs: string[] = [];
   const secret = options.secret ?? randomBytes(32).toString("hex");
+  // The next read must reach the server and stay there until the browser
+  // stops. Node owns the barriers across independent Worker request lifetimes.
+  let entered = Promise.withResolvers<void>();
+  let release = Promise.withResolvers<void>();
   const miniflare = new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", port: options.port ?? 0, cf: false,
     handleStructuredLogs: ({ message }) => void logs.push(message),
@@ -60,6 +64,18 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
         ADDRESSES: { className: "AddressObject", useSQLite: true },
       },
       r2Buckets: ["BACKUPS"],
+      serviceBindings: {
+        READS: async request => {
+          switch (new URL(request.url).pathname) {
+            case "/test/hold-read": entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>(); break;
+            case "/test/reading": await entered.promise; break;
+            case "/entered": entered.resolve(); await release.promise; break;
+            case "/test/release-read": release.resolve(); break;
+            default: throw new Error("unknown read barrier");
+          }
+          return Response.json(true);
+        },
+      },
       workflows: { RESTORE: { name: "restore", className: "Restore" } },
       ...(options.real && { email: { send_email: [{ name: "EMAIL" }] } }),
       ratelimits: { NETWORK_LIMIT: { namespace_id: "1", simple: { limit: options.networkLimit ?? 1_000_000, period: 60 } } },

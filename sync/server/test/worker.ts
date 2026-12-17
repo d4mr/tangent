@@ -25,6 +25,8 @@ const mailbox: Letter[] = [];
 type Attempt = { device: string; ids: string[]; accepted: boolean };
 let attempts: Attempt[] | undefined;
 
+let hold = false;
+
 const now = () => Date.now() + ahead;
 const post = {
   async send(message: unknown) {
@@ -185,8 +187,15 @@ async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Ord
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
+    if (["/test/hold-read", "/test/reading", "/test/release-read"].includes(pathname)) {
+      hold = pathname !== "/test/release-read";
+      return env.READS.fetch(request);
+    }
     if (!pathname.startsWith("/test/")) {
       const service = { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS, CLOSED: closed ?? env.CLOSED };
+      if (hold && pathname === "/v1/records" && request.method === "GET") {
+        await env.READS.fetch("https://test/entered");
+      }
       if (attempts && pathname === "/v1/records" && request.method === "POST") {
         if (attempts.length >= 1000) throw new Error("Too many upload attempts");
         const { records } = await request.clone().json<{ records: { id: string }[] }>();
@@ -200,4 +209,4 @@ export default {
     }
     return Response.json((await hook(pathname.slice(6), await request.json(), env)) ?? null);
   },
-} satisfies ExportedHandler<Env & { RESTORE: Workflow<Order> }>;
+} satisfies ExportedHandler<Env & { RESTORE: Workflow<Order>; READS: Fetcher }>;
