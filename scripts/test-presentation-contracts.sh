@@ -28,6 +28,7 @@ tests=(
     TangentWorkspacePresentationTest.PipControlsStayCenteredWhenSeekReturns
     TangentWorkspacePresentationTest.PipMuteTracksOnlyThePresentedPlayer
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio
+    TangentWorkspacePresentationTest.ReturningToWindowKeepsSpaceOnTheDisplayedPage
     TangentWorkspacePresentationTest.AWindowThatLostItsTabClearsItsUrlBar
     TangentRestoreBrowserTest.RestoresFourPanesWithoutDividingAnotherSplit
     TangentRestoreBrowserTest.SavedSplitsRestoreEveryPaneInOrder

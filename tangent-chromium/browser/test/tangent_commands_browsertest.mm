@@ -3,7 +3,69 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "ui/views/focus/focus_manager.h"
+
 namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ReturningToWindowKeepsSpaceOnTheDisplayedPage) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true);
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::ExecJs(page, R"(
+    window.spaces = 0;
+    document.addEventListener('keydown', e => {
+      if (e.code === 'Space') ++window.spaces;
+    });
+  )"));
+
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  auto* focus = view_->GetFocusManager();
+  auto* field = view_->gpui_host();
+  ASSERT_TRUE(focus && field);
+  view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":true})");
+  // NativeWidgetMac stores and restores the Views target on a key-window
+  // round trip. A field that is still open must keep receiving input.
+  focus->StoreFocusedView(false);
+  EXPECT_TRUE(field->IsFocusable());
+  EXPECT_EQ(focus->GetStoredFocusView(), field);
+  focus->RestoreFocusedView();
+  view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":false})");
+  NSView* renderer = page->GetContentNativeView().GetNativeNSView();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window.firstResponder == renderer;
+  }));
+
+  // Force the two facts apart. Views can still name the closed field even
+  // though the native first responder is already the page.
+  focus->SetStoredFocusView(field);
+  EXPECT_FALSE(focus->RestoreFocusedView());
+  EXPECT_FALSE(field->HasFocus());
+  ASSERT_EQ(window.firstResponder, renderer);
+  for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+    [window sendEvent:[NSEvent keyEventWithType:type
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:NSProcessInfo.processInfo.systemUptime
+                                   windowNumber:window.windowNumber
+                                        context:nil
+                                     characters:@" "
+                    charactersIgnoringModifiers:@" "
+                                      isARepeat:NO
+                                        keyCode:kVK_Space]];
+  }
+  content::RunUntilInputProcessed(
+      page->GetPrimaryMainFrame()->GetRenderWidgetHost());
+  EXPECT_EQ(1, content::EvalJs(page, "window.spaces"));
+  EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), page);
+  ExpectSystemInvariants();
+}
 
 // The window bar's page fact is the displayed page's visible URL together with
 // the security_state::SecurityLevel Chromium reports for that same entry,

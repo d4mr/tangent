@@ -156,6 +156,17 @@ void TangentBrowserView::OnEventKeyboardClaimChanged(
   gpui_wants_keys_ = *claimed;
   gpui_captures_page_pointer_ =
       *claimed && !event.FindBool("keyboard_only").value_or(false);
+  if (gpui_host_) {
+    // AppKit can give the page first responder while Views still remembers
+    // the last text host. On reactivation RestoreFocusedView() would give it
+    // the keyboard back. Drop live focus before disabling the stop so Views
+    // doesn't advance to a different control.
+    if (!*claimed && gpui_host_->HasFocus()) {
+      GetFocusManager()->SetFocusedView(nullptr);
+    }
+    gpui_host_->SetFocusBehavior(*claimed ? FocusBehavior::ALWAYS
+                                         : FocusBehavior::NEVER);
+  }
   if (*claimed && gpui_host_) {
     // A WKWebView is a real first responder that views focus doesn't move.
     if (TangentContentEngine::IsCarrier(EffectivePageWebContents()) &&

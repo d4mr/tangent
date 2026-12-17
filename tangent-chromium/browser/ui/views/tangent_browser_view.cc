@@ -258,10 +258,9 @@ void TangentBrowserView::InitializeWorkspaceViewport(
           &TangentBrowserView::SetSecantTextInputFocused,
           base::Unretained(this))),
       0);
-  // While the palette is open, focus moves here so key events route through
-  // the views tree (and OnKeyEvent forwards them to GPUI) instead of going
-  // straight to the renderer as first responder.
-  gpui_host_->SetFocusBehavior(FocusBehavior::ALWAYS);
+  // Only a live keyboard claim makes this placeholder focusable. Otherwise
+  // Views can restore it over the page when the window becomes key again.
+  gpui_host_->SetFocusBehavior(FocusBehavior::NEVER);
   // Keep gpui_host_ out of mouse hit-testing: it spans the whole window, so
   // GetEventHandlerForPoint targets it for every mouse move over the frame
   // regions — and RootView delivers kMouseMoved by direct OnMouseMoved() call
