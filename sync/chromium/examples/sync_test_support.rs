@@ -496,8 +496,3 @@ unsafe extern "C" fn sync_test_space(test: &Fixture, local: *const c_char, secon
 extern "C" fn sync_test_observed_api() -> *const tangent_sync_chromium::observed::Api {
     &tangent_sync_chromium::observed::API
 }
-
-#[unsafe(no_mangle)]
-extern "C" fn tangent_observed_api() -> *const tangent_sync_chromium::observed::Api {
-    &tangent_sync_chromium::observed::API
-}

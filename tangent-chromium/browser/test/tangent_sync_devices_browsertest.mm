@@ -77,7 +77,10 @@
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/payment_recorder.h"
-#include "tangent/browser/sync/protected_stores_mac.h"
+#include "content/public/browser/storage_partition.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_options.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
@@ -3055,7 +3058,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   Same("joined");
 
   // Signing out on one device and in as someone else counts everywhere. So
-  // does signing out on the other one then.
+  // does signing out again on the originating Mac.
   if (a()) {
     Visit("/out");
     EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test").empty(); }, 10));
@@ -3065,7 +3068,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test") == "person-c"; }))
       << Cookie(home_, "a.test");
   Meet("switched person");
-  if (!a())
+  if (a())
     Visit("/out");
   EXPECT_TRUE(Until([&] { return Cookie(home_, "a.test").empty(); }))
       << Cookie(home_, "a.test");

@@ -3489,7 +3489,7 @@ pub extern "C" fn tangent_gpui_sync_port() -> *mut c_void {
 /// Private account coordinator, on the same serial queue as sync_request.
 ///
 /// # Safety
-/// Input buffers must be readable for their stated lengths. Each callback
+/// Input buffers must be readable for their stated lengths. The callback
 /// must consume its borrowed slice before returning.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_sync_models(
@@ -3502,6 +3502,8 @@ pub unsafe extern "C" fn tangent_gpui_sync_models(
     owner_context: *mut c_void,
     effects: extern "C" fn(*mut c_void, *const u8, usize),
 ) {
+    // Retain the ABI while the only private input is the startup choice.
+    let _ = (owner_context, effects);
     let result = ffi_guard(
         "sync_models",
         || None,
@@ -3515,14 +3517,11 @@ pub unsafe extern "C" fn tangent_gpui_sync_models(
             if account.is_none() {
                 *account = tangent_sync_browser::Browser::new(commands::sync_origin()?);
             }
-            let (status, writes) = account.as_mut()?.native_request(request, private);
-            Some((serde_json::to_vec(&status).ok()?, serde_json::to_vec(&writes).ok()?))
+            serde_json::to_vec(&account.as_mut()?.native_start(request, private)).ok()
         },
     );
-    if let Some((bytes, mut private)) = result {
+    if let Some(bytes) = result {
         reply(context, bytes.as_ptr(), bytes.len());
-        effects(owner_context, private.as_ptr(), private.len());
-        private.fill(0);
     }
 }
 
@@ -4223,8 +4222,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3312_d39b_6a6f_cd37,
     0xaa60_48eb_a93d_27f2,
-    0x6987_507a_8f59_9a49,
-    0x04d5_6dd0_8d6d_2d5e,
+    0xb4d2_86a5_7258_7913,
+    0xd110_7855_80b2_bd76,
 ];
 
 #[cfg(test)]
@@ -5589,4 +5588,9 @@ pub unsafe extern "C" fn tangent_gpui_window_set_chrome_keyboard(handle: *mut c_
             frame::set_chrome_keyboard(&handle, held);
         },
     )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_observed_api() -> *const c_void {
+    std::ptr::from_ref(&tangent_sync_browser::OBSERVED_API).cast()
 }

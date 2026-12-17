@@ -5,9 +5,6 @@ use serde_json::{Value, json};
 use tangent_sync::{Engine, Error};
 use tangent_sync_chromium::Bridge;
 
-use crate::protected;
-use std::sync::{Arc, Mutex};
-
 type Entries = Vec<(String, Value)>;
 
 pub struct Catalog {
@@ -76,7 +73,6 @@ impl Catalog {
         &mut self,
         engine: &mut Engine,
         snapshot: &Value,
-        stores: Option<&Arc<Mutex<dyn protected::Stores>>>,
         at: i64,
     ) -> Result<Value, Error> {
         let profiles = entries(snapshot, "profile")?;
@@ -193,19 +189,6 @@ impl Catalog {
             if snapshot["loaded"][id] != true {
                 continue;
             };
-            if let Some(stores) = stores
-                && let Some(shared) = bridge.shared(engine, "profile", id)?
-                && !engine.must_read_everything(at)?
-            {
-                stores.lock().unwrap().exchange(
-                    id,
-                    &mut protected::Profile {
-                        engine,
-                        shared: &shared,
-                        now: at,
-                    },
-                )?;
-            }
             if let Some(model) = snapshot["bookmarks"].get(id) {
                 let needs_join = self.bookmarks.entry(id.clone()).or_default().exchange(
                     bridge,

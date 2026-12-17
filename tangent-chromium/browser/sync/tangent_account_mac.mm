@@ -64,7 +64,13 @@
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
-#include "tangent/browser/sync/protected_stores_mac.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "components/content_settings/core/browser/content_settings_observer.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "content/public/browser/storage_partition.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "tangent/browser/sync/cookie_recorder.h"
+#include "tangent/browser/sync/observed_channel.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -78,7 +84,20 @@ extern "C" const void* tangent_sync_api() {
   return tangent::gpui_bridge_internal::g_api.sync_api();
 }
 
+namespace tangent::observed {
+extern "C" const Api* tangent_observed_api() {
+  return static_cast<const Api*>(gpui_bridge_internal::g_api.observed_api());
+}
+}  // namespace tangent::observed
+
 namespace {
+using base::SysNSStringToUTF8;
+using base::SysUTF8ToNSString;
+
+NSArray* Copy(NSOrderedSet* set) {
+  return [set.array copy] ?: @[];
+}
+
 bool Text(id value) {
   return [value isKindOfClass:NSString.class] && [value length] > 0;
 }
@@ -133,6 +152,32 @@ NSString* ComputerName() {
 }  // namespace
 
 namespace tangent::account {
+NSString* AccountSite(std::string_view host) {
+  const auto site = net::registry_controlled_domains::GetDomainAndRegistry(
+      host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  return site.empty() ? nil : base::SysUTF8ToNSString(site);
+}
+
+NSArray* ParseExceptions(NSString* sites) {
+  NSMutableOrderedSet* result = [NSMutableOrderedSet orderedSet];
+  for (NSString* raw in [sites componentsSeparatedByString:@","]) {
+    NSString* item = [raw
+        stringByTrimmingCharactersInSet:NSCharacterSet
+                                            .whitespaceAndNewlineCharacterSet];
+    if (!item.length)
+      continue;
+    GURL url("https://" + base::SysNSStringToUTF8(item));
+    if (!url.is_valid() || url.has_username() || url.has_password() ||
+        url.has_port() || url.has_query() || url.has_ref() || url.path() != "/")
+      return nil;
+    auto* site = AccountSite(url.host());
+    if (!site)
+      return nil;
+    [result addObject:site];
+  }
+  return result.array;
+}
+
 NSDictionary* Request(NSDictionary* input) {
   NSData* data = [NSJSONSerialization dataWithJSONObject:input
                                                  options:0
@@ -157,39 +202,27 @@ NSDictionary* Request(NSDictionary* input) {
 
 // Only the authenticated coordinator can supply this second, private buffer.
 // No path from the ordinary request API reaches it.
-NSDictionary* ProtectedRequest(NSDictionary* request,
-                               NSDictionary* owner,
-                               NSDictionary* __strong* effects) {
-  if (!owner)
-    return Request(request);
+NSDictionary* StartAccount(NSDictionary* request, NSDictionary* owner) {
   NSData* input = [NSJSONSerialization dataWithJSONObject:request
                                                   options:0
                                                     error:nil];
-  NSData* models = [NSJSONSerialization dataWithJSONObject:owner
+  NSData* choices = [NSJSONSerialization dataWithJSONObject:owner
                                                    options:0
                                                      error:nil];
   NSMutableData* output = [NSMutableData data];
-  NSMutableData* writes = [NSMutableData data];
   auto collect = [](void* context, const uint8_t* bytes, size_t count) {
     [(__bridge NSMutableData*)context appendBytes:bytes length:count];
   };
-  if (input && models) {
+  if (input && choices) {
     tangent::gpui_bridge_internal::g_api.sync_models(
         static_cast<const uint8_t*>(input.bytes), input.length,
-        static_cast<const uint8_t*>(models.bytes), models.length,
-        (__bridge void*)output, collect, (__bridge void*)writes, collect);
+        static_cast<const uint8_t*>(choices.bytes), choices.length,
+        (__bridge void*)output, collect, nullptr, [](void*, const uint8_t*, size_t) {});
   }
   id result = output.length ? [NSJSONSerialization JSONObjectWithData:output
                                                               options:0
                                                                 error:nil]
                             : nil;
-  id pending = writes.length ? [NSJSONSerialization JSONObjectWithData:writes
-                                                               options:0
-                                                                 error:nil]
-                             : nil;
-  [writes resetBytesInRange:NSMakeRange(0, writes.length)];
-  if (effects && [pending isKindOfClass:NSDictionary.class])
-    *effects = pending;
   return [result isKindOfClass:NSDictionary.class]
              ? result
              : @{@"error" : @"Couldn’t sync protected data."};
@@ -198,7 +231,9 @@ NSDictionary* ProtectedRequest(NSDictionary* request,
 }  // namespace tangent::account
 
 namespace {
-using tangent::account::ProtectedRequest;
+using tangent::account::AccountSite;
+using tangent::account::ParseExceptions;
+using tangent::account::StartAccount;
 using tangent::account::Request;
 
 // Only the serial account queue reads or writes this secret. The lab never
@@ -244,7 +279,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 #include "tangent/browser/sync/browser_models_mac.inc"
 
 namespace {
-struct ProfileStores {
+struct ProfileStores : content_settings::Observer {
   PrefChangeRegistrar policy;
   using Key = std::pair<syncer::DataType, uint32_t>;
   std::map<Key, tangent::StoreSync> models;
@@ -256,7 +291,57 @@ struct ProfileStores {
     return models.try_emplace(Key{type, store}, type, name, report).first->second;
   }
 
-  std::unique_ptr<AccountCookies> cookies;
+  std::unique_ptr<tangent::CookieRecorder> cookies;
+  base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
+      settings{this};
+  std::vector<std::string> paused;
+  bool cookie_error = false;
+
+  void OnContentSettingChanged(const ContentSettingsPattern&,
+                               const ContentSettingsPattern&,
+                               ContentSettingsTypeSet types) override {
+    if (cookies && types.Contains(ContentSettingsType::COOKIES))
+      cookies->PolicyChanged();
+  }
+
+  void ObserveCookies(Profile* profile,
+                      const tangent::SyncPort& port,
+                      NSSet* excluded,
+                      tangent::StoreSync::Report report) {
+    auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
+    settings.Observe(map);
+    cookies = std::make_unique<tangent::CookieRecorder>(
+        port, profile->GetPath().BaseName().value(),
+        base::BindRepeating([](Profile* owner) {
+          return owner->GetDefaultStoragePartition()->GetNetworkContext();
+        }, base::Unretained(profile)),
+        base::BindRepeating(^(const GURL& url) {
+          if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS())
+            return false;
+          NSString* site = AccountSite(url.host());
+          return site && ![excluded containsObject:site] &&
+                 ![excluded containsObject:SysUTF8ToNSString(url.host())] &&
+                 map->GetContentSetting(url, url, ContentSettingsType::COOKIES) ==
+                     CONTENT_SETTING_ALLOW;
+        }),
+        base::BindRepeating(&ProfileStores::CookiesSettled,
+                            base::Unretained(this), report));
+  }
+
+  void CookiesSettled(tangent::StoreSync::Report report, base::DictValue reply) {
+    const auto* sites = reply.FindList("paused");
+    if (!sites) {
+      cookie_error = true;
+    } else {
+      std::vector<std::string> next;
+      for (const auto& pair : *sites)
+        next.push_back(pair.GetList()[1].GetString());
+      if (paused == next)
+        return;
+      paused = std::move(next);
+    }
+    report.Run();
+  }
 };
 
 // Load regular profiles one at a time without creating a browser or a tab.
@@ -268,10 +353,14 @@ class SyncProfiles : public ProfileManagerObserver {
   Port port() const { return port_; }
 
   void Activate(Port port,
+                NSDictionary* choices,
                 NSString* cache_guid,
                 NSString* membership,
                 base::RepeatingClosure pause,
                 tangent::StoreSync::Report report) {
+    excluded_ = [choices[@"cookies"] boolValue]
+                    ? [NSSet setWithArray:choices[@"except"]]
+                    : nil;
     port_ = std::move(port);
     pause_ = std::move(pause);
     report_ = std::move(report);
@@ -281,10 +370,34 @@ class SyncProfiles : public ProfileManagerObserver {
       Attach(pin->profile());
   }
 
+  NSArray<NSString*>* CookieNotices() const {
+    NSMutableArray* lines = [NSMutableArray array];
+    NSUInteger count = 0;
+    for (const auto& [path, owner] : stores_) {
+      if (owner.paused.empty() || !Manager())
+        continue;
+      auto* entry = Manager()->GetProfileAttributesStorage()
+                        .GetProfileAttributesWithPath(path);
+      if (!entry)
+        continue;
+      for (const auto& site : owner.paused) {
+        if (++count <= 3)
+          [lines addObject:[NSString stringWithFormat:
+              @"In %@, %@ isn't shared any more because it kept signing you out.",
+              base::SysUTF16ToNSString(entry->GetName()), SysUTF8ToNSString(site)]];
+      }
+    }
+    if (count > 3)
+      [lines addObject:[NSString stringWithFormat:@"and %lu more", count - 3]];
+    return lines;
+  }
+
   NSString* StoreError() const {
     using Result = tangent::StoreSync::Result;
     NSString* retry = nil;
     for (const auto& [path, owner] : stores_) {
+      if (owner.cookie_error)
+        return @"Cookies stopped syncing in one profile.";
       for (const auto& [type, model] : owner.models) {
         if (model.result() == Result::kFailed)
           return [NSString stringWithFormat:@"%@ stopped syncing in one profile. Your local data is safe.",
@@ -320,46 +433,6 @@ class SyncProfiles : public ProfileManagerObserver {
     }
     return true;
   }
-  // Called only after Snapshot has admitted the entire set of profiles.
-  NSDictionary* ReadStores(NSDictionary* record) {
-    if (![record[@"protected"][@"cookies"] boolValue])
-      return nil;
-    NSMutableDictionary* models = [NSMutableDictionary dictionary];
-    for (auto* entry : VisibleProfiles(Manager())) {
-      auto path = entry->GetPath();
-      auto* profile = Manager()->GetProfileByPath(path);
-      if (!profile || !pins_.contains(path) || !profile->IsRegularProfile() ||
-          profile->IsOffTheRecord() || tangent::ProfileDeletionPending(path))
-        continue;
-      auto& owner = stores_[path];
-      NSMutableDictionary* model = [NSMutableDictionary dictionary];
-      if (!owner.cookies)
-        owner.cookies =
-            std::make_unique<AccountCookies>(record[@"protected"][@"except"]);
-      owner.cookies->Read(profile, model);
-      models[SysUTF8ToNSString(path.BaseName().value())] = model;
-    }
-    return @{@"account" : record[@"account"], @"models" : models};
-  }
-  void ApplyStores(NSDictionary* before, NSDictionary* effects) {
-    if (!before || !Manager())
-      return;
-    for (auto* entry : VisibleProfiles(Manager())) {
-      auto path = entry->GetPath();
-      NSString* id = SysUTF8ToNSString(path.BaseName().value());
-      NSDictionary* model = before[@"models"][id];
-      auto* profile = Manager()->GetProfileByPath(path);
-      auto it = stores_.find(path);
-      if (!model || !profile || it == stores_.end() ||
-          !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
-          tangent::ProfileDeletionPending(path) ||
-          syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
-        continue;
-      auto& owner = it->second;
-      if (owner.cookies)
-        owner.cookies->Apply(profile, model, effects[id]);
-    }
-  }
   // A settled catalog alone cannot authorize removing a profile.
   NSSet* Unseen() {
     NSMutableSet* profiles = [NSMutableSet set];
@@ -374,9 +447,14 @@ class SyncProfiles : public ProfileManagerObserver {
   void SignedIn(Profile* profile, const GURL& url) {
     auto it = stores_.find(profile->GetPath());
     if (it != stores_.end() && it->second.cookies)
-      it->second.cookies->SignedIn(url);
+      it->second.cookies->Used(url);
   }
   void ClearStores() {
+    excluded_ = nil;
+    for (auto& [path, owner] : stores_) {
+      owner.settings.Reset();
+      owner.cookies.reset();
+    }
     if (port_)
       tangent::tangent_sync_stop(port_.get());
     stores_.clear();
@@ -415,6 +493,8 @@ class SyncProfiles : public ProfileManagerObserver {
  private:
   void Attach(Profile* profile) {
     auto& stores = stores_[profile->GetPath()];
+    if (excluded_)
+      stores.ObserveCookies(profile, *port_, excluded_, report_);
     stores.policy.Init(profile->GetPrefs());
     stores.policy.Add(syncer::prefs::internal::kSyncManaged, pause_);
     stores.policy.Add(autofill::prefs::kAutofillProfileEnabled,
@@ -508,6 +588,7 @@ class SyncProfiles : public ProfileManagerObserver {
     if (Manager() && profile && profile->GetPath() == path)
       Pin(profile);
   }
+  NSSet* excluded_ = nil;
   Port port_;
   std::string cache_guid_;
   std::string membership_;
@@ -678,6 +759,7 @@ class AccountNetworkObserver final
       [self.sheet showError:_status];
   } else {
     self.sheet.deletions = _deletions;
+    self.sheet.cookieNotices = _profiles.CookieNotices();
     [self.sheet showMessage:@"Tangent Sync"
                      detail:_profiles.StoreError() ?: _status ?: @"Connecting…"
                allowSignOut:_record[@"session"] && _phase != Phase::kStopping];
@@ -976,7 +1058,7 @@ class AccountNetworkObserver final
   };
   NSUInteger generation = ++_generation;
   dispatch_async(_queue, ^{
-    NSDictionary* result = ProtectedRequest(request, owner, nullptr);
+    NSDictionary* result = StartAccount(request, owner);
     SyncProfiles::Port port;
     if (!result[@"error"] && [result[@"cacheGuid"] length]) {
       port.reset(static_cast<tangent::SyncPort*>(
@@ -998,7 +1080,7 @@ class AccountNetworkObserver final
       }
       __weak TangentAccount* account = self;
       self->_profiles.Activate(
-          port, result[@"cacheGuid"],
+          port, owner, result[@"cacheGuid"],
           self->_record[@"historyMembership"] ?: self->_record[@"account"],
           base::BindRepeating(^{
             [account policyChanged];
@@ -1067,10 +1149,8 @@ class AccountNetworkObserver final
     return;
   }
   NSUInteger generation = _generation;
-  NSDictionary* owner = _profiles.ReadStores(_record);
   dispatch_async(_queue, ^{
-    NSDictionary* effects = nil;
-    NSDictionary* result = ProtectedRequest(facts, owner, &effects);
+    NSDictionary* result = Request(facts);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
@@ -1087,7 +1167,6 @@ class AccountNetworkObserver final
         self->_status = nil;
       }
       [self updateStatus:message];
-      self->_profiles.ApplyStores(owner, effects);
       Apply(facts, result, self->_profiles.Unseen());
       [self schedule];
     });

@@ -638,6 +638,7 @@ struct AccountSpring {
                             lab:(BOOL)lab;
 @property(nonatomic, readonly) BOOL showingStatus;
 @property(nonatomic, copy) NSDictionary* deletions;
+@property(nonatomic, copy) NSArray<NSString*>* cookieNotices;
 @property(nonatomic) BOOL cookies;
 @property(nonatomic, copy) NSArray<NSString*>* excludedSites;
 // Where "Copy" puts the recovery key.
@@ -1232,6 +1233,8 @@ struct AccountSpring {
   [self start:title detail:detail];
   _showingStatus = allow;
   if (allow) {
+    for (NSString* notice in self.cookieNotices)
+      [self text:notice size:14 weight:NSFontWeightRegular muted:YES];
     TangentAccountRows* rows = [self rows];
     [self choice:@"Cookies"
             icon:AccountIcon::Key

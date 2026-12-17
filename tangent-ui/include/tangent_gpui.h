@@ -1323,8 +1323,8 @@ void* tangent_gpui_sync_port(void);
 void tangent_gpui_sync_request(const uint8_t* input, size_t length,
                                void* context,
                                void (*reply)(void*, const uint8_t*, size_t));
-/* Authenticated account coordinator only. The separate owner buffer never
- * enters UI state, ordinary request results or diagnostic snapshots. */
+/* Authenticated start only. The owner buffer contains the account and choices.
+ * The final two arguments remain in the ABI but are no longer used. */
 void tangent_gpui_sync_models(
     const uint8_t* input, size_t length, const uint8_t* owner, size_t owner_len,
     void* context, void (*reply)(void*, const uint8_t*, size_t),
@@ -1550,6 +1550,7 @@ size_t tangent_gpui_agent_indicators(const char* target_id,
  * pane cycling reached the chrome, or the page or another pane took the
  * keyboard. Entering resumes on the control that had focus, else the first. */
 void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
+const void* tangent_gpui_observed_api(void);
 
 /* Every entry point above, by name without the tangent_gpui_ prefix. The
  * host builds its function table and its required-symbol list from this one
@@ -1670,7 +1671,8 @@ void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
   X(window_set_wake_callback) \
   X(window_set_page_engine) \
   X(window_set_back_history) \
-  X(window_set_saved_data)
+  X(window_set_saved_data) \
+  X(observed_api)
 
 #ifdef __cplusplus
 }

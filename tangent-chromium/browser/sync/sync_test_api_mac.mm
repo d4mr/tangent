@@ -10,11 +10,18 @@ namespace {
 // the account coordinator. Give that entry point the fixture's Rust table
 // without starting the UI or opening an account on this machine.
 extern "C" const void* sync_test_api();
+extern "C" const void* sync_test_observed_api();
 
 class FixtureApi final : public testing::Environment {
  public:
-  void SetUp() override { gpui_bridge_internal::g_api.sync_api = sync_test_api; }
-  void TearDown() override { gpui_bridge_internal::g_api.sync_api = nullptr; }
+  void SetUp() override {
+    gpui_bridge_internal::g_api.sync_api = sync_test_api;
+    gpui_bridge_internal::g_api.observed_api = sync_test_observed_api;
+  }
+  void TearDown() override {
+    gpui_bridge_internal::g_api.observed_api = nullptr;
+    gpui_bridge_internal::g_api.sync_api = nullptr;
+  }
 };
 
 [[maybe_unused]] auto* const environment =

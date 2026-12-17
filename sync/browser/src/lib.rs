@@ -5,8 +5,8 @@ mod bookmarks;
 mod catalog;
 mod devices;
 mod network;
-pub mod protected;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use tangent_sync::live::{Pace, State, When};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Question, Session};
 
 pub use tangent_sync_chromium::connection::API as CONNECTION_API;
+pub use tangent_sync_chromium::observed::API as OBSERVED_API;
 
 pub const SERVICE: &str = "https://sync.tangent.place";
 /// For tests, in builds that aren't released: a server on this computer, and
@@ -29,7 +30,6 @@ pub const LABS: [&str; 2] = ["http://127.0.0.1:53613", "https://sync-stg.tangent
 pub struct Browser {
     origin: String,
     running: Option<Running>,
-    stores: Option<Arc<Mutex<dyn protected::Stores>>>,
 }
 
 struct Running {
@@ -52,15 +52,7 @@ impl Browser {
         (origin == SERVICE || LABS.contains(&origin)).then(|| Self {
             origin: origin.into(),
             running: None,
-            stores: None,
         })
-    }
-
-    /// Bind the native store owner before account activation. The general
-    /// request interface cannot grant access or provide protected records.
-    pub fn with_stores(mut self, stores: Arc<Mutex<dyn protected::Stores>>) -> Self {
-        self.stores = Some(stores);
-        self
     }
 
     /// Hand this incarnation to the native coordinator at activation. Closing
@@ -70,7 +62,26 @@ impl Browser {
     }
 
     pub fn request(&mut self, input: Value) -> Value {
-        match self.handle(input) {
+        self.request_with_choice(input, None)
+    }
+
+    /// Only the authenticated coordinator can supply a cookie grant at start.
+    pub fn native_start(&mut self, input: Value, owner: Value) -> Value {
+        let invalid = || json!({"error":"Could not verify sync settings."});
+        if input["op"] != "start" || input["session"]["account"] != owner["account"] {
+            return invalid();
+        }
+        let Some(enabled) = owner["cookies"].as_bool() else {
+            return invalid();
+        };
+        let Ok(except) = serde_json::from_value(owner["except"].clone()) else {
+            return invalid();
+        };
+        self.request_with_choice(input, enabled.then_some(except))
+    }
+
+    fn request_with_choice(&mut self, input: Value, cookies: Option<BTreeSet<String>>) -> Value {
+        match self.handle(input, cookies) {
             Ok(value) => value,
             Err(Error::Later(Some(seconds))) => {
                 let minutes = seconds.div_ceil(60).max(1);
@@ -95,11 +106,11 @@ impl Browser {
         }
     }
 
-    fn handle(&mut self, input: Value) -> Result<Value, Error> {
+    fn handle(&mut self, input: Value, cookies: Option<BTreeSet<String>>) -> Result<Value, Error> {
         let op = field(&input, "op")?;
         if op == "tick" {
             let running = self.running.as_mut().ok_or(Error::SignedOut)?;
-            return running.tick(input, self.stores.clone());
+            return running.tick(input);
         }
         // The computer woke up, or the network changed. Otherwise the next try
         // can be 15 minutes away, and timers don't run while a Mac sleeps.
@@ -269,12 +280,9 @@ impl Browser {
                     ]
                     .map(String::from),
                 );
-                if let Some(stores) = &self.stores {
-                    stores
-                        .lock()
-                        .unwrap()
-                        .grants(&session.account.0)
-                        .apply(&mut choice);
+                if let Some(except) = cookies {
+                    choice.kinds.extend(tangent_sync::cookies::KINDS.iter().map(|s| s.to_string()));
+                    choice.without_sites.insert("*".into(), except);
                 }
                 let mut engine = Engine::open(db, session, choice)?;
                 let cache_guid = tangent_sync_chromium::cache_guid(&engine);
@@ -299,11 +307,7 @@ impl Browser {
 }
 
 impl Running {
-    fn tick(
-        &mut self,
-        input: Value,
-        stores: Option<Arc<Mutex<dyn protected::Stores>>>,
-    ) -> Result<Value, Error> {
+    fn tick(&mut self, input: Value) -> Result<Value, Error> {
         if let State::AskAboutDeletes(question) = &*self.network.state.lock().unwrap() {
             if self
                 .review
@@ -341,21 +345,15 @@ impl Running {
                 catalog
                     .lock()
                     .unwrap()
-                    .exchange(engine, &input, stores.as_ref(), network::now())
+                    .exchange(engine, &input, network::now())
             } else {
                 Ok(json!({}))
             };
             let out = matches!(state, State::SignedOut);
-            let _ = send.send(result.and_then(|mut value| {
+            let _ = send.send(result.map(|mut value| {
                 value["status"] = json!(status);
                 value["signedOut"] = json!(out);
-                if !out {
-                    let paused = tangent_sync::Jar::paused(engine)?;
-                    if !paused.is_empty() {
-                        value["pausedCookieSites"] = json!(paused);
-                    }
-                }
-                Ok(value)
+                value
             }));
         });
         receive
@@ -382,9 +380,49 @@ mod tests {
     const PASSWORD: &str = "sample long password for local tests";
 
     fn call(b: &mut Browser, input: Value) -> Value {
-        let output = b.handle(input).unwrap();
+        let output = b.handle(input, None).unwrap();
         assert!(output["error"].is_null(), "{}", output["error"]);
         output
+    }
+
+    #[test]
+    fn payments_start_with_or_without_cookies() {
+        use tangent_sync::{crypto::Master, live::When, wire::Bytes};
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let mut browser = Browser::new(crate::LABS[0]).unwrap();
+        let session = Session {
+            account: Bytes([1; 16]),
+            device: Device::new("test"),
+            master: Master::from_bytes(1, [2; 32]),
+            old: vec![],
+        };
+        let start = json!({"op":"start","paused":true,"session":session,"directory":root});
+        for (cookies, legacy) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut owner = json!({"account":session.account,"cookies":cookies,"except":["example.test"]});
+            if legacy {
+                owner["payments"] = json!(false);
+            }
+            let reply = browser.native_start(start.clone(), owner);
+            assert!(reply["error"].is_null(), "{reply}");
+            let port = browser.port().unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            assert!(port.with(When::AtOnce, move |engine| {
+                let excluded = engine.choice().without_sites.get("*").is_some_and(|sites| sites.contains("example.test"));
+                send.send((engine.choice().kinds.clone(), excluded)).unwrap();
+            }));
+            let (kinds, excluded) = receive.recv().unwrap();
+            assert_eq!(excluded, cookies);
+            port.close();
+            assert!(browser.request(json!({"op":"stop","immediate":true}))["error"].is_null());
+            for kind in ["password", "card", "iban"] {
+                assert!(kinds.contains(kind), "{kind} cookies={cookies} legacy={legacy}");
+            }
+            assert_eq!(kinds.contains("cookie"), cookies);
+        }
+        let other = json!({"account":Bytes([3;16]),"cookies":false,"except":[]});
+        assert!(browser.native_start(start, other)["error"].is_string());
+        assert!(browser.port().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -434,12 +472,9 @@ mod tests {
         let browser = || Browser {
             origin: server.url.clone(),
             running: None,
-            stores: None,
         };
-        let sending = Arc::new(Mutex::new(protected::tests::Model::default()));
-        let receiving = Arc::new(Mutex::new(protected::tests::Model::default()));
-        let mut a = browser().with_stores(sending.clone());
-        let mut b = browser().with_stores(receiving.clone());
+        let mut a = browser();
+        let mut b = browser();
         let device = call(&mut a, json!({"op":"device"}));
         call(&mut a, json!({"op":"code","for":"sign-up","email":email}));
         let created = call(
@@ -458,7 +493,6 @@ mod tests {
             tangent_sync::new_id(),
             tangent_sync::new_id(),
         );
-        sending.lock().unwrap().sending = Some(home.clone());
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]]});
         let folder = tangent_sync::new_id();
@@ -579,15 +613,6 @@ mod tests {
             .unwrap()
             .remove("receipt");
         until(|| settled(&mut b, &mut second));
-        until(|| {
-            let response = call(&mut b, second.clone());
-            let text = response.to_string();
-            for private in ["synthetic-only-secret", "4242424242424242", "GB82WEST12345698765432"] {
-                assert!(!text.contains(private));
-            }
-            receiving.lock().unwrap().settled()
-        });
-        assert_eq!(receiving.lock().unwrap().received.as_ref(), Some(&local));
         second["space"][0][1]["title"] = json!("Books");
         call(&mut b, second.clone());
         until(|| {
@@ -749,7 +774,6 @@ mod tests {
         let browser = || Browser {
             origin: server.url.clone(),
             running: None,
-            stores: None,
         };
         let (mut a, mut b) = (browser(), browser());
         let code = |b: &mut Browser, purpose: &str, session: &Value| {

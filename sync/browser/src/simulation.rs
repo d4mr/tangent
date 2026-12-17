@@ -331,7 +331,7 @@ impl Browser {
     fn ask(&mut self, now: i64) {
         if self.flight.is_none() {
             let before = self.files.snapshot();
-            let reply = self.catalog.exchange(self.engine.as_mut().unwrap(), &before, None, now).unwrap();
+            let reply = self.catalog.exchange(self.engine.as_mut().unwrap(), &before, now).unwrap();
             if PRINT.get() {
                 println!("   {} saw {} {}\n      gets {}", self.name, before["bookmarks"], before["removed"], reply);
             }

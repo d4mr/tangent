@@ -31,7 +31,6 @@
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/test/sync_web_store.h"
 #include "tangent/browser/sync/preference_recorder.h"
-#include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
@@ -311,7 +310,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     base::test::TestFuture<Start> started;
     queue->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(^{
-          NSDictionary* result = account::ProtectedRequest(
+          NSDictionary* result = account::StartAccount(
               @{
                 @"op" : @"start",
                 @"session" : session,
@@ -322,8 +321,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                 @"account" : session[@"account"],
                 @"cookies" : @NO,
                 @"except" : @[]
-              },
-              nullptr);
+              });
           CHECK(!result[@"error"]);
           return Start{std::shared_ptr<SyncPort>(
                            static_cast<SyncPort*>(
@@ -540,82 +538,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
 // The account coordinator keeps cookies out of the general snapshot.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncCookiesReadBackLocalWrites) {
-  auto* profile = browser()->GetProfile();
-  ASSERT_TRUE(profile->IsRegularProfile());
-  AccountCookies cookies(@[ @"excluded.test" ]);
-  EXPECT_TRUE([ParseExceptions(@"www.excluded.test, excluded.test")
+                       CookieChoiceStaysOutOfAccountSnapshots) {
+  EXPECT_TRUE([account::ParseExceptions(@"www.excluded.test, excluded.test")
       isEqual:@[ @"excluded.test" ]]);
-  EXPECT_FALSE(ParseExceptions(@"https://invalid.test/path"));
-  auto read = [&] {
-    NSMutableDictionary* model = [NSMutableDictionary dictionary];
-    cookies.Read(profile, model);
-    return model;
-  };
-  // Poll like the production coordinator. A no-op owner may have nothing
-  // left to notify after a transient startup error.
-  base::RepeatingTimer tick;
-  tick.Start(FROM_HERE, base::Milliseconds(100), base::DoNothing());
-  NSDictionary* before = nil;
-  auto until = base::TimeTicks::Now() + base::Seconds(6);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    before = read();
-    if (base::TimeTicks::Now() > until)
-      return true;
-    return before[@"sites"] != nil;
-  }));
-  EXPECT_TRUE(before[@"sites"]);
-  if (HasFailure())
-    return;
-  auto site = [](NSString* domain) {
-    return @{
-      @"clear" : @NO,
-      @"remove" : @[],
-      @"set" : @[ @{
-        @"domain" : domain,
-        @"path" : @"/",
-        @"name" : @"theme",
-        @"value" : @"blue",
-        @"secure" : @YES,
-        @"http_only" : @NO,
-        @"same_site" : @"lax",
-        @"host_only" : @YES
-      } ]
-    };
-  };
-  NSDictionary* actions = @{
-    @"observed" : @{@"cookies" : @YES},
-    @"cookies" : @{
-      @"example.test" : site(@"example.test"),
-      @"excluded.test" : site(@"excluded.test"),
-      @"wrong.test" : site(@"other.test")
-    }
-  };
-  cookies.Apply(profile, before, actions);
-  NSDictionary* after = nil;
-  until = base::TimeTicks::Now() + base::Seconds(6);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    after = read();
-    if (base::TimeTicks::Now() > until)
-      return true;
-    return [after[@"sites"][@"example.test"]
-               isEqual:site(@"example.test")[@"set"]];
-  }));
-  EXPECT_TRUE(
-      [after[@"sites"][@"example.test"] isEqual:site(@"example.test")[@"set"]]);
-  EXPECT_FALSE(after[@"sites"][@"excluded.test"]);
-  EXPECT_FALSE(after[@"sites"][@"other.test"]);
+  EXPECT_FALSE(account::ParseExceptions(@"https://invalid.test/path"));
   NSDictionary* ordinary = account::SnapshotForTesting();
   EXPECT_FALSE(ordinary[@"password"] || ordinary[@"card"] ||
-               ordinary[@"iban"] || ordinary[@"sites"]);
-  // A second manager with no exclusions must also see no excluded cookie.
-  AccountCookies unfiltered(@[]);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    NSMutableDictionary* model = [NSMutableDictionary dictionary];
-    unfiltered.Read(profile, model);
-    return model[@"sites"] && !model[@"sites"][@"excluded.test"] &&
-           !model[@"sites"][@"other.test"];
-  }));
+               ordinary[@"iban"] || ordinary[@"sites"] || ordinary[@"cookies"]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
