@@ -32,6 +32,7 @@
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/test/sync_web_store.h"
+#include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
@@ -341,7 +342,20 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       return *models.emplace_back(
           std::make_unique<StoreSync>(type, "Test", base::DoNothing()));
     };
+    const std::string membership = base::SysNSStringToUTF8(session[@"account"]);
+    {
+      // Stop during LoadModels. Restart on the same UI stack, before the
+      // first delegate has even seen its start request.
+      StoreSync early(syncer::PREFERENCES, "Temporary", base::DoNothing());
+      early.StartPreferences(home, port, cache_guid, membership,
+                             PreferenceRecorder::kSecure);
+    }
     for (auto* profile : {home, work}) {
+      for (auto number : {PreferenceRecorder::kPreferences,
+                          PreferenceRecorder::kSecure}) {
+        make(syncer::PREFERENCES)
+            .StartPreferences(profile, port, cache_guid, membership, number);
+      }
       make(syncer::PASSWORDS).StartPasswords(profile, *port, cache_guid);
       auto web = WebDataServiceFactory::GetAutofillWebDataForProfile(
           profile, ServiceAccessType::IMPLICIT_ACCESS);
@@ -349,8 +363,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         make(type).StartWebData(profile, *port, cache_guid, web);
       auto& visits = make(syncer::HISTORY);
       make(syncer::PREFERENCES)
-          .StartHistory(profile, port, cache_guid,
-                        base::SysNSStringToUTF8(session[@"account"]), visits);
+          .StartHistory(profile, port, cache_guid, membership, visits);
     }
     // No reply from either model sequence has reached the UI yet.
     for (const auto& model : models)
@@ -388,6 +401,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   unavailable.StartWebData(home, *port, "unused", nullptr);
   EXPECT_EQ(unavailable.result(), StoreSync::Result::kFailed);
   EXPECT_FALSE(unavailable.Seen());
+  home->GetPrefs()->SetBoolean("browser.show_home_button", true);
+  Peer("settings secure");
   Peer("expect same home");
   Peer("web local");
   forms.Change("local");
@@ -512,6 +527,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_FALSE([[account valueForKey:@"started"] boolValue]);
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return ![account valueForKey:@"record"][@"session"]; }));
+  for (auto number : {PreferenceRecorder::kPreferences,
+                      PreferenceRecorder::kSecure}) {
+    const char* path = PreferenceRecorder::MetadataPath(number);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const auto& data = home->GetPrefs()->GetDict(path);
+      return !data.contains("state") && !data.contains("entities") &&
+             !data.contains("kept");
+    }));
+  }
+  EXPECT_TRUE(home->GetPrefs()->GetBoolean("browser.show_home_button"));
   Peer("done");
 }
 

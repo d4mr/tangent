@@ -33,6 +33,16 @@ class StoreSync {
   StoreSync(syncer::DataType type, std::string name, Report report);
   ~StoreSync();
 
+  // Called by regular profile initialization, before its first window or
+  // account connection. The recorders live through disconnects.
+  static void Initialize(Profile* profile);
+  static void Shutdown(Profile* profile);
+  static void LeavePreferences(Profile* profile, const std::string& membership);
+  void StartPreferences(Profile* profile,
+                        std::shared_ptr<SyncPort> port,
+                        const std::string& cache_guid,
+                        const std::string& membership,
+                        uint32_t store);
   void StartPasswords(Profile* profile,
                       const SyncPort& port,
                       const std::string& cache_guid);
@@ -64,7 +74,8 @@ class StoreSync {
              Delegate delegate,
              Delegate counts,
              uint32_t store = 0,
-             SyncConnection::List list = {});
+             SyncConnection::List list = {},
+             base::ScopedClosureRunner stopped = {});
   void StartVisits(Profile* profile,
                    std::shared_ptr<SyncPort> port,
                    const std::string& cache_guid,

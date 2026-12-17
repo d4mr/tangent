@@ -2,9 +2,12 @@
 
 #include "tangent/browser/sync/store_sync.h"
 
+#include <deque>
+
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/task/bind_post_task.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -12,13 +15,176 @@
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
+#include "components/sync/model/data_type_local_change_processor.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
+#include "components/translate/core/browser/translate_prefs.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "tangent/browser/sync/history_recorder.h"
+#include "tangent/browser/sync/preference_recorder.h"
 
 namespace tangent {
+namespace {
+
+// One processor must finish stopping before its next start or reset. In
+// particular, a stop during LoadModels can be deferred beyond account teardown.
+class StoreQueue {
+ public:
+  using Task = base::OnceCallback<void(base::ScopedClosureRunner)>;
+
+  void Run(Task task) {
+    if (busy_) {
+      pending_.push_back(std::move(task));
+      return;
+    }
+    busy_ = true;
+    std::move(task).Run(base::ScopedClosureRunner(
+        base::BindPostTaskToCurrentDefault(
+            base::BindOnce(&StoreQueue::Next, weak_.GetWeakPtr()))));
+  }
+
+ private:
+  void Next() {
+    busy_ = false;
+    if (!pending_.empty()) {
+      auto task = std::move(pending_.front());
+      pending_.pop_front();
+      Run(std::move(task));
+    }
+  }
+
+  bool busy_ = false;
+  std::deque<Task> pending_;
+  base::WeakPtrFactory<StoreQueue> weak_{this};
+};
+
+constexpr char kRecorders = 0;
+using Store = PreferenceRecorder::Store;
+
+class Recorders final : public base::SupportsUserData::Data {
+ public:
+  static Recorders* Get(Profile* profile) {
+    return static_cast<Recorders*>(profile->GetUserData(&kRecorders));
+  }
+
+  Recorders(PrefService& prefs,
+            HostContentSettingsMap& permissions,
+            ChromeZoomLevelPrefs& defaults,
+            content::HostZoomMap& zoom)
+      : prefs_(prefs), translate_(&prefs) {
+    for (auto store : {Store::kPreferences, Store::kSecure}) {
+      preferences_.try_emplace(store, store, prefs, permissions, defaults, zoom,
+                               translate_);
+    }
+  }
+
+  StoreQueue& queue(uint32_t store) { return queues_[store]; }
+
+  // Membership is stored beside the number it qualifies. On a deliberate
+  // departure retire refused remote values as well as the processor metadata.
+  // A profile that was unloaded at sign-out does this before its next join.
+  syncer::DataTypeLocalChangeProcessor* Prepare(Store store,
+                                               const std::string& membership) {
+    auto* processor = preferences_.at(store).change_processor();
+    const char* path = PreferenceRecorder::MetadataPath(store);
+    const auto* previous = prefs_->GetDict(path).FindString("membership");
+    if (!previous || *previous != membership) {
+      auto delegate = processor->GetControllerDelegate();
+      if (!delegate || processor->GetError())
+        return nullptr;
+      delegate->ClearMetadataIfStopped();
+      if (processor->GetError() || processor->IsTrackingMetadata())
+        return nullptr;
+      ScopedDictPrefUpdate metadata(&prefs_.get(), path);
+      metadata->clear();
+      metadata->Set("membership", membership);
+    }
+    return processor;
+  }
+
+ private:
+  const raw_ref<PrefService> prefs_;
+  translate::TranslatePrefs translate_;
+  std::map<Store, PreferenceRecorder> preferences_;
+  std::map<uint32_t, StoreQueue> queues_;
+};
+
+}  // namespace
+
+void StoreSync::Initialize(Profile* profile) {
+  if (!profile->IsRegularProfile() || profile->IsOffTheRecord() ||
+      profile->GetPrefs()->ReadOnly())
+    return;
+  auto* permissions = HostContentSettingsMapFactory::GetForProfile(profile);
+  auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(profile);
+  auto* defaults = profile->GetZoomLevelPrefs();
+  if (permissions && zoom && defaults) {
+    profile->SetUserData(&kRecorders, std::make_unique<Recorders>(
+        *profile->GetPrefs(), *permissions, *defaults, *zoom));
+  }
+}
+
+void StoreSync::Shutdown(Profile* profile) {
+  profile->RemoveUserData(&kRecorders);
+}
+
+void StoreSync::LeavePreferences(Profile* profile,
+                                 const std::string& membership) {
+  auto* recorders = Recorders::Get(profile);
+  if (!recorders)
+    return;
+  for (auto store : {Store::kPreferences, Store::kSecure}) {
+    recorders->queue(store).Run(base::BindOnce(
+        [](Recorders* recorders, Store store, const std::string& membership,
+           base::ScopedClosureRunner) {
+          if (!recorders->Prepare(store, membership))
+            LOG(ERROR) << "Could not retire settings at sign-out. "
+                          "They must be retired before the next join.";
+        },
+        base::Unretained(recorders), store, membership));
+  }
+}
+
+void StoreSync::StartPreferences(Profile* profile,
+                                 std::shared_ptr<SyncPort> port,
+                                 const std::string& cache_guid,
+                                 const std::string& membership,
+                                 uint32_t store) {
+  CHECK_EQ(type_, syncer::PREFERENCES);
+  CHECK(store == Store::kPreferences || store == Store::kSecure);
+  auto* recorders = Recorders::Get(profile);
+  if (!recorders)
+    return Finish(Result::kFailed);
+  recorders->queue(store).Run(base::BindOnce(
+      [](base::WeakPtr<StoreSync> owner, Profile* profile,
+         std::shared_ptr<SyncPort> port, const std::string& cache_guid,
+         const std::string& membership, Store store,
+         base::ScopedClosureRunner stopped) {
+        if (!owner)
+          return;
+        auto* processor = Recorders::Get(profile)->Prepare(store, membership);
+        if (!processor || processor->GetError())
+          return owner->Finish(Result::kFailed);
+        auto delegate = [&] {
+          return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+              base::SequencedTaskRunner::GetCurrentDefault(),
+              base::BindRepeating(
+                  [](base::WeakPtr<syncer::DataTypeControllerDelegate> delegate) {
+                    return delegate;
+                  },
+                  processor->GetControllerDelegate()));
+        };
+        owner->Start(profile, *port, cache_guid, delegate(), delegate(), store,
+                     {}, std::move(stopped));
+      },
+      weak_.GetWeakPtr(), profile, port, cache_guid, membership,
+      static_cast<Store>(store)));
+}
 
 StoreSync::StoreSync(syncer::DataType type, std::string name, Report report)
     : type_(type), name_(std::move(name)), report_(std::move(report)) {}
@@ -190,7 +356,8 @@ void StoreSync::Start(Profile* profile,
                       Delegate delegate,
                       Delegate counts,
                       uint32_t store,
-                      SyncConnection::List list) {
+                      SyncConnection::List list,
+                      base::ScopedClosureRunner stopped) {
   CHECK(profile->IsRegularProfile() && !profile->IsOffTheRecord());
   if (!delegate || !counts) {
     return Finish(Result::kFailed);
@@ -204,7 +371,7 @@ void StoreSync::Start(Profile* profile,
                           store),
       cache_guid, base::BindRepeating(&StoreSync::Round, weak_.GetWeakPtr()),
       std::move(list));
-  connection_->Start();
+  connection_->Start(std::move(stopped));
 }
 
 void StoreSync::Disable() {

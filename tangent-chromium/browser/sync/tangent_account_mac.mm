@@ -6,7 +6,6 @@
 #import <Security/Security.h>
 
 #include <algorithm>
-#include <cmath>
 #include <functional>
 #include <set>
 #include <vector>
@@ -31,7 +30,6 @@
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/first_run/upgrade_util.h"
@@ -49,7 +47,6 @@
 #include "chrome/browser/spellchecker/spellcheck_service.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
@@ -57,7 +54,6 @@
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
-#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -68,7 +64,6 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/service/sync_prefs.h"
-#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
@@ -88,15 +83,15 @@
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
+#include "tangent/browser/sync/history_recorder.h"
+#include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
-#include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
-#include "third_party/blink/public/common/page/page_zoom.h"
 #include "url/origin.h"
 
 #include "tangent/browser/sync/tangent_account_sheet_mac.inc"
@@ -268,7 +263,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
 
-#include "tangent/browser/sync/site_settings_mac.inc"
+#include "tangent/browser/sync/search_mac.inc"
 
 #include "tangent/browser/sync/extras_mac.inc"
 
@@ -278,7 +273,16 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 namespace {
 struct ProfileStores {
   PrefChangeRegistrar policy;
-  std::map<syncer::DataType, tangent::StoreSync> models;
+  using Key = std::pair<syncer::DataType, uint32_t>;
+  std::map<Key, tangent::StoreSync> models;
+
+  tangent::StoreSync& Add(syncer::DataType type,
+                          const char* name,
+                          const tangent::StoreSync::Report& report,
+                          uint32_t store = 0) {
+    return models.try_emplace(Key{type, store}, type, name, report).first->second;
+  }
+
   std::unique_ptr<AccountPayments> payments;
   std::unique_ptr<AccountCookies> cookies;
 };
@@ -462,23 +466,29 @@ class SyncProfiles : public ProfileManagerObserver {
                       base::BindRepeating(&SyncProfiles::Autofill,
                                           weak_factory_.GetWeakPtr(), profile));
     if (passwords_) {
-      auto& model = stores.models.try_emplace(syncer::PASSWORDS, syncer::PASSWORDS,
-                                              "Passwords", report_).first->second;
-      model.StartPasswords(profile, *port_, cache_guid_);
+      stores.Add(syncer::PASSWORDS, "Passwords", report_)
+          .StartPasswords(profile, *port_, cache_guid_);
     }
     Autofill(profile);
-    auto add = [&](syncer::DataType type, const char* name) -> tangent::StoreSync& {
-      return stores.models.try_emplace(type, type, name, report_).first->second;
-    };
-    auto& visits = add(syncer::HISTORY, "History");
-    add(syncer::PREFERENCES, "History removals")
+    for (auto store : {tangent::PreferenceRecorder::kPreferences,
+                       tangent::PreferenceRecorder::kSecure}) {
+      const char* name = store == tangent::PreferenceRecorder::kSecure
+                             ? "Protected settings"
+                             : "Settings";
+      stores.Add(syncer::PREFERENCES, name, report_, store)
+          .StartPreferences(profile, port_, cache_guid_, membership_, store);
+    }
+    auto& visits = stores.Add(syncer::HISTORY, "History", report_);
+    stores.Add(syncer::PREFERENCES, "History removals", report_,
+               history::HistoryRecorder::kDeletionStore)
         .StartHistory(profile, port_, cache_guid_, membership_, visits);
   }
   void Autofill(Profile* profile) {
-    auto& models = stores_.at(profile->GetPath()).models;
+    auto& stores = stores_.at(profile->GetPath());
+    auto& models = stores.models;
     if (!tangent::StoreSync::AutofillAllowed(*profile->GetPrefs())) {
       for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE}) {
-        auto it = models.find(type);
+        auto it = models.find({type, 0});
         if (it != models.end()) {
           it->second.Disable();
           models.erase(it);
@@ -487,12 +497,12 @@ class SyncProfiles : public ProfileManagerObserver {
       report_.Run();
       return;
     }
-    if (models.contains(syncer::AUTOFILL))
+    if (models.contains({syncer::AUTOFILL, 0}))
       return;
     auto service = WebDataServiceFactory::GetAutofillWebDataForProfile(
         profile, ServiceAccessType::IMPLICIT_ACCESS);
     auto start = [&](syncer::DataType type, const char* name) {
-      auto& model = models.try_emplace(type, type, name, report_).first->second;
+      auto& model = stores.Add(type, name, report_);
       model.StartWebData(profile, *port_, cache_guid_, service);
     };
     start(syncer::AUTOFILL, "Form entries");
@@ -1278,9 +1288,11 @@ class AccountNetworkObserver final
       if (!error && how == Leaving::kKeepData && Manager()) {
         for (auto* entry : VisibleProfiles(Manager())) {
           auto* profile = Manager()->GetProfileByPath(entry->GetPath());
-          if (profile && profile->IsRegularProfile() && !profile->IsOffTheRecord())
-            tangent::StoreSync::LeaveHistory(
-                profile, SysNSStringToUTF8(remaining[@"historyMembership"]));
+          if (profile && profile->IsRegularProfile() && !profile->IsOffTheRecord()) {
+            auto membership = SysNSStringToUTF8(remaining[@"historyMembership"]);
+            tangent::StoreSync::LeaveHistory(profile, membership);
+            tangent::StoreSync::LeavePreferences(profile, membership);
+          }
         }
       }
       if (error || !self.sheet) {

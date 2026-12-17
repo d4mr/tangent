@@ -378,7 +378,6 @@ mod tests {
     use std::time::Instant;
 
     const PASSWORD: &str = "sample long password for local tests";
-    const PREF: &str = "enable_do_not_track";
 
     fn call(b: &mut Browser, input: Value) -> Value {
         let output = b.handle(input).unwrap();
@@ -460,16 +459,13 @@ mod tests {
         sending.lock().unwrap().sending = Some(home.clone());
         let extension = "abcdefghijklmnopabcdefghijklmnop";
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
-            "space":[[space,{"profile":home,"title":"School","icon":"📚"}]], "prefs":{&home:{PREF:true},&work:{PREF:false}}});
+            "space":[[space,{"profile":home,"title":"School","icon":"📚"}]]});
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
-        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","version":"1.10","pinned":true,"enabled":true}}}});
+        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","version":"1.10","enabled":true}}}});
         first["extras"][&home]["storage"] =
             json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
         let search = tangent_sync::new_id();
-        first["extras"][&home]["site-setting/zoom"] = json!({"zoom\nexample.org":125});
-        first["extras"][&home]["permission"] =
-            json!({"notifications\nhttps://example.org\n*":{"state":"block"}});
         first["extras"][&home]["search"] = json!({&search:{"title":"Example","keyword":"example","url":"https://example.org/?q={searchTerms}"}});
         first["tabs"] =
             json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
@@ -513,11 +509,9 @@ mod tests {
             json!({"op":"start","session":signed["session"],"directory":root.join("b")}),
         );
         let local = tangent_sync::new_id();
-        let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[],"prefs":{&local:{PREF:false}}});
-        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","version":"1.9","pinned":false,"enabled":true}}}});
-        for part in ["site-setting/zoom", "permission", "search"] {
-            second["extras"][&local][part] = json!({});
-        }
+        let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[]});
+        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","version":"1.9","enabled":false}}}});
+        second["extras"][&local]["search"] = json!({});
         second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // On first join the account assigns its own IDs. The second browser
@@ -544,7 +538,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!([other_work, {"title":"Work"}]));
-        second["prefs"][&other_work] = json!({PREF:false});
+        second["extras"][&other_work] = json!({});
         until(|| {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
@@ -554,7 +548,7 @@ mod tests {
                         second["extras"][&local]["storage"][extension]["values"] =
                             action["set"].clone();
                     }
-                    "word" | "extension" | "site-setting/zoom" | "permission" | "search" => {
+                    "word" | "extension" | "search" => {
                         second["extras"][&local][action["part"].as_str().unwrap()]
                             [action["key"].as_str().unwrap()] = action["value"].clone();
                     }
@@ -579,15 +573,10 @@ mod tests {
                         assert_eq!(action["value"]["profile"], local);
                         second["space"] = json!([[action["id"], action["value"]]]);
                     }
-                    "setting" => {
-                        assert_eq!(action["id"], local);
-                        second["prefs"][&local][PREF] = action["value"].clone();
-                    }
                     _ => panic!("unexpected action"),
                 }
             }
             second["bookmarks"][&local]["rows"][1][1]["title"] == "Reference"
-                && second["prefs"][&local][PREF] == true
                 && second["space"][0][1]["title"] == "School"
         });
         let other_saved = second["bookmarks"][&local]["rows"][1][0]
@@ -614,7 +603,6 @@ mod tests {
         });
         assert_eq!(receiving.lock().unwrap().received.as_ref(), Some(&local));
         second["space"][0][1]["title"] = json!("Books");
-        second["prefs"][&local][PREF] = json!(false);
         call(&mut b, second.clone());
         until(|| {
             let reply = call(&mut a, first.clone());
@@ -629,14 +617,9 @@ mod tests {
                 if action["part"] == "space" {
                     first["space"][0][1] = action["value"].clone();
                 }
-                if action["part"] == "setting" {
-                    assert_eq!(action["id"], home);
-                    first["prefs"][&home][PREF] = action["value"].clone();
-                }
             }
             first["bookmarks"][&home]["rows"][1][1]["title"] == "Documentation"
                 && first["space"][0][1]["title"] == "Books"
-                && first["prefs"][&home][PREF] == false
         });
         let searches = second["extras"][&local]["search"].as_object().unwrap();
         assert_eq!(searches.len(), 1);
@@ -644,19 +627,13 @@ mod tests {
             searches.values().next().unwrap(),
             &first["extras"][&home]["search"][&search]
         );
-        for part in ["site-setting/zoom", "permission"] {
-            assert_eq!(
-                first["extras"][&home][part], second["extras"][&local][part],
-                "{part}"
-            );
-        }
         assert_eq!(
             first["extras"][&home]["storage"],
             second["extras"][&local]["storage"]
         );
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(
-            second["extras"][&local]["extension"][extension]["pinned"],
+            second["extras"][&local]["extension"][extension]["enabled"],
             true
         );
         assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
@@ -675,7 +652,6 @@ mod tests {
                 .iter()
                 .any(|d| d["current"] == false && d["tabs"][0]["title"] == "Lesson")
         );
-        assert_eq!(first["prefs"][&work][PREF], false);
         until(|| settled(&mut a, &mut first));
         // A stored row that disappears was lost. It's given again, and that is
         // never permission to delete the other device's copy.
@@ -893,7 +869,7 @@ mod tests {
         // Back to before a space was deleted
         let [home, school, travel] = [(); 3].map(|()| tangent_sync::new_id());
         let space = |title: &str| json!({"profile":home,"title":title,"icon":"x"});
-        let mut model = json!({"op":"tick","profile":[[home,{"title":"Home"}]],"prefs":{},
+        let mut model = json!({"op":"tick","profile":[[home,{"title":"Home"}]],
             "space":[[school,space("School")],[travel,space("Travel")]]});
         let since = |a: &mut Browser| {
             assert!(call(a, ask("history", json!({})))["since"].is_i64());

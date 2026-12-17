@@ -216,15 +216,24 @@ fn main() {
                 assert_eq!(server.hook("upload-attempts", json!({})), json!([]));
                 json!({})
             }
+            ["settings", "secure"] => loop {
+                sync(&mut peer, &server);
+                let key = Key::new("setting", &home, "x-chromium.browser.show_home_button");
+                if peer.get(&key).unwrap().and_then(|row| row.value) == Some(json!(true)) {
+                    break json!({});
+                }
+                socket.read().expect("missing protected preference");
+            },
             ["remove-work"] => {
-                // The app has taken over the running session. Wait for a
-                // change only its first catalog exchange can make.
+                // This edit was made while disconnected, immediately before
+                // handing both profiles to the account coordinator.
+                let key = Key::new("setting", &work, "do-not-track");
                 loop {
                     sync(&mut peer, &server);
-                    if !peer.list("setting", &work).unwrap().is_empty() {
+                    if peer.get(&key).unwrap().and_then(|row| row.value) == Some(json!(true)) {
                         break;
                     }
-                    socket.read().expect("missing first catalog exchange");
+                    socket.read().expect("missing offline preference");
                 }
                 peer.delete(Key::new("profile", "", &work), server.now()).unwrap();
                 sync(&mut peer, &server);

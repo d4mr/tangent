@@ -4,10 +4,6 @@ use serde_json::{Value, json};
 use tangent_sync::{Engine, Error, Key};
 use tangent_sync_chromium::Bridge;
 
-pub fn zoom(value: &Value) -> bool {
-    value.as_u64().is_some_and(|v| (25..=500).contains(&v))
-}
-
 fn text(value: &Value, max: usize) -> bool {
     value
         .as_str()
@@ -22,15 +18,6 @@ fn supported(part: &str, key: &str, value: Option<&Value>) -> bool {
                 && !key.chars().any(char::is_control)
                 && value.is_none_or(|v| v == true)
         }
-        "site-setting/zoom" => {
-            key.strip_prefix("zoom\n").is_some_and(|host| {
-                !host.is_empty()
-                    && host.len() <= 253
-                    && host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-            }) && value.is_none_or(zoom)
-        }
         "search" => value.is_none_or(|v| {
             text(&v["keyword"], 256)
                 && text(&v["title"], 256)
@@ -39,18 +26,6 @@ fn supported(part: &str, key: &str, value: Option<&Value>) -> bool {
                     .as_str()
                     .is_some_and(|s| s.starts_with("https://") && s.contains("{searchTerms}"))
         }),
-        "permission" => {
-            let mut fields = key.split('\n');
-            matches!(
-                fields.next(),
-                Some("notifications" | "camera" | "microphone")
-            ) && fields
-                .next()
-                .is_some_and(|s| s.starts_with("https://") && s.len() <= 2048)
-                && fields.next() == Some("*")
-                && fields.next().is_none()
-                && value.is_none_or(|v| matches!(v["state"].as_str(), Some("allow" | "block")))
-        }
         "extension" => {
             key.len() == 32
                 && key.bytes().all(|b| matches!(b, b'a'..=b'p'))
@@ -74,13 +49,7 @@ pub fn exchange(
     actions: &mut Vec<Value>,
 ) -> Result<bool, Error> {
     let mut join = false;
-    for part in [
-        "word",
-        "extension",
-        "site-setting/zoom",
-        "permission",
-        "search",
-    ] {
+    for part in ["word", "extension", "search"] {
         let Some(entries) = model[part].as_object() else {
             continue;
         };
@@ -131,17 +100,14 @@ pub fn exchange(
                     let mut next = current
                         .cloned()
                         .unwrap_or(json!({"store":"chrome","version":remote["version"]}));
-                    for field in ["pinned", "enabled"] {
-                        if next[field].is_boolean() && remote[field].is_boolean() {
-                            next[field] = remote[field].clone();
-                        }
+                    if next["enabled"].is_boolean() && remote["enabled"].is_boolean() {
+                        next["enabled"] = remote["enabled"].clone();
                     }
                     Some(next)
                 }
                 ("search", Some(v)) => {
                     Some(json!({"title":v["title"],"keyword":v["keyword"],"url":v["url"]}))
                 }
-                ("permission", Some(v)) => Some(json!({"state":v["state"]})),
                 _ => given.value.clone(),
             };
             if current == desired.as_ref() {
@@ -162,25 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_unrepresentable_site_values() {
-        let host = "zoom\nexample.org";
-        assert!(supported("site-setting/zoom", host, Some(&json!(125))));
-        assert!(!supported("site-setting/zoom", host, Some(&json!(501))));
-        assert!(!supported(
-            "site-setting/zoom",
-            "zoom\nexample.org/path",
-            None
-        ));
-        assert!(!supported(
-            "permission",
-            "camera\n*\n*",
-            Some(&json!({"state":"allow"}))
-        ));
-        assert!(!supported(
-            "permission",
-            "usb\nhttps://example.org\n*",
-            None
-        ));
+    fn rejects_unrepresentable_extensions_and_search_engines() {
         let id = "abcdefghijklmnopabcdefghijklmnop";
         assert!(supported("extension", id, None));
         assert!(supported("extension", id, Some(&json!({"store":"chrome"}))));

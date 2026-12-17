@@ -189,8 +189,8 @@ struct Files {
 impl Files {
     fn snapshot(&self) -> Value {
         let marks: BTreeMap<_, _> = self.marks.iter().map(|(id, m)| (id, m.read())).collect();
-        let prefs: BTreeMap<_, _> = self.profiles.iter().map(|(id, _)| (id, json!({}))).collect();
-        json!({"profile":self.profiles,"space":self.spaces,"bookmarks":marks,"prefs":prefs,
+        let extras: BTreeMap<_, _> = self.profiles.iter().map(|(id, _)| (id, json!({}))).collect();
+        json!({"profile":self.profiles,"space":self.spaces,"bookmarks":marks,"extras":extras,
                "removed":{"space":self.removed_spaces,"profile":self.removed_profiles}})
     }
 

@@ -1,6 +1,6 @@
-//! Random histories of everything that's a single value under a name: settings, words, the zoom and permissions of sites, search shortcuts,
+//! Random histories of words, search shortcuts,
 //! and what extensions saved. They go through the same snapshots and answers as in `extras_mac.inc`,
-//! `site_settings_mac.inc`, `extension_storage_mac.inc` and `browser_models_mac.inc`: the person or an extension goes on
+//! `search_mac.inc`, `extension_storage_mac.inc` and `browser_models_mac.inc`: the person or an extension goes on
 //! while an answer is on its way, and an answer only changes what's still as it was in the snapshot.
 //!
 //! RUNS=10000 cargo test --release values, and SEED=<number> repeats one and prints its steps
@@ -13,9 +13,8 @@ use crate::catalog::Catalog;
 use crate::common::{Dice, Net, sync};
 use crate::simulation::{PRINT, connection, session};
 
-const SETTING: &str = "setting";
 const DATA: &str = "extension-data";
-const KINDS: [&str; 6] = [SETTING, "word", "site-setting/zoom", "permission", "search", DATA];
+const KINDS: [&str; 3] = ["word", "search", DATA];
 const HOME: &str = "00000000-0000-4000-8000-00000000aaaa";
 const EXTENSIONS: [&str; 2] = ["aaaaaaaabbbbbbbbccccccccdddddddd", "eeeeeeeeffffffffgggggggghhhhhhhh"];
 
@@ -47,7 +46,7 @@ struct Browser {
 type Truth = BTreeMap<(&'static str, String), Option<Value>>;
 
 fn choice() -> Choice {
-    let kinds = ["profile", "space", "device", SETTING, "word", "site-setting", "permission", "search", DATA];
+    let kinds = ["profile", "space", "device", "word", "search", DATA];
     Choice { kinds: kinds.map(String::from).into(), ..Choice::default() }
 }
 
@@ -61,14 +60,13 @@ impl Browser {
         let session = session();
         let mut engine = Engine::open(connection(), session.clone(), choice()).unwrap();
         let catalog = Catalog::open(&mut engine, "1").unwrap();
-        let mut shelves: BTreeMap<_, _> = KINDS.map(|k| (k, Shelf::default())).into();
-        shelves.get_mut(SETTING).unwrap().rows = BTreeMap::from([("zoom".into(), json!(100)), ("enable_do_not_track".into(), json!(false))]);
+        let shelves: BTreeMap<_, _> = KINDS.map(|k| (k, Shelf::default())).into();
         Browser { number, engine: Some(engine), session, catalog, shelves, installed: EXTENSIONS.into(), flight: None }
     }
 
     fn snapshot(&self) -> Value {
         let mut extras = json!({"removed":{},"storage":{},"extension":{}});
-        for (kind, s) in self.shelves.iter().filter(|(kind, _)| ![SETTING, DATA].contains(kind)) {
+        for (kind, s) in self.shelves.iter().filter(|(kind, _)| **kind != DATA) {
             extras[kind] = json!(s.rows);
             extras["removed"][kind] = json!(s.removed);
         }
@@ -85,7 +83,6 @@ impl Browser {
             "profile": [[HOME, {"title":"Home"}]],
             "space": [[HOME, {"title":"Personal","profile":HOME,"icon":"x"}]],
             "removed": {"space":[],"profile":[]},
-            "prefs": {HOME: self.shelves[SETTING].rows},
             "extras": {HOME: extras},
         })
     }
@@ -96,10 +93,9 @@ impl Browser {
         let Some(profile) = engine.list("profile", "").unwrap().into_iter().next() else { return BTreeMap::new() };
         let mut all = BTreeMap::new();
         for kind in KINDS {
-            for c in engine.list(kind.split('/').next().unwrap(), &profile.key.name).unwrap() {
+            for c in engine.list(kind, &profile.key.name).unwrap() {
                 let Some(v) = c.value else { continue };
                 let (name, v) = match kind {
-                    SETTING if c.key.name == "do-not-track" => ("enable_do_not_track".to_string(), v),
                     DATA => (c.key.name, v["data"].clone()),
                     _ => (c.key.name, v),
                 };
@@ -170,7 +166,6 @@ impl Browser {
         for action in &actions {
             let key = action["key"].as_str().unwrap_or_default();
             match action["part"].as_str().unwrap() {
-                "setting" => write(SETTING, key.into(), Some(&action["value"])),
                 DATA => {
                     for (name, v) in action["set"].as_object().unwrap() {
                         write(DATA, format!("{key}\n{name}"), Some(v)); // null is a value here
@@ -202,10 +197,7 @@ impl Browser {
         let kind = KINDS[dice.roll(KINDS.len())];
         let one = dice.roll(2);
         let name = match kind {
-            SETTING => ["zoom", "enable_do_not_track"][one].to_string(),
             "word" => ["tangent", "secant"][one].into(),
-            "site-setting/zoom" => ["zoom\na.test", "zoom\nb.test"][one].into(),
-            "permission" => ["camera\nhttps://a.test\n*", "microphone\nhttps://a.test\n*"][one].into(),
             "search" => ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"][one].into(),
             _ => format!("{}\n{}", EXTENSIONS[one], ["palette", "size"][dice.roll(2)]),
         };
@@ -213,7 +205,7 @@ impl Browser {
         if kind == DATA && !self.installed.contains(owner(&name)) {
             return "nothing".into();
         }
-        if kind != SETTING && s.rows.contains_key(&name) && dice.chance(35.0) {
+        if s.rows.contains_key(&name) && dice.chance(35.0) {
             s.rows.remove(&name);
             s.removed.insert(name.clone());
             return format!("remove {kind} {name:?}");
@@ -221,10 +213,7 @@ impl Browser {
         // Often something that was there before.
         let i = if dice.chance(40.0) { dice.roll(3) } else { 3 + *n % 70 };
         let v = match kind {
-            SETTING if one == 1 => json!(s.rows[&name] == false),
-            SETTING | "site-setting/zoom" => json!(50 + i),
             "word" => json!(true),
-            "permission" => json!({"state":if i % 2 == 0 { "allow" } else { "block" }}),
             "search" => json!({"title":"Search","keyword":format!("k{one}"),"url":format!("https://{i}.test/?q={{searchTerms}}")}),
             _ if i == 2 => Value::Null,
             _ => json!({"v":i}),
@@ -346,29 +335,4 @@ fn a_removal_by_sync_does_not_delete_a_later_extension_value() {
     engine.put_back(vec![(key.clone(), Some(json!({"data":2})))], now + 5).unwrap();
     assert_eq!(read(&mut engine, 6, json!({}), json!(["key"]))[0]["set"]["key"], 2);
     assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!({"data":2})));
-}
-
-#[test]
-fn a_setting_can_be_changed_back_to_what_sync_once_gave() {
-    let net = Net::new(1, 1);
-    net.0.borrow_mut().faults = false;
-    let mut engine = Browser::new(0).engine.unwrap();
-    let mut bridge = tangent_sync_chromium::Bridge::open(&mut engine, "test", "1").unwrap();
-    let now = net.0.borrow().now;
-    sync(&mut engine, &net, &|| now).unwrap();
-    bridge.offer(&mut engine, "", "profile", vec![(HOME.into(), json!({"title":"Home"}))], now).unwrap();
-    bridge.join(&mut engine, &[""], now).unwrap();
-    sync(&mut engine, &net, &|| now).unwrap();
-    let home = bridge.shared(&engine, "profile", HOME).unwrap().unwrap();
-    let key = tangent_sync::Key::new(SETTING, &home, "zoom");
-    let zoom = |value| vec![("zoom".into(), json!(value))];
-    bridge.offer(&mut engine, HOME, SETTING, zoom(100), now).unwrap();
-    bridge.join(&mut engine, &[HOME], now).unwrap();
-    sync(&mut engine, &net, &|| now).unwrap();
-    engine.put_back(vec![(key.clone(), Some(json!(110)))], now + 1).unwrap();
-    assert_eq!(bridge.take(&engine, HOME, SETTING).unwrap()[0].value, Some(json!(110)));
-    bridge.offer(&mut engine, HOME, SETTING, zoom(120), now + 2).unwrap();
-    assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!(120)));
-    bridge.offer(&mut engine, HOME, SETTING, zoom(110), now + 3).unwrap();
-    assert_eq!(engine.get(&key).unwrap().unwrap().value, Some(json!(110)));
 }

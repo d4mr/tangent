@@ -3,7 +3,6 @@
 namespace {
 using base::SysNSStringToUTF8;
 using base::SysUTF8ToNSString;
-using tangent::TangentSettingsController;
 using tangent::TangentWorkspaceService;
 using tangent::browser_view_internal::VisibleProfiles;
 
@@ -22,47 +21,6 @@ ProfileManager* Manager() {
              : nullptr;
 }
 
-// A remote key cannot extend this list. Skip managed and unknown preferences.
-constexpr const char* kSettings[] = {"search.suggest_enabled",
-                                     "download.prompt_for_download",
-                                     "enable_do_not_track",
-                                     "browser.enable_spellchecking",
-                                     "translate.enabled",
-                                     "credentials_enable_service",
-                                     "autofill.profile_enabled",
-                                     "autofill.credit_card_enabled",
-                                     "https_only_mode_enabled",
-                                     "session.restore_on_startup",
-                                     "profile.cookie_controls_mode",
-                                     "intl.selected_languages"};
-
-NSDictionary* ReadSettings(Profile* profile) {
-  NSMutableDictionary* values = [NSMutableDictionary dictionary];
-  for (auto* name : kSettings) {
-    const auto* pref = profile->GetPrefs()->FindPreference(name);
-    if (!pref || !pref->IsUserModifiable())
-      continue;
-    const auto& value = *pref->GetValue();
-    if (value.is_bool())
-      values[SysUTF8ToNSString(name)] = @(value.GetBool());
-    else if (value.is_int())
-      values[SysUTF8ToNSString(name)] = @(value.GetInt());
-    else if (value.is_string())
-      values[SysUTF8ToNSString(name)] = SysUTF8ToNSString(value.GetString());
-  }
-  const auto provider =
-      TangentSettingsController::SyncedSearchProvider(profile);
-  if (!provider.empty())
-    values[@"default-search"] = SysUTF8ToNSString(provider);
-  if (auto* map = content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
-    const auto zoom = std::lround(
-        100 * blink::ZoomLevelToZoomFactor(map->GetDefaultZoomLevel()));
-    if (zoom >= 50 && zoom <= 200)
-      values[@"zoom"] = @(zoom);
-  }
-  return values;
-}
-
 NSDictionary* Snapshot() {
   auto* manager = Manager();
   if (!manager ||
@@ -71,7 +29,6 @@ NSDictionary* Snapshot() {
   NSMutableArray* profiles = [NSMutableArray array];
   NSMutableDictionary* extras = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
-  NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
   for (auto* entry : VisibleProfiles(manager)) {
     Profile* profile = manager->GetProfileByPath(entry->GetPath());
     if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
@@ -81,7 +38,6 @@ NSDictionary* Snapshot() {
     [profiles addObject:@[
       key, @{@"title" : base::SysUTF16ToNSString(entry->GetName())}
     ]];
-    prefs[key] = ReadSettings(profile);
     extras[key] = ReadExtras(profile);
     if (auto* model = SyncBookmarks::Get(profile))
       marks[key] = model->Read();
@@ -95,7 +51,7 @@ NSDictionary* Snapshot() {
     if (space.lifetime != tangent::workspace::SpaceLifetime::kDurable)
       continue;
     NSString* home = SysUTF8ToNSString(space.profile_key.value());
-    if (!prefs[home])
+    if (!extras[home])
       return nil;
     auto* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
         space.id.value());
@@ -148,8 +104,7 @@ NSDictionary* Snapshot() {
     @"space" : spaces,
     @"tabs" : tabs,
     @"bookmarks" : marks,
-    @"extras" : extras,
-    @"prefs" : prefs
+    @"extras" : extras
   };
 }
 
@@ -229,7 +184,7 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
     return;
   auto* workspace = TangentWorkspaceService::GetInstance();
   auto participant = [&](NSString* key) -> Profile* {
-    if (!UUID(key) || !before[@"prefs"][key])
+    if (!UUID(key) || !before[@"extras"][key])
       return nullptr;
     auto* profile = manager->GetProfileByPath(
         manager->user_data_dir().AppendASCII(SysNSStringToUTF8(key)));
@@ -267,7 +222,7 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
         !data || !data->IsDataLoaded() ||
         data->address_data_manager().IsAwaitingPendingAddressChanges())
       return false;
-    for (NSString* part in @[ @"bookmarks", @"extras", @"prefs" ]) {
+    for (NSString* part in @[ @"bookmarks", @"extras" ]) {
       if (!Same(before[part][key], now[part][key]))
         return false;
     }
@@ -288,49 +243,12 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
       continue;
     }
     if ([part isEqual:@"word"] || [part isEqual:@"observedExtra"] ||
-        [part isEqual:@"site-setting/zoom"] || [part isEqual:@"permission"] ||
         [part isEqual:@"search"] || [part isEqual:@"extension"] ||
         [part isEqual:@"extension-data"]) {
       if (auto* profile = participant(key);
           profile && Same(before[@"extras"][key][part][action[@"key"]],
                           now[@"extras"][key][part][action[@"key"]]))
         ApplyExtra(profile, before[@"extras"][key], action);
-      continue;
-    }
-    if ([part isEqual:@"setting"]) {
-      NSString* name = action[@"key"];
-      auto* profile = participant(key);
-      if (!profile || !before[@"prefs"][key][name] ||
-          !Same(before[@"prefs"][key][name], now[@"prefs"][key][name]))
-        continue;
-      if ([name isEqual:@"default-search"]) {
-        if (Text(action[@"value"]))
-          TangentSettingsController::SelectSyncedSearchProvider(
-              profile, SysNSStringToUTF8(action[@"value"]));
-        continue;
-      }
-      if ([name isEqual:@"zoom"]) {
-        if ([action[@"value"] isKindOfClass:NSNumber.class]) {
-          int percent = [action[@"value"] intValue];
-          if (percent >= 50 && percent <= 200)
-            TangentSettingsController::SetDefaultZoom(profile, percent);
-        }
-        continue;
-      }
-      auto* prefs = profile->GetPrefs();
-      const auto path = SysNSStringToUTF8(name);
-      const auto* pref = prefs->FindPreference(path);
-      if (!pref || !pref->IsUserModifiable())
-        continue;
-      id next = action[@"value"];
-      if (pref->GetValue()->is_bool() && [next isKindOfClass:NSNumber.class])
-        prefs->SetBoolean(path, [next boolValue]);
-      else if (pref->GetValue()->is_string() &&
-               [next isKindOfClass:NSString.class])
-        prefs->SetString(path, SysNSStringToUTF8(next));
-      else if (pref->GetValue()->is_int() &&
-               [next isKindOfClass:NSNumber.class])
-        prefs->SetInteger(path, [next intValue]);
       continue;
     }
     if (!same_catalog)
@@ -367,10 +285,10 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
                                      base::DoNothing());
         return;
       }
-      if (entry && before[@"prefs"][key])
+      if (entry && before[@"extras"][key])
         tangent::RenameProfile(manager, id_string, title);
     } else if ([part isEqual:@"space"] && UUID(value[@"profile"]) &&
-               before[@"prefs"][value[@"profile"]] &&
+               before[@"extras"][value[@"profile"]] &&
                [value[@"icon"] isKindOfClass:NSString.class] &&
                [value[@"icon"] length] <= 128) {
       NSString* home = value[@"profile"];

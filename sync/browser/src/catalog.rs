@@ -3,7 +3,7 @@
 //! after the browser reads them back from the owning model.
 use serde_json::{Value, json};
 use tangent_sync::{Engine, Error};
-use tangent_sync_chromium::{Bridge, settings};
+use tangent_sync_chromium::Bridge;
 
 use crate::protected;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,6 @@ pub struct Catalog {
 }
 
 struct Receipt {
-    profile: String,
     part: String,
     name: String,
     local: String,
@@ -52,54 +51,6 @@ fn theme(value: &Value) -> Option<Value> {
     Some(
         json!({"colors":colors,"appearance":appearance,"grain":percent("grain")?,"translucency":percent("translucency")?}),
     )
-}
-
-// These two settings belong to profile services, not PrefService.
-fn offer_setting(name: &str, value: &Value) -> Option<(String, Value)> {
-    match name {
-        "zoom" | "default-search" => Some((name.to_owned(), value.clone())),
-        _ => settings::to_record(name, value),
-    }
-}
-
-fn setting(
-    name: &str,
-    value: &Value,
-    local: &serde_json::Map<String, Value>,
-) -> Option<(String, Value)> {
-    if name == "zoom" {
-        return (local.get(name)?.is_u64()
-            && value.as_u64().is_some_and(|z| (50..=200).contains(&z)))
-        .then(|| (name.to_owned(), value.clone()));
-    }
-    if name == "default-search" {
-        let domain = value.as_str()?;
-        return (local.get(name)?.is_string()
-            && !domain.is_empty()
-            && domain.len() <= 253
-            && domain.bytes().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-')
-            }))
-        .then(|| (name.to_owned(), value.clone()));
-    }
-    let (pref, _) = settings::to_pref(name, value, None)?;
-    let current = local.get(&pref)?;
-    let (pref, next) = settings::to_pref(name, value, Some(current))?;
-    let allowed = match pref.as_str() {
-        "session.restore_on_startup" | "profile.cookie_controls_mode" => {
-            current.is_i64() && next.is_i64()
-        }
-        "intl.selected_languages" => {
-            current.is_string()
-                && next.as_str().is_some_and(|s| {
-                    s.len() <= 1024
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b','))
-                })
-        }
-        _ => current.is_boolean() && next.is_boolean(),
-    };
-    allowed.then_some((pref, next))
 }
 
 impl Catalog {
@@ -141,21 +92,10 @@ impl Catalog {
             };
             rows.iter().find(|(id, _)| id == local).map(|(_, v)| v)
         };
-        let prefs = &snapshot["prefs"];
         let bridge = &mut self.bridge;
         for r in self.pending.drain(..) {
-            let stored = if r.part == "setting" {
-                prefs[&r.profile].get(&r.local) == Some(&r.expected)
-            } else {
-                find(&r.part, &r.local) == Some(&r.expected)
-            };
-            if stored {
-                let local = if r.part == "setting" {
-                    &r.name
-                } else {
-                    &r.local
-                };
-                bridge.taken(engine, &r.profile, &r.part, &r.name, local, Some(r.time))?;
+            if find(&r.part, &r.local) == Some(&r.expected) {
+                bridge.taken(engine, "", &r.part, &r.name, &r.local, Some(r.time))?;
             }
         }
         // Only successful lifecycle operations can populate this log. A
@@ -237,7 +177,6 @@ impl Catalog {
                 }
                 steps.push(json!({"part":part, "id":local, "value":expected}));
                 self.pending.push(Receipt {
-                    profile: String::new(),
                     part: part.into(),
                     name: given.name,
                     local,
@@ -251,7 +190,9 @@ impl Catalog {
         let mut joining = vec![];
         let mut observed = vec![];
         for (id, _) in &profiles {
-            let Some(values) = prefs[id].as_object() else {
+            // The browser supplies an extras dictionary even when none of
+            // this profile's services have finished loading yet.
+            let Some(extras) = snapshot["extras"].get(id).filter(|v| v.is_object()) else {
                 continue;
             };
             if let Some(stores) = stores
@@ -267,20 +208,10 @@ impl Catalog {
                     },
                 )?;
             }
-            if let Some(extras) = snapshot["extras"].get(id)
-                && let Some(shared) = bridge.shared(engine, "profile", id)?
-            {
+            if let Some(shared) = bridge.shared(engine, "profile", id)? {
                 crate::extension_storage::exchange(engine, id, &shared, extras, at, &mut actions)?;
             }
-            let offered = values
-                .iter()
-                .filter_map(|(key, v)| offer_setting(key, v))
-                .collect();
-            bridge.offer(engine, id, "setting", offered, at)?;
-            let mut needs_join = !bridge.joined(engine, id, "setting")?;
-            if let Some(model) = snapshot["extras"].get(id) {
-                needs_join |= crate::extras::exchange(bridge, engine, id, model, at, &mut actions)?;
-            }
+            let mut needs_join = crate::extras::exchange(bridge, engine, id, extras, at, &mut actions)?;
             if let Some(model) = snapshot["bookmarks"].get(id) {
                 needs_join |= self.bookmarks.entry(id.clone()).or_default().exchange(
                     bridge,
@@ -294,39 +225,6 @@ impl Catalog {
             }
             if needs_join {
                 joining.push(id.as_str());
-                continue;
-            }
-            for given in bridge.take(engine, id, "setting")? {
-                // Accept only preferences the profile explicitly offered and only
-                // with their registered type. A remote name is never a pref path.
-                let mapped = given
-                    .value
-                    .as_ref()
-                    .and_then(|v| setting(&given.name, v, values));
-                let Some((local, expected)) = mapped else {
-                    bridge.passed(engine, id, "setting", &given)?;
-                    continue;
-                };
-                if values[&local] == expected {
-                    bridge.taken(
-                        engine,
-                        id,
-                        "setting",
-                        &given.name,
-                        &given.name,
-                        Some(given.time),
-                    )?;
-                    continue;
-                }
-                actions.push(json!({"part":"setting","id":id,"key":local,"value":expected}));
-                self.pending.push(Receipt {
-                    profile: id.clone(),
-                    part: "setting".into(),
-                    name: given.name,
-                    local,
-                    time: given.time,
-                    expected,
-                });
             }
         }
         if !joining.is_empty() {
@@ -364,20 +262,9 @@ fn join(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn only_round_trippable_settings() {
-        let prefs = json!({"zoom":100,"default-search":"google.com","session.restore_on_startup":6,"intl.selected_languages":"en","enable_do_not_track":true});
-        let prefs = prefs.as_object().unwrap();
-        assert!(setting("zoom", &json!(150), prefs).is_some());
-        assert!(setting("zoom", &json!(250), prefs).is_none());
-        assert!(setting("default-search", &json!("duckduckgo.com"), prefs).is_some());
-        assert!(setting("default-search", &json!("https://example.org"), prefs).is_none());
-        assert_eq!(setting("startup", &json!("restore"), prefs).unwrap().1, 6);
-        assert!(setting("startup", &json!("bad"), prefs).is_none());
-        assert!(setting("languages", &json!(["en", "de-DE"]), prefs).is_some());
-        assert!(setting("languages", &json!(["en,fr"]), prefs).is_none());
-        assert!(setting("do-not-track", &json!(0), prefs).is_none());
-        assert!(setting("https-only", &json!(true), prefs).is_none());
+    fn only_round_trippable_space_themes() {
         let mut t = json!({"colors":["#010abc"],"grain":15,"appearance":"dark","translucency":40});
         assert_eq!(theme(&t), Some(t.clone()));
         t["grain"] = json!(101);

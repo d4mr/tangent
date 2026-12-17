@@ -90,16 +90,11 @@ NSDictionary* ExtensionSettings(Profile* profile,
               : reasons != extensions::DisableReasonSet{
                                extensions::disable_reason::DISABLE_USER_ACTION})
     return nil;
-  NSMutableDictionary* row = [@{
+  return @{
     @"store" : @"chrome",
     @"version" : SysUTF8ToNSString(extension->VersionString()),
     @"enabled" : @(enabled)
-  } mutableCopy];
-  auto* model = ToolbarActionsModel::Get(profile);
-  if (model && model->actions_initialized() && model->HasAction(key) &&
-      !model->IsActionForcePinned(key))
-    row[@"pinned"] = @(model->IsActionPinned(key));
-  return row;
+  };
 }
 
 // Installs what another device has, by its ID and only from the Chrome Web
@@ -180,7 +175,7 @@ NSDictionary* ReadExtras(Profile* profile) {
   NSMutableDictionary* output = [NSMutableDictionary dictionary];
   NSMutableDictionary* removed = [NSMutableDictionary dictionary];
   output[@"removed"] = removed;
-  SyncSites::Get(profile)->Read(profile, output, removed);
+  SyncSearch::Get(profile)->Read(output, removed);
   if (auto* words = SyncWords::Get(profile))
     words->Read(output, removed);
   auto* registry = extensions::ExtensionRegistry::Get(profile);
@@ -223,10 +218,10 @@ void ApplyExtra(Profile* profile, NSDictionary* before, NSDictionary* action) {
     return;
   }
   if (![action[@"part"] isEqual:@"extension"]) {
-    SyncSites::Get(profile)->Apply(profile, before, action);
+    SyncSearch::Get(profile)->Apply(before, action);
     return;
   }
-  // Never clear another disable reason or change a forced pin. Recheck policy
+  // Never clear another disable reason. Recheck policy
   // immediately before applying.
   NSString* name = action[@"key"];
   NSDictionary* desired = action[@"value"];
@@ -263,9 +258,5 @@ void ApplyExtra(Profile* profile, NSDictionary* before, NSDictionary* action) {
     }
     return;
   }
-  if (current[@"pinned"] && [desired[@"pinned"] isKindOfClass:NSNumber.class] &&
-      ![current[@"pinned"] isEqual:desired[@"pinned"]])
-    ToolbarActionsModel::Get(profile)->SetActionVisibility(
-        key, [desired[@"pinned"] boolValue]);
 }
 }  // namespace

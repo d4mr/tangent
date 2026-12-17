@@ -92,7 +92,15 @@ diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/p
 index cb7acf4..3105b79 100644
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
-@@ -431,7 +431,8 @@ void ProfileImpl::RegisterProfilePrefs(
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/profiles/profile_impl.h"
++#include "tangent/browser/sync/store_sync.h"
+ 
+ #include <stddef.h>
+ 
+@@ -431,7 +432,8 @@ void ProfileImpl::RegisterProfilePrefs(
  #if BUILDFLAG(ENABLE_OOP_PRINTING)
    registry->RegisterBooleanPref(prefs::kOopPrintDriversAllowedByPolicy, true);
  #endif
@@ -102,6 +110,22 @@ index cb7acf4..3105b79 100644
    registry->RegisterStringPref(
        prefs::kPrintPreviewDefaultDestinationSelectionRules, std::string());
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+@@ -912,6 +914,7 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+   }
+ #endif
+ 
++  tangent::StoreSync::Initialize(this);
+   if (delegate_) {
+     TRACE_EVENT0("browser",
+                  "ProfileImpl::DoFinalInit:DelegateOnProfileCreationFinished");
+@@ -985,6 +988,7 @@
+ 
+ ProfileImpl::~ProfileImpl() {
+   MaybeSendDestroyedNotification();
++  tangent::StoreSync::Shutdown(this);
+ 
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+   StopCreateSessionServiceTimer();
 diff --git a/chrome/browser/profiles/profile_window.cc b/chrome/browser/profiles/profile_window.cc
 index 3e4cdd5..fc58720 100644
 --- a/chrome/browser/profiles/profile_window.cc
