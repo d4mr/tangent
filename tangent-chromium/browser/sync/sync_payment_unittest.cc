@@ -50,6 +50,25 @@ CreditCard Card(const std::string& guid = kGuid) {
   return card;
 }
 
+extern "C" bool sync_test_payment_name(const Account*,
+                                       bool second,
+                                       const char* kind,
+                                       char* output,
+                                       size_t capacity);
+
+std::string PaymentName(const Account* account,
+                        const char* kind,
+                        bool second = false) {
+  std::string name(36, '\0');
+  if (!sync_test_payment_name(account, second, kind, name.data(),
+                              name.size())) {
+    ADD_FAILURE() << "Expected exactly one " << kind << " in the account";
+    return {};
+  }
+  EXPECT_TRUE(base::Uuid::ParseLowercase(name).is_valid());
+  return name;
+}
+
 class Payments : public WebDataTest {
  protected:
   void SetUp() override {
@@ -171,16 +190,21 @@ class PaymentCase : public Payments {
     }
   }
 
-  void Remote(bool remove = false) {
+  void Remote(bool remove = false, const char* create = nullptr) {
     const char* value =
         IsCard()
             ? R"({"number":"4111111111111111","nickname":"Remote","x-future":8})"
             : R"({"iban":"DE89370400440532013000","nickname":"Remote","x-future":8})";
-    sync_test_change(account.get(), Kind(), kGuid, remove ? nullptr : value);
+    auto id = create ? std::string(create) : PaymentName(account.get(), Kind());
+    ASSERT_FALSE(id.empty());
+    sync_test_change(account.get(), Kind(), id.c_str(),
+                     remove ? nullptr : value);
   }
 
   bool Has(const char* fields = "{}", bool second = false) {
-    return sync_test_record(account.get(), second, Kind(), kGuid, fields);
+    auto id =
+        fields ? PaymentName(account.get(), Kind(), second) : std::string();
+    return sync_test_record(account.get(), second, Kind(), id.c_str(), fields);
   }
 
   void Check(WebStore& target,
@@ -272,7 +296,7 @@ TEST_P(RecordedPayment, JoinEditDeleteAndReopen) {
 TEST_P(RecordedPayment, IncomingUpdatesReachOpenManager) {
   OpenManager();
   ASSERT_TRUE(Join());
-  Remote();
+  Remote(false, kGuid);
   stream.Wait();
   Check(*store, u"Remote");
   EXPECT_EQ(Entry().sequence_number(), 0);
@@ -346,12 +370,12 @@ TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
 TEST_P(RecordedPayment, LossOfWebDataRestoresPayment) {
   Add(*store);
   ASSERT_TRUE(Join());
-  ASSERT_TRUE(Has());
+  const auto name = PaymentName(account.get(), Kind());
   stream.Stop();
   store->Reopen(true);
   Empty();
   ASSERT_TRUE(Join());
-  Check(*store);
+  Check(*store, u"Travel", name.c_str());
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
@@ -431,6 +455,7 @@ TEST_P(RecordedPayment, FailedProcessorLeavesOtherProfileRunning) {
 TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   Add(*store);
   ASSERT_TRUE(Join());
+  const auto name = PaymentName(account.get(), Kind());
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
@@ -441,7 +466,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   second.Wait();
   ASSERT_TRUE(second.trace);
   sync_test_flush(peer.get());
-  ASSERT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid, "{}"));
+  ASSERT_TRUE(sync_test_record(peer.get(), false, Kind(), name.c_str(), "{}"));
   Check(other, u"Travel", kOther);
   second.Stop();
   other.Reopen();
@@ -458,7 +483,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   second.Wait();
   ASSERT_TRUE(second.trace);
   Check(other, u"Local", kOther);
-  EXPECT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid,
+  EXPECT_TRUE(sync_test_record(peer.get(), false, Kind(), name.c_str(),
                                R"({"nickname":"Local"})"));
 }
 
@@ -517,7 +542,7 @@ TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
 TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
   Add(*store);
   ASSERT_TRUE(Join());
-  ASSERT_TRUE(Has());
+  const auto name = PaymentName(account.get(), Kind());
   stream.Stop();
   store->service->GetAutofillBackend(
       base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
@@ -534,7 +559,7 @@ TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
   Empty();
   EXPECT_TRUE(Marker().empty());
   ASSERT_TRUE(Join());
-  Check(*store);
+  Check(*store, u"Travel", name.c_str());
   EXPECT_TRUE(Has());
   EXPECT_TRUE(stream.trace->commits.empty());
 }
@@ -798,6 +823,7 @@ TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
   card.set_cvc(u"937");
   store->service->AddCreditCard(card);
   ASSERT_TRUE(Join());
+  const auto card_name = PaymentName(account.get(), "card");
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   const auto& pref = stream.trace->commits.front().specifics().preference();
   auto fields = base::JSONReader::ReadDict(pref.value(), base::JSON_PARSE_RFC);
@@ -809,7 +835,7 @@ TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
   store->service->UpdateLocalCvc(kGuid, u"842");
   tasks.RunUntilIdle();
   EXPECT_EQ(Entry().sequence_number(), prior.sequence_number());
-  sync_test_change(account.get(), "card", kGuid,
+  sync_test_change(account.get(), "card", card_name.c_str(),
                    R"({"number":"4111111111111111","nickname":"Home"})");
   stream.Wait();
   auto rows = Read();
@@ -820,7 +846,7 @@ TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
   EXPECT_EQ(rows->cards.front()->expiration_year(), 0);
   EXPECT_TRUE(
       rows->cards.front()->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL).empty());
-  sync_test_change(account.get(), "card", kGuid,
+  sync_test_change(account.get(), "card", card_name.c_str(),
                    R"({"number":"4242424242424242","nickname":"Other"})");
   stream.Wait();
   Restart();
@@ -854,7 +880,9 @@ TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
   stream.Wait();
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(stream.trace->commits.front().deleted());
-  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kOther, "{}"));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card",
+                               PaymentName(account.get(), "card").c_str(),
+                               R"({"number":"4242424242424242"})"));
   EXPECT_TRUE(payments().GetCreditCardByGUID(kOther));
   EXPECT_FALSE(payments().GetCreditCardByGUID(kGuid));
   payments().DeleteAllLocalCreditCards();
@@ -862,7 +890,9 @@ TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   EXPECT_TRUE(stream.trace->commits.back().deleted());
   EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
-  EXPECT_TRUE(sync_test_record(account.get(), false, "iban", kBankGuid, "{}"));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "iban",
+                               PaymentName(account.get(), "iban").c_str(),
+                               R"({"iban":"DE89370400440532013000"})"));
   payments().RemoveByGUID(kBankGuid);
   stream.Wait();
   ASSERT_EQ(stream.trace->commits.size(), 3u);
@@ -890,6 +920,8 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   ASSERT_EQ(forms.trace->commits.size(), 1u);
   ASSERT_EQ(addresses.trace->commits.size(), 1u);
+  const auto card_name = PaymentName(account.get(), "card");
+  const auto bank_name = PaymentName(account.get(), "iban");
   stream.Stop();
   forms.Stop();
   addresses.Stop();
@@ -904,9 +936,9 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   ASSERT_EQ(rows->addresses.size(), 1u);
   EXPECT_EQ(rows->addresses.front().guid(), kAddressGuid);
   ASSERT_EQ(rows->cards.size(), 1u);
-  EXPECT_EQ(rows->cards.front()->guid(), kGuid);
+  EXPECT_EQ(rows->cards.front()->guid(), card_name);
   ASSERT_EQ(rows->ibans.size(), 1u);
-  EXPECT_EQ(rows->ibans.front()->guid(), kBankGuid);
+  EXPECT_EQ(rows->ibans.front()->guid(), bank_name);
   EXPECT_TRUE(stream.trace->commits.empty());
   EXPECT_TRUE(forms.trace->commits.empty());
   EXPECT_TRUE(addresses.trace->commits.empty());
@@ -930,9 +962,11 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   bank.usage_history().set_use_date(first);
   store->service->AddLocalIban(bank);
   ASSERT_TRUE(Join());
+  const auto bank_name = PaymentName(account.get(), "iban");
+  const auto card_name = PaymentName(account.get(), "card");
   auto link = R"({"address":")" + std::string(kAddressGuid) + R"("})";
-  EXPECT_TRUE(
-      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
+                               link.c_str()));
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
@@ -966,16 +1000,17 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   ASSERT_EQ(rows->cards.size(), 1u);
   ASSERT_EQ(rows->ibans.size(), 1u);
   auto& received = *rows->cards.front();
-  EXPECT_EQ(received.guid(), kGuid);
+  EXPECT_EQ(received.guid(), card_name);
   EXPECT_EQ(received.number(), u"4111111111111111");
   EXPECT_EQ(received.GetRawInfo(autofill::CREDIT_CARD_NAME_FULL), u"Zoë 李");
   EXPECT_EQ(received.nickname(), u"Travel");
   EXPECT_EQ(received.expiration_month(), 4);
   EXPECT_EQ(received.expiration_year(), 2031);
   EXPECT_EQ(received.billing_address_id(), kOther);
-  EXPECT_TRUE(sync_test_record(peer.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_TRUE(sync_test_record(peer.get(), false, "card", card_name.c_str(),
+                               link.c_str()));
   auto& iban = *rows->ibans.front();
-  EXPECT_EQ(iban.guid(), kBankGuid);
+  EXPECT_EQ(iban.guid(), bank_name);
   EXPECT_EQ(iban.value(), u"DE89370400440532013000");
   EXPECT_EQ(iban.nickname(), u"Travel");
   EXPECT_NE(iban.usage_history().use_count(), 7u);
@@ -1007,8 +1042,8 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(updated.expiration_month(), 6);
   EXPECT_EQ(updated.expiration_year(), 2032);
   EXPECT_EQ(updated.billing_address_id(), kAddressGuid);
-  EXPECT_TRUE(
-      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
+                               link.c_str()));
   EXPECT_EQ(updated.cvc(), u"937");
   EXPECT_EQ(updated.usage_history().use_count(), 9u);
   EXPECT_EQ(updated.usage_history().use_date(), first);
@@ -1023,12 +1058,13 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   card.set_billing_address_id(kAddressGuid);
   store->service->AddCreditCard(card);
   ASSERT_TRUE(Join());
+  const auto card_name = PaymentName(account.get(), "card");
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   auto link = R"({"address":")" + std::string(kAddressGuid) + R"("})";
-  ASSERT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+  ASSERT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
                                R"({"number":"4111111111111111"})"));
-  EXPECT_FALSE(
-      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_FALSE(sync_test_record(account.get(), false, "card", card_name.c_str(),
+                                link.c_str()));
   auto rows = Read();
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
@@ -1041,8 +1077,8 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   addresses.Wait();
   ASSERT_TRUE(
       sync_test_record(account.get(), false, "address", kAddressGuid, "{}"));
-  EXPECT_TRUE(
-      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
+                               link.c_str()));
   EXPECT_EQ(Entry().sequence_number(), sequence);
   EXPECT_EQ(stream.trace->commits.size(), 1u);
   rows = Read();
@@ -1062,6 +1098,7 @@ TEST_F(Payments, RemovingAddressElsewhereKeepsTheCard) {
   card.set_cvc(u"937");
   store->service->AddCreditCard(card);
   ASSERT_TRUE(Join());
+  const auto card_name = PaymentName(account.get(), "card");
   auto rows = Read();
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
@@ -1089,7 +1126,7 @@ TEST_F(Payments, RemovingAddressElsewhereKeepsTheCard) {
   EXPECT_EQ(remaining.cvc(), u"937");
   EXPECT_EQ(Entry().sequence_number(), before.sequence_number());
   EXPECT_EQ(stream.trace->commits.size(), 1u);
-  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
                                R"({"number":"4111111111111111"})"));
 }
 
@@ -1182,6 +1219,8 @@ TEST_F(Payments, MissingKeysBeforeAndAfterFirstSync) {
   EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
   EXPECT_EQ(sync_test_count(account.get(), "iban"), 0u);
   ASSERT_TRUE(Join());
+  const auto bank_name = PaymentName(account.get(), "iban");
+  const auto card_name = PaymentName(account.get(), "card");
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   stream.Stop();
   auto marker = Marker();
@@ -1190,15 +1229,16 @@ TEST_F(Payments, MissingKeysBeforeAndAfterFirstSync) {
   EXPECT_EQ(Marker(), marker);
   ASSERT_TRUE(Join());
   EXPECT_TRUE(stream.trace->commits.empty());
-  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
                                R"({"number":"4111111111111111"})"));
-  EXPECT_TRUE(sync_test_record(account.get(), false, "iban", kBankGuid,
+  EXPECT_TRUE(sync_test_record(account.get(), false, "iban", bank_name.c_str(),
                                R"({"iban":"DE89370400440532013000"})"));
 }
 
 TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   store->service->AddCreditCard(Card());
   ASSERT_TRUE(Join());
+  const auto card_name = PaymentName(account.get(), "card");
   stream.Stop();
   auto marker = Marker();
   auto metadata = Entry().SerializeAsString();
@@ -1231,7 +1271,7 @@ TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   stream.Stop();
   EXPECT_EQ(Entry().SerializeAsString(), metadata);
   EXPECT_EQ(Marker(), marker);
-  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", card_name.c_str(),
                                R"({"number":"4111111111111111"})"));
   replace(true);
   ASSERT_TRUE(Join());
@@ -1244,9 +1284,10 @@ TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
 TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
   store->service->AddCreditCard(Card());
   ASSERT_TRUE(Join());
+  const auto card_name = PaymentName(account.get(), "card");
   // SetNickname trims spaces. Applying only part of the update would
   // silently discard both the original card and the precise account value.
-  sync_test_change(account.get(), "card", kGuid,
+  sync_test_change(account.get(), "card", card_name.c_str(),
                    R"({"number":"4242424242424242","nickname":"  Home  "})");
   stream.Wait();
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -1273,7 +1314,7 @@ TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
     ASSERT_TRUE(Join());
     EXPECT_TRUE(stream.trace->commits.empty());
     EXPECT_TRUE(sync_test_record(
-        account.get(), false, "card", kGuid,
+        account.get(), false, "card", card_name.c_str(),
         R"({"number":"4242424242424242","nickname":"  Home  "})"));
   }
   auto rows = Read();
@@ -1283,7 +1324,7 @@ TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
   store->service->UpdateCreditCard(*rows->cards.front());
   stream.Wait();
   EXPECT_TRUE(sync_test_record(
-      account.get(), false, "card", kGuid,
+      account.get(), false, "card", card_name.c_str(),
       R"({"number":"4111111111111111","nickname":"Personal"})"));
   EXPECT_FALSE(Entry().possibly_trimmed_base_specifics().has_preference());
 }
