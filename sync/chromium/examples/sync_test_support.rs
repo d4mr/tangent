@@ -83,7 +83,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password", "form", "address", "visit", "visits-deleted", "setting", "site-setting", "permission"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "password", "form", "address", "card", "iban", "visit", "visits-deleted", "setting", "site-setting", "permission"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
