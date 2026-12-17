@@ -631,6 +631,69 @@ fn joining_later_shares_nothing() {
     }
 }
 
+fn before_join() -> (Net, Engine, Engine) {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let [mut a, b] = [(); 2].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    a.sync(&net, &|| net.0.borrow().now).unwrap();
+    (net, a, b)
+}
+
+fn listing(id: usize) -> BTreeMap<String, Vec<Cookie>> {
+    BTreeMap::from([(SITE.into(), vec![cookie("session", id, 0)])])
+}
+
+// Seed 277. B signed in locally during a replacement. A signed out before B restarted.
+#[test]
+fn restarting_does_not_share_a_login_kept_local() {
+    let (net, mut a, mut b) = before_join();
+    let clock = || net.0.borrow().now;
+    let none = BTreeSet::new();
+    let first = cookie("session", 3, 0);
+    sign_in(&mut a, std::slice::from_ref(&first), clock());
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    assert!(Jar::new(&mut b, "p").changes_except(&|_| false, &none, clock()).unwrap()[0].clear);
+    sign_in(&mut b, &[cookie("session", 4, 0)], clock());
+    net.0.borrow_mut().now += HOUR;
+    event(&mut a, Cause::ExpiredOverwrite, &first, clock());
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    b = reopen(b);
+    Jar::new(&mut b, "p").reconcile(&listing(4), &none, clock()).unwrap();
+    assert_eq!(b.waiting().unwrap(), 0, "B would sign A back in");
+}
+
+// Seed 0. Both Macs joined before either had uploaded its cookies.
+#[test]
+fn a_later_join_does_not_replace_an_independent_login() {
+    let (net, mut a, mut b) = before_join();
+    let clock = || net.0.borrow().now;
+    let none = BTreeSet::new();
+    b.sync(&net, &clock).unwrap();
+    Jar::new(&mut a, "p").reconcile(&listing(1), &none, clock()).unwrap();
+    net.0.borrow_mut().now += HOUR;
+    Jar::new(&mut b, "p").reconcile(&listing(2), &none, clock()).unwrap();
+    b.sync(&net, &clock).unwrap();
+    a.sync(&net, &clock).unwrap();
+    assert!(Jar::new(&mut a, "p").changes_except(&|_| true, &none, clock()).unwrap().is_empty());
+}
+
+// Seed 21. B first turns on sync with its own cookies after A has signed in.
+#[test]
+fn joining_with_cookies_ignores_a_previous_sign_in() {
+    let (net, mut a, mut b) = before_join();
+    let clock = || net.0.borrow().now;
+    let none = BTreeSet::new();
+    sign_in(&mut a, &[cookie("session", 5, 0)], clock());
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let mut jar = Jar::new(&mut b, "p");
+    jar.reconcile(&listing(3), &none, clock()).unwrap();
+    assert!(jar.changes_except(&|_| true, &none, clock()).unwrap().is_empty());
+}
+
 // B follows an earlier sign-in and is asleep while A signs in again and then out.
 fn asleep(kind: &str) -> bool {
     let net = Net::new(1, 1);
