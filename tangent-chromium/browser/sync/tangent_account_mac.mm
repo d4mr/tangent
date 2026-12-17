@@ -474,11 +474,9 @@ class SyncProfiles : public ProfileManagerObserver {
     constexpr auto number = tangent::PaymentRecorder::kStore;
     const ProfileStores::Key key{syncer::PREFERENCES, number};
     if (!tangent::StoreSync::PaymentsAllowed(*profile->GetPrefs())) {
-      auto it = stores.models.find(key);
-      if (it != stores.models.end()) {
-        it->second.Disable();
-        stores.models.erase(it);
-      }
+      // Stop delivery but keep the marker. A fresh join would treat a stale
+      // local card and an edit received during the pause as separate cards.
+      stores.models.erase(key);
       report_.Run();
     } else if (!stores.models.contains(key)) {
       stores.Add(syncer::PREFERENCES, "Payment cards and IBANs", report_, number)
