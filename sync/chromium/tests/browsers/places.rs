@@ -45,8 +45,14 @@ impl Two {
     }
 
     fn sync(&mut self, i: usize) {
-        let now = self.now();
-        memory::sync(self.browsers[i].engine.as_mut().unwrap(), &self.net, &|| now).unwrap();
+        let (now, engine) = (self.now(), self.browsers[i].engine.as_mut().unwrap());
+        loop {
+            match engine.sync(&self.net, &|| now).unwrap() {
+                Progress::More => {}
+                Progress::AskAboutDeletes(question) => engine.confirm_deletes(question), // they did mean it
+                Progress::Idle => break,
+            }
+        }
     }
 
     /// One store's round.
@@ -170,6 +176,37 @@ fn there_is_always_a_profile_and_a_space() {
     let mut left = titles(&view, "spaces");
     left.sort();
     assert_eq!(left, ["Home", "Office"], "each browser puts its last one again, as a new one");
+}
+
+/// As above, and the person goes on with the bookmarks before the second browser has made its new profile. The old one only goes once they're sent,
+/// and until there's a new one, they can't be anywhere else.
+#[test]
+fn bookmarks_are_sent_before_the_last_profile_goes() {
+    let mut two = Two::with_work();
+    let (there, work) = (two.id(0, Type::Profiles, "Personal"), two.id(1, Type::Profiles, "Work"));
+    let (personal, home) = (two.id(1, Type::Profiles, "Personal"), two.id(1, Type::Spaces, "Home"));
+    two.act(0, |b| b.drop_profile(&there));
+    two.act(1, |b| b.drop_profile(&work));
+    for i in [0, 1] {
+        two.round(i, Type::Profiles);
+        two.round(i, Type::Spaces);
+        two.sync(i);
+    }
+    two.round(1, Type::Profiles);
+    assert!(two.browsers[1].profiles[APP].leaving.contains_key(&(Type::Profiles, personal.clone())));
+    assert!(two.browsers[1].engine.as_ref().unwrap().list("profile", "").unwrap().is_empty(), "the account has none as far as this one knows");
+
+    two.link(1, &personal, Some(&home), "late");
+    let links = &two.browsers[1].profiles[&personal].parts[&Type::Bookmarks];
+    let old = links.live().find(|(_, m)| field(m, 11) == "at home").map(|(_, m)| field(m, 10)).unwrap();
+    two.act(1, |b| b.profiles.get_mut(&personal).unwrap().remove(&old));
+    two.round_of(1, &personal, Type::Bookmarks);
+    let text = format!("{:?}", two.browsers[1].profiles[&personal].parts[&Type::Bookmarks].live().map(|(_, m)| field(m, 11)).collect::<Vec<_>>());
+    assert!(["late", "in the office"].iter().all(|t| text.contains(t)), "nothing is taken away meanwhile: {text}");
+
+    let text = two.settle().to_string();
+    assert!(["late", "in the office"].iter().all(|t| text.contains(t)), "{text}");
+    assert!(["at home", " bar"].iter().all(|t| !text.contains(t)), "{text}");
 }
 
 /// The browser ended before it had stored that its profile is the account's, and then the person deleted that profile. Nothing tells that they

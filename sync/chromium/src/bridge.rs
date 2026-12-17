@@ -1208,7 +1208,7 @@ impl Bridge {
             let homes = homes(&shown);
             for (name, entity) in gone {
                 let twice = self.by_name(engine, profile, part, &name)?.is_some_and(|k| k.digest.as_deref() != Some(GONE));
-                if twice || homes.get(name.as_str()).is_some_and(|home| home.0 != shared) {
+                if twice || homes.get(name.as_str()).is_some_and(|home| !home.0.is_empty() && home.0 != shared) {
                     continue;
                 }
                 // Nobody can delete a space's own folder. If it's gone and the space isn't, then it was moved and the account doesn't know yet, or the
@@ -1239,7 +1239,8 @@ impl Bridge {
     /// Compares everything the profile should show with what it shows. Moving one space can affect several profiles and all its items.
     fn update_items(&mut self, engine: &mut Engine, profile: &str, shared: &str) -> Result<Updates, Error> {
         let changes = |engine: &Engine| engine.db().query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
-        if self.compared.get(profile) == Some(&changes(engine)?) {
+        // Without any profile in the account nothing belongs anywhere, and it would all go.
+        if self.compared.get(profile) == Some(&changes(engine)?) || no_profile(engine)? {
             return Ok(Updates::default());
         }
         let (part, number) = (Type::Bookmarks.part(), self.next(engine)?);
@@ -1676,11 +1677,16 @@ impl Bridge {
     }
 
     /// The account's ID of each space that's here, and the browser's IDs of the space and its profile. `None` as long as another device has moved one
-    /// and the browser hasn't. It moves the bookmarks along with the space, and can't if they're in the other profile already.
+    /// and the browser hasn't. It moves the bookmarks along with the space, and can't if they're in the other profile already. The profile is empty
+    /// while the account has none at all: then each space stays where it is until this browser has made a new one.
     fn places(&self, engine: &Engine) -> Result<Option<Vec<[String; 3]>>, Error> {
-        let (t, mut places) = (Type::Spaces, Vec::new());
+        let (t, mut places, homeless) = (Type::Spaces, Vec::new(), no_profile(engine)?);
         for space in engine.list(t.part(), "")? {
             let Some(here) = self.by_name(engine, "", t.part(), &space.key.name)?.filter(|k| k.digest.as_deref() != Some(GONE)) else { continue };
+            if homeless {
+                places.push([here.name, here.called, String::new()]);
+                continue;
+            }
             let mut value = space.value.unwrap_or_default();
             self.local_other(engine, "", t, &here.name, &mut value, &mut None)?;
             let (Some(home), Some(digest)) = (value["profile"].as_str(), here.digest) else { return Ok(None) };
@@ -1878,6 +1884,12 @@ fn ordered(part: &str) -> bool {
 /// The browser's value is all there is, instead of some fields of it.
 fn whole(part: &str) -> bool {
     tangent_sync::record::whole(kind(part))
+}
+
+/// Whether the account has no profile as far as this browser knows. Another device deleted the only one that this one hadn't, and the new one isn't
+/// made yet (5.3).
+fn no_profile(engine: &Engine) -> Result<bool, Error> {
+    Ok(engine.list("profile", "")?.is_empty())
 }
 
 fn arrangement(engine: &Engine) -> Result<Shown, Error> {
