@@ -391,3 +391,19 @@ fn an_older_profile_list_rejoins_without_deleting_or_doubling_the_bookmark() {
     assert!(!b.bridge.joined(engine, &id, Type::Bookmarks.part()).unwrap());
     assert_eq!(two.settle(), before);
 }
+
+#[test]
+fn dragging_either_adjacent_space_preserves_the_stationary_key() {
+    for moved in [0, 1] {
+        let mut two = places::Two::with_work();
+        two.act(0, |b| {
+            let t = Type::Spaces;
+            let before = b.all(t);
+            b.insert(t, &before[moved].0, 1 - moved);
+            let after = b.all(t);
+            assert_eq!(after[moved], before[1 - moved]);
+            assert_eq!(after[1 - moved].0, before[moved].0);
+            assert_ne!(after[1 - moved].1["order"], before[moved].1["order"]);
+        });
+    }
+}
