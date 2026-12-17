@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,154 @@ if (is_android) {
+@@ -1228,6 +1228,152 @@ if (is_android) {
    }
  }
  
@@ -113,8 +113,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_cookie_unittest.cc",
 +        "//tangent/browser/sync/sync_profile_test_process.h",
 +        "//tangent/browser/sync/sync_profile_test_process.cc",
-+        "//tangent/browser/sync/tab_reporter.cc",
-+        "//tangent/browser/sync/tab_reporter.h",
 +        "//tangent/browser/sync/tangent_sync_tabs.cc",
 +        "//tangent/browser/sync/sync_test_api_mac.mm",
 +        "//tangent/browser/sync/catalog_recorder.cc",
@@ -226,7 +224,7 @@ index 6f6d03b..4001121 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3169,18 @@ test("unit_tests") {
+@@ -3021,6 +3167,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",

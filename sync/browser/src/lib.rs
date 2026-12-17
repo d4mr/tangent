@@ -498,8 +498,6 @@ mod tests {
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
         first["loaded"] = json!({&home:true,&work:true});
-        first["tabs"] =
-            json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
         first["space"][0][1]["theme"] =
             json!({"colors":["#123456"],"grain":25,"translucency":0,"appearance":"light"});
         first["bookmarks"] = json!({&home:{"rows":[
@@ -641,13 +639,6 @@ mod tests {
             let since = device["since"].as_i64().unwrap();
             assert!((0..600_000).contains(&(network::now() - since)), "{since}");
         }
-        assert!(
-            devices["devices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["current"] == false && d["tabs"][0]["title"] == "Lesson")
-        );
         until(|| settled(&mut a, &mut first));
         // A stored row that disappears was lost. It's given again, and that is
         // never permission to delete the other device's copy.

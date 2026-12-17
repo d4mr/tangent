@@ -908,6 +908,8 @@ void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
   if (command && name) {
     const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
     if (target && TangentTabId::SetCustomTitle(target.contents, *name)) {
+      if (target.space_id)
+        account::TabRenamed(target.space_id->value());
       SyncTabsToAllWindows();
     }
   }

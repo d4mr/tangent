@@ -2,11 +2,16 @@
 #ifndef TANGENT_BROWSER_SYNC_TAB_REPORTER_H_
 #define TANGENT_BROWSER_SYNC_TAB_REPORTER_H_
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "ui/gfx/image/image.h"
 
 namespace tangent {
 struct SyncPort;
@@ -24,6 +29,7 @@ class TabReporter final : public TabStripModelObserver {
   [[nodiscard]] static bool Submit(const SyncPort& port,
                                    base::DictValue report,
                                    Publish result);
+  bool Observes(TabStripModel* strip) const { return strip_ == strip; }
   void Loaded();
   void Changed();
   void Stop();
@@ -40,6 +46,7 @@ class TabReporter final : public TabStripModelObserver {
   raw_ptr<TabStripModel> strip_;
   const std::string space_;
   Publish publish_;
+  std::vector<std::pair<gfx::Image, std::string>> icons_;
   enum class Phase { kLoading, kIdle, kPosted, kStopped };
   Phase phase_ = Phase::kLoading;
   base::WeakPtrFactory<TabReporter> weak_{this};

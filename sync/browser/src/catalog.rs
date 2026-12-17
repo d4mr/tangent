@@ -117,7 +117,7 @@ impl Catalog {
             return join(bridge, engine, &[""], at);
         }
 
-        crate::devices::publish(engine, bridge, snapshot, &spaces, at)?;
+        crate::devices::publish(engine, at)?;
         // The browser changes spaces and profiles one step at a time, and then
         // reads everything again. So they come after what's in the profiles,
         // which must never wait for a step that doesn't work.

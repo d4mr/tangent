@@ -543,6 +543,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       isEqual:@[ @"excluded.test" ]]);
   EXPECT_FALSE(account::ParseExceptions(@"https://invalid.test/path"));
   NSDictionary* ordinary = account::SnapshotForTesting();
+  EXPECT_FALSE(ordinary[@"tabs"]);
   EXPECT_FALSE(ordinary[@"password"] || ordinary[@"card"] ||
                ordinary[@"iban"] || ordinary[@"sites"] || ordinary[@"cookies"]);
 }

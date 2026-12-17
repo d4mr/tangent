@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "base/auto_reset.h"
@@ -39,6 +40,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
@@ -64,6 +66,7 @@
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
+#include "tangent/browser/sync/tab_reporter.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "components/content_settings/core/browser/content_settings_observer.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -368,6 +371,7 @@ class SyncProfiles : public ProfileManagerObserver {
     membership_ = SysNSStringToUTF8(membership);
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
+    HostsChanged();
   }
 
   NSArray<NSString*>* CookieNotices() const {
@@ -392,7 +396,57 @@ class SyncProfiles : public ProfileManagerObserver {
     return lines;
   }
 
+  // Observer lifetimes follow committed host bindings, including hidden spaces.
+  void HostsChanged(const std::string& restored = {}) {
+    if (!port_)
+      return;
+    auto* workspace = TangentWorkspaceService::GetInstance();
+    decltype(tabs_) live;
+    for (const auto& [id, host] : workspace->LiveSpaceHosts()) {
+      auto space = workspace->FindSpace(id);
+      auto* profile = host->GetProfile();
+      if (!space ||
+          space->lifetime != tangent::workspace::SpaceLifetime::kDurable ||
+          !stores_.contains(profile->GetPath()) || profile->IsOffTheRecord() ||
+          profile->GetPath().BaseName().value() != space->profile_key.value())
+        continue;
+      auto* strip = host->tab_strip_model();
+      auto& observer = tabs_[id];
+      if (!observer || !observer->Observes(strip)) {
+        observer = std::make_unique<tangent::TabReporter>(
+            *strip, id,
+            base::BindRepeating(&SyncProfiles::PublishTabs,
+                                tab_callbacks_.GetWeakPtr(), id));
+      }
+      if (restored == space->profile_key.value() ||
+          !SessionRestore::IsRestoring(profile))
+        observer->Loaded();
+      live.emplace(id, std::move(observer));
+    }
+    tabs_ = std::move(live);
+    ++catalog_revision_;
+  }
+
+  void TabsChanged(const std::string& id) {
+    if (auto it = tabs_.find(id); it != tabs_.end())
+      it->second->Changed();
+  }
+
+  uint64_t CatalogRevision() const { return catalog_revision_; }
+
+  void CatalogCommitted(uint64_t revision) {
+    // A catalog receipt covers only the changes admitted before this request.
+    if (revision != committed_revision_) {
+      committed_revision_ = revision;
+      PublishTabs({}, base::DictValue().Set("catalog", true));
+    }
+    for (const auto& space : std::exchange(waiting_, {}))
+      TabsChanged(space);
+  }
+
   NSString* StoreError() const {
+    if (tab_error_)
+      return @"Open tabs couldn’t sync.";
     using Result = tangent::StoreSync::Result;
     NSString* retry = nil;
     for (const auto& [path, owner] : stores_) {
@@ -450,6 +504,10 @@ class SyncProfiles : public ProfileManagerObserver {
       it->second.cookies->Used(url);
   }
   void ClearStores() {
+    tab_callbacks_.InvalidateWeakPtrs();
+    tabs_.clear();
+    waiting_.clear();
+    tab_error_ = false;
     excluded_ = nil;
     for (auto& [path, owner] : stores_) {
       owner.settings.Reset();
@@ -486,6 +544,7 @@ class SyncProfiles : public ProfileManagerObserver {
       [removedProfiles
           addObject:SysUTF8ToNSString(profile->GetPath().BaseName().value())];
     stores_.erase(profile->GetPath());
+    HostsChanged();
     pins_.erase(profile->GetPath());
   }
   void OnProfileManagerDestroying() override { Clear(); }
@@ -577,8 +636,10 @@ class SyncProfiles : public ProfileManagerObserver {
         if (port_) {
           if (syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
             pause_.Run();
-          else
+          else {
             Attach(profile);
+            HostsChanged();
+          }
         }
       }
     }
@@ -588,6 +649,27 @@ class SyncProfiles : public ProfileManagerObserver {
     if (Manager() && profile && profile->GetPath() == path)
       Pin(profile);
   }
+  void PublishTabs(const std::string& space, base::DictValue report) {
+    auto result = base::BindRepeating(&SyncProfiles::TabsPublished,
+                                      tab_callbacks_.GetWeakPtr(), space);
+    if (!tangent::TabReporter::Submit(*port_, std::move(report), result))
+      TabsPublished(space, base::DictValue().Set("error", true));
+  }
+
+  void TabsPublished(const std::string& space, base::DictValue reply) {
+    if (reply.contains("error")) {
+      tab_error_ = true;
+      report_.Run();
+    } else if (reply.FindBool("waiting").value_or(false)) {
+      waiting_.insert(space);
+    }
+  }
+
+  std::map<std::string, std::unique_ptr<tangent::TabReporter>> tabs_;
+  std::set<std::string> waiting_;
+  uint64_t catalog_revision_ = 0;
+  uint64_t committed_revision_ = 0;
+  bool tab_error_ = false;
   NSSet* excluded_ = nil;
   Port port_;
   std::string cache_guid_;
@@ -599,6 +681,7 @@ class SyncProfiles : public ProfileManagerObserver {
   std::map<base::FilePath, ProfileStores> stores_;
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> observation_{
       this};
+  base::WeakPtrFactory<SyncProfiles> tab_callbacks_{this};
   base::WeakPtrFactory<SyncProfiles> weak_factory_{this};
 };
 
@@ -1106,6 +1189,14 @@ class AccountNetworkObserver final
   [self schedule];
 }
 
+- (void)hostsChanged:(const std::string&)profile {
+  _profiles.HostsChanged(profile);
+}
+
+- (void)tabRenamed:(const std::string&)space {
+  _profiles.TabsChanged(space);
+}
+
 - (void)storeStatusChanged {
   if (self.sheet.showingStatus)
     [self showStatus];
@@ -1149,6 +1240,7 @@ class AccountNetworkObserver final
     return;
   }
   NSUInteger generation = _generation;
+  const auto revision = _profiles.CatalogRevision();
   dispatch_async(_queue, ^{
     NSDictionary* result = Request(facts);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1167,6 +1259,8 @@ class AccountNetworkObserver final
         self->_status = nil;
       }
       [self updateStatus:message];
+      if ([result[@"observedRemovals"] boolValue])
+        self->_profiles.CatalogCommitted(revision);
       Apply(facts, result, self->_profiles.Unseen());
       [self schedule];
     });
@@ -1403,6 +1497,14 @@ void Start(uint8_t service) {
   coordinator = [TangentAccount new];
   coordinator.lab = lab;
   [coordinator restore:SysUTF8ToNSString(Manager()->user_data_dir().value())];
+}
+
+void SpaceHostsChanged(const std::string& restored_profile) {
+  [coordinator hostsChanged:restored_profile];
+}
+
+void TabRenamed(const std::string& space) {
+  [coordinator tabRenamed:space];
 }
 
 void SpaceRemoved(const std::string& id) {

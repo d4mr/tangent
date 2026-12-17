@@ -147,6 +147,17 @@ TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   ASSERT_EQ(pages->size(), 100u);
   for (const auto& row : *pages)
     EXPECT_TRUE(row.GetDict().FindString("favicon"));
+
+  auto& first = strip.GetWebContentsAt(0)->GetController()
+                    .GetLastCommittedEntry()->GetFavicon();
+  first.image = gfx::test::CreateImage(8, 8);
+  reporter.Changed();
+  tasks.RunUntilIdle();
+  const auto& updated = *reports.back().FindList("tabs");
+  const auto& previous = *reports[10].FindList("tabs");
+  EXPECT_NE(*updated[0].GetDict().FindString("favicon"),
+            *previous[0].GetDict().FindString("favicon"));
+  EXPECT_EQ(updated[1], previous[1]);
 }
 
 TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {

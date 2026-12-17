@@ -347,6 +347,7 @@ void TangentWorkspaceService::OnProfileRestoreComplete(
     const std::string &profile_key, bool success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   host_backend_->OnProfileRestoreComplete(ProfileKey(profile_key), success);
+  account::SpaceHostsChanged(profile_key);
 }
 
 void TangentWorkspaceService::OnProfileRestoreAbandoned(

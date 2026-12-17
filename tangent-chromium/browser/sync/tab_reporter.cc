@@ -28,10 +28,23 @@
 namespace tangent {
 namespace {
 
-void AddIcon(content::NavigationEntry& entry, int count, base::DictValue& row) {
+using Icon = std::pair<gfx::Image, std::string>;
+
+void AddIcon(content::NavigationEntry& entry,
+             int count,
+             Icon& cached,
+             base::DictValue& row) {
   const auto& icon = entry.GetFavicon();
-  if (!icon.valid || icon.image.IsEmpty())
+  if (!icon.valid || icon.image.IsEmpty()) {
+    cached = {};
     return;
+  }
+  // Image equality checks shared backing storage. A title or selection
+  // change normally reuses every image in the strip.
+  if (cached.first == icon.image) {
+    row.Set("favicon", cached.second);
+    return;
+  }
   SkBitmap bitmap = icon.image.AsBitmap();
   if (bitmap.drawsNothing())
     return;
@@ -43,16 +56,19 @@ void AddIcon(content::NavigationEntry& entry, int count, base::DictValue& row) {
         bitmap, skia::ImageOperations::RESIZE_BEST, size, size);
     auto bytes = gfx::PNGCodec::EncodeBGRASkBitmap(scaled, false);
     if (bytes && bytes->size() <= 4096) {
-      row.Set("favicon",
-              base::Base64UrlEncode(*bytes,
-                                    base::Base64UrlEncodePolicy::OMIT_PADDING));
+      cached = {icon.image,
+                base::Base64UrlEncode(
+                    *bytes, base::Base64UrlEncodePolicy::OMIT_PADDING)};
+      row.Set("favicon", cached.second);
       return;
     }
     edge /= 2;
   }
 }
 
-std::optional<base::DictValue> Page(TabStripModel& strip, int i) {
+std::optional<base::DictValue> Page(TabStripModel& strip,
+                                    int i,
+                                    std::vector<Icon>& icons) {
   auto* contents = strip.GetWebContentsAt(i);
   if (!contents || contents->GetBrowserContext() != strip.profile())
     return std::nullopt;
@@ -68,7 +84,7 @@ std::optional<base::DictValue> Page(TabStripModel& strip, int i) {
   if (!label.empty())
     row.Set("label", base::UTF16ToUTF8(label));
   if (auto* entry = contents->GetController().GetLastCommittedEntry())
-    AddIcon(*entry, strip.count(), row);
+    AddIcon(*entry, strip.count(), icons[i], row);
   return row;
 }
 }  // namespace
@@ -151,17 +167,22 @@ void TabReporter::Report() {
       browser_shutdown::HasShutdownStarted() ||
       strip_->profile()->ShutdownStarted())
     return;
+  // Count determines the thumbnail size. Never reuse a different budget.
+  if (icons_.size() != static_cast<size_t>(strip_->count())) {
+    icons_.clear();
+    icons_.resize(strip_->count());
+  }
   base::ListValue rows;
   for (int i = 0; i < strip_->count();) {
     const auto split = strip_->GetSplitForTab(i);
     if (!split) {
-      if (auto page = Page(*strip_, i++))
+      if (auto page = Page(*strip_, i++, icons_))
         rows.Append(std::move(*page));
       continue;
     }
     base::ListValue members;
     while (i < strip_->count() && strip_->GetSplitForTab(i) == split) {
-      if (auto page = Page(*strip_, i++))
+      if (auto page = Page(*strip_, i++, icons_))
         members.Append(std::move(*page));
     }
     const auto* data = strip_->GetSplitData(*split);

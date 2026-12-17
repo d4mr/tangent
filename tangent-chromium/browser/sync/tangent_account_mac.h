@@ -26,6 +26,8 @@ void ApplyForTesting(NSDictionary* before, NSDictionary* result);
 // Browser UI sequence. Called once after the native UI handshake.
 void Start(uint8_t service);
 void Present(gfx::NativeWindow owner);
+void SpaceHostsChanged(const std::string& restored_profile = {});
+void TabRenamed(const std::string& space);
 void SpaceRemoved(const std::string& id);
 // Chromium noticed that the person signed in to a site, with a password typed
 // into `form`, a passkey or through another account.

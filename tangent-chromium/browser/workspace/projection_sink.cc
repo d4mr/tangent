@@ -33,6 +33,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -286,6 +287,7 @@ void ProjectionSink::Publish(const WorkspaceSnapshot &snapshot) {
     }
   }
   if (catalog_changed) {
+    account::SpaceHostsChanged();
     // Catalog identity/order/profile/theme changes affect every rail and
     // every cross-space tab/saved slice, not only a committed viewport.
     TangentBrowserView::SyncGlobalSpacesToGpui();

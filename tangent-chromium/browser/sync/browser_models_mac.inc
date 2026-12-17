@@ -45,7 +45,6 @@ NSDictionary* Snapshot() {
   if (!profiles.count)
     return nil;
   NSMutableArray* spaces = [NSMutableArray array];
-  NSMutableDictionary* tabs = [NSMutableDictionary dictionary];
   for (const auto& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     if (space.lifetime != tangent::workspace::SpaceLifetime::kDurable)
@@ -53,30 +52,6 @@ NSDictionary* Snapshot() {
     NSString* home = SysUTF8ToNSString(space.profile_key.value());
     if (!loaded[home])
       return nil;
-    auto* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-        space.id.value());
-    if (host && host->GetProfile()->IsRegularProfile() &&
-        !host->GetProfile()->IsOffTheRecord() &&
-        host->GetProfile()->GetPath().BaseName().value() ==
-            space.profile_key.value()) {
-      auto* strip = host->tab_strip_model();
-      NSMutableArray* pages = [NSMutableArray array];
-      for (int index = 0; index < strip->count(); ++index) {
-        auto* page = strip->GetWebContentsAt(index);
-        if (!page || page->GetBrowserContext() != host->GetProfile())
-          continue;
-        const GURL& url = page->GetLastCommittedURL();
-        if (!url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
-            url.has_password() || url.spec().size() > 8192)
-          continue;
-        [pages addObject:@{
-          @"url" : SysUTF8ToNSString(url.spec()),
-          @"title" : base::SysUTF16ToNSString(page->GetTitle()),
-          @"active" : @(index == strip->active_index())
-        }];
-      }
-      tabs[SysUTF8ToNSString(space.id.value())] = pages;
-    }
     NSMutableArray* colors = [NSMutableArray array];
     for (const auto& color : space.theme_colors)
       [colors addObject:SysUTF8ToNSString(color)];
@@ -102,7 +77,6 @@ NSDictionary* Snapshot() {
       @"space" : Copy(removedSpaces)
     },
     @"space" : spaces,
-    @"tabs" : tabs,
     @"bookmarks" : marks,
     @"loaded" : loaded
   };
