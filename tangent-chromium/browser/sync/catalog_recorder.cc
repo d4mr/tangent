@@ -306,6 +306,7 @@ bool CatalogRecorder::RecordRemoval(Fields& dict,
   };
   if (prefix_ == "profile\n") {
     collect(model->bookmark_bar_node());
+    collect(model->mobile_node());
     for (const auto& node : model->other_node()->children()) {
       std::string tag;
       if (node->GetMetaInfo("tangent.root", &tag)) {

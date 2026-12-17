@@ -282,16 +282,18 @@ TEST_F(ProfileSync, RemovalWaitsOnceForBookmarksAndForgetsThemOnCommit) {
   model_ = bookmarks::TestBookmarkClient::CreateModel();
   auto* link = model_->AddURL(model_->bookmark_bar_node(), 0, u"A",
                               GURL("https://a.example/"));
+  auto* mobile = model_->AddURL(model_->mobile_node(), 0, u"B", GURL("https://b.example/"));
   const auto hash = syncer::ClientTagHash::FromUnhashed(
                         syncer::PREFERENCES, std::string("profile\n") + kTwo)
                         .value();
   Stop();
   std::move(loaded).Run();
   EXPECT_EQ(calls, 1);
-  EXPECT_EQ(recorder->DeletedLinks(hash),
-            (std::vector<std::string>{kTwo, link->uuid().AsLowercaseString()}));
+  const std::vector<std::string> removed = {
+      kTwo, link->uuid().AsLowercaseString(), mobile->uuid().AsLowercaseString()};
+  EXPECT_EQ(recorder->DeletedLinks(hash), removed);
   Restart();
-  EXPECT_EQ(recorder->DeletedLinks(hash).size(), 2u);
+  EXPECT_EQ(recorder->DeletedLinks(hash), removed);
   Sync();
   EXPECT_TRUE(recorder->DeletedLinks(hash).empty());
 }
