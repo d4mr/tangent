@@ -28,14 +28,10 @@
 
 namespace tangent::presentation_test {
 
-// AutocompleteSyncBridge deliberately doesn't notify UI observers. Wake on
-// writes to Web Data, including its WAL. Only a fresh service reply counts.
-class StoreWrites {
+class StoreEvents {
  public:
-  StoreWrites(Profile* profile, const char* file);
-  ~StoreWrites();
-
-  bool Wait(const std::function<bool()>& matches, base::TimeDelta patience) {
+  bool Wait(const std::function<bool()>& matches,
+            base::TimeDelta patience = base::Seconds(45)) {
     const auto end = base::TimeTicks::Now() + patience;
     do {
       changed_ = false;
@@ -53,6 +49,25 @@ class StoreWrites {
     return false;
   }
 
+ protected:
+  void Changed() {
+    changed_ = true;
+    if (wake_)
+      wake_.Run();
+  }
+
+ private:
+  bool changed_ = false;
+  base::RepeatingClosure wake_;
+};
+
+// AutocompleteSyncBridge deliberately doesn't notify UI observers. Wake on
+// writes to Web Data, including its WAL. Only a fresh service reply counts.
+class StoreWrites : public StoreEvents {
+ public:
+  StoreWrites(Profile* profile, const char* file);
+  ~StoreWrites();
+
  private:
   void Watch(const base::FilePath& path) {
     int fd = open(path.value().c_str(), O_EVTONLY);
@@ -65,11 +80,8 @@ class StoreWrites {
                                DISPATCH_VNODE_WRITE, dispatch_get_main_queue());
     auto weak = weak_.GetWeakPtr();
     dispatch_source_set_event_handler(source, ^{
-      if (weak) {
-        weak->changed_ = true;
-        if (weak->wake_)
-          weak->wake_.Run();
-      }
+      if (weak)
+        weak->Changed();
     });
     dispatch_source_set_cancel_handler(source, ^{
       close(fd);
@@ -79,8 +91,6 @@ class StoreWrites {
   }
 
   std::vector<dispatch_source_t> sources_;
-  bool changed_ = false;
-  base::RepeatingClosure wake_;
   base::WeakPtrFactory<StoreWrites> weak_{this};
 };
 

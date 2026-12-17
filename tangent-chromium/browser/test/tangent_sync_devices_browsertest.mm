@@ -26,7 +26,9 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/first_run/upgrade_util.h"
+#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "content/public/test/browsing_data_remover_test_util.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
@@ -207,6 +209,29 @@ class LoginChanges final
   scoped_refptr<password_manager::PasswordStoreInterface> store_;
   bool changed_ = false;
   base::RepeatingClosure wake_;
+};
+
+class HistoryEvents final : public history::HistoryServiceObserver,
+                            public StoreEvents {
+ public:
+  explicit HistoryEvents(history::HistoryService* service) {
+    observation_.Observe(service);
+  }
+
+ private:
+  void OnURLVisited(history::HistoryService*,
+                    const history::VisitedURLInfo&) override {
+    Changed();
+  }
+  void OnURLsModified(history::HistoryService*, const history::URLRows&) override {
+    Changed();
+  }
+  void OnHistoryDeletions(history::HistoryService*,
+                          const history::DeletionInfo&) override {
+    Changed();
+  }
+  base::ScopedObservation<history::HistoryService, history::HistoryServiceObserver>
+      observation_{this};
 };
 
 }  // namespace
@@ -2166,6 +2191,161 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistorySeed) {
   Meet("both have two visits");
   Write("history-profile." + role_ + ".txt",
         home_->GetPath().BaseName().value());
+}
+
+// Used immediately after HistorySeed on the same account and both profiles.
+// Exchange two new visits first so that an old count can't pass the test.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryUpgrade) {
+  const GURL page("https://history.test/earlier");
+  ASSERT_EQ(VisitCount(home_, page), 2u);
+  JoinDevices(false);
+  HistoryEvents changes(History(home_));
+  const GURL mine("https://history.test/" + role_);
+  const GURL other(a() ? "https://history.test/b" : "https://history.test/a");
+  History(home_)->AddPage(mine, base::Time::Now(), history::SOURCE_BROWSED);
+  ASSERT_TRUE(changes.Wait([&] { return VisitCount(home_, other) == 1; }));
+  Meet("new visits arrived");
+  EXPECT_EQ(VisitCount(home_, page), 2u);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_History) {
+  auto* service = History(home_);
+  HistoryEvents changes(service);
+  const GURL old("https://history.test/old");
+  const GURL recent("https://history.test/recent");
+  const GURL one("https://history.test/one");
+  const GURL two("https://history.test/two");
+  const GURL three("https://history.test/three");
+  const GURL other("https://history.test/other");
+  auto put = [&](const GURL& page, base::Time time) {
+    service->AddPage(page, time, history::SOURCE_BROWSED);
+  };
+  auto has = [&](const GURL& page, size_t count) {
+    return VisitCount(home_, page) == count;
+  };
+  auto check = [&](const GURL& page, size_t count) {
+    EXPECT_TRUE(changes.Wait([&] { return has(page, count); })) << page;
+    EXPECT_EQ(VisitCount(home_, page), count);
+  };
+  auto second = (base::Time::Now() - base::Minutes(10))
+                    .InMillisecondsSinceUnixEpoch() / 1000;
+  Meet("same second", base::NumberToString(second));
+  int64_t shared = second;
+  if (!a())
+    ASSERT_TRUE(base::StringToInt64(*Theirs("same second"), &shared));
+  put(recent, base::Time::FromMillisecondsSinceUnixEpoch(shared * 1000) + base::Milliseconds(a() ? 20 : 40));
+  if (a())
+    put(old, base::Time::Now() - base::Hours(2));
+  ASSERT_TRUE(has(recent, 1));
+  JoinDevices(true);
+  check(recent, 2);
+  check(old, 1);
+  Meet("both origins");
+  Measure("page visit", a(), [&] { put(one, base::Time::Now()); },
+          [&] { check(one, 1); });
+  Measure("delete page", !a(), [&] { service->DeleteURLs({one}); },
+          [&] { check(one, 0); });
+  if (a())
+    put(two, base::Time::Now());
+  else
+    put(three, base::Time::Now());
+  check(two, 1);
+  check(three, 1);
+  Meet("pages selected");
+  if (a())
+    ASSERT_EQ(Ask("offline"), "done");
+  Meet("both offline");
+  if (a()) {
+    service->DeleteURLs({two, three});
+    check(two, 0);
+    check(three, 0);
+  }
+  Meet("deleted two");
+  if (!a()) {
+    put(two, base::Time::Now());
+    put(other, base::Time::Now());
+    check(two, 2);
+    check(other, 1);
+  }
+  Meet("new visit while offline");
+  if (a())
+    ASSERT_EQ(Ask("online"), "done");
+  check(two, 1);
+  check(three, 0);
+  check(other, 1);
+  Meet("new visit kept");
+
+  auto clear = [&](base::Time from) {
+    auto* remover = home_->GetBrowsingDataRemover();
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveAndReply(from, base::Time::Max(),
+                            chrome_browsing_data_remover::DATA_TYPE_HISTORY,
+                            content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+                            &done);
+    done.BlockUntilCompletion();
+    EXPECT_EQ(done.failed_data_types(), 0u);
+  };
+  Measure("last hour", !a(),
+          [&] { clear(base::Time::Now() - base::Hours(1)); },
+          [&] {
+            check(recent, 0);
+            check(two, 0);
+            check(other, 0);
+            EXPECT_TRUE(has(old, 1));
+          });
+  Measure("all time", a(), [&] { clear(base::Time()); },
+          [&] { check(old, 0); });
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryBulk) {
+  auto* service = History(home_);
+  HistoryEvents changes(service);
+  const GURL page("https://history.test/10000");
+  const auto first = base::Time::Now() - base::Days(1);
+  if (a()) {
+    for (int i = 0; i < 10000; ++i)
+      service->AddPage(page, first + base::Seconds(i), history::SOURCE_BROWSED);
+    ASSERT_EQ(VisitCount(home_, page), 10000u);
+  }
+  Meet("prepared 10000");
+  CheckWindow("10000 visits", [&] {
+    JoinDevices(true);
+    EXPECT_TRUE(changes.Wait([&] { return VisitCount(home_, page) == 10000; },
+                             base::Seconds(180)));
+    EXPECT_EQ(VisitCount(home_, page), 10000u);
+    Meet("received 10000");
+  });
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryQuit) {
+  const GURL page("https://history.test/offline");
+  auto* service = History(home_);
+  HistoryEvents changes(service);
+  if (a())
+    service->AddPage(page, base::Time::Now(), history::SOURCE_BROWSED);
+  JoinDevices(true);
+  ASSERT_TRUE(changes.Wait([&] { return VisitCount(home_, page) == 1; }));
+  Meet("both have page");
+  if (a()) {
+    ASSERT_EQ(Ask("watch"), "done");
+    ASSERT_EQ(Ask("offline"), "done");
+    service->DeleteURLs({page});
+    ASSERT_EQ(VisitCount(home_, page), 0u);
+    Write("quitting.a", "");
+    base::Process::TerminateCurrentProcessImmediately(0);
+  }
+  ASSERT_TRUE(Until([&] { return Theirs("quitting").has_value(); }));
+  EXPECT_EQ(VisitCount(home_, page), 1u);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryReturn) {
+  const GURL page("https://history.test/offline");
+  HistoryEvents changes(History(home_));
+  EXPECT_EQ(VisitCount(home_, page), a() ? 0u : 1u);
+  JoinDevices(false);
+  ASSERT_TRUE(changes.Wait([&] { return VisitCount(home_, page) == 0; }));
+  Meet("offline deletion arrived");
+  EXPECT_EQ(VisitCount(home_, page), 0u);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {

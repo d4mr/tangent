@@ -46,7 +46,8 @@ PARTS = {
                    ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
     "addresses": tuple(("Addresses" + step, "ab", None) for step in
                        ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
-    "history": (("HistorySeed", "ab", None),),
+    "history": tuple(("History" + step, "ab", None) for step in
+                     ("", "Quit", "Return", "Bulk")),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
     "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),
                 ("Resume", "A", "signed out\n"), ("Clean", "Ab", "signed out\n")),
@@ -260,7 +261,13 @@ def main():
     parser.add_argument("library", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--keep", type=Path, help="keep both browsers' data and logs here")
     parser.add_argument("--only", choices=PARTS, help="run one part")
+    parser.add_argument("--legacy-binary", type=lambda p: Path(p).resolve(strict=True))
+    parser.add_argument("--legacy-library", type=lambda p: Path(p).resolve(strict=True))
     args = parser.parse_args()
+    if args.legacy_binary or args.legacy_library:
+        if args.only != "history" or not (args.legacy_binary and args.legacy_library):
+            parser.error("The upgrade test needs --only history and both legacy paths")
+        PARTS["history"] += (("HistorySeed", "ab", None), ("HistoryUpgrade", "ab", None))
     if args.only in ("passwords", "forms", "addresses", "history") and "SYNC_SERVER" in os.environ:
         parser.error(f"--only {args.only} needs the local test server")
     display = subprocess.check_output(
@@ -281,7 +288,7 @@ def main():
                 print("Skipping local store checks for a deployed server.")
                 continue
             for index, (name, roles, request) in enumerate(PARTS[part]):
-                restart = name.endswith(("Return", "Restart", "Empty"))
+                restart = name.endswith(("Return", "Restart", "Empty", "Upgrade"))
                 if index == 0 or (kind and not restart):
                     folder = root / (name if kind else part)
                     folder.mkdir()
@@ -297,7 +304,10 @@ def main():
                 if name.endswith(("Restart", "Empty")):
                     server.hook("watch-uploads")
                 print(f"== {name}", flush=True)
-                ready = run(name, roles, request, folder, args, server, display)
+                runtime = args
+                if name == "HistorySeed":
+                    runtime = argparse.Namespace(binary=args.legacy_binary, library=args.legacy_library)
+                ready = run(name, roles, request, folder, runtime, server, display)
                 if kind:
                     server.answer("online", folder, {})
                     if ready and name.endswith(("Quit", "Restart", "Empty")):
