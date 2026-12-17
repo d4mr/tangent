@@ -1531,6 +1531,70 @@ fn the_default_engine_joins_in_any_order() {
     }
 }
 
+/// Something is lost before it was sent, and the browser offers it again. It can have another name then, and what names it follows.
+#[test]
+fn what_names_a_lost_one_follows_it() {
+    /// The device can't read this any more, and drops it. Then the browser offers it again. Nothing is sent yet.
+    fn lose(s: &mut Store, name: &str, at: i64) {
+        let id = s.t.key(&s.shared, name).id(&s.engine.session().master);
+        assert_eq!(s.engine.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ? AND (waiting OR time = 0)", [id.0]), Ok(1));
+        s.engine.read_everything().unwrap();
+        memory::sync(&mut s.engine, &s.net, &|| at).unwrap();
+        assert!(!s.start().unwrap());
+        s.part().start_over(at);
+        s.commit(at);
+        s.bridge.join(&mut s.engine, &[PROFILE], at).unwrap();
+        s.give();
+    }
+    let names = |s: &Store, t: Type| -> Vec<String> { s.engine.list(t.part(), &s.shared).unwrap().into_iter().map(|c| c.key.name).collect() };
+
+    let mut s = Store::new(Type::Preferences);
+    s.turn_to(Type::SearchEngines, ENGINE);
+    s.join(START);
+    s.edit(START + 1, Some(&wiki()));
+    s.commit(START + 1);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 1, Some(&json!(ENGINE)));
+    s.commit(START + 1);
+    assert_eq!(default_search(&s).0, json!(ENGINE));
+    let (mut name, mut engine) = (ENGINE.to_string(), wiki());
+    for at in [START + 10, START + 20] {
+        s.turn_to(Type::SearchEngines, ENGINE);
+        lose(&mut s, &name, at);
+        let new = names(&s, Type::SearchEngines);
+        assert!(new.len() == 1 && new[0] != name, "{new:?}");
+        name.clone_from(&new[0]);
+        assert_eq!(default_search(&s), (json!(name), Some(ENGINE.into())));
+        // With this it's another one to the account, should it be lost once more.
+        engine["keyword"] = json!("wiki");
+        s.edit(at + 1, Some(&engine));
+        s.commit(at + 1);
+    }
+
+    // Of two equal addresses the one here goes by the name of the other.
+    let mut s = Store::new(Type::Addresses);
+    s.turn_to(Type::Payments, CARD);
+    s.join(START);
+    for address in [ADDRESS, OTHERS] {
+        s.turn_to(Type::Addresses, address);
+        s.edit(START + 1, Some(&json!({"name": "Ada"})));
+        s.commit(START + 1);
+    }
+    s.edit(START + 2, None);
+    s.commit(START + 2);
+    let card = json!({"number": NUMBER, "address": ADDRESS});
+    s.turn_to(Type::Payments, CARD);
+    s.edit(START + 3, Some(&card));
+    s.commit(START + 3);
+    s.turn_to(Type::Addresses, ADDRESS);
+    assert_eq!((names(&s, s.t), &cards(&s)[0]["address"]), (vec![OTHERS.to_string()], &json!(OTHERS)));
+    lose(&mut s, OTHERS, START + 10);
+    assert_eq!(names(&s, s.t), [ADDRESS]);
+    s.turn_to(Type::Payments, CARD);
+    s.give();
+    assert_eq!((cards(&s), card_here(&s)), (vec![card.clone()], card));
+}
+
 /// Until the browser has that engine, it keeps the one it had.
 #[test]
 fn a_default_engine_can_come_before_its_engine() {

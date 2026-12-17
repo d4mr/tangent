@@ -404,6 +404,7 @@ impl Bridge {
                 let names = self.all(engine, profile, part, false)?.into_iter().map(|k| k.name).filter(|n| !used.contains(n.as_str()));
                 let keys: Vec<Key> = names.map(|n| t.key(of, &n)).collect();
                 engine.unjoin(&keys)?;
+                self.wait_for_lost(engine, profile, &shared, t)?;
             }
             engine.db().execute("DELETE FROM app_joined WHERE profile = ? AND part = ?", [profile, part])?;
             if t == Type::Visits {
@@ -785,12 +786,7 @@ impl Bridge {
     /// Some addresses, search engines or profiles may be new, gone or have a name now. What waited for one names it, and what looks different in the
     /// browser is given again.
     fn match_others(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type) -> Result<(), Error> {
-        let records = match t {
-            Type::Payments => engine.list("card", shared)?,
-            Type::Spaces => engine.list("space", "")?,
-            _ => engine.get(&t.key(shared, DEFAULT_SEARCH))?.into_iter().filter(|c| !c.deleted).collect(),
-        };
-        for mut record in records {
+        for mut record in naming(engine, shared, t)? {
             let name = t.name(&record.key);
             let Some((field, to)) = names_other(t, &name) else { continue };
             let here = self.by_name(engine, profile, t.part(), &name)?.filter(|k| k.digest.as_deref() != Some(GONE));
@@ -823,6 +819,32 @@ impl Bridge {
             if here.digest.is_some_and(|d| d != types::marks(engine, &types::core(t, &value))) {
                 engine.arrive_again_one(&record.key)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Addresses or search engines are about to join again. One that was lost before it was sent can get another name then. What names it waits for
+    /// that, as if it had come first.
+    fn wait_for_lost(&self, engine: &mut Engine, profile: &str, shared: &str, lost: Type) -> Result<(), Error> {
+        let t = match lost {
+            Type::Addresses => Type::Payments,
+            Type::SearchEngines => Type::Preferences,
+            _ => return Ok(()),
+        };
+        for record in naming(engine, shared, t)? {
+            let name = t.name(&record.key);
+            let Some((field, _)) = names_other(t, &name) else { continue };
+            let value = t.wrap(record.value.clone().unwrap_or_default(), &record.key);
+            let Some(named) = value[field].as_str().filter(|n| !is_built_in(n)) else { continue };
+            let Some(here) = self.by_name(engine, profile, lost.part(), named)?.filter(|k| k.digest.as_deref() != Some(GONE)) else { continue };
+            if engine.has(&lost.key(shared, named))? {
+                continue;
+            }
+            let untranslated = if lost == Type::SearchEngines { json!(here.called) } else { Value::Null }; // as in `name_other`
+            if value[field] != untranslated {
+                self.set_other(engine, profile, t, &record, json!({field: untranslated}))?;
+            }
+            engine.db().execute("UPDATE app_shown SET tab = ? WHERE profile = ? AND part = ? AND name = ?", [&here.called, profile, t.part(), &name])?;
         }
         Ok(())
     }
@@ -1884,6 +1906,15 @@ fn ordered(part: &str) -> bool {
 /// The browser's value is all there is, instead of some fields of it.
 fn whole(part: &str) -> bool {
     tangent_sync::record::whole(kind(part))
+}
+
+/// The records that can name an address, a search engine or a profile.
+fn naming(engine: &Engine, shared: &str, t: Type) -> Result<Vec<Contents>, Error> {
+    Ok(match t {
+        Type::Payments => engine.list("card", shared)?,
+        Type::Spaces => engine.list("space", "")?,
+        _ => engine.get(&t.key(shared, DEFAULT_SEARCH))?.into_iter().filter(|c| !c.deleted).collect(),
+    })
 }
 
 /// Whether the account has no profile as far as this browser knows. Another device deleted the only one that this one hadn't, and the new one isn't
