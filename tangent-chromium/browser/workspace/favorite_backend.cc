@@ -316,6 +316,16 @@ public:
                base::Uuid::ParseLowercase(space_id.value()));
   }
 
+  std::string SpaceFolderUuid(const SpaceId &space_id,
+                              const ProfileKey &profile_key) override {
+    auto *bridge = TangentSavedTabBridge::IfLoaded(
+        LoadedProfileForKey(profile_key.value()));
+    auto folder = bridge ? bridge->SpaceFolderUuid(
+                               base::Uuid::ParseLowercase(space_id.value()))
+                         : std::nullopt;
+    return folder ? folder->AsLowercaseString() : std::string();
+  }
+
   bool RemoveSpaceFolder(const SpaceId &space_id,
                          const ProfileKey &profile_key) override {
     TangentSavedTabBridge *bridge = TangentSavedTabBridge::GetForProfile(

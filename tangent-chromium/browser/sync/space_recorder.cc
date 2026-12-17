@@ -7,12 +7,14 @@
 
 #include "base/functional/bind.h"
 #include "base/uuid.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/sync/profile_recorder.h"
+#include "tangent/browser/workspace/production_backends.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
@@ -100,6 +102,12 @@ class WorkspaceHost final : public SpaceRecorder::Host {
       : ready_(std::move(ready)), profiles_(profiles) {}
   workspace::WorkspaceSnapshot Current() const override {
     return Service()->CatalogSnapshot();
+  }
+  const bookmarks::BookmarkModel* Bookmarks(
+      const std::string& id) const override {
+    auto* profile = production::LoadedProfileForKey(id);
+    return profile ? BookmarkModelFactory::GetForBrowserContextIfExists(profile)
+                   : nullptr;
   }
   bool Ready(const std::string& profile) const override {
     return ready_.Run(profile);
@@ -364,7 +372,11 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
   }
   if (edit.kind == Edit::kRemove) {
     orders->Remove(id);
-    return Record(dict, id, nullptr);
+    const auto& owner = edit.retired_profile;
+    return RecordRemoval(
+        dict, id,
+        TracksRemovals() && !owner.empty() ? host_->Bookmarks(owner) : nullptr,
+        owner, edit.retired_folder);
   }
   std::set<std::string> changed;
   if (edit.kind == Edit::kCreate || edit.kind == Edit::kMove ||

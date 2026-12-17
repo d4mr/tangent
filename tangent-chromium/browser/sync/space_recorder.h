@@ -28,6 +28,9 @@ class SpaceRecorder final : public CatalogRecorder,
    public:
     virtual ~Host() = default;
     virtual workspace::WorkspaceSnapshot Current() const = 0;
+    virtual const bookmarks::BookmarkModel* Bookmarks(const std::string&) const {
+      return nullptr;
+    }
     virtual bool Ready(const std::string& profile) const = 0;
     virtual std::optional<std::string> ReplacementFor(
         const std::string& profile) const = 0;

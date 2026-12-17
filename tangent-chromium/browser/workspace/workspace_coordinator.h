@@ -344,6 +344,9 @@ public:
   // folder is absent or unique.
   virtual bool CanRemoveSpaceFolder(const SpaceId &space_id,
                                     const ProfileKey &profile_key) = 0;
+  virtual std::string SpaceFolderUuid(const SpaceId &, const ProfileKey &) {
+    return {};
+  }
   virtual bool RemoveSpaceFolder(const SpaceId &space_id,
                                  const ProfileKey &profile_key) = 0;
   // Profile rebind moves the space's saved folder. The preflight answers in

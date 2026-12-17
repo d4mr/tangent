@@ -1421,7 +1421,9 @@ void WorkspaceCoordinator::OnRemoveSpaceProfileLoaded(SpaceId space_id,
   if (status == Status::kOk &&
       projection_sink_->PersistCatalogMutation(
           durable_candidate.Snapshot(),
-          {CatalogEdit::kRemove, space_id, delivery}) !=
+          {CatalogEdit::kRemove, space_id, delivery, profile_key.value(),
+           remove_folder ? favorite_backend_->SpaceFolderUuid(space_id, profile_key)
+                         : std::string()}) !=
           CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }

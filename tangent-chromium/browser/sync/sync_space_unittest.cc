@@ -5,6 +5,9 @@
 #include "base/files/important_file_writer.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/test/test_bookmark_client.h"
+#include "components/sync/base/client_tag_hash.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 
 namespace tangent::sync_test {
@@ -43,6 +46,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     ASSERT_EQ(fresh->InitializeCatalog(std::move(rows)), Status::kOk);
     state = std::move(fresh);
     recorder = std::make_unique<SpaceRecorder>(*registry, *this);
+    recorder->SetSignedIn(base::BindRepeating([] { return true; }));
     ASSERT_FALSE(recorder->change_processor()->GetError());
     recorder->Resume();
   }
@@ -279,6 +283,10 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     EXPECT_EQ(Titles(), result);
   }
 
+  std::unique_ptr<bookmarks::BookmarkModel> model_;
+  const bookmarks::BookmarkModel* Bookmarks(const std::string&) const override {
+    return model_.get();
+  }
   std::unique_ptr<WorkspaceState> state;
   std::unique_ptr<SpaceRegistry> registry;
   std::unique_ptr<SpaceRecorder> recorder;
@@ -293,6 +301,40 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   std::map<std::string, std::string> windows;
   int questions = 0, removed = 0, installed = 0, rebound = 0;
 };
+
+TEST_F(SpaceSync, DeletedFolderAndItsLinksSurviveUntilTheirDistinctReceipts) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Stop();
+  model_ = bookmarks::TestBookmarkClient::CreateModel();
+  auto* folder = model_->AddFolder(model_->other_node(), 0, u"Work");
+  auto* link = model_->AddURL(folder, 0, u"A", GURL("https://a.example/"));
+  auto* outside = model_->AddFolder(model_->other_node(), 1, u"Other");
+  const auto id = folder->uuid().AsLowercaseString();
+  const auto hash = syncer::ClientTagHash::FromUnhashed(
+                        syncer::PREFERENCES, std::string("space\n") + kTwo)
+                        .value();
+  auto next = Candidate();
+  ASSERT_EQ(next->RemoveSpace(SpaceId(kTwo)), Status::kOk);
+  ASSERT_TRUE(
+      Commit(std::move(next), {Edit::kRemove, SpaceId(kTwo), 0, kProfile, id}));
+  Restart();
+  EXPECT_EQ(
+      recorder->DeletedLinks(hash),
+      (std::vector<std::string>{kProfile, link->uuid().AsLowercaseString()}));
+  Sync();
+  EXPECT_TRUE(recorder->DeletedLinks(hash).empty());
+  auto metadata = Disk();
+  const auto* move =
+      metadata.FindDictByDottedPath(std::string("folder_moves.") + kTwo);
+  ASSERT_TRUE(move && move->FindBool("deleted").value_or(false));
+  const auto* source =
+      move->FindStringByDottedPath(std::string("sources.") + kProfile);
+  ASSERT_TRUE(source);
+  EXPECT_EQ(*source, id);
+  EXPECT_EQ(outside->parent(), model_->other_node());
+}
 
 TEST_F(SpaceSync, BrokenProgressCannotAuthorizeDeletion) {
   hold = true;
