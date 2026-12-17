@@ -83,7 +83,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "password", "form", "address"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
@@ -177,6 +177,14 @@ unsafe extern "C" fn sync_test_has(test: &Fixture, second: bool, password: *cons
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_remote(test: &Fixture, password: *const c_char) {
+    let value = (!password.is_null()).then(|| {
+        let password = unsafe { CStr::from_ptr(password) }.to_str().unwrap();
+        json!({"password":password, "added":1_500_000_000_000_i64})
+    });
+    remote(test, Key::new("password", PROFILE, LOGIN), value);
+}
+
+fn remote(test: &Fixture, key: Key, value: Option<serde_json::Value>) {
     let server = &*test.server;
     test.inspect({
         let server = test.server.clone();
@@ -185,13 +193,55 @@ unsafe extern "C" fn sync_test_remote(test: &Fixture, password: *const c_char) {
     let session = Session { device: Device::new("other"), ..test.session.clone() };
     let mut other = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
     memory::sync(&mut other, server, &now).unwrap();
-    let key = Key::new("password", PROFILE, LOGIN);
-    if password.is_null() {
-        other.delete(key, now()).unwrap();
-    } else {
-        let password = unsafe { CStr::from_ptr(password) }.to_str().unwrap();
-        other.replace(key, json!({"password":password, "added":1_500_000_000_000_i64}), now()).unwrap();
+    match value {
+        Some(value) => other.replace(key, value, now()).unwrap(),
+        None => other.delete(key, now()).unwrap(),
     }
     memory::sync(&mut other, server, &now).unwrap();
     test.live.as_ref().unwrap().wake();
+}
+
+// A second native processor can join the same account with its own files.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_peer(test: &Fixture, path: *const c_char) -> *mut Fixture {
+    let path = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
+    let session = Session { device: Device::new("peer"), ..test.session.clone() };
+    let mut peer = Box::new(Fixture { session, server: test.server.clone(), path, live: None, port: None });
+    peer.start();
+    Box::into_raw(peer)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_flush(test: &Fixture) {
+    let server = test.server.clone();
+    test.inspect(move |engine| memory::sync(engine, &*server, &now).unwrap());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_change(test: &Fixture, kind: *const c_char, name: *const c_char, value: *const c_char) {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap();
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+    let value = (!value.is_null()).then(|| serde_json::from_slice(unsafe { CStr::from_ptr(value) }.to_bytes()).unwrap());
+    remote(test, Key::new(kind, PROFILE, name), value);
+}
+
+// Check cardinality, identity and the requested fields in the engine itself.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_record(test: &Fixture, second: bool, kind: *const c_char, name: *const c_char, fields: *const c_char) -> bool {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned();
+    let fields = (!fields.is_null()).then(|| serde_json::from_slice::<serde_json::Map<_, _>>(unsafe { CStr::from_ptr(fields) }.to_bytes()).unwrap());
+    test.inspect(move |engine| {
+        let rows = engine.list(&kind, if second { SECOND } else { PROFILE }).unwrap();
+        match (rows.as_slice(), fields) {
+            ([], None) => true,
+            ([row], Some(fields)) => row.key.name == name && row.value.as_ref().is_some_and(|v| fields.iter().all(|(k, want)| v.get(k) == Some(want))),
+            _ => false,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tangent_sync_api() -> *const tangent_sync_chromium::connection::Api {
+    &tangent_sync_chromium::connection::API
 }
