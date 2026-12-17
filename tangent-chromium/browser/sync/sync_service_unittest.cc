@@ -4,6 +4,7 @@
 
 #include <deque>
 
+#include "base/apple/bundle_locations.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
@@ -61,6 +62,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/constants.h"
@@ -208,27 +210,48 @@ void VerifyFailureIsolation(ServiceStream& failing,
       syncer::prefs::internal::kMigrateReadingListFromLocalToAccount, false);
   prefs.registry()->RegisterBooleanPref(
       syncer::prefs::internal::kWipedAppsAndAppSettingsData, true);
-  SpellcheckCustomDictionary words(dir.GetPath());
-  words.Load();
-  tasks.RunUntilIdle();
-  ASSERT_TRUE(words.IsLoaded());
+  // Search's TaskEnvironment has a UI pump but no BrowserThread. Use
+  // the real extensions file runner as the independent model sequence.
+  auto backend = extensions::GetBackendTaskRunner();
+  std::unique_ptr<Backend> storage;
+  auto on_backend = [&](auto task) {
+    base::RunLoop loop;
+    backend->PostTaskAndReply(FROM_HERE, base::BindLambdaForTesting(task),
+                              loop.QuitClosure());
+    loop.Run();
+  };
+  on_backend([&] {
+    storage = std::make_unique<Backend>(
+        base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(dir.GetPath()),
+        value_store::QuotaEnforcer::Limits{102400, 8192, 512},
+        extensions::SequenceBoundSettingsChangedCallback(base::DoNothing()),
+        EXTENSION_SETTINGS, base::DoNothing(), dir.GetPath());
+  });
   syncer::DataTypeStoreServiceImpl copy(dir.GetPath(), &prefs);
-  ServiceRecorder recorder(
-      DICTIONARY, copy.GetStoreFactory(),
-      base::SequencedTaskRunner::GetCurrentDefault(),
-      base::BindOnce(&SpellcheckCustomDictionary::AsWeakPtr,
-                     base::Unretained(&words)));
-  ServiceStream other;
-  other.Start(recorder, account, DICTIONARY, kSecond);
-  other.Wait();
-  failing.control->ReportBridgeErrorForTest();
-  failing.Wait(Result::kFailed);
-  ASSERT_TRUE(words.AddWord("independent"));
-  other.Wait();
-  EXPECT_TRUE(sync_test_record(account, true, kWord, "independent", "{}"));
-  EXPECT_TRUE(sync_test_entry(account, kWord, "independent", nullptr));
-  other.Stop();
-  tasks.RunUntilIdle();
+  {
+    ServiceRecorder recorder(
+        EXTENSION_SETTINGS, copy.GetStoreFactory(), backend,
+        base::BindOnce(&Backend::AsWeakPtr, base::Unretained(storage.get())));
+    ServiceStream other;
+    other.Start(recorder, account, EXTENSION_SETTINGS, kSecond);
+    other.Wait();
+    failing.control->ReportBridgeErrorForTest();
+    failing.Wait(Result::kFailed);
+    on_backend([&] {
+      EXPECT_TRUE(storage->GetStorage(kExtension)
+                      ->Set(Storage::DEFAULTS, "independent", base::Value(7))
+                      .status()
+                      .ok());
+    });
+    other.Wait();
+    auto key = DataName("independent");
+    EXPECT_TRUE(
+        sync_test_record(account, true, kData, key.c_str(), R"({"data":7})"));
+    EXPECT_TRUE(sync_test_entry(account, kData, key.c_str(), nullptr));
+    other.Stop();
+    tasks.RunUntilIdle();
+  }
+  on_backend([&] { storage.reset(); });
 }
 
 class ServiceSync : public testing::Test {
@@ -1184,9 +1207,17 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   task_environment.RunUntilIdle();
   ASSERT_FALSE(future.IsReady());
   Sync();
+  // A synchronous engine read is a barrier after the search job. Drain
+  // posted replies before testing the wake, without another settings request.
+  ASSERT_FALSE(Find("site").empty());
+  task_environment.RunUntilIdle();
+  ASSERT_TRUE(future.IsReady());
   ASSERT_EQ(std::get<0>(future.Take()), Reply::kReady);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
-  auto [next, number, updates] = future.Take();
+  response = future.Take();
+  while (std::get<0>(response) == Reply::kReady)
+    response = future.Take();
+  auto [next, number, updates] = std::move(response);
   ASSERT_EQ(next, Reply::kUpdates);
   ASSERT_EQ(updates.size(), 1u);
   sync_pb::SyncEntity entity;
@@ -1270,9 +1301,10 @@ class ExtensionTestProcess {
     CHECK(dir_.CreateUniqueTempDir());
     data_.emplace(chrome::DIR_TEST_DATA, dir_.GetPath());
     user_.emplace(chrome::DIR_USER_DATA, dir_.GetPath());
-    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+    base::apple::SetOverrideFrameworkBundlePath(
         base::PathService::CheckedGet(base::DIR_EXE)
-            .AppendASCII("components_tests_resources.pak"));
+            .Append(chrome::kFrameworkName));
+    ChromeUnitTestSuite::InitializeResourceBundle();
     content::SetContentClient(&client_);
     extensions_.emplace();
     browser_.emplace();
@@ -1286,6 +1318,7 @@ class ExtensionTestProcess {
     extensions_.reset();
     content::SetContentClient(nullptr);
     ui::ResourceBundle::CleanupSharedInstance();
+    base::apple::SetOverrideFrameworkBundlePath({});
   }
 
  private:
@@ -1437,6 +1470,26 @@ TEST_F(ServiceExtensions, JoinBeforeInstallAndKeepAfterStop) {
       kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
   Sync();
   EXPECT_TRUE(Has(kExtension, R"({"enabled":false,"sites":"click"})"));
+}
+
+TEST_F(ServiceExtensions, IncomingEnableReplacesUserDisable) {
+  auto extension = Make(kExtension, "2.0");
+  Install(*extension);
+  extensions::PermissionsUpdater(profile()).GrantActivePermissions(
+      extension.get());
+  registrar()->DisableExtension(
+      kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
+  Sync();
+  ASSERT_TRUE(registry()->disabled_extensions().Contains(kExtension));
+  ASSERT_TRUE(Has(kExtension, R"({"enabled":false})"));
+  stream.Stop();
+  Drain();
+  Remote(kExtension);
+  Sync();
+  EXPECT_TRUE(registry()->enabled_extensions().Contains(kExtension));
+  EXPECT_FALSE(prefs()->HasDisableReason(
+      kExtension, extensions::disable_reason::DISABLE_USER_ACTION));
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
 }
 
 TEST_F(ServiceExtensions, PermissionsAndVersionMismatch) {
