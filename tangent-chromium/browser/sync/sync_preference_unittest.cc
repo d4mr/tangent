@@ -443,12 +443,15 @@ class PreferenceCut
     auto disk = files->Read(store);
     EXPECT_EQ(disk.file.FindBoolByDottedPath(path),
               erase ? std::nullopt : std::optional(join));
-    if (cut == Cut::kAfterGive)
-      EXPECT_FALSE(disk.Token().empty());
-    else if (!join)
-      EXPECT_EQ(disk.Token(), token);
     const bool pending =
         cut == Cut::kBeforeCommit || cut == Cut::kBeforeConfirmation;
+    // Confirm advances progress before asking for updates.
+    if (pending) {
+      EXPECT_EQ(disk.Token(), token);
+    } else {
+      EXPECT_FALSE(disk.Token().empty());
+      EXPECT_NE(disk.Token(), token);
+    }
     if (!pending && erase)
       EXPECT_TRUE(disk.entities.empty());
     else {
