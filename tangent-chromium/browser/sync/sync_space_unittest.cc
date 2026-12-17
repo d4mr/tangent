@@ -3,12 +3,15 @@
 #include "tangent/browser/sync/space_recorder.h"
 
 #include "base/files/important_file_writer.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/path_service.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/sync/base/client_tag_hash.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
+#include "ui/base/resource/resource_bundle.h"
 
 namespace tangent::sync_test {
 namespace {
@@ -307,6 +310,11 @@ TEST_F(SpaceSync, DeletedFolderAndItsLinksSurviveUntilTheirDistinctReceipts) {
   Put(kTwo, "Work");
   Sync();
   Stop();
+  ui::ResourceBundle::InitSharedInstanceWithPakPath(
+      base::PathService::CheckedGet(base::DIR_EXE)
+          .AppendASCII("components_tests_resources.pak"));
+  base::ScopedClosureRunner cleanup(
+      base::BindOnce(&ui::ResourceBundle::CleanupSharedInstance));
   model_ = bookmarks::TestBookmarkClient::CreateModel();
   auto* folder = model_->AddFolder(model_->other_node(), 0, u"Work");
   auto* link = model_->AddURL(folder, 0, u"A", GURL("https://a.example/"));
