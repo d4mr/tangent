@@ -15,7 +15,7 @@ use common::http::Server;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::account::Who;
-use tangent_sync::live::{Line, News, Pace, Socket, State, When};
+use tangent_sync::live::{Event, Line, Listener, News, Pace, Socket, State, When};
 use tangent_sync::wire::{Answer, NoAnswer};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Host, Key, Live, Proofs, Session, Transport};
 use tungstenite::Message;
@@ -50,6 +50,7 @@ struct Inner {
     /// Each call takes this many milliseconds longer.
     far: AtomicUsize,
     calls: AtomicUsize,
+    connecting: AtomicUsize,
     sockets: AtomicUsize,
     /// The last part of the app's version.
     version: AtomicUsize,
@@ -66,8 +67,8 @@ impl Deref for Computer {
 impl Computer {
     fn new(server: &Arc<Server>) -> Computer {
         let [offline, hanging, cut, skip] = [(); 4].map(|_| AtomicBool::new(false));
-        let [slow, far, calls, sockets, version] = [(); 5].map(|_| AtomicUsize::new(0));
-        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, far, calls, sockets, version, news: Mutex::new(Vec::new()) }))
+        let [slow, far, calls, connecting, sockets, version] = [(); 6].map(|_| AtomicUsize::new(0));
+        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, far, calls, connecting, sockets, version, news: Mutex::new(Vec::new()) }))
     }
 
     fn pump(&self, credential: &str, line: &Line, texts: &Receiver<String>) {
@@ -137,6 +138,7 @@ impl Host for Computer {
     }
 
     fn connect(&self, credential: &str, line: Line) -> Box<dyn Socket> {
+        self.connecting.fetch_add(1, Relaxed);
         let (to, texts) = channel();
         let (this, credential) = (self.clone(), credential.to_string());
         std::thread::spawn(move || {
@@ -164,10 +166,13 @@ impl Mac {
         mac
     }
 
-    fn run(&mut self, db: Connection) {
+    fn engine(&self, db: Connection) -> Engine {
         let choice = Choice { kinds: ["item", "visit"].map(String::from).into(), ..Default::default() };
-        let engine = Engine::open(db, self.session.clone(), choice).unwrap();
-        self.live = Some(Live::start(engine, Arc::new(self.computer.clone()), pace()));
+        Engine::open(db, self.session.clone(), choice).unwrap()
+    }
+
+    fn run(&mut self, db: Connection) {
+        self.live = Some(Live::start(self.engine(db), Arc::new(self.computer.clone()), pace()));
     }
 
     fn live(&self) -> &Live {
@@ -400,19 +405,24 @@ fn stopping_at_once_sends_nothing_more() {
         b.run(db);
         until("the next start sends it", ms(3000), || a.has("item", &name).is_some());
     }
-    // The answer to its first look arrives right after the stop. Next it would open its socket.
+    // Stop after the first download succeeds, before the worker can ask the host for a socket.
     b.settle();
-    for _ in 0..4 {
-        let db = b.live.take().unwrap().stop(Duration::ZERO);
-        b.computer.far.store(30, Relaxed);
-        let (calls, sockets) = (b.computer.calls.load(Relaxed), b.computer.sockets.load(Relaxed));
-        b.run(db);
-        until("it looks what's new", ms(1000), || b.computer.calls.load(Relaxed) > calls);
-        let db = b.live.take().unwrap().stop(Duration::ZERO);
-        std::thread::sleep(ms(300));
-        assert_eq!(b.computer.sockets.load(Relaxed), sockets, "a socket after the stop");
-        b.run(db);
-    }
+    let db = b.live.take().unwrap().stop(Duration::ZERO);
+    let before = b.computer.connecting.load(Relaxed);
+    let live = Live::paused(b.engine(db), Arc::new(b.computer.clone()), pace());
+    let port = live.port();
+    let (done, stopped) = channel();
+    let listener: Arc<Listener> = Arc::new(move |event, _| {
+        if matches!(event, Event::StepSucceeded) {
+            port.stop(Duration::ZERO);
+            done.send(()).unwrap();
+        }
+    });
+    assert!(live.port().watch(Arc::downgrade(&listener)));
+    live.wake();
+    stopped.recv_timeout(ms(3000)).unwrap();
+    live.stop(Duration::ZERO);
+    assert_eq!(b.computer.connecting.load(Relaxed), before, "a socket after the stop");
 }
 
 /// A version that damages data is stopped. It keeps working by itself, and what changed meanwhile is sent after the update.
