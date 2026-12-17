@@ -3,6 +3,7 @@
 #ifndef TANGENT_BROWSER_SYNC_SPACE_RECORDER_H_
 #define TANGENT_BROWSER_SYNC_SPACE_RECORDER_H_
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ref.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/sync/catalog_recorder.h"
@@ -48,6 +49,11 @@ class SpaceRecorder final : public CatalogRecorder,
                const Edit& edit,
                Fields& metadata) override;
   void Rejected() override;
+  // Bookmark processors must check this synchronously before fetching edits.
+  // Each profile can subscribe to retry when the last move finishes.
+  bool IsMoving() const;
+  base::CallbackListSubscription OnMovesFinished(base::RepeatingClosure retry);
+
   bool References(const std::string& profile) const;
 
  private:
