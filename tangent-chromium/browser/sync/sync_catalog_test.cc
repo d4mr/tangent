@@ -256,6 +256,8 @@ void CatalogTest::IncomingDeletion(bool before) {
   }
   Restart();
   Sync();
+  // Profile cleanup verifies the directories on a worker after delivery.
+  tasks.RunUntilIdle();
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
   EXPECT_FALSE(Recorder().PendingDeletion(kTwo));
   EXPECT_TRUE(trace->commits.empty());
