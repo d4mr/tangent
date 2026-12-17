@@ -15,6 +15,7 @@
 @property(nonatomic) int sends;
 @property(nonatomic) int enables;
 @property(nonatomic) int stops;
+@property(nonatomic) int saves;
 @property(nonatomic) int removals;
 @property(nonatomic) int approvals;
 @property(nonatomic) int restorations;
@@ -59,6 +60,7 @@
 }
 - (void)updateCookies:(BOOL)enabled except:(NSString*)sites {
   assert(!enabled && [sites isEqual:@"example.test"]);
+  self.saves++;
 }
 - (void)signOut {
   self.stops++;
@@ -548,24 +550,27 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(host.approvals == 1 && host.restorations == 1);
   panel.excludedSites = @[ @"example.test" ];
   [panel manageCookies:nil];
+  assert([panel.title isEqual:@"Cookies"]);
   Capture(panel, directory, @"choices");
   NSButton* box = nil;
-  NSButton* payments = nil;
+  int choices = 0;
   for (NSView* view in panel.contentView.subviews) {
-    if ([view isKindOfClass:NSButton.class] &&
-        [((NSButton*)view).title isEqual:@"Sync payment cards and IBANs"])
-      payments = (NSButton*)view;
-    if ([view isKindOfClass:NSButton.class] &&
-        [((NSButton*)view).title isEqual:@"Sync cookies to stay signed in"])
-      box = (NSButton*)view;
+    if (![view isKindOfClass:NSButton.class])
+      continue;
+    NSButton* button = (NSButton*)view;
+    if ([[(id)button.cell accessibilityRole] isEqual:NSAccessibilityCheckBoxRole]) {
+      ++choices;
+      box = button;
+    }
   }
-  assert(payments && payments.state == NSControlStateValueOff);
-  assert([payments.accessibilityRole isEqual:NSAccessibilityCheckBoxRole]);
-  assert([payments.accessibilityTitle isEqual:payments.title]);
-  assert(box && box.state == NSControlStateValueOn);
+  assert(choices == 1);
+  assert([box.title isEqual:@"Sync cookies to stay signed in"]);
+  assert([box.accessibilityTitle isEqual:box.title]);
+  assert(box.state == NSControlStateValueOn);
   [box performClick:nil];
-  assert(!panel.cookies && payments.state == NSControlStateValueOff);
+  assert(!panel.cookies);
   press(@"primary");
+  assert(host.saves == 1);
   // Devices. The button inside a card, by its title and device.
   auto inside = ^NSButton*(NSString* title, NSString* device) {
     for (NSView* card in panel.contentView.subviews) {

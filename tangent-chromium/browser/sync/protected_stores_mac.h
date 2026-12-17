@@ -4,8 +4,6 @@
 
 #import <Foundation/Foundation.h>
 #include <algorithm>
-#include <functional>
-#include <map>
 #include <set>
 #include <tuple>
 #include "base/barrier_callback.h"
@@ -14,14 +12,9 @@
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
-#include "base/uuid.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
-#include "components/autofill/core/browser/data_model/payments/credit_card.h"
-#include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
-#include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -47,12 +40,8 @@ NSArray* Copy(NSOrderedSet* set) {
   return [set.array copy] ?: @[];
 }
 
-bool LocalPaymentId(NSString* key) {
-  return key && base::Uuid::ParseLowercase(SysNSStringToUTF8(key)).is_valid();
-}
 }  // namespace
 
 #include "tangent/browser/sync/protected_cookies_mac.inc"
-#include "tangent/browser/sync/protected_models_mac.inc"
 
 #endif  // TANGENT_BROWSER_SYNC_PROTECTED_STORES_MAC_H_

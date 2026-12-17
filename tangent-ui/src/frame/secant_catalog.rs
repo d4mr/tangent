@@ -495,7 +495,7 @@ const SHOWN: [(CatalogPage, &str, &str); 58] = {
         (Status, "remote", "Status · Signed Out Remotely"),
         (Status, "full", "Status · Account Full"),
         (Status, "attention", "Status · Needs Attention"),
-        (Status, "choices", "Passwords, Payments And Cookies"),
+        (Status, "choices", "Cookies"),
         (Deletions, "pending", "Deletions · Uploads Paused"),
         (Deletions, "deletions", "Deletions · Review"),
         (Deletions, "checking", "Deletions · Checking"),

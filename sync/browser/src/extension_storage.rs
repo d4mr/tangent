@@ -62,7 +62,7 @@ pub fn exchange(
         for id in &new {
             for (name, v) in storage[*id]["values"].as_object().into_iter().flatten() {
                 if let Some(key) = key(shared, id, name) {
-                    receipts.seen(engine, &key.name, &key.name, v)?;
+                    receipts.seen(engine, &key.name, v)?;
                     own.push((key, json!({"data":v}), now));
                 }
             }
@@ -109,7 +109,7 @@ pub fn exchange(
             let receipt = receipts.get(engine, &place)?;
             let digest = Some(receipts.digest(engine, &place, here));
             let known = receipt.is_some();
-            let Receipt { seen, given, .. } = receipt.unwrap_or_default();
+            let Receipt { seen, given } = receipt.unwrap_or_default();
             // What sync removes is reported like any other removal.
             let went = known && digest != given && removed.contains(name);
             if here == there.as_ref() {
@@ -129,7 +129,6 @@ pub fn exchange(
                 let receipt = Receipt {
                     seen: digest,
                     given,
-                    ..Default::default()
                 };
                 receipts.put(engine, &place, &receipt)?;
                 match there {
@@ -140,7 +139,7 @@ pub fn exchange(
             }
             match here {
                 Some(v) if digest != seen || given.is_some() => {
-                    receipts.seen(engine, &place, &place, v)?;
+                    receipts.seen(engine, &place, v)?;
                 }
                 None if known => receipts.forget(engine, &place)?,
                 _ => (),

@@ -136,7 +136,7 @@ NSString* AccountKind(NSString* kind) {
     @"site-setting" : @"Site settings",
     @"password" : @"Saved passwords",
     @"card" : @"Payment cards",
-    @"iban" : @"Bank accounts",
+    @"iban" : @"IBANs",
     @"search" : @"Search shortcuts"
   };
   return names[kind] ?: kind;
@@ -1092,11 +1092,8 @@ struct AccountSpring {
 }
 
 - (void)manageCookies:(id)sender {
-  [self start:@"Passwords, payments and cookies"
-       detail:
-           @"Save to sync passwords and payment methods across your regular "
-           @"profiles. Security codes stay on this Mac. Exclude sites to keep "
-           @"their sign-ins separate on this device."];
+  [self start:@"Cookies"
+       detail:@"Exclude sites to keep their sign-ins separate on this Mac."];
   [self cookieSwitch];
   _first = [self field:@"Excluded sites, separated by commas"
            placeholder:@"example.com, example.org"
@@ -1116,11 +1113,10 @@ struct AccountSpring {
   [self start:@"Tangent Sync"
        detail:
            @"Sync all regular profiles, including spaces, bookmarks, tabs, "
-           @"90 days of history, passwords, addresses, payment methods, "
-           @"contact suggestions, search "
-           @"shortcuts, dictionary, "
-           @"site permissions "
-           @"and extension settings. Private windows stay out of sync."];
+           @"90 days of history, passwords, addresses, payment cards, IBANs, "
+           @"contact suggestions, search shortcuts, dictionary, site permissions "
+           @"and extension settings. Card security codes stay on this Mac. "
+           @"Private windows stay out of sync."];
   _first =
       [self field:@"Email address" placeholder:@"you@example.com" secure:NO];
   if (@available(macOS 14.0, *))
@@ -1237,7 +1233,7 @@ struct AccountSpring {
   _showingStatus = allow;
   if (allow) {
     TangentAccountRows* rows = [self rows];
-    [self choice:@"Passwords, payments and cookies"
+    [self choice:@"Cookies"
             icon:AccountIcon::Key
           action:@selector(manageCookies:)
               in:rows];

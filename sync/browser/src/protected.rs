@@ -1,33 +1,22 @@
 //! Private model exchange. Only the native owner of a store participates.
 //! Do not carry these values through a UI snapshot, the general JSON request
 //! interface, the Chromium "shown" table, or a diagnostics callback.
-#[cfg(test)]
-#[rustfmt::skip]
-mod histories;
 mod native;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use tangent_sync::{Choice, Cookie, Engine, Error, Jar, Key, cookies};
+use tangent_sync::{Choice, Cookie, Engine, Error, Jar, cookies};
 
 /// Per-device grants supplied by the native owner after user authorization.
 /// These apply uniformly to all regular profiles. Cookie exclusions are keyed
 /// by shared profile ID, as in the account protocol.
 #[derive(Default)]
 pub struct Grants {
-    pub passwords: bool,
-    pub payments: bool,
     pub cookies: bool,
     pub excluded_sites: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Grants {
     pub(crate) fn apply(self, choice: &mut Choice) {
-        if self.passwords {
-            choice.kinds.insert("password".into());
-        }
-        if self.payments {
-            choice.kinds.extend(["card".into(), "iban".into()]);
-        }
         if self.cookies {
             choice
                 .kinds
@@ -50,149 +39,7 @@ pub struct Profile<'a> {
     pub(crate) now: i64,
 }
 
-/// No Debug or serialization. A deletion is explicit and never inferred
-/// from a missing value in a partial read.
-pub struct Edit {
-    pub kind: Kind,
-    pub name: String,
-    pub value: Option<Value>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Card,
-    Iban,
-}
-
-fn uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-            }
-        })
-}
-
-impl Kind {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Card => "card",
-            Self::Iban => "iban",
-        }
-    }
-
-    // The payment allowlist deliberately has no CVC, virtual card, or
-    // arbitrary metadata field. Reject records with unexpected properties.
-    fn valid(self, name: &str, value: Option<&Value>) -> bool {
-        let fields: &[&str] = match self {
-            Self::Card => &["number", "holder", "month", "year", "nickname", "address"],
-            Self::Iban => &["iban", "nickname"],
-        };
-        if !uuid(name) {
-            return false;
-        }
-        let Some(v) = value else { return true };
-        let Some(map) = v.as_object() else {
-            return false;
-        };
-        if !map.iter().all(|(key, val)| {
-            fields.contains(&key.as_str())
-                && match key.as_str() {
-                    "month" => val.as_u64().is_some_and(|m| (1..=12).contains(&m)),
-                    "year" => val.as_u64().is_some_and(|y| (1000..=9999).contains(&y)),
-                    "address" => val.as_str().is_some_and(uuid),
-                    _ => val
-                        .as_str()
-                        .is_some_and(|s| s.len() <= 16384 && !s.contains('\0')),
-                }
-        }) {
-            return false;
-        }
-        match self {
-            Self::Card => v["number"].as_str().is_some_and(|s| {
-                (12..=19).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
-            }),
-            Self::Iban => v["iban"].as_str().is_some_and(|s| {
-                (15..=34).contains(&s.len())
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-            }),
-        }
-    }
-}
-
 impl Profile<'_> {
-    pub fn enabled(&self, kind: Kind) -> bool {
-        self.engine.choice().kinds.contains(kind.wire())
-    }
-
-    fn checked(&self, edit: &Edit) -> Result<Key, Error> {
-        if !self.enabled(edit.kind) || !edit.kind.valid(&edit.name, edit.value.as_ref()) {
-            return Err(Error::Broken("invalid or disabled protected record"));
-        }
-        Ok(Key::new(edit.kind.wire(), self.shared, &edit.name))
-    }
-
-    /// Use the engine's first-join rules. The owner adopts the returned
-    /// identities, including any deduplicated cards, in input order.
-    pub fn join(&mut self, records: Vec<Edit>) -> Result<Vec<String>, Error> {
-        let mut own = Vec::new();
-        for edit in records {
-            let key = self.checked(&edit)?;
-            own.push((
-                key,
-                edit.value.ok_or(Error::Broken("deletion during join"))?,
-                0,
-            ));
-        }
-        if own.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(self
-            .engine
-            .join(own, self.now)?
-            .into_iter()
-            .map(|key| key.name)
-            .collect())
-    }
-
-    /// Only call on an explicit mutation by the local owner. A remote write
-    /// must instead be confirmed by reading it back via receive().
-    pub fn changed(&mut self, edit: Edit) -> Result<(), Error> {
-        let key = self.checked(&edit)?;
-        if let Some(value) = edit.value {
-            self.engine.replace(key, value, self.now)
-        } else {
-            self.engine.delete(key, self.now)
-        }
-    }
-
-    /// Acknowledge only the exact version the owner read back. Returning
-    /// false leaves the write pending, including after process restart.
-    pub fn receive(
-        &mut self,
-        kind: Kind,
-        mut verified: impl FnMut(&str, Option<&Value>) -> bool,
-    ) -> Result<(), Error> {
-        if !self.enabled(kind) {
-            return Ok(());
-        }
-        let mut done = Vec::new();
-        for record in self.engine.arrived(&[kind.wire()], self.shared)? {
-            if record.deleted != record.value.is_none()
-                || !kind.valid(&record.key.name, record.value.as_ref())
-            {
-                continue;
-            }
-            if verified(&record.key.name, record.value.as_ref()) {
-                done.push(record);
-            }
-        }
-        self.engine.applied(&done)
-    }
-
     /// Only accept eligible first-party sets from the browser cookie owner.
     /// Never reinterpret a local clear as signing out of a site on all devices.
     pub fn site(&mut self, site: &str, event: SiteEvent<'_>) -> Result<(), Error> {
@@ -295,14 +142,8 @@ pub(crate) mod tests {
     use tangent_sync::{Device, Session, crypto::Master, wire::Bytes};
 
     pub(super) const SHARED: &str = "aa881122-3333-4444-8bbb-ff2300000001";
-    // What joining calls these, so they keep it.
-    const CARD: &str = "d39b487d-d181-0bbe-9ccf-09d19b4d6876";
-    const IBAN: &str = "05e3f5c0-d5dd-b930-7d2c-e0925f870a71";
-
-    pub(super) fn all_kinds() -> Grants {
+    pub(super) fn allow_cookies() -> Grants {
         Grants {
-            passwords: true,
-            payments: true,
             cookies: true,
             excluded_sites: BTreeMap::from([(
                 SHARED.into(),
@@ -335,95 +176,60 @@ pub(crate) mod tests {
             now: START + 2200,
         }
     }
-    fn records() -> [Edit; 2] {
-        [
-            Edit {
-                kind: Kind::Card,
-                name: CARD.into(),
-                value: Some(json!({"number":"4242424242424242","month":12,"year":2030})),
-            },
-            Edit {
-                kind: Kind::Iban,
-                name: IBAN.into(),
-                value: Some(json!({"iban":"GB82WEST12345698765432"})),
-            },
-        ]
-    }
     fn fixture() -> Cookie {
         serde_json::from_value(json!({"domain":"example.test","path":"/","name":"theme","value":"blue","secure":true,"http_only":false,"host_only":true,"same_site":"lax"})).unwrap()
     }
 
-    /// A pair of synthetic store owners for the browser + local Worker test.
+    /// A pair of synthetic cookie owners for the browser + local Worker test.
     /// A receipt requires a second exchange, as for an async platform write.
     #[derive(Default)]
     pub(crate) struct Model {
         pub(crate) sending: Option<String>,
         pub(crate) received: Option<String>,
         sent: bool,
-        pending: BTreeSet<&'static str>,
-        confirmed: BTreeSet<&'static str>,
+        pending: bool,
+        confirmed: bool,
     }
 
     impl Model {
         pub(crate) fn settled(&self) -> bool {
-            self.confirmed.len() == 3
+            self.confirmed
         }
     }
 
     impl Stores for Model {
         fn grants(&self, _: &[u8; 16]) -> Grants {
-            all_kinds()
+            allow_cookies()
         }
         fn exchange(&mut self, local: &str, p: &mut Profile<'_>) -> Result<(), Error> {
             if let Some(sending) = &self.sending {
                 if local == sending && !self.sent {
-                    for record in records() {
-                        p.changed(record)?;
-                    }
                     p.site("example.test", SiteEvent::Join(&[fixture()]))?;
                     self.sent = true;
                 }
                 return Ok(());
             }
-            let mut confirm = |kind| {
-                assert_eq!(self.received.get_or_insert_with(|| local.into()), local);
-                if self.pending.insert(kind) {
-                    return false;
-                }
-                self.confirmed.insert(kind);
-                true
-            };
-            for edit in records() {
-                p.receive(edit.kind, |name, value| {
-                    assert!(name == edit.name && value == edit.value.as_ref());
-                    confirm(edit.kind.wire())
-                })?;
-            }
             p.receive_sites(
                 |_| false,
                 |change| {
                     assert!(change.site == "example.test" && change.set == [fixture()]);
-                    confirm("cookie")
+                    assert_eq!(self.received.get_or_insert_with(|| local.into()), local);
+                    self.confirmed = self.pending;
+                    self.pending = true;
+                    self.confirmed
                 },
             )
         }
     }
 
     #[test]
-    fn only_the_authorized_fields_and_sites_participate() {
+    fn only_authorized_cookie_fields_and_sites_participate() {
         let net = Net::new(1, 2);
         net.0.borrow_mut().faults = false;
         let mut e = device(&net, Grants::default());
-        for record in records() {
-            assert!(profile(&mut e).changed(record).is_err());
-        }
-        let mut e = device(&net, all_kinds());
-        let [mut card, mut bank] = records();
-        card.value.as_mut().unwrap()["cvc"] = json!("123");
-        bank.value.as_mut().unwrap()["x-copy"] = json!("unrecognized");
-        for edit in [card, bank] {
-            assert!(profile(&mut e).changed(edit).is_err());
-        }
+        profile(&mut e).site("example.test", SiteEvent::SignedIn(&[fixture()])).unwrap();
+        assert_eq!(e.waiting().unwrap(), 0);
+        let mut e = device(&net, allow_cookies());
         let mut p = profile(&mut e);
         p.site("excluded.test", SiteEvent::SignedIn(&[fixture()]))
             .unwrap();
@@ -440,108 +246,8 @@ pub(crate) mod tests {
         assert_eq!(e.waiting().unwrap(), 0);
     }
 
-    #[test]
-    fn joining_does_not_disclose_private_records_in_local_receipts() {
-        let net = Net::new(1, 2);
-        net.0.borrow_mut().faults = false;
-        let mut engine = device(&net, all_kinds());
-        let _catalog = crate::catalog::Catalog::open(&mut engine, "test").unwrap();
-        let names = profile(&mut engine).join(records().into()).unwrap();
-        assert_eq!(names, [CARD, IBAN]);
-        sync(&net, &mut engine);
-        for record in records() {
-            let key = Key::new(record.kind.wire(), SHARED, &record.name);
-            assert!(
-                engine
-                    .get(&key)
-                    .unwrap()
-                    .is_some_and(|r| r.value == record.value)
-            );
-        }
-        let count: i64 = engine
-            .db()
-            .query_row(
-                "SELECT COUNT(*) FROM app_shown WHERE part IN ('iban','card','cookie')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn two_devices_retry_until_protected_models_confirm_the_write() {
-        let net = Net::new(1, 2);
-        net.0.borrow_mut().faults = false;
-        let mut a = device(&net, all_kinds());
-        let mut b = device(&net, all_kinds());
-        for edit in records() {
-            profile(&mut a).changed(edit).unwrap();
-        }
-        profile(&mut a)
-            .site("example.test", SiteEvent::Join(&[fixture()]))
-            .unwrap();
-        sync(&net, &mut a);
-        sync(&net, &mut b);
-        for record in records() {
-            let mut calls = 0;
-            for accept in [false, true, true] {
-                profile(&mut b)
-                    .receive(record.kind, |name, value| {
-                        assert!(name == record.name && value == record.value.as_ref());
-                        calls += 1;
-                        accept
-                    })
-                    .unwrap();
-            }
-            assert_eq!(calls, 2);
-        }
-        let mut calls = 0;
-        for accept in [false, true, true] {
-            profile(&mut b)
-                .receive_sites(
-                    |_| false,
-                    |change| {
-                        assert!(change.site == "example.test" && change.set == [fixture()]);
-                        calls += 1;
-                        accept
-                    },
-                )
-                .unwrap();
-        }
-        assert_eq!(calls, 2);
-        for record in records() {
-            profile(&mut a)
-                .changed(Edit {
-                    value: None,
-                    ..record
-                })
-                .unwrap();
-        }
-        sync(&net, &mut a);
-        sync(&net, &mut b);
-        let mut deleted = 0;
-        for record in records() {
-            profile(&mut b)
-                .receive(record.kind, |_, value| {
-                    assert!(value.is_none());
-                    deleted += 1;
-                    true
-                })
-                .unwrap();
-        }
-        assert_eq!(deleted, 2);
-    }
-
     fn owner(full: bool) -> Value {
         let mut model = json!({"sites":{},"removedCookies":{},"blocked":[]});
-        for edit in records() {
-            let kind = edit.kind.wire();
-            model[kind] = json!({"rows":{},"removed":[]});
-            if full {
-                model[kind]["rows"][edit.name] = edit.value.unwrap();
-            }
-        }
         if full {
             model["sites"]["example.test"] = json!([fixture()]);
         }
@@ -549,65 +255,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn native_store_receipts_retry_changes_and_route_chromium_iban_ids() {
-        let net = Net::new(1, 2);
-        net.0.borrow_mut().faults = false;
-        let mut a = device(&net, all_kinds());
-        let mut b = device(&net, all_kinds());
-        let full = owner(true);
-        // Each join requires another full read before the next kind can join.
-        for _ in 0..4 {
-            native::submit(full.clone(), &mut profile(&mut a)).unwrap();
-            sync(&net, &mut a);
-        }
-        sync(&net, &mut b);
-        let refresh = native::submit(json!({}), &mut profile(&mut b)).unwrap();
-        for edit in records() {
-            assert!(refresh["refresh"][edit.kind.wire()] == true);
-        }
-        for _ in 0..2 {
-            let output = native::submit(owner(false), &mut profile(&mut b)).unwrap();
-            for edit in records() {
-                assert!(output["write"][edit.kind.wire()][edit.name] == edit.value.unwrap());
-            }
-            assert!(output["cookies"]["example.test"]["set"] == json!([fixture()]));
-        }
-        let mut actual = full.clone();
-        let local = "aa881122-3333-4444-8bbb-ff2300000010";
-        actual["iban"]["rows"] = json!({local:full["iban"]["rows"][IBAN]});
-        let done = native::submit(actual.clone(), &mut profile(&mut b)).unwrap();
-        assert!(done["write"].is_null() && done["cookies"].is_null());
-        for edit in records() {
-            assert!(b.arrived(&[edit.kind.wire()], SHARED).unwrap().is_empty());
-        }
-        let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM browser_receipts WHERE length(id) <> 16 OR length(seen) <> 16 OR length(given) <> 16 OR length(name) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
-        assert_eq!(leaks, 0);
-        actual["iban"]["rows"][local]["nickname"] = json!("Home");
-        actual["card"]["rows"] = json!({});
-        native::submit(actual.clone(), &mut profile(&mut b)).unwrap();
-        assert!(
-            b.get(&Key::new("card", SHARED, CARD))
-                .unwrap()
-                .unwrap()
-                .value
-                .is_some()
-        );
-        actual["card"]["removed"] = json!([CARD]);
-        native::submit(actual, &mut profile(&mut b)).unwrap();
-        sync(&net, &mut b);
-        sync(&net, &mut a);
-        let changed = native::submit(full, &mut profile(&mut a)).unwrap();
-        assert!(changed["write"]["iban"][IBAN]["nickname"] == "Home");
-        assert!(changed["write"]["card"].get(CARD) == Some(&Value::Null));
-    }
-
-    /// Two devices have their own accounts at a site. Only what the browser says
-    /// about signing in or out moves one of them to the other's.
-    #[test]
     fn signing_in_or_out_reaches_the_other_device() {
         let net = Net::new(1, 2);
         net.0.borrow_mut().faults = false;
-        let (mut a, mut b) = (device(&net, all_kinds()), device(&net, all_kinds()));
+        let (mut a, mut b) = (device(&net, allow_cookies()), device(&net, allow_cookies()));
         let session = |value: &str| {
             json!({"domain":"example.test","path":"/","name":"session","value":value,"secure":true,"http_only":true,"host_only":true,"same_site":"lax"})
         };
@@ -666,7 +317,7 @@ pub(crate) mod tests {
     fn what_changes_right_after_it_arrived_counts() {
         let net = Net::new(1, 2);
         net.0.borrow_mut().faults = false;
-        let (mut a, mut b) = (device(&net, all_kinds()), device(&net, all_kinds()));
+        let (mut a, mut b) = (device(&net, allow_cookies()), device(&net, allow_cookies()));
         for _ in 0..4 {
             native::submit(owner(true), &mut profile(&mut a)).unwrap();
             sync(&net, &mut a);
@@ -674,26 +325,23 @@ pub(crate) mod tests {
         sync(&net, &mut b);
         native::submit(json!({}), &mut profile(&mut b)).unwrap();
         let given = native::submit(owner(false), &mut profile(&mut b)).unwrap();
-        assert!(given["write"]["card"][CARD].is_object());
         let mut renewed = fixture();
         renewed.value = "renewed".into();
         let mut here = owner(false);
         here["sites"]["example.test"] = json!([renewed]);
         here["changedSites"] = json!(["example.test"]);
-        here["card"]["removed"] = json!([CARD]);
         // As long as the browser didn't confirm that it wrote it, it's written.
         let again = native::submit(here.clone(), &mut profile(&mut b)).unwrap();
         assert_eq!(again["cookies"]["example.test"]["set"], json!([fixture()]));
         here["doneCookies"] = json!([given["cookies"]["example.test"]]);
         let left = native::submit(here, &mut profile(&mut b)).unwrap();
-        assert!(left["cookies"].is_null() && left["write"]["card"].is_null());
+        assert!(left["cookies"].is_null());
         sync(&net, &mut b);
         sync(&net, &mut a);
         let mut full = owner(true);
         full["changedSites"] = json!([]);
         let given = native::submit(full, &mut profile(&mut a)).unwrap();
         assert_eq!(given["cookies"]["example.test"]["set"], json!([renewed]));
-        assert_eq!(given["write"]["card"], json!({CARD:null}));
     }
 
     #[test]
@@ -710,7 +358,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let mut e = device(&net, grants);
-            for shared in [SHARED, CARD] {
+            for shared in [SHARED, "aa881122-3333-4444-8bbb-ff2300000002"] {
                 let mut p = Profile {
                     engine: &mut e,
                     shared,

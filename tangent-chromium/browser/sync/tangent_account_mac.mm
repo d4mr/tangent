@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -84,6 +85,7 @@
 #include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/history_recorder.h"
+#include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
@@ -283,7 +285,6 @@ struct ProfileStores {
     return models.try_emplace(Key{type, store}, type, name, report).first->second;
   }
 
-  std::unique_ptr<AccountPayments> payments;
   std::unique_ptr<AccountCookies> cookies;
 };
 
@@ -298,7 +299,6 @@ class SyncProfiles : public ProfileManagerObserver {
   void Activate(Port port,
                 NSString* cache_guid,
                 NSString* membership,
-                bool passwords,
                 base::RepeatingClosure pause,
                 tangent::StoreSync::Report report) {
     port_ = std::move(port);
@@ -306,7 +306,6 @@ class SyncProfiles : public ProfileManagerObserver {
     report_ = std::move(report);
     cache_guid_ = SysNSStringToUTF8(cache_guid);
     membership_ = SysNSStringToUTF8(membership);
-    passwords_ = passwords;
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
   }
@@ -352,7 +351,7 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   // Called only after Snapshot has admitted the entire set of profiles.
   NSDictionary* ReadStores(NSDictionary* record) {
-    if (!record[@"protected"])
+    if (![record[@"protected"][@"cookies"] boolValue])
       return nil;
     NSMutableDictionary* models = [NSMutableDictionary dictionary];
     for (auto* entry : VisibleProfiles(Manager())) {
@@ -363,22 +362,10 @@ class SyncProfiles : public ProfileManagerObserver {
         continue;
       auto& owner = stores_[path];
       NSMutableDictionary* model = [NSMutableDictionary dictionary];
-      auto* data =
-          autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
-      if (data && data->IsDataLoaded() &&
-          data->payments_data_manager().IsAutofillPaymentMethodsEnabled()) {
-        if (!owner.payments)
-          owner.payments =
-              std::make_unique<AccountPayments>(data->payments_data_manager());
-        owner.payments->Read(model);
-      } else
-        owner.payments.reset();
-      if ([record[@"protected"][@"cookies"] boolValue]) {
-        if (!owner.cookies)
-          owner.cookies =
-              std::make_unique<AccountCookies>(record[@"protected"][@"except"]);
-        owner.cookies->Read(profile, model);
-      }
+      if (!owner.cookies)
+        owner.cookies =
+            std::make_unique<AccountCookies>(record[@"protected"][@"except"]);
+      owner.cookies->Read(profile, model);
       models[SysUTF8ToNSString(path.BaseName().value())] = model;
     }
     return @{@"account" : record[@"account"], @"models" : models};
@@ -398,8 +385,6 @@ class SyncProfiles : public ProfileManagerObserver {
           syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
         continue;
       auto& owner = it->second;
-      if (owner.payments)
-        owner.payments->Apply(model, effects[id]);
       if (owner.cookies)
         owner.cookies->Apply(profile, model, effects[id]);
     }
@@ -410,8 +395,7 @@ class SyncProfiles : public ProfileManagerObserver {
     for (const auto& [path, owner] : stores_) {
       if (std::ranges::any_of(owner.models, [](const auto& entry) {
             return !entry.second.Seen();
-          }) ||
-          (owner.payments && !owner.payments->Seen()))
+          }))
         [profiles addObject:SysUTF8ToNSString(path.BaseName().value())];
     }
     return profiles;
@@ -465,10 +449,12 @@ class SyncProfiles : public ProfileManagerObserver {
     stores.policy.Add(autofill::prefs::kAutofillProfileEnabled,
                       base::BindRepeating(&SyncProfiles::Autofill,
                                           weak_factory_.GetWeakPtr(), profile));
-    if (passwords_) {
-      stores.Add(syncer::PASSWORDS, "Passwords", report_)
-          .StartPasswords(profile, *port_, cache_guid_);
-    }
+    stores.policy.Add(autofill::prefs::kAutofillCreditCardEnabled,
+                      base::BindRepeating(&SyncProfiles::Payments,
+                                          weak_factory_.GetWeakPtr(), profile));
+    stores.Add(syncer::PASSWORDS, "Passwords", report_)
+        .StartPasswords(profile, *port_, cache_guid_);
+    Payments(profile);
     Autofill(profile);
     for (auto store : {tangent::PreferenceRecorder::kPreferences,
                        tangent::PreferenceRecorder::kSecure}) {
@@ -482,6 +468,22 @@ class SyncProfiles : public ProfileManagerObserver {
     stores.Add(syncer::PREFERENCES, "History removals", report_,
                history::HistoryRecorder::kDeletionStore)
         .StartHistory(profile, port_, cache_guid_, membership_, visits);
+  }
+  void Payments(Profile* profile) {
+    auto& stores = stores_.at(profile->GetPath());
+    constexpr auto number = tangent::PaymentRecorder::kStore;
+    const ProfileStores::Key key{syncer::PREFERENCES, number};
+    if (!tangent::StoreSync::PaymentsAllowed(*profile->GetPrefs())) {
+      auto it = stores.models.find(key);
+      if (it != stores.models.end()) {
+        it->second.Disable();
+        stores.models.erase(it);
+      }
+      report_.Run();
+    } else if (!stores.models.contains(key)) {
+      stores.Add(syncer::PREFERENCES, "Payment cards and IBANs", report_, number)
+          .StartPayments(profile, port_, cache_guid_);
+    }
   }
   void Autofill(Profile* profile) {
     auto& stores = stores_.at(profile->GetPath());
@@ -533,7 +535,6 @@ class SyncProfiles : public ProfileManagerObserver {
   Port port_;
   std::string cache_guid_;
   std::string membership_;
-  bool passwords_ = false;
   base::RepeatingClosure pause_;
   tangent::StoreSync::Report report_;
   bool loading_ = false;
@@ -992,12 +993,11 @@ class AccountNetworkObserver final
     @"session" : _record[@"session"]
   };
   NSDictionary* choices = _record[@"protected"];
-  NSDictionary* owner = choices ? @{
+  NSDictionary* owner = @{
     @"account" : _record[@"account"],
-    @"cookies" : choices[@"cookies"],
-    @"except" : choices[@"except"]
-  }
-                                : nil;
+    @"cookies" : choices[@"cookies"] ?: @NO,
+    @"except" : choices[@"except"] ?: @[]
+  };
   NSUInteger generation = ++_generation;
   dispatch_async(_queue, ^{
     NSDictionary* result = ProtectedRequest(request, owner, nullptr);
@@ -1024,7 +1024,7 @@ class AccountNetworkObserver final
       self->_profiles.Activate(
           port, result[@"cacheGuid"],
           self->_record[@"historyMembership"] ?: self->_record[@"account"],
-          choices != nil, base::BindRepeating(^{
+          base::BindRepeating(^{
             [account policyChanged];
           }),
           base::BindRepeating(^{
@@ -1110,8 +1110,6 @@ class AccountNetworkObserver final
         self->_deletions = pending;
         self->_status = nil;
       }
-      if (!self->_record[@"protected"] && [message isEqual:@"Connected"])
-        message = @"Connected. Save your choices in Passwords, payments and cookies to sync those items.";
       [self updateStatus:message];
       self->_profiles.ApplyStores(owner, effects);
       Apply(facts, result, self->_profiles.Unseen());

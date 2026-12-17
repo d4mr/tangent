@@ -9,9 +9,6 @@ pub type Digest = [u8; 16];
 
 #[derive(Default)]
 pub struct Receipt {
-    /// Its ID in the account, or empty if that's the same one. The account may
-    /// already have had the same card, or Chromium gave an IBAN another one.
-    pub name: String,
     /// What it was when sync last looked.
     pub seen: Option<Digest>,
     /// What sync wrote since then. The browser may not have stored it.
@@ -39,33 +36,30 @@ impl Receipts<'_> {
     }
     pub fn get(&self, engine: &Engine, local: &str) -> Result<Option<Receipt>, Error> {
         let id = self.key(engine, &[local]);
-        let sql = "SELECT name, seen, given FROM browser_receipts WHERE id = ?";
+        let sql = "SELECT seen, given FROM browser_receipts WHERE id = ?";
         let mut find = engine.db().prepare_cached(sql)?;
         let row = find.query_row([id], |r| {
             Ok(Receipt {
-                name: r.get(0)?,
-                seen: r.get(1)?,
-                given: r.get(2)?,
+                seen: r.get(0)?,
+                given: r.get(1)?,
             })
         });
         Ok(row.optional()?)
     }
     pub fn put(&self, engine: &Engine, local: &str, receipt: &Receipt) -> Result<(), Error> {
-        let name = Some(receipt.name.as_str()).filter(|name| *name != local);
+        // Older databases require the unused name column.
         engine.db().execute(
-            "INSERT OR REPLACE INTO browser_receipts VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO browser_receipts(id, name, seen, given) VALUES (?, '', ?, ?)",
             params![
                 self.key(engine, &[local]),
-                name.unwrap_or_default(),
                 receipt.seen,
                 receipt.given
             ],
         )?;
         Ok(())
     }
-    pub fn seen(&self, engine: &Engine, local: &str, name: &str, v: &Value) -> Result<(), Error> {
+    pub fn seen(&self, engine: &Engine, local: &str, v: &Value) -> Result<(), Error> {
         let receipt = Receipt {
-            name: name.into(),
             seen: Some(self.digest(engine, local, Some(v))),
             given: None,
         };

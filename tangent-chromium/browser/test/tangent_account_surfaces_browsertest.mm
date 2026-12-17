@@ -9,6 +9,7 @@
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
+#include "base/uuid.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
@@ -20,6 +21,7 @@
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sync/base/pref_names.h"
@@ -540,25 +542,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Peer("done");
 }
 
-// Use the same private model owners as the account coordinator. They never
-// expose their data to SnapshotForTesting or the generic account RPC.
+// The account coordinator keeps cookies out of the general snapshot.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncProtectedOwnersReadBackLocalWrites) {
+                       SyncCookiesReadBackLocalWrites) {
   auto* profile = browser()->GetProfile();
   ASSERT_TRUE(profile->IsRegularProfile());
-  auto* data =
-      autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
-  ASSERT_TRUE(data);
-  ASSERT_TRUE(base::test::RunUntil([&] { return data->IsDataLoaded(); }));
-  ASSERT_TRUE(data->payments_data_manager().IsAutofillPaymentMethodsEnabled());
-  AccountPayments payments(data->payments_data_manager());
   AccountCookies cookies(@[ @"excluded.test" ]);
   EXPECT_TRUE([ParseExceptions(@"www.excluded.test, excluded.test")
       isEqual:@[ @"excluded.test" ]]);
   EXPECT_FALSE(ParseExceptions(@"https://invalid.test/path"));
   auto read = [&] {
     NSMutableDictionary* model = [NSMutableDictionary dictionary];
-    payments.Read(model);
     cookies.Read(profile, model);
     return model;
   };
@@ -572,26 +566,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     before = read();
     if (base::TimeTicks::Now() > until)
       return true;
-    return before[@"card"] && before[@"iban"] &&
-           before[@"sites"];
+    return before[@"sites"] != nil;
   }));
-  EXPECT_TRUE(before[@"card"]);
-  EXPECT_TRUE(before[@"iban"]);
   EXPECT_TRUE(before[@"sites"]);
   if (HasFailure())
     return;
-  auto* card = base::SysUTF8ToNSString(
-      base::Uuid::GenerateRandomV4().AsLowercaseString());
-  auto* iban = base::SysUTF8ToNSString(
-      base::Uuid::GenerateRandomV4().AsLowercaseString());
-  NSDictionary* payment = @{
-    @"number" : @"4242424242424242",
-    @"month" : @12,
-    @"year" : @2035,
-    @"holder" : @"Sample Person"
-  };
-  NSDictionary* bank =
-      @{@"iban" : @"GB82WEST12345698765432", @"nickname" : @"Home"};
   auto site = [](NSString* domain) {
     return @{
       @"clear" : @NO,
@@ -609,22 +588,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     };
   };
   NSDictionary* actions = @{
-    @"observed" : @{
-      @"card" : @YES,
-      @"iban" : @YES,
-      @"cookies" : @YES
-    },
-    @"write" : @{
-      @"card" : @{card : payment},
-      @"iban" : @{iban : bank}
-    },
+    @"observed" : @{@"cookies" : @YES},
     @"cookies" : @{
       @"example.test" : site(@"example.test"),
       @"excluded.test" : site(@"excluded.test"),
       @"wrong.test" : site(@"other.test")
     }
   };
-  payments.Apply(before, actions);
   cookies.Apply(profile, before, actions);
   NSDictionary* after = nil;
   until = base::TimeTicks::Now() + base::Seconds(6);
@@ -632,13 +602,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     after = read();
     if (base::TimeTicks::Now() > until)
       return true;
-    return [after[@"card"][@"rows"][card] isEqual:payment] &&
-           [[after[@"iban"][@"rows"] allValues] containsObject:bank] &&
-           [after[@"sites"][@"example.test"]
+    return [after[@"sites"][@"example.test"]
                isEqual:site(@"example.test")[@"set"]];
   }));
-  EXPECT_TRUE([after[@"card"][@"rows"][card] isEqual:payment]);
-  EXPECT_TRUE([[after[@"iban"][@"rows"] allValues] containsObject:bank]);
   EXPECT_TRUE(
       [after[@"sites"][@"example.test"] isEqual:site(@"example.test")[@"set"]]);
   EXPECT_FALSE(after[@"sites"][@"excluded.test"]);
@@ -1001,6 +967,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
   prefs.RemoveManagedPref(name);
   EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
+
+  const char* cards = autofill::prefs::kAutofillCreditCardEnabled;
+  prefs.registry()->RegisterBooleanPref(cards, true);
+  prefs.SetBoolean(cards, false);
+  EXPECT_TRUE(StoreSync::PaymentsAllowed(prefs));
+  prefs.SetManagedPref(cards, base::Value(false));
+  EXPECT_FALSE(StoreSync::PaymentsAllowed(prefs));
+  EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
+  prefs.RemoveManagedPref(cards);
+  EXPECT_TRUE(StoreSync::PaymentsAllowed(prefs));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

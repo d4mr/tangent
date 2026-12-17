@@ -11,6 +11,7 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
@@ -26,6 +27,7 @@
 #include "components/translate/core/browser/translate_prefs.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "tangent/browser/sync/history_recorder.h"
+#include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
 
 namespace tangent {
@@ -63,6 +65,22 @@ class StoreQueue {
   base::WeakPtrFactory<StoreQueue> weak_{this};
 };
 
+using WebService = scoped_refptr<autofill::AutofillWebDataService>;
+
+WebService PaymentService(Profile* profile) {
+  auto service = WebDataServiceFactory::GetAutofillWebDataForProfile(
+      profile, ServiceAccessType::IMPLICIT_ACCESS);
+  if (service) {
+    service->GetAutofillBackend(base::BindOnce(
+        [](WebService service, autofill::AutofillWebDataBackend* backend) {
+          if (backend && !PaymentRecorder::From(*service))
+            PaymentRecorder::Create(*service, *backend);
+        },
+        service));
+  }
+  return service;
+}
+
 constexpr char kRecorders = 0;
 using Store = PreferenceRecorder::Store;
 
@@ -72,14 +90,16 @@ class Recorders final : public base::SupportsUserData::Data {
     return static_cast<Recorders*>(profile->GetUserData(&kRecorders));
   }
 
-  Recorders(PrefService& prefs,
-            HostContentSettingsMap& permissions,
-            ChromeZoomLevelPrefs& defaults,
-            content::HostZoomMap& zoom)
-      : prefs_(prefs), translate_(&prefs) {
-    for (auto store : {Store::kPreferences, Store::kSecure}) {
-      preferences_.try_emplace(store, store, prefs, permissions, defaults, zoom,
-                               translate_);
+  explicit Recorders(Profile& profile)
+      : prefs_(*profile.GetPrefs()), translate_(profile.GetPrefs()) {
+    auto* permissions = HostContentSettingsMapFactory::GetForProfile(&profile);
+    auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(&profile);
+    auto* defaults = profile.GetZoomLevelPrefs();
+    if (permissions && zoom && defaults) {
+      for (auto store : {Store::kPreferences, Store::kSecure}) {
+        preferences_.try_emplace(store, store, prefs_.get(), *permissions,
+                                 *defaults, *zoom, translate_);
+      }
     }
   }
 
@@ -90,7 +110,10 @@ class Recorders final : public base::SupportsUserData::Data {
   // A profile that was unloaded at sign-out does this before its next join.
   syncer::DataTypeLocalChangeProcessor* Prepare(Store store,
                                                const std::string& membership) {
-    auto* processor = preferences_.at(store).change_processor();
+    auto found = preferences_.find(store);
+    if (found == preferences_.end())
+      return nullptr;
+    auto* processor = found->second.change_processor();
     const char* path = PreferenceRecorder::MetadataPath(store);
     const auto* previous = prefs_->GetDict(path).FindString("membership");
     if (!previous || *previous != membership) {
@@ -120,13 +143,12 @@ void StoreSync::Initialize(Profile* profile) {
   if (!profile->IsRegularProfile() || profile->IsOffTheRecord() ||
       profile->GetPrefs()->ReadOnly())
     return;
-  auto* permissions = HostContentSettingsMapFactory::GetForProfile(profile);
-  auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(profile);
-  auto* defaults = profile->GetZoomLevelPrefs();
-  if (permissions && zoom && defaults) {
-    profile->SetUserData(&kRecorders, std::make_unique<Recorders>(
-        *profile->GetPrefs(), *permissions, *defaults, *zoom));
-  }
+  // A previously joined database must record offline edits from the first
+  // local write, including while the account is still opening. Managed
+  // payment policy applies before the first window opens.
+  if (PaymentsAllowed(*profile->GetPrefs()))
+    PaymentService(profile);
+  profile->SetUserData(&kRecorders, std::make_unique<Recorders>(*profile));
 }
 
 void StoreSync::Shutdown(Profile* profile) {
@@ -204,6 +226,31 @@ void StoreSync::StartPasswords(Profile* profile,
         passwords_->CreateSyncControllerDelegate());
 }
 
+bool StoreSync::PaymentsAllowed(const PrefService& prefs) {
+  return !autofill::prefs::IsAutofillCreditCardManaged(&prefs) ||
+         autofill::prefs::IsAutofillPaymentMethodsEnabled(&prefs);
+}
+
+void StoreSync::StartPayments(Profile* profile,
+                              std::shared_ptr<SyncPort> port,
+                              const std::string& cache_guid) {
+  CHECK_EQ(type_, syncer::PREFERENCES);
+  auto* recorders = Recorders::Get(profile);
+  if (!recorders)
+    return Finish(Result::kFailed);
+  recorders->queue(PaymentRecorder::kStore).Run(base::BindOnce(
+      [](base::WeakPtr<StoreSync> owner, Profile* profile,
+         std::shared_ptr<SyncPort> port, const std::string& cache_guid,
+         base::ScopedClosureRunner stopped) {
+        if (owner) {
+          owner->ConnectWebData(profile, *port, cache_guid,
+                                PaymentService(profile), PaymentRecorder::kStore,
+                                std::move(stopped));
+        }
+      },
+      weak_.GetWeakPtr(), profile, port, cache_guid));
+}
+
 bool StoreSync::AutofillAllowed(const PrefService& prefs) {
   return !autofill::prefs::IsAutofillProfileManaged(&prefs) ||
          autofill::prefs::IsAutofillProfileEnabled(&prefs);
@@ -215,17 +262,31 @@ void StoreSync::StartWebData(
     const std::string& cache_guid,
     scoped_refptr<autofill::AutofillWebDataService> service) {
   CHECK(type_ == syncer::AUTOFILL || type_ == syncer::AUTOFILL_PROFILE);
+  ConnectWebData(profile, port, cache_guid, std::move(service), 0, {});
+}
+
+void StoreSync::ConnectWebData(Profile* profile,
+                               const SyncPort& port,
+                               const std::string& cache_guid,
+                               WebService service,
+                               uint32_t store,
+                               base::ScopedClosureRunner stopped) {
   if (!service) {
     return Finish(Result::kFailed);
   }
   auto provider = base::BindRepeating(
       [](scoped_refptr<autofill::AutofillWebDataService> service,
          syncer::DataType type, base::RepeatingClosure failed) {
-        auto* bridge = type == syncer::AUTOFILL
-                           ? autofill::AutocompleteSyncBridge::FromWebDataService(
-                                 service.get())
-                           : autofill::AutofillProfileSyncBridge::FromWebDataService(
-                                 service.get());
+        syncer::DataTypeSyncBridge* bridge = nullptr;
+        if (type == syncer::PREFERENCES) {
+          bridge = PaymentRecorder::From(*service);
+        } else if (type == syncer::AUTOFILL) {
+          bridge = autofill::AutocompleteSyncBridge::FromWebDataService(
+              service.get());
+        } else {
+          bridge = autofill::AutofillProfileSyncBridge::FromWebDataService(
+              service.get());
+        }
         base::WeakPtr<syncer::DataTypeControllerDelegate> delegate;
         if (bridge) {
           delegate = bridge->change_processor()->GetControllerDelegate();
@@ -242,7 +303,8 @@ void StoreSync::StartWebData(
     return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
         service->GetDBTaskRunner(), provider);
   };
-  Start(profile, port, cache_guid, delegate(), delegate());
+  Start(profile, port, cache_guid, delegate(), delegate(), store, {},
+        std::move(stopped));
 }
 
 namespace {

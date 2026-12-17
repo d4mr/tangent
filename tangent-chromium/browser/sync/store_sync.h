@@ -46,6 +46,10 @@ class StoreSync {
   void StartPasswords(Profile* profile,
                       const SyncPort& port,
                       const std::string& cache_guid);
+  static bool PaymentsAllowed(const PrefService& prefs);
+  void StartPayments(Profile* profile,
+                     std::shared_ptr<SyncPort> port,
+                     const std::string& cache_guid);
   static bool AutofillAllowed(const PrefService& prefs);
   void StartWebData(Profile* profile,
                     const SyncPort& port,
@@ -68,6 +72,12 @@ class StoreSync {
   std::optional<Result> result() const { return result_; }
 
  private:
+  void ConnectWebData(Profile* profile,
+                      const SyncPort& port,
+                      const std::string& cache_guid,
+                      scoped_refptr<autofill::AutofillWebDataService> service,
+                      uint32_t store,
+                      base::ScopedClosureRunner stopped);
   void Start(Profile* profile,
              const SyncPort& port,
              const std::string& cache_guid,

@@ -1,6 +1,6 @@
 [
   {
-    "height" : 506,
+    "height" : 523,
     "name" : "email",
     "parts" : [
       {
@@ -40,7 +40,7 @@
           28,
           140,
           384,
-          85
+          102
         ],
         "ink" : [
           1499163903,
@@ -53,12 +53,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync."
+        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment cards, IBANs, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Card security codes stay on this Mac. Private windows stay out of sync."
       },
       {
         "at" : [
           28,
-          246,
+          263,
           384,
           16
         ],
@@ -78,7 +78,7 @@
       {
         "at" : [
           30,
-          269,
+          286,
           384,
           42
         ],
@@ -92,7 +92,7 @@
       {
         "at" : [
           30,
-          323,
+          340,
           384,
           24
         ],
@@ -104,7 +104,7 @@
       {
         "at" : [
           28,
-          357,
+          374,
           384,
           32
         ],
@@ -145,7 +145,7 @@
         "art" : 2,
         "at" : [
           26,
-          403,
+          420,
           392,
           52
         ],
@@ -157,7 +157,7 @@
         "art" : 8,
         "at" : [
           30,
-          459,
+          476,
           384,
           30
         ],
@@ -169,7 +169,7 @@
     "title" : "Tangent Sync"
   },
   {
-    "height" : 506,
+    "height" : 523,
     "name" : "hover",
     "parts" : [
       {
@@ -209,7 +209,7 @@
           28,
           140,
           384,
-          85
+          102
         ],
         "ink" : [
           1499163903,
@@ -222,12 +222,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync."
+        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment cards, IBANs, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Card security codes stay on this Mac. Private windows stay out of sync."
       },
       {
         "at" : [
           28,
-          246,
+          263,
           384,
           16
         ],
@@ -247,7 +247,7 @@
       {
         "at" : [
           30,
-          269,
+          286,
           384,
           42
         ],
@@ -261,7 +261,7 @@
       {
         "at" : [
           30,
-          323,
+          340,
           384,
           24
         ],
@@ -273,7 +273,7 @@
       {
         "at" : [
           28,
-          357,
+          374,
           384,
           32
         ],
@@ -314,7 +314,7 @@
         "art" : 2,
         "at" : [
           26,
-          403,
+          420,
           392,
           52
         ],
@@ -326,7 +326,7 @@
         "art" : 8,
         "at" : [
           30,
-          459,
+          476,
           384,
           30
         ],
@@ -338,7 +338,7 @@
     "title" : "Tangent Sync"
   },
   {
-    "height" : 506,
+    "height" : 523,
     "name" : "pressed",
     "parts" : [
       {
@@ -378,7 +378,7 @@
           28,
           140,
           384,
-          85
+          102
         ],
         "ink" : [
           1499163903,
@@ -391,12 +391,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync."
+        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment cards, IBANs, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Card security codes stay on this Mac. Private windows stay out of sync."
       },
       {
         "at" : [
           28,
-          246,
+          263,
           384,
           16
         ],
@@ -416,7 +416,7 @@
       {
         "at" : [
           30,
-          269,
+          286,
           384,
           42
         ],
@@ -430,7 +430,7 @@
       {
         "at" : [
           30,
-          323,
+          340,
           384,
           24
         ],
@@ -442,7 +442,7 @@
       {
         "at" : [
           28,
-          357,
+          374,
           384,
           32
         ],
@@ -483,7 +483,7 @@
         "art" : 2,
         "at" : [
           26,
-          403,
+          420,
           392,
           52
         ],
@@ -495,7 +495,7 @@
         "art" : 8,
         "at" : [
           30,
-          459,
+          476,
           384,
           30
         ],
@@ -507,7 +507,7 @@
     "title" : "Tangent Sync"
   },
   {
-    "height" : 528,
+    "height" : 545,
     "name" : "invalid",
     "parts" : [
       {
@@ -547,7 +547,7 @@
           28,
           140,
           384,
-          85
+          102
         ],
         "ink" : [
           1499163903,
@@ -560,12 +560,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync."
+        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment cards, IBANs, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Card security codes stay on this Mac. Private windows stay out of sync."
       },
       {
         "at" : [
           28,
-          246,
+          263,
           384,
           16
         ],
@@ -585,7 +585,7 @@
       {
         "at" : [
           30,
-          269,
+          286,
           384,
           42
         ],
@@ -599,7 +599,7 @@
       {
         "at" : [
           30,
-          345,
+          362,
           384,
           24
         ],
@@ -611,7 +611,7 @@
       {
         "at" : [
           28,
-          379,
+          396,
           384,
           32
         ],
@@ -651,7 +651,7 @@
       {
         "at" : [
           28,
-          318,
+          335,
           384,
           15
         ],
@@ -672,7 +672,7 @@
         "art" : 2,
         "at" : [
           26,
-          425,
+          442,
           392,
           52
         ],
@@ -684,7 +684,7 @@
         "art" : 8,
         "at" : [
           30,
-          481,
+          498,
           384,
           30
         ],
@@ -2562,7 +2562,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -2880,7 +2880,7 @@
     "title" : "Delete on all devices?"
   },
   {
-    "height" : 447,
+    "height" : 367,
     "name" : "choices",
     "parts" : [
       {
@@ -2900,7 +2900,7 @@
           28,
           104,
           384,
-          58
+          29
         ],
         "ink" : [
           216,
@@ -2913,14 +2913,14 @@
         "right" : false,
         "size" : 25,
         "weight" : 600,
-        "words" : "Passwords, payments and cookies"
+        "words" : "Cookies"
       },
       {
         "at" : [
           28,
-          169,
+          140,
           384,
-          68
+          17
         ],
         "ink" : [
           1499163903,
@@ -2933,12 +2933,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Save to sync passwords and payment methods across your regular profiles. Security codes stay on this Mac. Exclude sites to keep their sign-ins separate on this device."
+        "words" : "Exclude sites to keep their sign-ins separate on this Mac."
       },
       {
         "at" : [
           30,
-          258,
+          178,
           384,
           24
         ],
@@ -2950,7 +2950,7 @@
       {
         "at" : [
           28,
-          292,
+          212,
           384,
           16
         ],
@@ -2970,7 +2970,7 @@
       {
         "at" : [
           30,
-          315,
+          235,
           384,
           42
         ],
@@ -3005,7 +3005,7 @@
         "art" : 2,
         "at" : [
           26,
-          371,
+          291,
           392,
           52
         ],
@@ -3014,7 +3014,7 @@
         "words" : "Save"
       }
     ],
-    "title" : "Passwords, payments and cookies"
+    "title" : "Cookies"
   },
   {
     "height" : 430,
@@ -8375,7 +8375,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -8548,7 +8548,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -8721,7 +8721,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -8894,7 +8894,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -9067,7 +9067,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -9240,7 +9240,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -9413,7 +9413,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -9586,7 +9586,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -10941,7 +10941,7 @@
             "kind" : "row",
             "leads_on" : true,
             "leaves" : false,
-            "words" : "Passwords, payments and cookies"
+            "words" : "Cookies"
           },
           {
             "at" : [
@@ -11108,7 +11108,7 @@
     "title" : "Tangent Sync"
   },
   {
-    "height" : 490,
+    "height" : 507,
     "name" : "lab",
     "parts" : [
       {
@@ -11148,7 +11148,7 @@
           28,
           140,
           384,
-          85
+          102
         ],
         "ink" : [
           1499163903,
@@ -11161,12 +11161,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment methods, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Private windows stay out of sync."
+        "words" : "Sync all regular profiles, including spaces, bookmarks, tabs, 90 days of history, passwords, addresses, payment cards, IBANs, contact suggestions, search shortcuts, dictionary, site permissions and extension settings. Card security codes stay on this Mac. Private windows stay out of sync."
       },
       {
         "at" : [
           28,
-          246,
+          263,
           384,
           16
         ],
@@ -11186,7 +11186,7 @@
       {
         "at" : [
           30,
-          269,
+          286,
           384,
           42
         ],
@@ -11200,7 +11200,7 @@
       {
         "at" : [
           30,
-          323,
+          340,
           384,
           24
         ],
@@ -11212,7 +11212,7 @@
       {
         "at" : [
           28,
-          357,
+          374,
           384,
           16
         ],
@@ -11253,7 +11253,7 @@
         "art" : 2,
         "at" : [
           26,
-          387,
+          404,
           392,
           52
         ],
@@ -11265,7 +11265,7 @@
         "art" : 8,
         "at" : [
           30,
-          443,
+          460,
           384,
           30
         ],
