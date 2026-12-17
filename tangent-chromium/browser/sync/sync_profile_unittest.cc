@@ -727,6 +727,7 @@ TEST_F(ProfileSync, OppositeDeletionsCreateAFreshProfile) {
   Erase(LocalId("Home"));
   Sync();
   Switch();
+  created = 0;
   Erase(kTwo);
   Sync();
   tasks.RunUntilIdle();
