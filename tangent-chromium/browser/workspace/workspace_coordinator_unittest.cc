@@ -926,6 +926,11 @@ public:
                                   copied_nodes};
   }
 
+  bool save_copy = true;
+  void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt&,
+                           base::OnceCallback<void(bool)> done) override {
+    std::move(done).Run(save_copy);
+  }
   bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) override {
     calls.push_back("undo_space_folder_copy");
     space_folders.erase({receipt.target_profile_key, receipt.space_id});
@@ -4132,7 +4137,7 @@ TEST_F(WorkspaceCoordinatorRebindMoveTest,
 
   EXPECT_EQ(result.status, Status::kHostPreparationFailed);
   EXPECT_FALSE(result.profile_binding_committed);
-  EXPECT_EQ(std::ranges::count(favorites.calls, "copy_space_folder"), 0);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);
   ExpectSpaceStayedOnProfile1();
   ExpectValid();
 }
@@ -4143,6 +4148,16 @@ TEST_F(WorkspaceCoordinatorRebindMoveTest,
 
   const RebindSpaceProfileResult result = RebindToProfile2();
 
+  EXPECT_EQ(result.status, Status::kPersistenceFailed);
+  EXPECT_FALSE(result.profile_binding_committed);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest, FailedBookmarkWriteRollsBack) {
+  favorites.save_copy = false;
+  const auto result = RebindToProfile2();
   EXPECT_EQ(result.status, Status::kPersistenceFailed);
   EXPECT_FALSE(result.profile_binding_committed);
   EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);

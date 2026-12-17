@@ -292,6 +292,10 @@ class TangentSavedTabBridge final
       const base::Uuid& space_id,
       const workspace::WorkspaceState& state) const;
 
+  // Fail the move if either model changes while the copy reaches disk.
+  void SaveSpaceCopy(TangentSavedTabBridge& target,
+                     base::OnceCallback<void(bool)> done);
+
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. The row lands in front of `before` (another favorite), or
   // last. No-op success when the row is already there; false when the row
@@ -715,6 +719,7 @@ class TangentSavedTabBridge final
   // workspace receipt. They share one observer barrier: the projection is
   // withheld while any is pending.
   size_t pending_external_transactions_ = 0;
+  base::WeakPtrFactory<TangentSavedTabBridge> unchanged_{this};
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 

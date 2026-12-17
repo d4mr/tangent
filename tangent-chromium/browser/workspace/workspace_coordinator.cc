@@ -1652,8 +1652,8 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   // lifetime"). Its tabs and saved folder are copied into the new profile
   // before anything durable changes, so every failure until the catalog
   // commit leaves the old binding, host and folder intact. Abandoning the
-  // candidate drops the new copies. The preflight answers in this task,
-  // which makes the old folder's removal after the commit infallible.
+  // candidate drops the new copies. The save receipt invalidates
+  // the copy if either bookmark model changes while the write is in flight.
   if (request.move_saved_folder &&
       !favorite_backend_->CanMoveSpaceFolder(request.space_id,
                                              request.old_profile_key,
@@ -1663,21 +1663,6 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     failed.status = Status::kPersistenceFailed;
     FinishRebind(generation, std::move(failed));
     return;
-  }
-  if (request.old_host) {
-    const std::optional<RebindTabCarryReceipt> carried =
-        host_backend_->CarryTabsForRebind(*request.old_host,
-                                          prepared.host->handle);
-    if (!carried || carried->source_host != *request.old_host ||
-        carried->target_host != prepared.host->handle ||
-        carried->carried_tabs != carried->source_tabs ||
-        carried->carried_splits != carried->source_splits) {
-      host_backend_->RetireHost(prepared.host->handle);
-      RebindSpaceProfileResult failed;
-      failed.status = Status::kHostPreparationFailed;
-      FinishRebind(generation, std::move(failed));
-      return;
-    }
   }
   std::optional<SpaceFolderCopyReceipt> folder_copy;
   if (request.move_saved_folder) {
@@ -1700,6 +1685,30 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       return;
     }
   }
+  if (!folder_copy)
+    return OnRebindCopySaved(generation, std::move(prepared), {}, true);
+  favorite_backend_->SaveSpaceFolderCopy(
+      *folder_copy, base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             uint64_t generation, HostPreparationResult prepared,
+             SpaceFolderCopyReceipt receipt, bool saved) {
+            if (coordinator)
+              coordinator->Enqueue(base::BindOnce(
+                  &WorkspaceCoordinator::OnRebindCopySaved, coordinator,
+                  generation, std::move(prepared), std::move(receipt), saved));
+          },
+          weak_factory_.GetWeakPtr(), generation, std::move(prepared),
+          *folder_copy));
+}
+
+void WorkspaceCoordinator::OnRebindCopySaved(
+    uint64_t generation, HostPreparationResult prepared,
+    std::optional<SpaceFolderCopyReceipt> folder_copy, bool saved) {
+  if (!pending_rebind_ || pending_rebind_->generation != generation) {
+    host_backend_->RetireHost(prepared.host->handle);
+    return;
+  }
+  PendingRebind& request = *pending_rebind_;
   // Every exit below that keeps the old binding abandons the candidate.
   auto abandon_candidate = [&] {
     if (folder_copy && !favorite_backend_->UndoSpaceFolderCopy(*folder_copy)) {
@@ -1712,6 +1721,30 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     host_backend_->RetireHost(prepared.host->handle);
   };
 
+  if (!saved) {
+    abandon_candidate();
+    RebindSpaceProfileResult failed;
+    failed.status = Status::kPersistenceFailed;
+    FinishRebind(generation, std::move(failed));
+    return;
+  }
+  // Carry the current tabs only after the asynchronous write. An edit made
+  // during it must never be retired with a stale copy of the old host.
+  if (request.old_host) {
+    const std::optional<RebindTabCarryReceipt> carried =
+        host_backend_->CarryTabsForRebind(*request.old_host,
+                                          prepared.host->handle);
+    if (!carried || carried->source_host != *request.old_host ||
+        carried->target_host != prepared.host->handle ||
+        carried->carried_tabs != carried->source_tabs ||
+        carried->carried_splits != carried->source_splits) {
+      abandon_candidate();
+      RebindSpaceProfileResult failed;
+      failed.status = Status::kHostPreparationFailed;
+      FinishRebind(generation, std::move(failed));
+      return;
+    }
+  }
   std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
       ParkPeekOverlays(request.affected_viewports);
   if (!parked) {
@@ -1867,9 +1900,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       QuarantineHostUntilVerified(*request.old_host, unverified);
     }
   }
-  // Preflighted above in this same task, so this cannot fail; if it ever
-  // did, the old folder sits in a profile the space no longer binds: inert
-  // data, never a second authority.
+  // The destination file and the catalog binding are both durable.
   if (request.move_saved_folder &&
       !favorite_backend_->RemoveSpaceFolder(request.space_id,
                                             request.old_profile_key)) {

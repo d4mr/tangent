@@ -1368,13 +1368,24 @@ class MoveDevice : public SpaceRecorder::Host {
     auto copy = from.CopySpaceFolderTo(to, uuid, *state);
     ASSERT_TRUE(copy);
     ASSERT_EQ(copy->copied_nodes, copy->source_nodes);
-    ASSERT_TRUE(Commit(std::move(next), {Edit::kRebind, SpaceId(id), request}));
-    ASSERT_TRUE(from.RemoveSpaceFolder(uuid));
-    std::move(done).Run(true);
+    from.SaveSpaceCopy(to, base::BindLambdaForTesting(
+        [this, &from, &to, uuid, id, request, next = std::move(next),
+         hold = std::move(hold), done = std::move(done)](bool saved) mutable {
+          if (!saved) {
+            EXPECT_TRUE(to.RemoveSpaceFolder(uuid));
+            return std::move(done).Run(false);
+          }
+          EXPECT_TRUE(Commit(std::move(next),
+                             {Edit::kRebind, SpaceId(id), request}));
+          EXPECT_TRUE(from.RemoveSpaceFolder(uuid));
+          std::move(done).Run(true);
+        }));
   }
 
   void Move(const char* profile) {
-    Rebind(kSpace, profile, 0, base::BindOnce([](bool ok) { EXPECT_TRUE(ok); }));
+    base::test::TestFuture<bool> moved;
+    Rebind(kSpace, profile, 0, moved.GetCallback());
+    ASSERT_TRUE(moved.Get());
   }
 
   bool Settled() {
@@ -1397,6 +1408,24 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   std::unique_ptr<SyncConnection> catalog;
 };
+
+TEST_F(Bookmarks, EditDuringDestinationWriteKeepsSource) {
+  MoveDevice a(File("offline"), account.get());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  const auto book = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                            u"Book")->uuid();
+  base::test::TestFuture<bool> moved;
+  a.Rebind(kSpace, kSecond, 0, moved.GetCallback());
+  ASSERT_FALSE(moved.IsReady());
+  const auto added = a.home.model->AddFolder(a.home.space(), 1, u"New")->uuid();
+  EXPECT_FALSE(moved.Get());
+  EXPECT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(), kProfile);
+  EXPECT_TRUE(a.home.Find(book));
+  EXPECT_TRUE(a.home.Find(added));
+  EXPECT_FALSE(a.work.space());
+}
 
 TEST_F(Bookmarks, BookmarkMoveWithoutSyncSurvivesSourceWrite) {
   MoveDevice a(File("offline"), account.get());

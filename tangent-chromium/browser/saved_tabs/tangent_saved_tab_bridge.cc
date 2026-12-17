@@ -19,10 +19,12 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/browser/bookmark_storage.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -624,6 +626,21 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
                    FROM_HERE);
   }
   return LookupSpaceFolder(space_id).state == LookupState::kAbsent;
+}
+
+void TangentSavedTabBridge::SaveSpaceCopy(TangentSavedTabBridge& target,
+                                          base::OnceCallback<void(bool)> done) {
+  if (!ready() || !target.ready())
+    return std::move(done).Run(false);
+  bookmarks::BookmarkStorage::SaveLocal(
+      *target.model_, base::BindPostTaskToCurrentDefault(base::BindOnce(
+          [](base::WeakPtr<TangentSavedTabBridge> from,
+             base::WeakPtr<TangentSavedTabBridge> to,
+             base::OnceCallback<void(bool)> done, bool saved) {
+            std::move(done).Run(saved && from && to);
+          },
+          unchanged_.GetWeakPtr(), target.unchanged_.GetWeakPtr(),
+          std::move(done))));
 }
 
 bool TangentSavedTabBridge::CanCopySpaceFolderTo(
@@ -1985,6 +2002,7 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
 }
 
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
+  unchanged_.InvalidateWeakPtrs();
   // Every external move/removal completion is posted through this factory.
   // Retiring suppression depth while leaving those weak receipts live lets a
   // teardown-racing completion drain an already-retired barrier and CHECK.
@@ -2895,6 +2913,7 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
 }
 
 void TangentSavedTabBridge::BeginExternalTransaction() {
+  unchanged_.InvalidateWeakPtrs();
   if (pending_external_transactions_++ == 0) {
     BeginProjectionSuppression();
   }
@@ -2925,6 +2944,7 @@ void TangentSavedTabBridge::EndProjectionSuppression() {
 }
 
 void TangentSavedTabBridge::NotifyChanged() {
+  unchanged_.InvalidateWeakPtrs();
   if (!ready()) {
     return;
   }

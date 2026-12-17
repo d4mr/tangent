@@ -346,9 +346,8 @@ public:
   virtual bool RemoveSpaceFolder(const SpaceId &space_id,
                                  const ProfileKey &profile_key) = 0;
   // Profile rebind moves the space's saved folder. The preflight answers in
-  // the same task as the copy and the later source removal: both bridges are
-  // Ready, the source folder is absent or unique, and the target profile has
-  // no folder for the space and no node with any of the source's UUIDs.
+  // the same task as the copy. Saving it must verify the destination write
+  // and that neither bridge changed in the meantime.
   virtual bool CanMoveSpaceFolder(const SpaceId &space_id,
                                   const ProfileKey &source_profile_key,
                                   const ProfileKey &target_profile_key) = 0;
@@ -356,6 +355,8 @@ public:
   CopySpaceFolderToProfile(const SpaceId &space_id,
                            const ProfileKey &source_profile_key,
                            const ProfileKey &target_profile_key) = 0;
+  virtual void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt& receipt,
+                                   base::OnceCallback<void(bool)> done) = 0;
   // Removes the copy from the target profile; the source is untouched.
   virtual bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) = 0;
 };
@@ -1298,6 +1299,9 @@ private:
   void LoadRebindTargetProfile(uint64_t generation);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
   void OnRebindHostPrepared(uint64_t generation, HostPreparationResult result);
+  void OnRebindCopySaved(uint64_t generation, HostPreparationResult prepared,
+                         std::optional<SpaceFolderCopyReceipt> folder_copy,
+                         bool saved);
   void FinishRebind(uint64_t generation, RebindSpaceProfileResult result);
   void ReduceRenameSpace(SpaceId space_id, std::string name,
                          StatusCallback callback);
