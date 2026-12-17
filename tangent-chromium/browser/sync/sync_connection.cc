@@ -228,12 +228,18 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     phase_ = Phase::kCommitting;
     return Send(Request::kCommit, 0, batch);
   }
-  if (more) {
-    return Fetch();
-  }
   if (!changes.empty()) {
     active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
                                                {});
+  }
+  if (more) {
+    // Nothing new was ready. The processor will nudge when it can make
+    // progress. A nudge may already have arrived during this fetch.
+    phase_ = Phase::kIdle;
+    if (nudged_) {
+      Fetch();
+    }
+    return;
   }
   phase_ = Phase::kUpdating;
   Send(Request::kUpdates);
