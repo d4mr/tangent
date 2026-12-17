@@ -3,6 +3,7 @@
 #include "tangent/browser/sync/sync_connection.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 
 #include "base/functional/bind.h"
@@ -18,10 +19,26 @@ namespace {
 class QueueProxy final : public syncer::CommitQueue {
  public:
   explicit QueueProxy(base::RepeatingClosure nudge)
-      : nudge_(base::BindPostTaskToCurrentDefault(std::move(nudge))) {}
-  void NudgeForCommit() override { nudge_.Run(); }
+      : nudge_(base::BindPostTaskToCurrentDefault(base::BindRepeating(
+            [](std::shared_ptr<std::atomic_bool> posted,
+               base::RepeatingClosure notify) {
+              posted->store(false);
+              notify.Run();
+            },
+            posted_, std::move(nudge)))) {}
+
+  // Cold bookmarks can finish thousands of favicon reads in one turn.
+  // One outstanding notification covers them all. Clear it on the receiving
+  // sequence before fetching, so an edit during the fetch still wakes it.
+  void NudgeForCommit() override {
+    if (!posted_->exchange(true)) {
+      nudge_.Run();
+    }
+  }
 
  private:
+  const std::shared_ptr<std::atomic_bool> posted_ =
+      std::make_shared<std::atomic_bool>(false);
   base::RepeatingClosure nudge_;
 };
 
