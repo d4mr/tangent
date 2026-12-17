@@ -661,6 +661,27 @@ fn first_sync_after_sign_out_does_not_restore_the_join() {
     delayed_use(1, 10, true).unwrap();
 }
 
+#[test]
+fn each_marker_follows_the_known_markers_even_when_the_clock_goes_back() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut mac = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
+    let now = net.0.borrow().now;
+    mac.sync(&net, &|| now).unwrap();
+    let token = cookie("session", 1, 0);
+    let marker = |mac: &Engine, kind| mac.list(kind, "p").unwrap()[0].time;
+    event(&mut mac, Cause::Inserted, &token, now);
+    Jar::new(&mut mac, "p").settle(SITE, now + HOUR).unwrap();
+    Jar::new(&mut mac, "p").record(SITE, Event::Used, now + 1).unwrap();
+    let signed = marker(&mac, "sign-in");
+    assert!(signed > marker(&mac, "sign-in-joined"));
+    event(&mut mac, Cause::ExpiredOverwrite, &token, now + 2);
+    assert!(marker(&mac, "sign-in-ended") > signed);
+    sign_in(&mut mac, &[token], now + 3);
+    assert!(marker(&mac, "sign-in") > marker(&mac, "sign-in-ended"));
+}
+
 // C finished the initial read before A signed in and then went offline.
 // Its independent join is later than A's sign-in, earlier than A's sign-out.
 #[test]
@@ -951,7 +972,8 @@ fn use_and_http_only_cookie_match_in_either_order_across_quit() {
 #[test]
 fn random_listener_histories() {
     let runs = std::env::var("RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
-    for seed in 0..runs {
+    let start = std::env::var("START_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    for seed in start..start + runs {
         let mut dice = Dice(seed);
         if Dice(seed).chance(20.) { random_barrier(seed).unwrap_or_else(|why| panic!("seed {seed}: {why}")); }
         let (net, mut a, mut b, all) = pair();
