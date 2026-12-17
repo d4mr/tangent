@@ -14,6 +14,7 @@
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/common/credit_card_number_validation.h"
+#include "components/sync/model/data_batch.h"
 #include "components/webdata/common/web_database.h"
 #include "crypto/hash.h"
 #include "sql/database.h"
@@ -704,6 +705,29 @@ INSTANTIATE_TEST_SUITE_P(Recovery,
                          testing::Combine(testing::Values(Method::kCard,
                                                           Method::kIban),
                                           testing::Bool()));
+
+TEST_F(Payments, DiagnosticsDoNotExposeLocalPayments) {
+  store->service->AddCreditCard(Card());
+  store->service->AddLocalIban(Bank(kBankGuid));
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  ASSERT_EQ(rows->ibans.size(), 1u);
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend*) {
+        syncer::DataTypeSyncBridge* bridge =
+            PaymentRecorder::From(*store->service);
+        ASSERT_TRUE(bridge);
+        auto data = bridge->GetAllDataForDebugging();
+        ASSERT_TRUE(data);
+        EXPECT_FALSE(data->HasNext());
+        sync_pb::EntitySpecifics specifics;
+        specifics.mutable_preference()->set_value(kNumber);
+        EXPECT_EQ(bridge->TrimAllSupportedFieldsFromRemoteSpecifics(specifics)
+                      .ByteSizeLong(),
+                  0u);
+      }));
+  tasks.RunUntilIdle();
+}
 
 TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
   auto card = Card();

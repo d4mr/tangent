@@ -39,6 +39,7 @@ class PaymentRecorder final
   autofill::PaymentsAutofillTable& payments() const;
   autofill::AutofillSyncMetadataTable& metadata() const;
   bool Load();
+  std::unique_ptr<syncer::DataBatch> ReadAll();
   void CreditCardChanged(const autofill::CreditCardChange&) override;
   void IbanChanged(const autofill::IbanChange&) override;
   void Record(std::string key, bool removed);

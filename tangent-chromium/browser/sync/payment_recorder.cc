@@ -37,6 +37,24 @@ using syncer::PREFERENCES;
 
 int kRecorderKey;
 
+// In scoped mode this owns the transaction. In legacy mode a nested
+// rollback poisons the enclosing transaction. Finish it on either path
+// before another Web Data task can start.
+template <class Action>
+bool Transact(autofill::AutofillWebDataBackend& backend, Action action) {
+  auto* db = backend.GetDatabase()->GetSQLConnection();
+  const bool enclosing = db->HasActiveTransactions();
+  bool ok;
+  {
+    sql::Transaction transaction(db);
+    ok = transaction.Begin() && action() && transaction.Commit();
+  }
+  if (enclosing) {
+    backend.CommitChanges();
+  }
+  return ok;
+}
+
 syncer::ModelError DatabaseError() {
   return {FROM_HERE,
           syncer::ModelError::Type::kAutofillWalletFailedToLoadDatabase};
@@ -170,28 +188,6 @@ void PaymentRecorder::Refresh() {
   backend_->NotifyOnAutofillChangedBySync(syncer::AUTOFILL_WALLET_DATA);
 }
 
-namespace {
-
-// In scoped mode this owns the transaction. In legacy mode a nested
-// rollback poisons the enclosing transaction. Finish it on either path
-// before another Web Data task can start.
-template <class Action>
-bool Transact(autofill::AutofillWebDataBackend& backend, Action action) {
-  auto* db = backend.GetDatabase()->GetSQLConnection();
-  const bool enclosing = db->HasActiveTransactions();
-  bool ok;
-  {
-    sql::Transaction transaction(db);
-    ok = transaction.Begin() && action() && transaction.Commit();
-  }
-  if (enclosing) {
-    backend.CommitChanges();
-  }
-  return ok;
-}
-
-}  // namespace
-
 bool PaymentRecorder::Load() {
   auto batch = std::make_unique<syncer::MetadataBatch>();
   if (!metadata().GetAllSyncMetadata(PREFERENCES, batch.get())) {
@@ -199,7 +195,7 @@ bool PaymentRecorder::Load() {
   }
   // Distinguish a missing row from a present row whose number couldn't
   // be opened. The latter must stop sync before even accepting updates.
-  auto rows = GetAllDataForDebugging();
+  auto rows = ReadAll();
   if (!rows) {
     return false;
   }
@@ -335,6 +331,11 @@ std::unique_ptr<syncer::DataBatch> PaymentRecorder::GetDataForCommit(
 }
 
 std::unique_ptr<syncer::DataBatch> PaymentRecorder::GetAllDataForDebugging() {
+  // The sync-internals node browser must never receive payment details.
+  return std::make_unique<syncer::MutableDataBatch>();
+}
+
+std::unique_ptr<syncer::DataBatch> PaymentRecorder::ReadAll() {
   std::vector<std::unique_ptr<CreditCard>> cards;
   std::vector<std::unique_ptr<Iban>> ibans;
   auto batch = std::make_unique<syncer::MutableDataBatch>();
@@ -441,7 +442,7 @@ PaymentRecorder::Result PaymentRecorder::Write(const std::string& key,
 PaymentRecorder::Error PaymentRecorder::MergeFullSyncData(
     Changes changes,
     syncer::EntityChangeList incoming) {
-  auto rows = GetAllDataForDebugging();
+  auto rows = ReadAll();
   if (!rows) {
     changes->DropAllChanges();
     return DatabaseError();
