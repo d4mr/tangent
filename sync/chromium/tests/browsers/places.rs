@@ -1034,3 +1034,33 @@ fn moving_a_space_uses_the_copy_in_that_space() {
     });
     assert_eq!(kept, [true; 5], "lost the peer's edit for (source removed first, link moved, doubt) in {cases:?}");
 }
+
+/// As in OfflineBookmarkMove, the copy reaches disk before the catalog. Removal can reach it later.
+#[test]
+fn restart_finishes_only_a_committed_space_move() {
+    let mut two = Two::with_work();
+    let [home, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let b = &mut two.browsers[0];
+    let before = b.stored.clone();
+    let folder = |p: &Profile| p.own("tangent.space_uuid", Some(&office));
+    let original = folder(&before[&work]).unwrap();
+    b.copy_space(&office, &home);
+    b.crash();
+    for of in [&work, &home] {
+        assert_eq!(folder(&b.profiles[of]), Some(original.clone()));
+    }
+
+    // Restart with the catalog committed and the old source file still on disk.
+    b.move_space(&office, &home);
+    b.stored.insert(work.clone(), before[&work].clone());
+    b.crash();
+    assert_eq!(folder(&b.profiles[&home]), Some(original.clone()));
+    assert_eq!(folder(&b.profiles[&work]), None);
+    assert_eq!(b.view().to_string().matches("in the office").count(), 1);
+
+    // A restored target file without the copy cannot authorize removing the source.
+    b.stored.insert(home.clone(), before[&home].clone());
+    b.crash();
+    assert_eq!(folder(&b.profiles[&work]), Some(original));
+}
