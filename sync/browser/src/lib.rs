@@ -479,7 +479,9 @@ mod tests {
                         action["number"].clone();
                 }
             }
-            r["status"] == "Connected" && r["actions"] == json!([]) && r["order"] == json!([space])
+            r["status"] == "Connected"
+                && r["actions"] == json!([])
+                && r["order"] == json!([facts["space"][0][0]])
         };
         until(|| settled(&mut a, &mut first));
         call(&mut a, json!({"op":"stop"}));
@@ -503,19 +505,31 @@ mod tests {
         }
         second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
-        // Model a failed native write. The same change must still be pending.
+        // On first join the account assigns its own IDs. The second browser
+        // uses the names in the actions, including when retrying a failed write.
+        let mut offered = None;
         for _ in 0..2 {
             until(|| {
-                call(&mut b, second.clone())["actions"]
+                let reply = call(&mut b, second.clone());
+                let Some(action) = reply["actions"]
                     .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v["value"]["title"] == "Work"))
+                    .into_iter()
+                    .flatten()
+                    .find(|v| v["part"] == "profile" && v["value"]["title"] == "Work")
+                else {
+                    return false;
+                };
+                let id = action["id"].as_str().unwrap();
+                assert_eq!(offered.get_or_insert_with(|| id.to_owned()), id);
+                true
             });
         }
+        let other_work = offered.unwrap();
         second["profile"]
             .as_array_mut()
             .unwrap()
-            .push(json!([work, {"title":"Work"}]));
-        second["prefs"][&work] = json!({PREF:false});
+            .push(json!([other_work, {"title":"Work"}]));
+        second["prefs"][&other_work] = json!({PREF:false});
         until(|| {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
@@ -535,15 +549,20 @@ mod tests {
                         if action["rows"] == json!({}) {
                             continue;
                         }
-                        assert_eq!(action["rows"][&saved]["parent"], folder);
-                        second["bookmarks"][&local]["rows"] = json!([
-                            [folder, action["rows"][&folder]],
-                            [saved, action["rows"][&saved]]
-                        ]);
+                        let rows = action["rows"].as_object().unwrap();
+                        assert_eq!(rows.len(), 2);
+                        let (id, item) = rows
+                            .iter()
+                            .find(|(_, v)| v["title"] == "Reference")
+                            .unwrap();
+                        let parent = item["parent"].as_str().unwrap();
+                        assert_eq!(rows[parent]["title"], "Class");
+                        second["bookmarks"][&local]["rows"] =
+                            json!([[parent, rows[parent]], [id, item]]);
                     }
                     "space" => {
                         assert_eq!(action["value"]["profile"], local);
-                        second["space"] = json!([[space, action["value"]]]);
+                        second["space"] = json!([[action["id"], action["value"]]]);
                     }
                     "setting" => {
                         assert_eq!(action["id"], local);
@@ -556,6 +575,10 @@ mod tests {
                 && second["prefs"][&local][PREF] == true
                 && second["space"][0][1]["title"] == "School"
         });
+        let other_saved = second["bookmarks"][&local]["rows"][1][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
         // The native model read the change back synchronously, then a user
         // renamed it before the next timer fired.
         second["bookmarks"][&local]["receipt"] = second["bookmarks"][&local]["rows"].clone();
@@ -600,7 +623,13 @@ mod tests {
                 && first["space"][0][1]["title"] == "Books"
                 && first["prefs"][&home][PREF] == false
         });
-        for part in ["site-setting/zoom", "permission", "search"] {
+        let searches = second["extras"][&local]["search"].as_object().unwrap();
+        assert_eq!(searches.len(), 1);
+        assert_eq!(
+            searches.values().next().unwrap(),
+            &first["extras"][&home]["search"][&search]
+        );
+        for part in ["site-setting/zoom", "permission"] {
             assert_eq!(
                 first["extras"][&home][part], second["extras"][&local][part],
                 "{part}"
@@ -642,13 +671,13 @@ mod tests {
         first["removed"] = json!({"profile":[work]});
         call(&mut a, first.clone());
         // The other device follows. What else it's told doesn't wait for that.
-        let delete = json!({"part":"profile","id":work,"value":null});
+        let delete = json!({"part":"profile","id":other_work,"value":null});
         until(|| {
             let reply = call(&mut b, second.clone());
             reply["order"].is_array() && reply["actions"].as_array().unwrap().last() == Some(&delete)
         });
         second["profile"].as_array_mut().unwrap().pop();
-        second["removed"] = json!({"profile":[work]});
+        second["removed"] = json!({"profile":[other_work]});
         assert!(!call(&mut b, second.clone())["actions"].as_array().unwrap().contains(&delete));
         // Removing the last two saved items must pause uploads. A stale
         // response must neither dismiss the question nor authorize deletion.
@@ -708,7 +737,7 @@ mod tests {
                 .as_array()
                 .is_some_and(|a| {
                     a.iter()
-                        .any(|v| v["part"] == "item" && v["rows"].get(&saved) == Some(&Value::Null))
+                        .any(|v| v["part"] == "item" && v["rows"].get(&other_saved) == Some(&Value::Null))
                 })
         });
         call(
