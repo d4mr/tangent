@@ -1393,6 +1393,36 @@ fn a_card_and_its_address_join_in_any_order() {
     }
 }
 
+/// The local card becomes a copy. Only that copy names the local address, even if it joins before the address gets an account ID.
+#[test]
+fn a_card_copy_keeps_its_own_billing_address() {
+    let mut results = Vec::new();
+    for order in [[Type::Payments, Type::Addresses], [Type::Addresses, Type::Payments]] {
+        let mut s = Store::new(Type::Preferences);
+        s.turn_to(Type::Addresses, OTHERS);
+        s.arrive(START + 1, Some(json!({"name": "Ada"})));
+        s.turn_to(Type::Payments, CARD);
+        let original = s.key.clone();
+        s.arrive(START + 1, Some(json!({"number": NUMBER, "holder": "Grace"})));
+        for t in order {
+            s.turn_to(t, if t == Type::Payments { CARD } else { ADDRESS });
+            s.edit(START, Some(&if t == Type::Payments { json!({"number": NUMBER, "holder": "Ada", "address": ADDRESS}) } else { json!({"name": "Ada"}) }));
+            s.join(START + 2);
+        }
+        s.turn_to(Type::Payments, CARD);
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 3).unwrap();
+        memory::sync(&mut s.other, &s.net, &|| START + 3).unwrap();
+        let mut here = s.part().live().map(|(_, m)| serde_json::from_str::<Value>(m.text(2).unwrap()).unwrap()).collect::<Vec<_>>();
+        here.sort_by_key(|v| v["holder"].to_string());
+        let mut there = s.other.list("card", &s.shared).unwrap();
+        there.sort_by_key(|c| c.key == original);
+        results.push((here, there.into_iter().map(|c| c.value.unwrap()).collect::<Vec<_>>()));
+    }
+    let expected = |id: &str| vec![json!({"number": NUMBER, "holder": "Ada", "address": id}), json!({"number": NUMBER, "holder": "Grace"})];
+    assert_eq!(results, vec![(expected(ADDRESS), expected(OTHERS)); 2], "both Macs, payments first and addresses first");
+}
+
 /// A card that the account has already gets this device's address if it has none. Otherwise the account's counts, and neither makes a second card.
 #[test]
 fn a_billing_address_makes_no_other_card() {
