@@ -566,18 +566,20 @@ mod tests {
         }));
         until(|| found(&mut a, before) == json!([{"kind":"space","count":1,"names":["Travel"]}]));
         call(&mut a, ask("put-back", json!({"kinds":["password"]})));
-        let restored = || {
-            let key = travel.clone();
+        let spaces = || {
             let (send, receive) = mpsc::channel();
             assert!(port.with(When::AtOnce, move |engine| {
-                send.send(engine.get(&key).unwrap().and_then(|row| row.value)).unwrap();
+                send.send(engine.list("space", "").unwrap()).unwrap();
             }));
-            receive.recv().unwrap().is_some_and(|v| v["title"] == "Travel")
+            receive.recv().unwrap()
         };
-        assert!(!restored());
+        assert!(spaces().is_empty());
         found(&mut a, before);
         call(&mut a, ask("put-back", json!({"kinds":["space"]})));
-        until(restored);
+        let rows = spaces();
+        assert_eq!(rows.len(), 1);
+        assert_ne!(rows[0].key, travel);
+        assert_eq!(rows[0].value.as_ref().unwrap()["title"], "Travel");
         assert_eq!(call(&mut a, ask("replaced", json!({})))["kinds"], json!([]));
         until(|| call(&mut a, ask("unsent", json!({})))["count"] == 0);
 
