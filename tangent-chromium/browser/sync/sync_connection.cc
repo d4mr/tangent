@@ -31,11 +31,13 @@ SyncConnection::SyncConnection(
     std::unique_ptr<syncer::DataTypeController> controller,
     std::unique_ptr<SyncChannel> channel,
     std::string device,
-    Report report)
+    Report report,
+    List list)
     : controller_(std::move(controller)),
       channel_(std::move(channel)),
       device_(std::move(device)),
-      report_(std::move(report)) {}
+      report_(std::move(report)),
+      list_(std::move(list)) {}
 
 SyncConnection::~SyncConnection() {
   Stop();
@@ -129,6 +131,17 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
     return;
   }
   switch (reply) {
+    case Reply::kList:
+      if (!list_) {
+        return Fail("Missing sync listing");
+      }
+      list_.Run(number, base::BindPostTaskToCurrentDefault(
+                            base::BindOnce(&SyncConnection::Listed,
+                                           weak_.GetWeakPtr())));
+      return;
+    case Reply::kListed:
+      // Fetch edits made while listing before asking for updates again.
+      return Fetch();
     case Reply::kFatal:
       return Fail(std::move(data.front()));
     case Reply::kWaiting:
@@ -169,6 +182,16 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
     case Reply::kFailed:
       NOTREACHED();
   }
+}
+
+void SyncConnection::Listed(int64_t next, Batch page) {
+  if (!channel_->Active()) {
+    return Stop();
+  }
+  if (next < 0) {
+    return Fail("Could not list sync data");
+  }
+  Send(Request::kPage, next, page);
 }
 
 void SyncConnection::NudgeForCommit() {

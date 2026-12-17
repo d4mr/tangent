@@ -25,7 +25,7 @@ void DropSyncPort(SyncPort* port);
 // replies contain the client tag hashes deferred by the bridge.
 class SyncChannel {
  public:
-  enum class Request : uint32_t { kStart, kCommit, kUpdates };
+  enum class Request : uint32_t { kStart, kCommit, kUpdates, kPage };
   enum class Reply : uint32_t {
     kReady,
     kResume,
@@ -34,7 +34,9 @@ class SyncChannel {
     kUpdates,
     kFailed,
     kWaiting,
-    kFatal
+    kFatal,
+    kList,
+    kListed
   };
   using Batch = std::vector<std::string>;
   using Receive = base::RepeatingCallback<void(Reply, int64_t, Batch)>;
@@ -54,10 +56,16 @@ class SyncConnection final : public syncer::CommitQueue {
   enum class Result { kDelivered, kRetry, kFailed };
   using Report = base::RepeatingCallback<void(Result, std::string)>;
 
+  // The owner lists earlier entries on its model sequence. A positive cursor
+  // requests another page, zero ends the listing and a negative value fails it.
+  using Page = base::OnceCallback<void(int64_t, SyncChannel::Batch)>;
+  using List = base::RepeatingCallback<void(int64_t, Page)>;
+
   SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,
                  std::unique_ptr<SyncChannel> channel,
                  std::string device,
-                 Report report);
+                 Report report,
+                 List list = {});
   ~SyncConnection() override;
   void Start();
   void Stop();
@@ -84,6 +92,7 @@ class SyncConnection final : public syncer::CommitQueue {
   void Connect(bool fresh);
   void Send(Request request, int64_t marker = 0, const Batch& data = {});
   void Receive(Reply reply, int64_t number, Batch data);
+  void Listed(int64_t next, Batch page);
   void Fetch();
   void Fetched(syncer::CommitRequestDataList changes, bool more);
   void Confirm(int64_t number, const Batch& later);
@@ -94,6 +103,7 @@ class SyncConnection final : public syncer::CommitQueue {
   std::unique_ptr<SyncChannel> channel_;
   const std::string device_;
   Report report_;
+  List list_;
   Phase phase_ = Phase::kNew;
   std::unique_ptr<syncer::DataTypeActivationResponse> active_;
   Batch first_;

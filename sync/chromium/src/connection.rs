@@ -38,6 +38,8 @@ enum Reply {
     Failed,
     Waiting,
     Fatal,
+    List,
+    Listed,
 }
 
 #[repr(C)]
@@ -69,6 +71,7 @@ struct Worker {
 enum Request {
     Start(Option<i64>),
     Commit(Vec<Vec<u8>>),
+    Page(i64, Vec<Vec<u8>>),
     Updates,
 }
 
@@ -124,7 +127,19 @@ impl Worker {
                 self.owed |= !done.later.is_empty();
                 self.send(Reply::Committed, done.number, done.later.into_iter().map(String::into_bytes).collect());
             }
+            Request::Page(next, bytes) => {
+                if kind != Type::Visits || next < 0 {
+                    return Err(Error::Broken("unexpected listing"));
+                }
+                let page = bytes.iter().map(|data| Message::read(data).ok_or(Error::Broken("invalid history entry"))).collect::<Result<_, _>>()?;
+                bridge.add_visit_page(engine, profile, page, now, next == 0)?;
+                self.send(if next == 0 { Reply::Listed } else { Reply::List }, next, vec![]);
+            }
             Request::Updates => {
+                if kind == Type::Visits && bridge.wants_visits(engine, profile)? {
+                    self.send(Reply::List, i64::MAX, vec![]);
+                    return Ok(());
+                }
                 // Only this connection stages in this Bridge. Joining cannot
                 // finish another type whose first fetch is still in flight.
                 if !bridge.joined(engine, profile, kind.kind())? {
@@ -182,6 +197,11 @@ unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marke
             Request::Commit(slices.iter().map(|v| unsafe { v.copy() }).collect())
         }
         2 => Request::Updates,
+        3 if count == 0 => Request::Page(marker, vec![]),
+        3 => {
+            let slices = unsafe { std::slice::from_raw_parts(data, count) };
+            Request::Page(marker, slices.iter().map(|v| unsafe { v.copy() }).collect())
+        }
         _ => return false,
     };
     let weak = Arc::downgrade(&connection.worker);
