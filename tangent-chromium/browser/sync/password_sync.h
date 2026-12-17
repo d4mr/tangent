@@ -24,7 +24,9 @@ class PasswordSync {
 
   explicit PasswordSync(Report report);
   ~PasswordSync();
-  void Start(Profile* profile, const SyncPort& port, const std::string& device);
+  void Start(Profile* profile,
+             const SyncPort& port,
+             const std::string& cache_guid);
   bool Seen() const {
     return settled_ && connection_ && connection_->IsSettled();
   }

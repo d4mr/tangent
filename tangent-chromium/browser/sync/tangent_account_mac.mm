@@ -295,13 +295,15 @@ class SyncProfiles : public ProfileManagerObserver {
 
   Port port() const { return port_; }
 
-  void Activate(Port port, NSDictionary* record, base::RepeatingClosure pause,
+  void Activate(Port port,
+                NSString* cache_guid,
+                base::RepeatingClosure pause,
                 tangent::PasswordSync::Report report) {
     port_ = std::move(port);
     pause_ = std::move(pause);
     report_ = std::move(report);
-    if (record[@"protected"])
-      device_ = SysNSStringToUTF8(record[@"session"][@"device"][@"id"]);
+    if (cache_guid)
+      cache_guid_ = SysNSStringToUTF8(cache_guid);
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
   }
@@ -415,7 +417,7 @@ class SyncProfiles : public ProfileManagerObserver {
       tangent::tangent_sync_stop(port_.get());
     stores_.clear();
     port_.reset();
-    device_.clear();
+    cache_guid_.clear();
     pause_.Reset();
     report_.Reset();
   }
@@ -450,9 +452,9 @@ class SyncProfiles : public ProfileManagerObserver {
     auto& stores = stores_[profile->GetPath()];
     stores.policy.Init(profile->GetPrefs());
     stores.policy.Add(syncer::prefs::internal::kSyncManaged, pause_);
-    if (!device_.empty()) {
+    if (!cache_guid_.empty()) {
       stores.passwords = std::make_unique<tangent::PasswordSync>(report_);
-      stores.passwords->Start(profile, *port_, device_);
+      stores.passwords->Start(profile, *port_, cache_guid_);
     }
   }
   void Pin(Profile* profile) {
@@ -478,7 +480,7 @@ class SyncProfiles : public ProfileManagerObserver {
       Pin(profile);
   }
   Port port_;
-  std::string device_;
+  std::string cache_guid_;
   base::RepeatingClosure pause_;
   tangent::PasswordSync::Report report_;
   bool loading_ = false;
@@ -942,7 +944,7 @@ class AccountNetworkObserver final
   dispatch_async(_queue, ^{
     NSDictionary* result = ProtectedRequest(request, owner, nullptr);
     SyncProfiles::Port port;
-    if (!result[@"error"]) {
+    if (!result[@"error"] && [result[@"cacheGuid"] length]) {
       port.reset(static_cast<tangent::SyncPort*>(
                      tangent::gpui_bridge_internal::g_api.sync_port()),
                  tangent::DropSyncPort);
@@ -961,11 +963,13 @@ class AccountNetworkObserver final
         return;
       }
       __weak TangentAccount* account = self;
-      self->_profiles.Activate(port, self->_record, base::BindRepeating(^{
-        [account policyChanged];
-      }), base::BindRepeating(^(tangent::PasswordSync::Result) {
-        [account passwordStatusChanged];
-      }));
+      self->_profiles.Activate(
+          port, choices ? result[@"cacheGuid"] : nil, base::BindRepeating(^{
+            [account policyChanged];
+          }),
+          base::BindRepeating(^(tangent::PasswordSync::Result) {
+            [account passwordStatusChanged];
+          }));
       if (!tangent::WakeSyncPort(port.get())) {
         [self pause];
         self->_phase = Phase::kPaused;

@@ -271,6 +271,10 @@ impl Browser {
                         .apply(&mut choice);
                 }
                 let mut engine = Engine::open(db, session, choice)?;
+                // Chromium discards a store's sync metadata when its cache GUID
+                // changes. A new sign-in can replace the device on the same DB.
+                let cache_guid =
+                    tangent_sync::wire::Bytes(engine.digest(&["chromium-cache-guid"])).text();
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
                 let live = if input["paused"] == true {
                     Live::paused(engine, network.clone(), Pace::default())
@@ -284,7 +288,7 @@ impl Browser {
                     review: None,
                     past: account::Past::default(),
                 });
-                Ok(json!({}))
+                Ok(json!({"cacheGuid":cache_guid}))
             }
             _ => Err(Error::Broken("unknown operation")),
         }
@@ -377,6 +381,36 @@ mod tests {
         let output = b.handle(input).unwrap();
         assert!(output["error"].is_null(), "{}", output["error"]);
         output
+    }
+
+    #[test]
+    fn password_cache_belongs_to_the_database_across_sign_ins() {
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let mut browser = Browser::new(LABS[0]).unwrap();
+        let mut start = |folder: &str| {
+            let session = Session {
+                account: tangent_sync::wire::Bytes([1; 16]),
+                device: Device::new("test"),
+                master: tangent_sync::crypto::Master::from_bytes(1, [2; 32]),
+                old: vec![],
+            };
+            let start = call(
+                &mut browser,
+                json!({"op":"start", "paused":true,
+                "session":session, "directory":root.join(folder)}),
+            );
+            browser.port().unwrap().close();
+            assert_eq!(
+                call(&mut browser, json!({"op":"unsent"})),
+                json!({"count":0})
+            );
+            call(&mut browser, json!({"op":"stop","immediate":true}));
+            start["cacheGuid"].clone()
+        };
+        let original = start("a");
+        assert_eq!(original, start("a"));
+        assert_ne!(original, start("b"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[track_caller]

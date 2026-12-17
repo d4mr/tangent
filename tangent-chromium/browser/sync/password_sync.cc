@@ -16,7 +16,7 @@ PasswordSync::~PasswordSync() = default;
 
 void PasswordSync::Start(Profile* profile,
                          const SyncPort& port,
-                         const std::string& device) {
+                         const std::string& cache_guid) {
   CHECK(profile->IsRegularProfile() && !profile->IsOffTheRecord());
   store_ = ProfilePasswordStoreFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
@@ -31,7 +31,8 @@ void PasswordSync::Start(Profile* profile,
       std::move(controller),
       SyncChannel::Create(port, profile->GetPath().BaseName().value(),
                           syncer::PASSWORDS),
-      device, base::BindRepeating(&PasswordSync::Round, weak_.GetWeakPtr()));
+      cache_guid,
+      base::BindRepeating(&PasswordSync::Round, weak_.GetWeakPtr()));
   connection_->Start();
 }
 
