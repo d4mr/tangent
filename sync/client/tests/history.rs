@@ -376,6 +376,28 @@ fn deleting_a_profile_asks_nothing_more() {
     assert_eq!(a.waiting().unwrap(), 0);
 }
 
+/// One Mac still has a deleted link when it joins again. The other restores the link at the same time.
+#[test]
+fn a_restored_bookmark_is_still_the_one_on_the_joining_mac() {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    let key = Key::new("item", "", "link");
+    let link = json!({"type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":"first", "order":"4"});
+    a.edit(key.clone(), link.clone(), now).unwrap();
+    a.delete(key.clone(), now + 1).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    b.join(vec![(key.clone(), link.clone(), now)], now + 2).unwrap();
+    a.edit(key.clone(), link.clone(), now + 2).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    sync(&mut a, &net);
+    for mac in [a, b] {
+        assert_eq!(mac.list("item", "").unwrap().len(), 1);
+        assert_eq!(mac.get(&key).unwrap().unwrap().value.as_ref(), Some(&link));
+    }
+}
+
 /// The first link keeps its ID even though it now has the second link's order. Only the other link still needs a match.
 #[test]
 fn a_bookmark_with_an_account_id_cannot_reserve_another_match() {
