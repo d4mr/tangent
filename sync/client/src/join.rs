@@ -119,18 +119,18 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
         let inside = Place::Folder(key.name.clone());
         panes.insert(key.name.clone(), pages(own.iter().filter(|o| o.0.kind == "item" && place(&o.1) == inside).map(|o| (&o.1, o.0.name.as_str())).collect()));
     }
-    let with_order = |v: &Value| json!(["type", "title", "url", "split", "order"].map(|f| &v[f])).to_string();
+    let with_order = |at: &Place, v: &Value| (at.clone(), json!(["type", "title", "url", "split", "order"].map(|f| &v[f])).to_string());
     // A known ID already has its match. Its order cannot reserve another one.
-    let exact: HashSet<String> = own.iter().filter(|o| o.0.kind == "item" && !ids.contains(&o.0)).map(|o| with_order(&o.1)).collect();
+    let exact: HashSet<_> = own.iter().filter(|o| o.0.kind == "item" && !ids.contains(&o.0)).map(|o| with_order(&place(&o.1), &o.1)).collect();
     while !open.is_empty() {
         let before = open.len();
         open.retain(|i| {
             let (key, value, _) = &mut own[*i];
-            let parent = place(value);
-            if matches!(&parent, Place::Folder(f) if names.contains(f) && !placed.contains(f)) {
+            let here = place(value);
+            if matches!(&here, Place::Folder(f) if names.contains(f) && !placed.contains(f)) {
                 return true;
             }
-            let parent = match parent {
+            let parent = match here.clone() {
                 Place::Folder(f) => Place::Folder(items.get(&f).cloned().unwrap_or(f)),
                 Place::Space(s) => Place::Space(spaces.get(&s).cloned().unwrap_or(s)),
                 other => other,
@@ -142,7 +142,7 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
                 let theirs = inside.filter_map(|c| Some((c.value.as_ref()?, c.key.name.as_str()))).collect();
                 panes.get(&key.name).is_none_or(|mine| *mine == pages(theirs))
             };
-            let others = |c: &Contents| c.value.as_ref().is_some_and(|v| v["order"] != value["order"] && exact.contains(&with_order(v)));
+            let others = |c: &Contents| c.value.as_ref().is_some_and(|v| v["order"] != value["order"] && exact.contains(&with_order(&here, v)));
             let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c) && !taken.contains(&c.key) && !others(c);
             let known = ids.contains(&*key);
             let found = there().find(|c| if known { c.key == *key } else { is_same(c) });

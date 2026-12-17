@@ -136,6 +136,7 @@ HISTORY = [
     ("joining brings a deleted profile back", "join.rs", "used: account.iter().map(", "used: account.iter().filter(|c| !c.deleted).map("),
     ("two devices that join at once make two of everything", "join.rs", 'Key::new("joined", profile, &name)', 'Key::new("joined", profile, &format!("{name}{}", own.name))'),
     ("joining again makes another one", "join.rs", "(key == own || !self.own.contains(key))", "!self.own.contains(key)"),
+    ("a link in a different folder reserves the same order", "join.rs", "(at.clone(), json!", "((), json!"),
     ("joining loses something over a place that nobody sees", "join.rs", '(value["parent"], value["profile"]) = (theirs["parent"].clone(), theirs["profile"].clone());', "let _ = theirs;"),
     ("what goes with a profile needs another question", "engine.rs", "json!(self.deleted_profiles()?).to_string()", 'String::from("[]")'),
     ("what is brought back isn't sent", "engine.rs", "match put(&tx, &self.session, &version, true, true)", "match put(&tx, &self.session, &version, false, true)"),
