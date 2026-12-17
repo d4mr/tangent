@@ -66,6 +66,8 @@ struct Entry {
     // What the model actually edited. A space copy inherits this from the source.
     before: Option<Message>,
     retired: bool,
+    // Catalog tombstones carry the local profile and the UUIDs removed with it.
+    removed: Vec<String>,
     changes: u64,
     sent: u64,
     version: i64,
@@ -98,6 +100,7 @@ impl Part {
             e.before = e.contents.take();
         }
         e.retired = false;
+        e.removed.clear();
         e.time = CLOCK.get();
         e.contents = Some(contents);
         e.changes += 1;
@@ -188,7 +191,7 @@ impl Part {
 
     fn entity(&self, hash: &str) -> Entity {
         let e = &self.entries[hash];
-        Entity { hash: hash.into(), version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
+        Entity { hash: hash.into(), local: e.removed.clone(), version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
     }
 
     fn live(&self) -> impl Iterator<Item = (&String, &Message)> {
@@ -1072,17 +1075,33 @@ impl Browser {
         self.connections.retain(|c, _| c.0 != id);
         self.witness(Type::Profiles, id);
         self.checks.removed.insert(id.into());
+        let mut roots = vec![BAR.to_string(), OTHER.to_string()];
+        roots.extend(self.profiles[id].own("tangent.favorites", None));
+        self.drop_entry(Type::Profiles, id, id, roots);
         self.profiles.remove(id);
-        self.drop_entry(Type::Profiles, id);
+        self.store();
     }
 
     /// The person deleted it, or it goes because another device did.
-    fn drop_entry(&mut self, t: Type, id: &str) {
+    fn drop_entry(&mut self, t: Type, id: &str, of: &str, roots: Vec<String>) {
+        let mut removed = Vec::new();
+        if self.on && let Some(profile) = self.profiles.get(of) {
+            removed.push(of.to_string());
+            for root in roots {
+                for child in profile.children(&root) {
+                    if meta(child, "tangent.root").is_none() {
+                        removed.extend(profile.below(&field(child, 10)));
+                    }
+                }
+            }
+        }
         let app = self.profiles.get_mut(APP).unwrap();
         if app.leaving.remove(&(t, id.into())).is_none() {
-            app.parts.get_mut(&t).unwrap().delete(t, &entry_hash(t, id));
+            let part = app.parts.get_mut(&t).unwrap();
+            let hash = entry_hash(t, id);
+            part.delete(t, &hash);
+            part.entries.get_mut(&hash).unwrap().removed = removed;
         }
-        self.stored = self.profiles.clone();
     }
 
     /// WorkspaceCoordinator::OnRebindCopySaved commits the catalog only after the destination file.
@@ -1178,8 +1197,13 @@ impl Browser {
             self.new_space(&new_id(), "Home", &profile, 0);
         }
         self.witness(Type::Spaces, space);
+        let folder = self.profiles.get(&profile).and_then(|p| p.own("tangent.space_uuid", Some(space)));
+        if let Some(id) = &folder {
+            self.profiles.get_mut(APP).unwrap().folder_moves.insert((space.into(), profile.clone()), id.clone());
+        }
+        self.drop_entry(Type::Spaces, space, &profile, folder.into_iter().collect());
+        self.store();
         self.drop_folder(space, &profile);
-        self.drop_entry(Type::Spaces, space);
     }
 
     /// The person does something.
