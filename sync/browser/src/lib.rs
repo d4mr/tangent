@@ -208,7 +208,7 @@ impl Browser {
             "unsent" => {
                 let running = self.running.as_ref().ok_or(Error::SignedOut)?;
                 let patience = Duration::from_secs(5);
-                let count = account::with_engine(&running.live, patience, |e| e.waiting())?;
+                let count = running.live.waiting(patience)?;
                 Ok(json!({"count":count}))
             }
             "devices" => {

@@ -65,6 +65,7 @@ struct Worker {
     bridge: Option<Bridge>,
     sink: Sink,
     owed: bool,
+    awaiting_profile: bool,
     failures: u32,
 }
 
@@ -92,6 +93,14 @@ impl Worker {
 
     fn event(&mut self, event: Event, engine: &Engine) {
         match event {
+            Event::WorkFinished if self.awaiting_profile => {
+                let Some(bridge) = &self.bridge else { return };
+                match bridge.shared(engine, "profile", &self.profile) {
+                    Ok(None) => return,
+                    Ok(Some(_)) => self.awaiting_profile = false,
+                    Err(error) => return self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),
+                }
+            }
             Event::StepSucceeded if self.owed => self.owed = false,
             Event::Arrived if !self.owed => match self.arrived(engine) {
                 Ok(false) => return,
@@ -143,6 +152,12 @@ impl Worker {
                 // Only this connection stages in this Bridge. Joining cannot
                 // finish another type whose first fetch is still in flight.
                 if !bridge.joined(engine, profile, kind.kind())? {
+                    // The catalog and the processor can join in either order.
+                    if bridge.shared(engine, "profile", profile)?.is_none() {
+                        self.awaiting_profile = true;
+                        self.send(Reply::Waiting, 0, vec![]);
+                        return Ok(());
+                    }
                     if engine.must_read_everything(now)? {
                         self.owed = true;
                         self.send(Reply::Waiting, 0, vec![]);
@@ -173,7 +188,7 @@ unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, 
         return std::ptr::null_mut();
     };
     let worker = Arc::new(Mutex::new(Worker {
-        port: port.clone(), profile, kind, bridge: None, sink, owed: false, failures: 0,
+        port: port.clone(), profile, kind, bridge: None, sink, owed: false, awaiting_profile: false, failures: 0,
     }));
     let weak = Arc::downgrade(&worker);
     let listener: Arc<Listener> = Arc::new(move |event, engine| {

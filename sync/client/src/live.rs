@@ -82,6 +82,8 @@ type Work = Box<dyn FnOnce(&mut Engine) + Send>;
 
 enum Message {
     Work(When, Work),
+    Waiting(Sender<Result<i64, Error>>),
+    Close,
     Watch(Weak<Listener>),
     Retry(u32),
     ConfirmDeletes(Question),
@@ -130,11 +132,13 @@ pub type Listener = dyn Fn(Event, &Engine) + Send + Sync;
 pub enum Event {
     Arrived,
     StepSucceeded,
+    WorkFinished,
 }
 
 #[derive(Default)]
 struct Deadline {
     end: Option<Instant>,
+    signed_out: bool,
     interrupt: Option<Sender<Option<Result<Answer, NoAnswer>>>>,
 }
 
@@ -156,11 +160,13 @@ pub struct Port {
 
 impl Port {
     pub fn is_open(&self) -> bool {
-        self.gate.0.lock().unwrap().end.is_none()
+        let gate = self.gate.0.lock().unwrap();
+        gate.end.is_none() && !gate.signed_out
     }
 
     pub fn close(&self) {
         self.end_within(Duration::ZERO);
+        let _ = self.to.send(Message::Close); // Already closed is also success.
     }
 
     fn end_within(&self, patience: Duration) {
@@ -173,7 +179,6 @@ impl Port {
         if let Some(interrupt) = &gate.interrupt {
             let _ = interrupt.send(None); // The call may already have answered.
         }
-        let _ = self.to.send(Message::Stop); // Already stopped is also success.
     }
 
     fn send(&self, message: Message) -> bool {
@@ -232,6 +237,14 @@ impl Live {
         self.port.with(when, work);
     }
 
+    /// A closed port rejects edits, but the account can still report the outbox
+    /// until it retires this engine.
+    pub fn waiting(&self, patience: Duration) -> Result<i64, Error> {
+        let (send, answer) = channel();
+        self.port.to.send(Message::Waiting(send)).map_err(|_| Error::Stopped)?;
+        answer.recv_timeout(patience).map_err(|_| Error::Later(None))?
+    }
+
     /// The person said yes to this question, however long ago it was asked.
     pub fn confirm_deletes(&self, question: Question) {
         self.port.send(Message::ConfirmDeletes(question));
@@ -251,13 +264,17 @@ impl Live {
     /// no call starts any more, and without patience none from now on. Only what's already under way may still arrive.
     pub fn stop(mut self, patience: Duration) -> rusqlite::Connection {
         self.port.end_within(patience);
+        let _ = self.port.to.send(Message::Stop); // join reports a failed worker
         self.thread.take().expect("it runs until here").join().expect("the sync thread doesn't panic")
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        self.port.close();
+        if self.thread.is_some() {
+            self.port.close();
+            let _ = self.port.to.send(Message::Stop); // Last owner is going away.
+        }
     }
 }
 
@@ -344,7 +361,7 @@ impl Running {
             if !self.net.gate.over() && self.socket.as_ref().is_some_and(|s| s.ping <= now) {
                 self.ping(now);
             }
-            if due.is_some_and(|d| d <= now) {
+            if !self.net.gate.over() && due.is_some_and(|d| d <= now) {
                 self.step();
             }
         }
@@ -367,9 +384,16 @@ impl Running {
 
     fn take(&mut self, message: Message) {
         match message {
+            Message::Close => {
+                (self.socket, self.due, self.signed_out) = (None, None, true);
+            }
+            Message::Waiting(reply) => {
+                let _ = reply.send(self.engine.waiting()); // caller may have timed out
+            }
             Message::Work(when, work) => {
                 let before = self.engine.waiting_mark();
                 work(&mut self.engine);
+                self.notify(Event::WorkFinished);
                 if self.engine.waiting_mark() != before || self.engine.must_read_everything(self.host.now()).unwrap_or(true) {
                     self.sync_within(if when == When::AtOnce { self.pace.at_once } else { self.pace.soon });
                 }
@@ -438,6 +462,11 @@ impl Running {
         }
         let host = self.host.clone();
         let result = self.engine.step(&self.net, &|| host.now());
+        if matches!(result, Err(Error::SignedOut)) {
+            self.net.gate.0.lock().unwrap().signed_out = true;
+            (self.signed_out, self.socket) = (true, None);
+            return self.set_state(State::SignedOut);
+        }
         self.tell_arrived();
         if result.is_ok() {
             self.notify(Event::StepSucceeded);
@@ -450,10 +479,6 @@ impl Running {
                 self.set_state(if newer { State::UpdateNeeded } else { State::UpToDate });
             }
             Ok(Progress::AskAboutDeletes(question)) => self.set_state(State::AskAboutDeletes(question)),
-            Err(Error::SignedOut) => {
-                (self.signed_out, self.socket) = (true, None);
-                return self.set_state(State::SignedOut);
-            }
             Err(Error::Stopped) => {
                 self.socket = None;
                 self.set_state(State::Stopped);

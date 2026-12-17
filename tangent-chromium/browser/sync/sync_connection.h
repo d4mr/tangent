@@ -71,6 +71,7 @@ class SyncConnection final : public syncer::CommitQueue {
   void Start();
   void Stop();
   void NudgeForCommit() override;
+  bool IsSettled() const { return phase_ == Phase::kSettled; }
 
  private:
   using Request = SyncChannel::Request;
@@ -85,6 +86,7 @@ class SyncConnection final : public syncer::CommitQueue {
     kCommitting,
     kUpdating,
     kIdle,
+    kSettled,
     kStopped
   };
 

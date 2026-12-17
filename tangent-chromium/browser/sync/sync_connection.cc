@@ -172,7 +172,7 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
         return;
       }
       deferred_.clear();
-      phase_ = Phase::kIdle;
+      phase_ = Phase::kSettled;
       if (nudged_) {
         return Fetch();
       }
@@ -195,7 +195,7 @@ void SyncConnection::Listed(int64_t next, Batch page) {
 }
 
 void SyncConnection::NudgeForCommit() {
-  if (phase_ == Phase::kIdle) {
+  if (phase_ == Phase::kIdle || IsSettled()) {
     Fetch();
   } else if (phase_ == Phase::kUpdating || phase_ == Phase::kFetching) {
     nudged_ = true;
