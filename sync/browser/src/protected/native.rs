@@ -351,3 +351,53 @@ pub(super) fn submit(model: Value, p: &mut Profile<'_>) -> Result<Value, Error> 
     m.exchange("Profile 2", p)?;
     Ok(m.effects["Profile 2"].take())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tangent_sync::{Device, Session, crypto::Master, live::When};
+
+    #[test]
+    fn only_an_explicit_account_bound_start_can_enable_payments() {
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let mut browser = Browser::new(crate::LABS[0]).unwrap();
+        let session = Session {
+            account: Bytes([1; 16]),
+            device: Device::new("test"),
+            master: Master::from_bytes(1, [2; 32]),
+            old: vec![],
+        };
+        let start = json!({"op":"start","paused":true,"session":session,"directory":root});
+        let old = json!({"account":session.account,"cookies":true,"except":["skip.test"]});
+        for choice in [None, Some(true), Some(false), None] {
+            let mut owner = old.clone();
+            if let Some(enabled) = choice {
+                owner["payments"] = json!(enabled);
+            }
+            let (reply, _) = browser.native_request(start.clone(), owner);
+            assert!(reply["error"].is_null(), "{reply}");
+            let port = browser.port().unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            assert!(port.with(When::AtOnce, move |engine| {
+                send.send(engine.choice().kinds.clone()).unwrap();
+            }));
+            let kinds = receive.recv().unwrap();
+            port.close();
+            assert!(browser.request(json!({"op":"stop","immediate":true}))["error"].is_null());
+            for kind in ["card", "iban"] {
+                assert_eq!(kinds.contains(kind), choice == Some(true), "{kind} {choice:?}");
+            }
+            assert!(kinds.contains("password") && kinds.contains("cookie"));
+        }
+        for malformed in [Value::Null, json!(1), json!("true")] {
+            let mut owner = old.clone();
+            owner["payments"] = malformed;
+            assert!(browser.native_request(start.clone(), owner).0["error"].is_string());
+            assert!(browser.port().is_none());
+        }
+        let other = json!({"account":Bytes([3;16]),"payments":true,"cookies":false,"except":[]});
+        assert!(browser.native_request(start, other).0["error"].is_string());
+        assert!(browser.port().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

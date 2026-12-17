@@ -550,14 +550,21 @@ static void Exercise(NSString* directory, BOOL lab) {
   [panel manageCookies:nil];
   Capture(panel, directory, @"choices");
   NSButton* box = nil;
+  NSButton* payments = nil;
   for (NSView* view in panel.contentView.subviews) {
+    if ([view isKindOfClass:NSButton.class] &&
+        [((NSButton*)view).title isEqual:@"Sync payment cards and IBANs"])
+      payments = (NSButton*)view;
     if ([view isKindOfClass:NSButton.class] &&
         [((NSButton*)view).title isEqual:@"Sync cookies to stay signed in"])
       box = (NSButton*)view;
   }
+  assert(payments && payments.state == NSControlStateValueOff);
+  assert([payments.accessibilityRole isEqual:NSAccessibilityCheckBoxRole]);
+  assert([payments.accessibilityTitle isEqual:payments.title]);
   assert(box && box.state == NSControlStateValueOn);
   [box performClick:nil];
-  assert(!panel.cookies);
+  assert(!panel.cookies && payments.state == NSControlStateValueOff);
   press(@"primary");
   // Devices. The button inside a card, by its title and device.
   auto inside = ^NSButton*(NSString* title, NSString* device) {
