@@ -191,6 +191,8 @@ struct Profile {
     parts: BTreeMap<Type, Part>,
     /// Spaces and profiles that another device has deleted. They're still here, because something in them has to be sent or the person said "Not Now".
     leaving: BTreeMap<(Type, String), Value>,
+    /// SpaceRegistry records (space, former profile) -> folder UUID with the new binding.
+    folder_moves: BTreeMap<(String, String), String>,
 }
 
 /// In place of a profile: what belongs to the whole browser.
@@ -669,6 +671,7 @@ impl Browser {
     fn crash(&mut self) {
         self.profiles = self.stored.clone();
         self.stop(true);
+        self.recover_folder_moves();
         let db = self.engine.take().unwrap().close();
         db.execute_batch("DROP TABLE IF EXISTS temp.app_started").unwrap(); // it ends with the process
         let mut engine = Engine::open(db, self.session.clone(), choice()).unwrap();
@@ -698,7 +701,12 @@ impl Browser {
                 part.number = None;
                 "a protected setting"
             }
-            6 => { self.profiles.get_mut(APP).unwrap().parts.remove(&Type::Spaces); "spaces" }
+            6 => {
+                let app = self.profiles.get_mut(APP).unwrap();
+                app.parts.remove(&Type::Spaces);
+                app.folder_moves.clear(); // in the same catalog file
+                "spaces"
+            }
             _ => {
                 let first = &names[0].0;
                 self.profiles.retain(|p, _| p == first || p == APP);
@@ -1023,8 +1031,7 @@ impl Browser {
         self.stored = self.profiles.clone();
     }
 
-    /// As in Tangent: copy, switch, remove. The list of spaces is stored between, and each profile's bookmarks whenever it likes. See
-    /// WorkspaceCoordinator::FinishRebind in workspace_coordinator.cc.
+    /// WorkspaceCoordinator::OnRebindCopySaved commits the catalog only after the destination file.
     fn move_space(&mut self, space: &str, to: &str) {
         let from = self.copy_space(space, to);
         self.put(Type::Spaces, space, json!({"profile": to}));
@@ -1048,16 +1055,47 @@ impl Browser {
                 target.marks().put(Type::Bookmarks.hash(id), m);
             }
         }
+        // TangentSavedTabBridge::SaveSpaceCopy waits for the bookmark file alone.
+        self.store_bookmarks(to);
         from
     }
 
+    fn store_bookmarks(&mut self, of: &str) {
+        if let Some(part) = self.profiles.get(of).and_then(|p| p.parts.get(&Type::Bookmarks)) {
+            self.stored.get_mut(of).unwrap().parts.insert(Type::Bookmarks, part.clone());
+        }
+    }
+
     fn moved(&mut self, space: &str, from: &str, to: &str) {
-        self.drop_folder(space, from);
+        let folder = self.profiles.get(from).and_then(|p| p.own("tangent.space_uuid", Some(space)));
+        let moves = &mut self.profiles.get_mut(APP).unwrap().folder_moves;
+        moves.remove(&(space.into(), to.into())); // moved back
+        if let Some(folder) = folder {
+            moves.insert((space.into(), from.into()), folder);
+        }
         self.store_app();
-        let mut dice = Dice(CLOCK.get() as u64 ^ 0x2545_f491_4f6c_dd1d);
-        for of in [from, to] {
-            if let Some(profile) = self.profiles.get(of).filter(|_| dice.chance(50.0)) {
-                self.stored.insert(of.into(), profile.clone());
+        self.drop_folder(space, from);
+        if Dice(CLOCK.get() as u64 ^ 0x2545_f491_4f6c_dd1d).chance(50.0) {
+            self.store_bookmarks(from);
+        }
+    }
+
+    // SpaceRegistry::RecoverFolderMoves. All profiles in this browser load on restart.
+    fn recover_folder_moves(&mut self) {
+        for ((space, from), folder) in self.profiles[APP].folder_moves.clone() {
+            let actual = self.profiles.get(&from).and_then(|p| p.own("tangent.space_uuid", Some(&space)));
+            if actual.is_none() {
+                self.profiles.get_mut(APP).unwrap().folder_moves.remove(&(space, from));
+                self.store_app();
+                continue;
+            }
+            // Only an explicit deletion leaves a move in the catalog without its space.
+            let owner = self.spaces().into_iter().find(|s| s.0 == space);
+            let ready = owner.is_none_or(|(_, _, to)| {
+                from != to && self.profiles.get(&to).and_then(|p| p.own("tangent.space_uuid", Some(&space))).is_some()
+            });
+            if ready && actual == Some(folder) {
+                self.drop_folder(&space, &from);
             }
         }
     }

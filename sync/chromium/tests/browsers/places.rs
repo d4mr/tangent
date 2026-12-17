@@ -1063,4 +1063,7 @@ fn restart_finishes_only_a_committed_space_move() {
     b.stored.insert(home.clone(), before[&home].clone());
     b.crash();
     assert_eq!(folder(&b.profiles[&work]), Some(original));
+    b.drop_space(&office);
+    b.crash();
+    assert_eq!(folder(&b.profiles[&work]), None, "an explicit deletion retires the remaining copy");
 }
