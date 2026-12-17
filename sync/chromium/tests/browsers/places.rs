@@ -469,3 +469,26 @@ fn a_space_that_has_moved_is_deleted_with_everything() {
     let view = two.settle();
     assert_eq!((titles(&view, "spaces"), view.to_string().contains("in the office")), (vec!["Home".into()], false), "{view}");
 }
+
+/// The profile deletion arrives before its space moves. Looking for the first surviving profile
+/// must not lose that delivery just because a bookmark needs another download.
+#[test]
+fn an_unreadable_bookmark_cannot_hide_a_profile_deletion() {
+    let mut two = Two::with_work();
+    let work = two.id(1, Type::Profiles, "Work");
+    let b = &two.browsers[1];
+    let name = b.bridge.shared(b.engine.as_ref().unwrap(), "profile", &work).unwrap().unwrap();
+    let now = two.now() + 1;
+    two.browsers[0].engine.as_mut().unwrap().delete(Key::new("profile", "", &name), now).unwrap();
+    two.sync(0);
+    two.sync(1);
+    let b = &mut two.browsers[1];
+    let engine = b.engine.as_mut().unwrap();
+    assert!(engine.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE kind = 'item'", []).unwrap() > 0);
+    let bridge = b.connections.get_mut(&(APP.into(), Type::Profiles)).unwrap();
+    let update = bridge.updates(engine, APP, Type::Profiles);
+    assert!(update.is_ok(), "the profile store could not take its deletion: {update:?}");
+    let entries = update.unwrap().entities;
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].deleted && entries[0].hash == entry_hash(Type::Profiles, &work));
+}
