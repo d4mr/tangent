@@ -1634,6 +1634,36 @@ TEST_F(Bookmarks, BookmarkMoveCarriesTitleAndNewPositionBeforeBinding) {
   EXPECT_TRUE(has_base(a.home));
 }
 
+TEST_F(Bookmarks, BookmarkMoveReturnReplacesTheRevivedBase) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("return"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  const auto tab = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                           u"Old")->uuid();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 1;
+  }));
+  a.home.Stop();
+  const auto old = a.home.Row(a.home.Find(tab)).server_version();
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  ASSERT_TRUE(a.work.Find(tab));
+  a.work.model->SetTitle(a.work.Find(tab), u"New", kEdit);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.work.connection->IsSettled() &&
+           sync_test_entry(engine.get(), "item", tab.AsLowercaseString().c_str(),
+                           R"({"title":"New"})");
+  }));
+  a.work.Stop();
+  ASSERT_NO_FATAL_FAILURE(a.Move(kProfile));
+  ASSERT_TRUE(a.home.Find(tab));
+  const auto row = a.home.Row(a.home.Find(tab));
+  ASSERT_EQ(row.server_version(), old);
+  const auto bytes = row.SerializeAsString();
+  EXPECT_TRUE(sync_test_copy_base(engine.get(), kProfile, bytes.data(),
+                                  bytes.size(), "New"));
+}
+
 TEST_F(Bookmarks, BookmarkMoveCrashWithCopiedBaseBeforeBinding) {
   AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
   MoveDevice a(File("copy"), engine.get());
