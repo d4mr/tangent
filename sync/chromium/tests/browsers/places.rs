@@ -1293,3 +1293,26 @@ fn an_offline_reorder_after_copy_is_an_edit() {
         assert_eq!(field(p.children(&folder)[0], 11), "second");
     }
 }
+
+#[test]
+fn abandoned_copy_is_not_the_base_of_an_import() {
+    let mut two = Two::with_work();
+    let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let id = office_link(&two.browsers[0], &work);
+    let key = account_link(&two.browsers[0], &work, &id);
+    let t = Type::Bookmarks;
+    two.act(0, |b| {
+        b.copy_space(&office, &home);
+        b.drop_folder(&office, &home);
+        b.store_bookmarks(&home);
+        b.crash();
+    });
+    two.round(0, Type::Profiles);
+    two.round(0, Type::Spaces);
+    two.round_of(0, &home, t);
+    two.act(0, |b| b.profiles.get_mut(&home).unwrap().add(&id, BAR, 0, Some("https://import.example/"), "import"));
+    assert_eq!(two.browsers[0].profiles[&home].parts[&t].entries[&t.hash(&id)].version, -1);
+    two.round_of(0, &home, t);
+    assert_eq!(account_title(&two.browsers[0], &key), "in the office");
+}
