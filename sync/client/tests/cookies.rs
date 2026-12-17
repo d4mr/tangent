@@ -626,7 +626,7 @@ fn joining_later_shares_nothing() {
 }
 
 // B follows an earlier sign-in and is asleep while A signs in again and then out.
-fn asleep(kind: &str) -> usize {
+fn asleep(kind: &str) -> bool {
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
