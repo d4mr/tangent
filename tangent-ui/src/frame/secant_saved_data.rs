@@ -2,11 +2,12 @@
 //! issue an unlock or resolve an entry. This window receives display metadata
 //! and, briefly, a rendered password. No password enters Secant's text tree.
 use super::secant_about::{
-    Craft, Mark, Weight, button_label, card, ico, mark, push_button, raised, recessed, rule,
+    Craft, Mark, Weight, button_label, card, mark, push_button, raised, recessed, rule,
 };
 use super::secant_settings::{page_craft, page_radii, page_rim};
 use super::secant_sidebar::{Host, RootRequest};
 use secant::prelude::*;
+use secant_kit::chrome::{Glyph, glyph};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -14,10 +15,16 @@ pub(crate) const PANEL: &str = "saved-data-page";
 pub(super) const DRAG: &str = "saved-data-drag";
 pub(super) const FIELD_PREFIX: &str = "saved-data-field-";
 const SEARCH: &str = "saved-data-field-query";
-const SECTIONS: [(&str, &str, &str); 3] = [
-    ("passwords", "Passwords", "key"),
-    ("addresses", "Addresses", "map-pin"),
-    ("payments", "Payments", "credit-card"),
+
+// Use the browser's line glyphs throughout, including the empty search state.
+fn line(which: Glyph, size: f32, ink: Ink) -> El {
+    icon(&glyph(which)).size(size, size).ink(ink).decorative()
+}
+
+const SECTIONS: [(&str, &str, Glyph); 3] = [
+    ("passwords", "Passwords", Glyph::Key),
+    ("addresses", "Addresses", Glyph::MapPin),
+    ("payments", "Payments", Glyph::CreditCard),
 ];
 
 #[derive(Deserialize, PartialEq)]
@@ -92,7 +99,7 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
             .label(label)
             .selected(active);
         if !compact {
-            tab = tab.child(ico(
+            tab = tab.child(line(
                 symbol,
                 15.,
                 if active { Ink::Primary } else { Ink::Quiet },
@@ -121,73 +128,73 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
 fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
     let (symbol, title, hint, action) = match m.status.as_str() {
         "locked" => (
-            "fingerprint",
+            Glyph::Fingerprint,
             "Passwords are locked",
             "Use Touch ID or your Mac password to view saved logins.",
             Some(("Unlock Passwords", "unlock")),
         ),
         "denied" => (
-            "lock-key",
+            Glyph::Fingerprint,
             "Passwords are still locked",
             "Verification didn’t finish. Try again when you’re ready.",
             Some(("Try Again", "unlock")),
         ),
         "unsupported" => (
-            "lock-simple",
+            Glyph::Lock,
             "Device unlock unavailable",
             "Passwords stay locked until a supported device screen lock is available.",
             None,
         ),
         "checking" => (
-            "fingerprint",
+            Glyph::Fingerprint,
             "Waiting for Touch ID",
             "Follow the prompt on your Mac.",
             None,
         ),
         "saving" => (
-            "map-pin",
+            Glyph::MapPin,
             "Saving address…",
             "Waiting for the address book.",
             None,
         ),
         "conflict" => (
-            "map-pin",
+            Glyph::MapPin,
             "Address changed",
             "Reload the address book before editing again.",
             Some(("Reload", "retry")),
         ),
         "loading" => (
-            "address-book",
+            Glyph::Loader,
             "Loading saved data…",
             "Reading from the active profile.",
             None,
         ),
         "unavailable" => (
-            "lock-simple",
+            Glyph::Lock,
             "Saved data unavailable",
             "This profile may still be loading.",
             Some(("Retry", "retry")),
         ),
         _ if filtering => (
-            "magnifying-glass",
+            Glyph::Search,
             "No matches",
             "Try a different name or clear your search.",
             None,
         ),
         _ if m.category == "passwords" => (
-            "key",
+            Glyph::Key,
             "No saved passwords",
             "Save a login the next time you sign in to a website.",
             None,
         ),
         _ if m.category == "addresses" => (
-            "map-pin",
+            Glyph::MapPin,
             "No saved addresses",
             "Add a mailing address or contact to fill forms faster.",
             None,
         ),
         _ => (
-            "wallet",
+            Glyph::CreditCard,
             "No payment methods",
             "Add a card or bank account to use at checkout.",
             None,
@@ -207,7 +214,7 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
                     .align(Align::Center),
                 c,
             )
-            .child(ico(symbol, 34., Ink::Accent)),
+            .child(line(symbol, 42., Ink::Accent)),
         )
         .child(
             text(title)
@@ -222,22 +229,22 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
             push_button(
                 c,
                 Weight::Raised,
-                34.,
+                38.,
                 row()
                     .gap(7.)
                     .align(Align::Center)
-                    .child(ico(
+                    .child(line(
                         if command == "unlock" {
-                            "lock-key-open"
+                            Glyph::Key
                         } else {
-                            "arrow-clockwise"
+                            Glyph::Reload
                         },
                         16.,
                         Ink::Primary,
                     ))
                     .child(button_label(label)),
             )
-            .margin_sides([0., 5., 0., 0.])
+            .margin_sides([0., 8., 0., 0.])
             .label(label)
             .on_press(m.send(host, command)),
         );
@@ -251,12 +258,12 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
         .child(content)
 }
 
-fn symbol(m: &Model, item: &Entry) -> &'static str {
+fn symbol(m: &Model, item: &Entry) -> Glyph {
     match m.category.as_str() {
-        "passwords" => "key",
-        "addresses" => "map-pin",
-        _ if item.bank => "bank",
-        _ => "credit-card",
+        "passwords" => Glyph::Key,
+        "addresses" => Glyph::MapPin,
+        _ if item.bank => Glyph::Bank,
+        _ => Glyph::CreditCard,
     }
 }
 
@@ -458,9 +465,9 @@ fn details(
     if login {
         let shown = m.reveal.as_ref().filter(|_| m.selected == Some(index));
         let (name, icon, action) = if shown.is_some() {
-            ("Hide password", "eye-slash", "hide".into())
+            ("Hide password", Glyph::EyeOff, "hide".into())
         } else {
-            ("Show password", "eye", format!("show/{index}"))
+            ("Show password", Glyph::Eye, format!("show/{index}"))
         };
         let value = if let Some(bitmap) = shown {
             row()
@@ -500,7 +507,7 @@ fn details(
                         .child(value),
                 )
                 .child(
-                    push_button(c, Weight::Raised, 34., ico(icon, 18., Ink::Primary))
+                    push_button(c, Weight::Raised, 34., line(icon, 18., Ink::Primary))
                         .label(format!("{name} for {}", item.title))
                         .on_press(m.send(host, &action)),
                 ),
@@ -532,7 +539,7 @@ fn details(
                                     .justify(Justify::Center),
                                 c,
                             )
-                            .child(ico(
+                            .child(line(
                                 symbol(m, item),
                                 23.,
                                 Ink::Primary,
@@ -563,7 +570,7 @@ fn details(
                 .padding_xy(2., 14.)
                 .gap(7.)
                 .align(Align::Center)
-                .child(ico("lock-simple", 14., Ink::Quiet))
+                .child(line(Glyph::Lock, 14., Ink::Quiet))
                 .child(
                     text(hint)
                         .font_size(12.5)
@@ -641,7 +648,7 @@ fn entries(
                         row()
                             .gap(6.)
                             .align(Align::Center)
-                            .child(ico("arrow-left", 16., Ink::Primary))
+                            .child(line(Glyph::Back, 16., Ink::Primary))
                             .child(button_label("Back to list")),
                     )
                     .label("Back to list")
@@ -674,7 +681,7 @@ fn entries(
             .on_press(|act| act.focus_key(SEARCH)),
         c,
     )
-    .child(ico("magnifying-glass", 17., Ink::Quiet))
+    .child(line(Glyph::Search, 18., Ink::Quiet))
     .child(
         field(query)
             .key(SEARCH)
@@ -741,7 +748,7 @@ fn entries(
             .role(Role::Button)
             .selected(active)
             .label(format!("Open {}", item.title))
-            .child(ico(symbol(m, item), 18., Ink::Quiet))
+            .child(line(symbol(m, item), 18., Ink::Quiet))
             .child(
                 column()
                     .grow()
@@ -903,7 +910,7 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
                     row()
                         .align(Align::Center)
                         .gap(6.)
-                        .child(ico("lock-simple", 16., Ink::Primary))
+                        .child(line(Glyph::Lock, 16., Ink::Primary))
                         .child(button_label("Lock")),
                 )
                 .label("Lock passwords")
