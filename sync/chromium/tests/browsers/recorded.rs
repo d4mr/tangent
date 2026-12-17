@@ -2683,3 +2683,64 @@ fn a_folder_request_waits_for_the_folder_to_exist() {
     assert!(!u.needs_favorites && u.needs_spaces.is_empty());
     assert_eq!(u.entities.len(), 2);
 }
+
+fn peer_default(s: &mut Store, at: i64) -> Option<Value> {
+    s.net.0.borrow_mut().now = at;
+    memory::sync(&mut s.engine, &s.net, &|| at).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| at).unwrap();
+    let default = s.other.get(&Type::Preferences.key(&s.shared, DEFAULT)).unwrap().and_then(|c| c.value);
+    if let Some(name) = default.as_ref().and_then(Value::as_str) {
+        assert_eq!(s.other.get(&Type::SearchEngines.key(&s.shared, name)).unwrap().and_then(|c| c.value), Some(wiki()), "{name}");
+    }
+    default
+}
+
+#[test]
+fn a_custom_default_waits_for_the_account_name_on_join_and_edit() {
+    for joining in [true, false] {
+        let mut s = Store::new(Type::Addresses);
+        s.turn_to(Type::Preferences, DEFAULT);
+        if !joining {
+            s.join(START);
+        }
+        s.edit(START + 1, Some(&json!(ENGINE)));
+        if joining {
+            s.join(START + 1);
+        } else {
+            s.commit(START + 1);
+        }
+        s.restart();
+        s.give();
+        assert_eq!(peer_default(&mut s, START + 2), None);
+        assert_eq!(default_search(&s), (Value::Null, Some(ENGINE.into())));
+        s.turn_to(Type::SearchEngines, ENGINE);
+        s.edit(START + 3, Some(&wiki()));
+        s.join(START + 3);
+        let name = peer_default(&mut s, START + 4).unwrap();
+        assert_ne!(name, json!(ENGINE));
+        assert_eq!(default_search(&s), (name, Some(ENGINE.into())));
+    }
+}
+
+#[test]
+fn restarting_both_stores_never_publishes_a_local_engine_name() {
+    let mut s = Store::new(Type::Addresses);
+    for (t, name, value) in [(Type::Preferences, DEFAULT, json!(ENGINE)), (Type::SearchEngines, ENGINE, wiki())] {
+        s.turn_to(t, name);
+        s.edit(START, Some(&value));
+        assert!(!s.start().unwrap());
+        s.part().start_over(Some(START));
+        s.commit(START);
+        s.bridge.join(&mut s.engine, &[PROFILE], START).unwrap();
+        s.give();
+    }
+    // Seed 3610000306. Neither store kept its number. Preferences restarts first.
+    for (t, name) in [(Type::Preferences, DEFAULT), (Type::SearchEngines, ENGINE)] {
+        s.turn_to(t, name);
+        s.part().number = None;
+        assert!(!s.start().unwrap());
+    }
+    if let Some(name) = peer_default(&mut s, START + 1) {
+        assert_ne!(name, json!(ENGINE));
+    }
+}
