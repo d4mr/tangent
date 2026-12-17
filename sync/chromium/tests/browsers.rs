@@ -327,16 +327,24 @@ impl Profile {
         }
     }
 
-    /// Like Chromium: parents before what's in them, and deletions at the end. Panics where Chromium would ignore an update.
+    /// BookmarkRemoteUpdatesHandler::ReorderValidUpdates (445–470) visits roots in UUID
+    /// order and each subtree depth first. Sibling order is unspecified. Deletions come last.
     fn update_marks(&mut self, entities: Vec<Entity>) {
-        let (gone, mut new): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted);
+        let (gone, new): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted);
+        let coming: BTreeSet<String> = new.iter().map(|e| field(&e.contents, 10)).collect();
+        let mut children = BTreeMap::<String, Vec<Entity>>::new();
+        for e in new {
+            children.entry(field(&e.contents, 14)).or_default().push(e);
+        }
+        let mut roots: Vec<_> = children.keys().rev().filter(|id| !coming.contains(*id)).cloned().collect();
         let mut left = BTreeSet::new();
-        while !new.is_empty() {
-            let coming: BTreeSet<String> = new.iter().map(|e| field(&e.contents, 10)).collect();
-            let (now, wait): (Vec<_>, Vec<_>) = new.into_iter().partition(|e| !coming.contains(&field(&e.contents, 14)));
-            assert!(!now.is_empty(), "folders inside each other");
-            new = wait;
-            for e in now {
+        let mut pending = Vec::new();
+        while let Some(root) = roots.pop() {
+            pending.extend(children.remove(&root).unwrap().into_iter().rev());
+            while let Some(e) = pending.pop() {
+                if let Some(below) = children.remove(&field(&e.contents, 10)) {
+                    pending.extend(below.into_iter().rev());
+                }
                 if self.marks().entries.get(&e.hash).is_some_and(|old| old.changes > old.sent) {
                     continue; // BookmarkRemoteUpdatesHandler::ProcessConflict
                 }
@@ -349,18 +357,18 @@ impl Profile {
                     }
                     continue;
                 }
-                // Tangent leaves it where it is. BookmarkModel::Move would end Chromium.
-                if self.below(&id).contains(&parent) && self.below(&id).iter().any(|id| self.unsent(id)) {
+                // The patched handler skips the entire move before conflict resolution (305–311).
+                if self.below(&id).contains(&parent) {
                     continue;
                 }
                 assert!(parent == BAR || parent == OTHER || self.mark(&parent).is_some_and(|p| p.number(15) == Some(2)), "no folder to put {id} in: {parent} is {:?}", self.mark(&parent));
-                assert!(!self.below(&id).contains(&parent), "into itself");
                 if let Some(tab) = self.mark(&id).and_then(|m| meta(m, "tangent.tab_uuid")) {
                     assert_eq!(meta(&e.contents, "tangent.tab_uuid"), Some(tab), "a live tab lost its place");
                 }
                 self.give(Type::Bookmarks, e);
             }
         }
+        assert!(children.is_empty(), "folders inside each other");
         for e in gone {
             if self.marks().entries.get(&e.hash).is_some_and(|old| old.changes > old.sent) {
                 continue;
@@ -1142,6 +1150,10 @@ impl Browser {
     fn save_space_copy(&mut self, space: &str, to: &str) -> String {
         let from = self.spaces().into_iter().find(|s| s.0 == space).unwrap().2;
         let Some(source) = self.profiles.get(&from).cloned() else { return from }; // the list of profiles was lost
+        if let Some(folder) = source.own("tangent.space_uuid", Some(space)) {
+            self.profiles.get_mut(APP).unwrap().folder_moves.insert((space.into(), to.into()), folder);
+            self.store_app(); // SpaceRegistry::RecordFolderCopy, before replacing a leftover
+        }
         self.drop_folder(space, to); // still there after a crash
         let target = self.profiles.get_mut(to).unwrap();
         if let Some(folder) = source.own("tangent.space_uuid", Some(space)) {
