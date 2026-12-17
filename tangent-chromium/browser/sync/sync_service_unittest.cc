@@ -630,6 +630,18 @@ TEST_F(ServiceSync, IncomingDeleteDoesNotReappearFromEmptyCopy) {
   EXPECT_TRUE(Entry(kData, DataName("last"), nullptr));
 }
 
+TEST_F(ServiceSync, WordRemovedBeforeFirstSignIn) {
+  Open(DICTIONARY, false);
+  ASSERT_TRUE(dictionary->AddWord("tangentword"));
+  ASSERT_TRUE(dictionary->RemoveWord("tangentword"));
+  ASSERT_FALSE(dictionary->HasWord("tangentword"));
+  Remote(kWord, "tangentword", "true");
+  Record();
+  Connect();
+  EXPECT_TRUE(dictionary->HasWord("tangentword"));
+  EXPECT_TRUE(Entry(kWord, "tangentword", "true"));
+}
+
 TEST_F(ServiceSync, DictionaryJoinAndKeepWithoutTransport) {
   EXPECT_FALSE(base::FeatureList::IsEnabled(
       syncer::kSpellcheckSeparateLocalAndAccountDictionaries));
@@ -1220,6 +1232,20 @@ TEST_F(ServiceSearch, GiveCannotRebaseUnseenLocalEdit) {
   EXPECT_EQ(it->specifics().search_engine().keyword(), "mine");
 }
 
+TEST_F(ServiceSearch, EngineRemovedBeforeFirstSignIn) {
+  auto* local = Add();
+  ASSERT_TRUE(local);
+  const auto guid = local->sync_guid();
+  engines().Remove(local);
+  ASSERT_FALSE(engines().GetTemplateURLForGUID(guid));
+  Remote(guid.c_str(), kRemoteEngine);
+  Sync();
+  auto* restored = engines().GetTemplateURLForGUID(guid);
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(restored->short_name(), u"Remote");
+  EXPECT_EQ(Find("site"), guid);
+}
+
 TEST_F(ServiceSearch, SameKeywordAndUrlJoinOnlyOnce) {
   auto* existing = Add();
   ASSERT_TRUE(existing);
@@ -1633,6 +1659,21 @@ class ServiceExtensions : private ProfileTestProcess,
 TEST_F(ServiceExtensions, FailedProcessorLeavesOtherProfileRunning) {
   Sync();
   VerifyFailureIsolation(stream, account.get(), *task_environment());
+}
+
+TEST_F(ServiceExtensions, UninstalledBeforeFirstSignIn) {
+  Install(*Make(kExtension, "1.0"));
+  std::u16string error;
+  ASSERT_TRUE(registrar()->UninstallExtension(
+      kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, &error));
+  Drain();
+  ASSERT_FALSE(registry()->GetInstalledExtension(kExtension));
+  Remote(kExtension);
+  Sync();
+  Answer(kExtension);
+  Drain();
+  EXPECT_TRUE(registry()->enabled_extensions().Contains(kExtension));
+  EXPECT_TRUE(Has(kExtension, kInstall));
 }
 
 TEST_F(ServiceExtensions, JoinBeforeInstallAndKeepAfterStop) {
