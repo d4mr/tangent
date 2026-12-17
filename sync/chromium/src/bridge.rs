@@ -509,7 +509,7 @@ impl Bridge {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
         let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles) {
+        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces) {
             engine.together(store)
         } else {
             store(engine)
@@ -622,7 +622,7 @@ impl Bridge {
             }
             let key = t.key(shared, &known.name);
             if t.of_all() {
-                self.empty(engine, part, &known.name, entity.time, now)?;
+                self.empty(engine, part, &known.name, &entity, now)?;
             }
             time = engine.recorded(key, None, replaces, entity.time, now)?;
             remember(engine.db(), profile, part, &entity.hash, number, GONE, time)?;
@@ -1431,8 +1431,15 @@ impl Bridge {
         Ok(find.query_row([id], |r| r.get(0)).optional()?.unwrap_or(id.into()))
     }
 
-    /// What's in a profile or space goes with it, but not a profile's spaces. Another device may have just moved one into it.
-    fn empty(&self, engine: &mut Engine, part: &str, name: &str, edited: i64, now: i64) -> Result<(), Error> {
+    /// Only delete a bookmark removed with this catalog entry if the account still puts it there.
+    fn empty(&self, engine: &mut Engine, part: &str, name: &str, deletion: &Entity, now: i64) -> Result<(), Error> {
+        let Some((profile, ids)) = deletion.local.split_first() else { return Ok(()) };
+        let mut removed = HashSet::new();
+        for id in ids {
+            if let Some(row) = self.known(engine, profile, "item", &Type::Bookmarks.hash(id))? {
+                removed.insert(row.name);
+            }
+        }
         let mut open = match part {
             "profile" => vec![Place::Favorites(name.into()), Place::Bar(name.into()), Place::Bookmarks(name.into())],
             "space" => vec![Place::Space(name.into())],
@@ -1442,11 +1449,8 @@ impl Bridge {
         while let Some(place) = open.pop() {
             for item in shown.items.get(&place).into_iter().flatten() {
                 open.push(Place::Folder(item.clone()));
-                // A new link can have arrived after the person deleted the space or profile, before its store told us.
-                let shown: bool = engine.db().prepare_cached("SELECT EXISTS(SELECT 1 FROM app_shown WHERE part = 'item' AND name = ? AND digest <> ?)")?
-                    .query_row(params![item, GONE], |r| r.get(0))?;
-                if shown {
-                    engine.recorded(Key::new("item", "", item), None, None, edited, now)?;
+                if removed.contains(item) {
+                    engine.recorded(Key::new("item", "", item), None, None, deletion.time, now)?;
                 }
             }
         }
