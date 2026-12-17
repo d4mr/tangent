@@ -628,6 +628,15 @@ TEST_F(ProfileSync, EmptyAccount) {
 TEST_F(ProfileSync, Incoming) {
   Incoming();
 }
+TEST_F(ProfileSync, DeletedBeforeEdit) {
+  DeletedBeforeEdit();
+}
+TEST_F(ProfileSync, FirstDropsUnsentDeletion) {
+  FirstDropsUnsentDeletion();
+}
+TEST_F(ProfileSync, RejectPartialBatch) {
+  RejectPartialBatch();
+}
 TEST_F(ProfileSync, LastSurvives) {
   Put(kOne, "Home");
   Sync();

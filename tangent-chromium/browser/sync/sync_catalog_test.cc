@@ -6,6 +6,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/run_loop.h"
+#include "components/sync/model/metadata_change_list.h"
 
 namespace tangent::sync_test {
 CatalogTest::CatalogTest(const char* kind, uint32_t store)
@@ -424,6 +425,81 @@ void CatalogTest::EmptyAccount() {
   ASSERT_EQ(trace->commits.size(), 1u);
   EXPECT_EQ(trace->commits.front().version(), -1);
   EXPECT_EQ(Titles(), (std::vector<std::string>{"Home"}));
+}
+
+extern "C" bool sync_test_lost_title(const Account*,
+                                     const char*,
+                                     const char*,
+                                     const char*);
+
+void CatalogTest::DeletedBeforeEdit() {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  auto shared = Shared("Work");
+  base::RunLoop loop;
+  trace->pause_reply = SyncChannel::Reply::kUpdates;
+  trace->reached = loop.QuitClosure();
+  Remote(shared, "");
+  loop.Run();
+  ASSERT_TRUE(trace->paused);
+  Put(kTwo, "Late edit");
+  std::move(trace->paused).Run();
+  Restart();
+  Sync();
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+  EXPECT_EQ(LocalId("Home"), kOne);
+  EXPECT_TRUE(
+      sync_test_lost_title(account.get(), kind, shared.c_str(), "Late edit"));
+  Restart();
+  Sync();
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
+  EXPECT_TRUE(
+      sync_test_lost_title(account.get(), kind, shared.c_str(), "Late edit"));
+}
+
+void CatalogTest::FirstDropsUnsentDeletion() {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Stop();
+  auto shared = Shared("Work");
+  Erase(kTwo);
+  ASSERT_TRUE(Entry(kTwo).is_deleted());
+  Restart(true);
+  Sync();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_EQ(trace->commits.front().specifics().preference().name(), Key(kOne));
+  EXPECT_EQ(trace->commits.front().version(), -1);
+  EXPECT_EQ(Shared("Work"), shared);
+  EXPECT_FALSE(LocalId("Work").empty());
+  EXPECT_EQ(LocalId("Home"), kOne);
+}
+
+void CatalogTest::RejectPartialBatch() {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Stop();
+  const auto before = Disk();
+  syncer::DataTypeSyncBridge& bridge = Recorder();
+  auto changes = bridge.CreateMetadataChangeList();
+  sync_pb::DataTypeState next;
+  next.mutable_progress_marker()->set_token("98765");
+  changes->UpdateDataTypeState(next);
+  syncer::EntityChangeList batch;
+  batch.push_back(syncer::EntityChange::CreateDelete(Key(kTwo), {}));
+  syncer::EntityData broken;
+  broken.specifics.mutable_preference()->set_value("{");
+  batch.push_back(
+      syncer::EntityChange::CreateUpdate(Key(kOne), std::move(broken)));
+  EXPECT_TRUE(
+      bridge.ApplyIncrementalSyncChanges(std::move(changes), std::move(batch)));
+  EXPECT_EQ(Disk(), before);
+  Restart();
+  EXPECT_FALSE(Recorder().PendingDeletion(kTwo));
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Work"}));
 }
 
 void CatalogTest::Incoming() {

@@ -83,6 +83,9 @@ class CatalogTest : public testing::Test {
   void CorruptMarker(std::string path);
   void EmptyAccount();
   void Incoming();
+  void DeletedBeforeEdit();
+  void FirstDropsUnsentDeletion();
+  void RejectPartialBatch();
 
   const char* const kind;
   const uint32_t store;

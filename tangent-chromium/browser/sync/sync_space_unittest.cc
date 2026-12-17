@@ -771,6 +771,15 @@ TEST_F(SpaceSync, EmptyAccount) {
 TEST_F(SpaceSync, Incoming) {
   Incoming();
 }
+TEST_F(SpaceSync, DeletedBeforeEdit) {
+  DeletedBeforeEdit();
+}
+TEST_F(SpaceSync, FirstDropsUnsentDeletion) {
+  FirstDropsUnsentDeletion();
+}
+TEST_F(SpaceSync, RejectPartialBatch) {
+  RejectPartialBatch();
+}
 TEST_F(SpaceSync, LastSurvives) {
   Put(kOne, "Home");
   Sync();
