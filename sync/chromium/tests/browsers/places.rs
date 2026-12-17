@@ -373,6 +373,46 @@ fn a_space_moves_with_everything_in_any_order() {
     }
 }
 
+/// A new profile's bookmarks have joined but aren't sent yet, and their space moves to another profile. Each of the two stores its bookmarks when it
+/// likes, and the browser ends before the new one has stored that they joined. So it starts over, but they aren't its own any more.
+#[test]
+fn joining_again_takes_nothing_from_where_the_space_is() {
+    for (other_first, has_copy, stale) in [(true, false, false), (false, false, false), (true, false, true), (false, false, true), (true, true, false), (false, true, true)] {
+        let mut two = Two::with_work();
+        let (personal, room) = (two.id(0, Type::Profiles, "Personal"), new_id());
+        let mut new = String::new();
+        two.act(0, |b| {
+            new = b.new_profile("New");
+            b.new_space(&room, "Room", &new, 1);
+        });
+        two.link(0, &new, Some(&room), "late");
+        let before = two.browsers[0].profiles.clone();
+        let places = |two: &mut Two| [Type::Profiles, Type::Spaces].iter().for_each(|t| two.round(0, *t));
+        places(&mut two);
+        two.round_of(0, &new, Type::Bookmarks);
+        two.act(0, |b| b.move_space(&room, &personal));
+        places(&mut two);
+
+        let b = &mut two.browsers[0];
+        b.store();
+        if !has_copy {
+            b.stored.insert(personal.clone(), before[&personal].clone());
+        }
+        if stale {
+            b.stored.insert(new.clone(), before[&new].clone());
+        } else {
+            b.stored.get_mut(&new).unwrap().parts.get_mut(&Type::Bookmarks).unwrap().number = None;
+        }
+        two.browsers[0].crash();
+        places(&mut two);
+        for of in if other_first { [&personal, &new] } else { [&new, &personal] } {
+            two.round_of(0, of, Type::Bookmarks);
+        }
+        let view = two.settle();
+        assert_eq!(view.to_string().matches("late").count(), 1, "{other_first} {has_copy} {stale}: {view}");
+    }
+}
+
 /// The browser moves the folder with its live tabs, and refuses if the other profile has one for that space already.
 #[test]
 fn bookmarks_wait_for_a_space_that_moves() {

@@ -398,11 +398,16 @@ impl Bridge {
             self.homes.remove(&place);
             if let Some(shared) = shared {
                 arrive_in(&mut self.homes, engine, profile, t, &shared)?;
-                // A folder stays if something is in it by now.
-                let (of, items) = if t == Type::Bookmarks { ("", engine.list(part, "")?) } else { (shared.as_str(), Vec::new()) };
-                let used: HashSet<&str> = items.iter().filter_map(|c| c.value.as_ref()?["parent"].as_str()?.strip_prefix("item:")).collect();
-                let names = self.all(engine, profile, part, false)?.into_iter().map(|k| k.name).filter(|n| !used.contains(n.as_str()));
-                let keys: Vec<Key> = names.map(|n| t.key(of, &n)).collect();
+                let mut names: Vec<String> = self.all(engine, profile, part, false)?.into_iter().map(|k| k.name).collect();
+                let of = if t == Type::Bookmarks { "" } else { &shared };
+                if t == Type::Bookmarks {
+                    // A folder stays if something is in it by now, and so does what has moved to another profile with its space.
+                    let (items, shown) = (engine.list(part, "")?, arrangement(engine)?);
+                    let used: HashSet<&str> = items.iter().filter_map(|c| c.value.as_ref()?["parent"].as_str()?.strip_prefix("item:")).collect();
+                    let homes = homes(&shown);
+                    names.retain(|n| !used.contains(n.as_str()) && !is_elsewhere(&homes, n, &shared));
+                }
+                let keys: Vec<Key> = names.iter().map(|n| t.key(of, n)).collect();
                 engine.unjoin(&keys)?;
                 self.wait_for_lost(engine, profile, &shared, t)?;
             }
@@ -1230,7 +1235,7 @@ impl Bridge {
             let homes = homes(&shown);
             for (name, entity) in gone {
                 let twice = self.by_name(engine, profile, part, &name)?.is_some_and(|k| k.digest.as_deref() != Some(GONE));
-                if twice || homes.get(name.as_str()).is_some_and(|home| !home.0.is_empty() && home.0 != shared) {
+                if twice || is_elsewhere(&homes, &name, shared) {
                     continue;
                 }
                 // Nobody can delete a space's own folder. If it's gone and the space isn't, then it was moved and the account doesn't know yet, or the
@@ -1946,6 +1951,11 @@ fn homes(shown: &Shown) -> HashMap<&str, (&str, Option<&str>)> {
         }
     }
     homes
+}
+
+/// Whether an item is in another profile. While the account has none, everything stays where it is.
+fn is_elsewhere(homes: &HashMap<&str, (&str, Option<&str>)>, item: &str, shared: &str) -> bool {
+    homes.get(item).is_some_and(|home| !home.0.is_empty() && home.0 != shared)
 }
 
 /// Chromium keeps the earliest first and the latest last use that it knows of a form entry, whatever it's given, and then offers that as a
