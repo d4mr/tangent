@@ -36,6 +36,7 @@
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
@@ -684,10 +685,12 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
   }
 
   void WebRound(WebRows::Kind kind) {
+    EXPECT_FALSE(base::FeatureList::IsEnabled(
+        autofill::features::kAutofillLabelSensitiveAutocomplete));
     WebRows store(home_, kind);
     const bool forms = kind == WebRows::Kind::kForms;
-    const auto first = forms ? "first" : "Ada M. Lovelace";
-    const auto edited = forms ? "updated" : "Ada Lovelace";
+    const auto* first = forms ? "first" : "Ada M. Lovelace";
+    const auto* edited = forms ? "updated" : "Ada Lovelace";
     store.Seed(role_);
     store.Seed("common");
     store.Seed("edit " + role_);

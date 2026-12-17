@@ -190,6 +190,8 @@ def run(name, roles, request, root, args, server, display):
             browsers[role] = subprocess.Popen(
                 [args.binary, "--single-process-tests", f"--user-data-dir={directory}",
                  f"--tangent-dylib={args.library}", "--tangent-sync-lab",
+                 *(["--enable-features=AutofillLabelSensitiveAutocomplete"]
+                   if name in ("Forms", "Addresses") else []),
                  f"--tangent-sync-test-dir={root}", f"--tangent-sync-role={role}",
                  f"--tangent-sync-email={server.email}", "--gtest_also_run_disabled_tests",
                  f"--gtest_filter=TangentSyncDevicesTest.DISABLED_{name}",

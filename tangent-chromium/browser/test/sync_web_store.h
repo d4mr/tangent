@@ -18,9 +18,11 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/webdata/common/web_data_results.h"
 
 namespace tangent::presentation_test {
@@ -29,17 +31,8 @@ namespace tangent::presentation_test {
 // writes to Web Data, including its WAL. Only a fresh service reply counts.
 class StoreWrites {
  public:
-  StoreWrites(Profile* profile, const char* file) {
-    base::ScopedAllowBlockingForTesting allow;
-    auto path = profile->GetPath().AppendASCII(file);
-    Watch(path);
-    Watch(base::FilePath(path.value() + "-wal"));
-    CHECK(!sources_.empty());
-  }
-  ~StoreWrites() {
-    for (auto source : sources_)
-      dispatch_source_cancel(source);
-  }
+  StoreWrites(Profile* profile, const char* file);
+  ~StoreWrites();
 
   bool Wait(const std::function<bool()>& matches, base::TimeDelta patience) {
     const auto end = base::TimeTicks::Now() + patience;
@@ -95,12 +88,8 @@ class WebRows {
   enum class Kind { kForms, kAddresses };
   using Rows = std::map<std::string, std::string>;
 
-  WebRows(Profile* profile, Kind kind)
-      : service_(WebDataServiceFactory::GetAutofillWebDataForProfile(
-            profile,
-            ServiceAccessType::IMPLICIT_ACCESS)),
-        forms_(kind == Kind::kForms),
-        writes_(profile, "Web Data") {}
+  WebRows(Profile* profile, Kind kind);
+  ~WebRows();
 
   Rows Read() {
     Rows rows;

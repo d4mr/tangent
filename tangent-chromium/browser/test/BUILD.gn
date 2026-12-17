@@ -38,6 +38,8 @@ source_set("browser_tests") {
     "tangent_split_presenter_browsertest.mm",
     "tangent_steal_characterization_browsertest.mm",
     "tangent_test_input_browsertest.cc",
+    "sync_web_store.h",
+    "sync_web_store.mm",
     "tangent_account_surfaces_browsertest.mm",
     "tangent_bookmarks_browsertest.mm",
     "tangent_commands_browsertest.mm",
