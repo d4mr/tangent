@@ -1,0 +1,397 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/profile_recorder.h"
+
+#include <algorithm>
+
+#include "base/functional/bind.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/uuid.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profiles_state.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
+#include "components/sync/service/sync_prefs.h"
+#include "tangent/browser/profile_directory.h"
+
+namespace tangent {
+namespace {
+
+bool Regular(const ProfileAttributesEntry& entry) {
+  return !entry.IsOmitted() && !entry.IsEphemeral() &&
+         base::Uuid::ParseLowercase(entry.GetPath().BaseName().value())
+             .is_valid();
+}
+
+base::DictValue FieldsFor(const ProfileAttributesEntry& entry,
+                          const std::string& order) {
+  return base::DictValue().Set("title", entry.GetName()).Set("order", order);
+}
+
+void SortByOrder(std::vector<std::string>& ids, const base::DictValue& orders) {
+  std::ranges::sort(ids, {}, [&](const auto& id) {
+    return std::tie(*orders.FindString(id), id);
+  });
+}
+
+class Profiles final : public ProfileRecorder::Host {
+ public:
+  Profiles(ProfileManager& manager, ProfileRecorder::Removal remove)
+      : manager_(manager), remove_(std::move(remove)) {}
+  bool Allowed(const std::string& id) const override {
+    const auto path = manager_->user_data_dir().AppendASCII(id);
+    if (!manager_->GetProfileAttributesStorage().GetProfileAttributesWithPath(
+            path))
+      return !ProfileDeletionPending(path);
+    auto* profile = manager_->GetProfileByPath(path);
+    return profile && profile->IsRegularProfile() &&
+           !profile->IsOffTheRecord() &&
+           !syncer::SyncPrefs(profile->GetPrefs())
+                .IsSyncClientDisabledByPolicy();
+  }
+  bool CanCreate() const override {
+    return profiles::IsProfileCreationAllowed();
+  }
+  void Create(const std::string& id,
+              std::u16string title,
+              base::OnceCallback<void(bool)> done) override {
+    CreateProfileWithId(
+        std::move(title), id,
+        base::BindOnce(
+            [](base::OnceCallback<void(bool)> done, ProfileResult result) {
+              std::move(done).Run(result.has_value());
+            },
+            std::move(done)));
+  }
+  void Remove(const std::string& id,
+              base::RepeatingCallback<bool()> authorize,
+              base::OnceClosure cancelled) override {
+    if (!remove_)
+      return std::move(cancelled).Run();
+    remove_.Run(id, std::move(authorize), std::move(cancelled));
+  }
+
+ private:
+  const raw_ref<ProfileManager> manager_;
+  const ProfileRecorder::Removal remove_;
+};
+
+}  // namespace
+
+std::unique_ptr<ProfileRecorder::Host> ProfileRecorder::BrowserHost(
+    ProfileManager& manager,
+    Removal remove) {
+  return std::make_unique<Profiles>(manager, std::move(remove));
+}
+
+ProfileDeletionGate::ProfileDeletionGate(Checks checks)
+    : checks_(std::move(checks)) {}
+bool ProfileDeletionGate::Ready(const std::string& id) const {
+  return std::ranges::all_of(
+      checks_, [&](const Check& check) { return check && check.Run(id); });
+}
+
+void ProfileRecorder::RegisterPrefs(PrefRegistrySimple& registry) {
+  registry.RegisterDictionaryPref(kMetadata);
+}
+
+ProfileRecorder::ProfileRecorder(PrefService& prefs,
+                                 ProfileAttributesStorage& storage,
+                                 Host& host,
+                                 const ProfileDeletionGate& gate)
+    : CatalogRecorder("profile\n"),
+      prefs_(prefs),
+      storage_(storage),
+      host_(host),
+      gate_(gate) {
+  if (prefs.ReadOnly()) {
+    Fail();
+    return;
+  }
+  auto dict = Metadata().Clone();
+  auto* orders = dict.EnsureDict("orders");
+  auto ids = Visible();
+
+  bool valid = orders->size() == ids.size();
+  for (const auto& id : ids) {
+    auto* order = orders->FindString(id);
+    valid &= order && ValidOrder(*order);
+  }
+  if (valid) {
+    auto sorted = ids;
+    SortByOrder(sorted, *orders);
+    valid = sorted == ids;
+  }
+  if (!valid) {
+    // Old Local State has only Chromium's display order. A partial index is
+    // not a set of local moves. Rejoin instead of guessing which row moved.
+    dict.clear();
+    Arrange(dict, ids);
+    if (!Save(std::move(dict))) {
+      Fail();
+      return;
+    }
+  }
+  storage_->AddObserver(this);
+  observing_ = true;
+  Load();
+}
+
+ProfileRecorder::~ProfileRecorder() {
+  if (observing_)
+    storage_->RemoveObserver(this);
+}
+
+const CatalogRecorder::Fields& ProfileRecorder::Metadata() const {
+  return prefs_->GetDict(kMetadata);
+}
+bool ProfileRecorder::Save(Fields metadata) {
+  if (prefs_->ReadOnly())
+    return false;
+  prefs_->SetDict(kMetadata, std::move(metadata));
+  return true;
+}
+
+std::vector<std::string> ProfileRecorder::Visible() const {
+  std::vector<std::string> ids;
+  for (auto* entry : storage_->GetAllProfilesAttributesSortedForDisplay())
+    if (Regular(*entry))
+      ids.push_back(entry->GetPath().BaseName().value());
+  return ids;
+}
+
+ProfileAttributesEntry* ProfileRecorder::Find(const std::string& id) const {
+  for (auto* entry : storage_->GetAllProfilesAttributes())
+    if (entry->GetPath().BaseName().value() == id)
+      return entry;
+  return nullptr;
+}
+
+CatalogRecorder::Rows ProfileRecorder::Read() const {
+  Rows rows;
+  auto* orders = Metadata().FindDict("orders");
+  for (auto* entry : storage_->GetAllProfilesAttributes()) {
+    if (!Regular(*entry))
+      continue;
+    const auto id = entry->GetPath().BaseName().value();
+    if (auto* order = orders ? orders->FindString(id) : nullptr)
+      rows.emplace(id, FieldsFor(*entry, *order));
+  }
+  return rows;
+}
+
+void ProfileRecorder::OnProfileAdded(const base::FilePath& path) {
+  const auto id = path.BaseName().value();
+  // During a received create Chromium may temporarily choose its own name.
+  // Leave the request durable until initialization has succeeded.
+  if (Pending() && Pending()->contains(id)) {
+    auto dict = Metadata().Clone();
+    Arrange(dict, Visible());
+    if (!Save(std::move(dict)))
+      return Fail();
+    Schedule();
+    return;
+  }
+  Local(id, true);
+}
+
+void ProfileRecorder::OnProfileIsOmittedChanged(const base::FilePath& path) {
+  Local(path.BaseName().value(), true);
+}
+
+void ProfileRecorder::OnProfileNameChanged(const base::FilePath& path,
+                                           const std::u16string&) {
+  const auto id = path.BaseName().value();
+  auto* entry = Find(id);
+  if (entry && renaming_ == id && entry->GetName() == expected_name_)
+    return;
+  Local(id, false);
+}
+
+void ProfileRecorder::OnProfilesOrderChanged() {
+  const auto ids = Visible();
+  if (ids == expected_order_)
+    return;
+  auto dict = Metadata().Clone();
+  // The callback identifies one rotation, without indices. Rust chooses a
+  // minimal set of changed positions using the stored order keys.
+  for (const auto& id : Arrange(dict, ids)) {
+    auto fields =
+        FieldsFor(*Find(id), *dict.FindDict("orders")->FindString(id));
+    if (!Record(dict, id, &fields))
+      dict.Remove("state");
+  }
+  if (!Save(std::move(dict)))
+    Fail();
+}
+
+void ProfileRecorder::Local(const std::string& id, bool moved) {
+  auto* entry = Find(id);
+  if (!entry || !Regular(*entry))
+    return;
+  auto dict = Metadata().Clone();
+  std::set<std::string> changed;
+  if (moved || !dict.FindDict("orders") ||
+      !dict.FindDict("orders")->contains(id))
+    changed = Arrange(dict, Visible());
+  changed.insert(id);
+  for (const auto& key : changed) {
+    auto fields =
+        FieldsFor(*Find(key), *dict.FindDict("orders")->FindString(key));
+    if (!Record(dict, key, &fields))
+      dict.Remove("state");
+  }
+  if (!Save(std::move(dict)))
+    Fail();
+}
+
+void ProfileRecorder::OnProfileMarkedForPermanentDeletion(Profile* profile) {
+  if (profile && profile->IsRegularProfile())
+    Removed(profile->GetPath().BaseName().value());
+}
+void ProfileRecorder::OnProfileWasRemoved(const base::FilePath& path,
+                                          const std::u16string&) {
+  Removed(path.BaseName().value());
+}
+void ProfileRecorder::Removed(const std::string& id) {
+  auto dict = Metadata().Clone();
+  auto* orders = dict.FindDict("orders");
+  if ((!orders || !orders->Remove(id)) &&
+      (!Pending() || !Pending()->contains(id)))
+    return;
+  if (!Record(dict, id, nullptr))
+    dict.Remove("state");
+  if (!Save(std::move(dict)))
+    Fail();
+  Schedule();
+}
+
+void ProfileRecorder::Cancel(const std::string& id) {
+  closing_.erase(id);
+}
+
+bool ProfileRecorder::Authorize(std::string id, uint64_t request) const {
+  if (!active() || !PendingDeletion(id) || !closing_.contains(id) ||
+      closing_.at(id) != request || !host_->Allowed(id))
+    return false;
+  const auto ids = Visible();
+  return std::ranges::contains(ids, id) &&
+         std::ranges::any_of(ids,
+                             [&](const auto& other) {
+                               return other != id && !PendingDeletion(other);
+                             }) &&
+         gate_->Ready(id);
+}
+
+void ProfileRecorder::Cancelled(std::string id, uint64_t request) {
+  if (closing_.contains(id) && closing_.at(id) == request)
+    Cancel(id);
+}
+
+void ProfileRecorder::Created(std::string id, bool success) {
+  creating_.erase(id);
+  if ((success && Find(id)) || PendingDeletion(id))
+    Schedule();
+}
+
+void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
+  if (creating_.contains(id) || closing_.contains(id))
+    return;
+  auto* entry = Find(id);
+  if (!entry && !fields)
+    return Finish(id);
+  if (!host_->Allowed(id) ||
+      (entry && (!Regular(*entry) || entry->IsSigninRequired())))
+    return;
+  auto ids = Visible();
+  if (!fields) {
+    if (!ids.empty() &&
+        std::ranges::all_of(
+            ids, [&](const auto& key) { return PendingDeletion(key); }) &&
+        ids.front() == id) {
+      // The last profile must stay. A Put after a tombstone names a new
+      // account record while retaining the local directory and all its data.
+      Local(id, false);
+      return;
+    }
+    uint64_t request = ++next_;
+    closing_[id] = request;
+    if (!Authorize(id, request))
+      return Cancel(id);
+    host_->Remove(id,
+                  base::BindRepeating(
+                      [](base::WeakPtr<ProfileRecorder> self, std::string key,
+                         uint64_t request) {
+                        return self && self->Authorize(key, request);
+                      },
+                      weak_.GetWeakPtr(), id, request),
+                  base::BindOnce(&ProfileRecorder::Cancelled,
+                                 weak_.GetWeakPtr(), id, request));
+    return;
+  }
+  auto* title = fields->FindString("title");
+  if (!title)
+    return;
+  auto name = base::UTF8ToUTF16(*title);
+  if (name.size() > 256 || name.empty() ||
+      name != base::TrimWhitespace(name, base::TRIM_ALL))
+    return;
+  if (!entry) {
+    if (!host_->CanCreate())
+      return;
+    creating_.insert(id);
+    host_->Create(
+        id, name,
+        base::BindOnce(&ProfileRecorder::Created, weak_.GetWeakPtr(), id));
+    return;
+  }
+  if (entry->GetName() != name) {
+    renaming_ = id;
+    expected_name_ = name;
+    entry->SetLocalProfileName(name, false);
+    renaming_.clear();
+    entry = Find(id);
+    if (!entry || entry->GetName() != name || !Pending() ||
+        !Pending()->FindDict(id))
+      return;
+  }
+  auto dict = Metadata().Clone();
+  auto* orders = dict.EnsureDict("orders");
+  if (auto* order = fields->FindString("order"); order && ValidOrder(*order))
+    orders->Set(id, *order);
+  if (!orders->contains(id))
+    Arrange(dict, ids);
+  for (const auto& other : ids)
+    if (!orders->contains(other))
+      return;
+  auto sorted = ids;
+  SortByOrder(sorted, *orders);
+  if (sorted != ids) {
+    // Move this entry only. Resolve indices against the complete Chromium
+    // list, including entries omitted from the visible catalog.
+    auto all = storage_->GetAllProfilesAttributesSortedForDisplay();
+    auto from = std::ranges::find(all, entry);
+    auto next = std::next(std::ranges::find(sorted, id));
+    auto to =
+        next == sorted.end() ? all.end() : std::ranges::find(all, Find(*next));
+    expected_order_ = sorted;
+    storage_->UpdateProfilesOrderPref(from - all.begin(),
+                                      to - all.begin() - (to > from),
+                                      ProfileOrderUpdateType::kDragAndDrop);
+    expected_order_.clear();
+    if (Visible() != sorted || !Pending() || !Pending()->FindDict(id))
+      return;
+    auto installed = *orders->FindString(id);
+    dict = Metadata().Clone();
+    dict.EnsureDict("orders")->Set(id, installed);
+  }
+  dict.FindDict("pending")->Remove(id);
+  if (!Save(std::move(dict)))
+    Fail();
+}
+
+}  // namespace tangent
