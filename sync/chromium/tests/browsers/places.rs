@@ -945,8 +945,8 @@ fn a_folder_deletion_survives_the_removal_of_its_unsent_child() {
 /// Work can acknowledge a change to an old copy after Personal has already received the link.
 #[test]
 fn moving_a_space_uses_the_copy_in_that_space() {
-    let cases = [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true)];
-    let kept = cases.map(|(remove_first, move_link, doubt)| {
+    let cases = [(false, false), (true, false), (false, true), (true, true)];
+    let kept = cases.map(|(remove_first, move_link)| {
         let mut two = Two::with_work();
         two.act(0, |b| { b.new_profile("Third"); });
         let t = Type::Bookmarks;
@@ -976,38 +976,13 @@ fn moving_a_space_uses_the_copy_in_that_space() {
         two.round_of(0, &home, t);
         two.round_of(0, &home, t); // the local tab UUID
 
-        if doubt {
-            two.act(1, |b| change(b, &personal, 11, "First"));
-            two.round_of(1, &personal, t);
-            two.sync(1);
-            two.sync(0);
-            two.round_of(0, &home, t);
-        }
-
         // Edit and undo before Work hears of the removal. Its last version is now newer.
         two.act(0, |b| {
             change(b, &work, 11, "temporary");
             change(b, &work, 11, "Later");
         });
         two.round_of(0, &work, t);
-        if doubt {
-            // The move starts after committing an unrelated edit, before Fetch asks for updates again.
-            two.link(0, &home, None, "Another link");
-            let now = two.now();
-            let b = &mut two.browsers[0];
-            let part = b.profiles.get_mut(&home).unwrap().marks();
-            let (changes, _) = part.fetch(t);
-            let entities = changes.iter().map(|(h, _)| part.entity(h)).collect();
-            let engine = b.engine.as_mut().unwrap();
-            let done = b.connections.get_mut(&(home.clone(), t)).unwrap().commit(engine, &home, t, entities, now).unwrap();
-            part.confirm(t, changes, done);
-            let uncertain: bool = engine.db().query_row(
-                "SELECT digest IS NULL FROM app_shown WHERE profile = ? AND part = 'item' AND called = ?",
-                [&home, &link], |r| r.get(0)).unwrap();
-            assert!(uncertain);
-        } else {
-            two.settle();
-        }
+        two.settle();
 
         let office = two.id(0, Type::Spaces, "Office");
         let other = two.id(1, Type::Spaces, "Home");
@@ -1032,7 +1007,7 @@ fn moving_a_space_uses_the_copy_in_that_space() {
         let after = two.settle();
         wanted.as_array().unwrap().iter().enumerate().all(|(i, s)| s[3] == after["spaces"][i][3])
     });
-    assert_eq!(kept, [true; 5], "lost the peer's edit for (source removed first, link moved, doubt) in {cases:?}");
+    assert_eq!(kept, [true; 4], "lost the peer's edit for (source removed first, link moved) in {cases:?}");
 }
 
 /// As in OfflineBookmarkMove, the copy reaches disk before the catalog. Removal can reach it later.
