@@ -217,10 +217,10 @@ NSDictionary* StartAccount(NSDictionary* request, NSDictionary* owner) {
     [(__bridge NSMutableData*)context appendBytes:bytes length:count];
   };
   if (input && choices) {
-    tangent::gpui_bridge_internal::g_api.sync_models(
+    tangent::gpui_bridge_internal::g_api.start_account(
         static_cast<const uint8_t*>(input.bytes), input.length,
         static_cast<const uint8_t*>(choices.bytes), choices.length,
-        (__bridge void*)output, collect, nullptr, [](void*, const uint8_t*, size_t) {});
+        (__bridge void*)output, collect);
   }
   id result = output.length ? [NSJSONSerialization JSONObjectWithData:output
                                                               options:0

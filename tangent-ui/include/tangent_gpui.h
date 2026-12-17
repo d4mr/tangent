@@ -1323,12 +1323,10 @@ void* tangent_gpui_sync_port(void);
 void tangent_gpui_sync_request(const uint8_t* input, size_t length,
                                void* context,
                                void (*reply)(void*, const uint8_t*, size_t));
-/* Authenticated start only. The owner buffer contains the account and choices.
- * The final two arguments remain in the ABI but are no longer used. */
-void tangent_gpui_sync_models(
+/* Authenticated start only. The owner buffer contains the account and choices. */
+void tangent_gpui_start_account(
     const uint8_t* input, size_t length, const uint8_t* owner, size_t owner_len,
-    void* context, void (*reply)(void*, const uint8_t*, size_t),
-    void* owner_context, void (*effects)(void*, const uint8_t*, size_t));
+    void* context, void (*reply)(void*, const uint8_t*, size_t));
 uint32_t tangent_gpui_command_binding_count(void);
 bool tangent_gpui_command_binding_at(uint32_t index,
                                      TangentCommandBindingInfo* out);
@@ -1617,7 +1615,7 @@ const void* tangent_gpui_observed_api(void);
   X(window_close_palette) \
   X(sync_api) \
   X(sync_port) \
-  X(sync_models) \
+  X(start_account) \
   X(sync_request) \
   X(account_service) \
   X(command_binding_count) \

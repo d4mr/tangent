@@ -3492,20 +3492,16 @@ pub extern "C" fn tangent_gpui_sync_port() -> *mut c_void {
 /// Input buffers must be readable for their stated lengths. The callback
 /// must consume its borrowed slice before returning.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_sync_models(
+pub unsafe extern "C" fn tangent_gpui_start_account(
     input: *const u8,
     length: usize,
     owner: *const u8,
     owner_len: usize,
     context: *mut c_void,
     reply: extern "C" fn(*mut c_void, *const u8, usize),
-    owner_context: *mut c_void,
-    effects: extern "C" fn(*mut c_void, *const u8, usize),
 ) {
-    // Retain the ABI while the only private input is the startup choice.
-    let _ = (owner_context, effects);
     let result = ffi_guard(
-        "sync_models",
+        "start_account",
         || None,
         || {
             if input.is_null() || owner.is_null() || length > 16 << 20 || owner_len > 64 << 20 {
@@ -4222,8 +4218,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3312_d39b_6a6f_cd37,
     0xaa60_48eb_a93d_27f2,
-    0xb4d2_86a5_7258_7913,
-    0xd110_7855_80b2_bd76,
+    0xa079_60e2_d3e8_bf30,
+    0xeb88_c75d_e35c_a68f,
 ];
 
 #[cfg(test)]
