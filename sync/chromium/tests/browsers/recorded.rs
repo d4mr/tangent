@@ -2655,3 +2655,26 @@ fn a_restored_address_does_not_inherit_a_dangling_local_billing_reference() {
 fn a_confirmed_local_billing_reference_survives_losing_both_stores() {
     lose_billing_store(true);
 }
+
+#[test]
+fn a_folder_request_waits_for_the_folder_to_exist() {
+    let mut s = Store::new(Type::Bookmarks);
+    s.new_space(START + 1);
+    for (id, parent) in [(ADDRESS, format!("space:{SPACE}")), (OTHERS, "favorites".into())] {
+        s.key.name = id.into();
+        s.arrive(START + 2, Some(json!({"type":"folder", "title":"folder", "parent":parent, "profile":s.shared, "order":"8"})));
+    }
+    // The first request reached the UI before the workspace could create the folders.
+    for round in 1..=2 {
+        s.bridge.folders(&s.engine, PROFILE, vec![]).unwrap();
+        let u = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+        assert_eq!((u.needs_spaces, u.needs_favorites), (vec![SPACE.to_string()], true), "request {round}");
+        assert!(u.entities.is_empty());
+    }
+    s.profile.ensure("tangent.space_uuid", SPACE);
+    s.profile.ensure("tangent.favorites", "1");
+    s.commit(START + 3);
+    let u = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    assert!(!u.needs_favorites && u.needs_spaces.is_empty());
+    assert_eq!(u.entities.len(), 2);
+}
