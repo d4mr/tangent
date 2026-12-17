@@ -464,9 +464,7 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   void Autofill(Profile* profile) {
     auto& models = stores_.at(profile->GetPath()).models;
-    auto* prefs = profile->GetPrefs();
-    if (autofill::prefs::IsAutofillProfileManaged(prefs) &&
-        !autofill::prefs::IsAutofillProfileEnabled(prefs)) {
+    if (!tangent::StoreSync::AutofillAllowed(*profile->GetPrefs())) {
       for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE}) {
         auto it = models.find(type);
         if (it != models.end()) {

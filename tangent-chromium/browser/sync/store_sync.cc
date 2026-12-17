@@ -9,6 +9,7 @@
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
@@ -31,6 +32,11 @@ void StoreSync::StartPasswords(Profile* profile,
   }
   Start(profile, port, cache_guid, passwords_->CreateSyncControllerDelegate(),
         passwords_->CreateSyncControllerDelegate());
+}
+
+bool StoreSync::AutofillAllowed(const PrefService& prefs) {
+  return !autofill::prefs::IsAutofillProfileManaged(&prefs) ||
+         autofill::prefs::IsAutofillProfileEnabled(&prefs);
 }
 
 void StoreSync::StartWebData(

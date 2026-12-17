@@ -90,6 +90,7 @@ source_set("browser_tests") {
     "//components/permissions",
     "//components/permissions:test_support",
     "//components/prefs",
+    "//components/prefs:test_support",
     "//components/privacy_sandbox:privacy_sandbox_prefs",
     "//components/safe_browsing/core/common:safe_browsing_prefs",
     "//components/security_state/core",

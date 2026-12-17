@@ -17,7 +17,10 @@
 #include "components/password_manager/core/browser/password_store/password_store_change.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/testing_pref_service.h"
 #include "components/sync/base/pref_names.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
@@ -263,6 +266,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE})
         make(type).StartWebData(profile, *port, cache_guid, web);
     }
+    // No reply from either model sequence has reached the UI yet.
+    for (const auto& model : models)
+      EXPECT_FALSE(model->Seen());
     ASSERT_TRUE(WakeSyncPort(port.get()));
     ASSERT_TRUE(base::test::RunUntil([&] {
       return std::ranges::all_of(models, [](const auto& model) {
@@ -292,6 +298,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     ASSERT_TRUE(stopped.Get());
   };
   ASSERT_NO_FATAL_FAILURE(start());
+  StoreSync unavailable(syncer::AUTOFILL, "Form entries", base::DoNothing());
+  unavailable.StartWebData(home, *port, "unused", nullptr);
+  EXPECT_EQ(unavailable.result(), StoreSync::Result::kFailed);
+  EXPECT_FALSE(unavailable.Seen());
   Peer("expect same home");
   Peer("web local");
   forms.Change("local");
@@ -910,6 +920,21 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(controller->status_for_testing(), "conflict");
   EXPECT_FALSE(stored());
   controller->Deactivate();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OnlyManagedAutofillDisablementStopsSync) {
+  TestingPrefServiceSimple prefs;
+  const char* name = autofill::prefs::kAutofillProfileEnabled;
+  prefs.registry()->RegisterBooleanPref(name, true);
+  prefs.SetBoolean(name, false);
+  EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
+  prefs.SetManagedPref(name, base::Value(false));
+  EXPECT_FALSE(StoreSync::AutofillAllowed(prefs));
+  prefs.SetManagedPref(name, base::Value(true));
+  EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
+  prefs.RemoveManagedPref(name);
+  EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

@@ -5,6 +5,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "tangent/browser/sync/sync_connection.h"
 
+class PrefService;
 class Profile;
 namespace autofill {
 class AutofillWebDataService;
@@ -32,6 +33,7 @@ class StoreSync {
   void StartPasswords(Profile* profile,
                       const SyncPort& port,
                       const std::string& cache_guid);
+  static bool AutofillAllowed(const PrefService& prefs);
   void StartWebData(Profile* profile,
                     const SyncPort& port,
                     const std::string& cache_guid,
