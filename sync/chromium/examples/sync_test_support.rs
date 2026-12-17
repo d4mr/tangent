@@ -508,3 +508,11 @@ extern "C" fn sync_test_hold_cookie_write_lock(test: &Fixture) {
         db.execute_batch("ROLLBACK").unwrap();
     });
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn sync_test_reject_cookie_append(test: &Fixture) {
+    Connection::open(&test.path).unwrap().execute_batch(
+        "CREATE TRIGGER reject_append BEFORE INSERT ON cookie_events
+         BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END;"
+    ).unwrap();
+}
