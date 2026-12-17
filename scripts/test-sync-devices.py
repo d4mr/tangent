@@ -43,9 +43,9 @@ PARTS = {
                   ("PasswordSeed", "ab", None), ("PasswordRestart", "ab", None),
                   ("PasswordEmpty", "ab", None), ("PasswordBulk", "ab", None)),
     "forms": tuple(("Forms" + step, "ab", None) for step in
-                   ("", "Quit", "Return", "Restart", "Empty", "Bulk")),
+                   ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
     "addresses": tuple(("Addresses" + step, "ab", None) for step in
-                       ("", "Quit", "Return", "Restart", "Empty", "Bulk")),
+                       ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
     "history": (("HistorySeed", "ab", None),),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
     "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),

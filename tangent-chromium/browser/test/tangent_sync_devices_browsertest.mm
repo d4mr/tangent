@@ -793,12 +793,25 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     EXPECT_EQ(store.Read(), expected);
   }
 
-  void WebRestart(WebRows::Kind kind, int step) {
+  enum class WebStep { kQuit, kReturn, kSeed, kRestart, kEmpty };
+
+  void WebRestart(WebRows::Kind kind, WebStep step) {
     WebRows store(home_, kind);
     const bool forms = kind == WebRows::Kind::kForms;
     WebRows::Rows before{{"kept", forms ? "first" : "Ada M. Lovelace"}};
     WebRows::Rows after{{"kept", forms ? "updated" : "Ada Lovelace"}};
-    if (step == 0) {
+    if (step == WebStep::kSeed) {
+      if (a()) {
+        store.Seed("kept");
+        store.Change("kept");
+        ASSERT_EQ(store.Read(), after);
+      }
+      JoinDevices(true);
+      store.Expect(after);
+      Meet("ready for restart");
+      return;
+    }
+    if (step == WebStep::kQuit) {
       if (a())
         store.Seed("kept");
       JoinDevices(true);
@@ -817,14 +830,14 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
       EXPECT_EQ(store.Read(), before);
       return;
     }
-    if (step == 3 && a())
+    if (step == WebStep::kEmpty && a())
       EXPECT_TRUE(store.Read().empty());
     else
-      EXPECT_EQ(store.Read(), step == 1 && !a() ? before : after);
+      EXPECT_EQ(store.Read(), step == WebStep::kReturn && !a() ? before : after);
     JoinDevices(false);
     store.Expect(after);
     Meet("both have edit");
-    if (step == 2 && a())
+    if (step == WebStep::kRestart && a())
       Write("web-profile", home_->GetPath().BaseName().value());
     EXPECT_EQ(store.Read(), after);
   }
@@ -2087,19 +2100,23 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Forms) {
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsQuit) {
-  WebRestart(WebRows::Kind::kForms, 0);
+  WebRestart(WebRows::Kind::kForms, WebStep::kQuit);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsReturn) {
-  WebRestart(WebRows::Kind::kForms, 1);
+  WebRestart(WebRows::Kind::kForms, WebStep::kReturn);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsSeed) {
+  WebRestart(WebRows::Kind::kForms, WebStep::kSeed);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsRestart) {
-  WebRestart(WebRows::Kind::kForms, 2);
+  WebRestart(WebRows::Kind::kForms, WebStep::kRestart);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsEmpty) {
-  WebRestart(WebRows::Kind::kForms, 3);
+  WebRestart(WebRows::Kind::kForms, WebStep::kEmpty);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsBulk) {
@@ -2111,19 +2128,23 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Addresses) {
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesQuit) {
-  WebRestart(WebRows::Kind::kAddresses, 0);
+  WebRestart(WebRows::Kind::kAddresses, WebStep::kQuit);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesReturn) {
-  WebRestart(WebRows::Kind::kAddresses, 1);
+  WebRestart(WebRows::Kind::kAddresses, WebStep::kReturn);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesSeed) {
+  WebRestart(WebRows::Kind::kAddresses, WebStep::kSeed);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesRestart) {
-  WebRestart(WebRows::Kind::kAddresses, 2);
+  WebRestart(WebRows::Kind::kAddresses, WebStep::kRestart);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesEmpty) {
-  WebRestart(WebRows::Kind::kAddresses, 3);
+  WebRestart(WebRows::Kind::kAddresses, WebStep::kEmpty);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesBulk) {
