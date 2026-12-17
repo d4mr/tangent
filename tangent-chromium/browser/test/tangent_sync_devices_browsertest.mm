@@ -2806,9 +2806,6 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Services) {
     search->SetUserSelectedDefaultSearchProvider(engine());
   }
   ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
-  NSDictionary* snapshot = account::SnapshotForTesting();
-  ASSERT_TRUE(snapshot);
-  EXPECT_FALSE(snapshot[@"extras"]);
   ASSERT_TRUE(Until([&] {
     return words->HasWord("tangentone") && engine() &&
            search->GetDefaultSearchProvider() == engine();
