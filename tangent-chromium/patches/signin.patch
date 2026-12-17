@@ -51,7 +51,6 @@ index c0458bb..ca66cbc 100644
    if (switches::IsPreFirstRunDesktopRefreshEnabled()) {
      return false;
 diff --git a/chrome/browser/profiles/delete_profile_helper.cc b/chrome/browser/profiles/delete_profile_helper.cc
-index 9806328..b59a3c9 100644
 --- a/chrome/browser/profiles/delete_profile_helper.cc
 +++ b/chrome/browser/profiles/delete_profile_helper.cc
 @@ -3,6 +3,7 @@
@@ -62,19 +61,165 @@ index 9806328..b59a3c9 100644
  
  #include <memory>
  #include <optional>
-@@ -250,6 +251,12 @@ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
+@@ -238,6 +239,7 @@
+   // Avoids unloading the profile during the deletion process; null if the
+   // profile is not loaded.
+   std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive;
++  base::RepeatingCallback<bool()> authorize;
+   ProfileLoadedCallback callback;
+ };
+ 
+@@ -249,7 +251,14 @@
+ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
      const base::FilePath& profile_dir,
      ProfileLoadedCallback callback,
-     ProfileMetrics::ProfileDelete deletion_source) {
-+  // Tangent: spaces bound to this profile move first, open tabs
-+  // included; the gateway re-enters here once they all moved.
-+  if (tangent::DivertProfileDeletion(profile_dir, callback,
-+                                     deletion_source)) {
+-    ProfileMetrics::ProfileDelete deletion_source) {
++    ProfileMetrics::ProfileDelete deletion_source,
++    base::RepeatingCallback<bool()> authorize) {
++  // Guarded requests have already moved their spaces. Only manual removal
++  // can re-enter from the workspace without a guard.
++  if (!authorize &&
++      tangent::DivertProfileDeletion(profile_dir, callback, deletion_source)) {
 +    return;
 +  }
    CHECK(profiles::IsMultipleProfilesEnabled());
    CHECK(!IsProtectedProfilePath(profile_dir));
  
+@@ -279,6 +288,7 @@
+   // (but still exist in BrowserList), which means shutdown may be about to
+   // start. `context.browser_keep_alive` ensures shutdown doesn't start.
+   DeletionContext context(profile_dir, std::move(callback));
++  context.authorize = std::move(authorize);
+   Profile* profile = profile_manager_->GetProfileByPath(profile_dir);
+   if (profile) {
+     // Cancel all in-progress downloads before deleting the profile to prevent a
+@@ -433,7 +443,8 @@
+   if (last_used_profile &&
+       IsValidFallbackProfilePath(last_used_profile_path, context.profile_dir)) {
+     FinishDeletingProfile(context.profile_dir, last_used_profile_path,
+-                          std::move(context.profile_keep_alive));
++                          std::move(context.profile_keep_alive),
++                          context.authorize);
+     return;
+   }
+ 
+@@ -460,6 +471,8 @@
+   // If we're deleting the last profile, then create a new profile in its place.
+   // Load existing profile otherwise.
+   if (fallback_profile_path.empty()) {
++    if (context.authorize)
++      return CancelProfileDeletion(context.profile_dir);
+     fallback_profile_path =
+         profile_manager_->GenerateNextProfileDirectoryPath();
+     // A new profile about to be created.
+@@ -478,7 +491,20 @@
+ void DeleteProfileHelper::FinishDeletingProfile(
+     const base::FilePath& profile_dir,
+     const base::FilePath& new_active_profile_dir,
+-    std::unique_ptr<ScopedProfileKeepAlive> keep_alive) {
++    std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
++    const base::RepeatingCallback<bool()>& authorize) {
++  if (authorize) {
++    Profile* profile = profile_manager_->GetProfileByPath(profile_dir);
++    if (!profile || !keep_alive || keep_alive->profile() != profile ||
++        !profile_manager_->GetProfileByPath(new_active_profile_dir) ||
++        !authorize.Run()) {
++      return CancelProfileDeletion(profile_dir);
++    }
++    MarkProfileDirectoryForDeletion(profile_dir);
++    profiles::SetLastUsedProfile(new_active_profile_dir.BaseName());
++    return OnLoadProfileForProfileDeletion(profile_dir, std::move(keep_alive),
++                                            profile);
++  }
+   // Update the last used profile pref before closing browser windows. This
+   // way the correct last used profile is set for any notification observers.
+   profiles::SetLastUsedProfile(new_active_profile_dir.BaseName());
+@@ -557,6 +583,8 @@
+   context.CheckValid();
+   // TODO(crbug.com/576495582): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
++  if (context.authorize && !loaded_profile)
++    return CancelProfileDeletion(context.profile_dir);
+   DCHECK(loaded_profile);
+   if (IsProfileDirectoryMarkedForDeletion(new_active_profile_path)) {
+     // If the profile we tried to load as the next active profile has been
+@@ -567,6 +595,9 @@
+   }
+ 
+   FinishDeletingProfile(context.profile_dir, new_active_profile_path,
+-                        std::move(context.profile_keep_alive));
+-  std::move(context.callback).Run(loaded_profile);
+-}
++                        std::move(context.profile_keep_alive),
++                        context.authorize);
++  if (!context.authorize ||
++      IsProfileDirectoryMarkedForDeletion(context.profile_dir))
++    std::move(context.callback).Run(loaded_profile);
++}
+diff --git a/chrome/browser/profiles/delete_profile_helper.h b/chrome/browser/profiles/delete_profile_helper.h
+--- a/chrome/browser/profiles/delete_profile_helper.h
++++ b/chrome/browser/profiles/delete_profile_helper.h
+@@ -7,7 +7,7 @@
+ 
+ #include <memory>
+ 
+-#include "base/functional/callback_forward.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ref.h"
+ #include "chrome/browser/profiles/profile_metrics.h"
+ 
+@@ -83,7 +83,8 @@
+   void MaybeScheduleProfileForDeletion(
+       const base::FilePath& profile_dir,
+       ProfileLoadedCallback callback,
+-      ProfileMetrics::ProfileDelete deletion_source);
++      ProfileMetrics::ProfileDelete deletion_source,
++      base::RepeatingCallback<bool()> authorize = {});
+ 
+   // Schedules an ephemeral profile at `profile_dir` for deletion. No new
+   // profiles are created.
+@@ -115,7 +116,8 @@
+   void FinishDeletingProfile(
+       const base::FilePath& profile_dir,
+       const base::FilePath& new_active_profile_dir,
+-      std::unique_ptr<ScopedProfileKeepAlive> keep_alive);
++      std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
++      const base::RepeatingCallback<bool()>& authorize = {});
+   void OnLoadProfileForProfileDeletion(
+       const base::FilePath& profile_dir,
+       std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
+diff --git a/chrome/browser/profiles/delete_profile_helper.h b/chrome/browser/profiles/delete_profile_helper.h
+--- a/chrome/browser/profiles/delete_profile_helper.h
++++ b/chrome/browser/profiles/delete_profile_helper.h
+@@ -7,7 +7,7 @@
+ 
+ #include <memory>
+ 
+-#include "base/functional/callback_forward.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ref.h"
+ #include "chrome/browser/profiles/profile_metrics.h"
+ 
+@@ -83,7 +83,8 @@
+   void MaybeScheduleProfileForDeletion(
+       const base::FilePath& profile_dir,
+       ProfileLoadedCallback callback,
+-      ProfileMetrics::ProfileDelete deletion_source);
++      ProfileMetrics::ProfileDelete deletion_source,
++      base::RepeatingCallback<bool()> authorize = {});
+ 
+   // Schedules an ephemeral profile at `profile_dir` for deletion. No new
+   // profiles are created.
+@@ -115,7 +116,8 @@
+   void FinishDeletingProfile(
+       const base::FilePath& profile_dir,
+       const base::FilePath& new_active_profile_dir,
+-      std::unique_ptr<ScopedProfileKeepAlive> keep_alive);
++      std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
++      const base::RepeatingCallback<bool()>& authorize = {});
+   void OnLoadProfileForProfileDeletion(
+       const base::FilePath& profile_dir,
+       std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
 diff --git a/chrome/browser/profiles/profile.cc b/chrome/browser/profiles/profile.cc
 index fdef6f0..7885dec 100644
 --- a/chrome/browser/profiles/profile.cc
