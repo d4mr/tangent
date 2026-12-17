@@ -17,6 +17,7 @@
   "build.patch": "Register the browser, bridge and test targets.",
   "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
   "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",
+  "sync-preferences.patch": "Keep protected preference metadata in the tracked store and expose its effective file assignments.",
   "sync-history.patch": "Let the history recorder capture deletions inside the backend transaction and enumerate earlier visits.",
   "sync-payment-metadata.patch": "Encrypt the payment recorder’s entity metadata with the Web Data key.",
   "sync-payment-cleanup.patch": "Preserve local cards regardless of use on this device.",

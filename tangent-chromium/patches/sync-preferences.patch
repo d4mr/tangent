@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
+--- a/chrome/browser/prefs/chrome_pref_service_factory.cc
++++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
+@@ -228,6 +228,9 @@
+      EnforcementLevel::ENFORCE_ON_LOAD, PrefTrackingStrategy::ATOMIC,
+      ValueType::IMPERSONAL},
+ 
++    {46, "tangent.secure_preference_sync", EnforcementLevel::ENFORCE_ON_LOAD,
++     PrefTrackingStrategy::ATOMIC, ValueType::PERSONAL},
++
+     // See note at top, new items added here also need to be added to
+     // histograms.xml's TrackedPreference enum.
+ });
+@@ -418,6 +421,11 @@
+ }  // namespace
+ 
+ namespace chrome_prefs {
++
++std::vector<prefs::mojom::TrackedPreferenceMetadataPtr>
++GetProfileTrackingConfiguration() {
++  return GetTrackingConfiguration();
++}
+ 
+ const char kAccountPreferencesPrefix[] = "account_values";
+ 
+diff --git a/chrome/browser/prefs/chrome_pref_service_factory.h b/chrome/browser/prefs/chrome_pref_service_factory.h
+--- a/chrome/browser/prefs/chrome_pref_service_factory.h
++++ b/chrome/browser/prefs/chrome_pref_service_factory.h
+@@ -6,12 +6,14 @@
+ #define CHROME_BROWSER_PREFS_CHROME_PREF_SERVICE_FACTORY_H_
+ 
+ #include <memory>
++#include <vector>
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "base/values.h"
+ #include "components/prefs/persistent_pref_store.h"
+ #include "components/prefs/pref_value_store.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "services/preferences/public/mojom/preferences.mojom-forward.h"
+ #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom-forward.h"
+ 
+ namespace base {
+@@ -49,6 +51,10 @@
+ }  // namespace os_crypt_async
+ 
+ namespace chrome_prefs {
++
++// The effective configuration used to split the profile's preference files.
++std::vector<prefs::mojom::TrackedPreferenceMetadataPtr>
++GetProfileTrackingConfiguration();
+ 
+ // The prefix (without the trailing ".") with which the account preference
+ // values are stored in the preference file.
+diff --git a/tools/metrics/histograms/metadata/settings/enums.xml b/tools/metrics/histograms/metadata/settings/enums.xml
+--- a/tools/metrics/histograms/metadata/settings/enums.xml
++++ b/tools/metrics/histograms/metadata/settings/enums.xml
+@@ -647,6 +647,7 @@
+   <int value="43" label="kFileSystemWriteGuard"/>
+   <int value="44" label="kDefaultFileSystemReadGuard"/>
+   <int value="45" label="kDefaultFileSystemWriteGuard"/>
++  <int value="46" label="kTangentSecurePreferenceSync"/>
+ </enum>
+ 
+ </enums>

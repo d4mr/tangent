@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,108 @@ if (is_android) {
+@@ -1228,6 +1228,123 @@ if (is_android) {
    }
  }
  
@@ -106,6 +106,12 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
 +        "//tangent/browser/sync/history_recorder.cc",
 +        "//tangent/browser/sync/history_recorder.h",
++        "//chrome/browser/prefs/chrome_pref_service_factory.cc",
++        "//chrome/browser/prefs/profile_pref_store_manager.cc",
++        "//chrome/browser/sync/prefs/chrome_syncable_prefs_database.cc",
++        "//tangent/browser/sync/preference_recorder.cc",
++        "//tangent/browser/sync/preference_recorder.h",
++        "//tangent/browser/sync/sync_preference_unittest.cc",
 +        "//tangent/browser/sync/sync_history_unittest.cc",
 +        "//tangent/browser/sync/sync_autofill_unittest.cc",
 +        "//tangent/browser/sync/web_data_test_support.h",
@@ -129,6 +135,15 @@ index 6f6d03b..4001121 100644
 +        "//sql",
 +        "//components/autofill/core/browser",
 +        "//components/autofill/core/common",
++        "//chrome/browser/ui/zoom",
++        "//components/content_settings/core/browser",
++        "//components/language/core/browser",
++        "//components/prefs:test_support",
++        "//components/sync_preferences:common_syncable_prefs_database",
++        "//components/translate/core/browser",
++        "//components/zoom",
++        "//content/test:test_support",
++        "//services/preferences/tracked",
 +        "//components/sync_preferences:test_support",
 +        "//components/webdata/common",
 +        "//components/os_crypt/async/browser:test_support",
