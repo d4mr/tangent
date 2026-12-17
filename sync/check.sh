@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the sync library and server.
 #
-#   sync/check.sh                    daily checks with fresh seeds
+#   sync/check.sh                    daily checks with fresh seeds and at least 300 browser histories
 #   sync/check.sh long               far more histories, then break each rule on purpose
 #   sync/check.sh browsers           3,000 browser histories (override with RUNS)
 #   sync/check.sh rules [--since <commit>]   break every rule or just those of changed files
@@ -9,6 +9,7 @@
 #   sync/check.sh against            the same for every version listed in sync/versions
 #
 # JOBS=1..8 sets the worker budget. START_SEED repeats a range.
+# FOR=90 sync/check.sh browsers runs for 90 seconds. Explicit RUNS uses a fixed count.
 # SEED=123 RUNS=1 sync/check.sh browsers replays one browser history.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -41,12 +42,24 @@ decisions() {
   STEPS="$2" cargo_test --test orders
 }
 
-browsers() {
-  say "$1 browser histories with crashes, lost files and an older version"
-  local runs=$1
-  shift
-  (cd chromium && RUNS="$runs" checked_tests "$@")
+server() {
+  say "Server"
+  (cd server && npm run --silent typecheck && nice npm test --silent)
 }
+
+browsers() (
+  # Allow time for the other Chromium tests to finish.
+  if [[ "$1" == daily ]]; then
+    unset RUNS
+    export MIN_RUNS=300 FOR=$((SECONDS < 105 ? 105 - SECONDS : 0))
+  else
+    export RUNS="$1"
+  fi
+  shift
+  say "Browser histories with crashes, lost files and an older version"
+  cd chromium
+  checked_tests "$@"
+)
 
 integration() {
   say "Known values, in a second implementation"
@@ -65,9 +78,8 @@ quick() {
   local pids=()
   export START_SEED="${START_SEED:-$((RANDOM * 32768 + RANDOM))}"
   say "First seed $START_SEED with $workers workers"
-  # The Node suite starts three workers of its own.
-  say "Server"
-  (cd server && npm run --silent typecheck && nice npm test --silent)
+  # Node starts three workers. With enough slots it can share the browser lane.
+  if (( workers < 7 )); then server; fi
   # Each lane runs one Rust test at a time. Only decisions, orders and browsers
   # start their own groups of history workers.
   export RUST_TEST_THREADS=1
@@ -81,7 +93,10 @@ quick() {
   local -x CARGO_BUILD_JOBS=1
   JOBS=$((workers / 2 - 1)) decisions "$1" "$5" &
   pids+=($!)
-  JOBS=$(((workers + 1) / 2 - 1)) browsers "$4" &
+  (
+    if (( workers >= 7 )); then server; fi
+    JOBS=$(((workers + 1) / 2 - 1)) browsers "$4"
+  ) &
   pids+=($!)
   histories "$1" "$2" &
   pids+=($!)
@@ -94,8 +109,7 @@ quick() {
 }
 
 rules() {
-  # The rule runner reserves at least four slots for nested groups of histories.
-  JOBS=$((JOBS < 4 ? JOBS : 4)) nice python3 client/tests/break_rules.py --jobs "$JOBS" "$@"
+  nice python3 client/tests/break_rules.py --jobs "$JOBS" "$@"
 }
 
 against() {
@@ -118,15 +132,23 @@ against() {
   rm -rf "$old"
 }
 
+seconds="${FOR:-}"
+unset FOR MIN_RUNS
 case "${1:-quick}" in
   browsers|rules) ;;
   *) [ -d server/node_modules ] || (cd server && npm ci --silent) ;;
 esac
 
 case "${1:-quick}" in
-  browsers) browsers "${RUNS:-3000}" --test browsers browsers_agree -- --exact ;;
+  browsers)
+    if [[ -n "$seconds" && -z "${RUNS:-}" ]]; then
+      (cd chromium && FOR="$seconds" checked_tests --test browsers browsers_agree -- --exact)
+    else
+      browsers "${RUNS:-3000}" --test browsers browsers_agree -- --exact
+    fi
+    ;;
   rules) shift; rules "$@" ;;
-  quick) quick 3000 2000 10 600 4 ;;
+  quick) quick 3000 2000 10 daily 4 ;;
   long)
     quick 100000 50000 200 40000 5
     say "Known values with software AES, POLYVAL and SHA-256"
@@ -144,6 +166,6 @@ case "${1:-quick}" in
       for commit in $listed; do against "$commit"; done
     fi
     ;;
-  *) sed -n '2,12p' check.sh; exit 2 ;;
+  *) sed -n '2,13p' check.sh; exit 2 ;;
 esac
 say "All good"

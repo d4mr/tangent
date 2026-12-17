@@ -457,7 +457,7 @@ def verdict(root, budget, group, rule):
     cwd = folder / "sync" / ("chromium" if group == "recorded" else "client")
     env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_BUILD_JOBS": "1",
            "CARGO_INCREMENTAL": "1", "SERVER": str(ROOT / "sync/server")}
-    for key in ("SEED", "SYNC_SERVER"):
+    for key in ("SEED", "SYNC_SERVER", "FOR", "MIN_RUNS"):
         env.pop(key, None)
     if rule:
         path = folder / source(group, rule[1])
