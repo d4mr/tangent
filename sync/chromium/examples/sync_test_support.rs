@@ -194,6 +194,17 @@ unsafe extern "C" fn sync_test_has(test: &Fixture, second: bool, password: *cons
     })
 }
 
+// A profile joined by the native recorder has an account ID of its own.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_profile_password(test: &Fixture, profile: *const c_char, password: *const c_char) -> bool {
+    let profile = unsafe { CStr::from_ptr(profile) }.to_str().unwrap().to_owned();
+    let password = unsafe { CStr::from_ptr(password) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| {
+        let entries = engine.list("password", &profile).unwrap();
+        matches!(entries.as_slice(), [entry] if entry.value.as_ref().is_some_and(|v| v["password"] == password))
+    })
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_remote(test: &Fixture, password: *const c_char) {
     let value = (!password.is_null()).then(|| {
