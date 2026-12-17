@@ -24,9 +24,11 @@
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/extensions/sync/extension_sync_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
+#include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "chrome/common/chrome_constants.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/os_crypt/async/browser/test_utils.h"
@@ -65,6 +67,7 @@
 #include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/uninstall_reason.h"
+#include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
@@ -1179,6 +1182,36 @@ TEST_F(ServiceSearch, IncomingEnginePersistsAndWaitingDefaultResolves) {
   EXPECT_EQ(engines().GetTemplateURLForGUID(kGuid)->url(), kUrl);
 }
 
+TEST_F(ServiceSearch, FaviconDoesNotChooseFallback) {
+  auto* fallback = engines().GetDefaultSearchProvider();
+  ASSERT_TRUE(fallback);
+  ASSERT_EQ(engines().default_search_provider_source(),
+            DefaultSearchManager::FROM_FALLBACK);
+  const GURL icon("https://icon.example/favicon.ico");
+  engines().UpdateProviderFavicons(
+      engines().GenerateSearchURLForDefaultSearchProvider(u"query"), icon);
+  ASSERT_EQ(fallback->favicon_url(), icon);
+  EXPECT_FALSE(pref_service().GetUserPrefValue(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName));
+  Restart();
+  EXPECT_EQ(engines().default_search_provider_source(),
+            DefaultSearchManager::FROM_FALLBACK);
+  EXPECT_FALSE(
+      pref_service().GetUserPrefValue(prefs::kDefaultSearchProviderGUID));
+}
+
+TEST_F(ServiceSearch, RenameBuiltInDefaultSurvivesRestart) {
+  auto* fallback = engines().GetDefaultSearchProvider();
+  ASSERT_TRUE(fallback);
+  auto* engine = engines().GetTemplateURLForGUID(fallback->sync_guid());
+  ASSERT_TRUE(engine);
+  engines().ResetTemplateURL(engine, u"My search", engine->keyword(),
+                             engine->url());
+  Restart();
+  ASSERT_TRUE(engines().GetDefaultSearchProvider());
+  EXPECT_EQ(engines().GetDefaultSearchProvider()->short_name(), u"My search");
+}
+
 TEST_F(ServiceSearch, PolicyDefaultStaysLocal) {
   auto* chosen = Add();
   ASSERT_TRUE(chosen);
@@ -1655,6 +1688,111 @@ class ServiceExtensions : private ProfileTestProcess,
   std::unique_ptr<ServiceRecorder> recorder;
   ServiceStream stream;
 };
+
+// Use a profile here so the engine and preference processors see the same
+// PrefService, including changes made while the keyword database loads.
+class ServiceProfileSearch : public ServiceExtensions {};
+
+TEST_F(ServiceProfileSearch, RestartKeepsOtherMacsDefault) {
+  WebDataServiceFactory::GetInstance()->SetTestingFactory(
+      profile(), WebDataServiceFactory::GetDefaultFactory());
+  auto* service_prefs = profile()->GetPrefs();
+  constexpr auto store = PreferenceRecorder::kPreferences;
+  if (!service_prefs->FindPreference(PreferenceRecorder::MetadataPath(store))) {
+    PreferenceRecorder::RegisterPrefs(
+        *static_cast<user_prefs::PrefRegistrySyncable*>(
+            service_prefs->DeprecatedGetPrefRegistry()));
+  }
+  auto* permissions = HostContentSettingsMapFactory::GetForProfile(profile());
+  ASSERT_TRUE(permissions);
+  translate::TranslatePrefs translate(service_prefs);
+  content::HostZoomMapImpl zoom;
+  ChromeZoomLevelPrefs defaults(service_prefs, profile()->GetPath(),
+                                profile()->GetPath(), nullptr);
+  defaults.InitHostZoomMap(&zoom);
+  auto* factory = TemplateURLServiceFactory::GetInstance();
+  std::string choice;
+  auto run = [&](bool first) {
+    PreferenceRecorder settings(store, *service_prefs, *permissions, defaults,
+                                zoom, translate);
+    auto* engines =
+        static_cast<TemplateURLService*>(factory->SetTestingFactoryAndUse(
+            profile(),
+            base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor)));
+    engines->Load();
+    TemplateURLServiceLoadWaiter().WaitForLoadComplete(*engines);
+    ASSERT_TRUE(engines->GetDefaultSearchProvider());
+    EXPECT_EQ(engines->default_search_provider_source(),
+              DefaultSearchManager::FROM_FALLBACK);
+    syncer::DataTypeStoreServiceImpl data(sync_dir.GetPath(), service_prefs);
+    ServiceRecorder search(syncer::SEARCH_ENGINES, data.GetStoreFactory(),
+                           base::SequencedTaskRunner::GetCurrentDefault(),
+                           base::BindOnce(&TemplateURLService::AsWeakPtr,
+                                          base::Unretained(engines)));
+    ServiceStream searches;
+    searches.Start(search, account.get(), syncer::SEARCH_ENGINES);
+    searches.Wait();
+    Drain();
+    EXPECT_FALSE(
+        service_prefs->GetUserPrefValue(prefs::kDefaultSearchProviderGUID));
+    EXPECT_FALSE(service_prefs->GetUserPrefValue(
+        DefaultSearchManager::kDefaultSearchProviderDataPrefName));
+    ServiceStream preferences;
+    preferences.Open(
+        std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+            base::SequencedTaskRunner::GetCurrentDefault(),
+            base::BindLambdaForTesting(
+                [delegate =
+                     settings.change_processor()->GetControllerDelegate()] {
+                  return delegate;
+                })),
+        nullptr, account.get(), syncer::PREFERENCES, kProfile, store);
+    preferences.Wait();
+    Drain();
+    auto* duck = engines->GetTemplateURLForKeyword(u"duckduckgo.com");
+    ASSERT_TRUE(duck);
+    if (first) {
+      ASSERT_NE(engines->GetDefaultSearchProvider(), duck);
+      std::string id(36, '\0');
+      ASSERT_TRUE(sync_test_search_name(account.get(), "duckduckgo.com",
+                                        duck->url().c_str(), id.data(),
+                                        id.size()));
+      choice = "\"" + id + "\"";
+    } else {
+      EXPECT_EQ(engines->GetDefaultSearchProvider(), duck);
+      EXPECT_TRUE(sync_test_entry(account.get(), "setting", "default-search",
+                                  choice.c_str()));
+    }
+  };
+  ASSERT_NO_FATAL_FAILURE(run(true));
+  Drain();
+  factory->SetTestingFactory(profile(), {});
+  sync_test_change(account.get(), "setting", "default-search", choice.c_str());
+  sync_test_restart(account.get(), false);
+  run(false);
+}
+
+TEST_F(ServiceExtensions, OldNeedsSyncKeepsOtherMacsDisable) {
+  auto extension = Make(kExtension, "2.0");
+  Install(*extension);
+  ASSERT_TRUE(prefs()->NeedsSync(kExtension));
+  Remote(kExtension, R"({"store":"chrome","version":"2.0","enabled":true})");
+  Sync();
+  ASSERT_TRUE(Has(kExtension, R"({"enabled":true})"));
+  Close();
+  registrar()->RemoveExtension(
+      kExtension, extensions::UnloadedExtensionReason::PROFILE_SHUTDOWN);
+  // Secure Preferences still contains the pre-join bit on disk.
+  prefs()->SetNeedsSync(kExtension, true);
+  Remote(kExtension, R"({"store":"chrome","version":"2.0","enabled":false})");
+  sync_test_restart(account.get(), false);
+  ASSERT_TRUE(prefs()->NeedsSync(kExtension));
+  registrar()->AddExtension(extension);
+  ASSERT_TRUE(registry()->enabled_extensions().Contains(kExtension));
+  Sync();
+  EXPECT_TRUE(registry()->disabled_extensions().Contains(kExtension));
+  EXPECT_TRUE(Has(kExtension, R"({"enabled":false})"));
+}
 
 TEST_F(ServiceExtensions, FailedProcessorLeavesOtherProfileRunning) {
   Sync();
