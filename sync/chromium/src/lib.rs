@@ -8,6 +8,7 @@ mod own;
 pub mod position;
 mod proto;
 pub mod settings;
+pub mod tabs;
 pub mod types;
 
 pub use bridge::{Bridge, Committed, Entity, Given, Updates, cache_guid};
