@@ -323,3 +323,32 @@ fn copy_key(e: &Engine, mut key: Key, value: &mut Value) -> Key {
     };
     key
 }
+
+/// Seed 41116. Starting over drops a local removal before the account heard
+/// of it. The older list can retire local store receipts, never account records.
+#[test]
+fn an_older_profile_list_rejoins_without_deleting_or_doubling_the_bookmark() {
+    let mut two = places::Two::with_work();
+    two.act(0, |b| {
+        let id = b.new_profile("School");
+        b.profiles.get_mut(&id).unwrap().add(&new_id(), BAR, 0, Some("https://school.example/"), "reading");
+    });
+    let before = two.settle();
+    let id = two.id(0, Type::Profiles, "School");
+    let b = &mut two.browsers[0];
+    let engine = b.engine.as_ref().unwrap();
+    let shared = b.bridge.shared(engine, "profile", &id).unwrap().unwrap();
+    let key = Key::new("profile", "", &shared);
+    let original = engine.get(&key).unwrap().unwrap();
+    assert!(!original.deleted);
+    b.drop_profile(&id);
+    b.profiles.get_mut(APP).unwrap().parts.get_mut(&Type::Profiles).unwrap().number = None;
+    b.store();
+    b.crash();
+    two.round(0, Type::Profiles);
+    let b = &two.browsers[0];
+    let engine = b.engine.as_ref().unwrap();
+    assert_eq!(engine.get(&key).unwrap(), Some(original));
+    assert!(!b.bridge.joined(engine, &id, Type::Bookmarks.part()).unwrap());
+    assert_eq!(two.settle(), before);
+}
