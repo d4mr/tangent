@@ -222,6 +222,14 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
  
    AddToMaps(existing_turl);
  
+@@ -2833,6 +2861,6 @@
+     if (!applying_default_search_engine_change_ &&
+         GetDefaultSearchProvider() == existing_turl &&
+-        CanDefaultSearchProviderBeModifiedByUser()) {
++        default_search_provider_source_ == DefaultSearchManager::FROM_USER) {
+       default_search_manager_.SetUserSelectedDefaultSearchEngine(
+           existing_turl->data());
+     }
 @@ -3232,6 +3260,10 @@
    }
  
