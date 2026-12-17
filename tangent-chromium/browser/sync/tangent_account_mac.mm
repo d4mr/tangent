@@ -342,10 +342,11 @@ class SyncProfiles : public ProfileManagerObserver {
 
   Port port() const { return port_; }
 
-  void Initialize(base::RepeatingClosure ready) {
+  void Initialize(base::RepeatingClosure ready, base::RepeatingCallback<bool()> signed_in) {
     if (observation_.IsObserving())
       return;
     ready_ = std::move(ready);
+    signed_in_ = std::move(signed_in);
     auto* manager = Manager();
     observation_.Observe(manager);
     profile_host_ = ProfileRecorder::BrowserHost(
@@ -363,6 +364,8 @@ class SyncProfiles : public ProfileManagerObserver {
         base::BindRepeating([](SyncProfiles* self) -> const tangent::SyncPort* {
           return self->port_.get();
         }, base::Unretained(this)));
+    profiles_->SetSignedIn(signed_in_);
+    tangent::SpaceRegistry::GetInstance()->SetProfileRecorder(profiles_->AsWeakPtr());
     HostsChanged();
   }
 
@@ -426,6 +429,7 @@ class SyncProfiles : public ProfileManagerObserver {
           *profiles_);
       spaces_ = std::make_unique<SpaceRecorder>(*tangent::SpaceRegistry::GetInstance(),
                                                 *space_host_);
+      spaces_->SetSignedIn(signed_in_);
       ready_.Run();
     }
     if (!port_)
@@ -767,6 +771,7 @@ class SyncProfiles : public ProfileManagerObserver {
   std::string cache_guid_;
   std::string membership_;
   base::RepeatingClosure ready_;
+  base::RepeatingCallback<bool()> signed_in_;
   std::unique_ptr<ProfileRecorder::Host> profile_host_;
   std::unique_ptr<ProfileRecorder> profiles_;
   std::unique_ptr<SpaceRecorder::Host> space_host_;
@@ -961,7 +966,10 @@ class AccountNetworkObserver final
   __weak TangentAccount* account = self;
   _profiles.Initialize(base::BindPostTaskToCurrentDefault(base::BindRepeating(^{
     [account eligibilityChanged];
-  })));
+  })), base::BindRepeating(^bool {
+    TangentAccount* current = account;
+    return current && current->_record[@"session"] != nil;
+  }));
   _queue = dispatch_queue_create("place.tangent.sync", DISPATCH_QUEUE_SERIAL);
   if (!self.lab) {
     _key = @{

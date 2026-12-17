@@ -13,6 +13,10 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/uuid.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -20,11 +24,13 @@
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/pref_names.h"
+#include "components/bookmarks/browser/bookmark_model.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/service/sync_prefs.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/sync_connection.h"
+#include "tangent/browser/workspace/production_backends.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
@@ -77,6 +83,26 @@ class Profiles final : public ProfileRecorder::Host {
            !profile->IsOffTheRecord() &&
            !syncer::SyncPrefs(profile->GetPrefs())
                 .IsSyncClientDisabledByPolicy();
+  }
+  const bookmarks::BookmarkModel* Bookmarks(
+      const std::string& id) const override {
+    auto* profile = manager_->GetProfileByPath(UserDataDir().AppendASCII(id));
+    return profile ? BookmarkModelFactory::GetForBrowserContextIfExists(profile)
+                   : nullptr;
+  }
+  void LoadBookmarks(const std::string& id, base::OnceClosure done) override {
+    // Chromium takes its own keep-alive when the request re-enters deletion.
+    auto* profile = manager_->GetProfileByPath(UserDataDir().AppendASCII(id));
+    auto pin =
+        profile ? ScopedProfileKeepAlive::TryAcquire(
+                      profile, ProfileKeepAliveOrigin::kProfileDeletionProcess)
+                : nullptr;
+    production::MakeProfileLoader()->Load(
+        workspace::ProfileKey(id),
+        base::BindOnce(
+            [](std::unique_ptr<ScopedProfileKeepAlive>, base::OnceClosure done,
+               bool) { std::move(done).Run(); },
+            std::move(pin), std::move(done)));
   }
   bool CanCreate() const override {
     return profiles::IsProfileCreationAllowed();
@@ -321,6 +347,39 @@ void ProfileRecorder::Local(const std::string& id, bool moved) {
     Fail();
 }
 
+bool ProfileRecorder::NeedsBookmarks(const std::string& id) const {
+  if (resuming_ == id || PendingDeletion(id) || !Find(id))
+    return false;
+  if (loading_bookmarks_.contains(id))
+    return true;
+  if (!TracksRemovals())
+    return false;
+  const auto* model = host_->Bookmarks(id);
+  return !model || !model->loaded();
+}
+
+void ProfileRecorder::WaitForBookmarks(const std::string& id,
+                                       base::OnceClosure resume) {
+  if (!loading_bookmarks_.insert(id).second)
+    return;
+  host_->LoadBookmarks(
+      id, base::BindOnce(
+              [](base::WeakPtr<ProfileRecorder> self, std::string id,
+                 base::OnceClosure resume) {
+                if (!self || !self->loading_bookmarks_.erase(id) ||
+                    browser_shutdown::IsTryingToQuit() || !self->Find(id) ||
+                    self->PendingDeletion(id))
+                  return;
+                // A failed load must still allow a damaged profile to be
+                // deleted.
+                self->resuming_ = id;
+                std::move(resume).Run();
+                if (self)
+                  self->resuming_.clear();
+              },
+              weak_.GetWeakPtr(), id, std::move(resume)));
+}
+
 void ProfileRecorder::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   if (profile && profile->IsRegularProfile())
     Removed(profile->GetPath().BaseName().value());
@@ -338,7 +397,8 @@ void ProfileRecorder::Removed(const std::string& id) {
   // Keep the remote tombstone until the directory cleanup is witnessed.
   if (PendingDeletion(id))
     Cancel(id);
-  else if (!Record(dict, id, nullptr))
+  else if (!RecordRemoval(
+               dict, id, TracksRemovals() ? host_->Bookmarks(id) : nullptr, id))
     dict.Remove("state");
   if (!Save(std::move(dict)))
     Fail();

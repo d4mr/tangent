@@ -37,6 +37,10 @@ class ProfileRecorder final : public CatalogRecorder,
     virtual ~Host() = default;
     virtual base::FilePath UserDataDir() const = 0;
     virtual bool Allowed(const std::string& id) const = 0;
+    virtual const bookmarks::BookmarkModel* Bookmarks(
+        const std::string& id) const = 0;
+    virtual void LoadBookmarks(const std::string& id,
+                               base::OnceClosure done) = 0;
     virtual bool CanCreate() const = 0;
     virtual void Create(const std::string& id,
                         std::u16string title,
@@ -64,6 +68,9 @@ class ProfileRecorder final : public CatalogRecorder,
   ~ProfileRecorder() override;
   std::vector<std::string> StoreProfiles() const;
   std::optional<std::string> ReplacementFor(const std::string& id) const;
+  base::WeakPtr<ProfileRecorder> AsWeakPtr() { return weak_.GetWeakPtr(); }
+  bool NeedsBookmarks(const std::string& id) const;
+  void WaitForBookmarks(const std::string& id, base::OnceClosure resume);
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
 
  private:
@@ -106,6 +113,8 @@ class ProfileRecorder final : public CatalogRecorder,
   std::string renaming_;
   std::u16string expected_name_;
   std::vector<std::string> expected_order_;
+  std::set<std::string> loading_bookmarks_;
+  std::string resuming_;
   base::WeakPtrFactory<ProfileRecorder> weak_{this};
 };
 

@@ -18,12 +18,15 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/password_manager/core/browser/password_store/login_database.h"
 #include "components/password_manager/core/browser/password_store/login_database_async_helper.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
+#include "components/sync/base/client_tag_hash.h"
 #include "components/sync/model/metadata_batch.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 #include "tangent/browser/sync/sync_profile_test_process.h"
@@ -117,6 +120,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
       return recorder->StoreProfiles();
     });
     ASSERT_FALSE(recorder->change_processor()->GetError());
+    recorder->SetSignedIn(base::BindRepeating([] { return true; }));
     if (resume)
       recorder->Resume();
   }
@@ -243,8 +247,133 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   signin_util::ScopedForceSigninSetterForTesting force_signin{false};
   std::unique_ptr<PrefService> prefs;
   std::unique_ptr<ProfileAttributesStorage> storage;
+  std::unique_ptr<bookmarks::BookmarkModel> model_;
+  base::OnceClosure loaded;
+  const bookmarks::BookmarkModel* Bookmarks(const std::string&) const override {
+    return model_.get();
+  }
+  void LoadBookmarks(const std::string&, base::OnceClosure done) override {
+    ASSERT_FALSE(loaded);
+    loaded = std::move(done);
+  }
+  void RequestRemoval(int& calls) {
+    auto remove = base::BindLambdaForTesting([&] {
+      ++calls;
+      Erase(kTwo);
+    });
+    if (recorder->NeedsBookmarks(kTwo))
+      recorder->WaitForBookmarks(kTwo, std::move(remove));
+    else
+      std::move(remove).Run();
+  }
   std::unique_ptr<ProfileRecorder> recorder;
 };
+
+TEST_F(ProfileSync, RemovalWaitsOnceForBookmarksAndForgetsThemOnCommit) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  recorder->Pause();  // Signed in, but still starting up.
+  int calls = 0;
+  RequestRemoval(calls);
+  RequestRemoval(calls);
+  ASSERT_TRUE(loaded);
+  EXPECT_EQ(calls, 0);
+  model_ = bookmarks::TestBookmarkClient::CreateModel();
+  auto* link = model_->AddURL(model_->bookmark_bar_node(), 0, u"A",
+                              GURL("https://a.example/"));
+  const auto hash = syncer::ClientTagHash::FromUnhashed(
+                        syncer::PREFERENCES, std::string("profile\n") + kTwo)
+                        .value();
+  Stop();
+  std::move(loaded).Run();
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(recorder->DeletedLinks(hash),
+            (std::vector<std::string>{kTwo, link->uuid().AsLowercaseString()}));
+  Restart();
+  EXPECT_EQ(recorder->DeletedLinks(hash).size(), 2u);
+  Sync();
+  EXPECT_TRUE(recorder->DeletedLinks(hash).empty());
+}
+
+TEST_F(ProfileSync, SignedOutRemovalDoesNotLoadOrRecordBookmarks) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Stop();
+  recorder->SetSignedIn(base::BindRepeating([] { return false; }));
+  int calls = 0;
+  RequestRemoval(calls);
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(loaded);
+  EXPECT_FALSE(Disk().contains("removed_links"));
+}
+
+TEST_F(ProfileSync, UnreadableBookmarksDoNotPreventProfileDeletion) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  int calls = 0;
+  RequestRemoval(calls);
+  ASSERT_TRUE(loaded);
+  std::move(loaded).Run();
+  EXPECT_EQ(calls, 1);
+  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_FALSE(Disk().contains("removed_links"));
+}
+
+TEST_F(ProfileSync, QuittingDuringBookmarkLoadLeavesProfileAlone) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  int calls = 0;
+  RequestRemoval(calls);
+  ASSERT_TRUE(loaded);
+  auto late = std::move(loaded);
+  Restart();
+  std::move(late).Run();
+  Sync();
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(ProfileSync, RemoteRemovalTakesOverDuringBookmarkLoad) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  int calls = 0;
+  RequestRemoval(calls);
+  ASSERT_TRUE(loaded);
+  Remote(Shared("Work"), "");
+  Wait();
+  EXPECT_FALSE(recorder->NeedsBookmarks(kTwo));
+  std::move(loaded).Run();
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(scheduled, 1);
+}
+
+TEST_F(ProfileSync, TenThousandBookmarksLeaveWithTheirProfile) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Stop();
+  model_ = bookmarks::TestBookmarkClient::CreateModel();
+  for (size_t i = 0; i < 10000; ++i)
+    model_->AddURL(model_->other_node(), i, u"A", GURL("https://a.example/"));
+  const auto start = base::TimeTicks::Now();
+  Erase(kTwo);
+  Flush();
+  LOG(INFO) << "Removed profile with 10000 bookmarks in "
+            << (base::TimeTicks::Now() - start).InMilliseconds() << " ms";
+  auto data = Disk();
+  const auto* saved = data.FindDict("removed_links");
+  ASSERT_TRUE(saved && saved->size() == 1u);
+  EXPECT_EQ((*saved->begin()).second.GetList().size(), 10001u);
+  Sync();
+  EXPECT_FALSE(Disk().contains("removed_links"));
+}
 
 TEST_F(ProfileSync, BrokenProgressCannotAuthorizeDeletion) {
   Put(kOne, "Home");

@@ -30,8 +30,9 @@
 #include "chrome/common/chrome_paths.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
-#include "tangent/browser/workspace/production_backends.h"
+#include "tangent/browser/sync/profile_recorder.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/workspace/production_backends.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -625,6 +626,23 @@ bool SpaceRegistry::DivertProfileDeletion(
   if (std::ranges::none_of(snapshot.spaces, [&](const auto& space) {
         return space.profile_key.value() == deleted_key;
       })) {
+    if (profile_recorder_ && profile_recorder_->NeedsBookmarks(deleted_key)) {
+      profile_recorder_->WaitForBookmarks(
+          deleted_key, base::BindOnce(
+                           [](base::FilePath path,
+                              base::OnceCallback<void(Profile*)> callback,
+                              ProfileMetrics::ProfileDelete source) {
+                             if (g_browser_process &&
+                                 !g_browser_process->IsShuttingDown() &&
+                                 g_browser_process->profile_manager())
+                               g_browser_process->profile_manager()
+                                   ->GetDeleteProfileHelper()
+                                   .MaybeScheduleProfileForDeletion(
+                                       path, std::move(callback), source);
+                           },
+                           profile_dir, std::move(callback), deletion_source));
+      return true;
+    }
     return false;
   }
   PendingProfileDeletion pending;

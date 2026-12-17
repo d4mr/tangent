@@ -37,6 +37,7 @@ class ScopedProfileKeepAlive;
 namespace tangent {
 
 class TangentSavedTabBridge;
+class ProfileRecorder;
 
 namespace workspace {
 class WorkspaceState;
@@ -225,6 +226,9 @@ class SpaceRegistry : public ProfileManagerObserver {
     virtual ~Recorder() = default;
   };
   void SetRecorder(Recorder* recorder);
+  void SetProfileRecorder(base::WeakPtr<ProfileRecorder> recorder) {
+    profile_recorder_ = std::move(recorder);
+  }
   // Hold through the coordinator callback, including cancellation or rollback.
   base::ScopedClosureRunner BeginSpaceMove();
   bool moving() const { return moves_in_flight_ != 0; }
@@ -359,6 +363,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   void EndSpaceMove();
   size_t moves_in_flight_ = 0;
   raw_ptr<Recorder> recorder_ = nullptr;
+  base::WeakPtr<ProfileRecorder> profile_recorder_;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;
