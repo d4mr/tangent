@@ -344,12 +344,15 @@ class Budget:
 
     @contextmanager
     def reserve(self, count):
-        count = min(count, self.jobs)
+        # Flexible Rust drivers can use whatever is free without holding up
+        # the queue until the entire machine is idle.
         with self.ready:
-            self.ready.wait_for(lambda: self.free >= count)
+            self.ready.wait_for(lambda: self.free >= (count or 1))
+            if count is None:
+                count = self.free
             self.free -= count
         try:
-            yield
+            yield count
         finally:
             with self.ready:
                 self.free += count
@@ -375,17 +378,23 @@ def compile_tests(group, cwd, env):
 
 
 def check(group, cwd, env, budget, control):
-    with budget.reserve(1):
-        targets = compile_tests(group, cwd, env)
+    with budget.reserve(1) as jobs:
+        targets = compile_tests(group, cwd, {**env, "JOBS": str(jobs)})
     runs = {"recorded": 300, "live": 3}.get(group, 3000)
 
-    def run(name, flags, count, threads=1, harness=1, start=0):
+    def run(name, flags, count, parallel=False, harness=1):
+        slots = harness
+        if parallel:
+            slots = None
+            # Older archives ignore JOBS. Reserve the full fixed count or refuse.
+            if '"JOBS"' not in (cwd / "tests" / (name + ".rs")).read_text():
+                slots = 4 if name == "browsers" else 6
+                if slots > budget.jobs:
+                    raise RuntimeError(f"this version of {name} needs --jobs {slots} or more")
         extra = {"live": ["--ignored"], "--lib": ["--skip", "vectors"]}.get(name, [])
         command = [targets[name], f"--test-threads={harness}", *extra, *flags]
-        settings = {**env, "RUNS": str(count)}
-        if start:
-            settings["START_SEED" if name == "cookies" else "SEED"] = str(start)
-        with budget.reserve(threads * harness):
+        with budget.reserve(slots) as jobs:
+            settings = {**env, "RUNS": str(count), "JOBS": str(jobs)}
             result = subprocess.run(command, cwd=cwd, env=settings, capture_output=True, text=True, timeout=600)
         if result.returncode:
             if "test result: FAILED" in result.stdout:
@@ -399,7 +408,7 @@ def check(group, cwd, env, budget, control):
 
     for name in binaries(group):
         if name == "orders":
-            if failed := run(name, [], runs, 6):
+            if failed := run(name, [], runs, parallel=True):
                 return "orders " + failed
             continue
         if control and name == "cookies":
@@ -418,16 +427,11 @@ def check(group, cwd, env, budget, control):
     # Most breaks found by histories show up in the first few seeds. Always
     # cover the original range before declaring a survivor or a clean control.
     for name in binaries(group):
-        threads = {"decisions": 6, "browsers": 4}.get(name, 1)
         counts = [runs] if control else [n for n in (32, 384) if n < runs] + [runs]
-        start = 0
-        for end in counts:
+        for count in counts:
             for test in HISTORIES.get(name, []):
-                if failed := run(name, ["--exact", test], end - start, threads, start=start):
+                if failed := run(name, ["--exact", test], count, parallel=name in ("decisions", "browsers")):
                     return "random " + failed
-            # In the other suites SEED selects one history, not a starting point.
-            if name in ("cookies", "browsers"):
-                start = end
     return None
 
 
@@ -442,7 +446,7 @@ def verdict(root, budget, group, rule):
     cwd = folder / "sync" / ("chromium" if group == "recorded" else "client")
     env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_BUILD_JOBS": "1",
            "CARGO_INCREMENTAL": "1", "SERVER": str(ROOT / "sync/server")}
-    for key in ("SEED", "START_SEED", "SYNC_SERVER"):
+    for key in ("SEED", "SYNC_SERVER"):
         env.pop(key, None)
     if rule:
         _, file, code, broken = rule
@@ -462,6 +466,13 @@ def main():
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=3)
     parser.add_argument("filters", nargs="*")
     args = parser.parse_args()
+    # Short runs cover a prefix of the control. SEED would select a single
+    # history in some groups and omit the browser regression seeds in another.
+    seed = os.environ.get("START_SEED", "0")
+    if not seed.isascii() or not seed.isdecimal() or int(seed) > 2**64 - 3001:
+        parser.error("START_SEED must start a valid range of 3000 unsigned 64-bit seeds")
+    os.environ.update(START_SEED=seed, JOBS="1")
+    print(f"START_SEED={seed} jobs={args.jobs}", flush=True)
     filters = ["recorded" if a == "browsers" else a for a in args.filters]
     groups = [a for a in filters if a in GROUPS] or GROUPS
     some = [a for a in filters if a not in GROUPS]
