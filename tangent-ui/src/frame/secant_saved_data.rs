@@ -473,6 +473,7 @@ fn details(
         );
     }
     if login {
+        let wash = c.wash;
         let shown = m.reveal.as_ref().filter(|_| m.selected == Some(index));
         let (name, icon, action) = if shown.is_some() {
             ("Hide password", Glyph::EyeOff, "hide".into())
@@ -516,9 +517,20 @@ fn details(
                         .child(value),
                 )
                 .child(
-                    push_button(c, Weight::Raised, 34., line(icon, 18., Ink::Primary))
+                    row()
+                        .size(36., 36.)
+                        .radius(18.)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .role(Role::Button)
                         .label(format!("{name} for {}", item.title))
-                        .on_press(m.send(host, &action)),
+                        .cursor(Cursor::Pointer)
+                        .hover(move |s| s.fill(wash.hover))
+                        .press_scale(0.94)
+                        .pressed(move |s| s.fill(wash.press))
+                        .animate_look(motion::SNAPPY)
+                        .on_press(m.send(host, &action))
+                        .child(line(icon, 18., Ink::Primary)),
                 ),
         );
     }
@@ -1310,13 +1322,19 @@ mod tests {
                 ("payments", "ready"),
             ] {
                 let size = (1220., 780.);
-                let (ui, _) = build(spec, sample(category, status), size);
+                let (mut ui, _) = build(spec, sample(category, status), size);
                 snapshot(
                     &mut gpu,
                     &ui,
                     size,
                     &format!("saved-{name}-{category}-{status}"),
                 );
+                if category == "passwords" && status == "ready" {
+                    let (x, y) = ui.find_label("Show password for example.org").unwrap();
+                    ui.input(Input::PointerMove { x, y });
+                    ui.settle(size.0, size.1, 1. / 60., 30);
+                    snapshot(&mut gpu, &ui, size, &format!("saved-{name}-eye-hover"));
+                }
             }
         }
     }
