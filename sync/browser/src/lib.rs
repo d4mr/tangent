@@ -467,12 +467,15 @@ mod tests {
         let root = std::env::temp_dir().join(tangent_sync::new_id());
         let mine = created["session"].clone();
         call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
-        let sign_in = |b: &mut Browser, password: &str| {
-            let device = call(b, json!({"op":"device"}))["device"].clone();
+        let login_as = |b: &mut Browser, password: &str, device: Value| {
             let mut login = json!({"op":"login","email":email,"password":password,"device":device});
             assert_eq!(call(b, login.clone())["needsCode"], true);
             login["code"] = json!(server.code(email));
             call(b, login)["session"].clone()
+        };
+        let sign_in = |b: &mut Browser, password: &str| {
+            let device = call(b, json!({"op":"device"}))["device"].clone();
+            login_as(b, password, device)
         };
         let theirs = sign_in(&mut b, PASSWORD);
         let ask = |op: &str, more: Value| {
@@ -597,6 +600,42 @@ mod tests {
         let request = call(&mut a, ask("account", json!({})))["request"].clone();
         assert_eq!(request, json!({"what":"recovery-key","until":until_then,"email":null}));
         call(&mut a, ask("keep", json!({})));
+        // B has a recorded edit. A signs it out. Keep just B's device
+        // identity, as the app does, and reopen its database by password.
+        let sign_out_with_edit = |a: &mut Browser, b: &mut Browser, session: Value| {
+            let device = session["device"].clone();
+            call(b, json!({"op":"start","paused":true,"session":session,"directory":root.join("b")}));
+            let id = tangent_sync::new_id();
+            let edit = Key::new("profile", "", &id);
+            assert!(b.port().unwrap().with(When::Soon, move |engine| {
+                engine.edit(edit, json!({"title":"Offline"}), network::now()).unwrap();
+            }));
+            assert!(call(b, json!({"op":"unsent"}))["count"].as_i64().unwrap() > 0);
+            call(a, ask("sign-out", json!({"devices":device["id"],"password":PASSWORD})));
+            call(b, json!({"op":"wake"}));
+            until(|| call(b, json!({"op":"status"}))["signedOut"] == true);
+            call(b, json!({"op":"stop","immediate":true}));
+            (device, id)
+        };
+        let resume = |a: &Browser, b: &mut Browser, password: &str, (device, id): (Value, String)| {
+            let session = login_as(b, password, device);
+            call(b, json!({"op":"start","session":session,"directory":root.join("b")}));
+            until(|| {
+                let (send, receive) = mpsc::channel();
+                let edit = Key::new("profile", "", &id);
+                assert!(a.port().unwrap().with(When::Soon, move |engine| {
+                    send.send(engine.get(&edit).unwrap().and_then(|row| row.value)).unwrap();
+                }));
+                receive.recv().unwrap() == Some(json!({"title":"Offline"}))
+            });
+            call(b, json!({"op":"stop"}));
+            session
+        };
+        let other = sign_in(&mut b, PASSWORD);
+        let pending = sign_out_with_edit(&mut a, &mut b, other);
+        let other = resume(&a, &mut b, PASSWORD, pending);
+        // This time A also replaces the master key before B returns.
+        let pending = sign_out_with_edit(&mut a, &mut b, other);
         let new_key = ask("new-key", json!({"password":PASSWORD,"new":NEW,"proof":key}));
         let previous = a.port().unwrap();
         let answer = call(&mut a, new_key);
@@ -608,7 +647,7 @@ mod tests {
         call(&mut a, json!({"op":"stop"}));
         call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
         until(|| call(&mut a, json!({"op":"status"}))["status"] == "Connected");
-        let theirs = sign_in(&mut b, NEW);
+        let theirs = resume(&a, &mut b, NEW, pending);
 
         // With nothing but an emailed code
         let digits = code(&mut b, "account", &none);
