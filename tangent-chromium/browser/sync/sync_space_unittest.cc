@@ -673,6 +673,8 @@ TEST_F(SpaceSync, NotNowUntilTabsClose) {
   ASSERT_TRUE(answer);
   EXPECT_FALSE(recorder->IsMoving());
   std::move(answer).Run(false);
+  Put(kTwo, "Later");
+  EXPECT_EQ(LocalId("Later"), kTwo);
   EXPECT_FALSE(recorder->IsMoving());
   tasks.RunUntilIdle();
   recorder->Resume();
@@ -687,7 +689,12 @@ TEST_F(SpaceSync, NotNowUntilTabsClose) {
   EXPECT_EQ(windows.at("a"), kOne);
   EXPECT_EQ(windows.at("b"), kOne);
   EXPECT_EQ(windows.at("c"), kThree);
+  EXPECT_TRUE(LocalId("Later").empty());
   EXPECT_TRUE(trace->commits.empty());
+  Restart();
+  Sync();
+  EXPECT_EQ(sync_test_count(account.get(), kind), 2u);
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
 }
 
 class SpaceDeletion : public SpaceSync,

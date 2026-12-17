@@ -519,8 +519,9 @@ TEST_F(ProfileSync, UnsentPassword) {
   authorize.Reset();
   held.Run();
   ASSERT_TRUE(stream->paused);
-  ASSERT_TRUE(recorder->PendingDeletion(kSecond));
-  EXPECT_EQ(LocalId("Work"), kSecond);
+  Put(kSecond, "Renamed");
+  EXPECT_TRUE(recorder->PendingDeletion(kSecond));
+  EXPECT_EQ(LocalId("Renamed"), kSecond);
   EXPECT_EQ(scheduled, 1);
   ASSERT_EQ(passwords.GetAllLogins()->size(), 1u);
   EXPECT_FALSE(
@@ -538,13 +539,13 @@ TEST_F(ProfileSync, UnsentPassword) {
   stage = Stage::kNormal;
   recorder->Resume();
   EXPECT_EQ(scheduled, 2);
-  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_TRUE(LocalId("Renamed").empty());
   EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
   password_check.Reset();
   writer.Stop();
   tasks.RunUntilIdle();
   Restart();
-  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_TRUE(LocalId("Renamed").empty());
   tasks.RunUntilIdle();
   EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
   ASSERT_TRUE(base::DeletePathRecursively(folder));
