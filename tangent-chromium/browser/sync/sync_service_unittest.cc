@@ -1736,13 +1736,18 @@ TEST_F(ServiceExtensions, LateAnswerLeavesEditUnconfirmed) {
 TEST_F(ServiceExtensions, GiveCannotRebaseUnseenUserDisable) {
   Install(*Make(kExtension, "2.0"));
   Sync();
+  ASSERT_TRUE(Has(kExtension, R"({"version":"2.0","enabled":true})"));
   auto version = Saved(*copy, syncer::EXTENSIONS, kExtension).server_version();
   ASSERT_GT(version, 0);
   stream.Stop();
   Drain();
   Remote(kExtension);
   Start();
+  // An empty reply also reaches kBeforeGive. Require the competing update.
+  base::test::TestFuture<void> incoming;
+  stream.trace->incoming = incoming.GetCallback();
   stream.CutAt(Cut::kBeforeGive);
+  ASSERT_TRUE(incoming.IsReady());
   registrar()->DisableExtension(
       kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
   std::move(stream.trace->paused).Run();
