@@ -1171,11 +1171,12 @@ impl Bridge {
             // CopySpaceFolderTo keeps each UUID. Chromium calls the copy new, even if we just recorded the removal
             // in the other profile. Prefer the live copy, then the last removal. An older profile can have
             // a newer base if it acknowledged an edit just before learning the item had moved.
+            // A doubted delivery still has a base at its number. A removal has only earlier values.
             let copied = if entity.version == -1 && old.is_some() {
                 engine.db().prepare_cached(
                     "SELECT b.digest, b.time FROM app_shown s JOIN app_bases b USING(profile, part, local)
                      WHERE s.part = 'item' AND s.name = ? AND s.local = ? AND s.profile <> ? AND b.digest <> ?4
-                     ORDER BY coalesce(s.digest <> ?4, 0) DESC, s.number DESC, b.version DESC LIMIT 1"
+                     ORDER BY coalesce(s.digest <> ?4, b.version = s.number) DESC, s.number DESC, b.version DESC LIMIT 1"
                 )?.query_row(params![name, hash, profile, GONE], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))).optional()?
             } else {
                 None
