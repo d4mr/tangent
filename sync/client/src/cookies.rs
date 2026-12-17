@@ -16,6 +16,7 @@ use crate::wire::Error;
 mod events;
 mod journal;
 pub use journal::{Journal, Writer};
+pub(crate) use journal::Queue;
 pub use events::{Cause, Event};
 
 /// The records this module is about.

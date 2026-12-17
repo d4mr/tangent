@@ -4,6 +4,38 @@
 use super::*;
 use crate::crypto::{Secret, open, seal};
 use rusqlite::{Connection, OpenFlags};
+use std::collections::btree_map::Entry;
+use std::sync::mpsc::{Sender, channel};
+
+type Job = Box<dyn FnOnce(Result<&Writer, Error>) + Send>;
+
+#[derive(Clone)]
+pub(crate) struct Queue(Sender<Option<(String, Job)>>);
+
+impl Queue {
+    // One FIFO per account. No database handle is opened or dropped by the UI.
+    pub(crate) fn start(journal: Journal) -> Option<(Self, impl FnOnce() + Send)> {
+        let (send, receive) = channel::<Option<(String, Job)>>();
+        let thread = std::thread::Builder::new().name("cookie journal".into()).spawn(move || {
+            let mut writers = BTreeMap::new();
+            while let Ok(Some((local, job))) = receive.recv() {
+                let writer = match writers.entry(local) {
+                    Entry::Occupied(e) => Ok(e.into_mut()),
+                    Entry::Vacant(e) => journal.writer(e.key()).map(|w| e.insert(w)),
+                };
+                job(writer.map(|w| &*w));
+            }
+        }).ok()?;
+        Some((Self(send.clone()), move || {
+            let _ = send.send(None);
+            thread.join().expect("cookie journal worker");
+        }))
+    }
+
+    pub(crate) fn post(&self, local: String, job: Job) -> bool {
+        self.0.send(Some((local, job))).is_ok()
+    }
+}
 
 #[derive(Clone)]
 pub struct Journal {
@@ -57,7 +89,9 @@ impl Journal {
     pub fn writer(&self, local: &str) -> Result<Writer, Error> {
         let path = self.path.as_ref().ok_or(Error::Broken("cookie recording needs a persistent account"))?;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        db.execute_batch("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;")?;
+        // In WAL mode NORMAL retains commits across application crashes.
+        // Power loss may lose a recent event, just as for a listener gap.
+        db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA fullfsync = OFF; PRAGMA secure_delete = ON;")?;
         Ok(Writer { db, local: local.to_owned(), key: self.key.clone() })
     }
 }
