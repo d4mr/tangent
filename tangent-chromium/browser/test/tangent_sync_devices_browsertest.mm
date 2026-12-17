@@ -35,6 +35,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
+#include "chrome/browser/sync/local_or_syncable_bookmark_sync_service_factory.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
@@ -61,6 +62,8 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/data_type_local_change_processor.h"
+#include "components/sync/protocol/bookmark_model_metadata.pb.h"
+#include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "components/webdata/common/web_data_results.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
@@ -3002,6 +3005,100 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   Meet("read split");
 }
 
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_BookmarkMove) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    base::test::TestFuture<Status> added;
+    service_->CreateDetachedSpace(kSchool, profile_key_, "School", "📚",
+                                  added.GetCallback());
+    ASSERT_EQ(added.Get(), Status::kOk);
+  }
+  ASSERT_TRUE(Until([&] {
+    auto space = Space(kSchool);
+    return space && space->profile_key.value() == profile_key_ &&
+           ProfileWithId(kWork) && Loaded(ProfileWithId(kWork));
+  }));
+  auto* work = ProfileWithId(kWork);
+  auto* home_tabs = TangentSavedTabBridge::GetForProfile(home_);
+  const auto school = Id(kSchool);
+  const GURL book("https://book.test/");
+  const GURL favorite("https://favorite.test/");
+  const GURL left("https://notes.test/");
+  const GURL right("https://map.test/");
+  if (a()) {
+    auto folder = home_tabs->CreateFolder(school, "School", u"Reading");
+    ASSERT_TRUE(folder);
+    auto tab = home_tabs->AddRow(school, "School", book, u"Book", std::nullopt,
+                                 base::Uuid::GenerateRandomV4());
+    ASSERT_TRUE(tab);
+    ASSERT_TRUE(home_tabs->MoveRow(school, *tab, folder, std::nullopt));
+    ASSERT_TRUE(home_tabs->CreateSavedSplit(
+        school, "School",
+        {{left, u"Notes", base::Uuid::GenerateRandomV4()},
+         {right, u"Map", base::Uuid::GenerateRandomV4()}},
+        SavedSplitLayout::kStacked, 0.375, std::nullopt));
+    auto pin = home_tabs->AddRow(school, "School", favorite, u"Library",
+                                 std::nullopt, base::Uuid::GenerateRandomV4());
+    ASSERT_TRUE(pin);
+    ASSERT_TRUE(home_tabs->SetFavorite(school, "School", *pin, true));
+  }
+
+  // The favorite belongs to Home throughout. Only the space changes profile.
+  auto matches = [&](Profile* owner, Profile* other, const std::u16string& title) {
+    auto space = Space(kSchool);
+    if (!space || space->profile_key.value() != owner->GetPath().BaseName().value())
+      return false;
+    for (const auto& url : {book, left, right}) {
+      if (Marks(owner)->GetNodesByURL(url).size() != 1 ||
+          !Marks(other)->GetNodesByURL(url).empty())
+        return false;
+    }
+    if (Marks(home_)->GetNodesByURL(favorite).size() != 1 ||
+        !Marks(work)->GetNodesByURL(favorite).empty() ||
+        !std::ranges::any_of(home_tabs->FavoriteRows(), [&](const auto& row) {
+          return row.url == favorite && row.title == u"Library" && row.is_favorite;
+        }))
+      return false;
+    auto* tabs = TangentSavedTabBridge::GetForProfile(owner);
+    const auto rows = tabs->RowsForSpace(school);
+    if (rows.size() != 5 || !rows[0].is_folder || rows[0].title != u"Reading" ||
+        rows[1].depth != 1 || rows[1].url != book || rows[1].title != title ||
+        !rows[1].tab_id.is_valid() || rows[2].depth != 0 || !rows[2].split_layout)
+      return false;
+    auto split = tabs->GetSavedSplit(school, rows[2].saved_id);
+    return split && split->layout == SavedSplitLayout::kStacked &&
+           split->ratio == 0.375 && split->panes.size() == 2 &&
+           split->panes[0].url == left && split->panes[1].url == right;
+  };
+  ASSERT_TRUE(Until([&] { return matches(home_, work, u"Book"); }));
+  Meet("school arrived");
+  if (a())
+    ASSERT_EQ(Ask("offline"), "done");
+  Meet("offline for edit");
+  if (!a()) {
+    const auto rows = home_tabs->RowsForSpace(school);
+    ASSERT_EQ(rows.size(), 5u);
+    ASSERT_TRUE(home_tabs->RenameNode(school, rows[1].saved_id, u"New edition",
+                                      /*expect_folder=*/false));
+  }
+  Meet("renamed before move");
+  if (a()) {
+    base::test::TestFuture<RebindSpaceProfileResult> moved;
+    service_->RebindSpaceProfile(kSchool, kWork, moved.GetCallback());
+    const auto result = moved.Get();
+    ASSERT_EQ(result.status, Status::kOk);
+    ASSERT_TRUE(result.profile_binding_committed);
+    ASSERT_TRUE(matches(work, home_, u"Book"));
+    ASSERT_EQ(Ask("online"), "done");
+  }
+  ASSERT_TRUE(Until([&] { return matches(work, home_, u"New edition"); }));
+  Meet("renamed in Work");
+  EXPECT_TRUE(matches(work, home_, u"New edition"));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   InstallExtension();
   // Both were used on their own before.
@@ -3283,9 +3380,15 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Again) {
   EXPECT_TRUE(Link(home_, "https://a7.test/") && ProfileTitle(kWork) == "two")
       << Everything();
   // How far sync got is in the same file as the bookmarks.
-  std::string number;
-  EXPECT_TRUE(Marks(home_)->bookmark_bar_node()->GetMetaInfo("tangent.sync",
-                                                             &number));
+  auto* bookmarks =
+      LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(home_);
+  ASSERT_TRUE(bookmarks);
+  sync_pb::BookmarkModelMetadata metadata;
+  ASSERT_TRUE(metadata.ParseFromString(bookmarks->EncodeBookmarkSyncMetadata()));
+  int64_t number = 0;
+  ASSERT_TRUE(base::StringToInt64(
+      metadata.data_type_state().progress_marker().token(), &number));
+  EXPECT_GT(number, 0);
   if (a()) {
     Retitle("https://a7.test/", "while out");
   } else {
