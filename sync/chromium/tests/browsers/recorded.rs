@@ -2838,3 +2838,38 @@ fn choosing_an_engine_as_its_deletion_arrives_does_not_wait_forever() {
     assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
     assert_eq!(s.engine.get(&s.key).unwrap(), s.other.get(&s.key).unwrap());
 }
+
+/// Seed 3610000918. A Mac joins while its UUID is deleted, then another Mac restores that UUID.
+#[test]
+#[ignore = "Losing the sync database also loses the account names of renamed bookmarks"]
+fn a_revived_bookmark_keeps_its_own_name_on_a_second_join() {
+    let mut s = Store::new(Type::Bookmarks);
+    let link = json!({"type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":s.shared, "order":"8"});
+    s.arrive(START + 1, Some(link.clone()));
+    s.arrive(START + 2, None);
+    s.key.name = OTHERS.into();
+    s.arrive(START + 3, Some(link.clone()));
+    s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "Reading");
+    s.part().number = None;
+    s.join(START + 4);
+    let mut renamed = link.clone();
+    renamed["title"] = json!("Renamed");
+    s.arrive(START + 5, Some(renamed));
+    s.give();
+    assert_eq!(field(s.profile.mark(ADDRESS).unwrap(), 11), "Renamed");
+    s.key.name = ADDRESS.into();
+    s.arrive(START + 6, Some(link));
+    s.give();
+    let titles = |s: &Store| {
+        let mut titles = s.profile.children(BAR).iter().map(|m| field(m, 11)).collect::<Vec<_>>();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(&s), ["Reading", "Renamed"]);
+    s.restore(Connection::open_in_memory().unwrap());
+    memory::sync(&mut s.engine, &s.net, &|| START + 7).unwrap();
+    start_catalog(&mut s.bridge, &mut s.engine, START + 7);
+    s.join_again(START + 8);
+    assert_eq!(titles(&s), ["Reading", "Renamed"]);
+    assert_eq!(s.engine.list("item", "").unwrap().len(), 2);
+}
