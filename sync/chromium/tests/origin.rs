@@ -128,10 +128,44 @@ fn a_fast_clock_does_not_bring_back_a_cleared_page() {
     let mut s = Store::new();
     s.sync(START, START + HOUR);
     let at = START + HOUR + 60_000;
+    let cutoff = (at - START) * 1000;
+    let known = visit("here", 1, cutoff - 2000, PAGE);
+    let peer = visit("peer", 2, HOUR * 500, PAGE);
+    s.list(vec![known.clone(), peer.clone()], at);
+    let untouched = s.get(&record(&s.home, &peer).0);
     let clear = entry(Type::VisitDeletions, "clear", json!({"url":PAGE}), -1, at);
     s.commit(Type::VisitDeletions, clear, at);
-    s.list(vec![visit("here", 1, HOUR * 1000, PAGE), visit("here", 2, HOUR * 1000 + 1, OTHER)], at + 1);
-    assert_eq!(s.urls(), [OTHER]);
+    let directive = s.get(&Type::VisitDeletions.key(&s.home, "clear"));
+    assert_eq!(directive.time, at - HOUR);
+    assert_eq!(directive.value, Some(json!({"url":PAGE})));
+
+    // The directive's acknowledgement can outlive the browser's pending
+    // queue. A listed page and a live offer can still be on their way.
+    s.bridge = Bridge::open(&mut s.engine, "here", "1").unwrap();
+    let before = visit(&cache_guid(&s.engine), 3, cutoff - 1000, PAGE);
+    let boundary = visit("here", 4, cutoff + 999, PAGE);
+    let again = visit("here", 5, cutoff + 1000, PAGE);
+    s.list(vec![before, boundary, again.clone(), peer], at + 1);
+    s.commit(Type::Visits, offer(visit("here", 6, cutoff - 1, PAGE)), at + 2);
+    assert_eq!(s.get(&untouched.key), untouched);
+    assert!(!s.get(&record(&s.home, &again).0).deleted);
+    assert!(s.get(&record(&s.home, &known).0).deleted);
+    assert_eq!(s.urls(), [PAGE, PAGE]);
+}
+
+#[test]
+#[ignore = "a slow clock makes a later local revisit look older than its deletion"]
+fn a_slow_clock_does_not_erase_a_revisit() {
+    let mut s = Store::new();
+    s.sync(START, START - HOUR);
+    let at = START - HOUR;
+    let clear = entry(Type::VisitDeletions, "clear", json!({"url":PAGE}), -1, at);
+    s.commit(Type::VisitDeletions, clear, at);
+    let later = visit("here", 1, (1 - HOUR) * 1000, PAGE);
+    let peer = visit("peer", 2, -1000, PAGE);
+    s.list(vec![later.clone(), peer], at + 2);
+    assert_eq!(s.urls(), [PAGE]);
+    assert!(!s.get(&record(&s.home, &later).0).deleted);
 }
 
 #[test]
