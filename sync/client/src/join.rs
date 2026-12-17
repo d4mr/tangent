@@ -37,6 +37,9 @@ impl Fresh<'_> {
 /// The kinds whose IDs are random. A password is the same one on every device already.
 pub const KINDS: [&str; 7] = ["profile", "space", "item", "card", "iban", "search", "address"];
 
+/// Two profiles can have the same title. A device that joins again has the account's `order` of each, so that says which is which.
+const EXACT_FIRST: [&[&str]; 2] = [&["title", "order"], &["title"]];
+
 /// The device's own records, under the account's IDs where both have the same thing. `account` has everything of these kinds, also what was deleted.
 pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<Own> {
     let mut fresh = Fresh { master, used: account.iter().map(|c| c.key.clone()).collect(), own: own.iter().map(|o| o.0.clone()).collect() };
@@ -52,15 +55,18 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
     let mut profiles: HashMap<String, String> = HashMap::new();
     let one = own.iter().filter(|o| o.0.kind == "profile").count() == 1;
     let only = one && theirs("profile").count() == 1;
-    for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile" && !ids.contains(&o.0)) {
-        let found = theirs("profile").find(|c| (only || same(value, c, &["title"])) && !taken.contains(&c.key));
-        if let Some(c) = found {
-            taken.insert(c.key.clone());
-            profiles.insert(key.name.clone(), c.key.name.clone());
-        } else {
-            let title = if one { "" } else { text(value, "title") };
-            profiles.insert(key.name.clone(), fresh.id(key, &[title]));
+    for fields in EXACT_FIRST {
+        for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile" && !ids.contains(&o.0)) {
+            let found = || theirs("profile").find(|c| (only || same(value, c, fields)) && !taken.contains(&c.key));
+            if !profiles.contains_key(&key.name) && let Some(c) = found() {
+                taken.insert(c.key.clone());
+                profiles.insert(key.name.clone(), c.key.name.clone());
+            }
         }
+    }
+    for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile" && !ids.contains(&o.0)) {
+        let title = if one { "" } else { text(value, "title") };
+        profiles.entry(key.name.clone()).or_insert_with(|| fresh.id(key, &[title]));
     }
     for (key, value, _) in &mut own {
         replace(&mut key.profile, &profiles);
@@ -72,20 +78,23 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
     taken.extend(own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned()); // now in the account's profiles
 
     let mut spaces: HashMap<String, String> = HashMap::new();
-    for (key, value, _) in own.iter_mut().filter(|o| o.0.kind == "space") {
-        let here = tree.spaces.get(text(value, "profile"));
-        let mut there = theirs("space").filter(|c| here.is_some_and(|names| names.contains(&c.key.name)));
-        if ids.contains(&*key) {
-            if let Some(c) = there.find(|c| c.key == *key) {
+    for fields in EXACT_FIRST {
+        for (key, value, _) in own.iter_mut().filter(|o| o.0.kind == "space") {
+            let here = tree.spaces.get(text(value, "profile"));
+            let mut there = theirs("space").filter(|c| here.is_some_and(|names| names.contains(&c.key.name)));
+            let known = ids.contains(&*key);
+            if spaces.contains_key(&key.name) {
+                continue;
+            }
+            if let Some(c) = there.find(|c| if known { c.key == *key } else { same(value, c, fields) && !taken.contains(&c.key) }) {
+                taken.insert(c.key.clone());
+                spaces.insert(key.name.clone(), c.key.name.clone());
                 value["profile"] = c.value.as_ref().expect("not deleted")["profile"].clone();
             }
-        } else if let Some(c) = there.find(|c| same(value, c, &["title"]) && !taken.contains(&c.key)) {
-            taken.insert(c.key.clone());
-            spaces.insert(key.name.clone(), c.key.name.clone());
-            value["profile"] = c.value.as_ref().expect("not deleted")["profile"].clone();
-        } else {
-            spaces.insert(key.name.clone(), fresh.id(key, &[text(value, "profile"), text(value, "title")]));
         }
+    }
+    for (key, value, _) in own.iter().filter(|o| o.0.kind == "space" && !ids.contains(&o.0)) {
+        spaces.entry(key.name.clone()).or_insert_with(|| fresh.id(key, &[text(value, "profile"), text(value, "title")]));
     }
 
     // Folders before what's in them, because an item only matches inside a matching folder.
@@ -106,6 +115,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
         let inside = Place::Folder(key.name.clone());
         panes.insert(key.name.clone(), pages(own.iter().filter(|o| o.0.kind == "item" && place(&o.1) == inside).map(|o| (&o.1, o.0.name.as_str())).collect()));
     }
+    let with_order = |v: &Value| json!(["type", "title", "url", "split", "order"].map(|f| &v[f])).to_string();
+    let exact: HashSet<String> = own.iter().filter(|o| o.0.kind == "item").map(|o| with_order(&o.1)).collect();
     while !open.is_empty() {
         let before = open.len();
         open.retain(|i| {
@@ -126,7 +137,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
                 let theirs = inside.filter_map(|c| Some((c.value.as_ref()?, c.key.name.as_str()))).collect();
                 panes.get(&key.name).is_none_or(|mine| *mine == pages(theirs))
             };
-            let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c) && !taken.contains(&c.key);
+            let others = |c: &Contents| c.value.as_ref().is_some_and(|v| v["order"] != value["order"] && exact.contains(&with_order(v)));
+            let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c) && !taken.contains(&c.key) && !others(c);
             let known = ids.contains(&*key);
             let found = there().find(|c| if known { c.key == *key } else { is_same(c) });
             placed.insert(key.name.clone());

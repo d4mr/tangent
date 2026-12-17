@@ -94,7 +94,7 @@ impl Engine {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS items(
                id BLOB PRIMARY KEY, kind TEXT NOT NULL, profile TEXT NOT NULL,
-               time INTEGER NOT NULL,      -- 0: was here before this device synced, and no full read has compared it yet
+               time INTEGER NOT NULL,      -- 0: was here before this device synced, and no download has compared it yet. -1: and it's a copy
                gone INTEGER NOT NULL,      -- a deletion
                waiting INTEGER NOT NULL,   -- must be sent
                fresh INTEGER NOT NULL,     -- the browser hasn't applied it yet
@@ -103,6 +103,7 @@ impl Engine {
              CREATE INDEX IF NOT EXISTS by_kind ON items(kind, profile, gone, waiting);
              CREATE INDEX IF NOT EXISTS by_time ON items(kind, time);
              CREATE INDEX IF NOT EXISTS is_waiting ON items(time, id) WHERE waiting;
+             CREATE INDEX IF NOT EXISTS is_new ON items(id) WHERE time <= 0;
              CREATE INDEX IF NOT EXISTS is_fresh ON items(profile, kind) WHERE fresh;
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
@@ -419,7 +420,7 @@ impl Engine {
         let account = self.select("kind IN (SELECT value FROM json_each(?))", [json!(join::KINDS).to_string()])?;
         let own = join::rename(own, &account, &self.session.master);
         let now = self.corrected(now)?;
-        let (mut new, mut lost, mut names, mut again) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut new, mut copies, mut lost, mut names, mut again) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (key, value, time) in own {
             let theirs = self.get(&key)?;
             let mut time = if days(&key.kind) == 0 { now.max(theirs.as_ref().map_or(1, |t| t.time + 1)) } else { time.max(1) };
@@ -441,7 +442,12 @@ impl Engine {
                         time = 0;
                         lost.push(mine);
                     }
-                    _ => new.push((names.len(), mine)),
+                    Some(_) => {
+                        time = 0;
+                        again.push(key.clone());
+                        copies.push(join::copy(mine, &self.session.master));
+                    }
+                    None => new.push((names.len(), mine)),
                 }
             }
             names.push((key, Some(time)));
@@ -455,16 +461,20 @@ impl Engine {
                 tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
             }
         }
+        for c in copies {
+            let id = c.key.id(&self.session.master);
+            if !has_copy(&tx, &self.session, &c, now)? && put_or_lose(&tx, &self.session, &c, now, false, true)? {
+                tx.execute("UPDATE items SET time = -1 WHERE id = ?", [id.0])?;
+            }
+        }
         for c in &lost {
             lose(&tx, &self.session, c, now)?;
         }
         for key in &again {
             tx.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
         }
-        // The next full read compares them with the account.
-        set(&tx, "read everything", true)?;
         also(&tx, &names)?;
-        tx.commit()?;
+        tx.commit()?; // the next download compares them with what the account has by then
         Ok(names)
     }
 
@@ -473,6 +483,8 @@ impl Engine {
         let tx = self.db.transaction()?;
         for key in keys {
             tx.execute("DELETE FROM items WHERE id = ? AND time = 0", [key.id(&self.session.master).0])?;
+            // A copy has another name. What's joined together is of one kind and profile, so all of them go.
+            tx.execute("DELETE FROM items WHERE kind = ? AND profile = ? AND time = -1", [&key.kind, &key.profile])?;
         }
         Ok(tx.commit()?)
     }
@@ -579,12 +591,13 @@ impl Engine {
     }
 
     pub fn waiting(&self) -> Result<i64, Error> {
-        Ok(self.db.query_row("SELECT count(*) FROM items WHERE waiting", [], |r| r.get(0))?)
+        Ok(self.waiting_mark()?.0)
     }
 
     /// Changes whenever there's something new to send.
     pub(crate) fn waiting_mark(&self) -> Result<(i64, Option<i64>), Error> {
-        Ok(self.db.query_row("SELECT count(*), max(time) FROM items WHERE waiting", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        let new: i64 = self.db.query_row("SELECT count(*) FROM items WHERE time <= 0", [], |r| r.get(0))?;
+        Ok(self.db.query_row("SELECT count(*), max(time) FROM items WHERE waiting", [], |r| Ok((new + r.get::<_, i64>(0)?, r.get(1)?)))?)
     }
 
     /// Are there records that only a newer app can read?
@@ -646,7 +659,7 @@ impl Engine {
             return Ok(false);
         }
         let n = m.upload.n;
-        self.take_uploads(&[m.upload], n, now)?;
+        self.take_uploads(&[m.upload], n, now, true)?;
         Ok(self.waiting()? == 0 && !self.must_read_everything(now)?)
     }
 
@@ -692,7 +705,7 @@ impl Engine {
             let mut contents = self.everything(&whole, &old);
             if contents.is_empty() && !whole.records.is_empty() {
                 // Nothing in the backup opens, and the server wouldn't take an empty store in its place.
-                let had = self.rows("NOT waiting AND time != 0", [])?;
+                let had = self.rows("NOT waiting AND time > 0", [])?;
                 contents = had.into_iter().filter_map(|(id, kind, sealed)| open(&self.session, &id, &kind, sealed)).collect();
                 if contents.is_empty() {
                     return Err(Error::Later(None)); // until a device that has something comes by
@@ -713,14 +726,14 @@ impl Engine {
             taker.take(&tx, record)?;
         }
         // Data that never synced and that the account doesn't have either (5.5).
-        for id in ids(&tx, "time = 0")? {
+        for id in ids(&tx, "time <= 0")? {
             if !whole.records.contains_key(&id) {
                 taker.join(&tx, &id, None)?;
             }
         }
         taker.keep_copies(&tx)?;
         // What the server lacks was lost there, not deleted.
-        for id in ids(&tx, "NOT waiting AND time != 0")? {
+        for id in ids(&tx, "NOT waiting AND time > 0")? {
             if !whole.records.contains_key(&id) {
                 tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [id.0])?;
             }
@@ -738,7 +751,7 @@ impl Engine {
         loop {
             let page = self.page(net, store, position, now)?;
             position = if page.more { page.uploads.last().map_or(position, |u| u.n) } else { page.last };
-            self.take_uploads(&page.uploads, position, now())?;
+            self.take_uploads(&page.uploads, position, now(), !page.more)?;
             if !page.more {
                 break;
             }
@@ -774,16 +787,30 @@ impl Engine {
         Ok(Progress::More)
     }
 
-    fn take_uploads(&mut self, uploads: &[Upload], position: u64, now: i64) -> Result<(), Error> {
+    /// `all`: nothing came after these when they were fetched.
+    fn take_uploads(&mut self, uploads: &[Upload], position: u64, now: i64, all: bool) -> Result<(), Error> {
+        // Own data that never synced is compared with the whole account (5.5). That's what's here already and the last version of what comes now.
+        let compare = all && !self.state::<bool>("read everything")?.unwrap_or(true);
         let mut taker = self.taker(self.corrected(now)?)?;
         let tx = self.db.transaction()?;
-        for record in uploads.iter().flat_map(|u| &u.records) {
-            if own(&tx, &record.id)?.is_some_and(|m| m.time == 0) && !taker.open(record).is_some_and(|c| taker.is_newer(&c)) {
-                // Own data that never synced can only be compared with the whole account (5.5).
-                set(&tx, "read everything", true)?;
-                continue;
+        let records = || uploads.iter().flat_map(|u| &u.records);
+        let last: HashMap<Bytes<16>, usize> = records().enumerate().map(|(i, r)| (r.id, i)).collect();
+        for (i, record) in records().enumerate() {
+            if own(&tx, &record.id)?.is_some_and(|m| m.time <= 0) && !taker.open(record).is_some_and(|c| taker.is_newer(&c)) {
+                if !compare {
+                    set(&tx, "read everything", true)?;
+                }
+                if !compare || last[&record.id] != i {
+                    continue;
+                }
             }
             taker.take(&tx, record)?;
+        }
+        if compare {
+            for id in ids(&tx, "time <= 0 AND id NOT IN (SELECT id FROM newer)")? {
+                taker.join(&tx, &id, None)?;
+            }
+            taker.keep_copies(&tx)?;
         }
         set(&tx, "position", position as i64)?;
         Ok(tx.commit()?)
@@ -1115,7 +1142,7 @@ impl Taker {
             return Ok(());
         }
         tx.execute("DELETE FROM newer WHERE id = ?", [record.id.0])?;
-        if own(tx, &record.id)?.is_some_and(|m| m.time == 0) {
+        if own(tx, &record.id)?.is_some_and(|m| m.time <= 0) {
             self.join(tx, &record.id, theirs.as_ref())?;
         }
         let Some(theirs) = theirs else {
@@ -1147,7 +1174,7 @@ impl Taker {
             return put(tx, &self.session, &gone_with_profile(&theirs), !theirs.deleted, false);
         }
         if theirs.deleted && theirs.key.kind == "profile" {
-            let mut unsent = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone AND (waiting OR time = 0)")?;
+            let mut unsent = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone AND (waiting OR time <= 0)")?;
             let unsent = unsent.query_map([&theirs.key.name], |r| Ok((Bytes(r.get(0)?), r.get::<_, String>(1)?, r.get(2)?)))?;
             for (id, kind, sealed) in unsent.collect::<Result<Vec<_>, _>>()? {
                 if let Some(mine) = open(&self.session, &id, &kind, sealed) {
@@ -1165,7 +1192,15 @@ impl Taker {
     /// Own data that never synced, next to what the account has (5.5).
     fn join(&mut self, tx: &Transaction, id: &Bytes<16>, theirs: Option<&Contents>) -> Result<(), Error> {
         // Only kinds that are kept for ever join like this.
-        let Some(mine) = own(tx, id)?.and_then(|o| open(&self.session, id, "item", o.sealed)) else { return Ok(()) };
+        let Some(row) = own(tx, id)? else { return Ok(()) };
+        let is_copy = row.time < 0;
+        let Some(mine) = open(&self.session, id, "item", row.sealed) else {
+            tx.execute("DELETE FROM items WHERE id = ?", [id.0])?; // only the browser has it now, and offers it again
+            return Ok(());
+        };
+        if is_copy && theirs.is_some_and(|t| differs(&mine, t)) {
+            return lose(tx, &self.session, &mine, self.now); // what someone has done with it since then stays
+        }
         if stays_deleted(&mine.key.kind) && theirs.is_some_and(|t| t.deleted) {
             return Ok(()); // deleted after this device joined it
         }
@@ -1191,13 +1226,8 @@ impl Taker {
     /// already. What someone has done with it since then stays.
     fn keep_copies(&mut self, tx: &Transaction) -> Result<(), Error> {
         for mine in std::mem::take(&mut self.copies) {
-            let id = mine.key.id(&self.session.master);
-            match own(tx, &id)?.map(|o| open(&self.session, &id, &mine.key.kind, o.sealed)) {
-                None => {
-                    put_or_lose(tx, &self.session, &mine, self.now, true, true)?;
-                }
-                Some(Some(there)) if !there.deleted && !differs(&mine, &there) => {}
-                Some(_) => lose(tx, &self.session, &mine, self.now)?,
+            if !has_copy(tx, &self.session, &mine, self.now)? {
+                put_or_lose(tx, &self.session, &mine, self.now, true, true)?;
             }
         }
         Ok(())
@@ -1214,6 +1244,16 @@ impl Taker {
 /// Whether joining makes a second one of it, instead of keeping the device's own as a lost edit (5.5).
 fn copied(kind: &str) -> bool {
     matches!(kind, "password" | "card")
+}
+
+/// Whether the account has this copy already. If someone changed or deleted it since then, the device's own becomes a lost edit.
+fn has_copy(tx: &Transaction, session: &Session, mine: &Contents, now: i64) -> Result<bool, Error> {
+    let id = mine.key.id(&session.master);
+    let Some(there) = own(tx, &id)? else { return Ok(false) };
+    if open(session, &id, &mine.key.kind, there.sealed).is_none_or(|there| differs(mine, &there)) {
+        lose(tx, session, mine, now)?;
+    }
+    Ok(true)
 }
 
 fn differs(mine: &Contents, theirs: &Contents) -> bool {
@@ -1310,7 +1350,7 @@ fn put_sealed(tx: &Transaction, session: &Session, c: &Contents, record: &Record
 
 /// A deleted profile takes along what's in it (5.3). Nobody shows that any more.
 fn empty(tx: &Transaction, session: &Session, profile: &str) -> Result<(), Error> {
-    tx.execute("DELETE FROM items WHERE profile = ? AND time = 0", [profile])?; // the account may not even have it
+    tx.execute("DELETE FROM items WHERE profile = ? AND time <= 0", [profile])?; // the account may not even have it
     tx.execute("UPDATE items SET fresh = 0 WHERE profile = ? AND fresh", [profile])?;
     let mut rows = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone")?;
     let rows: Vec<([u8; 16], String, Vec<u8>)> = rows.query_map([profile], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;

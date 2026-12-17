@@ -4,15 +4,16 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::{DAY, Dice, HOUR, Net};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::crypto::{Master, random};
 use tangent_sync::history::{History, together};
-use tangent_sync::wire::Bytes;
-use tangent_sync::{Choice, Contents, Device, Engine, Error, Key, Progress, Session};
+use tangent_sync::wire::{Answer, Bytes, NoAnswer};
+use tangent_sync::{Choice, Contents, Device, Engine, Error, Key, Progress, Session, Transport};
 
 const KINDS: [&str; 5] = ["profile", "space", "item", "password", "visit"];
 type State = BTreeMap<Key, Value>;
@@ -419,6 +420,50 @@ fn joining_again_makes_no_other_copy() {
             assert_eq!(b.lost_edits().unwrap().into_iter().map(|c| c.key).collect::<Vec<_>>(), [copy.key.clone()]);
         }
     }
+}
+
+/// A browser has many stores, and each joins by itself. The account can be large, so it's downloaded only once.
+#[test]
+fn joining_one_after_the_other_needs_one_full_read() {
+    struct Counts<'n>(&'n Net, Cell<usize>);
+    impl Transport for Counts<'_> {
+        fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+            self.1.set(self.1.get() + usize::from(path == "/v1/records?after=0"));
+            self.0.call(method, path, credential, body)
+        }
+    }
+    let ([mut a, mut b], net) = two();
+    let (now, counts) = (net.0.borrow().now, Counts(&net, Cell::new(0)));
+    let password = |name: &str| Key::new("password", "first", name);
+    let sync_b = |b: &mut Engine| while common::sync(b, &counts, &|| net.0.borrow().now).is_err() {};
+    sync(&mut a, &net);
+    sync_b(&mut b);
+    // What comes after b's last download counts just the same.
+    a.edit(password("r\nu\nada\n\n"), json!({"user": "ada", "password": "new"}), now).unwrap();
+    a.edit(password("r\nu\nbob\n\n"), json!({"user": "bob", "password": "same"}), now).unwrap();
+    sync(&mut a, &net);
+    let before = counts.1.get();
+    for (key, value) in [
+        (password("r\nu\nada\n\n"), json!({"user": "ada", "password": "old"})),
+        (password("r\nu\nbob\n\n"), json!({"user": "bob", "password": "same"})),
+        (Key::new("search", "first", "s"), json!({"keyword": "w", "url": "https://w.example/%s"})),
+        (Key::new("card", "first", "c"), json!({"number": "4242"})),
+    ] {
+        b.join(vec![(key, value, 0)], now).unwrap();
+        assert!(b.waiting().unwrap() > 0, "it isn't done yet");
+        if b.waiting().unwrap() > 2 {
+            sync_b(&mut b);
+        }
+    }
+    sync_b(&mut b);
+    sync(&mut a, &net);
+    assert_eq!((counts.1.get() - before, b.waiting().unwrap()), (0, 0));
+    for e in [&a, &b] {
+        let passwords: BTreeSet<String> = e.list("password", "first").unwrap().iter().map(|c| c.value.as_ref().unwrap()["password"].to_string()).collect();
+        assert_eq!((passwords.len(), e.list("password", "first").unwrap().len()), (3, 3));
+        assert_eq!((e.list("search", "first").unwrap().len(), e.list("card", "first").unwrap().len()), (1, 1));
+    }
+    assert!(a.lost_edits().unwrap().is_empty() && b.lost_edits().unwrap().is_empty());
 }
 
 /// When something was added and how often it was used is different on every device.
