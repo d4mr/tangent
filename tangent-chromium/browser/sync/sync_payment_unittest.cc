@@ -497,32 +497,6 @@ TEST_P(RecordedPayment, UseStaysLocal) {
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
-TEST_P(RecordedPayment, RemoteDeletionBeforeOrAfterRestart) {
-  for (bool before : {true, false}) {
-    Add(*store);
-    ASSERT_TRUE(Join());
-    base::RunLoop held;
-    if (before) {
-      stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
-      stream.trace->reached = held.QuitClosure();
-    }
-    Remote(true);
-    if (before) {
-      held.Run();
-      Check(*store);
-    } else {
-      stream.Wait();
-      Empty();
-    }
-    Restart();
-    ASSERT_TRUE(Join());
-    Empty();
-    EXPECT_TRUE(stream.trace->commits.empty());
-    EXPECT_TRUE(Has(nullptr));
-    stream.Stop();
-  }
-}
-
 TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
   Add(*store);
   ASSERT_TRUE(Join());
@@ -712,6 +686,31 @@ TEST_P(PaymentRace, PreservePendingBase) {
   ASSERT_FALSE(stream.trace->commits.empty());
   EXPECT_EQ(stream.trace->commits.front().version(), prior.server_version());
   EXPECT_EQ(stream.trace->commits.front().deleted(), remove);
+}
+
+TEST_P(PaymentRace, ReopenAroundRemoteDeletion) {
+  auto [kind, before] = GetParam();
+  method = kind;
+  Add(*store);
+  ASSERT_TRUE(Join());
+  base::RunLoop held;
+  if (before) {
+    stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
+    stream.trace->reached = held.QuitClosure();
+  }
+  Remote(true);
+  if (before) {
+    held.Run();
+    Check(*store);
+  } else {
+    stream.Wait();
+    Empty();
+  }
+  Restart();
+  ASSERT_TRUE(Join());
+  Empty();
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_TRUE(Has(nullptr));
 }
 
 INSTANTIATE_TEST_SUITE_P(Recovery,
