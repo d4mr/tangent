@@ -1101,7 +1101,13 @@ impl Browser {
                 m.add(15, id.as_str());
                 m.add(21, format!("n{}", dice.roll(3)).as_str());
                 m.add(22, *n as i64);
-                part.put(Type::Addresses.hash(&id), m);
+                // AddressDataManager::HandleNextProfileChange rejects an equal
+                // addition. Updating an existing GUID can still make a twin.
+                let hash = Type::Addresses.hash(&id);
+                let updating = part.entries.get(&hash).is_some_and(|e| e.contents.is_some());
+                if updating || !part.live().any(|(_, old)| field(old, 21) == field(&m, 21)) {
+                    part.put(hash, m);
+                }
                 let mut more = Dice(now as u64 ^ *n);
                 if more.chance(60.0) {
                     profile.edit_card(&mut more, &text);
