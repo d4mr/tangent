@@ -251,6 +251,9 @@ impl Checks {
         let Some((t, part)) = store else { return false };
         if !t.kinds().contains(&kind) { return false; }
         let name = t.name(key);
+        // A copied bookmark and its former local UUID can name the same record.
+        // Require one pending entry to account for the entire edit.
+        let mut unexplained = None;
         for (hash, entry) in &part.entries {
             if !joining && entry.changes == entry.sent { continue; }
             let matches = if t == Type::Addresses && !joining && !new.deleted {
@@ -295,9 +298,10 @@ impl Checks {
                 }
             };
             let diff: Vec<_> = b.as_object().unwrap().keys().chain(a.as_object().into_iter().flatten().map(|(k, _)| k)).filter(|f| !changed(f)).collect();
-            if !diff.is_empty() { panic!("step {} unexplained {diff:?} of {key:?}, model {before:?} -> {value}, account {a} -> {b}", self.step); }
-            return true;
+            if diff.is_empty() { return true; }
+            unexplained = Some(format!("step {} unexplained {diff:?} of {key:?}, model {before:?} -> {value}, account {a} -> {b}", self.step));
         }
+        if let Some(why) = unexplained { panic!("{why}"); }
         false
     }
 }

@@ -928,6 +928,15 @@ impl Browser {
                 let done = done?;
                 risk()?;
                 deferred.extend(changes.iter().filter(|(h, _)| done.later.contains(h)).cloned());
+                if t == Type::Profiles && !bridge.joined(engine, of, t.part())? {
+                    // A removal during the initial read only withdraws a staged offer.
+                    // SyncConnection::Confirm drops the tombstone before Updates can join.
+                    for (hash, _) in &changes {
+                        if let Some(id) = part.entries[hash].removed.first() {
+                            checks.owed.insert(id.clone());
+                        }
+                    }
+                }
                 part.confirm(t, changes, done);
                 continue;
             }
