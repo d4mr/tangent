@@ -123,7 +123,7 @@ impl<'e> Jar<'e> {
                 continue;
             }
             match self.current(site, &ended)? {
-                None => self.begin(site, cookies, "sign-in-joined", now)?,
+                None => self.begin(site, cookies, "sign-in-joined", now, &ended)?,
                 // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
                 Some(_) => self.leave(Vec::new(), site, now)?,
             }
@@ -195,7 +195,7 @@ impl<'e> Jar<'e> {
             }
             let state = self.site(&site)?;
             let mut next = state.clone();
-            let over = next.sign_in.as_ref().is_some_and(|id| ended.contains(id));
+            let over = next.sign_in.as_ref().is_some_and(|id| ended.ids.contains(id));
             if over {
                 next = Site { sign_in: None, switching: true, ..next };
             }
@@ -244,20 +244,39 @@ impl<'e> Jar<'e> {
     }
 
     /// The sign-in and its cookies go out together, and the sign-in last, so that nobody sees it without them.
-    fn begin(&mut self, site: &str, cookies: &[Cookie], kind: &str, now: i64) -> Result<(), Error> {
+    fn begin(&mut self, site: &str, cookies: &[Cookie], kind: &str, now: i64, ended: &Ended) -> Result<(), Error> {
         let id = new_id();
         let mut edits: Vec<(Key, Value)> = cookies.iter().map(|c| (self.cookie_key(site, &id, c), json!(c))).collect();
         edits.push((Key::new(kind, self.profile, site), json!({"id": id})));
-        let moved = self.engine.corrected(now)? + 1;
+        // edit_together assigns consecutive times to the new ID's cookies, then the marker.
+        let now = self.after_markers(site, now, ended)?;
+        let moved = self.engine.corrected(now)? + cookies.len() as i64;
         self.save(edits, site, &Site { sign_in: Some(id), moved, ..Site::default() }, now)
+    }
+
+    fn latest_sign_in(&self, site: &str) -> Result<i64, Error> {
+        let mut moved = 0;
+        for kind in ["sign-in", "sign-in-joined"] {
+            moved = moved.max(self.engine.get(&Key::new(kind, self.profile, site))?.map_or(0, |c| c.time));
+        }
+        Ok(moved)
+    }
+
+    // Event timestamps may precede the worker clock of an earlier barrier.
+    // Compare in server time, then pass a local time to edit_together.
+    fn after_markers(&self, site: &str, now: i64, ended: &Ended) -> Result<i64, Error> {
+        let latest = self.latest_sign_in(site)?.max(ended.last(site));
+        Ok(now + (latest + 1 - self.engine.corrected(now)?).max(0))
     }
 
     /// From now on, this device only follows a sign-in that's newer than all it knows of.
     fn leave(&mut self, edits: Vec<(Key, Value)>, site: &str, now: i64) -> Result<(), Error> {
-        let mut moved = self.engine.corrected(now)?;
-        for kind in ["sign-in", "sign-in-joined"] {
-            moved = moved.max(self.engine.get(&Key::new(kind, self.profile, site))?.map_or(0, |c| c.time));
-        }
+        let (now, moved) = if edits.is_empty() {
+            (now, self.engine.corrected(now)?.max(self.latest_sign_in(site)?))
+        } else {
+            let at = self.after_markers(site, now, &self.ended()?)?;
+            (at, self.engine.corrected(at)?)
+        };
         self.save(edits, site, &Site { moved, ..Site::default() }, now)
     }
 
@@ -290,12 +309,18 @@ impl<'e> Jar<'e> {
         Ok(rows.query_map([self.profile], |r| r.get(0))?.collect::<Result<_, _>>()?)
     }
 
-    /// The last sign-in that nobody signed out of. If there's none, the one from joining.
-    fn current(&self, site: &str, ended: &BTreeSet<String>) -> Result<Option<SignIn>, Error> {
+    /// A real login survives a different login ending. Joining can only fill a
+    /// vacancy if it came after the explicit login and every known sign-out.
+    fn current(&self, site: &str, ended: &Ended) -> Result<Option<SignIn>, Error> {
+        let mut cutoff = ended.last(site);
         for (kind, joined) in [("sign-in", false), ("sign-in-joined", true)] {
             let found = self.engine.get(&Key::new(kind, self.profile, site))?;
+            if let Some(c) = &found {
+                if joined && c.time <= cutoff { return Ok(None); }
+                cutoff = cutoff.max(c.time);
+            }
             let id = found.as_ref().and_then(|c| c.value.as_ref()?["id"].as_str().map(String::from));
-            if let (Some(c), Some(id)) = (found, id.filter(|id| !ended.contains(id))) {
+            if let (Some(c), Some(id)) = (found, id.filter(|id| !ended.ids.contains(id))) {
                 return Ok(Some(SignIn { id, joined, time: c.time }));
             }
         }
@@ -303,14 +328,29 @@ impl<'e> Jar<'e> {
     }
 
     /// Sign-in IDs are random, so they identify a sign-in without its site.
-    fn ended(&self) -> Result<BTreeSet<String>, Error> {
-        let ended = self.engine.list("sign-in-ended", self.profile)?;
-        Ok(ended.iter().map(|c| c.key.part(1).into()).collect())
+    fn ended(&self) -> Result<Ended, Error> {
+        let mut ended = Ended::default();
+        for c in self.engine.list("sign-in-ended", self.profile)? {
+            ended.ids.insert(c.key.part(1).into());
+            let last = ended.latest.entry(c.key.part(0).into()).or_default();
+            *last = c.time.max(*last);
+        }
+        Ok(ended)
     }
 
     fn cookie_key(&self, site: &str, id: &str, c: &Cookie) -> Key {
         Key::of("cookie", self.profile, &[site, id, &c.name, &c.domain, &c.path, &c.partition])
     }
+}
+
+#[derive(Default)]
+struct Ended {
+    ids: BTreeSet<String>,
+    latest: BTreeMap<String, i64>,
+}
+
+impl Ended {
+    fn last(&self, site: &str) -> i64 { self.latest.get(site).copied().unwrap_or_default() }
 }
 
 struct SignIn {

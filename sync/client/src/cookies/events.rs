@@ -155,7 +155,8 @@ impl Jar<'_> {
             // from either account. Keep this local login, never publish the
             // mixed inventory or finish replacing it underneath the person.
             if state.switching { return self.staged(site, &next).leave(Vec::new(), site, now); }
-            return self.staged(site, &next).begin(site, &next.here, "sign-in", now);
+            let ended = self.ended()?;
+            return self.staged(site, &next).begin(site, &next.here, "sign-in", now, &ended);
         }
         if state.switching {
             obs.removed.clear();
@@ -207,8 +208,9 @@ impl Jar<'_> {
             if self.engine.must_read_everything(now)? {
                 return Err(Error::Broken("finish syncing first"));
             }
-            return match self.current(site, &self.ended()?)? {
-                None => self.staged(site, &obs).begin(site, &obs.here, "sign-in-joined", now),
+            let ended = self.ended()?;
+            return match self.current(site, &ended)? {
+                None => self.staged(site, &obs).begin(site, &obs.here, "sign-in-joined", now, &ended),
                 Some(_) => self.staged(site, &obs).leave(Vec::new(), site, now),
             };
         }
