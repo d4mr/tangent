@@ -243,8 +243,8 @@ class Store {
           ++spaces->checks;
           return spaces->phase == Spaces::kMoving;
         }),
-        base::BindLambdaForTesting([this](base::RepeatingClosure retry) {
-          return spaces->finished.Add(std::move(retry));
+        base::BindLambdaForTesting([this](base::RepeatingClosure resume) {
+          return spaces->finished.Add(std::move(resume));
         })};
     connection = std::make_unique<SyncConnection>(
         std::move(controller), std::move(channel), "bookmark-test",
