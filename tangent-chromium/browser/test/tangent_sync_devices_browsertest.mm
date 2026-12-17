@@ -24,6 +24,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
+#include "base/uuid.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
@@ -47,6 +48,7 @@
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
@@ -2496,7 +2498,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Payments) {
     initial.SetExpirationMonth(4);
     initial.SetExpirationYear(2031);
     initial.set_billing_address_id(billing.guid());
-    initial.set_nickname(u"First");
+    initial.SetNickname(u"First");
     payments.AddCreditCard(initial);
     autofill::Iban bank{autofill::Iban::Guid(
         base::Uuid::GenerateRandomV4().AsLowercaseString())};
@@ -2539,7 +2541,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Payments) {
   Meet("payment edits offline");
   if (a()) {
     auto changed = *card();
-    changed.set_nickname(u"Second");
+    changed.SetNickname(u"Second");
     payments.UpdateCreditCard(changed);
     ASSERT_TRUE(Until([&] { return card() && card()->nickname() == u"Second"; }));
   } else {
@@ -2564,7 +2566,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Payments) {
   Meet("policy blocks payments");
   if (a()) {
     auto changed = *card();
-    changed.set_nickname(u"Third");
+    changed.SetNickname(u"Third");
     payments.UpdateCreditCard(changed);
     home_->GetPrefs()->SetBoolean("enable_do_not_track", true);
   } else {
