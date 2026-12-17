@@ -93,7 +93,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password", "form", "address", "card", "iban", "visit", "visits-deleted", "setting", "site-setting", "permission"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "password", "form", "address", "card", "iban", "visit", "visits-deleted", "setting", "site-setting", "permission", "extension-data", "word", "search", "extension", "extension-sites"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
@@ -248,6 +248,22 @@ unsafe extern "C" fn sync_test_payment_name(test: &Fixture, second: bool, kind: 
     // SAFETY: the caller provides a writable buffer of exactly capacity bytes.
     unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), output, capacity) };
     true
+}
+
+// Check a named entry even when a join produces several entries of one kind.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_entry(test: &Fixture, kind: *const c_char, name: *const c_char, expected: *const c_char) -> bool {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned();
+    let expected = (!expected.is_null()).then(|| serde_json::from_slice::<serde_json::Value>(unsafe { CStr::from_ptr(expected) }.to_bytes()).unwrap());
+    test.inspect(move |engine| {
+        let entries = engine.list(&kind, PROFILE).unwrap();
+        let value = entries.iter().find(|row| row.key.name == name).and_then(|row| row.value.as_ref());
+        match (value, expected.as_ref()) {
+            (Some(actual), Some(serde_json::Value::Object(fields))) => fields.iter().all(|(k, v)| actual.get(k) == Some(v)),
+            _ => value == expected.as_ref(),
+        }
+    })
 }
 
 // Check cardinality, identity and the requested fields in the engine itself.
