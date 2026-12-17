@@ -51,8 +51,11 @@ class Device {
     int before = reports;
     recorder = std::make_unique<CookieRecorder>(
         *sync_test_port(account.get()), kProfile,
-        base::BindRepeating([](Device* owner) { return owner->pipe_.get(); },
-                            base::Unretained(this)),
+        base::BindRepeating(
+            [](Device* owner) -> network::mojom::NetworkContext* {
+              return owner->pipe_.get();
+            },
+            base::Unretained(this)),
         base::BindRepeating(
             [](Device* owner, const GURL& url) {
               return url.host() != owner->exclude;
