@@ -970,8 +970,10 @@ impl Browser {
             }
             let full = if t == Type::Bookmarks && checks.sample() {
                 let mut copy = Engine::open(Self::snapshot(engine), session.clone(), choice()).unwrap();
-                let mut fresh = Bridge::open(&mut copy, &device, version).unwrap();
-                Some(fresh.updates(&mut copy, of, t))
+                // The same confirmed deletions must retire on both sides, including
+                // their tab UUIDs. A new connection would lose the resume marker.
+                copy.db().execute("INSERT OR REPLACE INTO tree_changes VALUES (?, '')", [of]).unwrap();
+                Some(bridge.clone().updates(&mut copy, of, t))
             } else {
                 None
             };

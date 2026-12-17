@@ -102,6 +102,7 @@ pub struct Updates {
 /// Entries collected by each store until [`Bridge::join`].
 type Staged = BTreeMap<(String, Type), BTreeMap<String, (Message, i64)>>;
 
+#[derive(Clone)]
 pub struct Bridge {
     device: String,
     staged: Staged,
