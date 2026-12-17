@@ -2282,3 +2282,99 @@ fn bookmarks_with_the_same_position_follow_their_account_names() {
     s.give();
     assert_eq!(bytes(s.profile.mark(OTHERS).unwrap()), from_order(&order, OTHERS));
 }
+
+/// A link under two deleted folders survives the first delivery, then goes
+/// away before its favicon is ready. Only its removal can prompt a retry.
+#[test]
+fn a_second_crash_does_not_hide_skipped_folder_deletions() {
+    let mut s = Store::new(Type::Bookmarks);
+    let t = Type::Bookmarks;
+    let (child, other) = (new_id(), new_id());
+    CLOCK.set(START + 1);
+    s.profile.add(ADDRESS, BAR, 0, None, "outer");
+    s.profile.add(OTHERS, ADDRESS, 0, None, "inner");
+    s.commit(START + 1);
+    s.give();
+    memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    for id in [OTHERS, ADDRESS] {
+        s.key.name = id.into();
+        s.arrive(START + 2, None);
+    }
+    s.key.name = other.clone();
+    s.arrive(START + 2, Some(json!({"type":"folder","title":"other","parent":"bar","profile":s.shared,"order":"8"})));
+    CLOCK.set(START + 3);
+    s.give_during(|p| p.add(&child, OTHERS, 0, Some("https://a.example/"), "pending"));
+    assert!(s.profile.mark(ADDRESS).is_some() && s.profile.mark(OTHERS).is_some());
+    s.restart();
+    s.profile.change(&other, |mut m| { m.set(11, "kept"); m });
+    let (changes, more) = s.part().fetch(t);
+    assert!(more);
+    assert_eq!(changes.iter().map(|(h, _)| h).collect::<Vec<_>>(), [&t.hash(&other)]);
+    let done = s.bridge.commit(&mut s.engine, PROFILE, t, vec![s.profile.parts[&t].entity(&t.hash(&other))], START + 4).unwrap();
+    s.part().confirm(t, changes, done);
+    s.profile.remove(&child);
+    s.restart();
+    assert_eq!(s.part().changes().len(), 1);
+    s.commit(START + 5);
+    s.give();
+    for id in [ADDRESS, OTHERS, &child] {
+        assert!(s.profile.mark(id).is_none(), "{id} was left behind");
+    }
+    assert_eq!(s.profile.mark(&other).unwrap().text(11), Some("kept"));
+    assert_eq!(s.engine.list("item", "").unwrap().len(), 1);
+}
+
+/// The marker for 128 confirmed edits can pass a delivery whose parent was
+/// deleted locally. The deletion itself is in Chromium's next batch.
+#[test]
+fn a_skipped_subtree_survives_a_crash_between_bookmark_batches() {
+    for crash in [false, true] {
+        let mut s = Store::new(Type::Bookmarks);
+        let t = Type::Bookmarks;
+        let (parent, folder, child) = (new_id(), new_id(), new_id());
+        CLOCK.set(START + 1);
+        s.profile.add(&parent, BAR, 0, None, "parent");
+        s.commit(START + 1);
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        memory::sync(&mut s.other, &s.net, &|| START + 1).unwrap();
+        let item = |id: &str| Key::new("item", "", id);
+        let siblings: Vec<_> = (0..128).map(|_| new_id()).collect();
+        for (i, id) in siblings.iter().enumerate() {
+            s.other.edit(item(id), json!({"type":"folder","title":"other","parent":"bookmarks","profile":s.shared,"order":format!("{i:04x}1")}), START + 2).unwrap();
+        }
+        s.other.edit(item(&folder), json!({"type":"folder","title":"folder","parent":format!("item:{parent}"),"profile":s.shared,"order":"4"}), START + 2).unwrap();
+        s.key = item(&child);
+        s.arrive(START + 2, Some(json!({"type":"link","url":"https://a.example/","title":"child","parent":format!("item:{folder}"),"profile":s.shared,"order":"4"})));
+        CLOCK.set(START + 3);
+        s.give_during(|p| p.remove(&parent));
+        assert!(s.profile.mark(&folder).is_none() && s.profile.mark(&child).is_none());
+        let delivery = s.part().number.unwrap();
+        for id in &siblings {
+            s.profile.change(id, |mut m| { m.set(11, "edited"); m });
+        }
+        // SyncedBookmarkTracker returns live rows before tombstones.
+        let (changes, _) = s.part().fetch(t);
+        assert_eq!(changes.len(), 129);
+        let first: Vec<_> = changes.into_iter().filter(|(h, _)| *h != t.hash(&parent)).collect();
+        let entities: Vec<_> = first.iter().map(|(h, _)| s.part().entity(h)).collect();
+        assert_eq!(entities.len(), 128);
+        assert!(entities.iter().all(|e| e.version == delivery));
+        let done = s.bridge.commit(&mut s.engine, PROFILE, t, entities, START + 4).unwrap();
+        s.part().confirm(t, first, done);
+        assert!(s.part().number.unwrap() > delivery);
+        if crash {
+            s.restart();
+        }
+        s.commit(START + 5);
+        s.give();
+        assert!(s.engine.get(&item(&parent)).unwrap().unwrap().deleted);
+        assert_eq!(s.profile.mark(&folder).unwrap().text(14), Some(BAR));
+        assert!(s.engine.get(&item(&child)).unwrap().unwrap().value.is_some());
+        s.restart();
+        s.commit(START + 6);
+        s.give();
+        assert_eq!(s.profile.mark(&child).and_then(|m| m.text(14)), Some(folder.as_str()), "crash {crash}");
+        assert!(siblings.iter().all(|id| s.profile.mark(id).unwrap().text(11) == Some("edited")));
+    }
+}
