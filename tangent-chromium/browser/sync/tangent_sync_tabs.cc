@@ -1,0 +1,152 @@
+// Copyright 2026 The Tangent Authors
+#include "tangent/browser/sync/tab_reporter.h"
+
+#include "base/files/scoped_temp_dir.h"
+#include "base/test/bind.h"
+#include "base/test/test_future.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
+#include "chrome/test/base/testing_profile.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "content/public/browser/favicon_status.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
+#include "tangent/browser/sync/sync_test_support.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
+#include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/image/image_unittest_util.h"
+
+namespace tangent {
+namespace {
+extern "C" void sync_test_space(const sync_test::Account*, const char*, bool);
+
+class TangentSyncTabs : public testing::Test {
+ protected:
+  content::WebContents* Add(std::string url) {
+    auto page =
+        content::WebContentsTester::CreateTestWebContents(&profile, nullptr);
+    content::WebContentsTester::For(page.get())->NavigateAndCommit(GURL(url));
+    auto* result = page.get();
+    strip.AppendWebContents(std::move(page), true);
+    return result;
+  }
+  TabReporter::Publish Capture() {
+    return base::BindLambdaForTesting(
+        [this](base::DictValue row) { reports.push_back(std::move(row)); });
+  }
+  content::BrowserTaskEnvironment tasks;
+  content::RenderViewHostTestEnabler renderer;
+  TestingProfile profile;
+  const tabs::TabModel::PreventFeatureInitializationForTesting prevent;
+  TestTabStripModelDelegate delegate;
+  TabStripModel strip{&delegate, &profile};
+  std::vector<base::DictValue> reports;
+};
+
+TEST_F(TangentSyncTabs, RestoreAndShutdownAreNotEmptySpaces) {
+  TabReporter reporter(strip, "study", Capture());
+  Add("https://one.test/");
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(reports.empty());
+  reporter.Loaded();
+  Add("https://two.test/");
+  Add("https://three.test/");
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 1u);
+  EXPECT_EQ(*reports[0].FindString("space"), "study");
+  EXPECT_EQ(reports[0].FindList("tabs")->size(), 3u);
+  strip.CloseAllTabs();
+  reporter.Stop();
+  tasks.RunUntilIdle();
+  EXPECT_EQ(reports.size(), 1u);
+}
+
+TEST_F(TangentSyncTabs, PrivateAndUnsafePagesAreNotShared) {
+  TabStripModel other(&delegate, profile.GetPrimaryOTRProfile(true));
+  TabReporter private_tabs(other, "private", Capture());
+  private_tabs.Loaded();
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  Add("https://user:secret@example.test/");
+  Add("about:blank");
+  Add("https://big.test/" + std::string(8192, 'a'));
+  Add("http://public.test/");
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 1u);
+  const auto& pages = *reports[0].FindList("tabs");
+  ASSERT_EQ(pages.size(), 1u);
+  EXPECT_EQ(*pages[0].GetDict().FindString("url"), "http://public.test/");
+  strip.CloseAllTabs();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 2u);
+  EXPECT_TRUE(reports[1].FindList("tabs")->empty());
+}
+
+TEST_F(TangentSyncTabs, OnlyAJoinedSpaceReachesTheAccount) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  auto file = dir.GetPath().AppendASCII("engine");
+  sync_test::AccountPtr account(sync_test::sync_test_new(file.value().c_str()),
+                                sync_test::sync_test_drop);
+  constexpr char space[] = "20000000-0000-4000-8000-000000000001";
+  Add("https://one.test/");
+  TabReporter reporter(strip, space, Capture());
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 1u);
+  auto request = reports.front().Clone();
+  request.Set("profile", sync_test::kProfile);
+  for (bool joined : {false, true}) {
+    if (joined)
+      sync_test_space(account.get(), space, false);
+    base::test::TestFuture<base::DictValue> reply;
+    ASSERT_TRUE(TabReporter::Submit(*sync_test::sync_test_port(account.get()),
+                                    request.Clone(),
+                                    reply.GetRepeatingCallback()));
+    ASSERT_EQ(reply.Get().FindBool("waiting"), !joined) << reply.Get();
+    EXPECT_EQ(sync_test::sync_test_count(account.get(), "tabs"),
+              joined ? 1u : 0u);
+  }
+}
+
+TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
+  auto* page = Add("https://left.test/");
+  Add("https://right.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 1u);
+  TangentTabId::GetOrCreate(page);
+  ASSERT_TRUE(TangentTabId::SetCustomTitle(page, "Read later"));
+  auto& favicon = page->GetController().GetLastCommittedEntry()->GetFavicon();
+  favicon.valid = true;
+  favicon.image = gfx::test::CreateImage(64, 64);
+  strip.AddToNewSplit({0},
+                      split_tabs::SplitTabVisualData(
+                          split_tabs::SplitTabLayout::kStacked, 0.375),
+                      split_tabs::SplitTabCreatedSource::kToolbarButton);
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 2u);
+  const auto& groups = *reports[1].FindList("tabs");
+  ASSERT_EQ(groups.size(), 1u);
+  const auto& split = groups[0].GetDict();
+  ASSERT_TRUE(split.FindString("split"));
+  EXPECT_EQ(*split.FindString("split"), "stacked");
+  EXPECT_EQ(split.FindInt("share"), 3750);
+  const auto& members = *split.FindList("tabs");
+  ASSERT_EQ(members.size(), 2u);
+  const auto& left = members[0].GetDict();
+  ASSERT_TRUE(left.FindString("label"));
+  EXPECT_EQ(*left.FindString("label"), "Read later");
+  ASSERT_TRUE(left.FindString("favicon"));
+  EXPECT_TRUE(left.FindString("favicon")->starts_with("iVBOR"));
+  EXPECT_EQ(members[1].GetDict().FindBool("active"), true);
+}
+}  // namespace
+}  // namespace tangent

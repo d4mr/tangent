@@ -16,11 +16,9 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/task/bind_post_task.h"
 #include "base/time/time.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -32,6 +30,7 @@
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/device_bound_sessions.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "tangent/browser/sync/observed_channel.h"
 
 namespace tangent {
 namespace {
@@ -42,23 +41,9 @@ using Mode = net::CookieSameSite;
 using Scheme = net::CookieSourceScheme;
 using Dict = base::DictValue;
 using List = base::ListValue;
-using Receive = base::RepeatingCallback<void(std::string)>;
-
-// Mirrors sync/chromium/src/observed.rs. Only the posting callback crosses
-// threads. Each event has reached the journal before submit returns true.
-struct Handle;
-struct Sink {
-  RAW_PTR_EXCLUSION void* context;
-  void (*send)(void*, const char*, size_t);
-  void (*release)(void*);
-};
-struct Api {
-  Handle* (*open)(const SyncPort*, const char*, size_t, Sink);
-  bool (*submit)(Handle*, const char*, size_t);
-  bool (*active)(const Handle*);
-  void (*release)(Handle*);
-};
-extern "C" const Api* tangent_observed_api();
+using observed::Api;
+using observed::Handle;
+using observed::tangent_observed_api;
 
 std::string Site(std::string_view host) {
   return net::registry_controlled_domains::GetDomainAndRegistry(
@@ -204,13 +189,8 @@ class CookieRecorder::Listener final
       : context_(std::move(context)),
         allowed_(std::move(allowed)),
         report_(std::move(report)) {
-    Sink sink{
-        new Receive(base::BindPostTaskToCurrentDefault(
-            base::BindRepeating(&Listener::Reply, lifetime_.GetWeakPtr()))),
-        [](void* context, const char* data, size_t size) {
-          static_cast<Receive*>(context)->Run(std::string(data, size));
-        },
-        [](void* context) { delete static_cast<Receive*>(context); }};
+    auto sink = observed::Post(
+        base::BindRepeating(&Listener::Reply, lifetime_.GetWeakPtr()));
     channel_.reset(api_->open(&port, profile.data(), profile.size(), sink));
     if (!channel_) {
       Fail("Cannot open the cookie journal");
