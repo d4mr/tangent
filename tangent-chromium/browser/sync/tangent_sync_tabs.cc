@@ -17,6 +17,7 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_content_client_initializer.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "tangent/browser/sync/sync_profile_test_process.h"
@@ -29,8 +30,12 @@ namespace tangent {
 namespace {
 extern "C" void sync_test_space(const sync_test::Account*, const char*, bool);
 
-class TangentSyncTabs : private sync_test::ProfileTestProcess,
-                        public testing::Test {
+class TangentSyncTabs : public testing::Test {
+  // This binary runs without content::UnitTestTestSuite. Initialize accessibility
+  // for WebContents before ProfileTestProcess installs Chrome's content clients.
+  content::TestContentClientInitializer clients;
+  sync_test::ProfileTestProcess process;
+
  protected:
   content::WebContents* Add(std::string url) {
     auto page =
