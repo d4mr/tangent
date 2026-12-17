@@ -80,6 +80,7 @@ class CatalogTest : public testing::Test {
   void Late();
   void Retry();
   void Loss(bool damage);
+  void CorruptMarker(std::string path);
   void EmptyAccount();
   void Incoming();
 

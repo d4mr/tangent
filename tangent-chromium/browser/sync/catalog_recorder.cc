@@ -8,6 +8,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ref.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "components/sync/base/client_tag_hash.h"
@@ -135,7 +136,17 @@ void CatalogRecorder::Load() {
   auto batch = std::make_unique<syncer::MetadataBatch>();
   const auto& dict = Metadata();
   sync_pb::DataTypeState state;
-  bool valid = Decode(dict.Find(kState), state);
+  // A parseable protobuf is insufficient authority to replay a deletion.
+  // Reject the same malformed progress markers as the connection before
+  // making the pending list visible to the host.
+  int64_t marker = -1;
+  bool valid =
+      Decode(dict.Find(kState), state) &&
+      state.initial_sync_state() == sync_pb::DataTypeState::INITIAL_SYNC_DONE &&
+      state.progress_marker().data_type_id() ==
+          sync_pb::EntitySpecifics::kPreferenceFieldNumber &&
+      base::StringToInt64(state.progress_marker().token(), &marker) &&
+      marker >= 0;
   auto rows = Read(nullptr);
   const auto* pending = Pending();
   if (dict.contains(kPending) && !pending)

@@ -4,6 +4,7 @@
 
 #include "base/base64.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/run_loop.h"
 
 namespace tangent::sync_test {
@@ -370,6 +371,28 @@ void CatalogTest::Retry() {
   for (const auto& wire : trace->commits)
     EXPECT_EQ(wire.version(), before.server_version());
   EXPECT_EQ(Entry(kOne).acked_sequence_number(), failed.sequence_number());
+}
+
+void CatalogTest::CorruptMarker(std::string path) {
+  ASSERT_TRUE(Recorder().PendingDeletion(kTwo));
+  Stop();
+  Close();
+  tasks.RunUntilIdle();
+  auto file = ReadFile();
+  auto* metadata = file.FindDictByDottedPath(path);
+  ASSERT_TRUE(metadata);
+  auto* raw = metadata->FindString("state");
+  std::string bytes;
+  sync_pb::DataTypeState saved;
+  ASSERT_TRUE(raw && base::Base64Decode(*raw, &bytes) &&
+              saved.ParseFromString(bytes));
+  saved.mutable_progress_marker()->set_token("bad");
+  metadata->Set("state", base::Base64Encode(saved.SerializeAsString()));
+  ASSERT_TRUE(base::WriteFile(File(), *base::WriteJson(file)));
+  Open();
+  tasks.RunUntilIdle();
+  EXPECT_FALSE(Recorder().PendingDeletion(kTwo));
+  EXPECT_EQ(LocalId("Work"), kTwo);
 }
 
 void CatalogTest::Loss(bool damage) {

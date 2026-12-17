@@ -251,6 +251,15 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   int questions = 0, removed = 0, installed = 0, rebound = 0;
 };
 
+TEST_F(SpaceSync, BrokenProgressCannotAuthorizeDeletion) {
+  hold = true;
+  BeginDelete();
+  ASSERT_TRUE(finish);
+  hold = false;
+  CorruptMarker("sync");
+  EXPECT_EQ(removed, 0);
+}
+
 TEST_F(SpaceSync, SameFileOrNeither) {
   Put(kOne, "Home");
   Sync();
@@ -416,6 +425,26 @@ TEST_F(SpaceSync, LocalThemeIconAndRebind) {
   EXPECT_TRUE(trace->commits.empty());
   EXPECT_FALSE(recorder->References(kProfile));
   EXPECT_TRUE(recorder->References(kSecond));
+}
+
+TEST_F(SpaceSync, OlderPeerLeavesAppearanceAndPosition) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  trace->commits.clear();
+  const auto id = Shared("Work");
+  sync_test_change(
+      account.get(), kind, id.c_str(),
+      R"({"title":"","profile":"10000000-0000-4000-8000-000000000001"})");
+  Wait();
+  ASSERT_EQ(Titles(), (std::vector<std::string>{"Home", ""}));
+  auto* row = state->FindSpace(SpaceId(kTwo));
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->theme_colors, std::vector<std::string>{"#123456"});
+  EXPECT_DOUBLE_EQ(row->theme_grain, .25);
+  EXPECT_DOUBLE_EQ(row->theme_translucency, .5);
+  EXPECT_EQ(row->theme_appearance, 1);
+  EXPECT_TRUE(trace->commits.empty());
 }
 
 TEST_F(SpaceSync, NotNowUntilTabsClose) {

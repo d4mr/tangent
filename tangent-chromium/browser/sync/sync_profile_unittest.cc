@@ -181,6 +181,19 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   std::unique_ptr<ProfileRecorder> recorder;
 };
 
+TEST_F(ProfileSync, BrokenProgressCannotAuthorizeDeletion) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  stage = Stage::kNormal;
+  CorruptMarker(ProfileRecorder::kMetadata);
+  EXPECT_EQ(scheduled, 1);
+}
+
 TEST_F(ProfileSync, SameFile) {
   Put(kOne, "Home");
   Sync();
