@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <string_view>
 
@@ -241,6 +242,11 @@ void HistoryRecorder::List(int64_t before, Page reply) {
       !backend_->history_sync_bridge_->change_processor()
            ->IsTrackingMetadata()) {
     return std::move(reply).Run(-1, {});
+  }
+  // A listed visit may have no other sync receipt to recover it after a
+  // crash. Commit once before reading down from the highest visit ID.
+  if (before == std::numeric_limits<int64_t>::max()) {
+    backend_->Commit();
   }
   // Page by immutable visit ID, including when several chains have the same
   // timestamp. Bound rows scanned even if most are older than 90 days.

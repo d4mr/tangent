@@ -515,6 +515,17 @@ impl Profile {
         }
     }
 
+    // Visits and deletion requests share the History backend transaction.
+    fn store_history(&self, stored: &mut Profile) {
+        for t in [Type::Visits, Type::VisitDeletions] {
+            if let Some(part) = self.parts.get(&t) {
+                stored.parts.insert(t, part.clone());
+            } else {
+                stored.parts.remove(&t);
+            }
+        }
+    }
+
     /// History removes what an entry says, and then the entry.
     fn follow_deletions(&mut self) {
         let part = self.parts.entry(Type::VisitDeletions).or_default();
@@ -820,7 +831,7 @@ impl Browser {
         let (device, version) = (self.device(), self.version());
         let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, .. } = &mut *self else { unreachable!() };
         let place = (of.to_string(), t);
-        let part = profiles.get_mut(of).unwrap().parts.entry(t).or_default();
+        let profile = profiles.get_mut(of).unwrap();
         let mut begin = |bridge: &Bridge, part: &mut Part| {
             deleted.retain(|(of, hash), _| *of != t || part.entries.get(hash).is_none_or(|e| e.contents.is_some())); // then it forgets that, too
             if t == Type::Visits && part.number.is_none() {
@@ -833,6 +844,7 @@ impl Browser {
             assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
         };
         if !connections.contains_key(&place) {
+            let part = profile.parts.entry(t).or_default();
             let mut bridge = Bridge::open(engine, &device, version)?;
             if !bridge.start(engine, of, t, part.number)? {
                 begin(&bridge, part);
@@ -843,6 +855,7 @@ impl Browser {
         let bridge = connections.get_mut(&place).unwrap();
         let mut deferred = BTreeSet::new();
         let updates = loop {
+            let part = profile.parts.entry(t).or_default();
             if bridge.moved(engine, of, t)? {
                 bridge.start(engine, of, t, None)?;
                 part.number = None;
@@ -879,8 +892,9 @@ impl Browser {
                     return Ok(());
                 }
                 if listing {
-                    // HistoryRecorder::List reads the current backend transaction.
-                    bridge.add_visits(engine, of, part.live().map(|(_, m)| m.clone()).collect(), now)?;
+                    // HistoryRecorder::List commits before reading its first page.
+                    profile.store_history(stored.get_mut(of).unwrap());
+                    bridge.add_visits(engine, of, profile.parts[&t].live().map(|(_, m)| m.clone()).collect(), now)?;
                     risk()?;
                     continue;
                 }
@@ -1256,10 +1270,7 @@ impl Browser {
                 profile.follow_deletions();
                 profile.parts.get_mut(&Type::VisitDeletions).unwrap().entries = all;
                 // HistoryBackend commits a user deletion before the next task can list visits.
-                let stored = &mut self.stored.get_mut(&of).unwrap().parts;
-                for t in [Type::Visits, Type::VisitDeletions] {
-                    stored.insert(t, profile.parts[&t].clone());
-                }
+                profile.store_history(self.stored.get_mut(&of).unwrap());
             }
             15 => {
                 let state = json!({"state": (["allow", "ask", "block"][dice.roll(3)])});
