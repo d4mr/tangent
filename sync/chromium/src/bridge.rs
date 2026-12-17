@@ -692,6 +692,9 @@ impl Bridge {
         if t != Type::Visits {
             remember(engine.db(), profile, part, &entity.hash, number, &marks, time)?;
         }
+        // Listing sees uncommitted History rows too. Its zero must not replace
+        // the receipt needed to replay a recent visit after a crash.
+        let number = if listed { known.as_ref().map_or(number, |k| k.number) } else { number };
         self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, other.as_deref())
     }
 
