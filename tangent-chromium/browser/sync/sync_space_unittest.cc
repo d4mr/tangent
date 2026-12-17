@@ -94,6 +94,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     registry.reset();
     answer.Reset();
     finish.Reset();
+    install.Reset();
   }
   std::unique_ptr<WorkspaceState> Candidate() {
     auto next = std::make_unique<WorkspaceState>();
@@ -201,10 +202,18 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
                std::optional<SpaceId> before,
                uint64_t request,
                Done done) override {
+    if (hold_install) {
+      ASSERT_FALSE(install);
+      install = base::BindOnce(&SpaceSync::Install, base::Unretained(this),
+                               std::move(seed), std::move(before), request,
+                               std::move(done));
+      return;
+    }
     auto next = Candidate();
     auto id = seed.id;
+    const bool missing = before && !state->FindSpace(*before);
     auto status = next->InstallSpace(std::move(seed), before);
-    EXPECT_EQ(status, Status::kOk);
+    EXPECT_EQ(status, missing ? Status::kInvalidArgument : Status::kOk);
     bool ok = status == Status::kOk &&
               Commit(std::move(next), {Edit::kInstall, id, request});
     if (ok)
@@ -311,7 +320,8 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   std::unique_ptr<SpaceRegistry> registry;
   std::unique_ptr<SpaceRecorder> recorder;
   Done answer;
-  base::OnceClosure finish;
+  base::OnceClosure finish, install;
+  bool hold_install = false;
   bool fail = false, hold = false, private_space = false;
   std::string blocked, remote_profile = kProfile;
   std::optional<uint32_t> tabs = 0;
@@ -460,6 +470,58 @@ TEST_F(SpaceSync, ProfileDeletedWhileWaiting) {
   ASSERT_TRUE(row);
   EXPECT_EQ(row->profile_key, ProfileKey(kProfile));
   EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(SpaceSync, QueuedInstallAfterLocalMove) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  ASSERT_LT(Order(kTwo), "e");
+  hold_install = true;
+  Remote(kThree, "Family");
+  Wait();
+  ASSERT_TRUE(install);
+  Stop();
+  Move("Home", 1);
+  const auto moved = Order(kOne);
+  ASSERT_GT(moved, "e");
+  hold_install = false;
+  std::move(install).Run();
+  tasks.RunUntilIdle();
+  ASSERT_FALSE(recorder->change_processor()->GetError());
+  EXPECT_EQ(installed, 1);
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Work", "Family", "Home"}));
+  EXPECT_EQ(Order(kOne), moved);
+  Restart();
+  Sync();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_EQ(trace->commits.front().specifics().preference().name(), Key(kOne));
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Work", "Family", "Home"}));
+}
+
+TEST_F(SpaceSync, QueuedInstallAfterAnchorRemoval) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  hold_install = true;
+  sync_test_change(
+      account.get(), kind, kThree,
+      R"({"title":"Family","order":"a","profile":"10000000-0000-4000-8000-000000000001"})");
+  Wait();
+  ASSERT_TRUE(install);
+  Stop();
+  Erase(kTwo);
+  hold_install = false;
+  std::move(install).Run();
+  tasks.RunUntilIdle();
+  ASSERT_FALSE(recorder->change_processor()->GetError());
+  EXPECT_EQ(installed, 1);
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
+  Restart();
+  Sync();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_TRUE(trace->commits.front().deleted());
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
 }
 
 TEST_F(SpaceSync, LocalThemeIconAndRebind) {

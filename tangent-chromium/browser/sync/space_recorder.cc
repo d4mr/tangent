@@ -288,6 +288,18 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
     } else if (edit.kind == Edit::kInstall &&
                request.phase == Request::kInstalling) {
       orders->Set(id, request.order);
+      // The coordinator can queue an install behind another move. If its
+      // anchor is stale, keep the delivery durable and compute a fresh
+      // position against the now-published catalog.
+      if (!std::ranges::is_sorted(
+              snapshot.contents.spaces, {}, [orders](const Seed& row) {
+                const auto& key = row.id.value();
+                return std::tie(*orders->FindString(key), key);
+              })) {
+        Cancel(id);
+        Schedule();
+        return false;
+      }
     } else {
       return false;
     }
@@ -337,8 +349,14 @@ void SpaceRecorder::Completed(std::string id, uint64_t request, bool success) {
     return;
   auto completed = std::move(it->second);
   Cancel(id);
-  if (!success)
+  if (!success) {
+    // Removing the anchor can reject the command before Prepare runs.
+    if (completed.before &&
+        !std::ranges::contains(Current().contents.spaces, *completed.before,
+                               &Seed::id))
+      Schedule();
     return;
+  }
   if (completed.phase == Request::kClosing) {
     auto snapshot = Current();
     if (!snapshot.contents.spaces.empty()) {
@@ -434,7 +452,7 @@ void SpaceRecorder::Apply(const std::string& id, const Fields* fields) {
       break;
     }
   }
-  requests_[id] = {Request::kInstalling, request, position};
+  requests_[id] = {Request::kInstalling, request, position, {}, false, before};
   host_->Install(std::move(*seed), before, request, std::move(done));
 }
 

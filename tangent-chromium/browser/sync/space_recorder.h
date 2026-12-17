@@ -74,6 +74,7 @@ class SpaceRecorder final : public CatalogRecorder,
     std::string order;
     std::vector<std::string> windows;
     bool consent = false;
+    std::optional<workspace::SpaceId> before;
   };
   std::map<std::string, Request> requests_;
   const raw_ref<SpaceRegistry> registry_;
