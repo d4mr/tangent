@@ -203,7 +203,14 @@ bool HistoryRecorder::Load() {
     if (!scope || !ValidName(data->name)) {
       return false;
     }
-    pending_.emplace(data->name, std::move(*scope));
+    // HistoryBackend can commit the request before clearing any visits or
+    // between batches. Finish locally before the processor can take an ack.
+    // Keep the wire scope for arrivals, but don't round the local cutoff up.
+    pending_.emplace(data->name, *scope);
+    scope->end = std::min(scope->end, data->modification_time);
+    if (!Apply(*scope)) {
+      return false;
+    }
     // A deletion recorded after a processor failure has no sequence yet.
     // Reoffer the pending rows with their original IDs in a fresh merge.
     if (rows.ColumnInt(4)) {
@@ -218,6 +225,9 @@ bool HistoryRecorder::Load() {
   }
   if (!rows.Succeeded()) {
     return false;
+  }
+  if (!pending_.empty()) {
+    backend_->Commit();
   }
   if (needs_merge) {
     batch = std::make_unique<syncer::MetadataBatch>();
@@ -360,22 +370,18 @@ HistoryRecorder::Error HistoryRecorder::MergeFullSyncData(
   return ApplyIncrementalSyncChanges(std::move(changes), std::move(incoming));
 }
 
-bool HistoryRecorder::Apply(const syncer::EntityData& data) {
-  auto scope = Parse(data);
-  if (!scope) {
-    return false;
-  }
+bool HistoryRecorder::Apply(const Scope& scope) {
   // No intermediate commit. This operation and its progress marker must be
   // durable together. Expiration never emits another local directive.
-  backend_->expirer_.ExpireHistoryBetween(scope->urls, std::nullopt,
-                                          scope->begin, scope->end, false);
+  backend_->expirer_.ExpireHistoryBetween(scope.urls, std::nullopt, scope.begin,
+                                          scope.end, false);
   sql::Statement remaining(db().GetUniqueStatement(
       "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
       "WHERE visit_time>=? AND visit_time<? AND (?='' OR urls.url=?) LIMIT 1"));
-  remaining.BindTime(0, scope->begin);
-  remaining.BindTime(1, scope->end);
+  remaining.BindTime(0, scope.begin);
+  remaining.BindTime(1, scope.end);
   const auto url =
-      scope->urls.empty() ? std::string() : scope->urls.begin()->spec();
+      scope.urls.empty() ? std::string() : scope.urls.begin()->spec();
   remaining.BindString(2, url);
   remaining.BindString(3, url);
   return !remaining.Step() && remaining.Succeeded();
@@ -394,8 +400,11 @@ HistoryRecorder::Error HistoryRecorder::ApplyIncrementalSyncChanges(
     return DatabaseError();
   }
   for (const auto& change : incoming) {
-    if (change->type() != syncer::EntityChange::ACTION_DELETE &&
-        !Apply(change->data())) {
+    if (change->type() == syncer::EntityChange::ACTION_DELETE) {
+      continue;
+    }
+    auto scope = Parse(change->data());
+    if (!scope || !Apply(*scope)) {
       changes->DropAllChanges();
       return DatabaseError();
     }

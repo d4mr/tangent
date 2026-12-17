@@ -56,7 +56,7 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
   bool Load();
   void Record(const std::set<GURL>& urls, const DeletionTimeRange& range);
   bool Store(std::string value, base::Time cutoff);
-  bool Apply(const syncer::EntityData& data);
+  bool Apply(const Scope& scope);
   void Fail();
 
   Error MergeFullSyncData(Changes, syncer::EntityChangeList) override;
