@@ -14,7 +14,7 @@ def generate(source, destination, replacements):
 
 
 generate(sys.argv[1], sys.argv[3], [
-    ('auto id = *Key(row.GetDict());', 'if (getenv("H_REPLACE") && c->Name() == "ticket") continue; auto id = *Key(row.GetDict());'),
+    ('auto id = *Key(row.GetDict());', 'if (getenv("H_REPLACE") && c->Name() == "ticket") continue; if (getenv("H_RECONNECT") && c->Value() == "after-loss") continue; auto id = *Key(row.GetDict());'),
     ('cause = "expired";', 'cause = getenv("H_EXPIRY") ? "explicit" : "expired";'),
     ('if (Send(std::move(event))) {\n      ++version_;', 'if (Send(std::move(event))) {\n      if (!getenv("H_RACE")) ++version_;'),
     ('cause = "explicit";', 'cause = getenv("H_CLEAR") ? "expired_overwrite" : "explicit";'),

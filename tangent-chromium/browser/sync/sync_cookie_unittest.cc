@@ -405,6 +405,29 @@ TEST_F(TangentSyncCookies, ExpiryIsAnIndividualRemoval) {
   EXPECT_EQ(sync_test_count(a.account.get(), "sign-in-ended"), 0u);
 }
 
+TEST_F(TangentSyncCookies, NetworkLossDuringReadStillTakesPeerRenewal) {
+  SignIn();
+  int before = a.reports;
+  a.Set("token=after-loss; HttpOnly; Secure; Max-Age=600");
+  a.Wait(before);
+  sync_test_flush(a.account.get());
+  before = b.reports;
+  // Disconnect the context before its inventory reply. The engine can
+  // receive a remote edit before the UI sees either disconnect or reply.
+  b.recorder->PolicyChanged();
+  b.Reconnect();
+  sync_test_flush(b.account.get());
+  b.Wait(before);
+  auto here = b.All();
+  ASSERT_EQ(here.size(), 1u);
+  EXPECT_EQ(here[0].Value(), "after-loss");
+  b.TransferTo(a);
+  auto there = a.All();
+  ASSERT_EQ(there.size(), 1u);
+  EXPECT_EQ(there[0].Value(), "after-loss");
+  EXPECT_EQ(sync_test_count(b.account.get(), "sign-in-ended"), 0u);
+}
+
 TEST_F(TangentSyncCookies, NewFactInvalidatesTheFullRead) {
   SignIn();
   int before = a.reports;
