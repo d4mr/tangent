@@ -2,6 +2,8 @@
 #include "tangent/browser/sync/tab_reporter.h"
 
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/path_service.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
@@ -12,6 +14,7 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/split_tabs/split_tab_visual_data.h"
+#include "content/browser/network_service_instance_impl.h"
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -19,6 +22,7 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "content/public/test/test_renderer_host.h"
+#include "content/public/test/test_utils.h"
 #include "content/public/test/web_contents_tester.h"
 #include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
@@ -31,8 +35,19 @@ namespace {
 extern "C" void sync_test_space(const sync_test::Account*, const char*, bool);
 
 class TangentSyncTabs : public testing::Test {
-  // This binary runs without content::UnitTestTestSuite. Initialize accessibility
-  // for WebContents before ProfileTestProcess installs Chrome's content clients.
+ public:
+  // Match content::UnitTestTestSuite. This binary cannot launch utility
+  // processes for the storage partition created by the first navigation.
+  static void SetUpTestSuite() {
+    content::ForceCreateNetworkServiceDirectlyForTesting();
+    content::ForceInProcessStorageServiceForTesting();
+  }
+
+ private:
+  // Drop the remote after the task environment destroys the local service.
+  base::ScopedClosureRunner reset_network{
+      base::BindOnce(&content::ResetNetworkServiceForTesting)};
+  // Initialize accessibility before installing Chrome's content clients.
   content::TestContentClientInitializer clients;
   sync_test::ProfileTestProcess process;
 
