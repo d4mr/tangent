@@ -373,6 +373,31 @@ fn a_space_moves_with_everything_in_any_order() {
     }
 }
 
+/// Work lost its metadata and joined with a bookmark that used to be in Personal. Its account ID changed.
+#[test]
+fn a_bookmark_coming_back_uses_the_name_it_got_on_joining() {
+    let mut two = Two::with_work();
+    let [home, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let t = Type::Bookmarks;
+    let old = two.browsers[0].profiles[&home].parts[&t].live().find(|(_, m)| field(m, 11) == "at home").map(|(_, m)| field(m, 10)).unwrap();
+    two.act(0, |b| b.profiles.get_mut(&home).unwrap().remove(&old));
+    two.settle();
+    two.act(0, |b| {
+        let p = b.profiles.get_mut(&work).unwrap();
+        let folder = p.ensure("tangent.space_uuid", &office);
+        p.add(&old, &folder, 99, Some("https://a.example/"), "from a backup");
+        p.name_tabs();
+        p.marks().number = None;
+        b.connections.remove(&(work.clone(), t));
+    });
+    assert_eq!(two.settle().to_string().matches("from a backup").count(), 1);
+    two.act(0, |b| b.move_space(&office, &home));
+    two.round(0, Type::Spaces);
+    two.round_of(0, &home, t);
+    assert_eq!(two.settle().to_string().matches("from a backup").count(), 1);
+}
+
 /// The other browser renames a link just before the move but sends the edit only once the destination has its copy.
 #[test]
 fn moving_a_space_does_not_edit_its_bookmarks() {
