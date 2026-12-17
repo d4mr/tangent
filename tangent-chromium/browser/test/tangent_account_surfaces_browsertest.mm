@@ -99,16 +99,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncProtectedOwnersReadBackLocalWrites) {
   auto* profile = browser()->GetProfile();
   ASSERT_TRUE(profile->IsRegularProfile());
-  ASSERT_TRUE(PasswordPolicy(profile));
   auto* data =
       autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
   ASSERT_TRUE(data);
   ASSERT_TRUE(base::test::RunUntil([&] { return data->IsDataLoaded(); }));
-  auto password_store = ProfilePasswordStoreFactory::GetForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS);
-  ASSERT_TRUE(password_store);
   ASSERT_TRUE(data->payments_data_manager().IsAutofillPaymentMethodsEnabled());
-  AccountPasswords logins(profile);
   AccountPayments payments(data->payments_data_manager());
   AccountCookies cookies(@[ @"excluded.test" ]);
   EXPECT_TRUE([ParseExceptions(@"www.excluded.test, excluded.test")
@@ -116,7 +111,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_FALSE(ParseExceptions(@"https://invalid.test/path"));
   auto read = [&] {
     NSMutableDictionary* model = [NSMutableDictionary dictionary];
-    logins.Read(model);
     payments.Read(model);
     cookies.Read(profile, model);
     return model;
@@ -131,11 +125,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     before = read();
     if (base::TimeTicks::Now() > until)
       return true;
-    return before[@"password"] && before[@"card"] && before[@"iban"] &&
+    return before[@"card"] && before[@"iban"] &&
            before[@"sites"];
   }));
-  EXPECT_TRUE(before[@"password"])
-      << "Store status " << static_cast<int>(password_store->GetError());
   EXPECT_TRUE(before[@"card"]);
   EXPECT_TRUE(before[@"iban"]);
   EXPECT_TRUE(before[@"sites"]);
@@ -145,17 +137,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       base::Uuid::GenerateRandomV4().AsLowercaseString());
   auto* iban = base::SysUTF8ToNSString(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
-  NSString* name = @"https://account.example.test/\nhttps://"
-                   @"account.example.test/login\nada\n\n";
-  NSDictionary* login = @{
-    @"realm" : @"https://account.example.test/",
-    @"url" : @"https://account.example.test/login",
-    @"user" : @"ada",
-    @"user_field" : @"",
-    @"password_field" : @"",
-    @"password" : @"synthetic-only-secret",
-    @"added" : @1700000000000
-  };
   NSDictionary* payment = @{
     @"number" : @"4242424242424242",
     @"month" : @12,
@@ -182,13 +163,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   };
   NSDictionary* actions = @{
     @"observed" : @{
-      @"password" : @YES,
       @"card" : @YES,
       @"iban" : @YES,
       @"cookies" : @YES
     },
     @"write" : @{
-      @"password" : @{name : login},
       @"card" : @{card : payment},
       @"iban" : @{iban : bank}
     },
@@ -198,7 +177,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       @"wrong.test" : site(@"other.test")
     }
   };
-  logins.Apply(before, actions);
   payments.Apply(before, actions);
   cookies.Apply(profile, before, actions);
   NSDictionary* after = nil;
@@ -207,13 +185,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     after = read();
     if (base::TimeTicks::Now() > until)
       return true;
-    return [after[@"password"][@"rows"][name] isEqual:login] &&
-           [after[@"card"][@"rows"][card] isEqual:payment] &&
+    return [after[@"card"][@"rows"][card] isEqual:payment] &&
            [[after[@"iban"][@"rows"] allValues] containsObject:bank] &&
            [after[@"sites"][@"example.test"]
                isEqual:site(@"example.test")[@"set"]];
   }));
-  EXPECT_TRUE([after[@"password"][@"rows"][name] isEqual:login]);
   EXPECT_TRUE([after[@"card"][@"rows"][card] isEqual:payment]);
   EXPECT_TRUE([[after[@"iban"][@"rows"] allValues] containsObject:bank]);
   EXPECT_TRUE(

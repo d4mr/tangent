@@ -60,7 +60,6 @@ pub struct Edit {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Password,
     Card,
     Iban,
 }
@@ -79,7 +78,6 @@ fn uuid(s: &str) -> bool {
 impl Kind {
     fn wire(self) -> &'static str {
         match self {
-            Self::Password => "password",
             Self::Card => "card",
             Self::Iban => "iban",
         }
@@ -89,46 +87,10 @@ impl Kind {
     // arbitrary metadata field. Reject records with unexpected properties.
     fn valid(self, name: &str, value: Option<&Value>) -> bool {
         let fields: &[&str] = match self {
-            Self::Password => &[
-                "realm",
-                "url",
-                "user",
-                "user_field",
-                "password_field",
-                "password",
-                "note",
-                "added",
-                "never",
-            ],
             Self::Card => &["number", "holder", "month", "year", "nickname", "address"],
             Self::Iban => &["iban", "nickname"],
         };
-        if self == Self::Password {
-            let parts: Vec<_> = name.split('\n').collect();
-            if parts.len() != 5
-                || !parts[0].starts_with("https://")
-                || !parts[0].ends_with('/')
-                || parts[0].parse::<ureq::http::Uri>().map_or(true, |u| {
-                    u.host().is_none() || u.path_and_query().is_none_or(|p| p.as_str() != "/")
-                })
-                || parts[1].parse::<ureq::http::Uri>().is_err()
-                || !parts[1].starts_with(parts[0])
-                || parts[0].contains('@')
-                || parts
-                    .iter()
-                    .any(|s| s.len() > 8192 || s.chars().any(char::is_control))
-            {
-                return false;
-            }
-            if let Some(v) = value
-                && fields[..5]
-                    .iter()
-                    .zip(parts)
-                    .any(|(f, p)| v[*f].as_str().unwrap_or_default() != p)
-            {
-                return false;
-            }
-        } else if !uuid(name) {
+        if !uuid(name) {
             return false;
         }
         let Some(v) = value else { return true };
@@ -138,8 +100,6 @@ impl Kind {
         if !map.iter().all(|(key, val)| {
             fields.contains(&key.as_str())
                 && match key.as_str() {
-                    "added" => val.is_u64(),
-                    "never" => val.is_boolean(),
                     "month" => val.as_u64().is_some_and(|m| (1..=12).contains(&m)),
                     "year" => val.as_u64().is_some_and(|y| (1000..=9999).contains(&y)),
                     "address" => val.as_str().is_some_and(uuid),
@@ -151,8 +111,6 @@ impl Kind {
             return false;
         }
         match self {
-            Self::Password if v["never"] == true => !map.contains_key("password"),
-            Self::Password => v["password"].as_str().is_some_and(|s| !s.is_empty()),
             Self::Card => v["number"].as_str().is_some_and(|s| {
                 (12..=19).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
             }),
@@ -337,7 +295,6 @@ pub(crate) mod tests {
     use tangent_sync::{Device, Session, crypto::Master, wire::Bytes};
 
     pub(super) const SHARED: &str = "aa881122-3333-4444-8bbb-ff2300000001";
-    const LOGIN: &str = "https://example.test/\nhttps://example.test/login\nada\n\n";
     const CARD: &str = "aa881122-3333-4444-8bbb-ff2300000002";
     const IBAN: &str = "aa881122-3333-4444-8bbb-ff2300000003";
 
@@ -377,15 +334,8 @@ pub(crate) mod tests {
             now: START + 2200,
         }
     }
-    fn records() -> [Edit; 3] {
+    fn records() -> [Edit; 2] {
         [
-            Edit {
-                kind: Kind::Password,
-                name: LOGIN.into(),
-                value: Some(
-                    json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","password":"synthetic-only-secret"}),
-                ),
-            },
             Edit {
                 kind: Kind::Card,
                 name: CARD.into(),
@@ -415,7 +365,7 @@ pub(crate) mod tests {
 
     impl Model {
         pub(crate) fn settled(&self) -> bool {
-            self.confirmed.len() == 4
+            self.confirmed.len() == 3
         }
     }
 
@@ -467,11 +417,10 @@ pub(crate) mod tests {
             assert!(profile(&mut e).changed(record).is_err());
         }
         let mut e = device(&net, all_kinds());
-        let [mut login, mut card, mut bank] = records();
+        let [mut card, mut bank] = records();
         card.value.as_mut().unwrap()["cvc"] = json!("123");
         bank.value.as_mut().unwrap()["x-copy"] = json!("unrecognized");
-        login.value.as_mut().unwrap()["url"] = json!("https://elsewhere.test/login");
-        for edit in [login, card, bank] {
+        for edit in [card, bank] {
             assert!(profile(&mut e).changed(edit).is_err());
         }
         let mut p = profile(&mut e);
@@ -497,7 +446,7 @@ pub(crate) mod tests {
         let mut engine = device(&net, all_kinds());
         let _catalog = crate::catalog::Catalog::open(&mut engine, "test").unwrap();
         let names = profile(&mut engine).join(records().into()).unwrap();
-        assert_eq!(names.len(), 3);
+        assert_eq!(names.len(), 2);
         sync(&net, &mut engine);
         for record in records() {
             let key = Key::new(record.kind.wire(), SHARED, &record.name);
@@ -511,7 +460,7 @@ pub(crate) mod tests {
         let count: i64 = engine
             .db()
             .query_row(
-                "SELECT COUNT(*) FROM app_shown WHERE part IN ('password','iban','card','cookie')",
+                "SELECT COUNT(*) FROM app_shown WHERE part IN ('iban','card','cookie')",
                 [],
                 |r| r.get(0),
             )
@@ -580,7 +529,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(deleted, 3);
+        assert_eq!(deleted, 2);
     }
 
     fn owner(full: bool) -> Value {
@@ -633,7 +582,6 @@ pub(crate) mod tests {
         let leaks:i64=b.db().query_row("SELECT COUNT(*) FROM browser_receipts WHERE length(id) <> 16 OR length(seen) <> 16 OR length(given) <> 16 OR length(name) NOT IN (0,36)",[],|r|r.get(0)).unwrap();
         assert_eq!(leaks, 0);
         actual["iban"]["rows"][local]["nickname"] = json!("Home");
-        actual["password"]["rows"][LOGIN]["password"] = json!("sample-updated");
         actual["card"]["rows"] = json!({});
         native::submit(actual.clone(), &mut profile(&mut b)).unwrap();
         assert!(
@@ -649,7 +597,6 @@ pub(crate) mod tests {
         sync(&net, &mut a);
         let changed = native::submit(full, &mut profile(&mut a)).unwrap();
         assert!(changed["write"]["iban"][IBAN]["nickname"] == "Home");
-        assert!(changed["write"]["password"][LOGIN]["password"] == "sample-updated");
         assert!(changed["write"]["card"].get(CARD) == Some(&Value::Null));
     }
 
@@ -726,26 +673,26 @@ pub(crate) mod tests {
         sync(&net, &mut b);
         native::submit(json!({}), &mut profile(&mut b)).unwrap();
         let given = native::submit(owner(false), &mut profile(&mut b)).unwrap();
-        assert!(given["write"]["password"][LOGIN].is_object());
+        assert!(given["write"]["card"][CARD].is_object());
         let mut renewed = fixture();
         renewed.value = "renewed".into();
         let mut here = owner(false);
         here["sites"]["example.test"] = json!([renewed]);
         here["changedSites"] = json!(["example.test"]);
-        here["password"]["removed"] = json!([LOGIN]);
+        here["card"]["removed"] = json!([CARD]);
         // As long as the browser didn't confirm that it wrote it, it's written.
         let again = native::submit(here.clone(), &mut profile(&mut b)).unwrap();
         assert_eq!(again["cookies"]["example.test"]["set"], json!([fixture()]));
         here["doneCookies"] = json!([given["cookies"]["example.test"]]);
         let left = native::submit(here, &mut profile(&mut b)).unwrap();
-        assert!(left["cookies"].is_null() && left["write"]["password"].is_null());
+        assert!(left["cookies"].is_null() && left["write"]["card"].is_null());
         sync(&net, &mut b);
         sync(&net, &mut a);
         let mut full = owner(true);
         full["changedSites"] = json!([]);
         let given = native::submit(full, &mut profile(&mut a)).unwrap();
         assert_eq!(given["cookies"]["example.test"]["set"], json!([renewed]));
-        assert_eq!(given["write"]["password"], json!({LOGIN:null}));
+        assert_eq!(given["write"]["card"], json!({CARD:null}));
     }
 
     #[test]

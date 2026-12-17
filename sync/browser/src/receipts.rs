@@ -51,7 +51,6 @@ impl Receipts<'_> {
         Ok(row.optional()?)
     }
     pub fn put(&self, engine: &Engine, local: &str, receipt: &Receipt) -> Result<(), Error> {
-        // The name of a password says which one it is.
         let name = Some(receipt.name.as_str()).filter(|name| *name != local);
         engine.db().execute(
             "INSERT OR REPLACE INTO browser_receipts VALUES (?, ?, ?, ?)",

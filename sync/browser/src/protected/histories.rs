@@ -1,5 +1,5 @@
-//! Random histories of the passwords, cards and IBANs of two or three browsers. What a browser does here is what `AccountPasswords` and
-//! `AccountPayments` do in `protected_models_mac.inc`: the person goes on while an answer is on its way, an answer to an older state is
+//! Random histories of cards and IBANs in two or three browsers. The model follows
+//! `AccountPayments` in `protected_models_mac.inc`. The person goes on while an answer is on its way, an answer to an older state is
 //! dropped, writes get lost, and Chromium gives an IBAN its own ID.
 //!
 //! RUNS=10000 cargo test --release protected::histories, and SEED=<number> repeats one and prints its steps
@@ -12,7 +12,7 @@ use super::tests::{SHARED, all_kinds, device};
 use super::{Profile, native};
 use crate::common::{Dice, Net, sync};
 
-const KINDS: [&str; 3] = ["password", "card", "iban"];
+const KINDS: [&str; 2] = ["card", "iban"];
 
 /// One kind in the browser's own store.
 #[derive(Default)]
@@ -34,21 +34,16 @@ struct Shelf {
 struct Browser {
     engine: Engine,
     shelves: BTreeMap<&'static str, Shelf>,
-    /// Passwords, and then everything to pay with: it changed since it was read.
-    dirty: [bool; 2],
+    /// The payment data changed since it was read.
+    dirty: bool,
     flight: Option<(Value, Value)>,
     /// The person changed something since it left.
-    late: [bool; 2],
-}
-
-fn group(kind: &str) -> usize {
-    usize::from(kind != "password")
+    late: bool,
 }
 
 /// Cards and IBANs are only compared by their number, because their IDs can differ.
-fn name(kind: &str, id: &str, v: &Value) -> String {
+fn name(kind: &str, _id: &str, v: &Value) -> String {
     match kind {
-        "password" => id.into(),
         "card" => format!("card {}", v["number"]),
         _ => format!("iban {}", v["iban"]),
     }
@@ -62,9 +57,9 @@ impl Browser {
         if self.flight.is_some() {
             return;
         }
-        self.late = [false; 2];
+        self.late = false;
         let mut model = json!({});
-        for (kind, s) in self.shelves.iter_mut().filter(|(kind, _)| self.dirty[group(kind)]) {
+        for (kind, s) in self.shelves.iter_mut().filter(|_| self.dirty) {
             s.known.extend(s.rows.keys().cloned());
             model[kind] = json!({"rows":s.rows,"removed":s.removed,"ids":s.ids});
         }
@@ -89,8 +84,8 @@ impl Browser {
             s.given.extend(reply["write"][*kind].as_object().into_iter().flatten().map(|(id, v)| (id.clone(), v.clone())));
         }
         // `refresh` counts even if the rest is too late.
-        for kind in KINDS.iter().filter(|k| reply["refresh"][**k] == true) {
-            self.dirty[group(kind)] = true;
+        if KINDS.iter().any(|k| reply["refresh"][*k] == true) {
+            self.dirty = true;
         }
         if model != json!({}) {
             self.flight = Some((model, reply));
@@ -100,7 +95,7 @@ impl Browser {
     fn apply(&mut self, dice: &mut Dice, losing: bool) {
         let Some((model, reply)) = self.flight.take() else { return };
         for (kind, s) in &mut self.shelves {
-            let (before, g) = (&model[*kind], group(kind));
+            let before = &model[*kind];
             if before.is_null() {
                 continue;
             }
@@ -114,11 +109,11 @@ impl Browser {
             for id in before["ids"].as_object().unwrap().keys() {
                 s.ids.remove(id);
             }
-            if self.late[g] {
+            if self.late {
                 continue;
             }
             let writes = reply["write"][*kind].as_object().cloned().unwrap_or_default();
-            self.dirty[g] |= !writes.is_empty();
+            self.dirty |= !writes.is_empty();
             for (id, v) in writes {
                 if losing && dice.chance(10.0) {
                     continue;
@@ -146,16 +141,12 @@ impl Browser {
     /// An answer that's on its way is about what was there before.
     fn edit(&mut self, dice: &mut Dice, n: &mut usize) -> String {
         *n += 1;
-        let kind = KINDS[dice.roll(3)];
+        let kind = KINDS[dice.roll(KINDS.len())];
         let s = self.shelves.get_mut(kind).unwrap();
         let ids: Vec<String> = s.rows.keys().cloned().collect();
-        let id = match kind {
-            "password" => format!("https://example.test/\nhttps://example.test/login\n{}\n\n", ["ada", "bob", "cleo"][dice.roll(3)]),
-            _ if ids.is_empty() || dice.chance(30.0) => new_id(dice),
-            _ => ids[dice.roll(ids.len())].clone(),
-        };
-        self.dirty[group(kind)] = true;
-        self.late[group(kind)] = true;
+        let id = if ids.is_empty() || dice.chance(30.0) { new_id(dice) } else { ids[dice.roll(ids.len())].clone() };
+        self.dirty = true;
+        self.late = true;
         if s.rows.contains_key(&id) && dice.chance(40.0) {
             s.rows.remove(&id);
             if s.known.contains(&id) {
@@ -168,7 +159,6 @@ impl Browser {
         // Often something that was there before.
         let text = format!("v{}", if dice.chance(30.0) { dice.roll(3) } else { 10 + *n });
         let row = match kind {
-            "password" => json!({"realm":"https://example.test/","url":"https://example.test/login","user":id.split('\n').nth(2),"user_field":"","password_field":"","password":text}),
             "card" => json!({"number":old.map_or(json!(format!("4242{:012}", *n)), |o| o["number"].clone()),"month":1,"year":2035,"holder":text}),
             _ => json!({"iban":old.map_or(json!(format!("DE{:020}", *n)), |o| o["iban"].clone()),"nickname":text}),
         };
@@ -178,7 +168,7 @@ impl Browser {
 
     fn restart(&mut self) {
         self.flight = None;
-        self.dirty = [true; 2];
+        self.dirty = true;
     }
 
     fn view(&self) -> BTreeMap<String, Value> {
@@ -195,7 +185,7 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
     net.0.borrow_mut().faults = false;
     let (mut truth, mut n) = (Truth::new(), 0);
     let mut all: Vec<Browser> = (0..2 + dice.roll(2))
-        .map(|_| Browser { engine: device(&net, all_kinds()), shelves: KINDS.map(|k| (k, Shelf::default())).into(), dirty: [true; 2], flight: None, late: [false; 2] })
+        .map(|_| Browser { engine: device(&net, all_kinds()), shelves: KINDS.map(|k| (k, Shelf::default())).into(), dirty: true, flight: None, late: false })
         .collect();
     for b in &mut all {
         b.ask(net.0.borrow().now, &mut truth);
@@ -241,13 +231,13 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
             sync(&mut b.engine, &net, &|| net.0.borrow().now).map_err(|e| format!("{e:?}"))?;
         }
         if print {
-            let short = |b: &Browser| b.view().into_iter().map(|(id, v)| format!("{id:?} {} {} {}", v["password"], v["holder"], v["nickname"])).collect::<Vec<_>>();
+            let short = |b: &Browser| b.view().into_iter().map(|(id, v)| format!("{id:?} {} {}", v["holder"], v["nickname"])).collect::<Vec<_>>();
             println!("settled {round}: {:?}", all.iter().map(short).collect::<Vec<_>>());
         }
     }
     let wanted: BTreeMap<_, _> = truth.into_iter().filter_map(|(id, (_, v))| Some((id, v?))).collect();
     for (i, b) in all.iter().enumerate() {
-        let (here, short) = (b.view(), |v: Option<&Value>| v.map_or("nothing".into(), |v| json!([v["password"], v["holder"], v["nickname"]]).to_string()));
+        let (here, short) = (b.view(), |v: Option<&Value>| v.map_or("nothing".into(), |v| json!([v["holder"], v["nickname"]]).to_string()));
         if let Some(id) = here.keys().chain(wanted.keys()).find(|id| here.get(*id) != wanted.get(*id)) {
             return Err(format!("{i} has {} instead of {} for {id:?}", short(here.get(id)), short(wanted.get(id))));
         }
@@ -269,54 +259,54 @@ fn saving_something_new_does_not_read_everything_again() {
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
     let mut engine = device(&net, all_kinds());
-    let login = "https://example.test/\nhttps://example.test/login\nada\n\n";
-    let row = json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","user_field":"","password_field":"","password":"one"});
-    for rows in [json!({}), json!({login:row})] {
+    let card = "aa881122-3333-4444-8bbb-ff2300000002";
+    let row = json!({"number":"4242424242424242","month":1,"year":2035});
+    for rows in [json!({}), json!({card:row})] {
         let now = net.0.borrow().now;
-        native::submit(json!({"password":{"rows":rows,"removed":[]}}), &mut Profile { engine: &mut engine, shared: SHARED, now }).unwrap();
+        native::submit(json!({"card":{"rows":rows,"removed":[]}}), &mut Profile { engine: &mut engine, shared: SHARED, now }).unwrap();
         assert!(!engine.must_read_everything(now).unwrap());
     }
-    assert_eq!(engine.get(&Key::new("password", SHARED, login)).unwrap().unwrap().value, Some(row));
+    assert_eq!(engine.get(&Key::new("card", SHARED, card)).unwrap().unwrap().value, Some(row));
     assert_eq!(engine.waiting().unwrap(), 1);
 }
 
 #[test]
-fn a_removal_before_sync_ever_saw_the_password_leaves_the_account_alone() {
+fn a_removal_before_sync_ever_saw_the_card_leaves_the_account_alone() {
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
     let mut engine = device(&net, all_kinds());
     let now = net.0.borrow().now;
-    let login = "https://example.test/\nhttps://example.test/login\nada\n\n";
-    let row = json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","user_field":"","password_field":"","password":"one"});
-    let key = Key::new("password", SHARED, login);
+    let card = "aa881122-3333-4444-8bbb-ff2300000002";
+    let row = json!({"number":"4242424242424242","month":1,"year":2035});
+    let key = Key::new("card", SHARED, card);
     let mut p = Profile { engine: &mut engine, shared: SHARED, now };
-    native::submit(json!({"password":{"rows":{},"removed":[]}}), &mut p).unwrap();
+    native::submit(json!({"card":{"rows":{},"removed":[]}}), &mut p).unwrap();
     p.engine.put_back(vec![(key.clone(), Some(row.clone()))], now + 1).unwrap();
     p.now += 2;
-    let reply = native::submit(json!({"password":{"rows":{},"removed":[login]}}), &mut p).unwrap();
-    assert_eq!(reply["write"]["password"][login], row);
+    let reply = native::submit(json!({"card":{"rows":{},"removed":[card]}}), &mut p).unwrap();
+    assert_eq!(reply["write"]["card"][card], row);
     assert_eq!(p.engine.get(&key).unwrap().unwrap().value, Some(row));
 }
 
 #[test]
-fn the_same_password_can_be_saved_again_after_an_incoming_deletion() {
+fn the_same_card_can_be_saved_again_after_an_incoming_deletion() {
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
     let mut engine = device(&net, all_kinds());
     let now = net.0.borrow().now;
-    let login = "https://example.test/\nhttps://example.test/login\nada\n\n";
-    let row = json!({"realm":"https://example.test/","url":"https://example.test/login","user":"ada","user_field":"","password_field":"","password":"one"});
-    let key = Key::new("password", SHARED, login);
+    let card = "aa881122-3333-4444-8bbb-ff2300000002";
+    let row = json!({"number":"4242424242424242","month":1,"year":2035});
+    let key = Key::new("card", SHARED, card);
     let mut p = Profile { engine: &mut engine, shared: SHARED, now };
     let read = |p: &mut Profile, rows: Value| {
         p.now += 1;
-        native::submit(json!({"password":{"rows":rows,"removed":[]}}), p).unwrap()
+        native::submit(json!({"card":{"rows":rows,"removed":[]}}), p).unwrap()
     };
     read(&mut p, json!({}));
-    read(&mut p, json!({login:row}));
+    read(&mut p, json!({card:row}));
     p.engine.put_back(vec![(key.clone(), None)], p.now + 1).unwrap();
-    assert_eq!(read(&mut p, json!({login:row}))["write"]["password"].get(login), Some(&Value::Null));
+    assert_eq!(read(&mut p, json!({card:row}))["write"]["card"].get(card), Some(&Value::Null));
     read(&mut p, json!({}));
-    read(&mut p, json!({login:row}));
+    read(&mut p, json!({card:row}));
     assert_eq!(p.engine.get(&key).unwrap().unwrap().value, Some(row));
 }

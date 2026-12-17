@@ -36,6 +36,7 @@
 #include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
@@ -64,11 +65,13 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_service_observer.h"
 #include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/pref_names.h"
 #include "components/sync/service/sync_prefs.h"
 #include "components/webdata/common/web_database.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -91,6 +94,7 @@
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
+#include "tangent/browser/sync/password_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
@@ -267,7 +271,8 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 namespace {
 struct ProfileStores {
-  std::unique_ptr<AccountPasswords> passwords;
+  PrefChangeRegistrar policy;
+  std::unique_ptr<tangent::PasswordSync> passwords;
   std::unique_ptr<AccountPayments> payments;
   std::unique_ptr<AccountCookies> cookies;
 };
@@ -276,6 +281,34 @@ struct ProfileStores {
 // Release the pin before Chromium retires a profile or its manager.
 class SyncProfiles : public ProfileManagerObserver {
  public:
+  using Port = std::shared_ptr<tangent::SyncPort>;
+
+  Port port() const { return port_; }
+
+  void Activate(Port port, NSDictionary* record, base::RepeatingClosure pause,
+                tangent::PasswordSync::Report report) {
+    port_ = std::move(port);
+    pause_ = std::move(pause);
+    report_ = std::move(report);
+    if (record[@"protected"])
+      device_ = SysNSStringToUTF8(record[@"session"][@"device"][@"id"]);
+    for (const auto& [path, pin] : pins_)
+      Attach(pin->profile());
+  }
+
+  NSString* PasswordError() const {
+    using Result = tangent::PasswordSync::Result;
+    bool retry = false;
+    for (const auto& [path, owner] : stores_) {
+      if (!owner.passwords)
+        continue;
+      if (owner.passwords->result() == Result::kFailed)
+        return @"Passwords stopped syncing in one profile. Your local passwords are safe.";
+      retry |= owner.passwords->result() == Result::kRetry;
+    }
+    return retry ? @"Passwords couldn’t sync. Tangent will try again." : nil;
+  }
+
   bool Ready() {
     auto* manager = Manager();
     if (!manager || loading_)
@@ -311,12 +344,6 @@ class SyncProfiles : public ProfileManagerObserver {
         continue;
       auto& owner = stores_[path];
       NSMutableDictionary* model = [NSMutableDictionary dictionary];
-      if (PasswordPolicy(profile)) {
-        if (!owner.passwords)
-          owner.passwords = std::make_unique<AccountPasswords>(profile);
-        owner.passwords->Read(model);
-      } else
-        owner.passwords.reset();
       auto* data =
           autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
       if (data && data->IsDataLoaded() &&
@@ -352,8 +379,6 @@ class SyncProfiles : public ProfileManagerObserver {
           syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
         continue;
       auto& owner = it->second;
-      if (owner.passwords && PasswordPolicy(profile))
-        owner.passwords->Apply(model, effects[id]);
       if (owner.payments)
         owner.payments->Apply(model, effects[id]);
       if (owner.cookies)
@@ -375,13 +400,31 @@ class SyncProfiles : public ProfileManagerObserver {
     if (it != stores_.end() && it->second.cookies)
       it->second.cookies->SignedIn(url);
   }
-  void ClearStores() { stores_.clear(); }
+  void ClearStores() {
+    if (port_)
+      tangent::tangent_sync_stop(port_.get());
+    stores_.clear();
+    port_.reset();
+    device_.clear();
+    pause_.Reset();
+    report_.Reset();
+  }
   void Clear() {
     ClearStores();
     weak_factory_.InvalidateWeakPtrs();
     loading_ = false;
     observation_.Reset();
     pins_.clear();
+  }
+  void OnProfileAdded(Profile* profile) override {
+    if (!Manager() || !port_ || !profile->IsRegularProfile() || profile->IsOffTheRecord())
+      return;
+    for (auto* entry : VisibleProfiles(Manager())) {
+      if (entry->GetPath() == profile->GetPath()) {
+        Pin(profile);
+        return;
+      }
+    }
   }
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
     if (profile->IsRegularProfile() && !profile->IsOffTheRecord())
@@ -393,12 +436,30 @@ class SyncProfiles : public ProfileManagerObserver {
   void OnProfileManagerDestroying() override { Clear(); }
 
  private:
+  void Attach(Profile* profile) {
+    auto& stores = stores_[profile->GetPath()];
+    stores.policy.Init(profile->GetPrefs());
+    stores.policy.Add(syncer::prefs::internal::kSyncManaged, pause_);
+    if (!device_.empty()) {
+      stores.passwords = std::make_unique<tangent::PasswordSync>(report_);
+      stores.passwords->Start(profile, *port_, device_);
+    }
+  }
   void Pin(Profile* profile) {
+    if (pins_.contains(profile->GetPath()))
+      return;
     if (profile->IsRegularProfile() && !profile->IsOffTheRecord() &&
         !tangent::ProfileDeletionPending(profile->GetPath())) {
       if (auto pin = ScopedProfileKeepAlive::TryAcquire(
-              profile, ProfileKeepAliveOrigin::kAppWindow))
+              profile, ProfileKeepAliveOrigin::kAppWindow)) {
         pins_[profile->GetPath()] = std::move(pin);
+        if (port_) {
+          if (syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
+            pause_.Run();
+          else
+            Attach(profile);
+        }
+      }
     }
   }
   void Loaded(base::FilePath path, Profile* profile) {
@@ -406,6 +467,10 @@ class SyncProfiles : public ProfileManagerObserver {
     if (Manager() && profile && profile->GetPath() == path)
       Pin(profile);
   }
+  Port port_;
+  std::string device_;
+  base::RepeatingClosure pause_;
+  tangent::PasswordSync::Report report_;
   bool loading_ = false;
   std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>> pins_;
   std::map<base::FilePath, ProfileStores> stores_;
@@ -483,6 +548,7 @@ class AccountNetworkObserver final
   NSTimer* _timer;
   NSUInteger _generation;
   SyncProfiles _profiles;
+  base::CallbackListSubscription _termination;
   std::unique_ptr<AccountNetworkObserver> _network;
   std::unique_ptr<device_reauth::DeviceAuthenticator> _unlock;
 }
@@ -572,7 +638,7 @@ class AccountNetworkObserver final
   } else {
     self.sheet.deletions = _deletions;
     [self.sheet showMessage:@"Tangent Sync"
-                     detail:_status ?: @"Connecting…"
+                     detail:_profiles.PasswordError() ?: _status ?: @"Connecting…"
                allowSignOut:_record[@"session"] && _phase != Phase::kStopping];
   }
 }
@@ -661,6 +727,7 @@ class AccountNetworkObserver final
 - (void)send:(NSDictionary*)request
         from:(TangentAccountSheet*)sheet
        reply:(void (^)(NSDictionary*))reply {
+  auto port = _profiles.port();
   NSDictionary* record = _record;
   NSMutableDictionary* input = [request mutableCopy];
   if (record[@"session"]) {
@@ -679,6 +746,8 @@ class AccountNetworkObserver final
         record[@"session"] && result[@"session"] &&
         ![result[@"session"] isEqual:record[@"session"]];
     if (replaced) {
+      if (port)
+        tangent::tangent_sync_stop(port.get());
       next[@"session"] = result[@"session"];
       Request(@{@"op" : @"stop", @"immediate" : @YES});
     }
@@ -689,10 +758,7 @@ class AccountNetworkObserver final
         if (saved || replaced)
           self->_record = next;
         if (replaced) {
-          ++self->_generation;
-          self->_started = NO;
-          self->_deletions = nil;
-          [self->_timer invalidate];
+          [self disconnect];
           if (saved) {
             [self tick];
           } else {
@@ -796,18 +862,36 @@ class AccountNetworkObserver final
 }
 
 - (void)wake:(NSNotification*)event {
-  if (_phase != Phase::kRunning || !_started)
-    return;
-  dispatch_async(_queue, ^{
-    Request(@{@"op" : @"wake"});
-  });
+  if (_phase == Phase::kRunning && _started) {
+    if (auto port = _profiles.port(); port && !tangent::WakeSyncPort(port.get()))
+      [self updateStatus:@"Sync is unavailable."];
+  }
 }
 
 - (void)person:(Profile*)profile signedInTo:(const GURL&)url {
   _profiles.SignedIn(profile, url);
 }
 
+- (void)disconnect {
+  _profiles.ClearStores();
+  ++_generation;
+  _started = NO;
+  _deletions = nil;
+  [_timer invalidate];
+}
+
+- (void)pause {
+  [self disconnect];
+  dispatch_async(_queue, ^{
+    Request(@{@"op" : @"stop", @"immediate" : @YES});
+  });
+}
+
 - (void)start {
+  __weak TangentAccount* owner = self;
+  _termination = browser_shutdown::AddAppTerminatingCallback(base::BindOnce(^{
+    [owner quit];
+  }));
   _network = std::make_unique<AccountNetworkObserver>(self);
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self
@@ -822,11 +906,18 @@ class AccountNetworkObserver final
   [self tick];
 }
 
+- (void)quit {
+  [self pause];
+  _phase = Phase::kPaused;
+  _profiles.Clear();
+}
+
 // Don't start the Live thread (including its persisted outbox) until
 // every participating profile has loaded and passed the policy check.
 - (void)connect {
   NSDictionary* request = @{
     @"op" : @"start",
+    @"paused" : @YES,
     @"directory" : _directory,
     @"session" : _record[@"session"]
   };
@@ -840,17 +931,52 @@ class AccountNetworkObserver final
   NSUInteger generation = ++_generation;
   dispatch_async(_queue, ^{
     NSDictionary* result = ProtectedRequest(request, owner, nullptr);
+    SyncProfiles::Port port;
+    if (!result[@"error"]) {
+      port.reset(static_cast<tangent::SyncPort*>(
+                     tangent::gpui_bridge_internal::g_api.sync_port()),
+                 tangent::DropSyncPort);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      self->_started = !result[@"error"];
-      if (!self->_started) {
-        self->_phase = Phase::kPaused;
-        [self updateStatus:result[@"error"]];
+      if (!port || !self->_profiles.Ready() || !Snapshot()) {
+        [self pause];
+        if (!port) {
+          self->_phase = Phase::kPaused;
+          [self updateStatus:result[@"error"] ?: @"Couldn’t start sync."];
+        } else {
+          [self schedule];
+        }
+        return;
       }
+      __weak TangentAccount* account = self;
+      self->_profiles.Activate(port, self->_record, base::BindRepeating(^{
+        [account policyChanged];
+      }), base::BindRepeating(^(tangent::PasswordSync::Result) {
+        [account passwordStatusChanged];
+      }));
+      if (!tangent::WakeSyncPort(port.get())) {
+        [self pause];
+        self->_phase = Phase::kPaused;
+        [self updateStatus:@"Couldn’t start sync."];
+        return;
+      }
+      self->_started = YES;
       [self tick];
     });
   });
+}
+
+- (void)policyChanged {
+  [self pause];
+  [self updateStatus:@"Waiting for eligible profiles."];
+  [self schedule];
+}
+
+- (void)passwordStatusChanged {
+  if (self.sheet.showingStatus)
+    [self showStatus];
 }
 
 - (void)updateStatus:(NSString*)status {
@@ -879,13 +1005,8 @@ class AccountNetworkObserver final
     return;
   NSDictionary* facts = _profiles.Ready() ? Snapshot() : nil;
   if (!facts) {
-    if (_started) {
-      _started = NO;
-      _profiles.ClearStores();
-      dispatch_async(_queue, ^{
-        Request(@{@"op" : @"stop", @"immediate" : @YES});
-      });
-    }
+    if (_started)
+      [self pause];
     _deletions = nil;
     [self updateStatus:@"Waiting for eligible profiles."];
     [self schedule];
@@ -936,12 +1057,9 @@ class AccountNetworkObserver final
     return;
   NSMutableDictionary* next = [_record mutableCopy];
   next[@"protected"] = @{@"cookies" : @(enabled), @"except" : exclusions};
-  NSUInteger generation = ++_generation;
-  [_timer invalidate];
-  _profiles.ClearStores();
+  [self disconnect];
+  NSUInteger generation = _generation;
   _phase = Phase::kPaused;
-  _started = NO;
-  _deletions = nil;
   [self.sheet showMessage:@"Tangent Sync"
                    detail:@"Saving sync choices…"
              allowSignOut:NO];
@@ -1016,16 +1134,14 @@ class AccountNetworkObserver final
   if (_phase == Phase::kStopping || _phase == Phase::kRemoving ||
       (!remove && !_record[@"session"]))
     return;
-  ++_generation;
+  [self disconnect];
   _phase = remove ? Phase::kRemoving : Phase::kStopping;
-  _started = NO;
+  _termination = {};
   _network.reset();
   [NSWorkspace.sharedWorkspace.notificationCenter
       removeObserver:self
                 name:NSWorkspaceDidWakeNotification
               object:nil];
-  _deletions = nil;
-  [_timer invalidate];
   _profiles.Clear();
   removedSpaces = removedProfiles = nil;
   NSDictionary* record = _record;

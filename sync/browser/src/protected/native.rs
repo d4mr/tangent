@@ -88,7 +88,7 @@ impl Stores for Native {
         if p.engine.choice().kinds.contains("cookie") && model["sites"].is_object() {
             exchange_sites(p, model, &mut effects)?;
         }
-        for kind in [Kind::Password, Kind::Card, Kind::Iban] {
+        for kind in [Kind::Card, Kind::Iban] {
             if !p.enabled(kind) {
                 continue;
             }
@@ -122,11 +122,7 @@ fn exchange_records(
     let mut ids = BTreeMap::new();
     let mut join = vec![];
     let mut names = vec![];
-    let account = if kind == Kind::Password {
-        vec![]
-    } else {
-        p.engine.list(wire, p.shared)?
-    };
+    let account = p.engine.list(wire, p.shared)?;
     // Which ID Chromium gave to an IBAN that sync added.
     let added = model["ids"].take();
     let name_of = |local: &str, receipt: Option<&Receipt>| {
@@ -143,7 +139,7 @@ fn exchange_records(
     here.sort_by_key(|(_, _, receipt)| receipt.is_none());
     for (local, v, receipt) in here {
         let mut name = name_of(local, receipt.as_ref());
-        if receipt.is_none() && name == *local && kind != Kind::Password {
+        if receipt.is_none() && name == *local {
             let field = if kind == Kind::Iban { "iban" } else { "number" };
             if let Some(existing) = account
                 .iter()
