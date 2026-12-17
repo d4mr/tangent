@@ -84,6 +84,7 @@ class WebStore {
   ~WebStore();
 
   void Reopen(bool lost = false);
+  void ReopenWithoutKeys();
 
   std::unique_ptr<syncer::DataTypeController> Controller(syncer::DataType type);
 
@@ -94,7 +95,7 @@ class WebStore {
   void Backup(const base::FilePath& path, bool restore);
 
  private:
-  void Open();
+  void Open(os_crypt_async::OSCryptAsync& provider);
 
   void Close();
 

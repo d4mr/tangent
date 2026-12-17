@@ -6,7 +6,7 @@ namespace tangent::sync_test::web_data {
 
 WebStore::WebStore(base::test::TaskEnvironment& tasks, base::FilePath path)
     : tasks_(tasks), path_(std::move(path)) {
-  Open();
+  Open(*crypt_);
 }
 
 WebStore::~WebStore() {
@@ -18,7 +18,7 @@ void WebStore::Reopen(bool lost) {
   if (lost) {
     ASSERT_TRUE(base::DeleteFile(path_));
   }
-  Open();
+  Open(*crypt_);
 }
 
 std::unique_ptr<syncer::DataTypeController> WebStore::Controller(
@@ -72,10 +72,17 @@ void WebStore::Backup(const base::FilePath& path, bool restore) {
   Close();
   EXPECT_TRUE(restore ? base::CopyFile(path, path_)
                       : base::CopyFile(path_, path));
-  Open();
+  Open(*crypt_);
 }
 
-void WebStore::Open() {
+void WebStore::ReopenWithoutKeys() {
+  Close();
+  os_crypt_async::OSCryptAsync locked{std::vector<
+      std::pair<size_t, std::unique_ptr<os_crypt_async::KeyProvider>>>()};
+  Open(locked);
+}
+
+void WebStore::Open(os_crypt_async::OSCryptAsync& provider) {
   auto ui = base::SequencedTaskRunner::GetCurrentDefault();
   database_ = base::MakeRefCounted<WebDatabaseService>(
       path_, ui,
@@ -84,7 +91,7 @@ void WebStore::Open() {
   database_->AddTable(std::make_unique<autofill::AddressAutofillTable>());
   database_->AddTable(std::make_unique<autofill::PaymentsAutofillTable>());
   database_->AddTable(std::make_unique<autofill::AutofillSyncMetadataTable>());
-  database_->LoadDatabase(crypt_.get());
+  database_->LoadDatabase(&provider);
   service = base::MakeRefCounted<AutofillWebDataService>(database_, ui);
   service->Init(base::NullCallback());
   service->GetAutofillBackend(base::BindOnce(

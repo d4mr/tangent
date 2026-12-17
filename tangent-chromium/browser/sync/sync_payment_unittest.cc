@@ -952,6 +952,59 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(rows->ibans.front()->usage_history().use_date(), first);
 }
 
+TEST_F(Payments, MissingKeysBeforeAndAfterFirstSync) {
+  store->service->AddCreditCard(Card());
+  store->service->AddLocalIban(Bank(kBankGuid));
+  auto locked = [&](bool joined) {
+    store->ReopenWithoutKeys();
+    store->service->GetAutofillBackend(
+        base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+          auto* db = backend->GetDatabase();
+          auto* table = autofill::PaymentsAutofillTable::FromWebDatabase(db);
+          auto card = table->GetCreditCard(kGuid);
+          auto iban = table->GetLocalIban(kBankGuid);
+          ASSERT_TRUE(card);
+          ASSERT_TRUE(iban);
+          EXPECT_TRUE(card->number().empty());
+          EXPECT_TRUE(iban->value().empty());
+          syncer::MetadataBatch batch;
+          EXPECT_EQ(autofill::AutofillSyncMetadataTable::FromWebDatabase(db)
+                        ->GetAllSyncMetadata(PREFERENCES, &batch),
+                    !joined);
+          auto* bridge = PaymentRecorder::From(*store->service);
+          ASSERT_TRUE(bridge);
+          EXPECT_TRUE(bridge->change_processor()->GetError());
+        }));
+    tasks.RunUntilIdle();
+    Start();
+    stream.Wait(Result::kFailed);
+    stream.Stop();
+    store->Reopen();
+    auto rows = Read();
+    ASSERT_EQ(rows->cards.size(), 1u);
+    ASSERT_EQ(rows->ibans.size(), 1u);
+    EXPECT_EQ(rows->cards.front()->number(), Card().number());
+    EXPECT_EQ(rows->ibans.front()->value(), Bank().value());
+    EXPECT_EQ(rows->metadata.GetAllMetadata().size(), joined ? 2u : 0u);
+  };
+  ASSERT_NO_FATAL_FAILURE(locked(false));
+  EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
+  EXPECT_EQ(sync_test_count(account.get(), "iban"), 0u);
+  ASSERT_TRUE(Join());
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  stream.Stop();
+  auto marker = Marker();
+  ASSERT_FALSE(marker.empty());
+  ASSERT_NO_FATAL_FAILURE(locked(true));
+  EXPECT_EQ(Marker(), marker);
+  ASSERT_TRUE(Join());
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+                               R"({"number":"4111111111111111"})"));
+  EXPECT_TRUE(sync_test_record(account.get(), false, "iban", kBankGuid,
+                               R"({"iban":"DE89370400440532013000"})"));
+}
+
 TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   store->service->AddCreditCard(Card());
   ASSERT_TRUE(Join());
