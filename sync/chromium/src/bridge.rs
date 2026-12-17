@@ -185,6 +185,8 @@ impl Bridge {
              -- The last number each type was told. If the browser has a higher one, this database isn't the one that gave it.
              CREATE TABLE IF NOT EXISTS app_told(profile TEXT, part TEXT, number INTEGER NOT NULL, PRIMARY KEY(profile, part)) WITHOUT ROWID;
              -- A later batch of local changes may be stored before all the edits that preceded this delivery.
+             -- First complete delivery since folder retirement got its own origin. Zero once proven durable.
+             CREATE TABLE IF NOT EXISTS app_retirement(profile TEXT PRIMARY KEY, number INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_delivery(profile TEXT PRIMARY KEY, number INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_number(one INTEGER PRIMARY KEY CHECK(one = 1), number INTEGER NOT NULL, version TEXT NOT NULL);
              INSERT OR IGNORE INTO app_number VALUES (1, 0, '');
@@ -318,6 +320,10 @@ impl Bridge {
                 }
             }
             for (profile, part) in done {
+                if part == "item" {
+                    // A full merge discarded the old tracker and its tombstones.
+                    tx.execute("INSERT OR REPLACE INTO app_retirement VALUES (?, 0)", [&profile])?;
+                }
                 tx.execute("INSERT OR REPLACE INTO app_joined VALUES (?, ?, ?)", params![profile, part, number])?;
             }
             Ok(())
@@ -379,6 +385,7 @@ impl Bridge {
             engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ?", [profile, part])?;
             engine.db().execute("DELETE FROM app_told WHERE profile = ? AND part = ?", [profile, part])?;
             if t == Type::Bookmarks {
+                engine.db().execute("DELETE FROM app_retirement WHERE profile = ?", [profile])?;
                 engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
             }
             self.resumed.remove(&place);
@@ -387,6 +394,9 @@ impl Bridge {
             return Ok(false);
         };
         self.tell(engine, profile, part, stored)?;
+        if t == Type::Bookmarks {
+            engine.db().execute("UPDATE app_retirement SET number = 0 WHERE profile = ? AND number <= ?", params![profile, stored])?;
+        }
         self.resumed.insert(place, (stored, HashMap::new()));
         self.places.remove(profile);
         // The browser never stored what came after that number.
@@ -929,8 +939,12 @@ impl Bridge {
             }
             updates
         };
+        // Commit defers live items only. Even an empty first delivery has to reach the file
+        // before a restart can prove no unmarked tombstone from an older build remains.
+        let first = t == Type::Bookmarks && updates.number.is_some() &&
+            engine.db().execute("INSERT OR IGNORE INTO app_retirement VALUES (?, ?)", params![profile, updates.number])? != 0;
         // After joining it's told a number even if nothing changes, or it would have to join again next time.
-        if updates.entities.is_empty() && self.told(engine, profile, part)? >= joined {
+        if !first && updates.entities.is_empty() && self.told(engine, profile, part)? >= joined {
             updates.number = None;
         } else if let Some(number) = updates.number {
             self.tell(engine, profile, part, number)?;
@@ -1203,18 +1217,15 @@ impl Bridge {
             self.show(engine, profile, part, &hash, &name, Some(&marks), number, &item.id, item.tab.as_deref())?;
         }
         if !gone.is_empty() {
-            // Moving a space to another profile removes its items here, too. Then they're still somewhere else.
-            let shown = arrangement(engine)?;
-            let homes = homes(&shown);
+            let first = engine.db().query_row("SELECT number FROM app_retirement WHERE profile = ?", [profile], |r| r.get::<_, i64>(0)).optional()?;
+            let legacy = |e: &Entity| first.is_none_or(|n| n != 0 && e.version < n);
+            let shown = gone.iter().any(|(_, e)| legacy(e)).then(|| arrangement(engine)).transpose()?;
+            let old = shown.as_ref().map(homes);
             for (name, entity) in gone {
                 let twice = self.by_name(engine, profile, part, &name)?.is_some_and(|k| k.digest.as_deref() != Some(GONE));
-                if twice || is_elsewhere(&homes, &name, shared) {
-                    continue;
-                }
-                // Nobody can delete a space's own folder. If it's gone and the space isn't, then it was moved and the account doesn't know yet, or the
-                // browser ended in the middle of that. So what was in it wasn't deleted.
-                if let Some(Some(space)) = homes.get(name.as_str()).map(|home| home.1) && !self.has_folder(engine, profile, space)? {
-                    engine.db().execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, part, &entity.hash])?;
+                if twice { continue; }
+                if legacy(&entity) && let Some(old) = &old &&
+                    self.legacy_move(engine, profile, shared, &name, &entity.hash, old)? {
                     continue;
                 }
                 let key = Key::new(part, "", &name);
@@ -1224,6 +1235,19 @@ impl Bridge {
             }
         }
         Ok(later)
+    }
+
+    /// Builds through 03f5d008 removed folders without marking their tombstones. Until a restart
+    /// proves that the first delivery reached disk, an individual deletion of an older link can
+    /// also take this conservative path and keep the link. Remove this compatibility path before launch.
+    fn legacy_move(&self, engine: &Engine, profile: &str, shared: &str, name: &str, hash: &str,
+                   homes: &HashMap<&str, (&str, Option<&str>)>) -> Result<bool, Error> {
+        if is_elsewhere(homes, name, shared) { return Ok(true); }
+        if let Some((_, Some(space))) = homes.get(name) && !self.has_folder(engine, profile, space)? {
+            engine.db().execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = 'item' AND local = ?", [profile, hash])?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether this profile has the folder of a space.
@@ -1665,7 +1689,7 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
     Ok(())
 }
 
-pub const PROFILE_TABLES: [&str; 7] = ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
+pub const PROFILE_TABLES: [&str; 8] = ["app_retirement", "app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
     for table in PROFILE_TABLES {
