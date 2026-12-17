@@ -1,0 +1,380 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/catalog_recorder.h"
+
+#include "base/base64.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/memory/raw_ref.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/uuid.h"
+#include "components/sync/base/client_tag_hash.h"
+#include "components/sync/base/deletion_origin.h"
+#include "components/sync/model/client_tag_based_data_type_processor.h"
+#include "components/sync/model/metadata_batch.h"
+#include "components/sync/model/mutable_data_batch.h"
+#include "components/sync/model/sync_metadata_store.h"
+#include "components/sync/model/sync_metadata_store_change_list.h"
+#include "components/sync/protocol/entity_metadata.pb.h"
+#include "tangent/browser/sync/sync_connection.h"
+
+namespace tangent {
+namespace {
+constexpr char kState[] = "state";
+constexpr char kEntities[] = "entities";
+constexpr char kPending[] = "pending";
+std::unique_ptr<syncer::EntityData> Entity(const std::string& name,
+                                           const std::string& json) {
+  auto data = std::make_unique<syncer::EntityData>();
+  data->name = name;
+  auto* pref = data->specifics.mutable_preference();
+  pref->set_name(name);
+  pref->set_value(json);
+  return data;
+}
+
+template <typename Message>
+bool Decode(const base::Value* value, Message& message) {
+  std::string bytes;
+  return value && value->is_string() &&
+         base::Base64Decode(value->GetString(), &bytes) && !bytes.empty() &&
+         message.ParseFromString(bytes);
+}
+
+// All transfers in one processor call target one mutable catalog.
+class CatalogMetadata final : public syncer::SyncMetadataStore {
+ public:
+  explicit CatalogMetadata(base::DictValue& dict) : dict_(dict) {}
+  bool UpdateEntityMetadata(syncer::DataType,
+                            const std::string& key,
+                            const sync_pb::EntityMetadata& data) override {
+    dict_->EnsureDict(kEntities)->Set(
+        key, base::Base64Encode(data.SerializeAsString()));
+    return true;
+  }
+  bool ClearEntityMetadata(syncer::DataType, const std::string& key) override {
+    dict_->EnsureDict(kEntities)->Remove(key);
+    return true;
+  }
+  bool UpdateDataTypeState(syncer::DataType,
+                           const sync_pb::DataTypeState& state) override {
+    dict_->Set(kState, base::Base64Encode(state.SerializeAsString()));
+    return true;
+  }
+  bool ClearDataTypeState(syncer::DataType) override {
+    dict_->Remove(kState);
+    return true;
+  }
+
+ private:
+  const raw_ref<base::DictValue> dict_;
+};
+
+}  // namespace
+
+CatalogRecorder::CatalogRecorder(std::string prefix)
+    : DataTypeSyncBridge(
+          std::make_unique<syncer::ClientTagBasedDataTypeProcessor>(
+              syncer::PREFERENCES,
+              base::DoNothing())),
+      prefix_(std::move(prefix)) {}
+CatalogRecorder::~CatalogRecorder() = default;
+
+bool CatalogRecorder::ValidOrder(std::string_view order) {
+  return !order.empty() && order.back() != '0' &&
+         order.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+std::set<std::string> CatalogRecorder::Arrange(
+    Fields& dict,
+    const std::vector<std::string>& ids,
+    const std::string& moved) {
+  auto* orders = dict.EnsureDict("orders");
+  std::vector<std::pair<std::string, std::string>> input;
+  for (const auto& id : ids) {
+    auto* old = orders->FindString(id);
+    input.emplace_back(old && id != moved ? *old : "", id);
+  }
+  const auto result = ArrangeCatalog(input);
+  CHECK_EQ(result.size(), ids.size());
+  std::set<std::string> changed;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    auto* old = orders->FindString(ids[i]);
+    if (!old || *old != result[i]) {
+      orders->Set(ids[i], result[i]);
+      changed.insert(ids[i]);
+    }
+  }
+  if (orders->empty())
+    dict.Remove("orders");
+  return changed;
+}
+
+bool CatalogRecorder::ValidKey(const std::string& key) const {
+  return key.starts_with(prefix_) &&
+         base::Uuid::ParseLowercase(key.substr(prefix_.size())).is_valid();
+}
+
+void CatalogRecorder::Fail() {
+  if (!change_processor()->GetError())
+    change_processor()->ReportError(
+        {FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue});
+}
+
+const CatalogRecorder::Fields* CatalogRecorder::Pending() const {
+  return Metadata().FindDict(kPending);
+}
+
+bool CatalogRecorder::PendingDeletion(const std::string& id) const {
+  return Pending() && Pending()->FindBool(id) == false;
+}
+
+void CatalogRecorder::Load() {
+  auto batch = std::make_unique<syncer::MetadataBatch>();
+  const auto& dict = Metadata();
+  sync_pb::DataTypeState state;
+  bool valid = Decode(dict.Find(kState), state);
+  auto rows = Read();
+  const auto* pending = Pending();
+  if (dict.contains(kPending) && !pending)
+    valid = false;
+  if (pending) {
+    for (auto [id, value] : *pending) {
+      if (!ValidKey(prefix_ + id) ||
+          (!value.is_dict() && value.GetIfBool() != false))
+        valid = false;
+      rows.erase(id);
+    }
+  }
+  if (const auto* entities = dict.FindDict(kEntities)) {
+    for (auto [key, value] : *entities) {
+      auto data = std::make_unique<sync_pb::EntityMetadata>();
+      if (!ValidKey(key) || !Decode(&value, *data) ||
+          data->client_tag_hash() !=
+              syncer::ClientTagHash::FromUnhashed(syncer::PREFERENCES, key)
+                  .value() ||
+          data->sequence_number() < data->acked_sequence_number()) {
+        valid = false;
+        break;
+      }
+      const auto id = key.substr(prefix_.size());
+      const bool present = rows.erase(id) || (pending && pending->FindDict(id));
+      if (data->is_deleted() ? (present || data->sequence_number() ==
+                                               data->acked_sequence_number())
+                             : !present)
+        valid = false;
+      batch->AddMetadata(key, std::move(data));
+    }
+  }
+  if (pending) {
+    for (auto [id, value] : *pending) {
+      if (batch->GetAllMetadata().contains(prefix_ + id) != value.is_dict())
+        valid = false;
+    }
+  }
+  if (!valid || !rows.empty()) {
+    // Never turn loss of a row or damaged metadata into permission to delete.
+    if (dict.contains(kState) || dict.contains(kEntities) || pending) {
+      auto reset = dict.Clone();
+      reset.Remove(kState);
+      reset.Remove(kEntities);
+      reset.Remove(kPending);
+      if (!Save(std::move(reset)))
+        return Fail();
+    }
+    batch = std::make_unique<syncer::MetadataBatch>();
+  } else {
+    batch->SetDataTypeState(state);
+  }
+  change_processor()->ModelReadyToSync(std::move(batch));
+}
+
+void CatalogRecorder::Transfer(Fields& dict, Changes changes) {
+  CatalogMetadata metadata(dict);
+  syncer::SyncMetadataStoreChangeList store(
+      &metadata, syncer::PREFERENCES,
+      base::BindRepeating(&syncer::DataTypeLocalChangeProcessor::ReportError,
+                          change_processor()->GetWeakPtr()));
+  changes->TransferChangesTo(&store);
+}
+
+bool CatalogRecorder::Record(Fields& dict,
+                             const std::string& id,
+                             const Fields* fields) {
+  if (change_processor()->GetError())
+    return false;
+  auto* pending = dict.FindDict(kPending);
+  const bool already_removed = pending && pending->FindBool(id) == false;
+  if (pending && pending->Remove(id))
+    Cancel(id);
+  if (!change_processor()->IsTrackingMetadata() || (!fields && already_removed))
+    return true;
+  auto changes = CreateMetadataChangeList();
+  const auto key = prefix_ + id;
+  if (fields) {
+    auto json = base::WriteJson(*fields);
+    if (!json) {
+      Fail();
+      return false;
+    }
+    change_processor()->Put(key, Entity(key, *json), changes.get());
+  } else {
+    change_processor()->Delete(key, syncer::DeletionOrigin::Unspecified(),
+                               changes.get());
+  }
+  Transfer(dict, std::move(changes));
+  return !change_processor()->GetError();
+}
+
+void CatalogRecorder::Finish(const std::string& id) {
+  auto dict = Metadata().Clone();
+  if (auto* pending = dict.FindDict(kPending); pending && pending->Remove(id)) {
+    Cancel(id);
+    if (!Save(std::move(dict)))
+      Fail();
+  }
+}
+
+void CatalogRecorder::Schedule() {
+  if (!active_ || scheduled_)
+    return;
+  scheduled_ = true;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&CatalogRecorder::RunScheduled, weak_.GetWeakPtr()));
+}
+
+void CatalogRecorder::RunScheduled() {
+  scheduled_ = false;
+  if (active_)
+    Resume();
+}
+
+void CatalogRecorder::Resume() {
+  active_ = true;
+  if (!Pending() || change_processor()->GetError())
+    return;
+  auto requests = Pending()->Clone();
+  for (auto [id, value] : requests) {
+    if (!active_ || change_processor()->GetError())
+      return;
+    auto* current = Pending() ? Pending()->Find(id) : nullptr;
+    if (current && *current == value)
+      Apply(id, value.GetIfDict());
+  }
+}
+
+void CatalogRecorder::SignOut() {
+  active_ = false;
+  if (!Pending() || Pending()->empty())
+    return;
+  for (auto [id, value] : *Pending())
+    Cancel(id);
+  auto dict = Metadata().Clone();
+  dict.Remove(kPending);
+  if (!Save(std::move(dict)))
+    Fail();
+}
+
+CatalogRecorder::Error CatalogRecorder::MergeFullSyncData(
+    Changes changes,
+    syncer::EntityChangeList incoming) {
+  auto batch = GetAllDataForDebugging();
+  if (!batch) {
+    changes->DropAllChanges();
+    return change_processor()->GetError();
+  }
+  while (batch->HasNext()) {
+    auto [key, data] = batch->Next();
+    change_processor()->Put(key, std::move(data), changes.get());
+  }
+  return ApplyIncrementalSyncChanges(std::move(changes), std::move(incoming));
+}
+
+CatalogRecorder::Error CatalogRecorder::ApplyIncrementalSyncChanges(
+    Changes changes,
+    syncer::EntityChangeList incoming) {
+  auto dict = Metadata().Clone();
+  Transfer(dict, std::move(changes));
+  if (!dict.contains(kState)) {
+    if (Pending()) {
+      for (auto [id, value] : *Pending())
+        Cancel(id);
+    }
+    dict.Remove(kPending);
+  }
+  for (const auto& change : incoming) {
+    const auto& key = change->storage_key();
+    if (!ValidKey(key))
+      return syncer::ModelError(
+          FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue);
+    if (change_processor()->IsEntityUnsynced(key))
+      continue;
+    const auto id = key.substr(prefix_.size());
+    auto* pending = dict.EnsureDict(kPending);
+    if (change->type() == syncer::EntityChange::ACTION_DELETE) {
+      if (pending->FindBool(id) == false)
+        continue;
+      pending->Set(id, false);
+    } else {
+      auto fields = base::JSONReader::ReadDict(
+          change->data().specifics.preference().value(), base::JSON_PARSE_RFC);
+      if (!fields)
+        return syncer::ModelError(
+            FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue);
+      pending->Set(id, std::move(*fields));
+    }
+    Cancel(id);
+  }
+  if (!Save(std::move(dict)))
+    return syncer::ModelError(
+        FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue);
+  if (!incoming.empty())
+    Schedule();
+  return change_processor()->GetError();
+}
+
+std::unique_ptr<syncer::DataBatch> CatalogRecorder::GetDataForCommit(
+    StorageKeyList keys) {
+  auto batch = std::make_unique<syncer::MutableDataBatch>();
+  auto rows = Read();
+  for (const auto& key : keys) {
+    auto it = rows.find(key.substr(prefix_.size()));
+    auto json = it != rows.end() ? base::WriteJson(it->second) : std::nullopt;
+    if (!json) {
+      Fail();
+      return nullptr;
+    }
+    batch->Put(key, Entity(key, *json));
+  }
+  return batch;
+}
+
+std::unique_ptr<syncer::DataBatch> CatalogRecorder::GetAllDataForDebugging() {
+  StorageKeyList keys;
+  for (const auto& [id, fields] : Read())
+    keys.push_back(prefix_ + id);
+  return GetDataForCommit(std::move(keys));
+}
+
+std::string CatalogRecorder::GetStorageKey(
+    const syncer::EntityData& data) const {
+  return data.specifics.preference().name();
+}
+std::string CatalogRecorder::GetClientTag(
+    const syncer::EntityData& data) const {
+  return GetStorageKey(data);
+}
+bool CatalogRecorder::IsEntityDataValid(const syncer::EntityData& data) const {
+  return ValidKey(GetStorageKey(data)) &&
+         data.specifics.preference().has_value();
+}
+sync_pb::EntitySpecifics
+CatalogRecorder::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics&) const {
+  return {};
+}
+
+}  // namespace tangent
