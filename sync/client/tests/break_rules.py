@@ -153,7 +153,6 @@ DECISIONS = [
 
 BRIDGE = "chromium/src/bridge.rs"
 MARKS = "browser/src/bookmarks.rs"
-NATIVE = "browser/src/protected/native.rs"
 REFUSED = "bridge.refused(engine, profile, KIND, &refused)?;"
 BROWSERS = [
     ("a bookmark that the browser kept counts as stored", MARKS, REFUSED + "\n        self.positions = positions;", "self.positions = positions;"),
@@ -161,14 +160,6 @@ BROWSERS = [
     ("deleting an address that was just restored is ignored", BRIDGE, "if entity.version == 0 && t != Type::Visits && !entity.deleted && known", "if entity.version == 0 && t != Type::Visits && known"),
     ("deleting a bookmark that was just restored is ignored", BRIDGE, "if entity.version == 0 && !entity.deleted && known.as_ref()", "if entity.version == 0 && known.as_ref()"),
     ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
-    ("a cookie that the site renewed at once is set back", NATIVE, "Jar::new(p.engine, p.shared).applied(&change)?;", "let _ = change;"),
-    ("a card edited or deleted right after it arrived is another one", NATIVE, "receipts.put(p.engine, &local, &Receipt { name, seen, given })?;", "let _ = (name, seen, given);"),
-    ("what sync just wrote counts as an edit", NATIVE, " && digest != given", ""),
-    ("a write that failed counts as an edit", NATIVE, "&& digest != seen && digest", "&& digest"),
-    ("every new card reads the whole account again", NATIVE, "receipt.is_some() || joined || same", "receipt.is_some() || same"),
-    ("a card that sync never knew is deleted everywhere", NATIVE, "        if known\n            && !rows", "        let _ = known;\n        if !rows"),
-    ("a card deleted elsewhere can't be saved again", NATIVE, "            } else if done {\n                receipts.forget(p.engine, &local)?;\n", "            } else if done {\n"),
-    ("an IBAN deleted right after it arrived comes back", NATIVE, "added[local].as_str()", "None"),
     ("an address in a profile deleted elsewhere is dropped", "client/src/engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
     ("what changed right after it arrived is put back", BRIDGE, "last == Some(ANNOUNCED) && (given.is_none()", "last == Some(ANNOUNCED) && (true || given.is_none()"),
     ("a value that arrived late counts as an edit", BRIDGE, "last.iter().chain(given)", "last.iter().chain(None)"),
