@@ -32,12 +32,14 @@ SyncConnection::SyncConnection(
     std::unique_ptr<SyncChannel> channel,
     std::string device,
     Report report,
-    List list)
+    List list,
+    BookmarkFolders folders)
     : controller_(std::move(controller)),
       channel_(std::move(channel)),
       device_(std::move(device)),
       report_(std::move(report)),
-      list_(std::move(list)) {}
+      list_(std::move(list)),
+      folders_(std::move(folders)) {}
 
 SyncConnection::~SyncConnection() {
   Stop();
@@ -131,6 +133,9 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
     return;
   }
   switch (reply) {
+    case Reply::kFolders:
+      folders_.ensure.Run(number != 0, data);
+      return;
     case Reply::kList:
       if (!list_) {
         return Fail("Missing sync listing");
@@ -265,6 +270,12 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     return;
   }
   phase_ = Phase::kUpdating;
+  if (controller_->type() == syncer::BOOKMARKS) {
+    if (!folders_.read || !folders_.ensure) {
+      return Fail("Missing bookmark folder provider");
+    }
+    return Send(Request::kUpdates, 0, folders_.read.Run());
+  }
   Send(Request::kUpdates);
 }
 

@@ -36,7 +36,8 @@ class SyncChannel {
     kWaiting,
     kFatal,
     kList,
-    kListed
+    kListed,
+    kFolders
   };
   using Batch = std::vector<std::string>;
   using Receive = base::RepeatingCallback<void(Reply, int64_t, Batch)>;
@@ -62,11 +63,20 @@ class SyncConnection final : public syncer::CommitQueue {
   using Page = base::OnceCallback<void(int64_t, SyncChannel::Batch)>;
   using List = base::RepeatingCallback<void(int64_t, Page)>;
 
+  // Only bookmarks have device-local containers. Read their BookmarkSpecifics
+  // before asking for updates. A kFolders reply requests favorites and/or
+  // spaces by local ID and always precedes the ordinary updates reply.
+  struct BookmarkFolders {
+    base::RepeatingCallback<SyncChannel::Batch()> read;
+    base::RepeatingCallback<void(bool, const SyncChannel::Batch&)> ensure;
+  };
+
   SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,
                  std::unique_ptr<SyncChannel> channel,
                  std::string device,
                  Report report,
-                 List list = {});
+                 List list = {},
+                 BookmarkFolders folders = {});
   ~SyncConnection() override;
   void Start();
   void Stop();
@@ -107,6 +117,7 @@ class SyncConnection final : public syncer::CommitQueue {
   const std::string device_;
   Report report_;
   List list_;
+  BookmarkFolders folders_;
   Phase phase_ = Phase::kNew;
   std::unique_ptr<syncer::DataTypeActivationResponse> active_;
   Batch first_;
