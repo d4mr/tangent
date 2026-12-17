@@ -5,6 +5,7 @@ use tangent_sync_chromium::{Committed, cache_guid, types};
 
 const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 const ADDRESS: &str = "20000000-0000-4000-8000-000000000002";
+const CARD: &str = "card\n50000000-0000-4000-8000-000000000001";
 const OTHERS: &str = "20000000-0000-4000-8000-000000000003";
 const SPACE: &str = "30000000-0000-4000-8000-000000000001";
 
@@ -47,6 +48,7 @@ impl Store {
             Type::Addresses | Type::Bookmarks | Type::Visits => ADDRESS,
             Type::Preferences => "setting\nx-chromium.s0",
             Type::ProtectedPreferences => "permission\nx-chromium.file-system-write-guard\nhttps://a.example\n*",
+            Type::Payments => CARD,
             Type::VisitDeletions => unreachable!(),
         };
         let shared = bridge.shared(&engine, "profile", PROFILE).unwrap().unwrap();
@@ -55,6 +57,19 @@ impl Store {
         let mut store = Store { engine, bridge, net, other, profile: Profile::default(), shared, t, key, hash };
         store.give();
         store
+    }
+
+    /// Goes on with another store of this profile.
+    fn turn_to(&mut self, t: Type, name: &str) {
+        (self.t, self.key, self.hash) = (t, t.key(&self.shared, name), t.hash(&types::tag(t, name, &Message::default())));
+    }
+
+    /// Starts this store, with what the browser has in it already.
+    fn join(&mut self, at: i64) {
+        assert!(!self.start().unwrap());
+        self.part().start_over(at);
+        self.commit(at);
+        self.finish_joining(at);
     }
 
     fn part(&mut self) -> &mut Part {
@@ -1279,4 +1294,189 @@ fn what_this_version_cannot_use_waits_for_the_next() {
     s.edit(START + 2, Some(&json!(true)));
     s.commit(START + 2);
     assert_eq!(s.engine.get(&s.key).unwrap().unwrap().value, Some(json!(true)));
+}
+
+const NUMBER: &str = "4242424242424242";
+
+fn cards(s: &Store) -> Vec<Value> {
+    s.engine.list("card", &s.shared).unwrap().into_iter().filter_map(|c| c.value).collect()
+}
+
+/// What the browser has in the only card.
+fn card_here(s: &Store) -> Value {
+    let all: Vec<Value> = s.profile.parts[&Type::Payments].live().map(|(_, m)| serde_json::from_str(m.text(2).unwrap()).unwrap()).collect();
+    assert_eq!(all.len(), 1);
+    all[0].clone()
+}
+
+/// Each store joins when it's ready. The card gets its address either way, by the name that the account has for it, and the browser hears nothing
+/// of that.
+#[test]
+fn a_card_and_its_address_join_in_any_order() {
+    let orders = [[Type::Payments, Type::Addresses], [Type::Addresses, Type::Payments]];
+    for (order, name) in orders.into_iter().flat_map(|o| [(o, ADDRESS), (o, OTHERS)]) {
+        let mut s = Store::new(Type::Preferences);
+        if name == OTHERS {
+            s.turn_to(Type::Addresses, OTHERS);
+            s.arrive(START + 1, Some(json!({"name": "Ada"})));
+        }
+        let card = json!({"number": NUMBER, "address": ADDRESS});
+        for t in order {
+            s.turn_to(t, if t == Type::Payments { CARD } else { ADDRESS });
+            s.edit(START, Some(&if t == Type::Payments { card.clone() } else { json!({"name": "Ada"}) }));
+            s.join(START + 1);
+        }
+        assert_eq!(cards(&s), [json!({"number": NUMBER, "address": name})], "{order:?}");
+        s.turn_to(Type::Payments, CARD);
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+        s.give();
+        assert_eq!(card_here(&s), card);
+        // An edit that was made before that still counts.
+        s.edit(START + 1, Some(&json!({"number": NUMBER, "address": ADDRESS, "nickname": "Work"})));
+        s.commit(START + 2);
+        assert_eq!(cards(&s), [json!({"number": NUMBER, "address": name, "nickname": "Work"})]);
+        // A new one, when the address is known.
+        s.turn_to(Type::Payments, "card\n50000000-0000-4000-8000-000000000002");
+        s.edit(START + 3, Some(&json!({"number": "5555555555554444", "address": ADDRESS})));
+        s.commit(START + 3);
+        assert_eq!(s.engine.get(&s.key).unwrap().unwrap().value, Some(json!({"number": "5555555555554444", "address": name})));
+    }
+}
+
+/// A card that the account has already gets this device's address if it has none. Otherwise the account's counts, and neither makes a second card.
+#[test]
+fn a_billing_address_makes_no_other_card() {
+    for theirs in [None, Some(OTHERS)] {
+        for order in [[Type::Payments, Type::Addresses], [Type::Addresses, Type::Payments]] {
+            let mut s = Store::new(Type::Preferences);
+            s.turn_to(Type::Addresses, OTHERS);
+            s.arrive(START + 1, Some(json!({"name": "Grace"})));
+            s.turn_to(Type::Payments, "card\n40000000-0000-4000-8000-000000000001");
+            s.arrive(START + 1, Some(theirs.map_or_else(|| json!({"number": NUMBER}), |a| json!({"number": NUMBER, "address": a}))));
+            for t in order {
+                s.turn_to(t, if t == Type::Payments { CARD } else { ADDRESS });
+                s.edit(START, Some(&if t == Type::Payments { json!({"number": NUMBER, "address": ADDRESS}) } else { json!({"name": "Ada"}) }));
+                s.join(START + 2);
+            }
+            s.turn_to(Type::Payments, CARD);
+            s.give();
+            let wanted = json!({"number": NUMBER, "address": theirs.unwrap_or(ADDRESS)});
+            assert_eq!((cards(&s), card_here(&s)), (vec![wanted.clone()], wanted), "{theirs:?} {order:?}");
+            // This device's was only for a card without one. It doesn't come back when someone removes the account's.
+            s.turn_to(Type::Payments, "card\n40000000-0000-4000-8000-000000000001");
+            s.arrive(START + 9, Some(json!({"number": NUMBER})));
+            for t in [Type::Payments, Type::Addresses, Type::Payments] {
+                s.turn_to(t, if t == Type::Payments { CARD } else { ADDRESS });
+                s.give();
+            }
+            assert_eq!((cards(&s), card_here(&s)), (vec![json!({"number": NUMBER})], json!({"number": NUMBER})));
+        }
+    }
+}
+
+#[test]
+fn an_address_can_come_after_its_card() {
+    let mut s = Store::new(Type::Addresses);
+    s.turn_to(Type::Payments, CARD);
+    s.join(START);
+    // From another device.
+    s.arrive(START + 1, Some(json!({"number": NUMBER, "address": OTHERS})));
+    s.give();
+    assert_eq!(card_here(&s), json!({"number": NUMBER}));
+    s.edit(START + 2, Some(&json!({"number": NUMBER, "nickname": "Work"})));
+    s.commit(START + 2);
+    s.give();
+    assert_eq!(cards(&s), [json!({"number": NUMBER, "nickname": "Work", "address": OTHERS})], "nobody removed the address");
+    s.turn_to(Type::Addresses, OTHERS);
+    s.arrive(START + 3, Some(json!({"name": "Grace"})));
+    s.give();
+    s.turn_to(Type::Payments, CARD);
+    assert!(s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+    s.give();
+    assert_eq!(card_here(&s), json!({"number": NUMBER, "nickname": "Work", "address": OTHERS}));
+    // From here. Both are new, and the card is stored first.
+    let card = json!({"number": NUMBER, "nickname": "Work", "address": ADDRESS});
+    s.edit(START + 4, Some(&card));
+    s.commit(START + 4);
+    s.give();
+    assert_eq!(card_here(&s), card, "the browser keeps it meanwhile");
+    s.restart();
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.edit(START + 4, Some(&json!({"name": "Ada"})));
+    s.commit(START + 5);
+    s.give();
+    assert_eq!((cards(&s), card_here(&s)), (vec![card.clone()], card));
+    // Without an address, and then without the address itself.
+    s.turn_to(Type::Payments, CARD);
+    s.edit(START + 6, Some(&json!({"number": NUMBER, "address": OTHERS})));
+    s.commit(START + 6);
+    s.give();
+    s.turn_to(Type::Addresses, OTHERS);
+    s.arrive(START + 7, None);
+    s.give();
+    s.turn_to(Type::Payments, CARD);
+    s.give();
+    assert_eq!(card_here(&s), json!({"number": NUMBER}));
+    s.edit(START + 8, Some(&json!({"number": NUMBER, "address": ADDRESS})));
+    s.commit(START + 8);
+    s.edit(START + 9, Some(&json!({"number": NUMBER})));
+    s.commit(START + 9);
+    s.give();
+    assert_eq!((cards(&s), card_here(&s)), (vec![json!({"number": NUMBER})], json!({"number": NUMBER})));
+}
+
+/// Of two equal addresses Chromium deletes one. A card with that one gets the other.
+#[test]
+fn a_card_keeps_its_address_when_there_are_two() {
+    for (named, deleted) in [(ADDRESS, ADDRESS), (ADDRESS, OTHERS), (OTHERS, ADDRESS), (OTHERS, OTHERS)] {
+        let mut s = Store::new(Type::Addresses);
+        for (name, at) in [(ADDRESS, START + 1), (OTHERS, START + 2)] {
+            s.turn_to(Type::Addresses, name);
+            s.arrive(at, Some(json!({"name": "Ada"})));
+            s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap().entities.into_iter().for_each(|e| s.profile.give(Type::Addresses, e));
+        }
+        s.turn_to(Type::Payments, CARD);
+        s.join(START + 3);
+        s.arrive(START + 4, Some(json!({"number": NUMBER, "address": named})));
+        s.give();
+        s.turn_to(Type::Addresses, deleted);
+        s.edit(START + 5, None);
+        s.commit(START + 5);
+        s.give();
+        let left: Vec<String> = s.engine.list("address", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect();
+        assert_eq!(left, [OTHERS], "always the one with the lower name goes");
+        s.turn_to(Type::Payments, CARD);
+        s.give();
+        let here = if deleted == ADDRESS { OTHERS } else { ADDRESS };
+        assert_eq!((&cards(&s)[0]["address"], &card_here(&s)["address"]), (&json!(OTHERS), &json!(here)), "{named} {deleted}");
+    }
+}
+
+/// Of two equal addresses Chromium deletes the one with the lower ID. If that has the higher name in the account, they trade, and the other record
+/// goes. Then someone who hasn't heard of that edits it.
+#[test]
+fn an_address_whose_id_is_in_use_comes_back() {
+    let (low, high) = ("10000000-0000-4000-8000-000000000001", "90000000-0000-4000-8000-000000000001");
+    let mut s = Store::new(Type::Preferences);
+    s.turn_to(Type::Addresses, high);
+    s.arrive(START + 1, Some(json!({"name": "Ada"})));
+    s.turn_to(Type::Addresses, low);
+    s.edit(START, Some(&json!({"name": "Ada"})));
+    s.join(START + 2);
+    s.turn_to(Type::Addresses, ADDRESS);
+    s.arrive(START + 3, Some(json!({"name": "Ada"})));
+    s.give();
+    s.commit(START + 4);
+    s.give();
+    let names = |s: &Store| -> BTreeSet<(String, String)> { s.profile.parts[&s.t].live().map(|(_, m)| (field(m, 15), field(m, 21))).collect() };
+    assert_eq!(names(&s), [(ADDRESS.into(), "Ada".into())].into());
+    assert!(s.engine.get(&s.key).unwrap().unwrap().deleted);
+    s.arrive(START + 9, Some(json!({"name": "Grace"})));
+    s.give();
+    s.restart();
+    s.give();
+    assert_eq!(names(&s).into_iter().map(|n| n.1).collect::<BTreeSet<_>>(), ["Ada", "Grace"].map(String::from).into());
+    s.arrive(START + 10, None);
+    s.give();
+    assert_eq!(names(&s), [(ADDRESS.into(), "Ada".into())].into());
 }

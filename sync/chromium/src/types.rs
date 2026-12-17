@@ -29,12 +29,14 @@ pub enum Type {
     Preferences = 1,
     /// Those in `Secure Preferences`.
     ProtectedPreferences = 2,
+    /// Cards and IBANs.
+    Payments = 3,
 }
 
 impl Type {
-    pub const ALL: [Type; 9] = [
+    pub const ALL: [Type; 10] = [
         Type::Bookmarks, Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Visits, Type::VisitDeletions,
-        Type::Preferences, Type::ProtectedPreferences,
+        Type::Preferences, Type::ProtectedPreferences, Type::Payments,
     ];
 
     pub fn from_number(number: u32) -> Option<Type> {
@@ -43,7 +45,7 @@ impl Type {
 
     /// Whether the bridge for it is our own. Those all use Chromium's type for preferences, see own.rs.
     pub fn own(self) -> bool {
-        matches!(self, Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences)
+        matches!(self, Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments)
     }
 
     pub fn field(self) -> u32 {
@@ -55,6 +57,7 @@ impl Type {
         match self {
             Type::Preferences => "preferences",
             Type::ProtectedPreferences => "protected-preferences",
+            Type::Payments => "payments",
             _ => self.kinds()[0],
         }
     }
@@ -71,6 +74,7 @@ impl Type {
             Type::VisitDeletions => &["visits-deleted"],
             Type::Preferences => &["setting", "site-setting", "permission"],
             Type::ProtectedPreferences => &["setting", "permission"],
+            Type::Payments => &["card", "iban"],
         }
     }
 
@@ -119,7 +123,7 @@ impl Type {
             Type::Passwords => &PASSWORDS,
             Type::Forms => &FORMS,
             Type::Addresses => &ADDRESSES,
-            Type::ExtensionData | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => &NOTHING,
+            Type::ExtensionData | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => &NOTHING,
             Type::Visits => &VISITS,
         }
     }
@@ -244,7 +248,7 @@ pub fn read(t: Type, m: &Message) -> Value {
             }
         }
         Type::Bookmarks | Type::Addresses => {}
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => unreachable!("read above"),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => unreachable!("read above"),
     }
     value.insert(REST.into(), Value::Null);
     if !rest.is_empty() {
@@ -337,7 +341,7 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             }
         }
         Type::Bookmarks => {}
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => {
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => {
             let (name, value) = own::to_entry(name, &own::value(&t.key("", name).kind, value.clone()))?;
             m.set(1, name.as_str());
             m.set(2, value.to_string().as_str());
@@ -379,7 +383,7 @@ pub fn name(t: Type, m: &Message, device: &str) -> Option<String> {
         Type::ExtensionData => parts(&[1, 2]),
         // Always the same for one visit, because Chromium can report it several times.
         Type::Visits => Some(id_from(&["visit", device, &m.number(1)?.to_string()])),
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => entry(m).map(|(name, _)| name).filter(|n| t.kinds().contains(&t.key("", n).kind.as_str())),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => entry(m).map(|(name, _)| name).filter(|n| t.kinds().contains(&t.key("", n).kind.as_str())),
     }
 }
 
@@ -395,7 +399,7 @@ pub fn tag(t: Type, name: &str, m: &Message) -> String {
         Type::Forms => ["autofill_entry".into(), escape(part(0)), escape(part(1))].join("|"),
         Type::ExtensionData => format!("{}/{}", part(0), part(1)),
         Type::Visits => m.number(1).unwrap_or(0).to_string(),
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => own::entry_name(name).unwrap_or_default(),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => own::entry_name(name).unwrap_or_default(),
         Type::Bookmarks | Type::Addresses => name.into(),
     }
 }
@@ -418,6 +422,10 @@ pub fn to_ms(micros: i64) -> i64 {
 
 pub fn to_micros(ms: i64) -> Option<i64> {
     ms.checked_add(EPOCH)?.checked_mul(1000).filter(|t| *t > 0)
+}
+
+pub fn is_id(text: &str) -> bool {
+    text.len() == 36 && text.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
 }
 
 /// An ID that's always the same for the same parts.

@@ -150,25 +150,29 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
     }
 
     let mut others: HashMap<String, String> = HashMap::new();
-    for (key, value, _) in own.iter().filter(|o| !ids.contains(&o.0)) {
-        let fields: &[&str] = match key.kind.as_str() {
-            "card" => &["number"],
-            "iban" => &["iban"],
-            "search" => &["keyword", "url"],
-            "address" => &[],
-            _ => continue,
-        };
-        let matches = |c: &&Contents| {
-            let equal = if fields.is_empty() { c.value.as_ref().is_some_and(|v| shown(&key.kind, v) == shown(&key.kind, value)) } else { same(value, c, fields) };
-            c.key.kind == key.kind && c.key.profile == key.profile && !c.deleted && equal && !taken.contains(&c.key)
-        };
-        if let Some(c) = account.iter().find(matches) {
-            taken.insert(c.key.clone());
-            others.insert(key.name.clone(), c.key.name.clone());
-        } else if !fields.is_empty() {
-            let by: Vec<&str> = fields.iter().map(|f| text(value, f)).collect();
-            others.insert(key.name.clone(), fresh.id(key, &by));
-        } // Of two equal addresses one goes later (8).
+    // There can be two cards with one number. Those that are the same altogether find each other first, or joining again would make copies of them.
+    for altogether in [true, false] {
+        for (key, value, _) in own.iter().filter(|o| !ids.contains(&o.0)) {
+            let fields: &[&str] = match key.kind.as_str() {
+                "card" => &["number"],
+                "iban" => &["iban"],
+                "search" => &["keyword", "url"],
+                "address" => &[],
+                _ => continue,
+            };
+            if others.contains_key(&key.name) {
+                continue;
+            }
+            let is_same = |c: &Contents| if altogether { c.value.as_ref().is_some_and(|v| shown(&key.kind, v) == shown(&key.kind, value)) } else { same(value, c, fields) };
+            let free = |c: &Contents| c.key.kind == key.kind && c.key.profile == key.profile && !c.deleted && !taken.contains(&c.key);
+            if let Some(c) = account.iter().find(|c| (altogether || !fields.is_empty()) && free(c) && is_same(c)) {
+                taken.insert(c.key.clone());
+                others.insert(key.name.clone(), c.key.name.clone());
+            } else if !altogether && !fields.is_empty() {
+                let by: Vec<&str> = fields.iter().map(|f| text(value, f)).collect();
+                others.insert(key.name.clone(), fresh.id(key, &by));
+            } // Of two equal addresses one goes later (8).
+        }
     }
 
     for (key, value, _) in &mut own {
@@ -218,6 +222,7 @@ pub fn shown(kind: &str, value: &Value) -> Value {
             "added" | "favicon" | "order" => true,
             "realm" | "url" | "user" | "user_field" | "password_field" => kind == "password",
             "device" => kind == "extension",
+            "address" => kind == "card",
             _ => name.starts_with("x-"),
         };
         fields.retain(|name, v| !ignored(name) && !matches!(v, Value::Null | Value::Bool(false)) && v != "");
@@ -229,7 +234,7 @@ pub fn shown(kind: &str, value: &Value) -> Value {
 /// there's only ever one copy of it (5.5).
 pub fn copy(mut mine: Contents, master: &Master) -> Contents {
     let password = mine.key.kind == "password";
-    let fields: &[&str] = if password { &["password", "note"] } else { &["number", "holder", "month", "year", "nickname", "address"] };
+    let fields: &[&str] = if password { &["password", "note"] } else { &["number", "holder", "month", "year", "nickname"] };
     let value = mine.value.clone().unwrap_or_default();
     let texts = fields.iter().map(|f| match &value[f] {
         Value::Null => String::new(),
@@ -424,6 +429,16 @@ mod tests {
         assert_eq!(copied.value.unwrap()["user"], copied.key.part(2));
     }
 
+    /// Such as a card that was saved twice. Each finds the one that says the same, whatever the order is.
+    #[test]
+    fn two_with_the_same_number_find_their_own() {
+        let card = |name: &str, nickname: &str| (Key::new("card", "p", name), json!({"number": "4242", "nickname": nickname}), 0);
+        let account: Vec<Contents> = [card("1", "a"), card("2", "b"), card("3", "c")].into_iter().map(|(k, v, t)| Contents::new(k, t, v)).collect();
+        let names = |own: Vec<Own>| -> Vec<String> { rename(own, &account, &Master::from_bytes(1, [7; 32])).into_iter().map(|o| o.0.name).collect() };
+        assert_eq!(names(vec![card("x", "c"), card("y", "b"), card("z", "a")]), ["3", "2", "1"]);
+        assert_eq!(names(vec![card("x", "new"), card("y", "b"), card("z", "a")]), ["3", "2", "1"], "the one that was changed gets what's left");
+    }
+
     #[test]
     fn only_what_a_person_would_recognise_counts() {
         for (kind, a, b, same) in [
@@ -432,6 +447,8 @@ mod tests {
             ("password", json!({"password": "x"}), json!({"password": "y"}), false),
             ("address", json!({"name": "Ada", "email": null}), json!({"name": "Ada", "x-a": 1}), true),
             ("search", json!({"url": "https://a.example/"}), json!({"url": "https://b.example/"}), false),
+            ("card", json!({"number": "4242", "address": "a"}), json!({"number": "4242"}), true),
+            ("card", json!({"number": "4242", "year": 2030}), json!({"number": "4242"}), false),
             ("extension", json!({"device": "a", "enabled": true}), json!({"device": "b", "enabled": true}), true),
             ("extension", json!({"enabled": false}), json!({"enabled": true}), false),
             ("setting", json!({"order": 1}), json!({"order": 2}), false),

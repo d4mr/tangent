@@ -312,6 +312,39 @@ impl Profile {
         }
     }
 
+    /// Few numbers, so that devices which join have some in common.
+    fn edit_card(&mut self, dice: &mut Dice, text: &str) {
+        let addresses: Vec<String> = self.parts.get(&Type::Addresses).into_iter().flat_map(|p| p.live()).map(|(_, m)| field(m, 15)).collect();
+        let part = self.parts.entry(Type::Payments).or_default();
+        let some = part.live().nth(dice.roll(3)).map(|(h, m)| (h.clone(), m.clone()));
+        let Some((hash, mut m)) = some.filter(|_| dice.chance(70.0)) else {
+            let (name, mut m) = (format!("card\n{}", new_id()), Message::default());
+            let mut card = json!({"number": format!("424242424242000{}", dice.roll(3)), "nickname": text});
+            if !addresses.is_empty() {
+                card["address"] = json!(addresses[dice.roll(addresses.len())]);
+            }
+            m.add(1, name.as_str());
+            m.add(2, card.to_string().as_str());
+            return part.put(Type::Payments.hash(&name), m);
+        };
+        let mut card: Value = serde_json::from_str(&field(&m, 2)).unwrap();
+        match dice.roll(5) {
+            0 => return part.delete(Type::Payments, &hash),
+            1 => drop(card.as_object_mut().unwrap().remove("address")),
+            2 | 3 if !addresses.is_empty() => card["address"] = json!(addresses[dice.roll(addresses.len())]),
+            _ => card["nickname"] = json!(text),
+        }
+        m.set(2, card.to_string().as_str());
+        part.put(hash, m);
+    }
+
+    fn card(&self, m: &Message) -> Value {
+        let mut card: Value = serde_json::from_str(&field(m, 2)).unwrap();
+        let address = card["address"].as_str().and_then(|id| self.parts.get(&Type::Addresses)?.live().find(|(_, m)| field(m, 15) == id));
+        card["address"] = json!(address.map(|(_, m)| field(m, 21)));
+        card
+    }
+
     fn unsent(&self, id: &str) -> bool {
         self.parts[&Type::Bookmarks].entries.get(&Type::Bookmarks.hash(id)).is_some_and(|e| e.changes > e.sent)
     }
@@ -498,7 +531,7 @@ impl Browser {
         let what = match file {
             0 => { empty(&[Type::Bookmarks]); "bookmarks" }
             1 => { empty(&[Type::Passwords]); "passwords" }
-            2 => { empty(&[Type::Forms, Type::Addresses]); profile.engines.clear(); "forms, addresses and search engines" }
+            2 => { empty(&[Type::Forms, Type::Addresses, Type::Payments]); profile.engines.clear(); "forms, addresses, cards and search engines" }
             3 => { empty(&[Type::ExtensionData]); "extension data" }
             4 => { empty(&[[Type::Preferences, Type::ProtectedPreferences][dice.roll(2)]]); "settings" }
             5 => {
@@ -652,6 +685,7 @@ impl Browser {
                     Type::Addresses => Some(10),
                     Type::ExtensionData => Some(11),
                     Type::Preferences | Type::ProtectedPreferences => Some(15),
+                    Type::Payments => Some(20),
                     Type::Visits | Type::VisitDeletions => None,
                 };
                 if crashes > 0.0 && !updates.entities.is_empty() && action.is_some() && window.chance(40.0) {
@@ -869,6 +903,10 @@ impl Browser {
                 m.add(21, format!("n{}", dice.roll(3)).as_str());
                 m.add(22, *n as i64);
                 part.put(Type::Addresses.hash(&id), m);
+                let mut more = Dice(now as u64 ^ *n);
+                if more.chance(60.0) {
+                    profile.edit_card(&mut more, &text);
+                }
             }
             11 => {
                 let key = format!("k{}", dice.roll(2));
@@ -968,6 +1006,7 @@ impl Browser {
                     }
                 }
             }
+            20 => profile.edit_card(dice, &text),
             _ => match dice.roll(4) {
                 0 | 1 if folders.len() < 4 => {
                     self.new_profile(&format!("P{}", dice.roll(3)));
@@ -1024,7 +1063,7 @@ impl Browser {
                     "id": shared("profile", id), "title": title, "bar": list(p, BAR), "other": list(p, OTHER), "favorites": folder(p, "tangent.favorites", None),
                     "passwords": set(Type::Passwords, &|m| json!([field(m, 6), field(m, 8)])),
                     "forms": set(Type::Forms, &|m| json!([field(m, 2), m.numbers(3).iter().max()])),
-                    "addresses": set(Type::Addresses, &|m| json!(field(m, 21))),
+                    "addresses": set(Type::Addresses, &|m| json!(field(m, 21))), "cards": set(Type::Payments, &|m| p.card(m)),
                     "data": set(Type::ExtensionData, &|m| json!([field(m, 2), field(m, 3)])),
                     "visits": set(Type::Visits, &|m| json!([m.messages(3)[0].text(2), to_ms(m.number(1).unwrap())])),
                     "settings": settings, "engines": p.engines.values().map(Value::to_string).collect::<BTreeSet<_>>(),
@@ -1036,7 +1075,7 @@ impl Browser {
 }
 
 fn choice() -> Choice {
-    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search"];
+    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search", "card", "iban"];
     Choice { kinds: kinds.map(String::from).into(), ..Default::default() }
 }
 

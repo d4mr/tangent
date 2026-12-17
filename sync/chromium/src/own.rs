@@ -5,15 +5,16 @@
 //! - `site-setting`, the setting and the host
 //! - `permission`, Chromium's name for it, and both patterns as Chromium writes them
 //! - `visits-deleted` and a random ID
+//! - `card` or `iban` and its ID. Which address goes with a card is an ID too, see bridge.rs
 //!
 //! The browser says what it has and takes what it's given. What both mean in the account is decided here.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tangent_sync::Key;
 use tangent_sync::record::whole;
 use url::Url;
 
-use crate::settings;
+use crate::{settings, types::is_id};
 
 /// Names in the Permissions standard. Everything else that a site can be allowed gets `x-chromium.` in front of it.
 const PERMISSIONS: &[(&str, &str)] = &[
@@ -65,6 +66,7 @@ pub fn to_record(name: &str, value: &Value) -> Option<(String, Value)> {
             (format!("{}\n{}\n{}", permission(what), to_site(site), to_site(within)), json!({"state": state}))
         }
         "visits-deleted" => (rest.to_string(), deletion(value)?),
+        "card" | "iban" => (rest.to_string(), payment(kind, rest, value)?),
         _ => return None,
     };
     Some((format!("{kind}\n{rest}"), value))
@@ -82,6 +84,11 @@ pub fn to_entry(name: &str, value: &Value) -> Option<(String, Value)> {
             json!({"state": state.strip_prefix(OTHER).unwrap_or(state)})
         }
         "visits-deleted" => deletion(value)?,
+        "card" | "iban" => {
+            let mut value = payment(kind, rest, value)?;
+            value.as_object_mut()?.retain(|_, v| !v.is_null());
+            value
+        }
         _ => return None,
     };
     Some((entry_name(name)?, value))
@@ -166,6 +173,29 @@ fn deletion(value: &Value) -> Option<Value> {
     }
 }
 
+/// Only what's listed here leaves the browser, so never a security code. What's missing is `null`.
+fn payment(kind: &str, name: &str, value: &Value) -> Option<Value> {
+    let fields: &[&str] = if kind == "card" { &["number", "holder", "month", "year", "nickname", "address"] } else { &["iban", "nickname"] };
+    let value = value.as_object().filter(|_| is_id(name))?;
+    let mut all = Map::new();
+    for field in fields {
+        let said = value.get(*field).filter(|v| !v.is_null() && *v != "");
+        let fits = said.is_none_or(|v| match *field {
+            "number" => v.as_str().is_some_and(|n| (12..=19).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())),
+            "iban" => v.as_str().is_some_and(|n| (15..=34).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())),
+            "month" => v.as_u64().is_some_and(|m| (1..=12).contains(&m)),
+            "year" => v.as_u64().is_some_and(|y| (1000..=9999).contains(&y)),
+            "address" => v.as_str().is_some_and(is_id),
+            _ => v.is_string(),
+        });
+        if !fits {
+            return None;
+        }
+        all.insert((*field).into(), said.cloned().unwrap_or_default());
+    }
+    (!all[fields[0]].is_null()).then_some(Value::Object(all))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +255,33 @@ mod tests {
             ("word\ntangent", json!(true)), ("setting", json!(true)),
         ] {
             assert_eq!(to_entry(name, &value), None, "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn cards_and_ibans() {
+        let name = |kind: &str| format!("{kind}\n20000000-0000-4000-8000-000000000002");
+        let address = "20000000-0000-4000-8000-000000000003";
+        let card = json!({"number": "4242424242424242", "holder": "Ada", "month": 1, "year": 2030, "nickname": "Work", "address": address});
+        assert_eq!(to_record(&name("card"), &card), Some((name("card"), card.clone())));
+        assert_eq!(to_entry(&name("card"), &card), Some((name("card"), card)));
+        // What's gone is said, so that an edit removes it. The browser is given only what there is.
+        let (here, record) = (json!({"iban": "GB82WEST12345698765432"}), json!({"iban": "GB82WEST12345698765432", "nickname": null}));
+        assert_eq!(to_record(&name("iban"), &here), Some((name("iban"), record.clone())));
+        assert_eq!(to_entry(&name("iban"), &record), Some((name("iban"), here)));
+        let empty = json!({"number": "424242424242", "holder": "", "x-color": "red", "cvc": "123"});
+        assert_eq!(to_entry(&name("card"), &empty).unwrap().1, json!({"number": "424242424242"}));
+        assert!(to_record(&name("card"), &empty).unwrap().1.get("cvc").is_none());
+        for (name, value) in [
+            (name("card"), json!({})), (name("card"), json!("4242424242424242")), (name("card"), json!({"number": 4_242_424_242_424_242_u64})),
+            (name("card"), json!({"number": "4242 4242 4242 4242"})), (name("card"), json!({"number": "42424242424"})),
+            (name("card"), json!({"number": "4242424242424242", "month": 13})), (name("card"), json!({"number": "4242424242424242", "year": 30})),
+            (name("card"), json!({"number": "4242424242424242", "month": "1"})), (name("card"), json!({"number": "4242424242424242", "address": "home"})),
+            (name("card"), json!({"number": "4242424242424242", "holder": 5})), (name("iban"), json!({"iban": "gb82west12345698765432"})),
+            (name("iban"), json!({"iban": "GB82"})), ("card\nmine".into(), json!({"number": "4242424242424242"})),
+        ] {
+            assert_eq!(to_record(&name, &value), None, "{name} {value}");
+            assert_eq!(to_entry(&name, &value), None, "{name} {value}");
         }
     }
 

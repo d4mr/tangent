@@ -99,7 +99,9 @@ impl Worker {
                 }
             }
             Event::StepSucceeded if self.owed => self.owed = false,
-            Event::Arrived if !self.owed => match self.arrived(engine) {
+            // Addresses have a connection of their own, and what comes there can change a card.
+            Event::WorkFinished if self.kind != Type::Payments => return,
+            Event::Arrived | Event::WorkFinished if !self.owed => match self.arrived(engine) {
                 Ok(false) => return,
                 Ok(true) => {}
                 Err(error) => return self.send(Reply::Fatal, 0, vec![format!("{error:?}").into_bytes()]),

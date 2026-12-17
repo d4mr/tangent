@@ -174,7 +174,7 @@ impl Bridge {
                digest BLOB,            -- for the parts of the browser without sync code of their own: the whole value
                number INTEGER NOT NULL,
                called TEXT NOT NULL,   -- the ID in the browser, where `local` is only a hash of it
-               tab TEXT,
+               tab TEXT,               -- of an item. Or a card's address in the browser, as long as its record has none
                PRIMARY KEY(profile, part, local)) WITHOUT ROWID;
              -- What an entry was in each version that the browser's next change of it can name.
              CREATE TABLE IF NOT EXISTS app_bases(
@@ -196,7 +196,7 @@ impl Bridge {
             bridge.give_passed(engine)?;
             for profile in bridge.all(engine, "", "profile", false)? {
                 // There may be some that the version before couldn't use.
-                for kind in Type::Preferences.kinds() {
+                for kind in [Type::Preferences, Type::Payments].iter().flat_map(|t| t.kinds()) {
                     engine.arrive_again(kind, &profile.name)?;
                 }
             }
@@ -270,13 +270,15 @@ impl Bridge {
                 } else {
                     for (hash, (m, version)) in entities {
                         let Some(name) = types::name(*t, m, &self.device) else { continue };
-                        let value = without_nulls(types::read(*t, m));
+                        let mut value = without_nulls(types::read(*t, m));
                         let digest = types::marks(engine, &types::core(*t, &value));
+                        let address = value["address"].as_str().filter(|_| *t == Type::Payments).map(String::from);
+                        self.name_address(engine, of, *t, &mut value)?;
                         let time = value["used"].as_i64().unwrap_or(now);
                         let key = t.key(&shared, &name);
                         let value = t.unwrap(value, &key);
                         own.push((key, value, time));
-                        mine.push(Mine { profile: of.clone(), store: Some(*t), part: part.clone(), local: hash.clone(), called: name, tab: None, digest, version: *version });
+                        mine.push(Mine { profile: of.clone(), store: Some(*t), part: part.clone(), local: hash.clone(), called: name, tab: address, digest, version: *version });
                     }
                 }
             }
@@ -542,8 +544,15 @@ impl Bridge {
         let mut time = replaces.unwrap_or(0);
         if entity.deleted {
             let Some(mut known) = known else { return Ok(()) };
-            if t == Type::Addresses && let Some(twin) = self.swap_twin(engine, profile, shared, &known)? {
-                (known.name, replaces) = (twin.key.name, Some(twin.time));
+            if t == Type::Addresses && let Some((twin, stays)) = self.twin(engine, profile, shared, &known)? {
+                if twin.key.name != known.name {
+                    (known.name, replaces) = (twin.key.name, Some(twin.time));
+                }
+                for card in engine.list("card", shared)? {
+                    if card.value.as_ref().is_some_and(|v| v["address"] == *known.name) {
+                        self.set_address(engine, profile, &card, &stays)?;
+                    }
+                }
             }
             let key = t.key(shared, &known.name);
             if entity.version == 0 {
@@ -577,6 +586,13 @@ impl Bridge {
         let key = t.key(shared, &name);
         let old = engine.get(&key)?;
         let mut edit = types::changed(engine, &before, &types::core(t, &value), &value);
+        let mut record = value.clone();
+        let mut address = self.name_address(engine, profile, t, &mut record)?;
+        if t == Type::Payments && edit.get("address").is_some() {
+            edit["address"] = record["address"].clone();
+        } else {
+            address = address.filter(|a| known.as_ref().is_some_and(|k| k.tab.as_ref() == Some(a))); // it still waits
+        }
         if t == Type::Forms && entity.version != 0 && let Some(old) = old.as_ref().filter(|c| !c.deleted) && !only_news(engine, old, &value, &mut edit, now)? {
             replaces = Some(old.time); // the last use is no later than the account's, so it can't say when this was
         }
@@ -585,12 +601,13 @@ impl Bridge {
         let theirs = t == Type::Visits && device != self.device && old.is_some(); // only that device knows more about it
         if !theirs && edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
-            let fields = if old.is_some() { edit } else { value.clone() };
+            let fields = if old.is_some() { edit } else { record };
             let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
             let Some(saved) = self.save(engine, profile, t, &entity, &key, fields, (&before, replaces), (number, edited, now))? else { return Ok(()) };
             time = saved;
         }
-        let stored = engine.get(&key)?.and_then(|c| c.value).map_or(json!({}), |v| t.wrap(v, &key));
+        let mut stored = engine.get(&key)?.and_then(|c| c.value).map_or(json!({}), |v| t.wrap(v, &key));
+        self.local_address(engine, profile, t, &mut stored, &mut address)?;
         let mut shown = over(&stored, &value);
         if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {
             shown["used"] = stored["used"].clone(); // Chromium would keep its own
@@ -603,21 +620,27 @@ impl Bridge {
         if entity.version != 0 && t != Type::Visits {
             remember(engine.db(), profile, part, &entity.hash, number, &marks, time)?;
         }
-        self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, None)
+        self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, address.as_deref())
     }
 
     /// An address was deleted here, and another one here says the same. Chromium does that by itself when both meet, and picks one by what they're
     /// called in this browser. Another browser may pick the other one, and then both would be gone. So the record with the lower name is the
-    /// one that goes (protocol 8). If that's the other one, they trade records here. Returns what to delete instead.
-    fn swap_twin(&self, engine: &Engine, profile: &str, shared: &str, known: &Known) -> Result<Option<Contents>, Error> {
+    /// one that goes (protocol 8). If that's the other one, they trade records here. Returns the one to delete, and the name of the one that stays.
+    fn twin(&self, engine: &Engine, profile: &str, shared: &str, known: &Known) -> Result<Option<(Contents, String)>, Error> {
         let part = Type::Addresses.part();
         let live = |name: &str| Ok::<_, Error>(engine.get(&Key::new(part, shared, name))?.and_then(|c| Some((c.value.clone()?, c))));
         let Some((value, record)) = live(&known.name)? else { return Ok(None) };
-        for twin in self.all(engine, profile, part, false)?.into_iter().filter(|k| k.name < known.name) {
+        let mut others = self.all(engine, profile, part, false)?;
+        others.retain(|k| k.name != known.name);
+        others.sort_by(|a, b| a.name.cmp(&b.name));
+        for twin in others {
             let Some((other, lower)) = live(&twin.name)? else { continue };
             let digest = types::marks(engine, &types::core(Type::Addresses, &other));
             if seen(part, &other) != seen(part, &value) || twin.digest.as_ref() != Some(&digest) {
                 continue;
+            }
+            if twin.name > known.name {
+                return Ok(Some((record, twin.name)));
             }
             let tx = engine.db().unchecked_transaction()?;
             let rename = |local: &str, name: &str| tx.execute("UPDATE app_shown SET name = ? WHERE profile = ? AND part = ? AND local = ?", [name, profile, part, local]);
@@ -626,9 +649,85 @@ impl Bridge {
             // What's changed there next replaces that record now.
             tx.execute("UPDATE app_bases SET time = ? WHERE profile = ? AND part = ? AND local = ? AND digest = ?", params![record.time, profile, part, twin.local, digest])?;
             tx.commit()?;
-            return Ok(Some(lower));
+            return Ok(Some((lower, known.name.clone())));
         }
         Ok(None)
+    }
+
+    // A card names its billing address, which the browser calls something else. Both are stored and joined on their own, so either can come first.
+    // No card waits for its address. That may never come, if a policy or the person has turned addresses off.
+
+    /// Puts the account's name for a card's address in place of the browser's. If there's none yet, the card goes without, and this returns the
+    /// browser's.
+    fn name_address(&self, engine: &Engine, profile: &str, t: Type, card: &mut Value) -> Result<Option<String>, Error> {
+        let Some(local) = card["address"].as_str().filter(|_| t == Type::Payments).map(String::from) else { return Ok(None) };
+        let known = self.known(engine, profile, Type::Addresses.part(), &Type::Addresses.hash(&local))?;
+        if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {
+            card["address"] = json!(known.name);
+            return Ok(None);
+        }
+        if let Value::Object(fields) = card {
+            fields.remove("address");
+        }
+        Ok(Some(local))
+    }
+
+    /// The opposite, for a record. `waits` is the browser's address that the record should get. Once it has one, that counts.
+    fn local_address(&self, engine: &Engine, profile: &str, t: Type, card: &mut Value, waits: &mut Option<String>) -> Result<(), Error> {
+        let Value::Object(fields) = card else { return Ok(()) };
+        if t != Type::Payments {
+            return Ok(());
+        }
+        let local = if let Some(name) = fields.get("address").and_then(Value::as_str) {
+            *waits = None;
+            self.by_name(engine, profile, Type::Addresses.part(), name)?.filter(|k| k.digest.as_deref() != Some(GONE)).map(|k| k.called)
+        } else {
+            waits.clone()
+        };
+        match local {
+            Some(local) => fields.insert("address".into(), json!(local)),
+            None => fields.remove("address"),
+        };
+        Ok(())
+    }
+
+    /// Some addresses may be new, gone or have a name now. Cards that waited for one get it, and what looks different in the browser is given again.
+    fn match_cards(&self, engine: &mut Engine, profile: &str, shared: &str) -> Result<(), Error> {
+        let t = Type::Payments;
+        for card in self.all(engine, profile, t.part(), false)?.into_iter().filter(|k| k.digest.as_deref() != Some(GONE)) {
+            let key = t.key(shared, &card.name);
+            let Some(mut record) = engine.get(&key)?.filter(|c| !c.deleted) else { continue };
+            if let Some(local) = card.tab.as_ref().filter(|_| record.value.as_ref().is_some_and(|v| v["address"].is_null())) {
+                let mut named = json!({"address": local});
+                if self.name_address(engine, profile, t, &mut named)?.is_none() && let Some(name) = named["address"].as_str() {
+                    self.set_address(engine, profile, &record, name)?;
+                    record = engine.get(&key)?.unwrap_or(record);
+                }
+            }
+            let (mut value, mut waits) = (record.value.unwrap_or_default(), card.tab.clone());
+            self.local_address(engine, profile, t, &mut value, &mut waits)?;
+            if waits != card.tab {
+                engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, t.part(), &card.local])?;
+            }
+            if card.digest.is_some_and(|d| d != types::marks(engine, &types::core(t, &value))) {
+                engine.arrive_again_one(&key)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Nobody decides this now. So it's no later than the last edit of the card, and an edit that isn't here yet still counts.
+    fn set_address(&self, engine: &mut Engine, profile: &str, card: &Contents, name: &str) -> Result<(), Error> {
+        let time = match engine.recorded(card.key.clone(), Some(json!({"address": name})), Some(card.time), 0, card.time) {
+            Err(Error::TooLarge) => return Ok(()), // it goes without
+            time => time?,
+        };
+        engine.db().execute(
+            "UPDATE app_bases SET time = ?1 WHERE profile = ?2 AND part = ?3 AND time = ?4 AND
+             local = (SELECT local FROM app_shown WHERE profile = ?2 AND part = ?3 AND name = ?5)",
+            params![time, profile, Type::Payments.part(), card.time, Type::Payments.name(&card.key)],
+        )?;
+        Ok(())
     }
 
     /// Returns the time of the edit. `None`: a record can't hold it. Then it stays as it is in the browser, the account keeps what it has, and the
@@ -677,7 +776,14 @@ impl Bridge {
             }
             updates
         } else {
-            self.update_others(engine, profile, &shared, t)?
+            if t == Type::Payments {
+                self.match_cards(engine, profile, &shared)?;
+            }
+            let updates = self.update_others(engine, profile, &shared, t)?;
+            if t == Type::Addresses {
+                self.match_cards(engine, profile, &shared)?;
+            }
+            updates
         };
         if updates.number.is_some() {
             self.replaced.insert(place, std::mem::take(&mut updates.replaced));
@@ -695,7 +801,7 @@ impl Bridge {
     pub fn has_arrived(&self, engine: &Engine, profile: &str, t: Type) -> Result<bool, Error> {
         let Some(shared) = self.shared(engine, "profile", profile)? else { return Ok(false) };
         let of = if t == Type::Bookmarks { "" } else { &shared };
-        if matches!(t, Type::Preferences | Type::ProtectedPreferences) {
+        if t.kinds().len() > 1 {
             return Ok(engine.arrived(t.kinds(), of)?.iter().any(|c| t.holds(&c.key)));
         }
         engine.has_arrived_for(t.part(), of)
@@ -748,13 +854,21 @@ impl Bridge {
                 // It was lost in a crash. Chromium only takes visits from other devices.
                 value["device"] = json!(self.before());
             }
+            let mut address = known.as_ref().and_then(|k| k.tab.clone());
+            self.local_address(engine, profile, t, &mut value, &mut address)?;
             let digest = types::marks(engine, &types::core(t, &value));
             if known.as_ref().is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
                 continue;
             }
-            let called = known.as_ref().map_or(name.as_str(), |k| &k.called);
-            let Some(mut contents) = types::write(t, called, &value) else { continue };
-            let mut hash = t.hash(&types::tag(t, called, &contents));
+            let mut called = known.as_ref().map_or_else(|| name.clone(), |k| k.called.clone());
+            // Two addresses can have traded records, and then someone brings back the one that went. Its ID is in use here, but any other will do.
+            let in_use = |k: Known| k.name != name && k.digest.as_deref() != Some(GONE);
+            if matches!(t, Type::Addresses | Type::Payments) && known.is_none() && self.known(engine, profile, part, &t.hash(&name))?.is_some_and(in_use) {
+                let key = t.key(shared, &name);
+                called = t.name(&Key { name: types::id_from(&[&key.name, "another"]), ..key });
+            }
+            let Some(mut contents) = types::write(t, &called, &value) else { continue };
+            let mut hash = t.hash(&types::tag(t, &called, &contents));
             if t == Type::Visits {
                 // Another device can have one at the same microsecond. Then this one goes next to it, in the same millisecond.
                 let at = contents.number(1).unwrap_or(0);
@@ -770,7 +884,7 @@ impl Bridge {
                         break;
                     }
                     contents.set(1, at - at % 1000 + (at + i) % 1000);
-                    hash = t.hash(&types::tag(t, called, &contents));
+                    hash = t.hash(&types::tag(t, &called, &contents));
                 }
             }
             let hash = known.as_ref().map_or(hash, |k| k.local.clone());
@@ -782,7 +896,7 @@ impl Bridge {
             if t != Type::Visits && t != Type::VisitDeletions {
                 remember(engine.db(), profile, part, &hash, number, &digest, time)?;
             }
-            self.show(engine, profile, part, &hash, &name, Some(&digest), number, called, None)?;
+            self.show(engine, profile, part, &hash, &name, Some(&digest), number, &called, address.as_deref())?;
             replaced.insert(hash.clone(), here);
             entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
         }
@@ -1067,7 +1181,7 @@ impl Bridge {
                 }
                 let tab = row.and_then(|k| k.tab.clone());
                 let item = Item { id: id.into(), parent: parent.clone(), position, value: value.clone(), tab };
-                let Some(contents) = items::write(&item).filter(|_| is_id(id)) else { continue };
+                let Some(contents) = items::write(&item).filter(|_| types::is_id(id)) else { continue };
                 let hash = Type::Bookmarks.hash(id);
                 remember(engine.db(), profile, part, &hash, number, &digest, record.time)?;
                 self.show(engine, profile, part, &hash, name, Some(&digest), number, id, item.tab.as_deref())?;
@@ -1417,7 +1531,7 @@ impl Bridge {
         match part {
             "tabs" => format!("{}\n{local}", self.device),
             // The same each time, in case this is interrupted.
-            "card" | "iban" | "search" if !is_id(local) => types::id_from(&[&self.device, part, local]),
+            "card" | "iban" | "search" if !types::is_id(local) => types::id_from(&[&self.device, part, local]),
             _ => local.into(),
         }
     }
@@ -1530,10 +1644,6 @@ fn ordered(part: &str) -> bool {
 /// The browser's value is all there is, instead of some fields of it.
 fn whole(part: &str) -> bool {
     tangent_sync::record::whole(kind(part))
-}
-
-fn is_id(text: &str) -> bool {
-    text.len() == 36 && text.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
 }
 
 fn arrangement(engine: &Engine) -> Result<Shown, Error> {
