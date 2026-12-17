@@ -1464,28 +1464,50 @@ TEST_P(LegacyBookmarkMove, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   ASSERT_TRUE(base::Move(File("before"), a.home.path));
   sync_test_restart(engine.get(), false);
   a.work.Open();
-  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  if (GetParam()) {
+    ASSERT_NO_FATAL_FAILURE(a.StartCatalog());
+  } else {
+    ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  }
   a.work_bridge = a.work.Bridge();
   ASSERT_TRUE(a.work.Find(child));
   next = a.Candidate();
   ASSERT_EQ(next->RemoveSpace(SpaceId(kSpace)), Status::kOk);
   ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRemove, SpaceId(kSpace)}));
   ASSERT_TRUE(a.work_bridge->RemoveSpaceFolder(base::Uuid::ParseLowercase(kSpace)));
-  a.Close();
-  tasks.RunUntilIdle();
-  a.home.Open();
-  a.work.Open();
+  if (GetParam()) {
+    a.home.Open();
+    a.home_bridge = a.home.Bridge();
+    a.Connect(a.home, *a.home_bridge);
+    a.Connect(a.work, *a.work_bridge);
+  } else {
+    a.Close();
+    tasks.RunUntilIdle();
+    a.home.Open();
+    a.work.Open();
+    ASSERT_NO_FATAL_FAILURE(a.Start());
+  }
   ASSERT_TRUE(a.home.Find(child));
-  ASSERT_NO_FATAL_FAILURE(a.Start());
   ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
   auto delegate = a.home.client().local.GetBookmarkSyncControllerDelegate(
       &a.home.icons);
   base::test::TestFuture<size_t> count;
   delegate->GetUnsyncedDataCount(count.GetCallback());
-  EXPECT_GT(count.Get(), 0u);
   EXPECT_FALSE(a.home.connection->HasOpenChanges(count.Get()));
   ASSERT_TRUE(a.home.Find(child));
   auto row = a.home.Row(a.home.Find(child));
+  if (GetParam()) {
+    // An old account mapping still resolves. This is a real addition to a
+    // deleted space (protocol 8.1), so the engine owns the change.
+    std::string item(36, '\0');
+    EXPECT_TRUE(sync_test_catalog_id(engine.get(), "item", "Projects",
+                                     item.data(), item.size()));
+    EXPECT_EQ(count.Get(), 0u);
+    EXPECT_EQ(row.sequence_number(), row.acked_sequence_number());
+    return;
+  }
+  EXPECT_GT(count.Get(), 0u);
+  EXPECT_EQ(sync_test_count(engine.get(), "item"), 0u);
   EXPECT_GT(row.sequence_number(), row.acked_sequence_number());
 
   // The same local space can return after catalog recovery. No new edit
