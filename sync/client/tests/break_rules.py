@@ -273,7 +273,7 @@ def verdict(test, file, code, broken):
     if test == "decisions":
         command += ["--test", "choices"]
     if test == "history":
-        command += ["--lib"]
+        command += ["--lib", "--", "--skip", "vectors"]  # their file isn't in the copy
     # Each rule of the recorder has a direct test, next to the histories.
     env = {**os.environ, "RUNS": "300" if test == "recorded" else "3000", "CARGO_TARGET_DIR": str(copy / "target")}
     if test == "live":

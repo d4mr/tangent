@@ -12,6 +12,18 @@ use tangent_sync_chromium::{Bridge, Entity, Message, Type};
 
 const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 
+/// The account has them already, so joining keeps these IDs.
+fn join(engine: &mut Engine, bridge: &mut Bridge, server: &dyn Transport, profiles: &[(&str, &str)], now: &dyn Fn() -> i64) {
+    for (id, title) in profiles {
+        engine.edit(Key::new("profile", "", id), json!({"title":title}), now()).unwrap();
+    }
+    memory::sync(engine, server, now).unwrap();
+    let own = profiles.iter().map(|(id, title)| (id.to_string(), json!({"title":title}))).collect();
+    bridge.offer(engine, "", "profile", own, now()).unwrap();
+    bridge.join(engine, &[""], now()).unwrap();
+    memory::sync(engine, server, now).unwrap();
+}
+
 fn account() -> (Engine, Bridge, Net) {
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::from_bytes(1, [2; 32]), old: Vec::new() };
     let choice = Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() };
@@ -20,9 +32,7 @@ fn account() -> (Engine, Bridge, Net) {
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
     memory::sync(&mut engine, &net, &|| START).unwrap();
-    bridge.offer(&mut engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START).unwrap();
-    bridge.join(&mut engine, &[""], START).unwrap();
-    memory::sync(&mut engine, &net, &|| START).unwrap();
+    join(&mut engine, &mut bridge, &net, &[(PROFILE, "Home")], &|| START);
     (engine, bridge, net)
 }
 
@@ -93,10 +103,7 @@ impl Fixture {
         let mut bridge = Bridge::open(&mut engine, &self.session.device.id.text(), include_str!("../../../TANGENT_VERSION").trim()).unwrap();
         memory::sync(&mut engine, &*self.server, &now).unwrap();
         if !bridge.joined(&engine, "", "profile").unwrap() {
-            let profiles = vec![(PROFILE.into(), json!({"title":"Home"})), (SECOND.into(), json!({"title":"Work"}))];
-            bridge.offer(&mut engine, "", "profile", profiles, now()).unwrap();
-            bridge.join(&mut engine, &[""], now()).unwrap();
-            memory::sync(&mut engine, &*self.server, &now).unwrap();
+            join(&mut engine, &mut bridge, &*self.server, &[(PROFILE, "Home"), (SECOND, "Work")], &now);
         }
         let pace = Pace { retry: Duration::from_millis(30), at_once: Duration::from_millis(10), ..Pace::default() };
         let live = Live::start(engine, self.server.clone(), pace);

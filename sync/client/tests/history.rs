@@ -444,6 +444,8 @@ fn the_same_thing_used_on_two_devices_is_still_the_same() {
         if early {
             sync(&mut b, &net);
         }
+        // Of two equal addresses one goes later, when the browser sees both.
+        let things = things.iter().filter(|t| !early || t.0 != "address").collect::<Vec<_>>();
         let own = |n: i64| {
             let own = things.iter().map(|(kind, name, value)| {
                 let name = if *kind == "password" { name.to_string() } else { format!("{name} {n}") };

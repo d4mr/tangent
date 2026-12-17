@@ -165,14 +165,10 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
         if let Some(c) = account.iter().find(matches) {
             taken.insert(c.key.clone());
             others.insert(key.name.clone(), c.key.name.clone());
-        } else {
-            let shown = shown(&key.kind, value);
-            let mut all: Vec<_> = shown.as_object().filter(|_| fields.is_empty()).into_iter().flatten().collect();
-            all.sort_by_key(|(name, _)| *name);
-            let all = all.into_iter().flat_map(|(name, v)| [name.as_str(), v.as_str().unwrap_or("")]);
-            let by: Vec<&str> = fields.iter().map(|f| text(value, f)).chain(all).collect();
+        } else if !fields.is_empty() {
+            let by: Vec<&str> = fields.iter().map(|f| text(value, f)).collect();
             others.insert(key.name.clone(), fresh.id(key, &by));
-        }
+        } // Of two equal addresses one goes later (8).
     }
 
     for (key, value, _) in &mut own {
@@ -312,14 +308,19 @@ mod tests {
     /// Neither sees what the other is about to upload.
     #[test]
     fn two_devices_that_join_an_empty_account_at_once_choose_the_same_ids() {
-        let joined = |id: &str, title: &str| sorted(rename(setup(id, title, &["x"]), &[], &key()));
+        let setup = |id: &str, title: &str| {
+            let mut all = setup(id, title, &["x"]);
+            all.retain(|o| o.0.kind != "address");
+            all.iter_mut().filter(|o| o.0.kind == "card").for_each(|o| o.1 = json!({"number": "4242"}));
+            all
+        };
+        let joined = |id: &str, title: &str| sorted(rename(setup(id, title), &[], &key()));
         assert_eq!(joined("a", "Personal"), joined("b", "Personal"));
         let names = |own: Vec<Own>| own.into_iter().map(|o| o.0).collect::<Vec<_>>();
         assert_eq!(names(joined("a", "Personal")), names(joined("b", "Home")), "each has only one profile");
         assert!(joined("a", "Personal").iter().all(|o| !o.0.name.ends_with("-a") && !o.0.profile.ends_with("-a")));
         let two = |id: &str| {
-            let second = setup(&format!("{id}2"), "Work", &[]);
-            sorted(rename([setup(id, "Personal", &["x"]), second].concat(), &[], &key()))
+            sorted(rename([setup(id, "Personal"), setup(&format!("{id}2"), "Work")].concat(), &[], &key()))
         };
         assert_eq!(two("a"), two("b"));
         assert_eq!(two("a").iter().map(|o| &o.0).collect::<HashSet<_>>().len(), two("a").len(), "each has an ID of its own");

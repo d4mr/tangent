@@ -30,7 +30,12 @@ fn prepare(root: &Path, session: &Session, server: &Server, ids: [&str; 2]) {
     let mut engine = Engine::open(db, session.clone(), choice()).unwrap();
     let mut bridge = Bridge::open(&mut engine, &session.device.id.text(), include_str!("../../../TANGENT_VERSION").trim()).unwrap();
     sync(&mut engine, server);
-    let profiles = ids.into_iter().zip(["Home", "Work"]).map(|(id, title)| (id.into(), json!({"title":title}))).collect();
+    let profiles = ids.into_iter().zip(["Home", "Work"]).map(|(id, title)| (id.to_string(), json!({"title":title}))).collect::<Vec<_>>();
+    // Already in the account, so joining keeps these IDs.
+    for (id, value) in &profiles {
+        engine.edit(Key::new("profile", "", id), value.clone(), server.now()).unwrap();
+    }
+    sync(&mut engine, server);
     bridge.offer(&mut engine, "", "profile", profiles, server.now()).unwrap();
     // Catalog joins both together, even when there are no spaces yet.
     bridge.offer(&mut engine, "", "space", vec![], server.now()).unwrap();
