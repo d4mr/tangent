@@ -258,6 +258,47 @@ Status WorkspaceState::CreateDetachedSpace(SpaceSeed seed,
   return Status::kOk;
 }
 
+Status WorkspaceState::InstallSpace(SpaceSeed seed,
+                                    std::optional<SpaceId> before) {
+  const SpaceId id = seed.id;
+  if (IsEmpty(id) || IsEmpty(seed.profile_key) ||
+      !IsValidSpaceName(seed.name) || seed.icon.size() > kMaxSpaceIconBytes ||
+      !IsCanonicalSpaceIcon(seed.icon) || !IsValidTheme(seed)) {
+    return Status::kInvalidArgument;
+  }
+  if (before && (*before == id || !FindSpace(*before) ||
+                 FindSpace(*before)->lifetime != SpaceLifetime::kDurable)) {
+    return Status::kInvalidArgument;
+  }
+  auto it = spaces_.find(id);
+  if (it == spaces_.end()) {
+    // Stored spaces, including the first-run space, can have default colors
+    // and an empty icon. The new-space dialog has stricter requirements.
+    spaces_.emplace(
+        id, SpaceRecord{id, seed.profile_key, std::move(seed.name),
+                        std::move(seed.icon), std::move(seed.theme_colors),
+                        seed.theme_grain, seed.theme_appearance,
+                        seed.theme_translucency, std::nullopt});
+    space_order_.push_back(id);
+  } else {
+    auto& space = it->second;
+    if (space.profile_key != seed.profile_key ||
+        space.lifetime != SpaceLifetime::kDurable) {
+      return Status::kInvalidArgument;
+    }
+    space.name = std::move(seed.name);
+    space.icon = std::move(seed.icon);
+    space.theme_colors = std::move(seed.theme_colors);
+    space.theme_grain = seed.theme_grain;
+    space.theme_appearance = seed.theme_appearance;
+    space.theme_translucency = seed.theme_translucency;
+  }
+  // Even an identical row can finish a pending request or change only the
+  // order text. Both have to reach the persistence gateway.
+  BumpRevision();
+  return ReorderSpaceBefore(id, before);
+}
+
 Status WorkspaceState::CreateSpaceForViewport(
     SpaceSeed seed,
     bool profile_exists,

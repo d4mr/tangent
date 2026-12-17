@@ -974,8 +974,8 @@ public:
 
 class FakeProjectionSink final : public WorkspaceProjectionSink {
 public:
-  CatalogPersistOutcome
-  PersistCatalogMutation(const WorkspaceSnapshot &snapshot) override {
+  CatalogPersistOutcome PersistCatalogMutation(const WorkspaceSnapshot& snapshot,
+                                               const CatalogEdit&) override {
     persistence_candidates.push_back(snapshot);
     const bool committed =
         persist_hook ? persist_hook.Run(snapshot) : persistence_success;

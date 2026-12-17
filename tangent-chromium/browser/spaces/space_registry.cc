@@ -162,7 +162,13 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     return catalog;
   }
   const bool has_active_space = root.Find("active_space") != nullptr;
-  if (root.size() != 2u + (has_active_space ? 1u : 0u) ||
+  const auto* sync = root.FindDict("sync");
+  if (sync) {
+    catalog.recording = sync->Clone();
+    if (catalog.recording.contains("orders"))
+      return {};
+  }
+  if (root.size() != 2u + (has_active_space ? 1u : 0u) + (sync ? 1u : 0u) ||
       !root.Find("spaces")) {
     return catalog;
   }
@@ -191,8 +197,9 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     const std::string* profile_key = dict.FindString("profile");
     const std::string* icon = dict.FindString("icon");
     const base::DictValue* theme = dict.FindDict("theme");
-    if (dict.size() != 5u || !id_string || !name || !icon || !profile_key ||
-        !theme || profile_key->empty() ||
+    const auto* order = dict.FindString("order");
+    if (dict.size() != (order ? 6u : 5u) || !id_string || !name || !icon ||
+        !profile_key || !theme || profile_key->empty() ||
         !workspace::WorkspaceState::IsValidSpaceName(*name) ||
         profile_key->size() > kMaxProfileKeyBytes ||
         icon->size() > workspace::WorkspaceState::kMaxSpaceIconBytes ||
@@ -210,6 +217,12 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
       return {};
     }
 
+    if (order) {
+      if (order->empty() || order->back() == '0' ||
+          order->find_first_not_of("0123456789abcdef") != std::string::npos)
+        return {};
+      catalog.recording.EnsureDict("orders")->Set(canonical_id, *order);
+    }
     Space space(std::move(*durable_profile_key));
     space.id = *id;
     space.name = *name;
@@ -247,6 +260,14 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
   if (!catalog.startup_active_space_id.empty() &&
       !ids.contains(catalog.startup_active_space_id)) {
     return {};
+  }
+  if (const auto* orders = catalog.recording.FindDict("orders")) {
+    if (orders->size() != catalog.spaces.size())
+      return {};
+    std::ranges::sort(catalog.spaces, {}, [orders](const Space& row) {
+      auto id = UuidToString(row.id);
+      return std::pair(*orders->FindString(id), id);
+    });
   }
   catalog.outcome = SpaceRegistry::LoadOutcome::kLoaded;
   *structurally_valid = true;
@@ -406,8 +427,8 @@ SpaceRegistry::SpaceRegistry(base::FilePath storage_path,
 SpaceRegistry::~SpaceRegistry() = default;
 
 SpaceRegistry::LoadedCatalog SpaceRegistry::TakeLoadedCatalogForHydration() {
-  return LoadedCatalog{load_outcome_, std::move(loaded_spaces_),
-                       startup_active_space_id_};
+  return LoadedCatalog{
+      load_outcome_, std::move(loaded_spaces_), {}, startup_active_space_id_};
 }
 
 // static
@@ -755,9 +776,40 @@ void SpaceRegistry::ProjectSnapshot(
   ScheduleFlush(base::TimeDelta());
 }
 
+void SpaceRegistry::SetRecorder(Recorder* recorder) {
+  CHECK(!recorder || !recorder_);
+  recorder_ = recorder;
+}
+
+bool SpaceRegistry::PersistRecording(
+    const workspace::DurableCatalogSnapshot& snapshot,
+    base::DictValue recording) {
+  auto previous = std::exchange(recording_, std::move(recording));
+  std::string error;
+  if (Save(snapshot, &error))
+    return true;
+  recording_ = std::move(previous);
+  LOG(ERROR) << "Space recording failed: " << error;
+  return false;
+}
+
 bool SpaceRegistry::PersistSnapshotNow(
     const workspace::DurableCatalogSnapshot& snapshot,
-    std::string* error) {
+    std::string* error,
+    const workspace::CatalogEdit* edit) {
+  if (edit && edit->request && !recorder_) {
+    *error = "the requested space change was cancelled";
+    return false;
+  }
+  base::DictValue previous;
+  if (recorder_) {
+    auto candidate = recording_.Clone();
+    if (!edit || !recorder_->Prepare(snapshot, *edit, candidate)) {
+      *error = "space recording rejected";
+      return false;
+    }
+    previous = std::exchange(recording_, std::move(candidate));
+  }
   const std::string previous_active_space_id = startup_active_space_id_;
   std::set<std::string> candidate_profile_keys;
   for (const workspace::SpaceSeed& space : snapshot.contents.spaces) {
@@ -774,6 +826,10 @@ bool SpaceRegistry::PersistSnapshotNow(
   startup_active_space_id_ = std::move(candidate_active_space_id);
   if (!Save(snapshot, error)) {
     startup_active_space_id_ = previous_active_space_id;
+    if (recorder_) {
+      recording_ = std::move(previous);
+      recorder_->Rejected();
+    }
     persistence_receipt_ = {PersistenceStatus::kFailed,
                             snapshot.source_revision, 1, *error};
     return false;
@@ -863,6 +919,7 @@ bool SpaceRegistry::WriteDurably(const base::FilePath& path,
 void SpaceRegistry::AdoptLoadedCatalog(LoadedCatalog catalog,
                                        std::string contents) {
   load_outcome_ = LoadOutcome::kLoaded;
+  recording_ = std::move(catalog.recording);
   loaded_spaces_ = std::move(catalog.spaces);
   startup_active_space_id_ = std::move(catalog.startup_active_space_id);
   last_good_contents_ = std::move(contents);
@@ -960,6 +1017,14 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
     }
     base::DictValue entry;
     entry.Set("id", space.id.value());
+    if (const auto* orders = recording_.FindDict("orders")) {
+      const auto* order = orders->FindString(space.id.value());
+      if (!order) {
+        *error = "missing space order";
+        return false;
+      }
+      entry.Set("order", *order);
+    }
     entry.Set("name", space.name);
     entry.Set("icon", space.icon);
     entry.Set("profile", space.profile_key.value());
@@ -978,6 +1043,11 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
   base::DictValue root;
   root.Set(kSchemaVersionKey, kCatalogSchemaVersion);
   root.Set("spaces", std::move(spaces));
+  if (!recording_.empty()) {
+    auto sync = recording_.Clone();
+    sync.Remove("orders");
+    root.Set("sync", std::move(sync));
+  }
   if (!startup_active_space_id_.empty()) {
     root.Set("active_space", startup_active_space_id_);
   }
@@ -994,7 +1064,7 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
   // fresh process would discard wholesale.
   bool structurally_valid = false;
   LoadedCatalog parsed = ParseCatalog(*json, &structurally_valid);
-  if (!structurally_valid ||
+  if (!structurally_valid || parsed.recording != recording_ ||
       !ParsedCatalogMatchesSnapshot(parsed, snapshot,
                                     startup_active_space_id_)) {
     *error = "serialized catalog does not round-trip through startup loader";

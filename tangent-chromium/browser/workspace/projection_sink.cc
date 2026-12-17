@@ -85,14 +85,15 @@ void ProjectionSink::SeedStartupSpaceId(std::optional<SpaceId> space_id) {
       std::move(space_id);
 }
 
-workspace::CatalogPersistOutcome
-ProjectionSink::PersistCatalogMutation(const WorkspaceSnapshot &snapshot) {
+workspace::CatalogPersistOutcome ProjectionSink::PersistCatalogMutation(
+    const WorkspaceSnapshot& snapshot,
+    const workspace::CatalogEdit& edit) {
   const workspace::DurableCatalogSnapshot durable =
       workspace::ProjectDurableCatalogSnapshot(
           snapshot, last_durable_snapshot_.contents.startup_active_space_id);
   std::string error;
   SpaceRegistry *registry = SpaceRegistry::GetInstance();
-  if (registry->PersistSnapshotNow(durable, &error)) {
+  if (registry->PersistSnapshotNow(durable, &error, &edit)) {
     return workspace::CatalogPersistOutcome::kCommitted;
   }
   LOG(ERROR) << "tangent-diag: rejecting workspace catalog transaction: "

@@ -188,10 +188,17 @@ public:
                               CreateSpaceCallback callback = {});
   void CancelCreateSpaceForViewport(const std::string &viewport_id,
                                     uint64_t generation);
-  void RemoveSpace(const std::string &space_id, StatusCallback callback = {});
-  void RebindSpaceProfile(const std::string &space_id,
-                          const std::string &profile_key,
-                          RebindCallback callback = {});
+  void RemoveSpace(const std::string& space_id,
+                   StatusCallback callback = {},
+                   uint64_t delivery = 0);
+  void InstallSpace(workspace::SpaceSeed seed,
+                    std::optional<workspace::SpaceId> before,
+                    uint64_t delivery,
+                    StatusCallback callback);
+  void RebindSpaceProfile(const std::string& space_id,
+                          const std::string& profile_key,
+                          RebindCallback callback = {},
+                          uint64_t delivery = 0);
   void RenameSpace(const std::string &space_id, const std::string &name,
                    StatusCallback callback = {});
   void SetSpaceIcon(const std::string &space_id, const std::string &icon,

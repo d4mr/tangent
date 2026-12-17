@@ -335,6 +335,15 @@ struct DurableCatalogContents {
                          const DurableCatalogContents&) = default;
 };
 
+// Intent supplied by the reducer, never inferred from adjacent projections.
+// A nonzero request identifies one pending delivery across async host work.
+struct CatalogEdit {
+  enum Kind { kSeed, kCreate, kUpdate, kMove, kRebind, kRemove, kInstall };
+  Kind kind;
+  SpaceId id;
+  uint64_t request = 0;
+};
+
 struct DurableCatalogSnapshot {
   // Publication metadata used only for persistence receipts/retry ordering.
   // It is deliberately outside DurableCatalogContents equality.
@@ -377,6 +386,9 @@ class WorkspaceState {
   // CreateSpaceForViewport's seed; the host binds later, through
   // EnsureSpaceHost.
   Status CreateDetachedSpace(SpaceSeed seed, bool profile_exists);
+  // Install a durable row on a candidate. A profile change must have already
+  // gone through the host and saved-folder rebind transaction.
+  Status InstallSpace(SpaceSeed seed, std::optional<SpaceId> before);
   // Final commit for the create-space coordinator operation. The catalog row
   // and viewport Landing commitment enter one revision or neither enters.
   Status CreateSpaceForViewport(SpaceSeed seed,

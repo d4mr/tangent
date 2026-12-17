@@ -91,8 +91,9 @@ class ProjectionSink final : public workspace::WorkspaceProjectionSink {
   // Catalog initialization's validated hint, before the first publication.
   void SeedStartupSpaceId(std::optional<SpaceId> space_id);
 
-  workspace::CatalogPersistOutcome
-  PersistCatalogMutation(const WorkspaceSnapshot &snapshot) override;
+  workspace::CatalogPersistOutcome PersistCatalogMutation(
+      const WorkspaceSnapshot& snapshot,
+      const workspace::CatalogEdit& edit) override;
 
   void Publish(const WorkspaceSnapshot &snapshot) override;
 

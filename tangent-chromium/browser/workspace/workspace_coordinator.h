@@ -833,8 +833,9 @@ public:
   // Checked durable gateway for catalog-changing transactions. Production
   // persists the candidate snapshot before the coordinator acknowledges or
   // publishes it; tests may reject the receipt to exercise exact rollback.
-  virtual CatalogPersistOutcome
-  PersistCatalogMutation(const WorkspaceSnapshot &snapshot);
+  virtual CatalogPersistOutcome PersistCatalogMutation(
+      const WorkspaceSnapshot& snapshot,
+      const CatalogEdit& edit);
   virtual void Publish(const WorkspaceSnapshot &snapshot) = 0;
 };
 
@@ -997,7 +998,13 @@ public:
   // Removal commits the catalog transition once with each affected
   // viewport's checked native receipt. Any unverified detach leaves explicit
   // fail-closed state and quarantines the host until checked recovery.
-  void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
+  void RemoveSpace(SpaceId space_id,
+                   StatusCallback callback = {},
+                   uint64_t request = 0);
+  void InstallSpace(SpaceSeed seed,
+                    std::optional<SpaceId> before,
+                    uint64_t request,
+                    StatusCallback callback);
   // Rebinding moves the space: its tabs are re-created in the new profile's
   // host and its saved folder is copied there before the one catalog commit,
   // which then removes the old folder and retires the old host. Any failure
@@ -1006,8 +1013,10 @@ public:
   // once. A native detach that cannot be verified produces
   // kCommittedWithDegradation and quarantines the old host; it never invites
   // the caller to create another profile and retry.
-  void RebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
-                          RebindCallback callback = {});
+  void RebindSpaceProfile(SpaceId space_id,
+                          ProfileKey profile_key,
+                          RebindCallback callback = {},
+                          uint64_t request = 0);
   void RenameSpace(SpaceId space_id, std::string name,
                    StatusCallback callback = {});
   void SetSpaceIcon(SpaceId space_id, std::string icon,
@@ -1265,7 +1274,8 @@ private:
   void ReduceCreateDetachedSpace(SpaceSeed seed, StatusCallback callback);
   // The one catalog-metadata transaction: reduce on a candidate, persist the
   // candidate when it changed, then install and publish.
-  void RunCatalogMutation(base::OnceCallback<Status(WorkspaceState &)> reduce,
+  void RunCatalogMutation(CatalogEdit edit,
+                          base::OnceCallback<Status(WorkspaceState&)> reduce,
                           StatusCallback callback);
   void ReduceCreateSpaceForViewport(ViewportId viewport_id,
                                     uint64_t client_generation, SpaceSeed seed,
@@ -1273,11 +1283,17 @@ private:
   void ReduceCancelCreateSpaceForViewport(ViewportId viewport_id,
                                           uint64_t client_generation);
   void OnCreateProfileLoaded(uint64_t operation_generation, bool success);
-  void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
-  void OnRemoveSpaceProfileLoaded(SpaceId space_id, StatusCallback callback,
-                                  bool profile_loaded);
-  void ReduceRebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
-                                RebindCallback callback);
+  void ReduceRemoveSpace(SpaceId space_id,
+                         StatusCallback callback,
+                         uint64_t request);
+  void OnRemoveSpaceProfileLoaded(SpaceId space_id,
+                                  StatusCallback callback,
+                                  bool profile_loaded,
+                                  uint64_t request);
+  void ReduceRebindSpaceProfile(SpaceId space_id,
+                                ProfileKey profile_key,
+                                RebindCallback callback,
+                                uint64_t request);
   void OnRebindSourceProfileLoaded(uint64_t generation, bool success);
   void LoadRebindTargetProfile(uint64_t generation);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
@@ -1593,6 +1609,7 @@ private:
   };
   std::map<SpaceId, PendingHostMaterialization> pending_host_materializations_;
   struct PendingRebind {
+    uint64_t delivery = 0;
     uint64_t generation = 0;
     SpaceId space_id;
     ProfileKey old_profile_key;

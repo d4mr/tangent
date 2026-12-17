@@ -245,8 +245,9 @@ PeekBackend::RecoverPromotion(const PeekPromotionReceipt &) {
 
 void PeekBackend::RetirePromotedHost(const PeekPromotionReceipt &) {}
 
-CatalogPersistOutcome
-WorkspaceProjectionSink::PersistCatalogMutation(const WorkspaceSnapshot &) {
+CatalogPersistOutcome WorkspaceProjectionSink::PersistCatalogMutation(
+    const WorkspaceSnapshot&,
+    const CatalogEdit&) {
   return CatalogPersistOutcome::kCommitted;
 }
 
@@ -328,23 +329,25 @@ void WorkspaceCoordinator::OpenEphemeralViewport(
 }
 
 void WorkspaceCoordinator::RemoveSpace(SpaceId space_id,
-                                       StatusCallback callback) {
+                                       StatusCallback callback,
+                                       uint64_t delivery) {
   const SpaceId scope = space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRemoveSpace,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(callback)),
+                         std::move(callback), delivery),
           scope);
 }
 
 void WorkspaceCoordinator::RebindSpaceProfile(SpaceId space_id,
                                               ProfileKey profile_key,
-                                              RebindCallback callback) {
+                                              RebindCallback callback,
+                                              uint64_t delivery) {
   const SpaceId scope = space_id;
   // The implementation has one pending rebind state machine, but that does
   // not require pausing unrelated commands. Serialize only another rebind.
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRebindSpaceProfile,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(profile_key), std::move(callback)),
+                         std::move(profile_key), std::move(callback), delivery),
           scope, std::nullopt, /*serialize_rebind=*/true);
 }
 
@@ -967,7 +970,8 @@ void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
   // projection let a crash before the deferred flush lose it, and the next
   // launch minted a different Personal space.
   if (status == Status::kOk && origin == CatalogOrigin::kMinted &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot(),
+                                               {CatalogEdit::kSeed, {}}) !=
           CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
@@ -983,9 +987,11 @@ void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
 void WorkspaceCoordinator::ReduceAddSpaceForTesting(SpaceSeed seed,
                                           StatusCallback callback) {
   const bool profile_exists = profile_loader_->Exists(seed.profile_key);
-  RunCatalogMutation(base::BindOnce(
+  const CatalogEdit edit{CatalogEdit::kCreate, seed.id};
+  RunCatalogMutation(edit,
+                     base::BindOnce(
                          [](SpaceSeed seed, bool profile_exists,
-                            WorkspaceState &candidate) {
+                            WorkspaceState& candidate) {
                            return candidate.AddSpaceForTesting(std::move(seed),
                                                      profile_exists);
                          },
@@ -996,9 +1002,11 @@ void WorkspaceCoordinator::ReduceAddSpaceForTesting(SpaceSeed seed,
 void WorkspaceCoordinator::ReduceCreateDetachedSpace(SpaceSeed seed,
                                                      StatusCallback callback) {
   const bool profile_exists = profile_loader_->Exists(seed.profile_key);
-  RunCatalogMutation(base::BindOnce(
+  const CatalogEdit edit{CatalogEdit::kCreate, seed.id};
+  RunCatalogMutation(edit,
+                     base::BindOnce(
                          [](SpaceSeed seed, bool profile_exists,
-                            WorkspaceState &candidate) {
+                            WorkspaceState& candidate) {
                            return candidate.CreateDetachedSpace(
                                std::move(seed), profile_exists);
                          },
@@ -1006,15 +1014,47 @@ void WorkspaceCoordinator::ReduceCreateDetachedSpace(SpaceSeed seed,
                      std::move(callback));
 }
 
+void WorkspaceCoordinator::InstallSpace(SpaceSeed seed,
+                                        std::optional<SpaceId> before,
+                                        uint64_t request,
+                                        StatusCallback callback) {
+  const SpaceId scope = seed.id;
+  Enqueue(
+      base::BindOnce(
+          [](WorkspaceCoordinator* self, SpaceSeed seed,
+             std::optional<SpaceId> before, uint64_t request,
+             StatusCallback callback) {
+            if (!request || !self->profile_loader_->Exists(seed.profile_key)) {
+              std::move(callback).Run(Status::kInvalidArgument);
+              return;
+            }
+            const CatalogEdit edit{CatalogEdit::kInstall, seed.id, request};
+            self->RunCatalogMutation(
+                edit,
+                base::BindOnce(
+                    [](SpaceSeed seed, std::optional<SpaceId> before,
+                       WorkspaceState& candidate) {
+                      return candidate.InstallSpace(std::move(seed),
+                                                    std::move(before));
+                    },
+                    std::move(seed), std::move(before)),
+                std::move(callback));
+          },
+          base::Unretained(this), std::move(seed), std::move(before), request,
+          std::move(callback)),
+      scope);
+}
+
 void WorkspaceCoordinator::RunCatalogMutation(
-    base::OnceCallback<Status(WorkspaceState &)> reduce,
+    CatalogEdit edit,
+    base::OnceCallback<Status(WorkspaceState&)> reduce,
     StatusCallback callback) {
   WorkspaceState candidate(state_);
   Status status = std::move(reduce).Run(candidate);
   // An Ok reduction that changed nothing (no revision bump) has nothing to
   // persist.
   if (status == Status::kOk && candidate.revision() != state_.revision() &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot(), edit) !=
           CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
@@ -1173,7 +1213,8 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
       request.seed, /*profile_exists=*/true, viewport_id, std::nullopt);
   const CatalogPersistOutcome persist_outcome =
       committed == Status::kOk
-          ? projection_sink_->PersistCatalogMutation(candidate.Snapshot())
+          ? projection_sink_->PersistCatalogMutation(
+                candidate.Snapshot(), {CatalogEdit::kCreate, request.seed.id})
           : CatalogPersistOutcome::kWriteFailed;
   const bool persisted = committed == Status::kOk &&
                          persist_outcome == CatalogPersistOutcome::kCommitted;
@@ -1216,27 +1257,29 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
 
 void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id, std::string name,
                                              StatusCallback callback) {
-  RunCatalogMutation(base::BindOnce(
-                         [](SpaceId space_id, std::string name,
-                            WorkspaceState &candidate) {
-                           return candidate.RenameSpace(space_id,
-                                                        std::move(name));
-                         },
-                         std::move(space_id), std::move(name)),
-                     std::move(callback));
+  const CatalogEdit edit{CatalogEdit::kUpdate, space_id};
+  RunCatalogMutation(
+      edit,
+      base::BindOnce(
+          [](SpaceId space_id, std::string name, WorkspaceState& candidate) {
+            return candidate.RenameSpace(space_id, std::move(name));
+          },
+          std::move(space_id), std::move(name)),
+      std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceSetSpaceIcon(SpaceId space_id,
                                               std::string icon,
                                               StatusCallback callback) {
-  RunCatalogMutation(base::BindOnce(
-                         [](SpaceId space_id, std::string icon,
-                            WorkspaceState &candidate) {
-                           return candidate.SetSpaceIcon(space_id,
-                                                         std::move(icon));
-                         },
-                         std::move(space_id), std::move(icon)),
-                     std::move(callback));
+  const CatalogEdit edit{CatalogEdit::kUpdate, space_id};
+  RunCatalogMutation(
+      edit,
+      base::BindOnce(
+          [](SpaceId space_id, std::string icon, WorkspaceState& candidate) {
+            return candidate.SetSpaceIcon(space_id, std::move(icon));
+          },
+          std::move(space_id), std::move(icon)),
+      std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
@@ -1244,10 +1287,12 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
                                                double grain, int appearance,
                                                double translucency,
                                                StatusCallback callback) {
+  const CatalogEdit edit{CatalogEdit::kUpdate, space_id};
   RunCatalogMutation(
+      edit,
       base::BindOnce(
           [](SpaceId space_id, std::vector<std::string> colors, double grain,
-             int appearance, double translucency, WorkspaceState &candidate) {
+             int appearance, double translucency, WorkspaceState& candidate) {
             return candidate.SetSpaceTheme(space_id, std::move(colors), grain,
                                            appearance, translucency);
           },
@@ -1258,22 +1303,26 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
 
 void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id, size_t to_index,
                                               StatusCallback callback) {
-  RunCatalogMutation(base::BindOnce(
-                         [](SpaceId space_id, size_t to_index,
-                            WorkspaceState &candidate) {
-                           return candidate.ReorderSpace(space_id, to_index);
-                         },
-                         std::move(space_id), to_index),
-                     std::move(callback));
+  const CatalogEdit edit{CatalogEdit::kMove, space_id};
+  RunCatalogMutation(
+      edit,
+      base::BindOnce(
+          [](SpaceId space_id, size_t to_index, WorkspaceState& candidate) {
+            return candidate.ReorderSpace(space_id, to_index);
+          },
+          std::move(space_id), to_index),
+      std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceReorderSpaceBefore(
     SpaceId space_id,
     std::optional<SpaceId> before,
     StatusCallback callback) {
-  RunCatalogMutation(base::BindOnce(
+  const CatalogEdit edit{CatalogEdit::kMove, space_id};
+  RunCatalogMutation(edit,
+                     base::BindOnce(
                          [](SpaceId space_id, std::optional<SpaceId> before,
-                            WorkspaceState &candidate) {
+                            WorkspaceState& candidate) {
                            return candidate.ReorderSpaceBefore(space_id,
                                                                before);
                          },
@@ -1282,7 +1331,8 @@ void WorkspaceCoordinator::ReduceReorderSpaceBefore(
 }
 
 void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
-                                             StatusCallback callback) {
+                                             StatusCallback callback,
+                                             uint64_t delivery) {
   // Refuse an unknown, ephemeral, or last durable space before loading
   // anything.
   WorkspaceState dry_run(state_);
@@ -1301,7 +1351,7 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
       profile_key,
       base::BindOnce(
           [](base::WeakPtr<WorkspaceCoordinator> coordinator, SpaceId space_id,
-             StatusCallback callback, bool success) {
+             StatusCallback callback, uint64_t delivery, bool success) {
             if (!coordinator) {
               return;
             }
@@ -1310,15 +1360,16 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
                 base::BindOnce(
                     &WorkspaceCoordinator::OnRemoveSpaceProfileLoaded,
                     coordinator, std::move(space_id), std::move(callback),
-                    success),
+                    success, delivery),
                 scope);
           },
-          weak_factory_.GetWeakPtr(), scope, std::move(callback)));
+          weak_factory_.GetWeakPtr(), scope, std::move(callback), delivery));
 }
 
 void WorkspaceCoordinator::OnRemoveSpaceProfileLoaded(SpaceId space_id,
                                                       StatusCallback callback,
-                                                      bool profile_loaded) {
+                                                      bool profile_loaded,
+                                                      uint64_t delivery) {
   const SpaceRecord *space = state_.FindSpace(space_id);
   if (!space) {
     if (callback) {
@@ -1368,7 +1419,9 @@ void WorkspaceCoordinator::OnRemoveSpaceProfileLoaded(SpaceId space_id,
   WorkspaceState durable_candidate(state_);
   Status status = durable_candidate.RemoveSpace(space_id);
   if (status == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot()) !=
+      projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot(),
+          {CatalogEdit::kRemove, space_id, delivery}) !=
           CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
@@ -1420,7 +1473,8 @@ void WorkspaceCoordinator::OnRemoveSpaceProfileLoaded(SpaceId space_id,
 
 void WorkspaceCoordinator::ReduceRebindSpaceProfile(SpaceId space_id,
                                                     ProfileKey profile_key,
-                                                    RebindCallback callback) {
+                                                    RebindCallback callback,
+                                                    uint64_t delivery) {
   // Only the affected Space and viewport set are paused across asynchronous
   // profile/host preparation. Commands for unrelated windows continue through
   // the serialized reducer while this transaction owns its scoped domains.
@@ -1460,6 +1514,7 @@ void WorkspaceCoordinator::ReduceRebindSpaceProfile(SpaceId space_id,
   }
 
   PendingRebind request;
+  request.delivery = delivery;
   request.generation = ++next_rebind_generation_;
   request.space_id = space_id;
   request.old_profile_key = space->profile_key;
@@ -1676,7 +1731,9 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       request.space_id, request.new_profile_key, prepared.host->handle,
       request.affected_viewports, {});
   if (durable_status != Status::kOk ||
-      projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot()) !=
+      projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot(),
+          {CatalogEdit::kRebind, request.space_id, request.delivery}) !=
           CatalogPersistOutcome::kCommitted) {
     RestoreParkedPeeksOrDegrade(*parked);
     abandon_candidate();

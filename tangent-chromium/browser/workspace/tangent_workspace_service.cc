@@ -827,27 +827,38 @@ void TangentWorkspaceService::EnsureSpaceHost(const std::string &space_id,
   coordinator_->EnsureSpaceHost(SpaceId(space_id), std::move(callback));
 }
 
-void TangentWorkspaceService::RemoveSpace(const std::string &space_id,
-                                          StatusCallback callback) {
+void TangentWorkspaceService::InstallSpace(workspace::SpaceSeed seed,
+                                           std::optional<SpaceId> before,
+                                           uint64_t delivery,
+                                           StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RemoveSpace(
-      SpaceId(space_id),
-      base::BindOnce(
-          [](const std::string &removed, StatusCallback callback,
-             Status status) {
-            if (status == Status::kOk) {
-              account::SpaceRemoved(removed);
-            }
-            if (callback) {
-              std::move(callback).Run(status);
-            }
-          },
-          space_id, std::move(callback)));
+  coordinator_->InstallSpace(std::move(seed), std::move(before), delivery,
+                             std::move(callback));
 }
 
-void TangentWorkspaceService::RebindSpaceProfile(const std::string &space_id,
-                                                 const std::string &profile_key,
-                                                 RebindCallback callback) {
+void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
+                                          StatusCallback callback,
+                                          uint64_t delivery) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->RemoveSpace(SpaceId(space_id),
+                            base::BindOnce(
+                                [](const std::string& removed,
+                                   StatusCallback callback, Status status) {
+                                  if (status == Status::kOk) {
+                                    account::SpaceRemoved(removed);
+                                  }
+                                  if (callback) {
+                                    std::move(callback).Run(status);
+                                  }
+                                },
+                                space_id, std::move(callback)),
+                            delivery);
+}
+
+void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,
+                                                 const std::string& profile_key,
+                                                 RebindCallback callback,
+                                                 uint64_t delivery) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const std::optional<workspace::DurableProfileKey> durable_profile =
       workspace::DurableProfileKey::CreateExact(profile_key);
@@ -858,8 +869,9 @@ void TangentWorkspaceService::RebindSpaceProfile(const std::string &space_id,
     }
     return;
   }
-  coordinator_->RebindSpaceProfile(
-      SpaceId(space_id), durable_profile->runtime_key(), std::move(callback));
+  coordinator_->RebindSpaceProfile(SpaceId(space_id),
+                                   durable_profile->runtime_key(),
+                                   std::move(callback), delivery);
 }
 
 void TangentWorkspaceService::RegisterViewport(const std::string &viewport_id,

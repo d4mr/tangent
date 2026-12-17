@@ -17,11 +17,13 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/values.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "tangent/browser/workspace/profile_key.h"
@@ -34,6 +36,7 @@ namespace tangent {
 
 namespace workspace {
 struct DurableCatalogSnapshot;
+struct CatalogEdit;
 struct RebindSpaceProfileResult;
 struct WorkspaceSnapshot;
 }
@@ -148,6 +151,7 @@ class SpaceRegistry : public ProfileManagerObserver {
     // Fail closed for every default-constructed/early-return parse result.
     LoadOutcome outcome = LoadOutcome::kAuthorityUnestablished;
     std::vector<Space> spaces;
+    base::DictValue recording;
     std::string startup_active_space_id;
   };
 
@@ -198,7 +202,25 @@ class SpaceRegistry : public ProfileManagerObserver {
   // transaction. A false receipt leaves the previously durable catalog
   // untouched and must prevent the candidate WorkspaceState from committing.
   bool PersistSnapshotNow(const workspace::DurableCatalogSnapshot& snapshot,
-                          std::string* error);
+                          std::string* error,
+                          const workspace::CatalogEdit* edit = nullptr);
+
+  // Installed for the lifetime of the recorder, including connection stops.
+  // A failed write must also retire the speculative processor state.
+  class Recorder {
+   public:
+    virtual bool Prepare(const workspace::DurableCatalogSnapshot& snapshot,
+                         const workspace::CatalogEdit& edit,
+                         base::DictValue& recording) = 0;
+    virtual void Rejected() = 0;
+
+   protected:
+    virtual ~Recorder() = default;
+  };
+  void SetRecorder(Recorder* recorder);
+  const base::DictValue& recording() const { return recording_; }
+  bool PersistRecording(const workspace::DurableCatalogSnapshot& snapshot,
+                        base::DictValue recording);
   // True when startup could not parse the existing catalog, so every
   // replacement is refused to keep a bad read from destroying real spaces.
   // Callers must distinguish this from an IO failure when telling a user what
@@ -307,6 +329,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   // The bytes of the catalog on disk, as last proven readable (parsed at load
   // or written by Save). A failed save puts them back into the backup.
   std::string last_good_contents_;
+  base::DictValue recording_;
+  raw_ptr<Recorder> recorder_ = nullptr;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;
