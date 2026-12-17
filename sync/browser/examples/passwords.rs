@@ -18,7 +18,7 @@ fn sync(engine: &mut Engine, server: &Server) {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "space", "setting", "password"].map(String::from).into(), ..Default::default() }
 }
 
 // An existing account database that knows both profiles, and login stores
@@ -32,7 +32,13 @@ fn prepare(root: &Path, session: &Session, server: &Server, ids: [&str; 2]) {
     sync(&mut engine, server);
     let profiles = ids.into_iter().zip(["Home", "Work"]).map(|(id, title)| (id.into(), json!({"title":title}))).collect();
     bridge.offer(&mut engine, "", "profile", profiles, server.now()).unwrap();
+    // Catalog joins both together, even when there are no spaces yet.
+    bridge.offer(&mut engine, "", "space", vec![], server.now()).unwrap();
     bridge.join(&mut engine, &[""], server.now()).unwrap();
+    // This login was already sent by an earlier version of the app. The
+    // login file has no processor marker. Joining must keep exactly one.
+    let existing = Key::of("password", ids[1], &["https://login.test/", "https://login.test/in", "same", "", ""]);
+    engine.edit(existing, json!({"user":"same","password":"office"}), server.now()).unwrap();
     sync(&mut engine, server);
     for id in ids {
         assert_eq!(bridge.shared(&engine, "profile", id).unwrap().as_deref(), Some(id));
@@ -126,6 +132,15 @@ fn main() {
                 json!({})
             }
             ["remove-work"] => {
+                // The app has taken over the running session. Wait for a
+                // change only its first catalog exchange can make.
+                loop {
+                    sync(&mut peer, &server);
+                    if !peer.list("setting", &work).unwrap().is_empty() {
+                        break;
+                    }
+                    socket.read().expect("missing first catalog exchange");
+                }
                 peer.delete(Key::new("profile", "", &work), server.now()).unwrap();
                 sync(&mut peer, &server);
                 json!({})
