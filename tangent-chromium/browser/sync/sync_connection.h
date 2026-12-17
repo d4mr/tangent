@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
@@ -75,6 +76,9 @@ class SyncConnection final : public syncer::CommitQueue {
   struct BookmarkFolders {
     base::RepeatingCallback<SyncChannel::Batch()> read;
     base::RepeatingCallback<void(bool, const SyncChannel::Batch&)> ensure;
+    base::RepeatingCallback<bool()> is_moving;
+    base::OnceCallback<base::CallbackListSubscription(base::RepeatingClosure)>
+        on_moves_finished;
   };
 
   SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,

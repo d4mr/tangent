@@ -118,16 +118,27 @@ const Node* Tagged(const Node* parent,
   return nullptr;
 }
 
+struct Spaces {
+  enum Phase { kIdle, kMoving, kAsking };
+  explicit Spaces(std::string id) : id(std::move(id)) {}
+
+  const std::string id;
+  std::string profile = kProfile;
+  Phase phase = kIdle;
+  int checks = 0;
+  base::RepeatingClosureList finished;
+};
+
 class Store {
  public:
   Store(base::FilePath directory,
         Account* account,
         std::string profile,
-        std::string space)
+        Spaces& catalog)
       : path(std::move(directory)),
         engine(account),
         profile_id(std::move(profile)),
-        space_id(std::move(space)) {
+        spaces(catalog) {
     Open();
   }
 
@@ -146,7 +157,7 @@ class Store {
     return Tagged(root(), "tangent.favorites", "1");
   }
   const Node* space() const {
-    return Tagged(root(), "tangent.space_uuid", space_id);
+    return Tagged(root(), "tangent.space_uuid", spaces->id);
   }
   const Node* Find(const base::Uuid& id) const {
     return model->GetNodeByUuid(
@@ -163,7 +174,7 @@ class Store {
     }
     Node::MetaInfoMap tag;
     tag[favorite ? "tangent.favorites" : "tangent.space_uuid"] =
-        favorite ? "1" : space_id;
+        favorite ? "1" : spaces->id;
     return model->AddFolder(root(), 0, favorite ? u"Favorites" : u"Reading",
                             &tag);
   }
@@ -211,12 +222,19 @@ class Store {
                 Ensure(true);
               }
               for (const auto& id : ids) {
-                EXPECT_EQ(id, space_id);
-                if (id == space_id) {
+                EXPECT_EQ(id, spaces->id);
+                if (id == spaces->id) {
                   Ensure(false);
                 }
               }
-            })};
+            }),
+        base::BindLambdaForTesting([this] {
+          ++spaces->checks;
+          return spaces->phase == Spaces::kMoving;
+        }),
+        base::BindLambdaForTesting([this](base::RepeatingClosure retry) {
+          return spaces->finished.Add(std::move(retry));
+        })};
     connection = std::make_unique<SyncConnection>(
         std::move(controller), std::move(channel), "bookmark-test",
         base::BindLambdaForTesting([this](Result result, std::string error) {
@@ -259,7 +277,7 @@ class Store {
   const base::FilePath path;
   const raw_ptr<Account> engine;
   const std::string profile_id;
-  const std::string space_id;
+  const raw_ref<Spaces> spaces;
   testing::NiceMock<favicon::MockFaviconService> icons;
   // The default test client generates a new key on every load. Reopen the
   // encrypted file with this store's original key, as a real profile does.
@@ -286,7 +304,7 @@ class Bookmarks : public testing::Test {
     account.reset(sync_test_new(File("engine").value().c_str()));
     sync_test_space(account.get(), kSpace, false);
     first =
-        std::make_unique<Store>(File("one"), account.get(), kProfile, kSpace);
+        std::make_unique<Store>(File("one"), account.get(), kProfile, spaces);
   }
 
   void TearDown() override {
@@ -321,7 +339,7 @@ class Bookmarks : public testing::Test {
     peer.reset(sync_test_peer(account.get(), File("peer").value().c_str()));
     sync_test_space(peer.get(), kPeerSpace, false);
     second =
-        std::make_unique<Store>(File("two"), peer.get(), kProfile, kPeerSpace);
+        std::make_unique<Store>(File("two"), peer.get(), kProfile, peer_spaces);
   }
 
   void Exchange(Store& from, Store& to) {
@@ -337,6 +355,8 @@ class Bookmarks : public testing::Test {
   base::ScopedTempDir dir;
   AccountPtr account{nullptr, sync_test_drop};
   AccountPtr peer{nullptr, sync_test_drop};
+  Spaces spaces{kSpace};
+  Spaces peer_spaces{kPeerSpace};
   std::unique_ptr<Store> first;
   std::unique_ptr<Store> second;
 };
@@ -527,7 +547,7 @@ TEST_F(Bookmarks, LimitErrorIsIsolatedToOneProfile) {
   s.model->AddFolder(s.bar(), 0, u"a");
   s.model->AddFolder(s.bar(), 1, u"b");
   second =
-      std::make_unique<Store>(File("work"), account.get(), kSecond, kSpace);
+      std::make_unique<Store>(File("work"), account.get(), kSecond, spaces);
   second->model->AddFolder(second->bar(), 0, u"work");
   s.Start();
   second->Start();
@@ -939,6 +959,80 @@ TEST_F(Bookmarks, LocallyBoundIncomingTabSurvivesRename) {
   EXPECT_EQ(r.Row(local).sequence_number(), 0);
 }
 
+TEST_F(Bookmarks, MoveBlocksBothProfilesUntilFinished) {
+  auto& home = *first;
+  Store work(File("work"), account.get(), kSecond, spaces);
+  home.Start();
+  work.Start();
+  home.Wait();
+  work.Wait();
+  const int home_updates = home.observed->updates;
+  const int work_updates = work.observed->updates;
+  spaces.phase = Spaces::kMoving;
+  auto* row = home.model->AddFolder(home.bar(), 0, u"held");
+  const int checks = spaces.checks;
+  home.observed->Signal();
+  work.observed->Signal();
+  EXPECT_EQ(spaces.checks, checks + 2);
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(home.observed->commits.empty());
+  EXPECT_EQ(home_updates, home.observed->updates);
+  EXPECT_EQ(work_updates, work.observed->updates);
+  EXPECT_FALSE(home.connection->IsSettled());
+  EXPECT_FALSE(work.connection->IsSettled());
+  EXPECT_GT(home.Row(row).sequence_number(),
+            home.Row(row).acked_sequence_number());
+
+  // A pending deletion question must not keep either profile blocked.
+  spaces.phase = Spaces::kAsking;
+  spaces.finished.Notify();
+  home.Wait(home.delivered);
+  work.Wait(work.delivered);
+  EXPECT_EQ(home.Row(row).sequence_number(),
+            home.Row(row).acked_sequence_number());
+  EXPECT_TRUE(work.bar()->children().empty());
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+}
+
+TEST_F(Bookmarks, MoveStartsDuringPostedFetch) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* row = s.model->AddFolder(s.bar(), 0, u"before");
+  s.observed->Signal();
+  spaces.phase = Spaces::kMoving;
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(s.observed->commits.empty());
+  s.model->SetTitle(row, u"after", kEdit);
+  spaces.phase = Spaces::kIdle;
+  spaces.finished.Notify();
+  s.Wait(s.delivered);
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().full_title(),
+            "after");
+}
+
+TEST_F(Bookmarks, FolderRequestOutlivesBinding) {
+  auto& s = *first;
+  s.model->AddFolder(s.Ensure(false), 0, u"saved");
+  s.model->AddFolder(s.Ensure(true), 0, u"fav");
+  s.Start();
+  s.Wait();
+  Peer();
+  auto& r = *second;
+  r.Start();
+  r.observed->pause_reply = SyncChannel::Reply::kFolders;
+  r.observed->reached = base::DoNothing();
+  r.Paused();
+  ASSERT_TRUE(r.observed->paused);
+  peer_spaces.profile = kSecond;
+  std::move(r.observed->paused).Run();
+  EXPECT_FALSE(r.space());
+  EXPECT_TRUE(r.favorites());
+  ASSERT_TRUE(s.space());
+  EXPECT_EQ(s.space()->children().size(), 1u);
+}
+
 TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   auto& s = *first;
   s.Start();
@@ -952,7 +1046,7 @@ TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   r.Start();
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return r.Find(id) && r.connection->IsSettled(); }));
-  Store work(File("work"), account.get(), kSecond, kSpace);
+  Store work(File("work"), account.get(), kSecond, spaces);
   work.Start();
   work.Wait();
   ASSERT_FALSE(work.Find(id));
@@ -963,6 +1057,7 @@ TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   // until the catalog change alone has woken both bookmark subscriptions.
   PauseAt(*r.observed, Cut::kBeforeCommit);
   r.observed->reached = base::DoNothing();
+  spaces.profile = kSecond;
   sync_test_space(account.get(), kSpace, true);
   r.model->SetTitle(r.Find(id), u"after", kEdit);
   ASSERT_TRUE(r.client().SimulateEmptyFaviconLoaded(GURL(kPage)));
