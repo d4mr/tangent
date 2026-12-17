@@ -1532,15 +1532,29 @@ fn history(seed: u64) -> Result<(), String> {
     for _ in 0..3 {
         net.0.borrow_mut().now += 1000;
         CLOCK.set(now());
-        let b = moves.roll(browsers.len());
-        let b = &mut browsers[b];
-        let wanted = bookmarks(&b.view());
-        let (id, _, from) = b.spaces()[moves.roll(b.spaces().len())].clone();
+        let i = moves.roll(browsers.len());
+        let space = moves.roll(browsers[i].spaces().len());
+        let (id, _, from) = browsers[i].spaces()[space].clone();
+        let b = &browsers[i];
         let others: Vec<String> = b.names().into_iter().map(|p| p.0).filter(|p| *p != from).collect();
         if others.is_empty() {
             break;
         }
         let to = &others[moves.roll(others.len())];
+        // The next browser can rename something in this space before hearing of the move.
+        let peer = (i + 1) % browsers.len();
+        let peer = &mut browsers[peer];
+        let (there, _, of) = peer.spaces()[space].clone();
+        let p = peer.profiles.get_mut(&of).unwrap();
+        if let Some(folder) = p.own("tangent.space_uuid", Some(&there))
+            && let Some(link) = p.below(&folder).get(1)
+        {
+            p.change(link, |mut m| { m.set(11, format!("renamed {seed} {}", now()).as_str()); m });
+        }
+        let wanted = bookmarks(&peer.view());
+        net.0.borrow_mut().now += 1000;
+        CLOCK.set(now());
+        let b = &mut browsers[i];
         b.move_space(&id, to);
         for _ in 0..6 {
             let (of, t) = [(APP, Type::Spaces), (&from[..], Type::Bookmarks), (&to[..], Type::Bookmarks)][moves.roll(3)];

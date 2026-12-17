@@ -373,6 +373,46 @@ fn a_space_moves_with_everything_in_any_order() {
     }
 }
 
+/// The other browser renames a link just before the move but sends the edit only once the destination has its copy.
+#[test]
+fn moving_a_space_does_not_edit_its_bookmarks() {
+    for source_first in [false, true] {
+        for local in [false, true] {
+            let mut two = Two::with_work();
+            let t = Type::Bookmarks;
+            let [from, to] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+            let home = two.id(0, Type::Spaces, "Home");
+            let peer = two.id(1, Type::Profiles, "Personal");
+            let rename = |b: &mut Browser, of: &str, title: &str| {
+                let p = b.profiles.get_mut(of).unwrap();
+                let id = p.marks().live().find(|(_, m)| field(m, 11) == "at home").map(|(_, m)| field(m, 10)).unwrap();
+                p.change(&id, |mut m| { m.set(11, title); m });
+            };
+            two.act(1, |b| rename(b, &peer, "on the other browser"));
+            if local {
+                two.act(0, |b| rename(b, &from, "here"));
+            }
+            two.act(0, |b| b.move_space(&home, &to));
+            two.browsers[0].store();
+            two.browsers[0].crash();
+            two.round(0, Type::Profiles);
+            two.round(0, Type::Spaces);
+            for of in if source_first { [&from, &to] } else { [&to, &from] } {
+                two.round_of(0, of, t);
+            }
+            two.sync(0);
+            two.round_of(1, &peer, t);
+            two.sync(1);
+            let title = if local { "here" } else { "on the other browser" };
+            let items = two.browsers[1].engine.as_ref().unwrap().list("item", "").unwrap();
+            let titles: Vec<_> = items.iter().map(|c| c.value.as_ref().unwrap()["title"].as_str().unwrap_or("")).collect();
+            assert!(titles.contains(&title), "{source_first} {local} {titles:?}");
+            let view = two.settle().to_string();
+            assert_eq!(view.matches(title).count(), 1, "{view}");
+        }
+    }
+}
+
 /// A new profile's bookmarks have joined but aren't sent yet, and their space moves to another profile. Each of the two stores its bookmarks when it
 /// likes, and the browser ends before the new one has stored that they joined. So it starts over, but they aren't its own any more.
 #[test]
