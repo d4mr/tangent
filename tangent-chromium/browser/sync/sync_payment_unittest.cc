@@ -1083,6 +1083,22 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
   auto sequence = Entry().sequence_number();
+
+  // A second browser has the card before the address exists in the
+  // account. Keep that payment connection open throughout the upload.
+  sync_test_flush(account.get());
+  AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
+                  sync_test_drop);
+  WebStore other(tasks, Path("Other Web Data"));
+  Stream second(tasks), peer_addresses(tasks);
+  second.Start(other, peer.get(), type);
+  second.Wait();
+  ASSERT_TRUE(second.trace);
+  auto remote = other.Read(type);
+  ASSERT_EQ(remote->cards.size(), 1u);
+  EXPECT_EQ(remote->cards.front()->guid(), card_name);
+  EXPECT_TRUE(remote->cards.front()->billing_address_id().empty());
+
   auto address = Address();
   address.set_guid(kAddressGuid);
   store->service->AddAutofillProfile(address, base::DoNothing());
@@ -1098,6 +1114,34 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   rows = Read();
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
+  sync_test_flush(account.get());
+  sync_test_flush(peer.get());
+  ASSERT_TRUE(sync_test_record(peer.get(), false, "card", card_name.c_str(),
+                               link.c_str()));
+  tasks.RunUntilIdle();
+  remote = other.Read(type);
+  ASSERT_EQ(remote->cards.size(), 1u);
+  EXPECT_TRUE(remote->cards.front()->billing_address_id().empty());
+
+  // The account has linked the card, but only the address worker can
+  // make the new billing address available to this browser.
+  const int signals = second.trace->signals;
+  base::RunLoop incoming;
+  second.trace->incoming = incoming.QuitClosure();
+  peer_addresses.Start(other, peer.get(), AUTOFILL_PROFILE);
+  peer_addresses.Wait();
+  ASSERT_EQ(sync_test_count(peer.get(), "address"), 1u);
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(second.trace);
+  ASSERT_GT(second.trace->signals, signals);
+  incoming.Run();
+  remote = other.Read(type);
+  ASSERT_EQ(remote->addresses.size(), 1u);
+  ASSERT_EQ(remote->cards.size(), 1u);
+  EXPECT_EQ(remote->cards.front()->billing_address_id(),
+            remote->addresses.front().guid());
+  EXPECT_EQ(remote->cards.front()->guid(), card_name);
+  EXPECT_TRUE(second.trace->commits.empty());
 }
 
 TEST_F(Payments, RemovingAddressElsewhereKeepsTheCard) {
