@@ -152,30 +152,20 @@ bool MaybeHandleBrowserCommand(BrowserWindowInterface *browser,
 }
 
 bool MaybeHandleAppMenuCommand(int command_id) {
-  Browser *active_viewport = nullptr;
-  Browser *fallback_viewport = nullptr;
-  GlobalBrowserCollection::GetInstance()->ForEach(
-      [&](BrowserWindowInterface *bwi) {
-        if (!bwi || bwi->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-            bwi->IsDeleteScheduled()) {
-          return true;
-        }
-        Browser *physical = BrowserForInterface(bwi);
-        TangentBrowserView *view = TangentViewOf(physical);
-        if (!view || view->is_headless_home_browser() ||
-            !view->RunsTangentCommands()) {
-          return true;
-        }
-        if (!fallback_viewport) {
-          fallback_viewport = physical;
-        }
-        if (bwi->GetWindow() && bwi->GetWindow()->IsActive()) {
-          active_viewport = physical;
-          return false;
-        }
-        return true;
-      });
-  Browser *target = active_viewport ? active_viewport : fallback_viewport;
+  // App-menu commands have no initiating tab. Use the focused viewport,
+  // then its most recent live predecessor, including a Landing window.
+  Browser *target = nullptr;
+  for (const auto &context : DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
+    Browser *viewport = context.viewport_browser.get();
+    if (!viewport || viewport->IsDeleteScheduled()) {
+      continue;
+    }
+    auto *view = TangentViewOf(viewport);
+    if (view && view->RunsTangentCommands()) {
+      target = viewport;
+      break;
+    }
+  }
   if (!target) {
     return false;
   }

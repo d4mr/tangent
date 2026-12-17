@@ -11,6 +11,8 @@ mouseEvent: -> fullscreen
 
 # Stock navigation and host access. Verify window selection and rejection in the hooks below.
 [extension-hosts]
+# Chromium's private Glic API preserves the initiating frame on Navigate.
+extensions::GlicPrivateInvokeFunction::OnPromptRetrieved -> Navigate
 ChromeRuntimeAPIDelegate::OpenOptionsPage -> Navigate
 ChromeRuntimeAPIDelegate::OpenOptionsPage -> extensions::browser_window_util::GetLastActiveNormalBrowserWithProfile
 ChromeRuntimeAPIDelegate::OpenURL -> Navigate
@@ -71,8 +73,16 @@ windows.update -> tangent::WindowUpdate
 
 # Adapter entry points, refusal propagation, session translation, and visible UI routing.
 [hooks]
+# Chromium 160 factory selection, presenter state, bundled extension setup
+# and the stock split move notification after the model has changed.
+IdentityDialogController::TrySetAccountView -> tangent::IsTangentLogicalBrowser
+RegisterProfilePrefs -> tangent::RegisterBundledExtensionProfilePrefs
+TabStripModel::MoveTabForSplit -> TabStripModel::GetActiveTab
+extensions::ChromeExtensionsClient::GetWebstoreUpdateURL -> tangent::privacy::GetExtensionUpdateProxyGUrl
+extensions::LoadBundledUBlockManifestOnFileThread -> tangent::ResolveBundledUBlockOriginDir
+tabs::TabDialogManager::GetDialogWidgetVisibility -> tangent::PresentationWindowForTab
 BrowserHandler::GetWindowForTarget -> tangent::VisibleWindowForContents
-BrowserView::ExclusiveAccessContextImpl::GetWebContentsForExclusiveAccess -> tangent::FullscreenPageForWindow
+BrowserViewExclusiveAccessContext::GetWebContentsForExclusiveAccess -> tangent::FullscreenPageForWindow
 BrowserWebContentsDelegate::AddNewContents -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::CanEnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::EnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
@@ -118,7 +128,8 @@ ProfileBrowserCollection::FindTabbedBrowser -> tangent::IsNeverATabTarget
 ProfileBrowserCollection::FindTabbedBrowser -> tangent::WindowShowingProfile
 RenderViewContextMenu::OpenLinkInSplitView -> tangent::MaybeOpenContextMenuLinkInSplit
 ShowAppInstalledNotification -> WindowOpenDisposition::SINGLETON_TAB
-TabHelpers::AttachTabHelpers -> tangent::WatchWebStorePresentation
+tabs::TabFeatures::Init -> tangent::WatchWebStorePresentation
+tabs::TabFeatures::WillDiscardContents -> tangent::WatchWebStorePresentation
 TabListBridge::MoveTabGroupToWindow -> tangent::IsTangentLogicalBrowser
 TabListBridge::MoveTabGroupToWindow -> tangent::TangentTabListGateway::RefuseForeignInsertion
 TabListBridge::MoveTabToWindow -> tangent::IsTangentLogicalBrowser
@@ -236,7 +247,21 @@ content::VideoPictureInPictureWindowControllerImpl::RequestMute -> media::mojom:
 
 # Physical receipts, model ownership, native attachment, and explicit tab-wide audio commands.
 [physical]
-BrowserView::ExclusiveAccessContextImpl::GetWebContentsForExclusiveAccess -> BrowserView::GetActiveWebContents
+# Observe each browser or locate a specific session before tagging it.
+tangent::TangentAgentSessions::Start -> BrowserCollection::ForEach
+tangent::TangentWindowTagController::TangentWindowTagController -> BrowserCollection::ForEach
+# Model notifications and receipts, never page presentation decisions.
+TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_contents
+TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_tab
+tangent::TangentBrowserView::OnTabStripModelChanged -> TabStripSelectionChange::active_tab_changed
+tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::GetActiveWebContents
+Snapshot -> TabStripModel::active_index
+# Profile-level confirmations have no initiating tab.
+SpaceDeletedElsewhere -> tangent::surfaces::WindowConfirmation::WindowToAskIn
+presentItself -> tangent::surfaces::WindowConfirmation::WindowToAskIn
+# Only stock windows use activation in this branch.
+tabs::TabDialogManager::BrowserWindowWidgetObserver::OnWidgetShowStateChanged -> tabs::TabInterface::IsActivated
+BrowserViewExclusiveAccessContext::GetWebContentsForExclusiveAccess -> BrowserView::GetActiveWebContents
 JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost -> GetLastActiveBrowserWindowInterfaceWithAnyProfile
 TabStripModel::MoveTabForSplit -> TabStripModel::GetActiveTab
 TabStripModel::MoveTabForSplit -> TabStripModel::GetActiveWebContents
@@ -340,10 +365,148 @@ tangent::production::ProductionPresentationBackend::SetSplitRatio -> TabStripMod
 tangent::production::ProductionPresentationBackend::SwapSplit -> TabStripModel::ReverseTabsInSplit
 tangent::production::ProductionPresentationBackend::SwapSplit -> TabStripModel::UpdateSplitRatio
 tangent::production::ProductionPresentationBackend::UndoCreatedSplit -> TabStripModel::MoveWebContentsAt
-tangent::production::ProductionPresentationBackend::UndoCreatedSplit -> TabStripModel::RemoveSplit
+tangent::production::ProductionPresentationBackend::UnwindSplitEffect -> TabStripModel::RemoveSplit
 tangent::production::ProductionSpaceHostBackend::ActivateFavorite -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::ActivateTab -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::CarryTabsForRebind -> TabStripModel::ActivateTabAt
 tangent::production::ProductionSpaceHostBackend::CarryTabsForRebind -> TabStripModel::RestoreSplit
 tangent::production::RunContentEngineEffect -> TabStripModel::DiscardWebContents
 tangent::production::SplitParticipants::Commit -> TabStripModel::AddToNewSplit
+
+# Both calls release existing bindings with nullptr. Neither attaches a page.
+[host-binding]
+BrowserView::OnTabDetached -> InfoBarContainerView::ChangeInfoBarManager
+BrowserView::PrepareFullscreen -> ContentsWebView::SetWebContents
+
+# Physical ownership is required for blocking and unblocking input. Only
+# non-internal windows use stock activation. Visibility and bounds read back
+# the widget itself. The strip hide callback rechecks presentation first.
+[dialog-lifecycle]
+tabs::TabDialogManager::BrowserWindowWidgetObserver::OnWidgetBoundsChanged -> views::Widget::IsVisible
+tabs::TabDialogManager::BrowserWindowWidgetObserver::OnWidgetShowStateChanged -> tabs::TabInterface::IsActivated
+tabs::TabDialogManager::CanPresentTab -> tabs::TabInterface::IsVisible
+tabs::TabDialogManager::ShowDialog -> tabs::TabInterface::GetBrowserWindowInterface
+tabs::TabDialogManager::TabDialogManager -> tabs::TabInterface::RegisterWillBecomeHidden
+tabs::TabDialogManager::UpdateDialogVisibility -> views::Widget::IsVisible
+tabs::TabDialogManager::UpdateModalDialogBounds -> views::Widget::IsVisible
+tabs::TabDialogManager::WidgetDestroyed -> tabs::TabInterface::GetBrowserWindowInterface
+# Model ownership, close and selection notification are physical facts.
+tabs::TabModel::Close -> tabs::TabModel::GetBrowserWindowInterface
+tabs::TabModel::GetBrowserWindowInterface -> TabStripModelDelegate::GetBrowserWindowInterface
+tabs::TabModel::GetBrowserWindowInterface -> tabs::TabModel::GetBrowserWindowInterface
+tabs::TabModel::IsActivated -> TabStripModel::GetActiveTab
+tabs::TabModel::OnAddedToModel -> tabs::TabModel::IsActivated
+
+# Page-scoped factories route through the manager checked by
+# UnownedSurfacesShowOnThePresentingViewport, including late initial show.
+[tab-dialogs]
+CredentialLeakPromptImpl::ShowCredentialLeakPrompt -> tabs::TabDialogManager::CreateAndShowDialog
+PasswordChangeUIController::ShowDialog -> tabs::TabDialogManager::CreateTabScopedDialog
+PasswordChangeUIController::ShowDialog -> tabs::TabDialogManager::ShowDialog
+PasswordChangeUIController::ShowToast -> tabs::TabDialogManager::ShowDialog
+autofill::AutofillProgressDialogViewImpl::AutofillProgressDialogViewImpl -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::BnplTosViewDesktop::BnplTosViewDesktop -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::CreateAndShowAutofillErrorDialog -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::CreateAndShowCardUnmaskAuthenticationSelectionDialog -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::SaveAndFillViewDesktop::SaveAndFillViewDesktop -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::ShowEditAddressProfileDialogView -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::WebauthnDialog::CreateAndShow -> tabs::TabDialogManager::CreateAndShowDialog
+autofill::payments::SelectBnplIssuerViewDesktop::SelectBnplIssuerViewDesktop -> tabs::TabDialogManager::CreateAndShowDialog
+dictation::OnboardingDialogController::Show -> tabs::TabDialogManager::CreateAndShowDialog
+lens::LensPermissionBubbleController::ShowDialogWidget -> tabs::TabDialogManager::CreateAndShowDialog
+save_to_drive::AccountChooserController::ShowAccountChooserDialog -> tabs::TabDialogManager::CreateAndShowDialog
+tabs::TabDialogManager::CreateAndShowDialog -> tabs::TabDialogManager::CreateTabScopedDialog
+tabs::TabDialogManager::CreateAndShowDialog -> tabs::TabDialogManager::ShowDialog
+tabs::TabDialogManager::CreateTabScopedDialog -> views::DialogDelegate
+ttc::TtcFreDialog::TtcFreDialog -> tabs::TabDialogManager::CreateAndShowDialog
+webui_dialog::ChromeWebUIDialog::Show -> tabs::TabDialogManager::CreateTabScopedDialog
+webui_dialog::ChromeWebUIDialog::ShowWidget -> tabs::TabDialogManager::ShowDialog
+# Registration and stock FedCM fallback. Tangent logical browsers use the
+# per-page account view before the desktop implementation can ask for an anchor.
+BrowserView::AddedToWidget -> kActiveContentsWebViewRetrievalId
+webid::FedCmAccountSelectionView::CreateDialogWidget -> views::DialogDelegate
+webid::FedCmAccountSelectionView::GetAnchorView -> kActiveContentsWebViewRetrievalId
+webid::FedCmAccountSelectionView::ShowDialog -> tabs::TabDialogManager::ShowDialog
+# Standalone system, app and window dialogs retain their explicit parent.
+# No delegate without a page can acquire a viewport from a hidden host.
+CreateMediaPickerDialogWidget -> views::DialogDelegate
+DrivePickerHostController::ShowDrivePickerHost -> views::DialogDelegate
+FirstRunDialog::Show -> FirstRunDialog
+ImportLockDialogView::Show -> ImportLockDialogView
+MessageBoxDialog::Show -> MessageBoxDialog
+ParentPermissionDialogView::ShowDialogInternal -> ParentPermissionDialogView
+ShareThisTabDialogView::ShareThisTabDialogView -> ShareThisTabDialogView
+policy::EnterpriseStartupDialogView::EnterpriseStartupDialogView -> policy::EnterpriseStartupDialogView
+task_manager::TaskManagerView::Show -> task_manager::TaskManagerView
+web_app::IsolatedWebAppInstallerViewController::Show -> views::DialogDelegate
+web_app::ShowWebAppFileLaunchDialog -> web_app::FileHandlerLaunchDialogView
+web_app::ShowWebAppProtocolLaunchDialog -> web_app::ProtocolHandlerLaunchDialogView
+webui_dialog::ChromeWebUIDialog::Show -> webui_dialog::ChromeWebUIDialog
+
+# Inventory of stock factories, never a runtime exemption. Explicit window,
+# profile and toolbar anchors stay local. A bare hidden host cannot nominate
+# its active page, even with one presenter (plain delegate regression).
+[untyped-bubbles]
+AiOverlayToolbarButton::OnOptionsButtonPressed -> views::BubbleDialogDelegate
+BatterySaverBubbleView::CreateBubble -> views::BubbleDialogModelHost
+BookmarkBubbleView::ShowBubble -> views::BubbleDialogModelHost
+ChromeLabsCoordinator::Show -> ChromeLabsBubbleView
+CreateAccountSwitchingBubble -> views::BubbleDialogModelHost
+DataSharingBubbleController::Show -> DataSharingBubbleDialogView
+DiceWebSigninInterceptionBubbleView::CreateBubble -> DiceWebSigninInterceptionBubbleView
+DownloadToolbarUIController::OnBubbleAnchorAssembled -> views::BubbleDialogDelegate
+EphemeralTabGroupPromotionBubbleView::Show -> EphemeralTabGroupPromotionBubbleView
+ExtensionsMenuCoordinator::Show -> views::BubbleDialogDelegate
+ExtensionsMenuView::ShowBubble -> ExtensionsMenuView
+ExtensionsRequestAccessHoverCardCoordinator::ShowBubble -> views::BubbleDialogModelHost
+FlyingIndicator::FlyingIndicator -> views::BubbleDialogDelegateView
+GlobalErrorBubbleViewBase::ShowStandardBubbleView -> GlobalErrorBubbleView
+HatsNextWebDialog::HatsNextWebDialog -> HatsNextWebDialog
+HomePageUndoBubbleCoordinator::Show -> HomePageUndoBubble
+HoverButtonHandCursor::OnFocus -> views::InfoBubble
+IOSPromoBubble::ShowPromoBubble -> views::BubbleDialogModelHost
+IncognitoClearBrowsingDataDialogCoordinator::ShowBubble -> IncognitoClearBrowsingDataDialog
+MediaDialogView::ShowDialog -> MediaDialogView
+MemoryBanksPaletteBubbleController::ShowBubbleWithAnchor -> MemoryBanksPaletteBubbleView
+MemorySaverBubbleView::ShowBubble -> views::BubbleDialogModelHost
+PerformanceInterventionBubble::CreateBubble -> views::BubbleDialogModelHost
+ProfileMenuCoordinator::ShowBubble -> ProfileMenuViewBase
+SaveToMemoryBankBubbleController::ShowBubble -> SaveToMemoryBankBubbleView
+ShowBubbleImpl -> views::BubbleDialogModelHost
+ShowDialog -> views::BubbleDialogModelHost
+ShowIdleBubble -> IdleBubbleDialogDelegate
+ShowRemoveSuggestion -> RemoveSuggestionBubbleDialogDelegateView
+StoragePressureBubbleView::ShowBubble -> StoragePressureBubbleView
+TabGroupEditorBubbleView::Show -> TabGroupEditorBubbleView
+TabHoverCardBubbleView::TabHoverCardBubbleView -> TabHoverCardBubbleView
+ToolbarActionHoverCardBubbleView::ToolbarActionHoverCardBubbleView -> ToolbarActionHoverCardBubbleView
+chrome::ShowBubble -> views::BubbleDialogModelHost
+contextual_tasks::ContextualTasksOnboardingBubbleView::CreateAndShow -> contextual_tasks::ContextualTasksOnboardingBubbleView
+dictation::DictationOverlayView::Show -> dictation::DictationOverlayView
+media_router::CastDialogCoordinator::Show -> media_router::CastDialogView
+scheduled_restart::ScheduledRestartBubbleView::ShowBubble -> views::BubbleDialogModelHost
+search_engines::ShowSearchEngineResetNotification -> views::BubbleDialogModelHost
+ttc::TtcConfirmationView::Show -> views::BubbleDialogModelHost
+voice::VoicePlate::CreateWidget -> voice::VoicePlate
+web_app::IsolatedWebAppInstallerViewImpl::ShowChildDialog -> views::BubbleDialogModelHost
+# Stock fallback and page-action paths. The runtime checks the concrete
+# delegate for a page. An erased type alone cannot authorize reparenting.
+AmbientLoginPermissionBubbleView::Show -> AmbientLoginPermissionBubbleView
+ChipController::OnPromptBubbleAnchorReady -> ContentSettingBubbleContents
+ChromeComposeDialogController::ShowComposeDialog -> ComposeDialogView
+ContentSettingImageView::ShowBubbleImpl -> views::BubbleDialogDelegateView
+EmbeddedPermissionPromptBaseView::CreateWidget -> EmbeddedPermissionPromptBaseView
+ExclusiveAccessPermissionPromptView::CreateWidget -> ExclusiveAccessPermissionPromptView
+ExtensionPopup::ShowPopup -> ExtensionPopup
+InternalPageInfoBubbleView::InternalPageInfoBubbleView -> InternalPageInfoBubbleView
+JsOptimizationsPageActionController::CreateBubble -> views::BubbleDialogModelHost
+PageInfoBubbleView::PageInfoBubbleView -> PageInfoBubbleView
+PermissionDashboardController::ShowBubble -> ContentSettingBubbleContents
+PermissionPromptBubbleBaseView::CreateWidget -> PermissionPromptBubbleBaseView
+SafetyTipPageInfoBubbleView::SafetyTipPageInfoBubbleView -> SafetyTipPageInfoBubbleView
+SuspiciousSiteBubbleView::SuspiciousSiteBubbleView -> SuspiciousSiteBubbleView
+ToastController::CreateToast -> toasts::ToastView
+WebUIContentSettingImageControl::ShowContentSettingsBubbleImpl -> ContentSettingBubbleContents
+page_actions::PageActionView::CreateAndShowAnchoredMessage -> page_actions::AnchoredMessageBubbleView
+page_actions::WebUIPageActionControl::WebUIPageActionDelegate::CreateAndShowAnchoredMessage -> page_actions::AnchoredMessageBubbleView
+webid::FedCmAccountSelectionView::CreateDialogWidget -> views::BubbleDialogDelegate

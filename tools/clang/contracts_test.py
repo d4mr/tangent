@@ -458,7 +458,8 @@ class CompilerTest(unittest.TestCase):
               void RegisterDidBecomeVisible();
             };
             }
-            struct GlobalBrowserCollection { void ForEach(); };
+            struct BrowserCollection { void ForEach(); };
+            struct GlobalBrowserCollection : BrowserCollection {};
             struct ProfileBrowserCollection { void ForEach(); };
             void Inspect(const TabStripSelectionChange& sel,
                          TabStripModel& model,
@@ -487,7 +488,7 @@ class CompilerTest(unittest.TestCase):
             "Inspect -> TabStripModel::GetForegroundTabs",
             "Inspect -> tabs::TabInterface::RegisterDidActivate",
             "Inspect -> tabs::TabInterface::RegisterDidBecomeVisible",
-            "Inspect -> GlobalBrowserCollection::ForEach",
+            "Inspect -> BrowserCollection::ForEach",
             "Inspect -> ProfileBrowserCollection::ForEach",
         })
 

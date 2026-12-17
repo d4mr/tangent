@@ -42,6 +42,7 @@ PHYSICAL_FIELDS = {
     "TabStripSelectionChange::new_tab",
 }
 PHYSICAL_ENUMERATORS = {
+    "BrowserCollection::ForEach",  # Inherited by both collections in Chromium 160.
     "GlobalBrowserCollection::ForEach",
     "ProfileBrowserCollection::ForEach",
 }

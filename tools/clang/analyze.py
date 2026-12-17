@@ -50,9 +50,12 @@ def build_tool():
 
 def production(path):
     if path.startswith("tangent/browser/"):
+        # This gtest fixture builds a synthetic strip in tangent_sync_unittests.
+        if path == "tangent/browser/sync/tangent_sync_tabs.cc":
+            return False
         return "/test/" not in path and not path.endswith(("test.cc", "test.mm", "_fuzzer.cc"))
 
-    return not any(x in path for x in ("/test/", "/tests/", "/android/", "test_util",
+    return not any(x in path for x in ("/test/", "/tests/", "/android/", "test_util", "_uitest_",
                                        "test_support", "test.cc", "test.mm", "_fuzzer", "_test_"))
 
 
@@ -105,7 +108,15 @@ def additions(wired):
 def compilation_commands(paths):
     # Ninja's read-only graph tools expand the toolchain's rsp variables
     # without invoking a build or materializing Chromium's entire compdb.
-    stems = {Path(p).stem for p in paths}
+    # The sync test target can compile instrumented copies instead of these
+    # originals. Use its flags to inspect the original, preserving the path
+    # and source locations. Prefer a direct command whenever one exists.
+    generated = {
+        "gen/chrome/test/cookie_mutant.cc": "tangent/browser/sync/cookie_recorder.cc",
+        "gen/chrome/test/tab_mutant.cc": "tangent/browser/sync/tab_reporter.cc",
+    }
+    stems = {Path(p).stem for p in (*paths, *generated)}
+    fallback = {}
     objects = [line.split(": ", 1)[0] for line in output(NINJA, "-t", "targets", "all").splitlines()
                if line.endswith((".o: cxx", ".o: objcxx")) and
                Path(line.split(": ", 1)[0]).stem in stems]
@@ -117,7 +128,7 @@ def compilation_commands(paths):
         if "-c" not in argv:
             continue
         src = argv[argv.index("-c") + 1].removeprefix("../../")
-        if src not in paths:
+        if src not in paths and generated.get(src) not in paths:
             continue
         # The standalone frontend owns code generation and dependency output.
         # Keep the original language, SDK, defines and include search paths.
@@ -128,6 +139,11 @@ def compilation_commands(paths):
                 next(it)
             elif flag not in ("-MMD", "-MD"):
                 args.append(flag)
+        if src in generated:
+            fallback[generated[src]] = args
+        else:
+            commands.setdefault(src, args)
+    for src, args in fallback.items():
         commands.setdefault(src, args)
     return commands
 
