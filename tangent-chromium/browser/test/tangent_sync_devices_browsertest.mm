@@ -1096,6 +1096,21 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     return entry ? Narrow(entry->GetName()) : "";
   }
 
+  // Work and Office predate the first join in Remove. Their local IDs can
+  // differ on the peer and on the fresh device in New.
+  bool HasOfficeData() {
+    for (const auto& space : service_->CatalogSnapshot().spaces) {
+      const auto& id = space.profile_key.value();
+      if (space.lifetime != workspace::SpaceLifetime::kDurable ||
+          space.name != "Office" || id == profile_key_ || ProfileTitle(id) != "Work")
+        continue;
+      auto* work = ProfileWithId(id);
+      return work && Loaded(work) && Passwords(work).contains("zebra keeper") &&
+             Link(home_, kKept);
+    }
+    return false;
+  }
+
   // A local install stands in for an approved Web Store download.
   void InstallExtension(const std::string& id = kExtension) {
     auto path = home_->GetPath()
@@ -3671,10 +3686,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Remove) {
   if (!a())
     SignIn(kPassword);
   EXPECT_TRUE(Until([&] {
-    auto* work = ProfileWithId(kWork);
-    return work && Loaded(work) && Space(kOffice) && Link(home_, kKept) &&
-           Passwords(work).contains("zebra keeper") &&
-           Visited(home_, page.spec());
+    return HasOfficeData() && Visited(home_, page.spec());
   })) << Everything();
   Same("before the removal");
   const auto before = Everything();
@@ -3739,11 +3751,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_New) {
            base::SPLIT_WANT_NONEMPTY)) {
     EXPECT_NE(Everything().find(line), std::string::npos) << line;
   }
-  EXPECT_TRUE(Until([&] {
-    auto* work = ProfileWithId(kWork);
-    return work && Loaded(work) && Space(kOffice) && Link(home_, kKept) &&
-           Passwords(work).contains("zebra keeper");
-  })) << Everything();
+  EXPECT_TRUE(Until([&] { return HasOfficeData(); })) << Everything();
 
   const auto full = Everything();
   Meet("ready to remove again");
