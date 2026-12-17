@@ -71,12 +71,19 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,159 @@ if (is_android) {
+@@ -1228,6 +1228,167 @@ if (is_android) {
    }
  }
  
 +if (!is_android) {
 +  if (is_mac) {
++    action("listener_mutation") {
++      testonly = true
++      script = "//tangent/browser/sync/listener_mutation.py"
++      inputs = [ "//tangent/browser/sync/cookie_recorder.cc", "//tangent/browser/sync/tab_reporter.cc" ]
++      outputs = [ "$target_gen_dir/cookie_mutant.cc", "$target_gen_dir/tab_mutant.cc" ]
++      args = rebase_path(inputs + outputs, root_build_dir)
++    }
 +    action("sync_test_support") {
 +      testonly = true
 +      script = "//tangent/browser/sync/build_test_support.py"
@@ -112,13 +119,13 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/web_data_test_support.cc",
 +        "//tangent/browser/sync/web_data_test_support.h",
 +        "//tangent/browser/sync/sync_payment_unittest.cc",
-+        "//tangent/browser/sync/cookie_recorder.cc",
++        "$target_gen_dir/cookie_mutant.cc",
 +        "//tangent/browser/sync/cookie_recorder.h",
 +        "//tangent/browser/sync/sync_cookie_unittest.cc",
 +        "//tangent/browser/sync/sync_profile_test_process.h",
 +        "//tangent/browser/sync/sync_profile_test_process.cc",
 +        "//tangent/browser/sync/observed_channel.h",
-+        "//tangent/browser/sync/tab_reporter.cc",
++        "$target_gen_dir/tab_mutant.cc",
 +        "//tangent/browser/sync/tab_reporter.h",
 +        "//tangent/browser/sync/tangent_sync_tabs.cc",
 +        "//tangent/browser/sync/sync_test_api_mac.mm",
@@ -164,6 +171,7 @@ index 6f6d03b..4001121 100644
 +        "//services/network:test_support",
 +        "//components/unexportable_keys:test_support",
 +        "//net:test_support",
++        ":listener_mutation",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
 +        "//crypto",
