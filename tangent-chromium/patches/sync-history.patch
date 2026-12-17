@@ -59,3 +59,28 @@ diff --git a/components/history/core/browser/sync/history_sync_bridge.h b/compon
    // Synchronously loads sync metadata from the HistorySyncMetadataDatabase and
    // passes it to the processor so that it can start tracking changes.
    void LoadMetadata();
+diff --git a/components/history/core/browser/sync/history_sync_bridge.cc b/components/history/core/browser/sync/history_sync_bridge.cc
+--- a/components/history/core/browser/sync/history_sync_bridge.cc
++++ b/components/history/core/browser/sync/history_sync_bridge.cc
+@@ -591,6 +591,10 @@
+       continue;
+     }
+ 
++    // A clear may race a batch already on its way from Tangent.
++    if (GetVisitTime(specifics) <= cleared_through_) {
++      continue;
++    }
+     if (specifics.originator_cache_guid() == GetLocalCacheGuid()) {
+       // This is likely a reflection, i.e. an update that came from this client.
+       // (Unless a different client is misbehaving and sending data with this
+@@ -660,9 +664,7 @@
+     std::unique_ptr<syncer::MetadataChangeList> delete_metadata_change_list) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  // Delete all foreign visits from the DB.
+-  history_backend_->DeleteAllForeignVisitsAndResetIsKnownToSync();
+-
++  // Tangent keeps browsing history when the account changes.
+   DataTypeSyncBridge::ApplyDisableSyncChanges(
+       std::move(delete_metadata_change_list));
+ }
