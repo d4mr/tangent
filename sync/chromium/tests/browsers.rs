@@ -395,14 +395,15 @@ impl Profile {
         }
     }
 
-    /// History removes what a directive says, and then the directive.
+    /// History removes what an entry says, and then the entry.
     fn follow_deletions(&mut self) {
-        let directives: Vec<(String, Message)> = self.parts.entry(Type::VisitDeletions).or_default().live().map(|(h, m)| (h.clone(), m.clone())).collect();
-        for (hash, m) in directives {
+        let part = self.parts.entry(Type::VisitDeletions).or_default();
+        let all: Vec<(String, Value, i64)> = part.live().map(|(h, m)| (h.clone(), serde_json::from_str(&field(m, 2)).unwrap(), part.entries[h].time)).collect();
+        for (hash, what, time) in all {
             let matches = |visit: &Message| {
-                let at = visit.number(1).unwrap() - to_micros(0).unwrap();
-                let range = m.message(2).is_some_and(|r| (r.number(1).unwrap()..=r.number(2).unwrap()).contains(&at));
-                range || m.message(3).is_some_and(|p| p.text(1) == visit.messages(3)[0].text(2) && at <= p.number(2).unwrap())
+                let at = visit.number(1).unwrap().div_euclid(1000) - to_micros(0).unwrap() / 1000;
+                let range = what["from"].as_i64().map(|from| from..=what["to"].as_i64().unwrap());
+                what["url"].as_str().is_none_or(|url| visit.messages(3)[0].text(2) == Some(url)) && range.unwrap_or(0..=time).contains(&at)
             };
             let visits = self.parts.entry(Type::Visits).or_default();
             visits.entries.retain(|_, e| !matches(e.contents.as_ref().unwrap()));
@@ -886,19 +887,19 @@ impl Browser {
                 profile.parts.entry(Type::Visits).or_default().put(Type::Visits.hash(&at.to_string()), m);
             }
             14 => {
-                let (mut m, mut inner) = (Message::default(), Message::default());
-                if dice.chance(50.0) {
-                    inner.add(1, (now - DAY) * 1000);
-                    inner.add(2, now * 1000 + 999);
-                    m.add(2, inner);
-                } else {
-                    inner.add(1, "https://v1.example/");
-                    inner.add(2, now * 1000 + 999);
-                    m.add(3, inner);
-                }
-                // Chromium removes the visits itself when the person asks. Its directive is for the others.
+                let from = now - [DAY, 1000][dice.roll(2)];
+                let what = match dice.roll(3) {
+                    0 => json!({"from": from, "to": now}),
+                    1 => json!({"url": "https://v1.example/"}),
+                    _ => json!({"url": "https://v1.example/", "from": from, "to": now - dice.roll(1000) as i64}),
+                };
+                let name = format!("visits-deleted\n{}", new_id());
+                let mut m = Message::default();
+                m.add(1, name.as_str());
+                m.add(2, what.to_string().as_str());
+                // The visits go in the same write as this entry, which is for the others.
                 let part = profile.parts.entry(Type::VisitDeletions).or_default();
-                let hash = Type::VisitDeletions.hash(&text);
+                let hash = Type::VisitDeletions.hash(&name);
                 part.put(hash, m);
                 let all = part.entries.clone();
                 profile.follow_deletions();

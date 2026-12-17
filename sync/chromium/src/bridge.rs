@@ -37,7 +37,7 @@ pub struct Entity {
 impl Entity {
     pub fn read(t: Type, entity: &Message) -> Option<Entity> {
         let deleted = entity.number(18) == Some(1);
-        let contents = entity.message(21).and_then(|all| all.message(t as u32));
+        let contents = entity.message(21).and_then(|all| all.message(t.field()));
         let contents = if t == Type::Passwords { contents.and_then(|c| c.message(2)) } else { contents };
         Some(Entity {
             hash: entity.text(23)?.into(),
@@ -66,7 +66,7 @@ impl Entity {
                 password.add(2, contents);
                 contents = password;
             }
-            all.add(t as u32, contents);
+            all.add(t.field(), contents);
         }
         entity.add(21, all);
         if !self.hash.is_empty() {
@@ -452,14 +452,14 @@ impl Bridge {
                 self.commit_items(engine, profile, &shared, entities, number, now)?
             }
             Type::VisitDeletions => {
+                // The browser forgets one when it's stored here. That doesn't take it back.
                 for entity in entities.iter().filter(|e| !e.deleted) {
-                    for (i, (value, until)) in types::deletions(&entity.contents).into_iter().enumerate() {
-                        let name = types::id_from(&[&entity.hash, &i.to_string()]);
-                        // The page may have been opened again since then.
-                        self.delete_visits(engine, &shared, &name, value, until.min(now))?;
-                        // If history is older after a crash, it gets its own deletion back.
-                        self.show(engine, profile, t.kind(), &t.hash(&name), &name, Some(TAKEN), number, &name, None)?;
-                    }
+                    let value = types::read(t, &entity.contents);
+                    let Some(name) = types::name(t, &entity.contents, "").filter(|n| types::write(t, n, &value).is_some()) else { continue };
+                    // The page may have been opened again since then.
+                    self.delete_visits(engine, &shared, &name, value, entity.time.min(now))?;
+                    // If history is older after a crash, it gets its own deletion back.
+                    self.show(engine, profile, t.kind(), &entity.hash, &name, Some(TAKEN), number, &name, None)?;
                 }
                 Vec::new()
             }

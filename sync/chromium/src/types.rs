@@ -11,7 +11,8 @@ use url::Url;
 
 use crate::proto::Message;
 
-/// The numbers are those of the fields in `sync_pb.EntitySpecifics`.
+/// What the browser stores together. The numbers are those of the fields in `sync_pb.EntitySpecifics`, or for a store with a bridge of our own
+/// just its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Type {
@@ -33,6 +34,14 @@ impl Type {
         Type::ALL.into_iter().find(|t| *t as u32 == number)
     }
 
+    /// Our own bridges all use Chromium's type for preferences. The name there is the kind and name of the record, and the value is its JSON.
+    pub fn field(self) -> u32 {
+        match self {
+            Type::VisitDeletions => 37702,
+            _ => self as u32,
+        }
+    }
+
     pub fn kind(self) -> &'static str {
         match self {
             Type::Bookmarks => "item",
@@ -48,7 +57,7 @@ impl Type {
     /// Chromium's `ClientTagHash`.
     pub fn hash(self, tag: &str) -> String {
         let mut empty = Message::default();
-        empty.add(self as u32, "");
+        empty.add(self.field(), "");
         STANDARD.encode(Sha1::new_with_prefix(empty.write()).chain_update(tag).finalize())
     }
 
@@ -180,7 +189,7 @@ pub fn read(t: Type, m: &Message) -> Value {
             }
         }
         Type::Bookmarks | Type::Addresses => {}
-        Type::VisitDeletions => unreachable!("one of them can be several records"),
+        Type::VisitDeletions => return m.text(2).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(),
     }
     value.insert(REST.into(), Value::Null);
     if !rest.is_empty() {
@@ -273,7 +282,19 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             }
         }
         Type::Bookmarks => {}
-        Type::VisitDeletions => m = deletion(value)?,
+        Type::VisitDeletions => {
+            let (url, from, to) = (&value["url"], &value["from"], &value["to"]);
+            let url = if url.is_null() { None } else { Some(Url::parse(url.as_str()?).ok()?) };
+            let range = if from.is_null() && to.is_null() { None } else { Some((from.as_i64()?, to.as_i64()?)) };
+            let what = match (url, range) {
+                (Some(url), None) => json!({"url": url.as_str()}),
+                (None, Some((from, to))) => json!({"from": from, "to": to}),
+                (Some(url), Some((from, to))) => json!({"url": url.as_str(), "from": from, "to": to}),
+                (None, None) => return None,
+            };
+            m.set(1, tag(t, name, &m).as_str());
+            m.set(2, what.to_string().as_str());
+        }
     }
     Some(m)
 }
@@ -306,7 +327,7 @@ pub fn name(t: Type, m: &Message, device: &str) -> Option<String> {
         Type::ExtensionData => parts(&[1, 2]),
         // Always the same for one visit, because Chromium can report it several times.
         Type::Visits => Some(id_from(&["visit", device, &m.number(1)?.to_string()])),
-        Type::VisitDeletions => None,
+        Type::VisitDeletions => m.text(1)?.strip_prefix(t.kind())?.strip_prefix('\n').map(String::from),
     }
 }
 
@@ -322,36 +343,9 @@ pub fn tag(t: Type, name: &str, m: &Message) -> String {
         Type::Forms => ["autofill_entry".into(), escape(part(0)), escape(part(1))].join("|"),
         Type::ExtensionData => format!("{}/{}", part(0), part(1)),
         Type::Visits => m.number(1).unwrap_or(0).to_string(),
-        Type::Bookmarks | Type::Addresses | Type::VisitDeletions => name.into(),
+        Type::VisitDeletions => format!("{}\n{name}", t.kind()),
+        Type::Bookmarks | Type::Addresses => name.into(),
     }
-}
-
-/// The `visits-deleted` records for one of Chromium's directives, and the edit time that each has at most.
-pub fn deletions(m: &Message) -> Vec<(Value, i64)> {
-    if let Some(range) = m.message(2) {
-        let ms = |n| range.number(n).unwrap_or(0) / 1000;
-        return vec![(json!({"from": ms(1), "to": ms(2)}), i64::MAX)];
-    }
-    if let Some(page) = m.message(3) {
-        return page.text(1).map(|url| (json!({"url": url}), page.number(2).map_or(i64::MAX, |t| t / 1000))).into_iter().collect();
-    }
-    let times: std::collections::BTreeSet<i64> = m.message(1).unwrap_or_default().numbers(1).into_iter().map(to_ms).collect();
-    times.into_iter().map(|at| (json!({"from": at, "to": at}), i64::MAX)).collect()
-}
-
-fn deletion(value: &Value) -> Option<Message> {
-    let (mut m, mut inner) = (Message::default(), Message::default());
-    if let Some(url) = value["url"].as_str() {
-        inner.add(1, Url::parse(url).ok()?.as_str());
-        inner.add(2, value["time"].as_i64()?.checked_mul(1000)?);
-        m.add(3, inner);
-    } else {
-        inner.add(1, value["from"].as_i64()?.max(0).checked_mul(1000)?);
-        // The last millisecond belongs to it.
-        inner.add(2, value["to"].as_i64()?.checked_mul(1000)?.checked_add(999)?);
-        m.add(2, inner);
-    }
-    Some(m)
 }
 
 fn via(transition: i64) -> &'static str {
@@ -580,7 +574,6 @@ mod tests {
         assert_eq!((m.messages(3)[0].text(2), m.text(2), m.message(4).unwrap().number(1)), (Some("https://a.example/"), Some("d"), Some(1)));
         for bad in [json!({}), json!({"url": "no", "at": 1}), json!({"url": "https://a.example", "at": i64::MAX}), json!(5)] {
             assert_eq!(write(Type::Visits, "any", &bad), None);
-            assert_eq!(write(Type::VisitDeletions, "any", &bad), None);
         }
         assert_eq!(write(Type::Passwords, "only one part", &json!({})), None);
     }
@@ -621,17 +614,18 @@ mod tests {
 
     #[test]
     fn deleting_history() {
-        let inside = |n: u32, fields: &[(u32, i64)]| {
-            let mut inner = Message::default();
-            fields.iter().for_each(|(n, v)| inner.add(*n, *v));
-            let mut m = Message::default();
-            m.add(n, inner);
-            m
-        };
-        let range = inside(2, &[(1, 5_000_000), (2, 9_000_999)]);
-        assert_eq!(deletions(&range), [(json!({"from": 5000, "to": 9000}), i64::MAX)]);
-        assert_eq!(write(Type::VisitDeletions, "any", &deletions(&range)[0].0), Some(range));
-        let single = inside(1, &[(1, to_micros(7000).unwrap() + 5), (1, to_micros(8000).unwrap())]);
-        assert_eq!(deletions(&single).into_iter().map(|d| d.0).collect::<Vec<_>>(), [json!({"from": 7000, "to": 7000}), json!({"from": 8000, "to": 8000})]);
+        let t = Type::VisitDeletions;
+        for what in [json!({"url": "https://a.example/"}), json!({"from": 5000, "to": 9000}), json!({"url": "https://a.example/", "from": 5000, "to": 9000})] {
+            let mut value = what.clone();
+            value["time"] = json!(9500); // when the record was made, which the entry says itself
+            let m = write(t, "one", &value).unwrap();
+            assert_eq!((m.text(1), read(t, &m), name(t, &m, "")), (Some("visits-deleted\none"), what, Some("one".into())));
+        }
+        // Only a full range is one. A part of it must not become a deletion of something else.
+        for bad in [json!({"from": 5000}), json!({"url": "https://a.example/", "to": 9000}), json!({"url": 5, "from": 5000, "to": 9000}), json!({}), json!(5), json!({"url": "no"})] {
+            assert_eq!(write(t, "one", &bad), None);
+        }
+        assert_eq!(name(t, &message(&[(1, "setting\nzoom"), (2, "5")]), ""), None);
+        assert_eq!(read(t, &message(&[(1, "visits-deleted\none"), (2, "{")])), Value::Null);
     }
 }

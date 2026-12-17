@@ -72,8 +72,11 @@ pub fn visit_deleted(visit: &Contents, deletions: &[Contents]) -> bool {
     let at = value["at"].as_i64().unwrap_or(visit.time);
     deletions.iter().any(|d| {
         let Some(v) = &d.value else { return false };
-        let range = v["from"].as_i64().zip(v["to"].as_i64());
-        range.is_some_and(|(from, to)| (from..=to).contains(&at)) || (v["url"].is_string() && v["url"] == value["url"] && at <= d.time)
+        let page = v["url"].is_null() || v["url"].is_string() && v["url"] == value["url"];
+        page && match (&v["from"], &v["to"]) {
+            (Value::Null, Value::Null) => !v["url"].is_null() && at <= d.time,
+            (from, to) => from.as_i64().zip(to.as_i64()).is_some_and(|(from, to)| (from..=to).contains(&at)),
+        }
     })
 }
 
@@ -198,6 +201,16 @@ mod tests {
         assert!(visit_deleted(&visit("https://b.example/", 10), &deletions));
         assert!(!visit_deleted(&visit("https://b.example/", 21), &deletions));
         assert!(!visit_deleted(&visit("", 21), &deletions));
+
+        // One page in a range leaves its other visits, and the other pages.
+        let only = |v: Value| [Contents::new(Key::new("visits-deleted", "p", "2"), 50, v)];
+        let both = only(json!({"url": "https://a.example/", "from": 10, "to": 20}));
+        let gone = |url: &str, at: i64, deletions: &[Contents]| visit_deleted(&visit(url, at), deletions);
+        assert_eq!([9, 10, 20, 21].map(|at| gone("https://a.example/", at, &both)), [false, true, true, false]);
+        assert!(!gone("https://b.example/", 15, &both));
+        for bad in [json!({}), json!({"from": 10}), json!({"url": "https://a.example/", "to": 20}), json!({"url": 5, "from": 10, "to": 20}), json!(true)] {
+            assert!(!gone("https://a.example/", 15, &only(bad)));
+        }
     }
 
     #[test]
