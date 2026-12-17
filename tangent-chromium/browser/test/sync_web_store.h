@@ -30,6 +30,9 @@ namespace tangent::presentation_test {
 
 class StoreEvents {
  public:
+  StoreEvents();
+  ~StoreEvents();
+
   bool Wait(const std::function<bool()>& matches,
             base::TimeDelta patience = base::Seconds(45)) {
     const auto end = base::TimeTicks::Now() + patience;
@@ -161,14 +164,8 @@ class WebRows {
       field.set_value(base::UTF8ToUTF16(key));
       service_->AddFormFields({field});
     } else {
-      Address row(autofill::AddressCountryCode("US"));
-      row.SetRawInfo(autofill::COMPANY_NAME, base::UTF8ToUTF16(key));
-      row.SetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS,
-                     base::UTF8ToUTF16(key + " Test Street"));
-      row.SetRawInfo(autofill::ADDRESS_HOME_CITY, u"Boston");
-      row.SetRawInfo(autofill::ADDRESS_HOME_ZIP, u"02108");
-      Name(row, "Ada M. Lovelace");
-      service_->AddAutofillProfile(row, base::DoNothing());
+      service_->AddAutofillProfile(MakeAddress(key, "Ada M. Lovelace"),
+                                   base::DoNothing());
     }
   }
 
@@ -178,8 +175,9 @@ class WebRows {
       return Add(key);
     for (auto& row : Book()) {
       if (row.GetRawInfo(autofill::COMPANY_NAME) == base::UTF8ToUTF16(key)) {
-        Name(row, name);
-        service_->UpdateAutofillProfile(row, base::DoNothing());
+        auto edited = MakeAddress(key, name);
+        edited.set_guid(row.guid());
+        service_->UpdateAutofillProfile(edited, base::DoNothing());
         return;
       }
     }
@@ -208,12 +206,19 @@ class WebRows {
   using Query = base::test::TestFuture<WebDataServiceBase::Handle,
                                        std::unique_ptr<WDTypedResult>>;
   static constexpr char16_t kField[] = u"project|code";
-  static void Name(Address& row, const std::string& name) {
+  static Address MakeAddress(const std::string& key, const std::string& name) {
+    Address row(autofill::AddressCountryCode("US"));
+    row.SetRawInfo(autofill::COMPANY_NAME, base::UTF8ToUTF16(key));
+    row.SetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS,
+               base::UTF8ToUTF16(key + " Test Street"));
+    row.SetRawInfo(autofill::ADDRESS_HOME_CITY, u"Boston");
+    row.SetRawInfo(autofill::ADDRESS_HOME_ZIP, u"02108");
     EXPECT_TRUE(row.SetInfoWithVerificationStatus(
         autofill::NAME_FULL, base::UTF8ToUTF16(name),
         base::i18n::GetKnownLanguageTag("en-US"),
         autofill::VerificationStatus::kUserVerified));
     EXPECT_TRUE(row.FinalizeAfterImport());
+    return row;
   }
   std::vector<Address> Book() {
     Query query;

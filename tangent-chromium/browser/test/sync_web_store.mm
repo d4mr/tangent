@@ -4,6 +4,9 @@
 
 namespace tangent::presentation_test {
 
+StoreEvents::StoreEvents() = default;
+StoreEvents::~StoreEvents() = default;
+
 StoreWrites::StoreWrites(Profile* profile, const char* file) {
   base::ScopedAllowBlockingForTesting allow;
   auto path = profile->GetPath().AppendASCII(file);
