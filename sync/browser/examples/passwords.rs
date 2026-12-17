@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Key, Progress, Proofs, Session};
-use tangent_sync_chromium::Bridge;
+use tangent_sync_chromium::{Bridge, Entity, Type, types};
 
 const PASSWORD: &str = "synthetic account for reading logins";
 
@@ -36,10 +36,15 @@ fn prepare(root: &Path, session: &Session, server: &Server, ids: [&str; 2]) {
         engine.edit(Key::new("profile", "", id), value.clone(), server.now()).unwrap();
     }
     sync(&mut engine, server);
-    bridge.offer(&mut engine, "", "profile", profiles, server.now()).unwrap();
-    // Catalog joins both together, even when there are no spaces yet.
-    bridge.offer(&mut engine, "", "space", vec![], server.now()).unwrap();
+    let t = Type::Profiles;
+    assert!(!bridge.start(&mut engine, "", t, None).unwrap());
+    let entries = profiles.into_iter().map(|(id, value)| {
+        let contents = types::write(t, &id, &value).unwrap();
+        Entity { hash: t.hash(&types::tag(t, &id, &contents)), contents, version: -1, time: server.now(), ..Entity::default() }
+    }).collect();
+    bridge.commit(&mut engine, "", t, entries, server.now()).unwrap();
     bridge.join(&mut engine, &[""], server.now()).unwrap();
+    bridge.updates(&mut engine, "", t).unwrap();
     // This login was already sent by an earlier version of the app. The
     // login file has no processor marker. Joining must keep exactly one.
     let existing = Key::of("password", ids[1], &["https://login.test/", "https://login.test/in", "same", "", ""]);
