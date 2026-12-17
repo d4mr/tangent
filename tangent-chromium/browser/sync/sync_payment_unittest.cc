@@ -2,9 +2,20 @@
 
 #include "tangent/browser/sync/web_data_test_support.h"
 
+#include <set>
+
+#include "base/base64.h"
+#include "base/files/file_enumerator.h"
+#include "base/hash/sha1.h"
+#include "base/json/json_reader.h"
+#include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/common/credit_card_number_validation.h"
 #include "components/webdata/common/web_database.h"
+#include "crypto/hash.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "sql/transaction.h"
@@ -16,8 +27,16 @@ using autofill::CreditCard;
 using autofill::Iban;
 using syncer::PREFERENCES;
 
+constexpr char kBankGuid[] = "40000000-0000-4000-8000-000000000004";
 constexpr char kNumber[] = "4111111111111111";
 constexpr char kIban[] = "DE89370400440532013000";
+
+Iban Bank(const std::string& guid = kGuid) {
+  Iban iban{Iban::Guid(guid)};
+  iban.set_value(u"DE89 3704 0044 0532 0130 00");
+  iban.set_nickname(u"Travel");
+  return iban;
+}
 
 CreditCard Card(const std::string& guid = kGuid) {
   CreditCard card(guid);
@@ -72,20 +91,25 @@ TEST_F(Payments, StartupKeepsExpiredCardUnusedHere) {
   old.usage_history().set_use_date(first - base::Days(800));
   ASSERT_TRUE(old.IsDeletable());
   store->service->AddCreditCard(old);
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  stream.Stop();
   OpenManager();
   EXPECT_TRUE(payments().GetCreditCardByGUID(kGuid));
   CloseManager();
   store->Reopen();
   OpenManager();
   EXPECT_TRUE(payments().GetCreditCardByGUID(kGuid));
+  Join();
+  EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_F(Payments, MetadataIsEncryptedInWebData) {
   const std::string key = std::string("card\n") + kGuid;
   sync_pb::EntityMetadata metadata;
   metadata.set_specifics_hash("known specifics fingerprint");
-  store->service->GetAutofillBackend(base::BindLambdaForTesting(
-      [&](AutofillWebDataBackend* backend) {
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
         auto* db = backend->GetDatabase();
         auto transaction = db->AcquireTransaction();
         auto* table = autofill::AutofillSyncMetadataTable::FromWebDatabase(db);
@@ -107,6 +131,869 @@ TEST_F(Payments, MetadataIsEncryptedInWebData) {
                   metadata.specifics_hash());
       }));
   tasks.RunUntilIdle();
+}
+
+enum class Method { kCard, kIban };
+
+class PaymentCase : public Payments {
+ protected:
+  bool IsCard() const { return method == Method::kCard; }
+  const char* Kind() const { return IsCard() ? "card" : "iban"; }
+
+  void Add(WebStore& target, const char* guid = kGuid) {
+    if (IsCard()) {
+      target.service->AddCreditCard(Card(guid));
+    } else {
+      target.service->AddLocalIban(Bank(guid));
+    }
+  }
+
+  void Edit() {
+    if (IsCard()) {
+      auto card = Card();
+      card.SetNickname(u"Local");
+      store->service->UpdateCreditCard(card);
+    } else {
+      auto iban = Bank();
+      iban.set_nickname(u"Local");
+      store->service->UpdateLocalIban(iban);
+    }
+  }
+
+  void Remove() {
+    if (IsCard()) {
+      store->service->RemoveCreditCard(kGuid);
+    } else {
+      store->service->RemoveLocalIban(kGuid);
+    }
+  }
+
+  void Remote(bool remove = false) {
+    const char* value =
+        IsCard()
+            ? R"({"number":"4111111111111111","nickname":"Remote","x-future":8})"
+            : R"({"iban":"DE89370400440532013000","nickname":"Remote","x-future":8})";
+    sync_test_change(account.get(), Kind(), kGuid, remove ? nullptr : value);
+  }
+
+  bool Has(const char* fields = "{}", bool second = false) {
+    return sync_test_record(account.get(), second, Kind(), kGuid, fields);
+  }
+
+  void Check(WebStore& target,
+             std::u16string_view nickname = u"Travel",
+             const char* guid = kGuid) {
+    auto rows = target.Read(type);
+    ASSERT_EQ(rows->metadata.GetAllMetadata().size(), 1u);
+    EXPECT_TRUE(rows->metadata.GetAllMetadata().contains(std::string(Kind()) +
+                                                         "\n" + guid));
+    if (IsCard()) {
+      ASSERT_EQ(rows->cards.size(), 1u);
+      const auto& card = *rows->cards.front();
+      EXPECT_EQ(card.guid(), guid);
+      EXPECT_EQ(autofill::StripSeparatorsAndNormalizeDigits(card.number()),
+                base::UTF8ToUTF16(kNumber));
+      EXPECT_EQ(card.nickname(), nickname);
+      EXPECT_TRUE(rows->ibans.empty());
+    } else {
+      ASSERT_EQ(rows->ibans.size(), 1u);
+      const auto& iban = *rows->ibans.front();
+      EXPECT_EQ(iban.guid(), guid);
+      EXPECT_EQ(iban.value(), base::UTF8ToUTF16(kIban));
+      EXPECT_EQ(iban.nickname(), nickname);
+      EXPECT_TRUE(rows->cards.empty());
+    }
+  }
+
+  void Empty() {
+    auto rows = Read();
+    EXPECT_TRUE(rows->cards.empty());
+    EXPECT_TRUE(rows->ibans.empty());
+  }
+
+  Method method = Method::kCard;
+};
+
+class RecordedPayment : public PaymentCase,
+                        public testing::WithParamInterface<Method> {
+ protected:
+  void SetUp() override {
+    method = GetParam();
+    PaymentCase::SetUp();
+  }
+};
+
+TEST_P(RecordedPayment, JoinFetchesTheLastPage) {
+  // Reuse published test numbers. Distinct local GUIDs exercise paging
+  // even when the account subsequently matches equal numbers.
+  std::set<std::string> keys;
+  for (int i = 0; i < 129; ++i) {
+    auto guid = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Add(*store, guid.c_str());
+    keys.insert(std::string(Kind()) + "\n" + guid);
+  }
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 129u);
+  for (const auto& wire : stream.trace->commits) {
+    EXPECT_EQ(keys.erase(wire.specifics().preference().name()), 1u);
+  }
+  EXPECT_TRUE(keys.empty());
+  Restart();
+  Join();
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_P(RecordedPayment, JoinEditDeleteAndReopen) {
+  Add(*store);
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(Has(R"({"nickname":"Travel"})"));
+  Restart();
+  Join();
+  Check(*store);
+  EXPECT_TRUE(stream.trace->commits.empty());
+  Edit();
+  stream.Wait();
+  EXPECT_TRUE(Has(R"({"nickname":"Local"})"));
+  Remove();
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  EXPECT_TRUE(stream.trace->commits.back().deleted());
+  EXPECT_TRUE(Has(nullptr));
+  Restart();
+  Join();
+  Empty();
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_P(RecordedPayment, IncomingUpdatesReachOpenManager) {
+  OpenManager();
+  Join();
+  Remote();
+  stream.Wait();
+  Check(*store, u"Remote");
+  EXPECT_EQ(Entry().sequence_number(), 0);
+  if (IsCard()) {
+    ASSERT_TRUE(payments().GetCreditCardByGUID(kGuid));
+    EXPECT_EQ(payments().GetCreditCardByGUID(kGuid)->nickname(), u"Remote");
+  } else {
+    ASSERT_TRUE(payments().GetIbanByGUID(kGuid));
+    EXPECT_EQ(payments().GetIbanByGUID(kGuid)->nickname(), u"Remote");
+  }
+  Edit();
+  stream.Wait();
+  EXPECT_TRUE(Has(R"({"nickname":"Local","x-future":8})"));
+  Remote(true);
+  stream.Wait();
+  Empty();
+  EXPECT_FALSE(payments().GetCreditCardByGUID(kGuid));
+  EXPECT_FALSE(payments().GetIbanByGUID(kGuid));
+  EXPECT_TRUE(Read()->metadata.GetAllMetadata().empty());
+}
+
+TEST_P(RecordedPayment, StopWhileLoadingAndRecordWhileDisconnected) {
+  Start();
+  stream.Stop();
+  Add(*store);
+  Join();
+  stream.Stop();
+  Edit();
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(Has(R"({"nickname":"Local"})"));
+  stream.Stop();
+  Remove();
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  EXPECT_TRUE(Has(nullptr));
+}
+
+TEST_P(RecordedPayment, DeleteBeforeFirstSend) {
+  Join();
+  stream.Stop();
+  Add(*store);
+  Remove();
+  Restart();
+  EXPECT_TRUE(Entry().is_deleted());
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  EXPECT_TRUE(Has(nullptr));
+  Empty();
+}
+
+TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
+  Join();
+  base::RunLoop held;
+  stream.trace->reached = held.QuitClosure();
+  stream.trace->pause_reply = SyncChannel::Reply::kCommitted;
+  Add(*store);
+  held.Run();
+  EXPECT_TRUE(Has());
+  Restart();
+  Remove();
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  EXPECT_TRUE(Has(nullptr));
+  Empty();
+}
+
+TEST_P(RecordedPayment, LossOfWebDataRestoresPayment) {
+  Add(*store);
+  Join();
+  ASSERT_TRUE(Has());
+  stream.Stop();
+  store->Reopen(true);
+  Empty();
+  Join();
+  Check(*store);
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_P(RecordedPayment, LossOfSyncFileRejoins) {
+  Add(*store);
+  Join();
+  sync_test_flush(account.get());
+  stream.Stop();
+  sync_test_restart(account.get(), true);
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_EQ(stream.trace->commits.front().version(), -1);
+  Check(*store);
+  EXPECT_TRUE(Has());
+}
+
+TEST_P(RecordedPayment, FailureReoffersSameChangeBeforeGiving) {
+  Add(*store);
+  Join();
+  auto prior = Entry();
+  int given = stream.trace->updates;
+  stream.trace->commits.clear();
+  sync_test_fault(account.get(), true);
+  Edit();
+  stream.Wait(Result::kRetry);
+  sync_test_fault(account.get(), false);
+  EXPECT_EQ(stream.trace->updates, given);
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  EXPECT_EQ(stream.trace->commits.front().version(), prior.server_version());
+  EXPECT_EQ(stream.trace->commits.front().SerializeAsString(),
+            stream.trace->commits.back().SerializeAsString());
+  auto after = Entry();
+  EXPECT_EQ(after.sequence_number(), prior.sequence_number() + 1);
+  EXPECT_EQ(after.sequence_number(), after.acked_sequence_number());
+}
+
+TEST_P(RecordedPayment, LateConfirmationAfterStop) {
+  Add(*store);
+  Join();
+  auto prior = Marker();
+  base::RunLoop held;
+  stream.trace->reached = held.QuitClosure();
+  stream.trace->pause_reply = SyncChannel::Reply::kCommitted;
+  Edit();
+  held.Run();
+  auto late = std::move(stream.trace->paused);
+  tangent_sync_stop(sync_test_port(account.get()));
+  std::move(late).Run();
+  stream.Stop();
+  store->Reopen();
+  EXPECT_EQ(Marker(), prior);
+  auto entry = Entry();
+  EXPECT_GT(entry.sequence_number(), entry.acked_sequence_number());
+}
+
+TEST_P(RecordedPayment, FailedProcessorLeavesOtherProfileRunning) {
+  Add(*store);
+  Join();
+  WebStore other(tasks, Path("Other Web Data"));
+  Add(other);
+  Stream second(tasks);
+  second.Start(other, account.get(), type, kSecond);
+  second.Wait();
+  ASSERT_TRUE(Has("{}", true));
+  second.controller->ReportBridgeErrorForTest();
+  second.Wait(Result::kFailed);
+  Remove();
+  stream.Wait();
+  EXPECT_TRUE(Has(nullptr));
+  EXPECT_TRUE(Has("{}", true));
+  Check(other);
+}
+
+TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
+  Add(*store);
+  Join();
+  sync_test_flush(account.get());
+  AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
+                  sync_test_drop);
+  WebStore other(tasks, Path("Other Web Data"));
+  Add(other, kOther);
+  Stream second(tasks);
+  second.Start(other, peer.get(), type);
+  second.Wait();
+  sync_test_flush(peer.get());
+  ASSERT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid, "{}"));
+  Check(other, u"Travel", kOther);
+  second.Stop();
+  other.Reopen();
+  sync_test_restart(peer.get(), false);
+  second.Start(other, peer.get(), type);
+  second.Wait();
+  Check(other, u"Travel", kOther);
+  EXPECT_TRUE(second.trace->commits.empty());
+  Edit();
+  stream.Wait();
+  sync_test_flush(account.get());
+  sync_test_flush(peer.get());
+  second.trace->Signal();
+  second.Wait();
+  Check(other, u"Local", kOther);
+  EXPECT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid,
+                               R"({"nickname":"Local"})"));
+}
+
+TEST_P(RecordedPayment, UseStaysLocal) {
+  Add(*store);
+  Join();
+  auto before = Entry();
+  OpenManager();
+  if (IsCard()) {
+    auto* card = payments().GetCreditCardByGUID(kGuid);
+    ASSERT_TRUE(card);
+    payments().RecordUseOfCard(*card);
+  } else {
+    auto* iban = payments().GetIbanByGUID(kGuid);
+    ASSERT_TRUE(iban);
+    auto copy = *iban;
+    payments().RecordUseOfIban(copy);
+  }
+  tasks.RunUntilIdle();
+  CloseManager();
+  Restart();
+  Join();
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size() + rows->ibans.size(), 1u);
+  EXPECT_GT(IsCard() ? rows->cards.front()->usage_history().use_count()
+                     : rows->ibans.front()->usage_history().use_count(),
+            1u);
+  EXPECT_EQ(Entry().sequence_number(), before.sequence_number());
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_P(RecordedPayment, RemoteDeletionBeforeOrAfterRestart) {
+  for (bool before : {true, false}) {
+    Add(*store);
+    Join();
+    base::RunLoop held;
+    if (before) {
+      stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
+      stream.trace->reached = held.QuitClosure();
+    }
+    Remote(true);
+    if (before) {
+      held.Run();
+      Check(*store);
+    } else {
+      stream.Wait();
+      Empty();
+    }
+    Restart();
+    Join();
+    Empty();
+    EXPECT_TRUE(stream.trace->commits.empty());
+    EXPECT_TRUE(Has(nullptr));
+    stream.Stop();
+  }
+}
+
+TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
+  Add(*store);
+  Join();
+  stream.Stop();
+  store->Backup(Path("backup"), false);
+  Join();
+  Edit();
+  stream.Wait();
+  ASSERT_TRUE(Has(R"({"nickname":"Local"})"));
+  stream.Stop();
+  store->Backup(Path("backup"), true);
+  Check(*store);
+  Join();
+  Check(*store, u"Local");
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Chromium,
+                         RecordedPayment,
+                         testing::Values(Method::kCard, Method::kIban));
+
+class PaymentCut : public PaymentCase,
+                   public testing::WithParamInterface<std::tuple<Method, Cut>> {
+ protected:
+  void Interrupt(bool edit) {
+    auto [kind, cut] = GetParam();
+    method = kind;
+    Add(*store);
+    Start();
+    if (edit) {
+      stream.Wait();
+    }
+    base::RunLoop held;
+    stream.trace->reached = held.QuitClosure();
+    PauseAt(*stream.trace, cut);
+    if (edit) {
+      Edit();
+    }
+    if (cut == Cut::kAfterGive) {
+      stream.Wait();
+    } else {
+      held.Run();
+      ASSERT_TRUE(stream.trace->paused);
+    }
+    Restart();
+    Join();
+    Check(*store, edit ? u"Local" : u"Travel");
+    EXPECT_TRUE(
+        Has(edit ? R"({"nickname":"Local"})" : R"({"nickname":"Travel"})"));
+    bool replay =
+        edit ? (cut == Cut::kBeforeCommit || cut == Cut::kBeforeConfirmation)
+             : cut != Cut::kAfterGive;
+    EXPECT_EQ(stream.trace->commits.size(), replay ? 1u : 0u);
+    EXPECT_EQ(Entry().sequence_number(), Entry().acked_sequence_number());
+  }
+};
+
+TEST_P(PaymentCut, Join) {
+  Interrupt(false);
+}
+TEST_P(PaymentCut, Edit) {
+  Interrupt(true);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Recovery,
+    PaymentCut,
+    testing::Combine(testing::Values(Method::kCard, Method::kIban),
+                     testing::Values(Cut::kBeforeCommit,
+                                     Cut::kBeforeConfirmation,
+                                     Cut::kAfterConfirmation,
+                                     Cut::kBeforeGive,
+                                     Cut::kAfterGive)));
+
+class PaymentRace
+    : public PaymentCase,
+      public testing::WithParamInterface<std::tuple<Method, bool>> {};
+
+TEST_P(PaymentRace, PreservePendingBase) {
+  auto [kind, remove] = GetParam();
+  method = kind;
+  Add(*store);
+  Join();
+  auto prior = Entry();
+  auto marker = Marker();
+  base::RunLoop held;
+  stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
+  stream.trace->reached = held.QuitClosure();
+  Remote();
+  held.Run();
+  ASSERT_TRUE(stream.trace->paused);
+  if (remove) {
+    Remove();
+  } else {
+    Edit();
+  }
+  std::move(stream.trace->paused).Run();
+  Restart();
+  EXPECT_NE(marker, Marker());
+  auto pending = Entry();
+  EXPECT_EQ(pending.server_version(), prior.server_version());
+  EXPECT_GT(pending.sequence_number(), pending.acked_sequence_number());
+  if (remove) {
+    Empty();
+  } else {
+    Check(*store, u"Local");
+  }
+  Join();
+  ASSERT_FALSE(stream.trace->commits.empty());
+  EXPECT_EQ(stream.trace->commits.front().version(), prior.server_version());
+  EXPECT_EQ(stream.trace->commits.front().deleted(), remove);
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery,
+                         PaymentRace,
+                         testing::Combine(testing::Values(Method::kCard,
+                                                          Method::kIban),
+                                          testing::Bool()));
+
+TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
+  auto card = Card();
+  card.set_cvc(u"937");
+  store->service->AddCreditCard(card);
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  const auto& pref = stream.trace->commits.front().specifics().preference();
+  auto fields = base::JSONReader::ReadDict(pref.value(), base::JSON_PARSE_RFC);
+  ASSERT_TRUE(fields);
+  ASSERT_EQ(fields->size(), 5u);
+  EXPECT_FALSE(fields->contains("cvc"));
+  EXPECT_EQ(pref.value().find("937"), std::string::npos);
+  auto prior = Entry();
+  store->service->UpdateLocalCvc(kGuid, u"842");
+  tasks.RunUntilIdle();
+  EXPECT_EQ(Entry().sequence_number(), prior.sequence_number());
+  sync_test_change(account.get(), "card", kGuid,
+                   R"({"number":"4111111111111111","nickname":"Home"})");
+  stream.Wait();
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->cvc(), u"842");
+  EXPECT_EQ(rows->cards.front()->nickname(), u"Home");
+  EXPECT_EQ(rows->cards.front()->expiration_month(), 0);
+  EXPECT_EQ(rows->cards.front()->expiration_year(), 0);
+  EXPECT_TRUE(
+      rows->cards.front()->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL).empty());
+  sync_test_change(account.get(), "card", kGuid,
+                   R"({"number":"4242424242424242","nickname":"Other"})");
+  stream.Wait();
+  Restart();
+  rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->number(), u"4242424242424242");
+  EXPECT_EQ(rows->cards.front()->cvc(), u"842");
+}
+
+TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
+  store->service->AddCreditCard(Card());
+  auto other = Card(kOther);
+  other.SetNumber(u"4242424242424242");
+  store->service->AddCreditCard(other);
+  store->service->AddLocalIban(Bank(kBankGuid));
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 3u);
+  stream.Stop();
+  // Give the older card an earlier date without changing any synced field.
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+        sql::Statement older(
+            backend->GetDatabase()->GetSQLConnection()->GetUniqueStatement(
+                "UPDATE credit_cards SET date_modified=1 WHERE guid=?"));
+        older.BindString(0, kOther);
+        ASSERT_TRUE(older.Run());
+      }));
+  OpenManager();
+  Join();
+  payments().RemoveLocalDataModifiedBetween(first, base::Time::Max());
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kOther, "{}"));
+  EXPECT_TRUE(payments().GetCreditCardByGUID(kOther));
+  EXPECT_FALSE(payments().GetCreditCardByGUID(kGuid));
+  payments().DeleteAllLocalCreditCards();
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  EXPECT_TRUE(stream.trace->commits.back().deleted());
+  EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
+  EXPECT_TRUE(sync_test_record(account.get(), false, "iban", kBankGuid, "{}"));
+  payments().RemoveByGUID(kBankGuid);
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 3u);
+  EXPECT_TRUE(stream.trace->commits.back().deleted());
+  EXPECT_EQ(sync_test_count(account.get(), "iban"), 0u);
+}
+
+TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
+  store->service->AddAutofillProfile(Address(), base::DoNothing());
+  store->service->UpdateAutocompleteEntries(
+      {{{u"project|code", u"München #7"}, first, first}});
+  store->service->AddCreditCard(Card());
+  store->service->AddLocalIban(Bank(kBankGuid));
+  Stream forms(tasks), addresses(tasks);
+  auto connect = [&] {
+    forms.Start(*store, account.get(), AUTOFILL);
+    addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
+    Join();
+    forms.Wait();
+    addresses.Wait();
+  };
+  connect();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  ASSERT_EQ(forms.trace->commits.size(), 1u);
+  ASSERT_EQ(addresses.trace->commits.size(), 1u);
+  stream.Stop();
+  forms.Stop();
+  addresses.Stop();
+  store->Reopen(true);
+  auto rows = Read();
+  ASSERT_TRUE(rows->forms.empty() && rows->addresses.empty() &&
+              rows->cards.empty() && rows->ibans.empty());
+  connect();
+  rows = Read();
+  ASSERT_EQ(rows->forms.size(), 1u);
+  EXPECT_EQ(rows->forms.front().key().value(), u"München #7");
+  ASSERT_EQ(rows->addresses.size(), 1u);
+  EXPECT_EQ(rows->addresses.front().guid(), kGuid);
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->guid(), kGuid);
+  ASSERT_EQ(rows->ibans.size(), 1u);
+  EXPECT_EQ(rows->ibans.front()->guid(), kBankGuid);
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_TRUE(forms.trace->commits.empty());
+  EXPECT_TRUE(addresses.trace->commits.empty());
+}
+
+TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
+  auto card = Card();
+  card.set_billing_address_id(kGuid);
+  card.set_cvc(u"937");
+  card.usage_history().set_use_count(9);
+  card.usage_history().set_use_date(first);
+  store->service->AddAutofillProfile(Address(), base::DoNothing());
+  Stream addresses(tasks);
+  addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
+  addresses.Wait();
+  store->service->AddCreditCard(card);
+  store->service->AddLocalIban(Bank(kBankGuid));
+  Join();
+  sync_test_flush(account.get());
+  AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
+                  sync_test_drop);
+  WebStore other(tasks, Path("Other Web Data"));
+  auto address = Address();
+  address.set_guid(kOther);
+  other.service->AddAutofillProfile(address, base::DoNothing());
+  Stream second(tasks), peer_addresses(tasks);
+  second.Start(other, peer.get(), type);
+  second.Wait();
+  auto rows = other.Read(type);
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_TRUE(rows->cards.front()->billing_address_id().empty());
+  EXPECT_TRUE(rows->cards.front()->cvc().empty());
+  EXPECT_NE(rows->cards.front()->usage_history().use_count(), 9u);
+  EXPECT_NE(rows->cards.front()->usage_history().use_date(), first);
+  peer_addresses.Start(other, peer.get(), AUTOFILL_PROFILE);
+  peer_addresses.Wait();
+  second.trace->Signal();
+  second.Wait();
+  rows = other.Read(type);
+  ASSERT_EQ(rows->cards.size(), 1u);
+  ASSERT_EQ(rows->ibans.size(), 1u);
+  auto& received = *rows->cards.front();
+  EXPECT_EQ(received.guid(), kGuid);
+  EXPECT_EQ(received.number(), u"4111111111111111");
+  EXPECT_EQ(received.GetRawInfo(autofill::CREDIT_CARD_NAME_FULL), u"Zoë 李");
+  EXPECT_EQ(received.nickname(), u"Travel");
+  EXPECT_EQ(received.expiration_month(), 4);
+  EXPECT_EQ(received.expiration_year(), 2031);
+  EXPECT_EQ(received.billing_address_id(), kOther);
+  auto& iban = *rows->ibans.front();
+  EXPECT_EQ(iban.guid(), kBankGuid);
+  EXPECT_EQ(iban.value(), base::UTF8ToUTF16(kIban));
+  EXPECT_EQ(iban.nickname(), u"Travel");
+  received.SetNumber(u"4242424242424242");
+  received.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL, u"Grace");
+  received.SetNickname(u"Home");
+  received.SetExpirationMonth(6);
+  received.SetExpirationYear(2032);
+  received.set_cvc(u"842");
+  iban.set_value(u"GB82WEST12345698765432");
+  iban.set_nickname(u"Work");
+  other.service->UpdateCreditCard(received);
+  other.service->UpdateLocalIban(iban);
+  second.Wait();
+  second.trace->Signal();
+  second.Wait();
+  sync_test_flush(peer.get());
+  sync_test_flush(account.get());
+  stream.trace->Signal();
+  stream.Wait();
+  rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  ASSERT_EQ(rows->ibans.size(), 1u);
+  auto& updated = *rows->cards.front();
+  EXPECT_EQ(updated.number(), u"4242424242424242");
+  EXPECT_EQ(updated.GetRawInfo(autofill::CREDIT_CARD_NAME_FULL), u"Grace");
+  EXPECT_EQ(updated.nickname(), u"Home");
+  EXPECT_EQ(updated.expiration_month(), 6);
+  EXPECT_EQ(updated.expiration_year(), 2032);
+  EXPECT_EQ(updated.billing_address_id(), kGuid);
+  EXPECT_EQ(updated.cvc(), u"937");
+  EXPECT_EQ(updated.usage_history().use_count(), 9u);
+  EXPECT_EQ(updated.usage_history().use_date(), first);
+  EXPECT_EQ(rows->ibans.front()->value(), u"GB82WEST12345698765432");
+  EXPECT_EQ(rows->ibans.front()->nickname(), u"Work");
+}
+
+TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
+  store->service->AddCreditCard(Card());
+  Join();
+  stream.Stop();
+  auto marker = Marker();
+  auto metadata = Entry().SerializeAsString();
+  std::string encrypted;
+  auto replace = [&](bool restore) {
+    store->service->GetAutofillBackend(
+        base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+          auto* db = backend->GetDatabase()->GetSQLConnection();
+          if (!restore) {
+            sql::Statement get(db->GetUniqueStatement(
+                "SELECT card_number_encrypted FROM credit_cards"));
+            ASSERT_TRUE(get.Step());
+            encrypted = get.ColumnString(0);
+            ASSERT_FALSE(encrypted.empty());
+          }
+          sql::Statement write(db->GetUniqueStatement(
+              "UPDATE credit_cards SET card_number_encrypted=?"));
+          write.BindBlob(0, restore ? encrypted : encrypted.substr(0, 3));
+          ASSERT_TRUE(write.Run());
+        }));
+    tasks.RunUntilIdle();
+    store->Reopen();
+  };
+  replace(false);
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  ASSERT_TRUE(rows->cards.front()->number().empty());
+  Start();
+  stream.Wait(Result::kFailed);
+  stream.Stop();
+  EXPECT_EQ(Entry().SerializeAsString(), metadata);
+  EXPECT_EQ(Marker(), marker);
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+                               R"({"number":"4111111111111111"})"));
+  replace(true);
+  Join();
+  rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->number(), Card().number());
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_F(Payments, RefusedValueRetriedWithItsOriginalGuid) {
+  // Chromium's remove-by-GUID cannot distinguish a card and IBAN that
+  // collide. Free the ID while stopped so only startup can retry it.
+  store->service->AddCreditCard(Card());
+  Join();
+  sync_test_change(account.get(), "iban", kGuid,
+                   R"({"iban":"DE89370400440532013000","nickname":"Work"})");
+  stream.Wait();
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  ASSERT_TRUE(rows->ibans.empty());
+  auto key = std::string("iban\n") + kGuid;
+  ASSERT_TRUE(rows->metadata.GetAllMetadata().contains(key));
+  const auto& entry = *rows->metadata.GetAllMetadata().at(key);
+  EXPECT_EQ(entry.sequence_number(), entry.acked_sequence_number());
+  EXPECT_TRUE(entry.possibly_trimmed_base_specifics().has_preference());
+  stream.Stop();
+  store->service->RemoveCreditCard(kGuid);
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(Read()->ibans.empty());
+  store->Reopen();
+  rows = Read();
+  ASSERT_EQ(rows->ibans.size(), 1u);
+  EXPECT_EQ(rows->ibans.front()->guid(), kGuid);
+  EXPECT_EQ(rows->ibans.front()->nickname(), u"Work");
+  ASSERT_TRUE(rows->metadata.GetAllMetadata().contains(key));
+  EXPECT_FALSE(rows->metadata.GetAllMetadata()
+                   .at(key)
+                   ->has_possibly_trimmed_base_specifics());
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+}
+
+TEST_F(Payments, WalletChangesNeverCommit) {
+  Join();
+  CreditCard wallet(CreditCard::RecordType::kMaskedServerCard, "wallet-id");
+  wallet.SetNumber(u"1111");
+  wallet.SetNetworkForMaskedCard("visaCC");
+  store->service->AddServerCreditCardForTesting(wallet);
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+        auto* table = autofill::PaymentsAutofillTable::FromWebDatabase(
+            backend->GetDatabase());
+        std::vector<std::unique_ptr<CreditCard>> cards;
+        ASSERT_TRUE(table->GetServerCreditCards(&cards));
+        ASSERT_EQ(cards.size(), 1u);
+        Iban iban{Iban::InstrumentId(42)};
+        backend->NotifyOfIbanChanged(autofill::IbanChange(
+            autofill::IbanChange::UPDATE, iban.instrument_id(), iban));
+      }));
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(Read()->metadata.GetAllMetadata().empty());
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
+  EXPECT_EQ(sync_test_count(account.get(), "iban"), 0u);
+}
+
+TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
+  store->service->AddCreditCard(Card());
+  store->service->AddLocalIban(Bank(kBankGuid));
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  std::vector<std::string> needles;
+  auto include = [&](std::string bytes) {
+    needles.push_back(bytes);
+    needles.push_back(base::HexEncode(bytes));
+    needles.push_back(base::HexEncodeLower(bytes));
+    needles.push_back(base::Base64Encode(bytes));
+  };
+  auto check_value = [&](std::string bytes) {
+    include(bytes);
+    include(base::SHA1HashString(bytes));
+    auto sha256 = crypto::hash::Sha256(bytes);
+    include(std::string(base::as_string_view(sha256)));
+  };
+  for (std::string value : {kNumber, "4111 1111 1111 1111", kIban}) {
+    check_value(value);
+    auto wide = base::UTF8ToUTF16(value);
+    check_value(std::string(base::as_string_view(base::as_byte_span(wide))));
+  }
+  auto rows = Read();
+  for (const auto& wire : stream.trace->commits) {
+    auto hash = base::SHA1HashString(wire.specifics().SerializeAsString());
+    auto key = wire.specifics().preference().name();
+    ASSERT_TRUE(rows->metadata.GetAllMetadata().contains(key));
+    EXPECT_EQ(rows->metadata.GetAllMetadata().at(key)->specifics_hash(),
+              base::Base64Encode(hash));
+    include(hash);
+  }
+  auto scan = [&] {
+    std::set<std::string> files;
+    base::FileEnumerator all(dir.GetPath(), true, base::FileEnumerator::FILES);
+    for (auto path = all.Next(); !path.empty(); path = all.Next()) {
+      files.insert(path.BaseName().value());
+      std::string bytes;
+      ASSERT_TRUE(base::ReadFileToString(path, &bytes));
+      for (const auto& needle : needles) {
+        EXPECT_EQ(bytes.find(needle), std::string::npos) << path.BaseName();
+      }
+    }
+    EXPECT_TRUE(files.contains("Web Data"));
+    EXPECT_TRUE(files.contains("sync"));
+  };
+  scan();
+  stream.Stop();
+  auto card = Card();
+  card.SetNickname(u"Edited");
+  store->service->UpdateCreditCard(card);
+  tasks.RunUntilIdle();
+  auto pending = Read();
+  const auto& entry =
+      *pending->metadata.GetAllMetadata().at(std::string("card\n") + kGuid);
+  ASSERT_GT(entry.sequence_number(), entry.acked_sequence_number());
+  ASSERT_FALSE(entry.base_specifics_hash().empty());
+  needles.push_back(entry.specifics_hash());
+  needles.push_back(entry.base_specifics_hash());
+  scan();
+  store.reset();
+  account.reset();
+  scan();
 }
 
 }  // namespace

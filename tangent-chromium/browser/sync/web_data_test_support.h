@@ -3,6 +3,7 @@
 #ifndef TANGENT_BROWSER_SYNC_WEB_DATA_TEST_SUPPORT_H_
 #define TANGENT_BROWSER_SYNC_WEB_DATA_TEST_SUPPORT_H_
 
+#include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/sync_test_support.h"
 
 #include <deque>
@@ -68,6 +69,8 @@ inline AutofillProfile Address(std::u16string name = u"Ada M. Lovelace") {
 }
 
 struct Rows {
+  std::vector<std::unique_ptr<autofill::CreditCard>> cards;
+  std::vector<std::unique_ptr<autofill::Iban>> ibans;
   std::vector<autofill::AutocompleteEntry> forms;
   std::vector<AutofillProfile> addresses;
   syncer::MetadataBatch metadata;
@@ -96,6 +99,11 @@ class WebStore {
     auto delegate = base::BindRepeating(
         [](scoped_refptr<AutofillWebDataService> service,
            syncer::DataType type) {
+          if (type == syncer::PREFERENCES) {
+            return PaymentRecorder::From(*service)
+                ->change_processor()
+                ->GetControllerDelegate();
+          }
           auto* bridge =
               type == AUTOFILL
                   ? autofill::AutocompleteSyncBridge::FromWebDataService(
@@ -118,6 +126,9 @@ class WebStore {
         base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
           auto* db = backend->GetDatabase();
           ASSERT_TRUE(db);
+          auto* payments = autofill::PaymentsAutofillTable::FromWebDatabase(db);
+          EXPECT_TRUE(payments->GetCreditCards(&rows->cards));
+          EXPECT_TRUE(payments->GetLocalIbans(&rows->ibans));
           EXPECT_TRUE(autofill::AutocompleteTable::FromWebDatabase(db)
                           ->GetAllAutocompleteEntries(&rows->forms));
           EXPECT_TRUE(autofill::AddressAutofillTable::FromWebDatabase(db)
@@ -132,6 +143,13 @@ class WebStore {
   }
 
   scoped_refptr<AutofillWebDataService> service;
+
+  void Backup(const base::FilePath& path, bool restore) {
+    Close();
+    EXPECT_TRUE(restore ? base::CopyFile(path, path_)
+                        : base::CopyFile(path_, path));
+    Open();
+  }
 
  private:
   void Open() {
@@ -153,6 +171,7 @@ class WebStore {
            AutofillWebDataBackend* backend) {
           EXPECT_FALSE(ui->RunsTasksInCurrentSequence());
           ASSERT_TRUE(backend->GetDatabase());
+          PaymentRecorder::Create(*service, *backend);
           autofill::AutocompleteSyncBridge::CreateForWebDataServiceAndBackend(
               service.get(), backend);
           autofill::AutofillProfileSyncBridge::
@@ -189,8 +208,9 @@ class Stream {
              Account* account,
              syncer::DataType type,
              const char* profile = kProfile) {
-    auto channel = std::make_unique<Observed>(
-        SyncChannel::Create(*sync_test_port(account), profile, type));
+    auto channel = std::make_unique<Observed>(SyncChannel::Create(
+        *sync_test_port(account), profile, type,
+        type == syncer::PREFERENCES ? PaymentRecorder::kStore : 0));
     trace = channel.get();
     auto model = store.Controller(type);
     controller = model.get();
