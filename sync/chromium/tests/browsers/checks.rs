@@ -5,23 +5,22 @@ use tangent_sync::{Contents, record::days, wire::{Blob, Record}};
 use tangent_sync_chromium::{Updates, types};
 
 // Each stops the history. Only this check on this victim in this seed is known.
+pub(super) const KNOWN: &[(u64, &str, &str, &str)] = &[
+    (32831, "K", "repeat deletion", "84818c16"),
+    (37266, "K", "repeat deletion", "ed6b53a5"),
+    (37947, "K", "repeat deletion", "702ab38c"),
+    (9, "R", "profile cleanup", "3a3b897a"),
+    (41116, "R", "profile cleanup", "c9bc74e9"),
+    (77880, "R", "profile cleanup", "394ce20c"),
+    (102320, "R", "profile cleanup", "a3e043e0"),
+    (2, "R", "profile cleanup", "4aa2321b"),
+    (3572400148, "R", "profile cleanup", "ad9d33d6"),
+];
+
 pub(super) fn known(seed: u64, failure: &str) -> Option<&'static str> {
-    let (owner, check, victim) = match seed {
-        1515 => ("S", "profile cascade", "38b47055"),
-        8 => ("S", "space cascade", "4944657a"),
-        37947 if failure.starts_with("profile cascade") => ("S", "profile cascade", "7b939afd"),
-        32831 => ("K", "repeat deletion", "84818c16"),
-        37266 => ("K", "repeat deletion", "ed6b53a5"),
-        37947 => ("K", "repeat deletion", "702ab38c"),
-        9 => ("R", "profile cleanup", "3a3b897a"),
-        41116 => ("R", "profile cleanup", "c9bc74e9"),
-        77880 => ("R", "profile cleanup", "394ce20c"),
-        102320 => ("R", "profile cleanup", "a3e043e0"),
-        2 => ("R", "profile cleanup", "4aa2321b"),
-        3572400148 => ("R", "profile cleanup", "ad9d33d6"),
-        _ => return None,
-    };
-    failure.starts_with(&format!("{check} {victim}-")).then_some(owner)
+    KNOWN.iter().find_map(|&(s, owner, check, victim)| {
+        (s == seed && failure.starts_with(&format!("{check} {victim}-"))).then_some(owner)
+    })
 }
 
 #[derive(Default)]
@@ -29,6 +28,7 @@ pub(super) struct Checks {
     pub step: usize,
     pub dice: Option<Dice>,
     pub removed: BTreeSet<String>,
+    pub owed: BTreeSet<String>,
     victims: BTreeSet<String>,
     copies: Vec<Contents>,
     checked: BTreeSet<Vec<u8>>,
@@ -64,21 +64,18 @@ impl Checks {
 impl Browser {
     pub(super) fn check_profiles(&self) {
         let app = &self.profiles[APP];
-        for id in &self.checks.removed {
+        for id in self.checks.removed.difference(&self.checks.owed) {
             // A local removal stays in the recorder until its commit is confirmed.
             let hash = entry_hash(Type::Profiles, id);
             if app.parts[&Type::Profiles].entries.get(&hash).is_some_and(|e| e.contents.is_none() && e.sent < e.changes) {
                 continue;
             }
             let db = self.engine.as_ref().unwrap().db();
-            let mut query = db.prepare_cached(
-                "SELECT 'app_shown' FROM app_shown WHERE profile = ?1
-                 UNION ALL SELECT 'app_joined' FROM app_joined WHERE profile = ?1
-                 UNION ALL SELECT 'app_bases' FROM app_bases WHERE profile = ?1
-                 UNION ALL SELECT 'app_told' FROM app_told WHERE profile = ?1
-                 UNION ALL SELECT 'tree_readers' FROM tree_readers WHERE profile = ?1
-                 UNION ALL SELECT 'tree_changes' FROM tree_changes WHERE profile = ?1 LIMIT 1"
-            ).unwrap();
+            static LEFT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                tangent_sync_chromium::bridge::PROFILE_TABLES.map(|t| format!("SELECT '{t}' FROM {t} WHERE profile = ?1"))
+                    .join(" UNION ALL ") + " LIMIT 1"
+            });
+            let mut query = db.prepare_cached(&LEFT).unwrap();
             if let Some(table) = query.query([id]).unwrap().next().unwrap() {
                 panic!("profile cleanup {id} at step {} still in {}", self.checks.step, table.get::<_, String>(0).unwrap());
             }

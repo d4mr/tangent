@@ -751,6 +751,7 @@ impl Browser {
 
     /// The browser's files are fine, but the sync database is another one: empty, or from a backup.
     fn replace_database(&mut self, db: Connection) {
+        self.checks.owed.clone_from(&self.checks.removed);
         self.store();
         self.engine = Some(Engine::open(db, self.session.clone(), choice()).unwrap());
         self.crash();
@@ -854,14 +855,19 @@ impl Browser {
         let (device, version) = (self.device(), self.version());
         self.checks.step += 1;
         let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, checks, session, .. } = &mut *self else { unreachable!() };
+        let present = (t == Type::Profiles).then(|| profiles.keys().filter(|id| !id.is_empty()).cloned().collect::<Vec<_>>());
         let place = (of.to_string(), t);
         let profile = profiles.get_mut(of).unwrap();
-        let mut begin = |bridge: &Bridge, part: &mut Part| {
+        let mut begin = |bridge: &Bridge, part: &mut Part, checks: &mut checks::Checks| {
             deleted.retain(|(of, hash), _| *of != t || part.entries.get(hash).is_none_or(|e| e.contents.is_some())); // then it forgets that, too
             if t == Type::Visits && part.number.is_none() {
                 part.entries.values_mut().for_each(|e| e.sent = e.changes); // it only offers visits from then on
                 part.number = Some(0);
             } else {
+                if t == Type::Profiles {
+                    // Starting over discards unconfirmed tombstones. Updates must reconcile the list.
+                    checks.owed.clone_from(&checks.removed);
+                }
                 // HistoryRecorder::MergeFullSyncData reuses the stored cutoff.
                 part.start_over((t != Type::VisitDeletions).then_some(now));
             }
@@ -871,7 +877,7 @@ impl Browser {
             let part = profile.parts.entry(t).or_default();
             let mut bridge = Bridge::open(engine, &device, version)?;
             if !bridge.start(engine, of, t, part.number)? {
-                begin(&bridge, part);
+                begin(&bridge, part, checks);
             }
             connections.insert(place.clone(), bridge);
             risk()?;
@@ -883,7 +889,7 @@ impl Browser {
             if bridge.moved(engine, of, t)? {
                 bridge.start(engine, of, t, None)?;
                 part.number = None;
-                begin(bridge, part);
+                begin(bridge, part, checks);
                 deferred.clear();
                 risk()?;
             }
@@ -932,6 +938,11 @@ impl Browser {
             }
             if t == Type::Bookmarks {
                 bridge.folders(engine, of, part.live().map(|(_, m)| m.clone()).collect())?;
+            }
+            if let Some(ids) = &present && !ids.is_empty() {
+                assert!(deferred.is_empty());
+                bridge.profiles(engine, ids)?;
+                checks.owed.clear();
             }
             let full = if t == Type::Bookmarks && checks.sample() {
                 let mut copy = Engine::open(Self::snapshot(engine), session.clone(), choice()).unwrap();
@@ -1059,7 +1070,6 @@ impl Browser {
                 let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].quiet(*t, self);
                 if Type::ALL.iter().filter(|t| !t.of_all()).all(sent) {
                     self.drop_profile(&id);
-                    self.bridge.forget_deleted(self.engine.as_ref().unwrap(), &id).unwrap();
                 }
             }
         }
@@ -1077,9 +1087,14 @@ impl Browser {
         self.checks.removed.insert(id.into());
         let mut roots = vec![BAR.to_string(), OTHER.to_string()];
         roots.extend(self.profiles[id].own("tangent.favorites", None));
+        let pending = self.profiles[APP].leaving.contains_key(&(Type::Profiles, id.into()));
         self.drop_entry(Type::Profiles, id, id, roots);
         self.profiles.remove(id);
         self.store();
+        // FilesChecked also runs if the person finished a pending remote removal.
+        if pending {
+            self.bridge.forget_deleted(self.engine.as_ref().unwrap(), id).unwrap();
+        }
     }
 
     /// The person deleted it, or it goes because another device did.
@@ -1920,6 +1935,8 @@ fn browsers_agree() {
                     } else if let Err(why) = result {
                         *failed += 1;
                         report(format!("{seed}: {}", why.chars().take(700).collect::<String>()));
+                    } else if checks::KNOWN.iter().any(|&(s, ..)| s == seed) {
+                        report(format!("Previously listed seed {seed} passed. Remove it from KNOWN."));
                     }
                     pending[t] = end;
                     let elapsed = start.elapsed().as_secs();

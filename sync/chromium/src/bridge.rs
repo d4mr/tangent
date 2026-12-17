@@ -1641,7 +1641,7 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
     Ok(())
 }
 
-const PROFILE_TABLES: [&str; 7] = ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
+pub const PROFILE_TABLES: [&str; 7] = ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
     for table in PROFILE_TABLES {
