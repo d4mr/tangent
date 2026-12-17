@@ -347,6 +347,46 @@ TEST_F(HistoryConnection, EmptySyncDatabaseWaitsForAccountDeletions) {
   EXPECT_TRUE(Read(kOther).visits.empty());
 }
 
+TEST_F(HistoryConnection, RecoverySkipsAnUnlistedRedirectStillInHistory) {
+  const auto missing = at - base::Seconds(1);
+  Visit(missing, kOther);
+  Visit(at);
+  Sync();
+  Stop();
+  sync_test_flush(account.get());
+  ASSERT_EQ(sync_test_count(account.get(), "visit"), 2u);
+
+  // A client redirect takes the chain end off the original page. History
+  // keeps it, but omits the whole chain from sync because it ends in a blob.
+  history::HistoryAddPageArgs redirect;
+  redirect.time = at + base::Seconds(1);
+  redirect.context_id = 1;
+  redirect.nav_entry_id = nav;
+  redirect.referrer = GURL(kPage);
+  redirect.url = GURL("blob:https://page.example/temporary");
+  redirect.redirects = {redirect.referrer, redirect.url};
+  redirect.transition = ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_CLIENT_REDIRECT);
+  redirect.did_replace_entry = true;
+  backend->AddPage(redirect);
+  const auto original = Read();
+  ASSERT_EQ(original.visits.size(), 1u);
+  ASSERT_FALSE(original.visits[0].transition & ui::PAGE_TRANSITION_CHAIN_END);
+
+  // Expiration leaves the other visit genuinely missing on this device.
+  backend->ExpireHistoryBetween({GURL(kOther)}, std::nullopt, missing, at,
+                                false);
+  ASSERT_TRUE(Read(kOther).visits.empty());
+  sync_test_restart(account.get(), true);
+  Sync();
+  EXPECT_EQ(Times(kOther), std::set<base::Time>{missing});
+  EXPECT_EQ(sync_test_count(account.get(), "visit"), 2u);
+  const auto kept = Read();
+  ASSERT_EQ(kept.visits.size(), 1u);
+  EXPECT_EQ(kept.visits[0].visit_id, original.visits[0].visit_id);
+  EXPECT_EQ(kept.visits[0].transition, original.visits[0].transition);
+}
+
 TEST_F(HistoryConnection, ChangedCacheGuidKeepsForeignVisits) {
   Visit(at);
   Sync();
