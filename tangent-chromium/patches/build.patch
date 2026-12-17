@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,144 @@ if (is_android) {
+@@ -1228,6 +1228,145 @@ if (is_android) {
    }
  }
  
@@ -199,6 +199,7 @@ index 6f6d03b..4001121 100644
 +    }
 +  }
 +  test("tangent_browser_tests") {
++    include_dirs = [ "//tangent/include" ] sources = [ "//tangent/browser/test/profile_lab_browsertest.mm" ]
 +    use_xvfb = use_xvfb_in_this_config
 +    configs += [ ":disable_thinlto_cache_flags" ]
 +    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
