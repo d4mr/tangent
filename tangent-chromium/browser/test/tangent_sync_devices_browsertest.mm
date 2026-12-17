@@ -3552,6 +3552,17 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   EXPECT_TRUE(Until([&] { return !Space(kOffice); }))
       << base::SysNSStringToUTF8(Says());
   Same("other space deleted");
+  constexpr char kMoved[] = "5a000000-0000-4000-8000-000000000004";
+  if (a()) {
+    base::test::TestFuture<Status> added;
+    service_->CreateDetachedSpace(kMoved, kWork, "Keep", "📚",
+                                  added.GetCallback());
+    ASSERT_EQ(added.Get(), Status::kOk);
+  }
+  ASSERT_TRUE(Until([&] {
+    return Space(kMoved) && Space(kMoved)->profile_key.value() == kWork;
+  }));
+  Meet("space to keep");
   auto has = [&](Profile* profile) {
     const auto all = Data(profile).address_data_manager().GetProfiles();
     return Passwords(profile).contains("offline") &&
@@ -3581,6 +3592,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Reset) {
   }
   EXPECT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }))
       << base::SysNSStringToUTF8(Says());
+  ASSERT_TRUE(Until([&] {
+    return Space(kMoved) && Space(kMoved)->profile_key.value() == profile_key_;
+  }));
   Same("profile deleted");
   if (!a()) {
     Open();
