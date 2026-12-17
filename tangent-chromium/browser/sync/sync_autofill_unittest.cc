@@ -453,6 +453,8 @@ TEST_F(WebDataSync, LossOfSharedDatabaseRestoresBothKinds) {
   EXPECT_TRUE(Has());
   type = AUTOFILL_PROFILE;
   EXPECT_TRUE(Has());
+  // Until the first upload the browser's copy is the one that counts.
+  sync_test_flush(account.get());
   addresses.Stop();
   stream.Stop();
   store->Reopen(true);
