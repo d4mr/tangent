@@ -640,6 +640,15 @@ impl Engine {
         self.remember_choice()
     }
 
+    /// The browser saves a new ID with each login. The device itself survives signing out.
+    pub fn signed_in(&mut self, login: &str) -> Result<(), Error> {
+        if self.state::<String>("login")?.as_deref() != Some(login) {
+            self.read_everything()?;
+            set(&self.db, "login", login)?;
+        }
+        Ok(())
+    }
+
     /// Signed in again, or the app was updated.
     pub fn read_everything(&mut self) -> Result<(), Error> {
         set(&self.db, "read everything", true)

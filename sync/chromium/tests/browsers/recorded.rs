@@ -1869,3 +1869,13 @@ fn extension_null_is_a_value_until_the_key_is_removed() {
         assert_eq!(s.part().live().count(), 0);
     }
 }
+
+#[test]
+fn an_update_requests_one_full_read_across_all_stores() {
+    let mut s = Store::new(Type::Preferences);
+    for (version, read) in [("1", false), ("2", true), ("2", false)] {
+        Bridge::open(&mut s.engine, "test", version).unwrap();
+        assert_eq!(s.engine.must_read_everything(START + 1).unwrap(), read, "{version}");
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    }
+}

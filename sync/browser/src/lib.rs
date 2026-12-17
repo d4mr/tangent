@@ -176,8 +176,20 @@ impl Browser {
                 .map_err(|_| Error::Broken("bad session"))
         };
         let signed_in = input["session"].is_object().then(session).transpose()?;
+        // A login can reuse the device. Save its own ID locally with the session,
+        // even if the browser quits before start.
+        let login = |mut answer: Value| {
+            if answer["session"].is_object() {
+                if signed_in.is_none() {
+                    answer["session"]["login"] = json!(tangent_sync::new_id());
+                } else if let Some(id) = input["session"].get("login") {
+                    answer["session"]["login"] = id.clone(); // password reset while still signed in
+                }
+            }
+            answer
+        };
         if let Some(result) = account::handle(op, &input, &network, signed_in.as_ref()) {
-            return result;
+            return result.map(login);
         }
         match op {
             // A new device, or the same one under the name its computer has now.
@@ -208,7 +220,7 @@ impl Browser {
                 };
                 match account.sign_in(email, &proofs, device()?) {
                     Err(Error::CodeNeeded) => Ok(json!({"needsCode":true})),
-                    result => Ok(json!({"session":result?})),
+                    result => Ok(login(json!({"session":result?}))),
                 }
             }
             "new-key" => {
@@ -288,6 +300,9 @@ impl Browser {
                     choice.without_sites.insert("*".into(), except);
                 }
                 let mut engine = Engine::open(db, session, choice)?;
+                if let Some(login) = input["session"]["login"].as_str() {
+                    engine.signed_in(login)?;
+                }
                 let cache_guid = tangent_sync_chromium::cache_guid(&engine);
                 devices::publish(&mut engine, network::now())?;
                 let live = if input["paused"] == true {
@@ -602,9 +617,14 @@ mod tests {
         call(&mut a, ask("keep", json!({})));
         // B has a recorded edit. A signs it out. Keep just B's device
         // identity, as the app does, and reopen its database by password.
+        let full_read = |b: &Browser| {
+            account::with_engine(&b.running.as_ref().unwrap().live, Duration::from_secs(5),
+                |engine| engine.must_read_everything(network::now())).unwrap()
+        };
         let sign_out_with_edit = |a: &mut Browser, b: &mut Browser, session: Value| {
             let device = session["device"].clone();
             call(b, json!({"op":"start","paused":true,"session":session,"directory":root.join("b")}));
+            assert!(!full_read(b), "just reopened");
             let id = tangent_sync::new_id();
             let edit = Key::new("profile", "", &id);
             assert!(b.port().unwrap().with(When::Soon, move |engine| {
@@ -619,7 +639,9 @@ mod tests {
         };
         let resume = |a: &Browser, b: &mut Browser, password: &str, (device, id): (Value, String)| {
             let session = login_as(b, password, device);
-            call(b, json!({"op":"start","session":session,"directory":root.join("b")}));
+            call(b, json!({"op":"start","paused":true,"session":session,"directory":root.join("b")}));
+            assert!(full_read(b), "signed in again on the same device");
+            call(b, json!({"op":"wake"}));
             until(|| {
                 let (send, receive) = mpsc::channel();
                 let edit = Key::new("profile", "", &id);
@@ -632,6 +654,9 @@ mod tests {
             session
         };
         let other = sign_in(&mut b, PASSWORD);
+        call(&mut b, json!({"op":"start","session":other,"directory":root.join("b")}));
+        until(|| !full_read(&b));
+        call(&mut b, json!({"op":"stop"}));
         let pending = sign_out_with_edit(&mut a, &mut b, other);
         let other = resume(&a, &mut b, PASSWORD, pending);
         // This time A also replaces the master key before B returns.

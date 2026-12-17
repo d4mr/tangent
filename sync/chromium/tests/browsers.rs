@@ -526,13 +526,13 @@ struct Browser {
 }
 
 impl Browser {
-    fn new(session: Session) -> Browser {
+    fn new(session: Session, old: bool) -> Browser {
         let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
-        let bridge = Bridge::open(&mut engine, &session.device.id.text(), "1").unwrap();
+        let bridge = Bridge::open(&mut engine, &session.device.id.text(), if old { "1" } else { "2" }).unwrap();
         let app = BTreeMap::from([(APP.to_string(), Profile::default())]);
         let mut b = Browser {
             engine: Some(engine), bridge, session, profiles: app.clone(), stored: app, connections: BTreeMap::new(), on: false,
-            joining: Vec::new(), old: false, deleted: BTreeMap::new(),
+            joining: Vec::new(), old, deleted: BTreeMap::new(),
         };
         let first = b.new_profile("Personal");
         b.new_space(&new_id(), "Home", &first, 0);
@@ -1383,14 +1383,12 @@ fn history(seed: u64) -> Result<(), String> {
     let session = || Session { account, device: Device { id: Bytes(random()), ..Device::new("test") }, master: master.clone(), old: Vec::new() };
     let net = Net::new(1, seed);
     let now = || net.0.borrow().now;
-    let mut browsers: Vec<Browser> = (0..2 + dice.roll(2)).map(|_| Browser::new(session())).collect();
-    let mut n = 0;
+    let count = 2 + dice.roll(2);
     // One may be an older version until the end.
     let mut other_dice = Dice(seed ^ 0x9e37_79b9_7f4a_7c15);
-    if other_dice.chance(50.0) {
-        let i = other_dice.roll(browsers.len());
-        browsers[i].old = true;
-    }
+    let old = other_dice.chance(50.0).then(|| other_dice.roll(count));
+    let mut browsers: Vec<Browser> = (0..count).map(|i| Browser::new(session(), old == Some(i))).collect();
+    let mut n = 0;
     for step in 0..60 {
         net.0.borrow_mut().now += 1 + dice.roll(100_000) as i64;
         let i = dice.roll(browsers.len());
@@ -1612,7 +1610,7 @@ fn new_things_survive_an_unreadable_record() {
     let net = Net::new(1, 3);
     net.0.borrow_mut().faults = false;
     let now = || net.0.borrow().now;
-    let mut browsers = [(); 2].map(|_| Browser::new(session()));
+    let mut browsers = [(); 2].map(|_| Browser::new(session(), false));
     browsers.iter_mut().for_each(|b| b.on = true);
     settle(&mut browsers, &net, &mut dice).unwrap();
 

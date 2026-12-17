@@ -13,7 +13,7 @@ impl Two {
         RANDOM.set(Dice(1));
         let (account, master) = (Bytes(random()), Master::from_bytes(1, random()));
         let session = || Session { account, device: Device { id: Bytes(random()), ..Device::new("test") }, master: master.clone(), old: Vec::new() };
-        let browsers = (0..2).map(|_| Browser { on: true, ..Browser::new(session()) }).collect();
+        let browsers = (0..2).map(|_| Browser { on: true, ..Browser::new(session(), false) }).collect();
         let two = Two { browsers, net: Net::new(1, 1), dice: Dice(1) };
         two.net.0.borrow_mut().faults = false;
         two

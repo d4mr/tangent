@@ -192,7 +192,8 @@ impl Bridge {
                BEGIN INSERT OR REPLACE INTO tree_changes VALUES (old.profile, old.name); END;",
         )?;
         let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), last_items: HashMap::new(), homes: HashMap::new() };
-        if engine.db().execute("UPDATE app_number SET version = ?1 WHERE version <> ?1", [version])? > 0 {
+        if engine.db().query_row("SELECT version <> ? FROM app_number", [version], |r| r.get::<_, bool>(0))? {
+            engine.read_everything()?;
             for kind in ["profile", "space"] {
                 engine.arrive_again(kind, "")?;
             }
@@ -202,6 +203,7 @@ impl Bridge {
                     engine.arrive_again(kind, &profile.name)?;
                 }
             }
+            engine.db().execute("UPDATE app_number SET version = ?", [version])?;
         }
         Ok(bridge)
     }
