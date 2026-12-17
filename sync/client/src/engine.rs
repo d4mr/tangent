@@ -424,17 +424,18 @@ impl Engine {
     /// full read. Returns what the account calls each of them, in the same order, so that the browser can take over the IDs.
     /// Every value that ends by itself comes with its own time, which says how long it still lives.
     pub fn join(&mut self, own: Vec<(Key, Value, i64)>, now: i64) -> Result<Vec<Key>, Error> {
-        let names = self.join_with(own, now, |_, _| Ok(()))?;
+        let names = self.join_with(own, now, |_, _, _| Ok(()))?;
         Ok(names.into_iter().map(|(key, _)| key).collect())
     }
 
     /// The app can remember those names in the same transaction. With each comes the time of the record that has this value, which the next edit
     /// replaces, or 0 if the account has another value. `None`: a record can't hold it, so it's a lost edit.
+    /// For each new card copy the app also needs the index of the card it came from, to attach its billing address.
     pub fn join_with(
         &mut self,
         own: Vec<(Key, Value, i64)>,
         now: i64,
-        also: impl FnOnce(&Transaction, &[(Key, Option<i64>)]) -> Result<(), Error>,
+        also: impl FnOnce(&Transaction, &[(Key, Option<i64>)], &[(usize, Key)]) -> Result<(), Error>,
     ) -> Result<Vec<(Key, Option<i64>)>, Error> {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
@@ -467,7 +468,7 @@ impl Engine {
                     Some(_) => {
                         time = 0;
                         again.push(key.clone());
-                        copies.push(join::copy(mine, &self.session.master));
+                        copies.push((names.len(), join::copy(mine, &self.session.master)));
                     }
                     None => new.push((names.len(), mine)),
                 }
@@ -483,10 +484,14 @@ impl Engine {
                 tx.execute("UPDATE items SET time = 0 WHERE id = ?", [c.key.id(&self.session.master).0])?;
             }
         }
-        for c in copies {
+        let mut cards = Vec::new();
+        for (i, c) in copies {
             let id = c.key.id(&self.session.master);
             if !has_copy(&tx, &self.session, &c, now)? && put_or_lose(&tx, &self.session, &c, now, false, true)? {
                 tx.execute("UPDATE items SET time = -1 WHERE id = ?", [id.0])?;
+                if c.key.kind == "card" {
+                    cards.push((i, c.key));
+                }
             }
         }
         for c in &lost {
@@ -495,7 +500,7 @@ impl Engine {
         for key in &again {
             tx.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
         }
-        also(&tx, &names)?;
+        also(&tx, &names, &cards)?;
         tx.commit()?; // the next download compares them with what the account has by then
         Ok(names)
     }

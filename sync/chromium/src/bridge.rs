@@ -273,12 +273,20 @@ impl Bridge {
                 }
             }
         }
-        engine.join_with(own, now, |tx, names| {
+        engine.join_with(own, now, |tx, names, cards| {
             for (mine, (key, _)) in mine.iter().zip(names).filter(|(m, _)| m.store == Type::Profiles) {
                 let mut find = tx.prepare("SELECT name FROM app_shown WHERE profile = '' AND part = ? AND called = ?")?;
                 let before: Option<String> = find.query_row([mine.store.part(), &mine.called], |r| r.get(0)).optional()?;
                 if before.is_some_and(|b| b != key.name) {
                     forget_profile(tx, &mine.called)?; // nothing in it has a record in this one yet
+                }
+            }
+            // The local address belongs to the new copy. Give the copy as usual, even if the address store never starts.
+            for (i, key) in cards {
+                let card = &mine[*i];
+                if let Some(address) = &card.tab {
+                    let name = card.store.name(key);
+                    show(tx, &card.profile, card.store.part(), &card.store.hash(&name), &name, None, number, &name, Some(address))?;
                 }
             }
             for (mine, (key, time)) in mine.iter().zip(names) {
@@ -288,7 +296,8 @@ impl Bridge {
                     // Of one that's gone, or what this one was before.
                     tx.execute("DELETE FROM app_shown WHERE profile = '' AND part = ? AND (called = ? OR name = ?)", [mine.store.part(), &mine.called, &name])?;
                 }
-                show(tx, &mine.profile, mine.store.part(), &mine.local, &name, Some(&mine.digest), number, &mine.called, mine.tab.as_deref())?;
+                let tab = mine.tab.as_deref().filter(|_| key.kind != "card" || *time != 0);
+                show(tx, &mine.profile, mine.store.part(), &mine.local, &name, Some(&mine.digest), number, &mine.called, tab)?;
                 remember(tx, &mine.profile, mine.store.part(), &mine.local, mine.version, &mine.digest, *time)?;
                 if mine.store == Type::Bookmarks && mine.called != key.name {
                     tx.execute("INSERT OR REPLACE INTO app_renamed VALUES (?, ?)", [&mine.called, &key.name])?;
