@@ -1,0 +1,15 @@
+diff --git a/components/autofill/core/browser/data_manager/addresses/address_data_manager.cc b/components/autofill/core/browser/data_manager/addresses/address_data_manager.cc
+--- a/components/autofill/core/browser/data_manager/addresses/address_data_manager.cc
++++ b/components/autofill/core/browser/data_manager/addresses/address_data_manager.cc
+@@ -133,9 +133,8 @@
+ 
+     alternative_state_name_map_updater_ =
+         std::make_unique<AlternativeStateNameMapUpdater>(this);
+-    address_data_cleaner_ = std::make_unique<AddressDataCleaner>(
+-        *this, sync_service, *pref_service_,
+-        alternative_state_name_map_updater_.get());
++    // Tangent syncs local profiles. Disuse and ranking on this device
++    // cannot authorize deleting or merging addresses on every device.
+ 
+     if (identity_manager && sync_service) {
+       account_name_email_store_ = std::make_unique<AccountNameEmailStore>(

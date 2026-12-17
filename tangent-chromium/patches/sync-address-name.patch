@@ -1,0 +1,38 @@
+diff --git a/components/autofill/core/browser/data_model/addresses/autofill_profile.cc b/components/autofill/core/browser/data_model/addresses/autofill_profile.cc
+--- a/components/autofill/core/browser/data_model/addresses/autofill_profile.cc
++++ b/components/autofill/core/browser/data_model/addresses/autofill_profile.cc
+@@ -682,32 +682,18 @@
+   // values.
+   std::string language_code_value = language_code();
+ 
+-  // Structured names should not be simply overwritten but it should be
+-  // attempted to merge the names.
+-  NameInfo name_info = GetNameInfo();
+-  const bool merge_succeeded = name_info.MergeStructuredName(
+-      profile.GetNameInfo(),
+-      usage_history().use_date() < profile.usage_history().use_date());
+-
+   // ProfileTokenQuality is not synced through legacy sync - and as a result,
+   // `profile` has no observations. Make sure that observations for token values
+   // that haven't changed are kept.
+   ProfileTokenQuality token_quality = std::move(token_quality_);
+   token_quality.ResetObservationsForDifferingTokens(profile);
+ 
++  // Tangent has resolved the edit. Keep the incoming name even when
++  // it is empty, so a later phone edit cannot restore a removed name.
+   *this = profile;
+ 
+   if (language_code().empty()) {
+     set_language_code(language_code_value);
+-  }
+-
+-  // For structured names, use the merged name if possible.
+-  // If the full name of |profile| is empty, maintain the complete name
+-  // structure. Note, this should only happen if the complete name is empty. For
+-  // the legacy implementation, set the full name if |profile| does not contain
+-  // a full name.
+-  if (merge_succeeded || !HasRawInfo(NAME_FULL)) {
+-    name_ = std::move(name_info);
+   }
+ 
+   token_quality_ = std::move(token_quality);
