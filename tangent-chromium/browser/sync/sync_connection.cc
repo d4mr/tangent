@@ -69,6 +69,18 @@ void SyncConnection::Start(base::ScopedClosureRunner stopped) {
                              &SyncConnection::Receive, weak_.GetWeakPtr()))) {
     return Fail("Could not open the sync connection");
   }
+  if (controller_->type() == syncer::BOOKMARKS) {
+    if (!folders_.read || !folders_.ensure || !folders_.is_moving ||
+        !folders_.on_moves_finished) {
+      return Fail("Missing bookmark folder provider");
+    }
+    auto resume = base::BindRepeating(&SyncConnection::MovesFinished,
+                                      weak_.GetWeakPtr());
+    moves_finished_ = std::move(folders_.on_moves_finished).Run(std::move(resume));
+    if (!moves_finished_) {
+      return Fail("Could not subscribe to space moves");
+    }
+  }
   phase_ = Phase::kLoading;
   Load();
 }
@@ -231,9 +243,23 @@ void SyncConnection::NudgeForCommit() {
   }
 }
 
+void SyncConnection::MovesFinished() {
+  // A move can start and finish while the processor's reply is posted.
+  // Discard that page before asking for the current sequences.
+  if (phase_ == Phase::kFetching) {
+    phase_ = Phase::kRefetchAfterMove;
+    return;
+  }
+  NudgeForCommit();
+}
+
 void SyncConnection::Fetch() {
   if (!channel_->Active()) {
     return Stop();
+  }
+  if (folders_.is_moving && folders_.is_moving.Run()) {
+    phase_ = Phase::kIdle;
+    return;
   }
   phase_ = Phase::kFetching;
   nudged_ = false;
@@ -254,6 +280,18 @@ void SyncConnection::Fetch() {
 void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
   if (!channel_->Active()) {
     return Stop();
+  }
+  if (phase_ == Phase::kRefetchAfterMove ||
+      (folders_.is_moving && folders_.is_moving.Run())) {
+    if (!changes.empty()) {
+      active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
+                                                 {});
+    }
+    if (phase_ == Phase::kRefetchAfterMove) {
+      return Fetch();
+    }
+    phase_ = Phase::kIdle;
+    return;
   }
   Batch batch;
   for (auto& change : changes) {
@@ -295,9 +333,6 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
   }
   phase_ = Phase::kUpdating;
   if (controller_->type() == syncer::BOOKMARKS) {
-    if (!folders_.read || !folders_.ensure) {
-      return Fail("Missing bookmark folder provider");
-    }
     return Send(Request::kUpdates, 0, folders_.read.Run());
   }
   Send(Request::kUpdates);
@@ -359,6 +394,7 @@ void SyncConnection::Stop() {
   }
   phase_ = Phase::kStopped;
   weak_.InvalidateWeakPtrs();
+  moves_finished_ = {};
   channel_.reset();
   if (active_ && active_->type_processor) {
     active_->type_processor->DisconnectSync();

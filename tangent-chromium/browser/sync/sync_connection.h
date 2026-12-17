@@ -76,6 +76,8 @@ class SyncConnection final : public syncer::CommitQueue {
   struct BookmarkFolders {
     base::RepeatingCallback<SyncChannel::Batch()> read;
     base::RepeatingCallback<void(bool, const SyncChannel::Batch&)> ensure;
+    // All profiles share one move barrier. A deletion question alone is
+    // not a move. Notify on the controller sequence after the last move.
     base::RepeatingCallback<bool()> is_moving;
     base::OnceCallback<base::CallbackListSubscription(base::RepeatingClosure)>
         on_moves_finished;
@@ -105,6 +107,7 @@ class SyncConnection final : public syncer::CommitQueue {
     kStarting,
     kClearing,
     kFetching,
+    kRefetchAfterMove,
     kCommitting,
     kUpdating,
     kIdle,
@@ -118,6 +121,7 @@ class SyncConnection final : public syncer::CommitQueue {
   void Send(Request request, int64_t marker = 0, const Batch& data = {});
   void Receive(Reply reply, int64_t number, Batch data);
   void Listed(int64_t next, Batch page);
+  void MovesFinished();
   void Fetch();
   void Fetched(syncer::CommitRequestDataList changes, bool more);
   void Confirm(int64_t number, const Batch& later);
@@ -131,6 +135,7 @@ class SyncConnection final : public syncer::CommitQueue {
   Report report_;
   List list_;
   BookmarkFolders folders_;
+  base::CallbackListSubscription moves_finished_;
   Phase phase_ = Phase::kNew;
   std::unique_ptr<syncer::DataTypeActivationResponse> active_;
   Batch first_;
