@@ -41,6 +41,7 @@ fn new_id() -> String {
 
 enum Activity {
     Quiet,
+    Settling,
     Editing,
     EditingWithCrashes,
 }
@@ -748,7 +749,7 @@ impl Browser {
     fn pump(&mut self, dice: &mut Dice, activity: Activity, now: i64) -> Result<(), Crash> {
         CLOCK.set(now);
         let mut window = Dice(now as u64 ^ 0x5bd1_e995);
-        let busy = !matches!(activity, Activity::Quiet);
+        let busy = matches!(activity, Activity::Editing | Activity::EditingWithCrashes);
         let crashes = if matches!(activity, Activity::EditingWithCrashes) { 3.0 } else { 0.0 };
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
         self.joining.clear();
@@ -766,11 +767,41 @@ impl Browser {
             // Only the list of spaces tells that one was moved, and not deleted with everything in it.
             let spaces_first = t == Type::Bookmarks && self.profiles[APP].parts.get(&Type::Spaces).is_some_and(|p| !p.changes().is_empty());
             if !spaces_first && (of == APP || self.names().iter().any(|p| p.0 == of)) {
+                if matches!(activity, Activity::Settling) && self.idle(&of, t)? {
+                    // An empty exchange still rolled once on delivery, even with no chance of a crash.
+                    risk()?;
+                    continue;
+                }
                 self.exchange(&of, t, &mut risk, busy.then_some(&mut window), now)?;
             }
         }
         self.carry_out(busy.then_some(&mut window));
         Ok(())
+    }
+
+    // After a complete round, use Worker::wakes. Bookmarks also have folder requests and cross-profile moves.
+    fn idle(&self, of: &str, t: Type) -> Result<bool, Crash> {
+        use Type::*;
+        // Bridge::updates can also match references in the other store of each pair.
+        let stores: &[Type] = match t {
+            Bookmarks => return Ok(false),
+            Addresses | Payments => &[Addresses, Payments],
+            SearchEngines | Preferences => &[SearchEngines, Preferences],
+            Profiles | Spaces => &[Profiles, Spaces],
+            _ => std::slice::from_ref(&t),
+        };
+        let engine = self.engine.as_ref().unwrap();
+        for &store in stores {
+            let Some(bridge) = self.connections.get(&(of.into(), store)) else { return Ok(false) };
+            if !self.profiles[of].parts[&store].changes().is_empty()
+                || bridge.moved(engine, of, store)?
+                || bridge.waits(engine, of, store)?
+                || bridge.has_arrived(engine, of, store)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// One round of a store's SyncConnection, see connection.rs. `person`: goes on while it's at work.
@@ -1358,10 +1389,13 @@ fn choice() -> Choice {
 /// Everyone syncs until nobody has anything left to do.
 fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), String> {
     let now = || net.0.borrow().now;
+    let mut started = false;
     for round in 0.. {
         let before: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();
+        let mut complete = true;
         for b in browsers.iter_mut().filter(|b| b.on) {
-            b.pump(dice, Activity::Quiet, now()).ok();
+            let activity = if started { Activity::Settling } else { Activity::Quiet };
+            complete &= b.pump(dice, activity, now()).is_ok() && b.joining.is_empty();
             if round < 12 && std::env::var("TRACE").is_ok() {
                 eprintln!("settle {round} {}", b.trace());
             }
@@ -1372,6 +1406,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             }
             b.store();
         }
+        started = complete;
         net.0.borrow_mut().now += 1000;
         let quiet = browsers.iter().filter(|b| b.on).all(|b| {
             let e = b.engine.as_ref().unwrap();
