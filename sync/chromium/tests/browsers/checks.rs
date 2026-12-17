@@ -5,10 +5,7 @@ use tangent_sync::{Contents, record::days, wire::{Blob, Record}};
 use tangent_sync_chromium::{Updates, types};
 
 // Each stops the history. Only this check on this victim in this seed is known.
-pub(super) const KNOWN: &[(u64, &str, &str, &str)] = &[
-    (32831, "K", "repeat deletion", "84818c16"),
-    (37266, "K", "repeat deletion", "ed6b53a5"),
-];
+pub(super) const KNOWN: &[(u64, &str, &str, &str)] = &[];
 
 pub(super) fn known(seed: u64, failure: &str) -> Option<&'static str> {
     KNOWN.iter().find_map(|&(s, owner, check, victim)| {
@@ -24,6 +21,7 @@ pub(super) struct Checks {
     pub owed: BTreeSet<String>,
     victims: BTreeSet<String>,
     copies: Vec<Contents>,
+    addresses: BTreeMap<String, String>,
     checked: BTreeSet<Vec<u8>>,
 }
 
@@ -144,6 +142,18 @@ impl Checks {
         ).unwrap();
     }
 
+    // Live addresses are written first. A deletion later in the same batch
+    // can swap their account names, so read each live edit's name before committing.
+    pub fn address_batch(&mut self, e: &Engine, of: &str, part: &Part, changes: &[(String, u64)]) {
+        if self.dice.is_none() { return; }
+        for (hash, _) in changes {
+            if let Some(m) = &part.entries[hash].contents {
+                let name = mapping(e, of, Type::Addresses, hash).unwrap_or_else(|| field(m, 15));
+                self.addresses.insert(hash.clone(), name);
+            }
+        }
+    }
+
     pub fn writes(&mut self, e: &Engine, of: &str, store: Option<(Type, &Part)>, joining: bool) {
         if self.dice.is_none() { return; }
         let mut query = e.db().prepare_cached("SELECT id, kind, before, after FROM edits").unwrap();
@@ -173,6 +183,7 @@ impl Checks {
                 panic!("step {} no model reason for {:?} during {:?} in {of}, was {:?}", self.step, new, store.map(|s| s.0), old);
             }
         }
+        self.addresses.clear();
         if any { e.db().prepare_cached("DELETE FROM edits").unwrap().execute([]).unwrap(); }
     }
 
@@ -207,7 +218,11 @@ impl Checks {
         let name = t.name(key);
         for (hash, entry) in &part.entries {
             if !joining && entry.changes == entry.sent { continue; }
-            let matches = mapping(e, of, t, hash).as_deref() == Some(&name);
+            let matches = if t == Type::Addresses && !joining && !new.deleted {
+                self.addresses.get(hash) == Some(&name)
+            } else {
+                mapping(e, of, t, hash).as_deref() == Some(&name)
+            };
             let Some(m) = &entry.contents else {
                 if new.deleted && matches && !entry.retired { return true; }
                 continue;

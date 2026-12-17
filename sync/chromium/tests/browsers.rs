@@ -913,6 +913,9 @@ impl Browser {
                     }
                     e
                 }).collect();
+                if t == Type::Addresses {
+                    checks.address_batch(engine, of, part, &changes);
+                }
                 let done = bridge.commit(engine, of, t, entries, now);
                 if done.is_err() {
                     part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
