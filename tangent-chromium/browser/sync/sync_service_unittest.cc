@@ -198,6 +198,39 @@ struct ServiceStream {
   std::deque<std::pair<Result, std::string>> replies;
 };
 
+void VerifyFailureIsolation(ServiceStream& failing,
+                            Account* account,
+                            base::test::TaskEnvironment& tasks) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  TestingPrefServiceSimple prefs;
+  prefs.registry()->RegisterBooleanPref(
+      syncer::prefs::internal::kMigrateReadingListFromLocalToAccount, false);
+  prefs.registry()->RegisterBooleanPref(
+      syncer::prefs::internal::kWipedAppsAndAppSettingsData, true);
+  SpellcheckCustomDictionary words(dir.GetPath());
+  words.Load();
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(words.IsLoaded());
+  syncer::DataTypeStoreServiceImpl copy(dir.GetPath(), &prefs);
+  ServiceRecorder recorder(
+      DICTIONARY, copy.GetStoreFactory(),
+      base::SequencedTaskRunner::GetCurrentDefault(),
+      base::BindOnce(&SpellcheckCustomDictionary::AsWeakPtr,
+                     base::Unretained(&words)));
+  ServiceStream other;
+  other.Start(recorder, account, DICTIONARY, kSecond);
+  other.Wait();
+  failing.control->ReportBridgeErrorForTest();
+  failing.Wait(Result::kFailed);
+  ASSERT_TRUE(words.AddWord("independent"));
+  other.Wait();
+  EXPECT_TRUE(sync_test_record(account, true, kWord, "independent", "{}"));
+  EXPECT_TRUE(sync_test_entry(account, kWord, "independent", nullptr));
+  other.Stop();
+  tasks.RunUntilIdle();
+}
+
 class ServiceSync : public testing::Test {
  protected:
   void SetUp() override {
@@ -567,6 +600,34 @@ TEST_P(ServiceCut, RecoverEdit) {
   }
 }
 
+// Take a checkpoint only after the owner and the copy have closed their
+// databases. Restoring one side models independent persistence, with no
+// dependence on shutdown timing or a particular LevelDB log layout.
+class EarlierFile {
+ public:
+  void Save(base::FilePath original) {
+    source_ = std::move(original);
+    ASSERT_TRUE(dir_.CreateUniqueTempDir());
+    image_ = dir_.GetPath().AppendASCII("before");
+    directory_ = base::DirectoryExists(source_);
+    ASSERT_TRUE(Copy(source_, image_));
+  }
+  void Restore() {
+    ASSERT_TRUE(base::DeletePathRecursively(source_));
+    ASSERT_TRUE(Copy(image_, source_));
+  }
+
+ private:
+  bool Copy(const base::FilePath& from, const base::FilePath& to) {
+    return directory_ ? base::CopyDirectory(from, to, true)
+                      : base::CopyFile(from, to);
+  }
+  base::ScopedTempDir dir_;
+  base::FilePath source_;
+  base::FilePath image_;
+  bool directory_ = false;
+};
+
 class ServiceRecovery : public ServiceSync,
                         public testing::WithParamInterface<Type> {
  protected:
@@ -597,6 +658,67 @@ class ServiceRecovery : public ServiceSync,
     }
   }
 };
+
+TEST_P(ServiceRecovery, FailedProcessorLeavesOtherProfileRunning) {
+  Open(GetParam());
+  Connect();
+  VerifyFailureIsolation(stream, account.get(), tasks);
+}
+
+TEST_P(ServiceRecovery, IncomingOwnerAheadOfCopyReplays) {
+  Open(GetParam());
+  Connect();
+  auto path = copy->GetSyncDataPath();
+  Close();
+  EarlierFile before;
+  before.Save(path);
+  if (current == EXTENSION_SETTINGS)
+    Remote(kData, DataName("value"), R"({"data":7})");
+  else
+    Remote(kWord, "value", "true");
+  Open(current);
+  Connect();
+  Verify(true);
+  Close();
+  before.Restore();
+  sync_test_restart(account.get(), false);
+  Open(current);
+  Connect();
+  Verify(true);
+  Restart();
+  Verify(true);
+}
+
+TEST_P(ServiceRecovery, CopyAheadOfOwnerRepairsMissingAddition) {
+  Open(GetParam());
+  if (current == EXTENSION_SETTINGS)
+    Write("baseline", 1);
+  else
+    ASSERT_TRUE(dictionary->AddWord("baseline"));
+  Connect();
+  Close();
+  EarlierFile before;
+  before.Save(
+      current == EXTENSION_SETTINGS
+          ? profile.Append(extensions::kSyncExtensionSettingsDirectoryName)
+          : profile.Append(chrome::kCustomDictionaryFileName));
+  Open(current);
+  Connect();
+  Add();
+  stream.Wait();
+  Verify(true);
+  Close();
+  before.Restore();
+  Open(current, false);
+  if (current == EXTENSION_SETTINGS)
+    ASSERT_FALSE(Read().contains("value"));
+  else
+    ASSERT_FALSE(dictionary->HasWord("value"));
+  Record();
+  Verify(true);
+  Connect();
+  Verify(true);
+}
 
 TEST_P(ServiceRecovery, DeletionAfterLostCreationAnswer) {
   Open(GetParam());
@@ -807,6 +929,11 @@ class ServiceSearch : public TemplateURLServiceUnitTestBase {
   ServiceStream stream;
 };
 
+TEST_F(ServiceSearch, FailedProcessorLeavesOtherProfileRunning) {
+  Sync();
+  VerifyFailureIsolation(stream, account.get(), task_environment);
+}
+
 TEST_F(ServiceSearch, JoinLocalEditAndDeletionBeforeStart) {
   auto* engine = Add();
   ASSERT_TRUE(engine);
@@ -886,6 +1013,57 @@ TEST_F(ServiceSearch, DifferentKeywordOrUrlIsDistinct) {
                 engines().GetTemplateURLs(),
                 [](const TemplateURL* t) { return t->url() == kUrl; }),
             2);
+}
+
+TEST_F(ServiceSearch, CopyRestoresEarlierWebData) {
+  ASSERT_TRUE(Add());
+  Sync();
+  const auto guid = Find("site");
+  ASSERT_FALSE(guid.empty());
+  Close();
+  EarlierFile before;
+  before.Save(dir.GetPath().AppendASCII("Web Data"));
+  ResetTemplateURLService();
+  Load();
+  Sync();
+  auto* engine = engines().GetTemplateURLForKeyword(u"site");
+  ASSERT_TRUE(engine);
+  engines().ResetTemplateURL(engine, u"Newer", u"newer", kUrl);
+  stream.Wait();
+  ASSERT_EQ(Find("newer"), guid);
+  Close();
+  before.Restore();
+  ResetTemplateURLService();
+  Load();
+  ASSERT_TRUE(engines().GetTemplateURLForKeyword(u"site"));
+  Sync();
+  EXPECT_TRUE(engines().GetTemplateURLForKeyword(u"newer"));
+  EXPECT_EQ(Find("newer"), guid);
+}
+
+TEST_F(ServiceSearch, IncomingWebDataAheadOfCopyReplays) {
+  Sync();
+  auto path = copy->GetSyncDataPath();
+  Close();
+  EarlierFile before;
+  before.Save(path);
+  ResetTemplateURLService();
+  Load();
+  Remote(kGuid, kRemoteEngine);
+  Sync();
+  ASSERT_TRUE(engines().GetTemplateURLForGUID(kGuid));
+  Close();
+  before.Restore();
+  sync_test_restart(account.get(), false);
+  ResetTemplateURLService();
+  Load();
+  ASSERT_TRUE(engines().GetTemplateURLForGUID(kGuid));
+  Sync();
+  EXPECT_EQ(Find("site"), kGuid);
+  EXPECT_EQ(std::ranges::count_if(
+                engines().GetTemplateURLs(),
+                [](const TemplateURL* t) { return t->url() == kUrl; }),
+            1);
 }
 
 TEST_F(ServiceSearch, OwnerFirstNewerEditBeatsOldCopy) {
@@ -1207,6 +1385,11 @@ class ServiceExtensions : private ExtensionTestProcess,
   ServiceStream stream;
 };
 
+TEST_F(ServiceExtensions, FailedProcessorLeavesOtherProfileRunning) {
+  Sync();
+  VerifyFailureIsolation(stream, account.get(), *task_environment());
+}
+
 TEST_F(ServiceExtensions, JoinBeforeInstallAndKeepAfterStop) {
   auto local = Make(kOther, "1.0");
   Install(*local);
@@ -1300,6 +1483,31 @@ TEST_F(ServiceExtensions, ExcludeOffStoreAndPolicyRemoval) {
   Drain();
   EXPECT_FALSE(profile()->GetPrefs()->GetDict(kRemovals).contains(kExtension));
   EXPECT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+}
+
+TEST_F(ServiceExtensions, CopyAheadOfPreferencesAndIncomingReplay) {
+  Install(*Make(kExtension, "2.0"));
+  Sync();
+  auto path = copy->GetSyncDataPath();
+  Close();
+  EarlierFile before;
+  before.Save(path);
+  Remote(kExtension);
+  Sync();
+  ASSERT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  Close();
+  // Restore only the older owner fields, as on a lost pref flush.
+  prefs()->SetWithholdingPermissions(kExtension, false);
+  prefs()->SetNeedsSync(kExtension, false);
+  ASSERT_FALSE(prefs()->GetWithholdingPermissions(kExtension));
+  Sync();
+  ASSERT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  Close();
+  before.Restore();
+  sync_test_restart(account.get(), false);
+  Sync();
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  EXPECT_TRUE(Has(kExtension, kInstall));
 }
 
 TEST_F(ServiceExtensions, WithdrawPendingInstall) {
