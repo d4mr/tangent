@@ -1121,6 +1121,28 @@ fn bookmarks_that_chromium_left_out_are_given_again() {
     }
 }
 
+/// A rejoin can match the link with a live replacement whose account ID is the browser's own UUID.
+#[test]
+fn a_bookmark_can_join_under_its_own_name_again() {
+    let mut s = Store::new(Type::Bookmarks);
+    s.profile.add(ADDRESS, BAR, 0, Some("https://a.example/"), "Reading");
+    s.part().number = None;
+    s.join(START + 1);
+    let name = |s: &Store| s.engine.db().query_row(
+        "SELECT coalesce((SELECT name FROM app_renamed WHERE local = ?1), ?1)", [ADDRESS], |r| r.get::<_, String>(0)).unwrap();
+    let first = Key::new("item", "", &name(&s));
+    assert_ne!(first, s.key);
+    let value = s.engine.get(&first).unwrap().unwrap().value.unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 2).unwrap();
+    s.other.delete(first.clone(), START + 2).unwrap();
+    s.arrive(START + 3, Some(value));
+    s.part().number = None;
+    s.join(START + 4);
+    assert_eq!(s.engine.list("item", "").unwrap().len(), 1);
+    assert!(s.engine.get(&first).unwrap().unwrap().deleted);
+    assert_eq!(name(&s), ADDRESS);
+}
+
 /// A new link keeps its folder alive while a deletion arrives. Its favicon delays it until the second commit.
 #[test]
 fn a_later_bookmark_batch_can_explain_why_a_folder_was_kept() {
@@ -1175,6 +1197,10 @@ fn bookmarks_that_arrived_are_not_given_again() {
         s.arrive(START + 2, Some(value));
     }
     s.give();
+    // More than one commit can follow the same delivery before Chromium asks for updates again.
+    CLOCK.set(START + 3);
+    s.profile.change(ADDRESS, |mut m| { m.set(11, "first edit"); m });
+    s.commit(START + 3);
     let rename = |s: &mut Store, id: &str, at: i64| {
         CLOCK.set(at);
         s.profile.change(id, |mut m| { m.set(11, at.to_string().as_str()); m });

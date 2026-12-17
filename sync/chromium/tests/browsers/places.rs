@@ -373,29 +373,72 @@ fn a_space_moves_with_everything_in_any_order() {
     }
 }
 
-/// Work lost its metadata and joined with a bookmark that used to be in Personal. Its account ID changed.
+/// Work rejoins with a link copied from Personal. Its peer deleted and recreated the link, so the copy gets a new account ID.
 #[test]
 fn a_bookmark_coming_back_uses_the_name_it_got_on_joining() {
+    for restart_before_move in [false, true] {
+        let mut two = Two::with_work();
+        let [home, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+        let space = two.id(0, Type::Spaces, "Home");
+        let peer = two.id(1, Type::Profiles, "Personal");
+        let peer_space = two.id(1, Type::Spaces, "Home");
+        let t = Type::Bookmarks;
+        let old = two.browsers[0].profiles[&home].parts[&t].live().find(|(_, m)| field(m, 11) == "at home").map(|(_, m)| field(m, 10)).unwrap();
+        two.act(0, |b| b.move_space(&space, &work));
+        two.round(0, Type::Spaces);
+        two.round_of(0, &home, t);
+        two.act(1, |b| b.profiles.get_mut(&peer).unwrap().remove(&old));
+        two.link(1, &peer, Some(&peer_space), "at home");
+        two.round_of(1, &peer, t);
+        two.sync(1);
+        two.sync(0);
+        two.act(0, |b| {
+            b.profiles.get_mut(&work).unwrap().marks().number = None;
+            b.connections.remove(&(work.clone(), t));
+        });
+        two.round_of(0, &work, t);
+        let db = two.browsers[0].engine.as_ref().unwrap().db();
+        let new: String = db.query_row("SELECT name FROM app_renamed WHERE local = ?", [&old], |r| r.get(0)).unwrap();
+        assert_ne!(new, old);
+        let gone: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_shown JOIN app_bases USING(profile, part, local)
+             WHERE profile = ? AND part = 'item' AND called = ? AND app_shown.digest = x'00')", [&home, &old], |r| r.get(0)).unwrap();
+        assert!(gone);
+        let restart = |b: &mut Browser| { b.store(); b.crash(); };
+        if restart_before_move {
+            restart(&mut two.browsers[0]);
+        }
+        two.act(0, |b| b.move_space(&space, &home));
+        if !restart_before_move {
+            restart(&mut two.browsers[0]);
+        }
+        two.round(0, Type::Profiles);
+        two.round(0, Type::Spaces);
+        two.round_of(0, &home, t);
+        let view = two.settle().to_string();
+        assert_eq!(view.matches("at home").count(), 1, "{restart_before_move}: {view}");
+    }
+}
+
+/// The move has been recorded here, but the account still has the space in Personal.
+#[test]
+fn a_pending_copy_stays_out_of_the_source_after_restart() {
     let mut two = Two::with_work();
     let [home, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
-    let office = two.id(0, Type::Spaces, "Office");
+    let space = two.id(0, Type::Spaces, "Home");
     let t = Type::Bookmarks;
-    let old = two.browsers[0].profiles[&home].parts[&t].live().find(|(_, m)| field(m, 11) == "at home").map(|(_, m)| field(m, 10)).unwrap();
-    two.act(0, |b| b.profiles.get_mut(&home).unwrap().remove(&old));
-    two.settle();
-    two.act(0, |b| {
-        let p = b.profiles.get_mut(&work).unwrap();
-        let folder = p.ensure("tangent.space_uuid", &office);
-        p.add(&old, &folder, 99, Some("https://a.example/"), "from a backup");
-        p.name_tabs();
-        p.marks().number = None;
-        b.connections.remove(&(work.clone(), t));
-    });
-    assert_eq!(two.settle().to_string().matches("from a backup").count(), 1);
-    two.act(0, |b| b.move_space(&office, &home));
+    two.act(0, |b| b.move_space(&space, &work));
     two.round(0, Type::Spaces);
     two.round_of(0, &home, t);
-    assert_eq!(two.settle().to_string().matches("from a backup").count(), 1);
+    two.browsers[0].store();
+    two.browsers[0].crash();
+    two.round(0, Type::Profiles);
+    two.round(0, Type::Spaces);
+    two.link(0, &home, None, "unrelated");
+    two.round_of(0, &home, t);
+    let copies = |of: &str| two.browsers[0].profiles[of].parts[&t].live().filter(|(_, m)| field(m, 11) == "at home").count();
+    assert_eq!((copies(&home), copies(&work)), (0, 1));
+    assert_eq!(two.settle().to_string().matches("at home").count(), 1);
 }
 
 /// The other browser renames a link just before the move but sends the edit only once the destination has its copy.
