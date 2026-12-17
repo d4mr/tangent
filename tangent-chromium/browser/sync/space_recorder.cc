@@ -194,6 +194,11 @@ class WorkspaceHost final : public SpaceRecorder::Host {
 
 }  // namespace
 
+const bookmarks::BookmarkModel* SpaceRecorder::Host::Bookmarks(
+    const std::string&) const {
+  return nullptr;
+}
+
 std::unique_ptr<SpaceRecorder::Host> SpaceRecorder::BrowserHost(
     base::RepeatingCallback<bool(const std::string&)> ready,
     const ProfileRecorder& profiles) {
