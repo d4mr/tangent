@@ -35,6 +35,7 @@ struct Api {
   void (*drop_port)(SyncPort*);
   void (*arrange)(const Bytes*, size_t, void*,
                   void (*)(void*, const Bytes*, size_t));
+  void (*forget)(const SyncPort*, Bytes);
 };
 
 extern "C" const void* tangent_sync_api();
@@ -109,6 +110,10 @@ std::vector<std::string> ArrangeCatalog(
           values.emplace_back(bytes.data, bytes.size);
       });
   return result;
+}
+
+void ForgetDeletedProfile(const SyncPort& port, const std::string& profile) {
+  Functions().forget(&port, {profile.data(), profile.size()});
 }
 
 extern "C" void tangent_sync_stop(const SyncPort* port) {

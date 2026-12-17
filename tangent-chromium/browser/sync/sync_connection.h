@@ -30,6 +30,7 @@ struct SyncPort;
 extern "C" void tangent_sync_stop(const SyncPort* port);
 bool WakeSyncPort(const SyncPort* port);
 void DropSyncPort(SyncPort* port);
+void ForgetDeletedProfile(const SyncPort& port, const std::string& profile);
 
 // In display order, one (previous order or empty, native ID) per row.
 std::vector<std::string> ArrangeCatalog(
