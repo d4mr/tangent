@@ -2670,6 +2670,11 @@ fn a_folder_request_waits_for_the_folder_to_exist() {
         let u = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
         assert_eq!((u.needs_spaces, u.needs_favorites), (vec![SPACE.to_string()], true), "request {round}");
         assert!(u.entities.is_empty());
+        // These are Worker::wakes for a running bookmark store. The request
+        // is outstanding, but by itself doesn't send us around again.
+        assert!(!s.bridge.spaces_changed(&s.engine, PROFILE).unwrap());
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+        assert!(!s.bridge.moved(&s.engine, PROFILE, s.t).unwrap());
     }
     s.profile.ensure("tangent.space_uuid", SPACE);
     s.profile.ensure("tangent.favorites", "1");

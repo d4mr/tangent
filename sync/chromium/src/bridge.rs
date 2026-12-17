@@ -1436,6 +1436,11 @@ impl Bridge {
         self.places.insert(profile.into(), self.places(engine)?.unwrap_or_default());
         engine.db().execute("INSERT OR IGNORE INTO tree_readers VALUES (?)", [profile])?;
         engine.db().execute("DELETE FROM tree_changes WHERE profile = ?", [profile])?;
+        // The UI may still be waiting for the space. The next request must
+        // check again even if no other bookmark changed in the meantime.
+        if updates.needs_favorites || !updates.needs_spaces.is_empty() {
+            engine.db().execute("INSERT INTO tree_changes VALUES (?, '')", [profile])?;
+        }
         Ok(updates)
     }
 
