@@ -1515,9 +1515,11 @@ class ServiceExtensions : private ProfileTestProcess,
   bool Has(const char* id, const char* json) {
     return sync_test_entry(account.get(), kInstalled, id, json);
   }
-  scoped_refptr<const Extension> Make(const char* id,
-                                      const char* version,
-                                      bool store = true) {
+  scoped_refptr<const Extension> Make(
+      const char* id,
+      const char* version,
+      bool store = true,
+      const std::vector<std::string>& permissions = {}) {
     extensions::ExtensionBuilder builder("Test");
     builder.SetID(id)
         .SetVersion(version)
@@ -1527,6 +1529,7 @@ class ServiceExtensions : private ProfileTestProcess,
                      .AppendASCII("Extensions")
                      .AppendASCII(id)
                      .AppendASCII(version))
+        .AddAPIPermissions(permissions)
         .AddHostPermission("https://*/*");
     if (store) {
       builder.AddFlags(Extension::FROM_WEBSTORE)
@@ -1617,15 +1620,19 @@ TEST_F(ServiceExtensions, PermissionsAndVersionMismatch) {
   Sync();
   stream.Stop();
   Drain();
-  registrar()->DisableExtension(
-      kExtension, {extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE});
+  // Withholding hosts cannot resolve an unapproved history permission.
+  Register(*Make(kExtension, "1.1", true, {"history"}));
   Drain();
+  ASSERT_TRUE(prefs()->HasDisableReason(
+      kExtension, extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE));
   Sync();
   Close();
   Remote(kExtension);
   Remote(kOther);
   Sync();
   EXPECT_TRUE(registry()->disabled_extensions().Contains(kExtension));
+  EXPECT_TRUE(prefs()->HasDisableReason(
+      kExtension, extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE));
   EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
   EXPECT_TRUE(prefs()->GetWithholdingPermissions(kOther));
   EXPECT_EQ(registry()->GetInstalledExtension(kOther)->VersionString(), "3.0");
