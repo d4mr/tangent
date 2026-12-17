@@ -3,6 +3,8 @@
 
 #include "base/apple/bundle_locations.h"
 #include "base/path_service.h"
+#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/apps/app_service/publishers/publisher_host_factory_impl.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/chrome_unit_test_suite.h"
@@ -29,9 +31,13 @@ ProfileTestProcess::ProfileTestProcess() {
   browser_.emplace();
   previous_ = content::SetBrowserClientForTesting(&*browser_);
   TestingBrowserProcess::CreateInstance();
+  publishers_ =
+      apps::AppServiceProxyFactory::GetInstance()->SetPublisherHostFactory(
+          std::make_unique<apps::PublisherHostFactoryImpl>());
 }
 ProfileTestProcess::~ProfileTestProcess() {
   TestingBrowserProcess::TearDownAndDeleteInstance();
+  publishers_.reset();
   content::SetBrowserClientForTesting(previous_);
   browser_.reset();
   extensions_.reset();

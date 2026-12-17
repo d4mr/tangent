@@ -2,14 +2,20 @@
 #ifndef TANGENT_BROWSER_SYNC_SYNC_PROFILE_TEST_PROCESS_H_
 #define TANGENT_BROWSER_SYNC_SYNC_PROFILE_TEST_PROCESS_H_
 
+#include <memory>
 #include <optional>
 
+#include "base/auto_reset.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/scoped_path_override.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chrome/common/scoped_chrome_extensions_client.h"
+
+namespace apps {
+class PublisherHostFactory;
+}
 
 namespace tangent::sync_test {
 // Match Chrome's unit-test bootstrap just for the tests which build a Profile.
@@ -24,6 +30,8 @@ class ProfileTestProcess {
   ~ProfileTestProcess();
 
  private:
+  std::optional<base::AutoReset<std::unique_ptr<apps::PublisherHostFactory>>>
+      publishers_;
   base::ScopedTempDir dir_;
   std::optional<base::ScopedPathOverride> data_;
   std::optional<base::ScopedPathOverride> user_;
