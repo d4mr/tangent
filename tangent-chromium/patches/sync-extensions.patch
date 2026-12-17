@@ -13,14 +13,14 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service_factory.h b/c
 diff --git a/chrome/browser/extensions/sync/extension_sync_service_factory.cc b/chrome/browser/extensions/sync/extension_sync_service_factory.cc
 --- a/chrome/browser/extensions/sync/extension_sync_service_factory.cc
 +++ b/chrome/browser/extensions/sync/extension_sync_service_factory.cc
-@@ -9,6 +9,7 @@
+@@ -8,6 +8,7 @@
+ #include "chrome/browser/extensions/sync/account_extension_tracker.h"
  #include "chrome/browser/extensions/sync/extension_sync_service.h"
  #include "chrome/browser/profiles/profile.h"
++#include "components/pref_registry/pref_registry_syncable.h"
  #include "components/prefs/pref_service.h"
-+#include "components/user_prefs/pref_registry_syncable.h"
  #include "extensions/browser/extension_prefs_factory.h"
  #include "extensions/browser/extension_registry_factory.h"
- #include "extensions/browser/extension_system.h"
 @@ -57,6 +58,11 @@
        Profile::FromBrowserContext(context));
  }

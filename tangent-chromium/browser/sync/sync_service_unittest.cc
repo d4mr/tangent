@@ -17,18 +17,21 @@
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/chrome_content_browser_client.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
+#include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/scoped_chrome_extensions_client.h"
 #include "chrome/test/base/chrome_unit_test_suite.h"
 #include "chrome/test/base/testing_browser_process.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
@@ -42,9 +45,12 @@
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/data_type_store_service_impl.h"
 #include "components/sync/model/string_ordinal.h"
+#include "components/translate/core/browser/translate_prefs.h"
+#include "components/pref_registry/pref_registry_syncable.h"
 #include "components/value_store/leveldb_value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
 #include "components/webdata/common/web_database_service.h"
+#include "content/browser/host_zoom_map_impl.h"
 #include "content/public/common/content_client.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
@@ -55,11 +61,13 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_urls.h"
+#include "tangent/browser/sync/preference_recorder.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -94,12 +102,21 @@ struct ServiceStream {
              Account* account,
              Type type,
              const char* profile = kProfile) {
+    Open(recorder.Delegate(), recorder.Delegate(), account, type, profile, 0);
+  }
+
+  void Open(std::unique_ptr<syncer::DataTypeControllerDelegate> full,
+            std::unique_ptr<syncer::DataTypeControllerDelegate> transport,
+            Account* account,
+            Type type,
+            const char* profile,
+            uint32_t store) {
     Stop();
     auto controller = std::make_unique<syncer::DataTypeController>(
-        type, recorder.Delegate(), recorder.Delegate());
+        type, std::move(full), std::move(transport));
     control = controller.get();
     auto channel = std::make_unique<Observed>(
-        SyncChannel::Create(*sync_test_port(account), profile, type));
+        SyncChannel::Create(*sync_test_port(account), profile, type, store));
     trace = channel.get();
     std::string id(128, '\0');
     size_t size = sync_test_device(account, id.data(), id.size());
@@ -794,9 +811,16 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   ASSERT_TRUE(channel->Send(Request::kStart, -1, {}));
   EXPECT_EQ(std::get<0>(future.Take()), Reply::kFirst);
   ASSERT_TRUE(channel->Send(Request::kUpdates, 0, {}));
-  auto [reply, marker, batch] = future.Take();
+  // Registering the listener can also post an initial ready signal.
+  // Consume it before measuring the wake caused by a different store.
+  auto response = future.Take();
+  while (std::get<0>(response) == Reply::kReady)
+    response = future.Take();
+  auto [reply, marker, batch] = std::move(response);
   ASSERT_EQ(reply, Reply::kUpdates);
   ASSERT_TRUE(batch.empty());
+  task_environment.RunUntilIdle();
+  ASSERT_FALSE(future.IsReady());
   Sync();
   ASSERT_EQ(std::get<0>(future.Take()), Reply::kReady);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
@@ -1095,6 +1119,138 @@ TEST_F(ServiceExtensions, WithdrawPendingInstall) {
   Sync();
   EXPECT_FALSE(pending()->GetById(kExtension));
   EXPECT_FALSE(registry()->GetInstalledExtension(kExtension));
+}
+
+TEST_F(ServiceExtensions, SingleSitesBeforeAndAfterInstall) {
+  auto* service_prefs = profile()->GetPrefs();
+  if (!service_prefs->FindPreference(
+          PreferenceRecorder::MetadataPath(PreferenceRecorder::kSecure))) {
+    PreferenceRecorder::RegisterPrefs(
+        *static_cast<user_prefs::PrefRegistrySyncable*>(
+            service_prefs->DeprecatedGetPrefRegistry()));
+  }
+  auto* permissions = HostContentSettingsMapFactory::GetForProfile(profile());
+  ASSERT_TRUE(permissions);
+  translate::TranslatePrefs translate(service_prefs);
+  content::HostZoomMapImpl zoom;
+  ChromeZoomLevelPrefs defaults(service_prefs, profile()->GetPath(),
+                                profile()->GetPath(), nullptr);
+  defaults.InitHostZoomMap(&zoom);
+  PreferenceRecorder secure(PreferenceRecorder::kSecure, *service_prefs,
+                            *permissions, defaults, zoom, translate, owner());
+  ServiceStream sites;
+  auto connect = [&] {
+    auto* processor = secure.change_processor();
+    sites.Open(
+        std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+            base::SequencedTaskRunner::GetCurrentDefault(),
+            base::BindRepeating(
+                &syncer::DataTypeLocalChangeProcessor::GetControllerDelegate,
+                base::Unretained(processor))),
+        nullptr, account.get(), syncer::PREFERENCES, kProfile,
+        PreferenceRecorder::kSecure);
+    sites.Wait();
+    Drain();
+  };
+  constexpr char before[] = R"(["https://one.example/*"])";
+  constexpr char after[] = R"(["https://two.example/*"])";
+  sync_test_change(account.get(), "extension-sites", kExtension, before);
+  Remote(kExtension);
+  connect();
+  auto kept = [&] {
+    const auto* saved = service_prefs
+                            ->GetDict(PreferenceRecorder::MetadataPath(
+                                PreferenceRecorder::kSecure))
+                            .FindDict("kept");
+    return saved &&
+           saved->contains(std::string("extension-sites\n") + kExtension);
+  };
+  ASSERT_TRUE(kept());
+  Sync();
+  Answer(kExtension);
+  Drain();
+  ASSERT_FALSE(kept());
+  auto initial = owner()->GetExtensionSites();
+  ASSERT_TRUE(initial.FindList(kExtension));
+  ASSERT_EQ(initial.FindList(kExtension)->size(), 1u);
+  EXPECT_EQ(initial.FindList(kExtension)->front().GetString(),
+            "https://one.example/*");
+  sites.Stop();
+  Drain();
+  sync_test_change(account.get(), "extension-sites", kExtension, after);
+  sync_test_flush(account.get());
+  connect();
+  auto rows = owner()->GetExtensionSites();
+  auto* row = rows.FindList(kExtension);
+  ASSERT_TRUE(row);
+  ASSERT_EQ(row->size(), 1u);
+  EXPECT_EQ(row->front().GetString(), "https://two.example/*");
+  EXPECT_TRUE(sites.trace->commits.empty());
+  owner()->SetExtensionSites(kExtension,
+                             base::ListValue().Append("<all_urls>"));
+  EXPECT_EQ(rows, owner()->GetExtensionSites());
+  extensions::ScriptingPermissionsModifier(
+      profile(), registry()->GetInstalledExtension(kExtension))
+      .GrantHostPermission(GURL("https://one.example"));
+  sites.Wait();
+  EXPECT_TRUE(
+      sync_test_entry(account.get(), "extension-sites", kExtension,
+                      R"(["https://one.example/*","https://two.example/*"])"));
+  sites.Stop();
+  Drain();
+  sync_test_change(account.get(), "extension-sites", kExtension, nullptr);
+  sync_test_flush(account.get());
+  connect();
+  EXPECT_TRUE(owner()->GetExtensionSites().empty());
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+}
+
+TEST_F(ServiceExtensions, ExtensionDataBeforeAndAfterInstall) {
+  auto dir = profile()->GetPath();
+  auto backend = extensions::GetBackendTaskRunner();
+  std::unique_ptr<Backend> storage;
+  auto on_backend = [&](auto task) {
+    base::RunLoop loop;
+    backend->PostTaskAndReply(FROM_HERE, base::BindLambdaForTesting(task),
+                              loop.QuitClosure());
+    loop.Run();
+  };
+  on_backend([&] {
+    storage = std::make_unique<Backend>(
+        base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(dir),
+        value_store::QuotaEnforcer::Limits{102400, 8192, 512},
+        extensions::SequenceBoundSettingsChangedCallback(base::DoNothing()),
+        EXTENSION_SETTINGS, base::DoNothing(), dir);
+  });
+  Install(*Make(kOther, "1.0"));
+  Remote(kExtension);
+  for (auto* id : {kOther, kExtension})
+    sync_test_change(account.get(), kData, (std::string(id) + "\nkey").c_str(),
+                     R"({"data":9})");
+  sync_test_flush(account.get());
+  Sync();
+  {
+    ServiceRecorder data(
+        EXTENSION_SETTINGS, copy->GetStoreFactory(), backend,
+        base::BindOnce(&Backend::AsWeakPtr, base::Unretained(storage.get())));
+    ServiceStream values;
+    values.Start(data, account.get(), EXTENSION_SETTINGS);
+    values.Wait();
+    Drain();
+    auto verify = [&] {
+      for (auto* id : {kOther, kExtension})
+        EXPECT_EQ(storage->GetStorage(id)->Get().settings().FindInt("key"), 9);
+    };
+    EXPECT_FALSE(registry()->GetInstalledExtension(kExtension));
+    on_backend(verify);
+    Answer(kExtension);
+    Drain();
+    on_backend(verify);
+    values.Stop();
+    Drain();
+  }
+  Drain();
+  on_backend([&] { storage.reset(); });
 }
 
 class ExtensionCut : public ServiceExtensions,

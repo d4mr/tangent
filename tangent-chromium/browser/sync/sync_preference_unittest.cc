@@ -854,7 +854,7 @@ TEST_F(PreferenceSync, PinsPreserveOrderIncludingUninstalledExtensions) {
       account.get(), "setting", "pinned-extensions",
       R"(["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])"));
   ASSERT_EQ(files->Read(kPreferences)
-                .Entry("setting\\nextensions.pinned_extensions")
+                .Entry("setting\nextensions.pinned_extensions")
                 .acked_sequence_number(),
             1);
   stream.Stop();
