@@ -1226,7 +1226,7 @@ impl Bridge {
         let mut records = Vec::new();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
-        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ?"))?;
+        let mut find = engine.db().prepare_cached(ITEM_BY_NAME)?;
         while let Some(name) = todo.pop() {
             if !seen.insert(name.clone()) {
                 continue;
@@ -1236,7 +1236,7 @@ impl Bridge {
             if let Some(folder) = parent.and_then(|p| p.strip_prefix("item:")) {
                 todo.push(folder.into());
             }
-            for row in find.query_map([profile, part, &name], known)? {
+            for row in find.query_map([profile, &name], known)? {
                 let row = row?;
                 // Its position may include a tie-break that only the whole set of siblings can give it.
                 if let Some(value) = &c.value && row.digest.as_deref() != Some(GONE) {
@@ -1559,7 +1559,12 @@ impl Bridge {
     }
 
     fn by_name(&self, engine: &Engine, profile: &str, part: &str, name: &str) -> Result<Option<Known>, Error> {
-        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ? ORDER BY digest IS ?, number DESC LIMIT 1"))?;
+        const FIRST: &str = "ORDER BY digest IS ?, number DESC LIMIT 1";
+        if part == Type::Bookmarks.part() {
+            let mut find = engine.db().prepare_cached(&format!("{ITEM_BY_NAME} {FIRST}"))?;
+            return Ok(find.query_row(params![profile, name, GONE], known).optional()?);
+        }
+        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ? {FIRST}"))?;
         Ok(find.query_row(params![profile, part, name, GONE], known).optional()?)
     }
 
@@ -1615,6 +1620,8 @@ fn show(
     Ok(())
 }
 
+// A stable query plan can use item_names only when the predicate is explicit.
+const ITEM_BY_NAME: &str = "SELECT local, name, digest, called, tab, number FROM app_shown WHERE profile = ? AND part = 'item' AND name = ?";
 const KNOWN: &str = "SELECT local, name, digest, called, tab, number FROM app_shown WHERE profile = ? AND part = ?";
 
 fn known(row: &Row) -> rusqlite::Result<Known> {

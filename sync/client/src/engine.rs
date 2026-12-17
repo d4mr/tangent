@@ -89,6 +89,8 @@ struct Own {
 impl Engine {
     /// Fails with `Broken` if the database belongs to a different account. Ask before mixing the two.
     pub fn open(mut db: Connection, session: Session, choice: Choice) -> Result<Engine, Error> {
+        // Otherwise rebinding a part can recompile every cached lookup because of the partial index on items.
+        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         start_over_if_unknown(&mut db, &session)?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;
