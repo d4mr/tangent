@@ -154,11 +154,19 @@ impl Gate {
 /// A handle to one incarnation, independent of the account and the engine thread.
 #[derive(Clone)]
 pub struct Port {
+    cookies: Arc<crate::cookies::Journal>,
     to: Sender<Message>,
     gate: Gate,
 }
 
 impl Port {
+    /// A listener must be able to record even while this port's thread
+    /// waits for the network. Only the engine consumes these events.
+    pub fn cookie_writer(&self, local: &str) -> Result<crate::cookies::Writer, Error> {
+        if !self.is_open() { return Err(Error::SignedOut); }
+        self.cookies.writer(local)
+    }
+
     pub fn is_open(&self) -> bool {
         let gate = self.gate.0.lock().unwrap();
         gate.end.is_none() && !gate.signed_out
@@ -220,12 +228,13 @@ impl Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
         let net = Net { host: host.clone(), gate: gate.clone() };
+        let cookies = Arc::new(crate::cookies::Journal::new(&engine));
         let device = Running {
             engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: None, not_before: None, failures: 0,
             signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || device.run()).expect("a thread");
-        Live { port: Port { to, gate }, thread: Some(thread) }
+        Live { port: Port { to, gate, cookies }, thread: Some(thread) }
     }
 
     pub fn port(&self) -> Port {
