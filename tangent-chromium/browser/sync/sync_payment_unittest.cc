@@ -470,7 +470,9 @@ TEST_P(RecordedPayment, UseStaysLocal) {
     auto* iban = payments().GetIbanByGUID(kGuid);
     ASSERT_TRUE(iban);
     auto copy = *iban;
+    auto old_count = copy.usage_history().use_count();
     payments().RecordUseOfIban(copy);
+    EXPECT_EQ(copy.usage_history().use_count(), old_count + 1);
   }
   tasks.RunUntilIdle();
   CloseManager();
@@ -478,9 +480,11 @@ TEST_P(RecordedPayment, UseStaysLocal) {
   Join();
   auto rows = Read();
   ASSERT_EQ(rows->cards.size() + rows->ibans.size(), 1u);
-  EXPECT_GT(IsCard() ? rows->cards.front()->usage_history().use_count()
-                     : rows->ibans.front()->usage_history().use_count(),
-            1u);
+  // UpdateLocalIban skips an equal IBAN. Iban::Compare ignores usage,
+  // so only the card's increment is persisted by Chromium.
+  if (IsCard()) {
+    EXPECT_GT(rows->cards.front()->usage_history().use_count(), 1u);
+  }
   EXPECT_EQ(Entry().sequence_number(), before.sequence_number());
   EXPECT_TRUE(stream.trace->commits.empty());
 }
@@ -857,7 +861,10 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
   addresses.Wait();
   store->service->AddCreditCard(card);
-  store->service->AddLocalIban(Bank(kBankGuid));
+  auto bank = Bank(kBankGuid);
+  bank.usage_history().set_use_count(7);
+  bank.usage_history().set_use_date(first);
+  store->service->AddLocalIban(bank);
   Join();
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
@@ -894,6 +901,8 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(iban.guid(), kBankGuid);
   EXPECT_EQ(iban.value(), u"DE89370400440532013000");
   EXPECT_EQ(iban.nickname(), u"Travel");
+  EXPECT_NE(iban.usage_history().use_count(), 7u);
+  EXPECT_NE(iban.usage_history().use_date(), first);
   received.SetNumber(u"4242424242424242");
   received.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL, u"Grace");
   received.SetNickname(u"Home");
@@ -926,6 +935,8 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(updated.usage_history().use_date(), first);
   EXPECT_EQ(rows->ibans.front()->value(), u"GB82WEST12345698765432");
   EXPECT_EQ(rows->ibans.front()->nickname(), u"Work");
+  EXPECT_EQ(rows->ibans.front()->usage_history().use_count(), 7u);
+  EXPECT_EQ(rows->ibans.front()->usage_history().use_date(), first);
 }
 
 TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
@@ -971,6 +982,53 @@ TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->number(), Card().number());
   EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
+  store->service->AddCreditCard(Card());
+  Join();
+  // SetNickname trims spaces. Applying only part of the update would
+  // silently discard both the original card and the precise account value.
+  sync_test_change(account.get(), "card", kGuid,
+                   R"({"number":"4242424242424242","nickname":"  Home  "})");
+  stream.Wait();
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    auto rows = Read();
+    ASSERT_EQ(rows->cards.size(), 1u);
+    EXPECT_EQ(rows->cards.front()->number(), Card().number());
+    EXPECT_EQ(rows->cards.front()->nickname(), u"Travel");
+    auto entry = Entry();
+    ASSERT_TRUE(entry.possibly_trimmed_base_specifics().has_preference());
+    auto kept = base::JSONReader::ReadDict(
+        entry.possibly_trimmed_base_specifics().preference().value(),
+        base::JSON_PARSE_RFC);
+    ASSERT_TRUE(kept);
+    ASSERT_TRUE(kept->FindString("nickname"));
+    EXPECT_EQ(*kept->FindString("nickname"), "  Home  ");
+    EXPECT_EQ(entry.sequence_number(), entry.acked_sequence_number());
+    stream.Stop();
+    OpenManager();
+    auto* card = payments().GetCreditCardByGUID(kGuid);
+    ASSERT_TRUE(card);
+    payments().RecordUseOfCard(*card);
+    CloseManager();
+    Restart();
+    Join();
+    EXPECT_TRUE(stream.trace->commits.empty());
+    EXPECT_TRUE(sync_test_record(
+        account.get(), false, "card", kGuid,
+        R"({"number":"4242424242424242","nickname":"  Home  "})"));
+  }
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_GT(rows->cards.front()->usage_history().use_count(), 2u);
+  rows->cards.front()->SetNickname(u"Personal");
+  store->service->UpdateCreditCard(*rows->cards.front());
+  stream.Wait();
+  EXPECT_TRUE(sync_test_record(
+      account.get(), false, "card", kGuid,
+      R"({"number":"4111111111111111","nickname":"Personal"})"));
+  EXPECT_FALSE(Entry().possibly_trimmed_base_specifics().has_preference());
 }
 
 TEST_F(Payments, RefusedValueRetriedWithItsOriginalGuid) {
