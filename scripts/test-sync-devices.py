@@ -48,7 +48,7 @@ PARTS = {
     "addresses": tuple(("Addresses" + step, "ab", None) for step in
                        ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
     "history": tuple(("History" + step, "ab", None) for step in
-                     ("", "Quit", "Return", "Bulk")),
+                     ("", "Quit", "Return", "Bulk", "OnExit", "HungServer")),
     "settings": (("Settings", "ab", None),),
     "payments": (("PaymentDefaults", "ab", None), ("Payments", "ab", None),
                  ("PaymentFailure", "ab", None)),
@@ -131,6 +131,13 @@ class Server:
             return codes[-1]
         if not self.process:
             return "This server can't be taken away"
+        if what == "a exited":
+            return "done" if browsers["a"].poll() is not None else None
+        if what == "pending visit and tab":
+            database, = (root / "device-a" / "Tangent Sync").glob("*.sqlite")
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                kinds = {kind for kind, in db.execute("SELECT kind FROM items WHERE waiting")}
+            return "done" if {"visit", "tabs"} <= kinds else None
         if what.startswith("uploaded "):
             database, = (root / "device-a" / "Tangent Sync").glob("*.sqlite")
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:

@@ -2468,6 +2468,58 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryBulk) {
   });
 }
 
+// Returning from the test makes Chromium quit normally. Read on B only
+// after A's process has exited, without giving A another chance to upload.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryOnExit) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  const GURL visit("https://history.test/last");
+  if (a()) {
+    Browser* host = AddBoundSpace(kSchool);
+    ASSERT_TRUE(host);
+    Meet("space joined");
+    AddTab(host, true);
+    ASSERT_TRUE(content::NavigateToURL(
+        host->tab_strip_model()->GetActiveWebContents(),
+        embedded_https_test_server().GetURL("a.test", "/home")));
+    History(home_)->AddPage(visit, base::Time::Now(), history::SOURCE_BROWSED);
+    ASSERT_EQ(Ask("pending visit and tab"), "done");
+    return;
+  }
+  ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
+  Meet("space joined");
+  ASSERT_EQ(Ask("a exited"), "done");
+  EXPECT_TRUE(Until([&] { return VisitCount(home_, visit) == 1; }, 10));
+  EXPECT_TRUE(Until([&] {
+    NSArray* devices = ListDevices();
+    Close();
+    for (NSDictionary* device in devices) {
+      for (NSDictionary* tab in device[@"tabs"]) {
+        if ([tab[@"url"] hasSuffix:@"/home"])
+          return true;
+      }
+    }
+    return false;
+  }, 10));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryHungServer) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  if (a()) {
+    ASSERT_EQ(Ask("offline"), "done");
+    const GURL visit("https://history.test/last");
+    History(home_)->AddPage(visit, base::Time::Now(), history::SOURCE_BROWSED);
+    ASSERT_EQ(VisitCount(home_, visit), 1u);
+    Write("leaving.a", "");
+    return;
+  }
+  ASSERT_TRUE(Until([&] { return Theirs("leaving").has_value(); }));
+  const auto start = base::TimeTicks::Now();
+  ASSERT_EQ(Ask("a exited"), "done");
+  // Includes closing the windows and Chromium's own process teardown.
+  EXPECT_LT(base::TimeTicks::Now() - start, base::Seconds(5));
+  ASSERT_EQ(Ask("online"), "done");
+}
+
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryQuit) {
   const GURL page("https://history.test/offline");
   auto* service = History(home_);
