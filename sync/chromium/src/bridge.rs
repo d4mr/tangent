@@ -497,7 +497,7 @@ impl Bridge {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
         let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces) {
+        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces | Type::Addresses) {
             engine.together(store)
         } else {
             store(engine)
@@ -557,6 +557,13 @@ impl Bridge {
                 waits
             }
         };
+        // Resolve waiting cards in the same transaction as the local address.
+        // A restart can lose either store before the next Updates.
+        if t == Type::Addresses && engine.db().prepare_cached(
+            "SELECT 1 FROM app_shown WHERE profile = ? AND part = 'payments' AND tab IS NOT NULL",
+        )?.exists([profile])? {
+            self.match_others(engine, profile, shared, Type::Payments)?;
+        }
         self.tell(engine, profile, t.part(), number)?;
         Ok(Committed { number, later })
     }
@@ -729,13 +736,12 @@ impl Bridge {
             break;
         }
         let Some((twin, lower)) = swap else { return Ok(None) };
-        let tx = engine.db().unchecked_transaction()?;
+        let tx = engine.db(); // inside the address commit
         let rename = |local: &str, name: &str| tx.execute("UPDATE app_shown SET name = ? WHERE profile = ? AND part = ? AND local = ?", [name, profile, part, local]);
         rename(&twin.local, &known.name)?;
         rename(&known.local, &twin.name)?;
         // What's changed there next replaces that record now.
         tx.execute("UPDATE app_bases SET time = ? WHERE profile = ? AND part = ? AND local = ? AND digest = ?", params![record.time, profile, part, twin.local, twin.digest])?;
-        tx.commit()?;
         Ok(Some((lower, known.name.clone())))
     }
 
@@ -1029,6 +1035,11 @@ impl Bridge {
             }
             if t != Type::Visits && t != Type::VisitDeletions {
                 remember(engine.db(), profile, part, &hash, number, &digest, time)?;
+            }
+            // An incoming address can reuse a lost local GUID. Only an address
+            // offered by this device can resolve a pending local reference.
+            if t == Type::Addresses && known.as_ref().is_none_or(|k| k.digest.as_deref() == Some(GONE)) {
+                engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = 'payments' AND tab = ?", [profile, &called])?;
             }
             self.show(engine, profile, part, &hash, &name, Some(&digest), number, &called, other.as_deref())?;
             let entity = Entity { hash, version: number, time, contents, ..Entity::default() };
