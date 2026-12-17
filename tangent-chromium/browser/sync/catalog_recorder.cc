@@ -11,6 +11,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/deletion_origin.h"
 #include "components/sync/model/client_tag_based_data_type_processor.h"
@@ -20,12 +22,25 @@
 #include "components/sync/model/sync_metadata_store_change_list.h"
 #include "components/sync/protocol/entity_metadata.pb.h"
 #include "tangent/browser/sync/sync_connection.h"
+#include "ui/base/models/tree_node_iterator.h"
 
 namespace tangent {
 namespace {
 constexpr char kState[] = "state";
 constexpr char kEntities[] = "entities";
 constexpr char kPending[] = "pending";
+constexpr char kRemoved[] = "removed_links";
+
+std::string Hash(const std::string& key) {
+  return syncer::ClientTagHash::FromUnhashed(syncer::PREFERENCES, key).value();
+}
+void ForgetLinks(base::DictValue& dict, const std::string& key) {
+  if (auto* links = dict.FindDict(kRemoved)) {
+    links->Remove(Hash(key));
+    if (links->empty())
+      dict.Remove(kRemoved);
+  }
+}
 std::unique_ptr<syncer::EntityData> Entity(const std::string& name,
                                            const std::string& json) {
   auto data = std::make_unique<syncer::EntityData>();
@@ -51,11 +66,14 @@ class CatalogMetadata final : public syncer::SyncMetadataStore {
   bool UpdateEntityMetadata(syncer::DataType,
                             const std::string& key,
                             const sync_pb::EntityMetadata& data) override {
+    if (!data.is_deleted())
+      ForgetLinks(*dict_, key);
     dict_->EnsureDict(kEntities)->Set(
         key, base::Base64Encode(data.SerializeAsString()));
     return true;
   }
   bool ClearEntityMetadata(syncer::DataType, const std::string& key) override {
+    ForgetLinks(*dict_, key);
     dict_->EnsureDict(kEntities)->Remove(key);
     return true;
   }
@@ -66,6 +84,7 @@ class CatalogMetadata final : public syncer::SyncMetadataStore {
   }
   bool ClearDataTypeState(syncer::DataType) override {
     dict_->Remove(kState);
+    dict_->Remove(kRemoved);
     return true;
   }
 
@@ -187,11 +206,13 @@ void CatalogRecorder::Load() {
   }
   if (!valid || !rows.empty()) {
     // Never turn loss of a row or damaged metadata into permission to delete.
-    if (dict.contains(kState) || dict.contains(kEntities) || pending) {
+    if (dict.contains(kState) || dict.contains(kEntities) || pending ||
+        dict.contains(kRemoved)) {
       auto reset = dict.Clone();
       reset.Remove(kState);
       reset.Remove(kEntities);
       reset.Remove(kPending);
+      reset.Remove(kRemoved);
       if (!Save(std::move(reset)))
         return Fail();
     }
@@ -242,6 +263,73 @@ bool CatalogRecorder::Record(Fields& dict,
   return !change_processor()->GetError();
 }
 
+std::vector<std::string> CatalogRecorder::DeletedLinks(
+    const std::string& hash) const {
+  std::vector<std::string> result;
+  const auto* links = Metadata().FindDict(kRemoved);
+  const auto* ids = links ? links->FindList(hash) : nullptr;
+  if (ids) {
+    for (const auto& id : *ids) {
+      if (!id.is_string() ||
+          !base::Uuid::ParseLowercase(id.GetString()).is_valid())
+        return {};
+      result.push_back(id.GetString());
+    }
+  }
+  return result;
+}
+
+// A recorder can be paused during startup or while disconnected.
+bool CatalogRecorder::TracksRemovals() const {
+  return signed_in_ && signed_in_.Run() &&
+         change_processor()->IsTrackingMetadata();
+}
+
+bool CatalogRecorder::RecordRemoval(Fields& dict,
+                                    const std::string& id,
+                                    const bookmarks::BookmarkModel* model,
+                                    const std::string& profile,
+                                    const std::string& folder) {
+  if (!Record(dict, id, nullptr))
+    return false;
+  const auto key = prefix_ + id;
+  if (!model || !model->loaded() || !change_processor()->IsEntityUnsynced(key))
+    return true;
+  // The owner calls us in the catalog write, while the folder still exists.
+  // A lone profile key means a known empty list. No list means unknown.
+  base::ListValue removed;
+  removed.Append(profile);
+  auto collect = [&](const bookmarks::BookmarkNode* parent) {
+    ui::TreeNodeIterator<const bookmarks::BookmarkNode> nodes(parent);
+    while (nodes.has_next())
+      removed.Append(nodes.Next()->uuid().AsLowercaseString());
+  };
+  if (prefix_ == "profile\n") {
+    collect(model->bookmark_bar_node());
+    for (const auto& node : model->other_node()->children()) {
+      std::string tag;
+      if (node->GetMetaInfo("tangent.root", &tag)) {
+        for (const auto& child : node->children()) {
+          if (child->GetMetaInfo("tangent.favorites", &tag))
+            collect(child.get());
+        }
+      } else {
+        removed.Append(node->uuid().AsLowercaseString());
+        collect(node.get());
+      }
+    }
+  } else if (!folder.empty()) {
+    auto* node = model->GetNodeByUuid(
+        base::Uuid::ParseLowercase(folder),
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+    if (!node)
+      return true;  // The list is unknown.
+    collect(node);
+  }
+  dict.EnsureDict(kRemoved)->Set(Hash(key), std::move(removed));
+  return true;
+}
+
 void CatalogRecorder::Finish(const std::string& id) {
   auto dict = Metadata().Clone();
   if (auto* pending = dict.FindDict(kPending); pending && pending->Remove(id)) {
@@ -282,11 +370,14 @@ void CatalogRecorder::Resume() {
 
 void CatalogRecorder::SignOut() {
   active_ = false;
-  if (!Pending() || Pending()->empty())
+  if (Pending()) {
+    for (auto [id, value] : *Pending())
+      Cancel(id);
+  }
+  if (!Pending() && !Metadata().contains(kRemoved))
     return;
-  for (auto [id, value] : *Pending())
-    Cancel(id);
   auto dict = Metadata().Clone();
+  dict.Remove(kRemoved);
   dict.Remove(kPending);
   if (!Save(std::move(dict)))
     Fail();
@@ -318,6 +409,7 @@ CatalogRecorder::Error CatalogRecorder::ApplyIncrementalSyncChanges(
         Cancel(id);
     }
     dict.Remove(kPending);
+    dict.Remove(kRemoved);
   }
   for (const auto& change : incoming) {
     const auto& key = change->storage_key();

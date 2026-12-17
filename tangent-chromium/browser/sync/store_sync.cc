@@ -275,7 +275,9 @@ void StoreSync::StartCatalog(CatalogRecorder& recorder,
         if (processor.GetError())
           return owner->Finish(Result::kFailed);
         owner->Start(nullptr, *port, cache_guid, UIDelegate(processor),
-                     UIDelegate(processor), store, {}, std::move(stopped));
+                     UIDelegate(processor), store, {}, std::move(stopped), {}, {},
+                     base::BindRepeating(&CatalogRecorder::DeletedLinks,
+                                         base::Unretained(&recorder)));
       },
       weak_.GetWeakPtr(), std::ref(recorder), port, cache_guid, store));
 }
@@ -603,7 +605,8 @@ void StoreSync::Start(Profile* profile,
                       SyncConnection::List list,
                       base::ScopedClosureRunner stopped,
                       Delegate transport,
-                      SyncConnection::BookmarkFolders folders) {
+                      SyncConnection::BookmarkFolders folders,
+                      SyncConnection::DeletedLinks deleted_links) {
   CHECK(!profile || (profile->IsRegularProfile() && !profile->IsOffTheRecord()));
   if (!delegate || !counts) {
     return Finish(Result::kFailed);
@@ -616,7 +619,7 @@ void StoreSync::Start(Profile* profile,
       SyncChannel::Create(port, profile ? profile->GetPath().BaseName().value() : "",
                           type_, store, std::move(profiles_)),
       cache_guid, base::BindRepeating(&StoreSync::Round, weak_.GetWeakPtr()),
-      std::move(list), std::move(folders));
+      std::move(list), std::move(folders), std::move(deleted_links));
   connection_->Start(std::move(stopped));
 }
 

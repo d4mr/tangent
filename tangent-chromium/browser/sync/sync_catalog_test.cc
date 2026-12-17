@@ -59,7 +59,9 @@ void CatalogTest::Start(base::ScopedClosureRunner stopped) {
         results.emplace_back(result, error);
         if (waiting)
           std::move(waiting).Run();
-      }));
+      }), SyncConnection::List{}, SyncConnection::BookmarkFolders{},
+      base::BindRepeating(&CatalogRecorder::DeletedLinks,
+                          base::Unretained(&Recorder())));
   connection->Start(std::move(stopped));
 }
 

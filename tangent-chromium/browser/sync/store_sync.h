@@ -104,7 +104,8 @@ class StoreSync {
              SyncConnection::List list = {},
              base::ScopedClosureRunner stopped = {},
              Delegate transport = {},
-             SyncConnection::BookmarkFolders folders = {});
+             SyncConnection::BookmarkFolders folders = {},
+             SyncConnection::DeletedLinks deleted_links = {});
   void StartVisits(Profile* profile,
                    std::shared_ptr<SyncPort> port,
                    const std::string& cache_guid,

@@ -6,10 +6,16 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "components/sync/model/data_type_sync_bridge.h"
+
+namespace bookmarks {
+class BookmarkModel;
+}
 
 namespace tangent {
 
@@ -23,7 +29,11 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   void Pause() { active_ = false; }
   // Stop the connection first. A mere disconnect must *not* discard work.
   void SignOut();
+  void SetSignedIn(base::RepeatingCallback<bool()> signed_in) {
+    signed_in_ = std::move(signed_in);
+  }
   bool PendingDeletion(const std::string& id) const;
+  std::vector<std::string> DeletedLinks(const std::string& hash) const;
   static bool ValidOrder(std::string_view order);
 
  protected:
@@ -42,6 +52,12 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   void Load();
   void Fail();
   bool Record(Fields& metadata, const std::string& id, const Fields* fields);
+  bool TracksRemovals() const;
+  bool RecordRemoval(Fields& metadata,
+                     const std::string& id,
+                     const bookmarks::BookmarkModel* model,
+                     const std::string& profile,
+                     const std::string& folder = {});
   void Finish(const std::string& id);
   const Fields* Pending() const;
   bool active() const { return active_; }
@@ -65,6 +81,7 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   bool IsEntityDataValid(const syncer::EntityData&) const override;
 
   const std::string prefix_;
+  base::RepeatingCallback<bool()> signed_in_;
   bool active_ = false;
   bool scheduled_ = false;
   base::WeakPtrFactory<CatalogRecorder> weak_{this};
