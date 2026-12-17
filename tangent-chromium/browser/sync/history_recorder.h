@@ -3,10 +3,14 @@
 #ifndef TANGENT_BROWSER_SYNC_HISTORY_RECORDER_H_
 #define TANGENT_BROWSER_SYNC_HISTORY_RECORDER_H_
 
+#include <set>
+
 #include "base/memory/raw_ref.h"
 #include "components/sync/model/data_type_sync_bridge.h"
 #include "components/sync/model/sync_metadata_store.h"
 #include "tangent/browser/sync/sync_connection.h"
+
+class GURL;
 
 namespace sql {
 class Database;
@@ -14,7 +18,7 @@ class Database;
 
 namespace history {
 
-class DeletionInfo;
+class DeletionTimeRange;
 class HistoryBackend;
 
 // Lives on the history sequence, from database open to close, independently
@@ -32,7 +36,7 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
   using Error = std::optional<syncer::ModelError>;
   sql::Database& db() const;
   bool Load();
-  void Record(const DeletionInfo& info);
+  void Record(const std::set<GURL>& urls, const DeletionTimeRange& range);
   bool Store(std::string value, base::Time cutoff);
   bool Apply(const syncer::EntityData& data);
   void Fail();
@@ -56,6 +60,7 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
   bool ClearDataTypeState(syncer::DataType) override;
 
   const raw_ref<HistoryBackend> backend_;
+  bool joined_ = false;
 };
 
 }  // namespace history

@@ -129,6 +129,7 @@ bool HistoryRecorder::Load() {
       return false;
     }
     batch->SetDataTypeState(state);
+    joined_ = true;
   }
   sql::Statement rows(
       db().GetUniqueStatement("SELECT name,value,cutoff,metadata,metadata IS "
@@ -199,17 +200,19 @@ void HistoryRecorder::List(int64_t before,
   std::move(reply).Run(ids.Succeeded() ? next : -1, std::move(page));
 }
 
-void HistoryRecorder::Record(const DeletionInfo& info) {
-  if (info.is_from_expiration() ||
-      info.deletion_reason() == DeletionInfo::Reason::kDeleteAllForeignVisits) {
+void HistoryRecorder::Record(const std::set<GURL>& urls,
+                             const DeletionTimeRange& range) {
+  // Joining must not export earlier removals. The persisted state outlives
+  // the connection and a processor error does not revoke membership.
+  if (!joined_) {
     return;
   }
   const auto now = base::Time::Now();
-  const auto& range = info.time_range();
   base::DictValue fields;
   if (range.IsValid()) {
-    const auto from = std::max(now - base::Days(90), range.begin());
-    const auto end = range.end().is_null() ? now : std::min(now, range.end());
+    const auto from = std::max(base::Time::UnixEpoch(), range.begin());
+    const auto end =
+        range.end().is_null() || range.end().is_max() ? now : range.end();
     if (end <= from) {
       return;
     }
@@ -219,6 +222,8 @@ void HistoryRecorder::Record(const DeletionInfo& info) {
         "to",
         static_cast<double>(
             (end - base::Microseconds(1)).InMillisecondsSinceUnixEpoch()));
+  } else if (urls.empty()) {
+    return;
   }
   sql::Transaction transaction(&db());
   if (!transaction.Begin()) {
@@ -232,22 +237,16 @@ void HistoryRecorder::Record(const DeletionInfo& info) {
         fields, base::OPTIONS_OMIT_DOUBLE_TYPE_PRESERVATION);
     return json && Store(*json, now);
   };
-  if (info.restrict_urls() && !info.restrict_urls()->empty()) {
-    for (const auto& url : *info.restrict_urls()) {
-      if (!save(url)) {
-        return Fail();
-      }
-    }
-  } else if (range.IsValid()) {
+  if (urls.empty()) {
     if (!save(GURL())) {
       return Fail();
     }
-    if (info.IsAllHistory()) {
+    if (range.IsAllTime()) {
       backend_->history_sync_bridge_->cleared_through_ = now;
     }
   } else {
-    for (const auto& row : info.deleted_rows()) {
-      if (!save(row.url())) {
+    for (const auto& url : urls) {
+      if (!url.is_valid() || !save(url)) {
         return Fail();
       }
     }
@@ -441,11 +440,19 @@ bool HistoryRecorder::ClearEntityMetadata(syncer::DataType,
 
 bool HistoryRecorder::UpdateDataTypeState(syncer::DataType,
                                           const sync_pb::DataTypeState& state) {
-  return backend_->db_->meta_table_.SetValue(kState, state.SerializeAsString());
+  if (!backend_->db_->meta_table_.SetValue(kState, state.SerializeAsString())) {
+    return false;
+  }
+  joined_ = true;
+  return true;
 }
 
 bool HistoryRecorder::ClearDataTypeState(syncer::DataType) {
-  return backend_->db_->meta_table_.DeleteKey(kState);
+  if (!backend_->db_->meta_table_.DeleteKey(kState)) {
+    return false;
+  }
+  joined_ = false;
+  return true;
 }
 
 }  // namespace history

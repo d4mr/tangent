@@ -1,40 +1,61 @@
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h
-@@ -881,6 +881,8 @@
+@@ -881,6 +881,9 @@
    friend class base::RefCountedThreadSafe<HistoryBackend>;
    friend class TestHistoryBackend;
    friend class HistoryBackendTest;
 +  friend class HistoryRecorder;
-+  base::RepeatingCallback<void(const DeletionInfo&)> record_deletion_;
++  base::RepeatingCallback<void(const std::set<GURL>&, const DeletionTimeRange&)>
++      record_deletion_;
    friend class HistoryBackendDBBaseTest;
    FRIEND_TEST_ALL_PREFIXES(OrderingHistoryServiceTest, EnsureCorrectOrder);
  
 diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -3689,6 +3689,10 @@
+@@ -3638,6 +3638,10 @@
+ 
+   TRACE_EVENT0("browser", "HistoryBackend::DeleteURLs");
+ 
++  if (record_deletion_) {
++    record_deletion_.Run(std::set<GURL>(urls.begin(), urls.end()),
++                         DeletionTimeRange::Invalid());
++  }
+   expirer_.DeleteURLs(urls, base::Time::Max());
+ 
+   // Force a commit, if the user is deleting something for privacy reasons, we
+@@ -3651,6 +3655,9 @@
+   }
+ 
+   TRACE_EVENT0("browser", "HistoryBackend::DeleteURL");
++  if (record_deletion_) {
++    record_deletion_.Run({url}, DeletionTimeRange::Invalid());
++  }
+ 
+   expirer_.DeleteURL(url, base::Time::Max());
+ 
+@@ -3689,6 +3696,10 @@
        restrict_urls.empty() && !restrict_app_id) {
      // Special case deleting all history so it can be faster and to reduce the
      // possibility of an information leak.
 +    if (record_deletion_ && user_initiated) {
-+      record_deletion_.Run(DeletionInfo::ForAllHistory());
++      record_deletion_.Run({}, DeletionTimeRange::AllTime());
 +      Commit();
 +    }
      DeleteAllHistory();
    } else {
      // Clearing parts of history, have the expirer do the dependency following.
-@@ -3923,6 +3927,10 @@
- }
- 
- void HistoryBackend::NotifyDeletions(DeletionInfo deletion_info) {
-+  if (record_deletion_ && (!deletion_info.IsAllHistory() ||
-+                           deletion_info.restrict_urls().has_value())) {
-+    record_deletion_.Run(deletion_info);
+@@ -3768,6 +3779,9 @@
+     Time begin_time,
+     Time end_time,
+     bool user_initiated) {
++  if (record_deletion_ && user_initiated && !restrict_app_id) {
++    record_deletion_.Run(restrict_urls, DeletionTimeRange(begin_time, end_time));
 +  }
-   std::set<GURL> origins;
-   for (const URLRow& row : deletion_info.deleted_rows()) {
-     origins.insert(row.url().DeprecatedGetOriginAsURL());
+   std::optional<base::Time> next_begin_time = begin_time;
+   while (true) {
+     next_begin_time = expirer_.ExpireSomeHistoryBetween(
 diff --git a/components/history/core/browser/history_database.h b/components/history/core/browser/history_database.h
 --- a/components/history/core/browser/history_database.h
 +++ b/components/history/core/browser/history_database.h
