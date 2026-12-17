@@ -29,7 +29,13 @@ impl Checks {
     pub fn removing(&mut self, e: &Engine, of: &str, p: &Profile, root: &str) {
         for child in p.below(root) {
             let hash = Type::Bookmarks.hash(&child);
-            self.victims.insert(mapping(e, of, Type::Bookmarks, &hash).unwrap_or(child));
+            // A copied link can leave before the destination has a tracker row.
+            // The UUID still has the name it received when joining on this Mac.
+            let name = mapping(e, of, Type::Bookmarks, &hash).or_else(|| {
+                e.db().prepare_cached("SELECT name FROM app_renamed WHERE local = ?").unwrap()
+                    .query_row([&child], |r| r.get(0)).optional().unwrap()
+            });
+            self.victims.insert(name.unwrap_or(child));
         }
     }
 
@@ -195,7 +201,14 @@ impl Checks {
             }
             if key.kind == "item" && self.victims.contains(&key.name) { return true; }
             if key.kind == "visit" && let Some(v) = old {
-                return tangent_sync::visit_deleted(v, &e.list("visits-deleted", &key.profile).unwrap());
+                // The history can damage a different deletion. Read each independently
+                // without asking the engine to download the account on our behalf.
+                let mut query = e.db().prepare_cached(
+                    "SELECT id, sealed FROM items WHERE kind = 'visits-deleted' AND profile = ? AND NOT gone"
+                ).unwrap();
+                return query.query_map([&key.profile], |r| Ok(Record {
+                    id: Bytes(r.get(0)?), days: days("visits-deleted"), sealed: Blob(r.get(1)?),
+                })).unwrap().any(|r| open(e, &r.unwrap()).is_some_and(|d| tangent_sync::visit_deleted(v, &[d])));
             }
         }
         if old.is_some_and(|o| o.value == new.value && o.deleted == new.deleted) && store.is_none() {
