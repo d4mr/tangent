@@ -424,7 +424,7 @@ class PreferenceCut
     auto [store, cut] = GetParam();
     auto* path = Path(store);
     files->service->SetBoolean(path, true);
-    std::string token;
+    std::string token = "0";  // A fresh connection starts with Give(0).
     if (join) {
       stream.Start(*files, account.get(), store);
     } else {
