@@ -1176,12 +1176,17 @@ impl Bridge {
             (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
             let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
             let mut time = replaces.unwrap_or(0);
-            // With no base a new local UUID proves no edit to a record already in the account.
-            let mut edit = if old.is_some() && replaces.is_none() {
-                json!({})
-            } else {
-                types::changed(engine, &before, &here, &value)
-            };
+            let mut edit = types::changed(engine, &before, &here, &value);
+            if replaces.is_none() && entity.version == -1 && let Some(old) = &old {
+                // The profile of a link in a space follows the folder. Like joining, ignore a
+                // generated position and creation date, but keep real differences in lost edits.
+                if parent.contains(':') && old["parent"] == parent {
+                    value["profile"] = old["profile"].clone();
+                }
+                if seen(part, old) == seen(part, &value) {
+                    edit = json!({});
+                }
+            }
             // For an item in a space or folder the profile only says where it belongs if that folder is gone.
             if edit.get("parent").is_some() && !parent.contains(':') {
                 edit["profile"] = json!(shared);

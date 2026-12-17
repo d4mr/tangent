@@ -190,7 +190,7 @@ RECORDED = [
     ("a failed commit is never offered again", PROCESSOR, "part.disconnect(t, false); // OnCommitCompleted without", "// OnCommitCompleted without"),
     ("what waits for its space while joining is dropped", BRIDGE,
      "later.extend(items.iter().filter(|(_, item)| waits.contains(&item.id))", "later.extend(items.iter().filter(|(_, item)| false && waits.contains(&item.id))"),
-    ("moving a space edits the title of each bookmark", BRIDGE, "old.is_some() && replaces.is_none()", "false && replaces.is_none()"),
+    ("a missing source keeps the older target base", BRIDGE, "params![to, row.hash, row.target]", "params![to, row.hash, row.target + 1]"),
     ("a nested move skips the unchanged folder connecting two updates", BRIDGE, "next = skipped.remove(&item.parent);", "next = None;"),
     ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
     ("the ID of a deleted space is used again", BRIDGE, 'while engine.get(&Key::new(part, "", &name))?', 'while false && engine.get(&Key::new(part, "", &name))?'),
