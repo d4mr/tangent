@@ -8,6 +8,7 @@
 #include "tangent/browser/update/tangent_updater_mac.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/ui/view_ids.h"
 #include "content/public/common/content_switches.h"
 #include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -316,6 +317,14 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // forwarded events) and the web contents own input.
   if (toolbar()) {
     toolbar()->SetFocusBehavior(FocusBehavior::NEVER);
+    // FocusBehavior isn't inherited. Chromium can store the stock omnibox
+    // as the initial target even when the user only clicked the page.
+    if (auto* omnibox = toolbar()->GetViewByID(VIEW_ID_OMNIBOX)) {
+      if (omnibox->HasFocus()) {
+        GetFocusManager()->SetFocusedView(nullptr);
+      }
+      omnibox->SetFocusBehavior(FocusBehavior::NEVER);
+    }
   }
   if (top_container()) {
     top_container()->SetFocusBehavior(FocusBehavior::NEVER);

@@ -3,6 +3,7 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "chrome/browser/ui/view_ids.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/gfx/range/range.h"
@@ -54,8 +55,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // without bringing the test process to the user's desktop.
   page->Focus();
   ASSERT_EQ(window.firstResponder, renderer);
+  auto* omnibox = view_->GetViewByID(VIEW_ID_OMNIBOX);
+  ASSERT_TRUE(omnibox);
+  EXPECT_FALSE(omnibox->IsFocusable());
   int presses = 0;
   for (bool lose_responder : {false, true}) {
+    SCOPED_TRACE(lose_responder);
     widget->OnNativeWidgetActivationChanged(false);
     focus->StoreFocusedView(false);
     input->Blur();
@@ -65,7 +70,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     ASSERT_EQ(false, content::EvalJs(page, "document.hasFocus()"));
     focus->RestoreFocusedView();
     widget->OnNativeWidgetActivationChanged(true);
-    ASSERT_EQ(window.firstResponder, renderer);
+    ASSERT_EQ(window.firstResponder, renderer)
+        << "Views focus: " << (focus->GetFocusedView()
+                                  ? focus->GetFocusedView()->GetClassName()
+                                  : "none")
+        << ", native focus: " << NSStringFromClass(window.firstResponder.class).UTF8String;
     press_space();
     EXPECT_EQ(true, content::EvalJs(page, "document.hasFocus()"));
     EXPECT_EQ(++presses, content::EvalJs(page, "window.spaces"));
