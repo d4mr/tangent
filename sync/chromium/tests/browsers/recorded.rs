@@ -1687,24 +1687,41 @@ fn links(count: usize, folder: &str) -> Vec<Entity> {
 
 #[test]
 fn renaming_one_of_ten_thousand_bookmarks_stays_quick() {
-    let mut s = Store::new(Type::Bookmarks);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(new_id());
+    let mut s = Store::with_db(Type::Passwords, Connection::open(&path).unwrap());
+    s.turn_to(Type::Bookmarks, ADDRESS);
+    assert!(!s.start().unwrap());
+    CLOCK.set(START + 1);
     s.profile.add(ADDRESS, BAR, 0, None, "folder");
     let entries = links(10_000, ADDRESS);
     let id = field(&entries[0].contents, 10);
     for e in entries {
         s.part().put(e.hash, e.contents);
     }
+    let zero = std::time::Instant::now();
     s.commit(START + 1);
+    eprintln!("staged {:?}", zero.elapsed());
+    s.bridge.join(&mut s.engine, &[PROFILE], START + 1).unwrap();
+    eprintln!("joined {:?}", zero.elapsed());
     s.give();
+    eprintln!("first updates {:?}", zero.elapsed());
+    memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    eprintln!("first sync {:?}", zero.elapsed());
+    let name: String = s.engine.db().query_row("SELECT name FROM app_shown WHERE part = 'item' AND called = ?", [&id], |r| r.get(0)).unwrap();
+    let changed = s.engine.db().query_row("SELECT count(*) FROM tree_changes", [], |r| r.get::<_, i64>(0)).unwrap();
+    eprintln!("tree changes {changed}");
     CLOCK.set(START + 2);
     s.profile.change(&id, |mut m| { m.set(11, "renamed"); m });
     let start = std::time::Instant::now();
     s.commit(START + 2);
+    eprintln!("commit {:?}", start.elapsed());
     s.give();
     let elapsed = start.elapsed();
     eprintln!("rename {elapsed:?}");
-    assert_eq!(s.engine.get(&Key::new("item", "", &id)).unwrap().unwrap().value.unwrap()["title"], "renamed");
+    assert_eq!(s.engine.get(&Key::new("item", "", &name)).unwrap().unwrap().value.unwrap()["title"], "renamed");
     assert_eq!(s.part().entries.len(), 10_001);
+    drop(s);
+    std::fs::remove_file(path).unwrap();
     assert!(elapsed < std::time::Duration::from_millis(50), "rename took {elapsed:?}");
 }
 
