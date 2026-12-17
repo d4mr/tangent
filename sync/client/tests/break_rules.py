@@ -195,6 +195,7 @@ RECORDED = [
     ("a failed commit is never offered again", PROCESSOR, "part.disconnect(t, false); // OnCommitCompleted without", "// OnCommitCompleted without"),
     ("what waits for its space while joining is dropped", BRIDGE,
      "later = items.iter().filter(|(_, item)| waits.contains(&item.id))", "later = items.iter().filter(|(_, item)| false && waits.contains(&item.id))"),
+    ("moving a space edits the title of each bookmark", BRIDGE, "let copied = if entity.version == -1 && old.is_some() {", "let copied = if false {"),
     ("one record twice in a profile", BRIDGE, "spare.push(row);", "drop(row);"),
     ("a space's folder is gone", BRIDGE, "&& !self.has_folder(engine, profile, space)?", "&& false"),
     ("bookmarks don't wait for spaces", BRIDGE, "t == Type::Bookmarks && !spaces()?", "false"),
