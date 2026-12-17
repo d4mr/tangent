@@ -69,6 +69,14 @@ impl Mac {
         if !dirty && after != before { Err("cookies that came from sync were sent again".into()) } else { Ok(()) }
     }
 
+    fn sign_out(&mut self, now: i64) {
+        self.browser.clear();
+        // Signing out covers every removal since the previous report.
+        self.removed.clear();
+        self.dirty = false;
+        self.jar().signed_out(SITE, now).unwrap();
+    }
+
     /// Turns cookie sync on.
     fn join(&mut self, net: &Net, now: i64) -> Result<(), String> {
         if !(0..20).any(|_| self.sync(net, true)) {
@@ -197,9 +205,7 @@ fn history(seed: u64) -> Result<(), String> {
             }
             10..14 if !mac.browser.is_empty() && !mac.halfway => {
                 let id = mac.sign_ins().pop_first().unwrap();
-                mac.browser.clear();
-                (mac.dirty, mac.removed) = (false, Vec::new()); // the sign-out covers what the site removed just before
-                mac.jar().signed_out(SITE, now).unwrap();
+                mac.sign_out(now);
                 // Whoever has another sign-in by then, or is about to get it, keeps it.
                 macs.iter_mut().filter(|m| m.expect.as_ref() == Some(&id)).for_each(|m| m.expect = None);
                 macs[i].expect = Some(String::new());
@@ -620,4 +626,25 @@ fn confirming_a_cookie_does_not_hide_the_account_winner_of_a_tie() {
     let next = Jar::new(b, "p").changes(&|_| true, clock()).unwrap();
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].set, [cookie("token", 1, 1)]);
+}
+
+/// Seed 51068. The last report before sign-in 5 must not replay a deletion from sign-in 1.
+#[test]
+fn signing_out_consumes_even_an_unreported_removal() {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
+    let mut mac = Mac { engine: Some(open()), browser: fresh(1), skew: 0, joined: false, expect: None, dirty: false, removed: vec![], halfway: false };
+    let now = net.0.borrow().now;
+    mac.join(&net, now).unwrap();
+    mac.removed.push(cookie("extra", 1, 1));
+    mac.sign_out(now + 10);
+    mac.report(now + 30).unwrap();
+    let mut other = open();
+    Jar::new(&mut other, "p").signed_in(SITE, &[cookie("token", 5, 0)], now + 20).unwrap();
+    other.sync(&net, &|| now).unwrap();
+    assert!(mac.sync(&net, true));
+    mac.apply(now + 40, 99);
+    assert_eq!(mac.browser["token"].value, "5:0");
 }
