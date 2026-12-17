@@ -75,6 +75,7 @@
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
+#include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/sync_web_store.h"
@@ -2356,6 +2357,41 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryReturn) {
   ASSERT_TRUE(changes.Wait([&] { return VisitCount(home_, page) == 0; }));
   Meet("offline deletion arrived");
   EXPECT_EQ(VisitCount(home_, page), 0u);
+}
+
+class TangentPaymentPolicyTest : public TangentWorkspacePresentationTest {
+ protected:
+  void SetUpInProcessBrowserTestFixture() override {
+    TangentWorkspacePresentationTest::SetUpInProcessBrowserTestFixture();
+    provider_.SetDefaultReturns(true, true);
+    policy::BrowserPolicyConnector::SetPolicyProviderForTesting(&provider_);
+    policy::PolicyMap policies;
+    policies.Set("AutofillCreditCardEnabled", policy::POLICY_LEVEL_MANDATORY,
+                 policy::POLICY_SCOPE_USER, policy::POLICY_SOURCE_CLOUD,
+                 base::Value(false), nullptr);
+    provider_.UpdateChromePolicy(policies);
+  }
+
+ private:
+  testing::NiceMock<policy::MockConfigurationPolicyProvider> provider_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPaymentPolicyTest,
+                       RecordsPaymentsWhileDeliveryIsBlockedAtStartup) {
+  auto* profile = browser()->GetProfile();
+  ASSERT_FALSE(StoreSync::PaymentsAllowed(*profile->GetPrefs()));
+  auto service = WebDataServiceFactory::GetAutofillWebDataForProfile(
+      profile, ServiceAccessType::IMPLICIT_ACCESS);
+  ASSERT_TRUE(service);
+  base::test::TestFuture<bool> installed;
+  service->GetAutofillBackend(base::BindOnce(
+      [](scoped_refptr<autofill::AutofillWebDataService> service,
+         base::OnceCallback<void(bool)> reply, autofill::AutofillWebDataBackend*) {
+        std::move(reply).Run(PaymentRecorder::From(*service) != nullptr);
+      },
+      service, installed.GetSequenceBoundCallback()));
+  EXPECT_TRUE(installed.Get());
+  EXPECT_FALSE(StoreSync::PaymentsAllowed(*profile->GetPrefs()));
 }
 
 class TangentSyncPolicyTest : public TangentSyncDevicesTest {
