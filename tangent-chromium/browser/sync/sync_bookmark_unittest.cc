@@ -29,6 +29,7 @@
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "tangent/browser/sync/sync_test_support.h"
+#include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
@@ -216,18 +217,28 @@ class Store {
     SyncConnection::BookmarkFolders folders{
         base::BindLambdaForTesting(
             [this] { return ReadBookmarkFolders(*other()); }),
-        base::BindLambdaForTesting(
-            [this](bool favorite, const SyncChannel::Batch& ids) {
-              if (favorite && allow_favorites) {
-                Ensure(true);
-              }
-              for (const auto& id : ids) {
-                EXPECT_EQ(id, spaces->id);
-                if (id == spaces->id) {
-                  Ensure(false);
-                }
-              }
-            }),
+        profile_id,
+        base::BindLambdaForTesting([this](const std::string& id)
+                                       -> std::optional<workspace::SpaceRecord> {
+          if (id != spaces->id) {
+            return std::nullopt;
+          }
+          workspace::SpaceRecord row;
+          row.id = workspace::SpaceId(id);
+          row.profile_key = workspace::ProfileKey(spaces->profile);
+          row.name = "Reading";
+          return row;
+        }),
+        base::BindLambdaForTesting([this](const std::optional<base::Uuid>& id,
+                                          const std::string& title) {
+          if (id) {
+            EXPECT_EQ(id->AsLowercaseString(), spaces->id);
+            EXPECT_EQ(title, "Reading");
+            Ensure(false);
+          } else if (allow_favorites) {
+            Ensure(true);
+          }
+        }),
         base::BindLambdaForTesting([this] {
           ++spaces->checks;
           return spaces->phase == Spaces::kMoving;

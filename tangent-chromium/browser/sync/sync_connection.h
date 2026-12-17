@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,11 +14,16 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
+#include "base/uuid.h"
 #include "components/sync/engine/commit_queue.h"
 #include "components/sync/engine/data_type_activation_response.h"
 #include "components/sync/service/data_type_controller.h"
 
 namespace tangent {
+
+namespace workspace {
+struct SpaceRecord;
+}
 
 struct SyncPort;
 extern "C" void tangent_sync_stop(const SyncPort* port);
@@ -75,7 +81,13 @@ class SyncConnection final : public syncer::CommitQueue {
   // spaces by local ID and always precedes the ordinary updates reply.
   struct BookmarkFolders {
     base::RepeatingCallback<SyncChannel::Batch()> read;
-    base::RepeatingCallback<void(bool, const SyncChannel::Batch&)> ensure;
+    // Resolve each request against the current workspace binding. A null
+    // UUID asks the profile's saved-tab bridge for Favorites.
+    std::string profile;
+    base::RepeatingCallback<std::optional<workspace::SpaceRecord>(
+        const std::string&)> find_space;
+    base::RepeatingCallback<void(const std::optional<base::Uuid>&,
+                                 const std::string&)> ensure;
     // All profiles share one move barrier. A deletion question alone is
     // not a move. Notify on the controller sequence after the last move.
     base::RepeatingCallback<bool()> is_moving;

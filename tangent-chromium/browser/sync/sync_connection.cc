@@ -11,6 +11,7 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/sync/protocol/sync_entity.pb.h"
+#include "tangent/browser/workspace/workspace_state.h"
 
 namespace tangent {
 namespace {
@@ -70,8 +71,8 @@ void SyncConnection::Start(base::ScopedClosureRunner stopped) {
     return Fail("Could not open the sync connection");
   }
   if (controller_->type() == syncer::BOOKMARKS) {
-    if (!folders_.read || !folders_.ensure || !folders_.is_moving ||
-        !folders_.on_moves_finished) {
+    if (!folders_.read || folders_.profile.empty() || !folders_.find_space ||
+        !folders_.ensure || !folders_.is_moving || !folders_.on_moves_finished) {
       return Fail("Missing bookmark folder provider");
     }
     auto resume = base::BindRepeating(&SyncConnection::MovesFinished,
@@ -168,7 +169,21 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
   }
   switch (reply) {
     case Reply::kFolders:
-      folders_.ensure.Run(number != 0, data);
+      if (number) {
+        folders_.ensure.Run(std::nullopt, "");
+      }
+      for (const auto& id : data) {
+        const auto uuid = base::Uuid::ParseLowercase(id);
+        if (!uuid.is_valid()) {
+          continue;
+        }
+        const auto space = folders_.find_space.Run(id);
+        if (space && space->id.value() == id &&
+            space->lifetime == workspace::SpaceLifetime::kDurable &&
+            space->profile_key.value() == folders_.profile) {
+          folders_.ensure.Run(uuid, space->name);
+        }
+      }
       return;
     case Reply::kList:
       if (!list_) {
