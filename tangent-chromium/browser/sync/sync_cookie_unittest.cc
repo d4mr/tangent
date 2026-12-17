@@ -248,7 +248,7 @@ class TangentSyncCookies : public testing::Test {
 TEST_F(TangentSyncCookies, ClearThenVisitorStaysLocal) {
   SignIn();
   int before = b.reports;
-  b.Clear();
+  b.Clear("example.test");
   b.Set("visitor=v");
   b.Wait(before);
   EXPECT_TRUE(b.last.FindList("paused")->empty());
@@ -258,7 +258,10 @@ TEST_F(TangentSyncCookies, ClearThenVisitorStaysLocal) {
   ASSERT_EQ(other.size(), 1u);
   EXPECT_EQ(other[0].Value(), "ada");
   EXPECT_EQ(sync_test_count(b.account.get(), "sign-in-ended"), 0u);
-  EXPECT_EQ(b.All().size(), 1u);
+  auto here = b.All();
+  ASSERT_EQ(here.size(), 1u);
+  EXPECT_EQ(here[0].Name(), "visitor");
+  EXPECT_EQ(here[0].Value(), "v");
 }
 
 TEST_F(TangentSyncCookies, SiteLogoutBeforeVisitorReachesPeer) {
@@ -277,11 +280,29 @@ TEST_F(TangentSyncCookies, RefusalDoesNotEndTheWorkingSignIn) {
   int before = b.reports;
   b.Set("token=; HttpOnly; Secure; Max-Age=0");
   b.Wait(before);
+  const auto paused = base::ListValue().Append(
+      base::ListValue().Append(kProfile).Append("example.test"));
   ASSERT_TRUE(b.last.FindList("paused"));
-  EXPECT_EQ(b.last.FindList("paused")->size(), 1u);
+  EXPECT_EQ(*b.last.FindList("paused"), paused);
+  b.Restart();
+  ASSERT_TRUE(b.last.FindList("paused"));
+  EXPECT_EQ(*b.last.FindList("paused"), paused);
   b.TransferTo(a);
-  EXPECT_EQ(a.All().size(), 1u);
+  auto other = a.All();
+  ASSERT_EQ(other.size(), 1u);
+  EXPECT_EQ(other[0].Value(), "ada");
   EXPECT_EQ(sync_test_count(b.account.get(), "sign-in-ended"), 0u);
+
+  // A new sign-in must reach the account without restarting sharing here.
+  before = a.reports;
+  a.Set("token=grace; HttpOnly; Secure; Max-Age=600");
+  a.Wait(before);
+  before = a.reports;
+  a.recorder->Used(GURL("https://example.test/login"));
+  a.Wait(before);
+  a.TransferTo(b);
+  EXPECT_EQ(sync_test_count(b.account.get(), "cookie"), 2u);
+  EXPECT_TRUE(b.All().empty());
 }
 
 TEST_F(TangentSyncCookies, RenewalManualDeletionAndReconnect) {
