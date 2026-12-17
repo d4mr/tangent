@@ -77,15 +77,15 @@ class RustChannel final : public SyncChannel {
       slices.push_back({item.data(), item.size()});
     }
     return Functions().submit(handle_.get(), request, marker, slices.data(),
-                               slices.size());
+                              slices.size());
   }
 
  private:
   std::optional<raw_ref<const SyncPort>> port_;
   const std::string profile_;
   const uint32_t store_;
-  std::unique_ptr<Handle, void (*)(Handle*)> handle_{
-      nullptr, Functions().release};
+  std::unique_ptr<Handle, void (*)(Handle*)> handle_{nullptr,
+                                                     Functions().release};
 };
 
 }  // namespace

@@ -93,6 +93,7 @@
 #include "net/base/network_change_notifier.h"
 #include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/password_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
@@ -158,6 +159,9 @@ bool Forget(NSDictionary* key) {
   return Read(key, &left) == errSecItemNotFound;
 }
 
+}  // namespace
+
+namespace tangent::account {
 NSDictionary* Request(NSDictionary* input) {
   NSData* data = [NSJSONSerialization dataWithJSONObject:input
                                                  options:0
@@ -219,6 +223,12 @@ NSDictionary* ProtectedRequest(NSDictionary* request,
              ? result
              : @{@"error" : @"Couldn’t sync protected data."};
 }
+
+}  // namespace tangent::account
+
+namespace {
+using tangent::account::ProtectedRequest;
+using tangent::account::Request;
 
 // Only the serial account queue reads or writes this secret. The lab never
 // reads a real Keychain item or persists a token.

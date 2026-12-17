@@ -1,0 +1,123 @@
+//! Drives DISABLED_PasswordStoreWithoutTicks against the local Worker. See README.md.
+#[path = "../../client/tests/common/mod.rs"]
+mod common;
+
+use common::http::Server;
+use rusqlite::Connection;
+use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Key, Progress, Proofs, Session};
+use tangent_sync_chromium::Bridge;
+
+const PASSWORD: &str = "synthetic account for reading logins";
+
+fn sync(engine: &mut Engine, server: &Server) {
+    assert!(matches!(engine.sync(server, &|| server.now()), Ok(Progress::Idle)));
+}
+
+fn choice() -> Choice {
+    Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() }
+}
+
+// An existing account database that knows both profiles, and login stores
+// without a marker. The browser never needs a catalog tick in this test.
+fn prepare(root: &Path, session: &Session, server: &Server, ids: [&str; 2]) {
+    let folder = root.join("Tangent Sync");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = Connection::open(folder.join(format!("{}.sqlite", session.account.hex()))).unwrap();
+    let mut engine = Engine::open(db, session.clone(), choice()).unwrap();
+    let mut bridge = Bridge::open(&mut engine, &session.device.id.text(), include_str!("../../../TANGENT_VERSION").trim()).unwrap();
+    sync(&mut engine, server);
+    let profiles = ids.into_iter().zip(["Home", "Work"]).map(|(id, title)| (id.into(), json!({"title":title}))).collect();
+    bridge.offer(&mut engine, "", "profile", profiles, server.now()).unwrap();
+    bridge.join(&mut engine, &[""], server.now()).unwrap();
+    sync(&mut engine, server);
+    for id in ids {
+        assert_eq!(bridge.shared(&engine, "profile", id).unwrap().as_deref(), Some(id));
+    }
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let binary = args.next().expect("path to tangent_browser_tests");
+    let library = args.next().expect("path to local lab library");
+    assert!(args.next().is_none());
+    let display = Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/lib/offscreen_display.py"))
+        .arg(&binary).output().unwrap();
+    assert!(display.status.success(), "{}", String::from_utf8_lossy(&display.stderr));
+    for key in ["SYNC_SERVER", "SYNC_HOOKS", "SYNC_EMAILS"] {
+        assert!(std::env::var_os(key).is_none(), "only local test accounts");
+    }
+    let server = Server::at("http://127.0.0.1:53613");
+    let account = Account::new(&server);
+    let email = server.new_email();
+    account.send_code(&email, "sign-up", None).unwrap();
+    let (session, _) = account.create(&email, &server.code(&email), PASSWORD, Device::new("browser")).unwrap();
+    let device = Device::new("peer");
+    let proofs = Proofs { password: Some(PASSWORD), ..Default::default() };
+    assert_eq!(account.sign_in(&email, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
+    let other = account.sign_in(&email, &Proofs { code: Some(&server.code(&email)), ..proofs }, device).unwrap();
+    let mut socket = server.socket(&other);
+    let mut peer = Engine::open(Connection::open_in_memory().unwrap(), other, choice()).unwrap();
+    let root = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&root).unwrap();
+    let mut child = Command::new(binary)
+        .args(["--single-process-tests", "--gtest_also_run_disabled_tests", "--tangent-sync-lab",
+               "--gtest_filter=TangentWorkspacePresentationTest.DISABLED_PasswordStoreWithoutTicks"])
+        .arg(format!("--tangent-dylib={}", library.to_str().unwrap()))
+        .arg(format!("--user-data-dir={}", root.display()))
+        .env("TANGENT_PROFILE_DIR", &root).env("TANGENT_TEST_DISPLAY", "offscreen")
+        .env("SECANT_OFFSCREEN_DISPLAY", String::from_utf8(display.stdout).unwrap().trim())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut home = String::new();
+    let mut work = String::new();
+    let mut passed = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        println!("{line}");
+        let Some(command) = line.strip_prefix("PASSWORD ") else { continue };
+        let reply = match command.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["start", a, b] => {
+                (home, work) = (a.to_string(), b.to_string());
+                prepare(&root, &session, &server, [a, b]);
+                sync(&mut peer, &server);
+                json!({"session":session})
+            }
+            ["expect", user, secret] => loop {
+                sync(&mut peer, &server);
+                let rows = peer.list("password", &home).unwrap();
+                let office = peer.list("password", &work).unwrap();
+                let matching: Vec<_> = rows.iter().filter(|r| r.value.as_ref().unwrap()["user"] == *user).collect();
+                let found = if *secret == "deleted" { matching.is_empty() } else {
+                    matching.len() == 1 && matching[0].value.as_ref().unwrap()["password"] == *secret
+                };
+                if found && !office.is_empty() && rows.len() >= 4 {
+                    assert_eq!(office.len(), 1);
+                    assert_eq!(office[0].value.as_ref().unwrap()["password"], "office");
+                    assert_eq!(rows.len(), if *user == "extra" && *secret != "deleted" { 5 } else { 4 });
+                    assert!(rows.iter().any(|r| r.key.name.starts_with("http://plain.test/\n")));
+                    assert!(rows.iter().any(|r| r.key.name.starts_with("https://dialog.test/Restricted\n")));
+                    assert!(rows.iter().any(|r| r.key.name.starts_with("federation://login.test/id.test\n")));
+                    break json!({"time":matching.first().map(|row| row.time)});
+                }
+                // Wait for a server push. No timer reads the database.
+                socket.read().expect("missing password upload");
+            },
+            ["incoming"] => {
+                let key = Key::of("password", &home, &["https://login.test/", "https://login.test/in", "same", "", ""]);
+                peer.edit(key, json!({"password":"incoming"}), server.now()).unwrap();
+                sync(&mut peer, &server);
+                json!({})
+            }
+            ["done"] => { passed = true; json!({}) }
+            _ => panic!("unexpected request {command}"),
+        };
+        writeln!(input, "{reply}").unwrap();
+    }
+    let status = child.wait().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(status.success() && passed);
+}

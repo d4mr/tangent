@@ -3,11 +3,18 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <iostream>
+
+#include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/password_manager/core/browser/password_store/password_store_change.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/sync/base/pref_names.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -16,9 +23,12 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
+#include "tangent/browser/sync/password_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 
 namespace tangent::presentation_test {
@@ -91,6 +101,195 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(controller->status_for_testing(), "locked");
   controller->Deactivate();
   EXPECT_TRUE(controller->status_for_testing().empty());
+}
+
+namespace {
+// The peer reads the real server on WebSocket events. Keep Chromium's UI
+// sequence free to run the store, its controller and the posted callbacks.
+NSDictionary* Peer(std::string command) {
+  base::test::TestFuture<std::string> answer;
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce(
+          [](std::string line) {
+            std::cout << "PASSWORD " << line << std::endl;
+            std::string reply;
+            CHECK(std::getline(std::cin, reply));
+            return reply;
+          },
+          std::move(command)),
+      answer.GetCallback());
+  NSData* data = [base::SysUTF8ToNSString(answer.Get())
+      dataUsingEncoding:NSUTF8StringEncoding];
+  NSDictionary* result = [NSJSONSerialization JSONObjectWithData:data
+                                                         options:0
+                                                           error:nil];
+  CHECK(result);
+  return result;
+}
+
+using Credential = password_manager::StoredCredential;
+using Store = password_manager::PasswordStoreInterface;
+
+Credential TestLogin(std::u16string user, std::u16string secret) {
+  Credential row;
+  row.url = GURL("https://login.test/in");
+  row.signon_realm = "https://login.test/";
+  row.username_value = std::move(user);
+  row.password_value = password_manager::PasswordString(std::move(secret));
+  row.date_created = base::Time::Now();
+  return row;
+}
+
+class IncomingPassword final : public Store::Observer {
+ public:
+  explicit IncomingPassword(Store* store) { observation_.Observe(store); }
+  bool Wait() { return changed_.Wait(); }
+
+ private:
+  void OnLoginsChanged(
+      Store*,
+      const password_manager::PasswordStoreChangeList& changes) override {
+    for (const auto& change : changes) {
+      if (change.credential().username_value == u"same" &&
+          change.credential().password_value.value() == u"incoming")
+        changed_.SetValue();
+    }
+  }
+  void OnLoginsRetained(Store*, const std::vector<Credential>&) override {}
+
+  base::test::TestFuture<void> changed_;
+  base::ScopedObservation<Store, Store::Observer> observation_{this};
+};
+}  // namespace
+
+// Run with the local Worker and the passwords example in sync/browser.
+// The peer prepares the profile catalog once. There is no account timer.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DISABLED_PasswordStoreWithoutTicks) {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  ASSERT_TRUE(command->HasSwitch("tangent-sync-lab"));
+  ASSERT_EQ(gpui_bridge_internal::g_api.account_service(), 2u);
+  Profile* home = browser()->GetProfile();
+  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<ProfileResult> created;
+  CreateProfileWithId(u"Work", id, created.GetCallback());
+  ASSERT_TRUE(created.Get().has_value());
+  Profile* work = created.Get().value();
+  auto store = ProfilePasswordStoreFactory::GetForProfile(
+      home, ServiceAccessType::EXPLICIT_ACCESS);
+  auto office = ProfilePasswordStoreFactory::GetForProfile(
+      work, ServiceAccessType::EXPLICIT_ACCESS);
+  ASSERT_TRUE(store && office);
+  auto http = TestLogin(u"http", u"plain");
+  http.url = GURL("http://plain.test/in");
+  http.signon_realm = "http://plain.test/";
+  store->AddLogin(std::move(http));
+  auto auth = TestLogin(u"dialog", u"basic");
+  auth.url = GURL("https://dialog.test/");
+  auth.signon_realm = "https://dialog.test/Restricted";
+  auth.scheme = password_manager::PasswordForm::Scheme::kBasic;
+  store->AddLogin(std::move(auth));
+  auto federated = TestLogin(u"federated", u"");
+  federated.signon_realm = "federation://login.test/id.test";
+  federated.federation_origin = url::SchemeHostPort(GURL("https://id.test/"));
+  store->AddLogin(std::move(federated));
+  base::test::TestFuture<void> first, second;
+  store->AddLogin(TestLogin(u"same", u"home"), first.GetCallback());
+  office->AddLogin(TestLogin(u"same", u"office"), second.GetCallback());
+  ASSERT_TRUE(first.Wait() && second.Wait());
+  NSDictionary* session = Peer("start " + home->GetPath().BaseName().value() +
+                               " " + id)[@"session"];
+  ASSERT_TRUE(session);
+  NSString* directory = base::SysUTF8ToNSString(
+      g_browser_process->profile_manager()->user_data_dir().value());
+  auto queue = base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()});
+  std::shared_ptr<SyncPort> port;
+  std::unique_ptr<PasswordSync> a, b;
+  auto start = [&] {
+    base::test::TestFuture<std::shared_ptr<SyncPort>> started;
+    queue->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(^{
+          NSDictionary* result = account::ProtectedRequest(
+              @{
+                @"op" : @"start",
+                @"session" : session,
+                @"directory" : directory,
+                @"paused" : @YES
+              },
+              @{
+                @"account" : session[@"account"],
+                @"cookies" : @NO,
+                @"except" : @[]
+              },
+              nullptr);
+          CHECK(!result[@"error"]);
+          return std::shared_ptr<SyncPort>(
+              static_cast<SyncPort*>(gpui_bridge_internal::g_api.sync_port()),
+              DropSyncPort);
+        }),
+        started.GetCallback());
+    port = started.Take();
+    ASSERT_TRUE(port);
+    const auto device = base::SysNSStringToUTF8(session[@"device"][@"id"]);
+    auto report = base::BindRepeating([](PasswordSync::Result result) {
+      EXPECT_EQ(result, PasswordSync::Result::kDelivered);
+    });
+    a = std::make_unique<PasswordSync>(report);
+    b = std::make_unique<PasswordSync>(report);
+    a->Start(home, *port, device);
+    b->Start(work, *port, device);
+    ASSERT_TRUE(WakeSyncPort(port.get()));
+    ASSERT_TRUE(base::test::RunUntil([&] { return a->Seen() && b->Seen(); }));
+  };
+  auto stop = [&] {
+    tangent_sync_stop(port.get());
+    a.reset();
+    b.reset();
+    port.reset();
+    base::test::TestFuture<bool> stopped;
+    queue->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce([] {
+          NSDictionary* count = account::Request(@{@"op" : @"unsent"});
+          NSDictionary* result = account::Request(
+              @{@"op" : @"stop",
+                @"immediate" : @YES});
+          return [count[@"count"] isKindOfClass:NSNumber.class] &&
+                 !result[@"error"];
+        }),
+        stopped.GetCallback());
+    ASSERT_TRUE(stopped.Get());
+  };
+  ASSERT_NO_FATAL_FAILURE(start());
+  Peer("expect same home");
+  store->AddLogin(TestLogin(u"extra", u"one"));
+  Peer("expect extra one");
+  store->UpdateLogin(TestLogin(u"extra", u"two"));
+  Peer("expect extra two");
+  store->RemoveLogin(FROM_HERE, TestLogin(u"extra", u"two"));
+  Peer("expect extra deleted");
+  IncomingPassword incoming(store.get());
+  Peer("incoming");
+  ASSERT_TRUE(incoming.Wait());
+  ASSERT_NO_FATAL_FAILURE(stop());
+
+  const auto before = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  base::test::TestFuture<void> edited;
+  store->UpdateLogin(TestLogin(u"same", u"offline"), edited.GetCallback());
+  ASSERT_TRUE(edited.Wait());
+  const auto after = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  ASSERT_NO_FATAL_FAILURE(start());
+  auto time = [Peer("expect same offline")[@"time"] longLongValue];
+  EXPECT_GE(time, before - 5);
+  EXPECT_LE(time, after + 5);
+  base::test::TestFuture<void> quitting;
+  store->UpdateLogin(TestLogin(u"same", u"quit"), quitting.GetCallback());
+  ASSERT_TRUE(quitting.Wait());
+  ASSERT_NO_FATAL_FAILURE(stop());
+  ASSERT_NO_FATAL_FAILURE(start());
+  Peer("expect same quit");
+  ASSERT_NO_FATAL_FAILURE(stop());
+  Peer("done");
 }
 
 // Use the same private model owners as the account coordinator. They never
