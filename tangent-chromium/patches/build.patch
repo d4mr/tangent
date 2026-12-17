@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,187 @@ if (is_android) {
+@@ -1228,6 +1228,200 @@ if (is_android) {
    }
  }
  
@@ -100,6 +100,17 @@ index 6f6d03b..4001121 100644
 +      script = "//tangent/browser/sync/catalog_mutation.py"
 +      inputs = [ "//tangent/browser/sync/catalog_recorder.cc", "//tangent/browser/sync/profile_recorder.cc", "//tangent/browser/sync/space_recorder.cc" ]
 +      outputs = [ "$target_gen_dir/catalog_mutant.cc", "$target_gen_dir/profile_mutant.cc", "$target_gen_dir/space_mutant.cc" ]
++      args = rebase_path(inputs + outputs, root_build_dir)
++    }
++    action("rejected_page_control") {
++      testonly = true
++      script = "//tangent/browser/sync/rejected_page_control.py"
++      inputs = [
++        "//tangent/browser/sync/sync_connection.cc",
++        "//tangent/browser/sync/sync_bookmark_unittest.cc",
++        "//tangent/browser/sync/sync_connection_unittest.cc",
++      ]
++      outputs = [ "$target_gen_dir/rejected_page_control.cc" ]
 +      args = rebase_path(inputs + outputs, root_build_dir)
 +    }
 +    action("sync_test_support") {
@@ -160,6 +171,7 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_test_support.cc",
 +        "//tangent/browser/sync/sync_test_support.h",
 +        "//tangent/browser/sync/sync_connection.h",
++        "$target_gen_dir/rejected_page_control.cc",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
 +        "//tangent/browser/sync/bookmark_folders.cc",
 +        "//tangent/browser/sync/bookmark_folders.h",
@@ -192,6 +204,7 @@ index 6f6d03b..4001121 100644
 +        ":listener_mutation",
 +        ":service_mutation",
 +        ":catalog_mutation",
++        ":rejected_page_control",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
 +        "//crypto",
