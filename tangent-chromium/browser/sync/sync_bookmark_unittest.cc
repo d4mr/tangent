@@ -1430,11 +1430,20 @@ TEST_F(Bookmarks, BookmarkMoveWithoutSyncSurvivesSourceWrite) {
   EXPECT_TRUE(a.work.Find(tab));
 }
 
-TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
+class LegacyBookmarkMove : public Bookmarks,
+                           public testing::WithParamInterface<bool> {};
+
+TEST_P(LegacyBookmarkMove, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
   MoveDevice a(File("device"), engine.get());
-  ASSERT_NO_FATAL_FAILURE(a.Start());
-  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  if (GetParam()) {
+    ASSERT_NO_FATAL_FAILURE(a.Start());
+    ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  } else {
+    ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+    a.home_bridge = a.home.Bridge();
+    a.work_bridge = a.work.Bridge();
+  }
   auto next = a.Candidate();
   ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kPeerSpace), ProfileKey(kProfile),
                                        "Home", "phosphor:star", {"#123456"}, .25, 1, .5},
@@ -1455,18 +1464,19 @@ TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   ASSERT_TRUE(base::Move(File("before"), a.home.path));
   sync_test_restart(engine.get(), false);
   a.work.Open();
-  ASSERT_NO_FATAL_FAILURE(a.StartCatalog());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
   a.work_bridge = a.work.Bridge();
   ASSERT_TRUE(a.work.Find(child));
   next = a.Candidate();
   ASSERT_EQ(next->RemoveSpace(SpaceId(kSpace)), Status::kOk);
   ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRemove, SpaceId(kSpace)}));
   ASSERT_TRUE(a.work_bridge->RemoveSpaceFolder(base::Uuid::ParseLowercase(kSpace)));
+  a.Close();
+  tasks.RunUntilIdle();
   a.home.Open();
-  a.home_bridge = a.home.Bridge();
+  a.work.Open();
   ASSERT_TRUE(a.home.Find(child));
-  a.Connect(a.home, *a.home_bridge);
-  a.Connect(a.work, *a.work_bridge);
+  ASSERT_NO_FATAL_FAILURE(a.Start());
   ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
   auto delegate = a.home.client().local.GetBookmarkSyncControllerDelegate(
       &a.home.icons);
@@ -1493,6 +1503,8 @@ TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   EXPECT_EQ(a.home.Row(a.home.Find(child)).acked_sequence_number(),
             row.sequence_number());
 }
+
+INSTANTIATE_TEST_SUITE_P(Recovery, LegacyBookmarkMove, testing::Bool());
 
 TEST(BookmarkProfile, SendsEditsThroughChromiumService) {
   ProfileTestProcess process;
