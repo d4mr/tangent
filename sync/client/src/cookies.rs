@@ -78,6 +78,29 @@ pub struct Jar<'e> {
     event: Option<i64>,
 }
 
+// A complete network read can cover thousands of sites. Index the account
+// once, after replay, and consume only the matching sign-in for each site.
+#[derive(Default)]
+struct Comparison {
+    waiting: BTreeSet<Key>,
+    shared: HashMap<(String, String), BTreeMap<Key, Value>>,
+}
+
+impl Comparison {
+    fn read(engine: &Engine, profile: &str) -> Result<Self, Error> {
+        let mut result = Self::default();
+        result.waiting.extend(engine.arrived(&["cookie"], profile)?.into_iter().map(|c| c.key));
+        for entry in engine.list("cookie", profile)? {
+            if result.waiting.contains(&entry.key) { continue; }
+            if let Some(value) = entry.value {
+                let owner = (entry.key.part(0).to_owned(), entry.key.part(1).to_owned());
+                result.shared.entry(owner).or_default().insert(entry.key, value);
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl<'e> Jar<'e> {
     pub fn new(engine: &'e mut Engine, profile: &'e str) -> Self {
         Self { engine, profile, inventory: None, event: None }
@@ -93,7 +116,7 @@ impl<'e> Jar<'e> {
         if self.engine.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
-        let (ended, known) = (self.ended()?, self.sites()?);
+        let (ended, known) = (self.ended()?, self.sites()?.into_iter().collect::<BTreeSet<_>>());
         for (site, cookies) in sites {
             if cookies.is_empty() || known.contains(site) || !self.is_shared(site) {
                 continue;
@@ -129,6 +152,10 @@ impl<'e> Jar<'e> {
     /// [`Jar::signed_in`] or [`Jar::signed_out`], without what sync itself removed. One that's just missing was lost, for example because an
     /// update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the browser starts.
     pub fn changed(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64) -> Result<(), Error> {
+        self.compare(site, cookies, removed, now, &mut None)
+    }
+
+    fn compare(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<(), Error> {
         if !self.is_shared(site) {
             return Ok(());
         }
@@ -141,9 +168,9 @@ impl<'e> Jar<'e> {
             return Ok(());
         }
         let Some(id) = state.sign_in.clone() else { return Ok(()) };
-        let waiting: BTreeSet<Key> = self.engine.arrived(KINDS, self.profile)?.into_iter().map(|c| c.key).collect();
-        let shared = self.engine.list("cookie", self.profile)?.into_iter().filter(|c| c.key.part(0) == site && c.key.part(1) == id && !waiting.contains(&c.key));
-        let mut shared: BTreeMap<Key, Value> = shared.filter_map(|c| Some((c.key, c.value?))).collect();
+        if read.is_none() { *read = Some(Comparison::read(self.engine, self.profile)?); }
+        let Comparison { waiting, shared } = read.as_mut().unwrap();
+        let mut shared = shared.remove(&(site.to_owned(), id.clone())).unwrap_or_default();
         let mut edits = Vec::new();
         for cookie in cookies {
             let (key, new) = (self.cookie_key(site, &id, cookie), json!(cookie));

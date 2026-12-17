@@ -230,14 +230,15 @@ impl Jar<'_> {
             }
         }
         self.engine.applied(&same)?;
+        names.retain(|site| !blocked.contains(site) && self.is_shared(site));
+        for site in &names { self.settle(site, now)?; }
+        let mut read = None;
         let mut join = BTreeMap::new();
         for site in names {
-            if blocked.contains(&site) || !self.is_shared(&site) { continue; }
-            self.settle(&site, now)?;
             let mut obs = self.observation(&site)?;
             if obs.paused { continue; }
             let here = sites.get(&site).cloned().unwrap_or_default();
-            self.changed(&site, &here, &[], now)?;
+            self.compare(&site, &here, &[], now, &mut read)?;
             obs.here = here.clone();
             obs.complete = true;
             obs.set.clear();
