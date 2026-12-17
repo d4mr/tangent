@@ -3,6 +3,7 @@
 #include "tangent/browser/sync/space_recorder.h"
 
 #include "base/files/important_file_writer.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 
@@ -202,11 +203,27 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   void BeginDelete() {
     Put(kOne, "Home");
     Put(kTwo, "Work");
-    windows = {{"a", kTwo}, {"b", kTwo}, {"c", kOne}};
+    Put(kThree, "Family");
+    windows = {{"a", kTwo}, {"b", kTwo}, {"c", kThree}};
     Sync();
     trace->commits.clear();
     Remote(Shared("Work"), "");
     Wait();
+  }
+  std::string Order(const std::string& id) {
+    auto file = ReadFile();
+    const auto* rows = file.FindList("spaces");
+    if (rows) {
+      for (const auto& item : *rows) {
+        const auto& row = item.GetDict();
+        const auto* key = row.FindString("id");
+        const auto* order = row.FindString("order");
+        if (key && *key == id && order)
+          return *order;
+      }
+    }
+    ADD_FAILURE() << "Missing order for " << id;
+    return {};
   }
   void Concurrent(bool same) {
     Put(kOne, "Home");
@@ -219,11 +236,19 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     Move("Home", 2);
     Switch();
     const char* title = same ? "Home" : "Family";
+    auto previous = Order(LocalId(title));
     Move(title, same ? 1 : 0);
+    auto moved = Order(LocalId(title));
+    EXPECT_NE(previous, moved);
     Sync();
     ASSERT_EQ(trace->commits.size(), 1u);
     EXPECT_EQ(trace->commits.front().specifics().preference().name(),
               Key(LocalId(title)));
+    auto outgoing = base::JSONReader::ReadDict(
+        trace->commits.front().specifics().preference().value(),
+        base::JSON_PARSE_RFC);
+    ASSERT_TRUE(outgoing && outgoing->FindString("order"));
+    EXPECT_EQ(*outgoing->FindString("order"), moved);
     Switch();
     Sync();
     ASSERT_EQ(trace->commits.size(), 1u);
@@ -464,7 +489,7 @@ TEST_F(SpaceSync, NotNowUntilTabsClose) {
   EXPECT_FALSE(recorder->PendingDeletion(kTwo));
   EXPECT_EQ(windows.at("a"), kOne);
   EXPECT_EQ(windows.at("b"), kOne);
-  EXPECT_EQ(windows.at("c"), kOne);
+  EXPECT_EQ(windows.at("c"), kThree);
   EXPECT_TRUE(trace->commits.empty());
 }
 
@@ -499,7 +524,8 @@ TEST_P(SpaceDeletion, Restart) {
   EXPECT_EQ(removed, 1);
   EXPECT_EQ(windows.at("a"), kOne);
   EXPECT_EQ(windows.at("b"), kOne);
-  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+  EXPECT_EQ(windows.at("c"), kThree);
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
   EXPECT_FALSE(recorder->PendingDeletion(kTwo));
 }
 INSTANTIATE_TEST_SUITE_P(Crash, SpaceDeletion, testing::Range(0, 5));
