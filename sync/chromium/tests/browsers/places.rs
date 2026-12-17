@@ -1324,3 +1324,61 @@ fn abandoned_copy_is_not_the_base_of_an_import() {
     two.round_of(0, &home, t);
     assert_eq!(account_title(&two.browsers[0], &key), "in the office");
 }
+
+#[test]
+fn retiring_a_space_folder_spares_the_link_moved_to_the_bar() {
+    for catalog_first in [false, true] {
+        for restart in [false, true] {
+            let mut two = Two::with_work();
+            let t = Type::Bookmarks;
+            let [work, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Work"));
+            let office = two.id(0, Type::Spaces, "Office");
+            let id = office_link(&two.browsers[0], &work);
+            let key = account_link(&two.browsers[0], &work, &id);
+            two.act(1, |b| {
+                let id = office_link(b, &there);
+                b.profiles.get_mut(&there).unwrap().change(&id, |mut m| { m.set(14, BAR); m });
+            });
+            two.round_of(1, &there, t);
+            two.sync(1);
+            two.sync(0);
+            two.act(0, |b| {
+                b.drop_space(&office);
+                if restart {
+                    b.store();
+                    b.crash();
+                }
+            });
+            if restart { two.round(0, Type::Profiles); }
+            if catalog_first { two.round(0, Type::Spaces); }
+            two.round_of(0, &work, t);
+            if !catalog_first { two.round(0, Type::Spaces); }
+            let record = two.browsers[0].engine.as_ref().unwrap().get(&key).unwrap().unwrap();
+            assert!(!record.deleted, "catalog first {catalog_first}, restart {restart}");
+            assert_eq!(record.value.unwrap()["parent"], "bar");
+            let view = two.settle();
+            assert_eq!(view.to_string().matches("in the office").count(), 1);
+        }
+    }
+}
+
+#[test]
+fn removing_a_link_before_its_space_is_an_individual_deletion() {
+    for erase in [false, true] {
+        let mut two = Two::with_work();
+        let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+        let office = two.id(0, Type::Spaces, "Office");
+        let id = office_link(&two.browsers[0], &work);
+        let key = account_link(&two.browsers[0], &work, &id);
+        two.act(0, |b| {
+            b.profiles.get_mut(&work).unwrap().remove(&id);
+            if erase { b.drop_space(&office); } else { b.move_space(&office, &home); }
+            b.store();
+            b.crash();
+        });
+        two.round(0, Type::Profiles);
+        two.round(0, Type::Spaces);
+        two.round_of(0, &work, Type::Bookmarks);
+        assert!(two.browsers[0].engine.as_ref().unwrap().get(&key).unwrap().unwrap().deleted, "erase {erase}");
+    }
+}
