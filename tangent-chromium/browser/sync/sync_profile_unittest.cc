@@ -31,6 +31,26 @@ extern "C" bool sync_test_lost_password(const Account*,
                                         const char*,
                                         const char*);
 using Gate = ProfileDeletionGate;
+
+// Keep the inventory independent of the gate. Removing a store must not
+// silently remove its failure and restart tests at the same time.
+constexpr auto kStores =
+    std::array{Gate::kPasswords,     Gate::kForms,
+               Gate::kAddresses,     Gate::kBookmarks,
+               Gate::kVisits,        Gate::kVisitDeletions,
+               Gate::kPreferences,   Gate::kSecurePreferences,
+               Gate::kPayments,      Gate::kExtensions,
+               Gate::kExtensionData, Gate::kDictionary,
+               Gate::kSearch,        Gate::kCookies,
+               Gate::kTabs,          Gate::kSpaces};
+static_assert(kStores.size() == Gate::kCount);
+static_assert([] {
+  for (size_t i = 0; i < kStores.size(); ++i)
+    if (static_cast<size_t>(kStores[i]) != i)
+      return false;
+  return true;
+}());
+
 class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
  public:
   ProfileSync() : CatalogTest("profile", ProfileRecorder::kStore) {}
@@ -218,15 +238,15 @@ TEST_F(ProfileSync, MissingCheckNeverPermitsRemoval) {
   for (auto& check : checks)
     check = base::BindRepeating([](const std::string&) { return true; });
   EXPECT_TRUE(Gate(checks).Ready(kOne));
-  for (size_t i = 0; i < checks.size(); ++i) {
+  for (auto store : kStores) {
     auto missing = checks;
-    missing[i].Reset();
-    EXPECT_FALSE(Gate(std::move(missing)).Ready(kOne)) << i;
+    missing[store].Reset();
+    EXPECT_FALSE(Gate(std::move(missing)).Ready(kOne)) << store;
   }
 }
 
 class ProfileStore : public ProfileSync,
-                     public testing::WithParamInterface<int> {};
+                     public testing::WithParamInterface<Gate::Kind> {};
 TEST_P(ProfileStore, LateFailedAndUnsent) {
   Put(kOne, "Home");
   Put(kTwo, "Work");
@@ -263,9 +283,7 @@ TEST_P(ProfileStore, LateFailedAndUnsent) {
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
   EXPECT_EQ(scheduled, 2);
 }
-INSTANTIATE_TEST_SUITE_P(All,
-                         ProfileStore,
-                         testing::Range(0, static_cast<int>(Gate::kCount)));
+INSTANTIATE_TEST_SUITE_P(All, ProfileStore, testing::ValuesIn(kStores));
 
 class ProfileCreation : public ProfileSync,
                         public testing::WithParamInterface<int> {};
