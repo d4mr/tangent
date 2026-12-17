@@ -11,6 +11,21 @@ const ENGINE: &str = "60000000-0000-4000-8000-000000000001";
 const DEFAULT: &str = "setting\ndefault-search";
 const SPACE: &str = "30000000-0000-4000-8000-000000000001";
 
+fn catalog_entry(t: Type, id: &str, value: Value, time: i64) -> Entity {
+    let contents = types::write(t, id, &value).unwrap();
+    Entity { hash: entry_hash(t, id), contents, time, version: -1, ..Entity::default() }
+}
+
+fn start_catalog(bridge: &mut Bridge, engine: &mut Engine, now: i64) {
+    let home = catalog_entry(Type::Profiles, PROFILE, json!({"title":"Home"}), now);
+    for (t, entries) in [(Type::Profiles, vec![home]), (Type::Spaces, vec![])] {
+        assert!(!bridge.start(engine, "", t, None).unwrap());
+        bridge.commit(engine, "", t, entries, now).unwrap();
+        bridge.join(engine, &[""], now).unwrap();
+        bridge.updates(engine, "", t).unwrap();
+    }
+}
+
 struct Store {
     engine: Engine,
     bridge: Bridge,
@@ -39,9 +54,7 @@ impl Store {
         net.0.borrow_mut().faults = false;
         let sync = |engine: &mut Engine| memory::sync(engine, &net, &|| START).unwrap();
         sync(&mut engine);
-        bridge.offer(&mut engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START).unwrap();
-        bridge.offer(&mut engine, "", "space", vec![], START).unwrap();
-        bridge.join(&mut engine, &[""], START).unwrap();
+        start_catalog(&mut bridge, &mut engine, START);
         sync(&mut engine);
         assert!(!bridge.start(&mut engine, PROFILE, t, None).unwrap());
         bridge.commit(&mut engine, PROFILE, t, vec![], START).unwrap();
@@ -66,6 +79,11 @@ impl Store {
         let mut store = Store { engine, bridge, net, other, profile: Profile::default(), shared, t, key, hash };
         store.give();
         store
+    }
+
+    fn new_space(&mut self, at: i64) {
+        let entry = catalog_entry(Type::Spaces, SPACE, json!({"title":"New","profile":PROFILE}), at);
+        self.bridge.commit(&mut self.engine, "", Type::Spaces, vec![entry], at).unwrap();
     }
 
     /// Goes on with another store of this profile.
@@ -330,8 +348,7 @@ fn an_older_or_empty_database_joins_again() {
         s.restore(if empty { Connection::open_in_memory().unwrap() } else { backup });
         if empty {
             memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
-            s.bridge.offer(&mut s.engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START + 2).unwrap();
-            s.bridge.join(&mut s.engine, &[""], START + 2).unwrap();
+            start_catalog(&mut s.bridge, &mut s.engine, START + 2);
         }
         s.join_again(START + 3);
         s.check(field, &json!("mine"));
@@ -757,7 +774,7 @@ fn what_is_in_an_unknown_space_is_offered_again() {
         memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
         assert_eq!(s.engine.list("item", "").unwrap().len(), 1, "the other one doesn't wait");
         assert_eq!(s.round(START + 2), [s.hash.clone()]);
-        s.bridge.offer(&mut s.engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 3).unwrap();
+        s.new_space(START + 3);
         assert!(s.round(START + 3).is_empty());
         let parent = s.engine.get(&s.key).unwrap().unwrap().value.unwrap()["parent"].clone();
         assert_eq!(parent, json!(format!("space:{SPACE}")));
@@ -794,7 +811,7 @@ fn what_waits_for_a_space_holds_no_updates_up() {
             assert_eq!(s.round(START + 5), [s.hash.clone()]);
             s.give();
         }
-        s.bridge.offer(&mut s.engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 6).unwrap();
+        s.new_space(START + 6);
         s.commit(START + 6);
         let value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
         assert_eq!((&value["parent"], &value["title"]), (&json!(format!("space:{SPACE}")), &json!("there")));
@@ -807,12 +824,7 @@ fn what_waits_for_a_space_holds_no_updates_up() {
 #[test]
 fn bookmarks_wait_until_the_spaces_have_joined() {
     let mut s = Store::new(Type::Bookmarks);
-    let here = |s: &mut Store| {
-        let Store { bridge, engine, .. } = s;
-        bridge.offer(engine, "", "profile", vec![(PROFILE.into(), json!({"title":"Home"}))], START + 1).unwrap();
-        bridge.offer(engine, "", "space", vec![(SPACE.into(), json!({"title":"New","profile":PROFILE}))], START + 1).unwrap();
-    };
-    here(&mut s);
+    s.new_space(START + 1);
     CLOCK.set(START + 1);
     let folder = s.profile.ensure("tangent.space_uuid", SPACE);
     s.profile.add(ADDRESS, &folder, 0, Some("https://a.example/"), "first");
@@ -828,8 +840,7 @@ fn bookmarks_wait_until_the_spaces_have_joined() {
     assert_eq!(early, Err(Error::Broken("join the spaces first")));
     s.part().disconnect(Type::Bookmarks, false);
     memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
-    here(&mut s);
-    s.bridge.join(&mut s.engine, &[""], START + 2).unwrap();
+    start_catalog(&mut s.bridge, &mut s.engine, START + 2);
     memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
     s.commit(START + 3);
     s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
@@ -837,6 +848,22 @@ fn bookmarks_wait_until_the_spaces_have_joined() {
     let items = s.engine.list("item", "").unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].value.as_ref().unwrap()["parent"], json!(format!("space:{SPACE}")));
+}
+
+/// An earlier browser stored the catalog as JSON and kept its own ordering table. The processor has no marker yet.
+#[test]
+fn a_recorded_catalog_can_start_over_a_snapshot() {
+    let mut s = Store::new(Type::Passwords);
+    let db = s.backup();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS app_order(part TEXT PRIMARY KEY, locals TEXT NOT NULL);
+                      DELETE FROM app_bases WHERE part = 'profile';
+                      DELETE FROM app_told WHERE part = 'profile';").unwrap();
+    db.execute("INSERT OR REPLACE INTO app_order VALUES ('profile', ?)", [json!([PROFILE]).to_string()]).unwrap();
+    db.execute("UPDATE app_shown SET local = called, digest = ?, number = 0 WHERE part = 'profile'", [json!({"title":"Home"}).to_string().into_bytes()]).unwrap();
+    s.restore(db);
+    start_catalog(&mut s.bridge, &mut s.engine, START + 1);
+    assert_eq!(s.bridge.shared(&s.engine, "profile", PROFILE).unwrap(), Some(s.shared));
+    assert_eq!(s.engine.list("profile", "").unwrap().len(), 1);
 }
 
 /// The browser stops before it has stored what came out of joining, however far the account got meanwhile. Then it joins again.
