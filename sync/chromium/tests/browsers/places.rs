@@ -647,3 +647,83 @@ fn a_link_moves_from_the_bar_into_a_new_space() {
     assert_eq!(view["spaces"][1][3][0][0], "Reading");
     assert_eq!(bookmarks(&view).len(), 1);
 }
+
+#[test]
+fn an_empty_bookmark_file_recovers_both_browsers_links() {
+    let mut two = Two::new();
+    for i in [0, 1] {
+        let of = two.id(i, Type::Profiles, "Personal");
+        two.link(i, &of, None, &format!("link {i}"));
+    }
+    let before = two.settle();
+    assert_eq!(bookmarks(&before).len(), 2);
+    let of = two.id(1, Type::Profiles, "Personal");
+    let b = &mut two.browsers[1];
+    b.stored.get_mut(&of).unwrap().parts.remove(&Type::Bookmarks);
+    b.crash();
+    assert_eq!(two.settle(), before);
+}
+
+/// An ordinary bookmark added offline has no space to carry it into the surviving profile.
+#[test]
+fn an_offline_bookmark_outlives_its_profile() {
+    let mut two = Two::with_work();
+    let [there, here] = [0, 1].map(|i| two.id(i, Type::Profiles, "Work"));
+    two.act(0, |b| b.drop_profile(&there));
+    settle(&mut two.browsers[..1], &two.net, &mut two.dice).unwrap();
+    two.link(1, &here, None, "Offline");
+    let view = two.settle();
+    assert_eq!(titles(&view, "profiles"), ["Personal"]);
+    assert_eq!(bookmarks(&view).iter().filter(|v| v.contains("Offline")).count(), 1);
+    assert!(!two.browsers[1].profiles.contains_key(&here));
+}
+
+#[test]
+fn a_profile_name_and_space_icon_can_be_restored_after_joining() {
+    let mut two = Two::apart();
+    for (i, icon) in [(0, "📚"), (1, "🌳")] {
+        two.act(i, |b| {
+            let (space, _, profile) = b.spaces()[0].clone();
+            b.put(Type::Spaces, &space, json!({"icon":icon}));
+            if i == 1 {
+                b.put(Type::Profiles, &profile, json!({"title":"Mine"}));
+            }
+            b.store_app();
+        });
+    }
+    settle(&mut two.browsers[..1], &two.net, &mut two.dice).unwrap();
+    assert_eq!(titles(&two.settle(), "profiles"), ["Personal"]);
+    assert_eq!(two.browsers[1].all(Type::Spaces)[0].1["icon"], "📚");
+    two.browsers[1].crash();
+    let now = two.now();
+    let engine = two.browsers[1].engine.as_mut().unwrap();
+    let lost = engine.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
+    assert_eq!(engine.put_back(lost, now).unwrap().len(), 2);
+    assert_eq!(titles(&two.settle(), "profiles"), ["Mine"]);
+    for b in &two.browsers {
+        assert_eq!(b.all(Type::Spaces)[0].1["icon"], "🌳");
+    }
+}
+
+#[test]
+fn deleting_from_an_older_file_after_a_remote_rename_stays_deleted() {
+    let mut two = Two::new();
+    let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Personal"));
+    two.link(0, &here, None, "Before");
+    two.settle();
+    let stored = two.browsers[1].stored.clone();
+    two.act(0, |b| {
+        let p = b.profiles.get_mut(&here).unwrap();
+        let link = field(p.children(BAR)[0], 10);
+        p.change(&link, |mut m| { m.set(11, "After"); m });
+    });
+    assert_eq!(two.settle()["profiles"][0]["bar"][0][0], "After");
+    two.browsers[1].stored = stored;
+    two.browsers[1].crash();
+    two.act(1, |b| {
+        let p = b.profiles.get_mut(&there).unwrap();
+        let link = field(p.children(BAR)[0], 10);
+        p.remove(&link);
+    });
+    assert!(bookmarks(&two.settle()).is_empty());
+}
