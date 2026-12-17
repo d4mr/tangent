@@ -5,6 +5,8 @@
 #include "base/files/important_file_writer.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/test/test_future.h"
+#include "components/sync/base/client_tag_hash.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 
 namespace tangent::sync_test {
@@ -23,7 +25,48 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   SpaceSync() : CatalogTest("space", SpaceRecorder::kStore) {}
 
  protected:
+  // The account fixture seeds two profiles. Supply that inventory through
+  // the profile channel on every open, including a new device or a restart.
+  // The space channel must wait until this device knows its profiles.
+  void StartProfiles() {
+    using Reply = SyncChannel::Reply;
+    using Request = SyncChannel::Request;
+    base::test::TestFuture<Reply, SyncChannel::Batch> next;
+    auto channel = SyncChannel::Create(*sync_test_port(account.get()), "",
+                                       syncer::PREFERENCES, 5);
+    ASSERT_TRUE(channel->Listen(base::BindRepeating(
+        [](base::RepeatingCallback<void(Reply, SyncChannel::Batch)> receive,
+           Reply reply, int64_t, SyncChannel::Batch data) {
+          if (reply != Reply::kReady)
+            receive.Run(reply, std::move(data));
+        },
+        next.GetRepeatingCallback())));
+    ASSERT_TRUE(channel->Send(Request::kStart, -1, {}));
+    ASSERT_EQ(std::get<0>(next.Take()), Reply::kFirst);
+    SyncChannel::Batch profiles;
+    for (auto [id, title] :
+         {std::pair{kProfile, "Home"}, std::pair{kSecond, "Work"}}) {
+      sync_pb::SyncEntity wire;
+      auto* entry = wire.mutable_specifics()->mutable_preference();
+      entry->set_name(std::string("profile\n") + id);
+      entry->set_value(*base::WriteJson(base::DictValue().Set("title", title)));
+      wire.set_version(-1);
+      wire.set_client_tag_hash(syncer::ClientTagHash::FromUnhashed(
+                                   syncer::PREFERENCES, entry->name())
+                                   .value());
+      profiles.push_back(wire.SerializeAsString());
+    }
+    ASSERT_TRUE(channel->Send(Request::kCommit, 0, profiles));
+    auto [reply, deferred] = next.Take();
+    ASSERT_EQ(reply, Reply::kCommitted);
+    ASSERT_TRUE(deferred.empty());
+    ASSERT_TRUE(channel->Send(Request::kUpdates, 0, {}));
+    auto [updated, data] = next.Take();
+    ASSERT_EQ(updated, Reply::kUpdates);
+    ASSERT_TRUE(data.empty());
+  }
   void Open() override {
+    ASSERT_NO_FATAL_FAILURE(StartProfiles());
     registry = SpaceRegistry::CreateForTesting(
         File(), base::BindLambdaForTesting([&](const base::FilePath& path,
                                                std::string_view bytes) {
