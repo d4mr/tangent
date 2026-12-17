@@ -146,7 +146,7 @@ pub enum SavedData {
 }
 
 impl SavedData {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Passwords => "passwords",
             Self::Addresses => "addresses",

@@ -3086,7 +3086,7 @@ impl WindowState {
     }
 
     pub fn tangent_saved_data_pane(&self) -> Option<([f32; 4], bool)> {
-        self.secant_native_pane(is_tangent_saved_data_url)
+        self.secant_native_pane(|url| saved_data_for_url(url).is_some())
     }
 
     fn secant_native_pane(&self, matches_url: fn(&str) -> bool) -> Option<([f32; 4], bool)> {
@@ -4323,14 +4323,20 @@ pub(crate) fn is_tangent_dev_url(url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("about:blank#tangent-dev")
 }
 
-pub(crate) fn is_tangent_saved_data_url(url: &str) -> bool {
-    matches!(url, "tangent://passwords" | "tangent://addresses" | "tangent://payments")
+pub(crate) fn saved_data_for_url(url: &str) -> Option<crate::commands::SavedData> {
+    use crate::commands::SavedData;
+    match url {
+        "tangent://passwords" => Some(SavedData::Passwords),
+        "tangent://addresses" => Some(SavedData::Addresses),
+        "tangent://payments" => Some(SavedData::Payments),
+        _ => None,
+    }
 }
 
 /// True when `url` is any Secant-rendered native Tangent tab page.
 pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
     is_tangent_settings_url(url)
-        || is_tangent_saved_data_url(url)
+        || saved_data_for_url(url).is_some()
         || is_tangent_surfaces_url(url)
         || is_tangent_extensions_url(url)
         || is_tangent_dev_url(url)

@@ -6,6 +6,7 @@ use super::secant_about::{
 };
 use super::secant_settings::{page_craft, page_radii, page_rim};
 use super::secant_sidebar::{Host, RootRequest};
+use crate::commands::SavedData;
 use secant::prelude::*;
 use secant_kit::chrome::{Glyph, glyph};
 use serde::Deserialize;
@@ -21,10 +22,18 @@ fn line(which: Glyph, size: f32, ink: Ink) -> El {
     icon(&glyph(which)).size(size, size).ink(ink).decorative()
 }
 
-const SECTIONS: [(&str, &str, Glyph); 3] = [
-    ("passwords", "Passwords", Glyph::Key),
-    ("addresses", "Addresses", Glyph::MapPin),
-    ("payments", "Payments", Glyph::CreditCard),
+pub(super) fn section_icon(kind: SavedData) -> Glyph {
+    match kind {
+        SavedData::Passwords => Glyph::Key,
+        SavedData::Addresses => Glyph::MapPin,
+        SavedData::Payments => Glyph::CreditCard,
+    }
+}
+
+const SECTIONS: [(SavedData, &str); 3] = [
+    (SavedData::Passwords, "Passwords"),
+    (SavedData::Addresses, "Addresses"),
+    (SavedData::Payments, "Payments"),
 ];
 
 #[derive(Deserialize, PartialEq)]
@@ -84,7 +93,8 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
             .squircle(),
         c,
     );
-    for (key, label, symbol) in SECTIONS {
+    for (kind, label) in SECTIONS {
+        let key = kind.key();
         let active = key == m.category;
         let mut tab = row()
             .grow()
@@ -100,7 +110,7 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
             .selected(active);
         if !compact {
             tab = tab.child(line(
-                symbol,
+                section_icon(kind),
                 15.,
                 if active { Ink::Primary } else { Ink::Quiet },
             ));
@@ -490,7 +500,6 @@ fn details(
                 .font_size(15.)
                 .ink(Ink::Primary)
                 .truncate()
-                .into()
         };
         facts = facts.child(rule(c, 18.)).child(
             row()
@@ -1039,6 +1048,67 @@ mod tests {
     }
 
     #[test]
+    fn tab_navigation_owns_the_page_even_during_a_late_model_push() {
+        use crate::frame::{
+            HostBridge, secant_overlay,
+            secant_sidebar::SidebarHost,
+            secant_top_bar::RootFacts,
+            secant_underlay, test_frame,
+            underlay::{UnderlayFacts, UnderlayPaint},
+        };
+        let (_frame, state) = test_frame::mount(|s| {
+            let mut settings = test_frame::tab(0);
+            settings.title = "Settings".into();
+            settings.url = "tangent://settings".into();
+            let mut passwords = test_frame::tab(1);
+            passwords.title = "Saved Passwords".into();
+            passwords.url = "tangent://passwords".into();
+            s.active_tab_id = Some(passwords.key.clone());
+            s.tabs = vec![settings, passwords];
+            s.empty_state = false;
+            s.saved_data = Some(Rc::new(sample("passwords", "ready")));
+        });
+        let theme = crate::theme::Theme::default_dark();
+        let capture = || {
+            secant_overlay::OverlayPaint::capture(&state.borrow(), &theme, &RootFacts::default())
+        };
+        let overlay = capture();
+        assert!(overlay.sidebar.is_some());
+        assert!(overlay.top_bar.is_none() && overlay.settings.is_none());
+        let (rect, bar, _) = overlay.saved_data.as_ref().unwrap();
+        let rect = *rect;
+        assert!(!bar && rect[0] > 100.);
+        let under = UnderlayPaint::new(&UnderlayFacts::capture(&state.borrow(), &theme), &theme);
+        let mut ui = crate::frame::brand::ui(secant_overlay::theme_spec(&theme), move |cx| {
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(secant_underlay::element(&under))
+                .child(secant_overlay::element(cx, &overlay))
+        });
+        let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
+        ui.provide(SidebarHost(Some(host)));
+        ui.settle(1400., 900., 1. / 60., 30);
+        assert_eq!(ui.rect_of_key(PANEL), Some(rect));
+        assert!(ui.find_label("Search saved data").is_some());
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        if std::env::var_os("TANGENT_SECANT_PNG_DIR").is_some() {
+            snapshot(
+                &mut secant::gpu::Headless::new().unwrap(),
+                &ui,
+                (1400., 900.),
+                "autofill-tab",
+            );
+        }
+
+        // Even before the host clears its projection, Settings wins.
+        let original = state.borrow().tabs[0].key.clone();
+        state.borrow_mut().active_tab_id = Some(original);
+        let returned = capture();
+        assert!(returned.settings.is_some() && returned.saved_data.is_none());
+    }
+
+    #[test]
     fn saved_data_is_a_page_and_leaves_the_sidebar_alone() {
         use crate::state::is_secant_native_page_url;
         for url in [
@@ -1070,7 +1140,7 @@ mod tests {
     fn locked_and_unavailable_states_have_no_login_actions() {
         for (name, spec) in themes() {
             for state in ["locked", "checking", "unsupported", "denied", "unavailable"] {
-                let (ui, _) = build(spec.clone(), sample("passwords", state), (390., 580.));
+                let (ui, _) = build(spec, sample("passwords", state), (390., 580.));
                 assert!(
                     ui.diagnostics().is_empty(),
                     "{name} {state} {:?}",
@@ -1240,7 +1310,7 @@ mod tests {
                 ("payments", "ready"),
             ] {
                 let size = (1220., 780.);
-                let (ui, _) = build(spec.clone(), sample(category, status), size);
+                let (ui, _) = build(spec, sample(category, status), size);
                 snapshot(
                     &mut gpu,
                     &ui,

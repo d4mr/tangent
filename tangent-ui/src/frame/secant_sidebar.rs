@@ -833,10 +833,19 @@ fn row_key(id: &EntryId) -> String {
     }
 }
 
+fn entry_icon(entry: &Entry) -> Option<SpaceIcon> {
+    SpaceIcon::parse(&entry.custom_icon).or_else(|| {
+        if crate::state::is_tangent_settings_url(&entry.url) {
+            return Some(SpaceIcon::Glyph(Glyph::Cog));
+        }
+        crate::state::saved_data_for_url(&entry.url).map(|kind| SpaceIcon::Glyph(super::secant_saved_data::section_icon(kind)))
+    })
+}
+
 /// A row with its entry's favicon; without one (or with bytes that do not
 /// decode) the kit draws its globe.
 fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
-    if let Some(icon) = SpaceIcon::parse(&entry.custom_icon) {
+    if let Some(icon) = entry_icon(entry) {
         return row.icon(icon);
     }
     match entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
@@ -903,7 +912,7 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
     let menu_id = entry.id.clone();
     let mute_id = entry.id.clone();
     let tile = favorite(cx, entry.title.clone());
-    let tile = if let Some(icon) = SpaceIcon::parse(&entry.custom_icon) {
+    let tile = if let Some(icon) = entry_icon(entry) {
         tile.custom_icon(icon)
     } else if let Some(bitmap) = entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
         tile.icon(&bitmap)
@@ -3036,6 +3045,17 @@ mod favicon_tests {
             let built = favorite_tile(cx, &tile, host);
             favorites(cx).width(200.0).tiles(vec![built]).into()
         })
+    }
+
+    #[test]
+    fn autofill_uses_its_own_icons_unless_the_user_picked_one() {
+        let mut tab = live(None);
+        for (url, glyph) in [("tangent://passwords", Glyph::Key), ("tangent://addresses", Glyph::MapPin), ("tangent://payments", Glyph::CreditCard)] {
+            tab.url = url.into();
+            assert_eq!(entry_icon(&tab), Some(SpaceIcon::Glyph(glyph)));
+        }
+        tab.custom_icon = "⭐".into();
+        assert_eq!(entry_icon(&tab), Some(SpaceIcon::Emoji("⭐".into())));
     }
 
     #[test]

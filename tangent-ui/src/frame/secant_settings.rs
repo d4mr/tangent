@@ -208,7 +208,7 @@ impl SettingsSection {
             Self::Shortcuts => ph::SHORTCUTS,
             Self::Engines => ph::ENGINES,
             Self::AdBlocker => ph::SHIELD,
-            Self::Autofill => ph::PASSWORDS,
+            Self::Autofill => return icon(&glyph(Glyph::Key)).size(16., 16.).ink(ink).decorative(),
             Self::Privacy => ph::PRIVACY,
             Self::About => ph::ABOUT,
         };
@@ -512,6 +512,10 @@ fn setting_row(title: &str, detail: &str, trailing: El) -> El {
 /// hint, and a mark for where it leads ([`Mark::Caret`] further into
 /// Tangent, [`Mark::Out`] out to a page).
 fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
+    link_row_with_icon(craft, ico(icon, 16.0, Ink::Quiet), title, detail, keys, leads, on_press)
+}
+
+fn link_row_with_icon(craft: &Craft, leading: El, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
     let wash = craft.wash;
     row()
         .fill_width()
@@ -526,7 +530,7 @@ fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<S
         .role(Role::Link)
         .label(title)
         .on_press(on_press)
-        .child(ico(icon, 16.0, Ink::Quiet))
+        .child(leading)
         .child(row_text(title, detail))
         .children(keys.map(|keys| text(keys).font_size(12.0).letter_spacing(0.6).ink(Ink::Faint)))
         .child(mark(leads, 13.0, Ink::Faint))
@@ -707,9 +711,15 @@ fn grid(plan: &Plan, across: usize, cells: impl IntoIterator<Item = El>) -> El {
 
 /// An icon in a small well: what leads a card that goes somewhere or names
 /// an engine.
-fn icon_well(craft: &Craft, icon: &str, size: f32) -> El {
+fn icon_well(craft: &Craft, name: &str, size: f32) -> El {
+    let side = (size * 0.48).round();
+    let face = if name == ph::PASSWORDS {
+        icon(&glyph(Glyph::Key)).size(side, side).ink(Ink::Primary).decorative()
+    } else {
+        ico(name, side, Ink::Primary)
+    };
     recessed(row().size(size, size).radius((size * 0.29).round()).squircle().align(Align::Center).justify(Justify::Center), craft)
-        .child(ico(icon, (size * 0.48).round(), Ink::Primary))
+        .child(face)
         .decorative()
 }
 
@@ -1539,21 +1549,22 @@ fn autofill_switches(craft: &Craft, bs: &BrowserSettingsSnapshot, host: &Rc<Host
     )
 }
 
-// Settings and the palette send the same typed command. The native sheet
-// owns private data. Neither Section state nor the palette receives it.
+// Settings and the palette open the same profile-bound tab. Neither
+// receives the private data the user views there.
 fn autofill_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     use crate::commands::SavedData;
     let craft = page_craft(cx.theme());
-    let manage = |icon, title, detail, kind| {
+    let manage = |title, detail, kind| {
         let host = host.clone();
-        link_row(&craft, icon, title, detail, None, Mark::Caret, move |_| {
+        let leading = icon(&glyph(super::secant_saved_data::section_icon(kind))).size(16., 16.).ink(Ink::Quiet).decorative();
+        link_row_with_icon(&craft, leading, title, detail, None, Mark::Out, move |_| {
             host.request(RootRequest::Command(Command::SavedData(kind)));
         })
     };
     let items = rows(&craft, ICON_ROW_TEXT, [
-        manage(ph::PASSWORDS, "Saved Passwords", "Find logins and verify your identity to view a password.", SavedData::Passwords),
-        manage("map-pin", "Saved Addresses", "Review mailing addresses, email addresses and phone numbers.", SavedData::Addresses),
-        manage("credit-card", "Payment Methods", "Review saved cards and bank accounts by their last digits.", SavedData::Payments),
+        manage("Saved Passwords", "Find logins and verify your identity to view a password.", SavedData::Passwords),
+        manage("Saved Addresses", "Review mailing addresses, email addresses and phone numbers.", SavedData::Addresses),
+        manage("Payment Methods", "Review saved cards and bank accounts by their last digits.", SavedData::Payments),
     ]);
     let profile = model.profiles.iter().find(|p| p.active).map(|p| p.name.as_str()).unwrap_or("this profile");
     pair(plan,
