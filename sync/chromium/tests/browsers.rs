@@ -1668,29 +1668,42 @@ fn new_things_survive_an_unreadable_record() {
 fn browsers_agree() {
     let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     let (first, runs) = (number("SEED", 0), number("RUNS", 300));
-    let failed = std::sync::Mutex::new(BTreeMap::new());
+    use std::io::Write;
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let progress = std::sync::Mutex::new((0, 0, 0));
     std::panic::set_hook(Box::new(|_| {}));
     std::thread::scope(|all| {
         for t in 0..4 {
-            let failed = &failed;
+            let progress = &progress;
             all.spawn(move || {
                 // The first ones once failed: a profile deleted while another device moved a space into it, renamed it or brought it back.
                 let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| first == 0);
                 for seed in again.chain(first..first + runs).filter(|s| s % 4 == t) {
-                    let why = match std::panic::catch_unwind(|| history(seed)) {
-                        Ok(Ok(())) => continue,
-                        Ok(Err(why)) => why,
-                        Err(why) => why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|w| w.to_string())).unwrap_or_default(),
-                    };
-                    failed.lock().unwrap().insert(seed, why);
+                    let result = std::panic::catch_unwind(|| history(seed)).unwrap_or_else(|why| {
+                        Err(why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|w| w.to_string())).unwrap_or_default())
+                    });
+                    // Write directly so the test harness doesn't hold the message until the end.
+                    let mut progress = progress.lock().unwrap();
+                    let (done, failed, last) = &mut *progress;
+                    *done += 1;
+                    if let Err(why) = result {
+                        *failed += 1;
+                        writeln!(std::io::stderr(), "{seed}: {}", why.chars().take(700).collect::<String>()).unwrap();
+                    }
+                    let seconds = start.elapsed().as_secs();
+                    if seconds >= *last + 30 {
+                        writeln!(std::io::stderr(), "{done} browser histories in {seconds}s, {failed} failed").unwrap();
+                        *last = seconds;
+                    }
                 }
             });
         }
     });
     drop(std::panic::take_hook());
-    let failed = failed.into_inner().unwrap();
-    failed.iter().for_each(|(seed, why)| println!("{seed}: {}", why.chars().take(700).collect::<String>()));
-    assert_eq!(failed.len(), 0, "of {runs} histories");
+    let (done, failed, _) = progress.into_inner().unwrap();
+    assert_eq!(failed, 0, "of {done} histories");
 }
 
 #[path = "browsers/recorded.rs"]
