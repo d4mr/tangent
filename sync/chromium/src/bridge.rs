@@ -1032,9 +1032,6 @@ impl Bridge {
         let deletions = if t == Type::Visits && !todo.is_empty() { engine.list(Type::VisitDeletions.part(), shared)? } else { Vec::new() };
 
         let listed = t == Type::Visits && self.join_number(engine, profile, HISTORY)? == Some(LISTED);
-        if listed {
-            self.history(engine, profile, COMPARED)?;
-        }
 
         let mut entities = Vec::new();
         let mut new_addresses = Vec::new();
@@ -1125,6 +1122,11 @@ impl Bridge {
         // hasn't processed yet. Remove or update those rows first.
         entities.sort_by_key(|e| e.deleted == t.of_all());
         entities.extend(new_addresses);
+        // Until the last receipt is written, a restart must still compare the
+        // listing. From here on each missed delivery has its own receipt.
+        if listed {
+            self.history(engine, profile, COMPARED)?;
+        }
         engine.applied(&arrived)?;
         Ok(Updates { number: Some(number), entities, ..Updates::default() })
     }

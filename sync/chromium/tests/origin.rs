@@ -257,7 +257,6 @@ fn a_crash_after_listing_does_not_restore_the_visit_still_in_history() {
 }
 
 #[test]
-#[ignore = "the comparison is marked done before its first receipt"]
 fn an_interrupted_comparison_still_recovers_only_the_missing_visit() {
     recover_after_listing(true);
 }
