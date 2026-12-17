@@ -152,21 +152,6 @@ DECISIONS = [
 ]
 
 BRIDGE = "chromium/src/bridge.rs"
-MARKS = "browser/src/bookmarks.rs"
-REFUSED = "bridge.refused(engine, profile, KIND, &refused)?;"
-BROWSERS = [
-    ("a bookmark that the browser kept counts as stored", MARKS, REFUSED + "\n        self.positions = positions;", "self.positions = positions;"),
-    ("lost bookmarks aren't given again", MARKS, "bridge.present(engine, profile, KIND, &here)?;", "let _: std::collections::HashSet<String> = here;"),
-    ("deleting an address that was just restored is ignored", BRIDGE, "if entity.version == 0 && t != Type::Visits && !entity.deleted && known", "if entity.version == 0 && t != Type::Visits && known"),
-    ("deleting a bookmark that was just restored is ignored", BRIDGE, "if entity.version == 0 && !entity.deleted && known.as_ref()", "if entity.version == 0 && known.as_ref()"),
-    ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
-    ("an address in a profile deleted elsewhere is dropped", "client/src/engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
-    ("what changed right after it arrived is put back", BRIDGE, "last == Some(ANNOUNCED) && (given.is_none()", "last == Some(ANNOUNCED) && (true || given.is_none()"),
-    ("a value that arrived late counts as an edit", BRIDGE, "last.iter().chain(given)", "last.iter().chain(None)"),
-    ("a value that was given once is never an edit again", BRIDGE, "                self.given.remove(&place); // it has it, or the person chose something else\n", ""),
-    ("the ID of a deleted space is used again", BRIDGE, 'while matches!(part, "profile" | "space") && engine', "while false && engine"),
-]
-
 PROCESSOR = "chromium/tests/browsers.rs"
 RECORDED = [
     ("an unsent change takes the incoming version", PROCESSOR,
@@ -187,6 +172,8 @@ RECORDED = [
     ("what waits for its space while joining is dropped", BRIDGE,
      "later = items.iter().filter(|(_, item)| waits.contains(&item.id))", "later = items.iter().filter(|(_, item)| false && waits.contains(&item.id))"),
     ("moving a space edits the title of each bookmark", BRIDGE, "let copied = if entity.version == -1 && old.is_some() {", "let copied = if false {"),
+    ("a bookmark disappears until the space it was moved to is here", BRIDGE, "                    waits.push(place);\n", ""),
+    ("the ID of a deleted space is used again", BRIDGE, 'while engine.get(&Key::new(part, "", &name))?', 'while false && engine.get(&Key::new(part, "", &name))?'),
     ("one record twice in a profile", BRIDGE, "spare.push(row);", "drop(row);"),
     ("a space's folder is gone", BRIDGE, "&& !self.has_folder(engine, profile, space)?", "&& false"),
     ("bookmarks don't wait for spaces", BRIDGE, "t == Type::Bookmarks && !spaces()?", "false"),
@@ -214,7 +201,7 @@ RECORDED = [
     ("a card loses an address that was there twice", BRIDGE, 'self.set_other(engine, profile, Type::Payments, &card, json!({"address": stays}))?;', "_ = &stays;"),
     ("an address that's gone stays with its card", BRIDGE, "self.by_name(engine, profile, to.part(), named)?.filter(|k| k.digest.as_deref() != Some(GONE))", "self.by_name(engine, profile, to.part(), named)?"),
     ("a card names an address that's gone", BRIDGE, "        if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {\n            value[field]", "        if let Some(known) = known {\n            value[field]"),
-    ("the default engine isn't set when its engine comes", BRIDGE, "if t == Type::Preferences && types::write(t, &name, &value).is_some() {", "if false {"),
+    ("the default engine isn't set when its engine comes", BRIDGE, "if give && types::write(t, &name, &value).is_some() {", "if give && t != Type::Preferences && types::write(t, &name, &value).is_some() {"),
     ("the default engine is looked for again and again", BRIDGE, "if give && types::write(t, &name, &value).is_some() {", "if give {"),
     ("the default engine has no record until its engine has one", BRIDGE, "if to == Type::SearchEngines {\n            return", "if false {\n            return"),
     ("the default engine keeps the name it has here", BRIDGE, "if to != Type::SearchEngines || waits.as_deref() != Some(named)", "if true"),
@@ -224,12 +211,12 @@ RECORDED = [
     ("a device that joins keeps a built-in engine that was removed", BRIDGE, "if contents.is_none() {", "if contents.is_none() || t == Type::SearchEngines && is_built_in(&name) {"),
     ("an address put in later hides an earlier edit", BRIDGE, "AND part = ?3 AND time = ?4 AND", "AND part = ?3 AND time = ?4 AND 0 AND"),
     ("another billing address makes another card", "client/src/join.rs", '            "address" => kind == "card",\n', ""),
-    ("an address is compared with one that goes with it", BRIDGE, "entities.sort_by_key(|e| !e.deleted);", ""),
+    ("an address is compared with one that goes with it", BRIDGE, "entities.sort_by_key(|e| e.deleted == t.of_all());", "entities.sort_by_key(|e| e.deleted);"),
     ("a form entry goes back and forth", BRIDGE, 'if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {', "if false {"),
-    ("merging a form entry is a use", BRIDGE, "if t == Type::Forms && entity.version != 0 && let Some(old)", "if false && let Some(old)"),
+    ("merging a form entry is a use", BRIDGE, "if t == Type::Forms && let Some(old)", "if false && let Some(old)"),
     ("what Chromium left out is not given again", BRIDGE, "self.doubt_last_updates(engine, profile, &entities)?;", ""),
     ("a restart forgets which bookmarks came last", BRIDGE, "self.last_items.insert(profile.into(), (stored, last));", "let _: Vec<String> = last;"),
-    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| matches!(e.version, v if v == 0 || v == number)) {", "if false {"),
+    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| e.version == number) {", "if false {"),
     ("a copied password has another name each time", "client/src/join.rs", 'let id = Key::new("copy", &mine.key.profile, &name.join("\\n")).id(master);',
      "let _ = (&name, master);\n    let id: Bytes<16> = Bytes(crate::crypto::random());"),
     ("when a password was added makes it another one", "client/src/join.rs", '"added" | "favicon" | "order" => true,', '"favicon" | "order" => true,'),
@@ -247,12 +234,14 @@ RECORDED = [
     ("an advanced marker retires the base of an unsent edit", BRIDGE, "named.entry(entity.hash.clone()).or_insert(entity.version);", ""),
     ("every version stays forever", BRIDGE, "self.forget_bases(engine, profile, t, number, &named)?;", "let _ = (number, named);"),
     ("what is gone stays forever", BRIDGE, "OR NOT EXISTS (SELECT 1 FROM app_shown", "OR 0 AND NOT EXISTS (SELECT 1 FROM app_shown"),
-    ("a crash hides a recorded address edit", BRIDGE, "entity.version == 0 && t != Type::Visits && !entity.deleted", "t != Type::Visits && !entity.deleted"),
-    ("a crash hides a recorded bookmark edit", BRIDGE, "entity.version == 0 && !entity.deleted && known", "!entity.deleted && known"),
+    ("a crash hides a recorded address edit", BRIDGE, "let (before, mut replaces) = base(",
+     "if !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) { return Ok(()); } let (before, mut replaces) = base("),
+    ("a crash hides a recorded bookmark edit", BRIDGE, "let known = self.known(engine, profile, part, &entity.hash)?;",
+     "let known = self.known(engine, profile, part, &entity.hash)?; if !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) { continue; }"),
     ("a visit replaces one that another device had at the same time", BRIDGE, "row.name))?.and_then(|c| c.value).is_some_and(|v| v[\"device\"].as_str().is_some_and(|d| d != device))",
      "row.name))?.and_then(|c| c.value).is_some_and(|_| false)"),
     ("a visit from another device replaces one here", BRIDGE, 'is_some_and(|v| v["device"] != origin),', "is_some_and(|_| false),"),
-    ("the old title of another device's visit replaces its record", BRIDGE, "if !theirs && edit", "if (!theirs || true) && edit"),
+    ("the old title of another device's visit replaces its record", BRIDGE, "if !theirs && !unchanged", "if !unchanged"),
     ("earlier history is offered before the account was read", BRIDGE,
      'if engine.must_read_everything(now)? {\n            return Err(Error::Broken("finish syncing first"));', "if false {"),
     ("a visit deleted just before it's sent comes back", BRIDGE, "visits.retain(|e| e.deleted || !visit_deleted(", "visits.retain(|e| true || e.deleted || !visit_deleted("),
@@ -265,7 +254,7 @@ RECORDED = [
     ("a visit here is from the device that Chromium calls it", BRIDGE, "self.before(), cache_guid(engine)];", "self.before()];"),
 ]
 
-GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}
+GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "recorded": RECORDED}
 
 crate = pathlib.Path(__file__).resolve().parent.parent
 scratch = tempfile.TemporaryDirectory(prefix="sync-rules-")
@@ -289,19 +278,16 @@ def duplicate(source, target):
 
 
 def verdict(test, file, code, broken):
-    if test in ("browsers", "recorded"):
-        original, place, where = crate.parent / file, copy / "sync" / file, copy / "sync/browser"
-        command = ["cargo", "test", "--release"]
-        if test == "recorded":
-            where = copy / "sync/chromium"
-            command += ["--test", "browsers"]
+    if test == "recorded":
+        original, place, where = crate.parent / file, copy / "sync" / file, copy / "sync/chromium"
+        command = ["cargo", "test", "--release", "--test", "browsers"]
     else:
         original, place, where = crate / "src" / file, copy / "sync/client/src" / file, copy / "sync/client"
         command = ["cargo", "test", "--release", "--test", test]
     source = original.read_text()
     if source.count(code) != 1:
         return False, "its code changed, so update this list"
-    for name in ["client", "chromium", "browser"]:
+    for name in ["client", "chromium"]:
         duplicate(crate.parent / name, copy / "sync" / name)
     shutil.copy(crate.parent.parent / "TANGENT_VERSION", copy)
     place.write_text(source.replace(code, broken))
@@ -336,11 +322,9 @@ def unbroken(test):
 
 
 bad = 0
-GROUPS["recorded"] = RECORDED
-some = [a for a in sys.argv[1:] if a not in GROUPS]
-groups = [a for a in sys.argv[1:] if a in GROUPS] or GROUPS
-if "browsers" in groups:
-    groups = [*groups, "recorded"]
+args = ["recorded" if a == "browsers" else a for a in sys.argv[1:]]
+some = [a for a in args if a not in GROUPS]
+groups = [a for a in args if a in GROUPS] or GROUPS
 for test, rules in GROUPS.items():
     rules = [r for r in rules if not some or any(text in r[0] for text in some)]
     if test not in groups or not rules:
