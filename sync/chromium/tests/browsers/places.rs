@@ -1382,3 +1382,42 @@ fn removing_a_link_before_its_space_is_an_individual_deletion() {
         assert!(two.browsers[0].engine.as_ref().unwrap().get(&key).unwrap().unwrap().deleted, "erase {erase}");
     }
 }
+
+fn no_bookmark_base(copy: bool, rename: bool) {
+    let mut two = Two::with_work();
+    let t = Type::Bookmarks;
+    let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let id = office_link(&two.browsers[0], &work);
+    let key = account_link(&two.browsers[0], &work, &id);
+    let target = if copy { &home } else { &work };
+    two.act(0, |b| {
+        let engine = b.engine.as_ref().unwrap();
+        assert!(engine.lost_edits().unwrap().is_empty());
+        assert!(engine.db().execute("DELETE FROM app_bases WHERE profile=? AND part='item' AND local=?", [&work, &t.hash(&id)]).unwrap() > 0);
+        if copy {
+            b.move_space(&office, &home);
+            // Chromium assigned a different position to the same link.
+            b.profiles.get_mut(&home).unwrap().change(&id, |mut m| {
+                m.set(16, write_position(from_order("fe", &id)));
+                m
+            });
+        }
+        if rename { rename_link(b, target, &id, "recover me"); }
+    });
+    assert_eq!(two.browsers[0].profiles[target].parts[&t].entries[&t.hash(&id)].version == -1, copy);
+    two.round(0, Type::Spaces);
+    for _ in 0..3 { two.round_of(0, target, t); }
+    let b = &two.browsers[0];
+    assert_eq!(account_title(b, &key), "in the office");
+    let lost = b.engine.as_ref().unwrap().lost_edits().unwrap();
+    assert_eq!(lost.len(), usize::from(rename), "{lost:?}");
+    if rename { assert_eq!(lost[0].value.as_ref().unwrap()["title"], "recover me"); }
+}
+
+#[test]
+fn missing_tracker_base_keeps_the_unsent_title() { no_bookmark_base(false, true); }
+#[test]
+fn missing_copy_base_keeps_the_unsent_title() { no_bookmark_base(true, true); }
+#[test]
+fn missing_copy_base_does_not_report_a_new_position() { no_bookmark_base(true, false); }
