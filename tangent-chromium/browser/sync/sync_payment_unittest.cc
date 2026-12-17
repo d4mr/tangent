@@ -1084,20 +1084,17 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
   auto sequence = Entry().sequence_number();
 
-  // A second browser has the card before the address exists in the
-  // account. Keep that payment connection open throughout the upload.
+  // Observe both uploads in the receiving account before starting its
+  // payment processor. Otherwise an in-flight network notification can
+  // wake the processor instead of the address worker.
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
-  WebStore other(tasks, Path("Other Web Data"));
-  Stream second(tasks), peer_addresses(tasks);
-  second.Start(other, peer.get(), type);
-  second.Wait();
-  ASSERT_TRUE(second.trace);
-  auto remote = other.Read(type);
-  ASSERT_EQ(remote->cards.size(), 1u);
-  EXPECT_EQ(remote->cards.front()->guid(), card_name);
-  EXPECT_TRUE(remote->cards.front()->billing_address_id().empty());
+  ASSERT_TRUE(sync_test_record(peer.get(), false, "card", card_name.c_str(),
+                               R"({"number":"4111111111111111"})"));
+  EXPECT_FALSE(sync_test_record(peer.get(), false, "card", card_name.c_str(),
+                                link.c_str()));
+  ASSERT_EQ(sync_test_count(peer.get(), "address"), 0u);
 
   auto address = Address();
   address.set_guid(kAddressGuid);
@@ -1118,9 +1115,17 @@ TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
   sync_test_flush(peer.get());
   ASSERT_TRUE(sync_test_record(peer.get(), false, "card", card_name.c_str(),
                                link.c_str()));
-  tasks.RunUntilIdle();
-  remote = other.Read(type);
+  ASSERT_EQ(sync_test_count(peer.get(), "address"), 1u);
+
+  WebStore other(tasks, Path("Other Web Data"));
+  Stream second(tasks), peer_addresses(tasks);
+  second.Start(other, peer.get(), type);
+  second.Wait();
+  ASSERT_TRUE(second.trace);
+  auto remote = other.Read(type);
+  ASSERT_TRUE(remote->addresses.empty());
   ASSERT_EQ(remote->cards.size(), 1u);
+  EXPECT_EQ(remote->cards.front()->guid(), card_name);
   EXPECT_TRUE(remote->cards.front()->billing_address_id().empty());
 
   // The account has linked the card, but only the address worker can
