@@ -202,7 +202,7 @@ fn every_moment_can_be_brought_back() {
 fn new() -> ([Engine; 2], Net) {
     let (session, net) = (session(1), Net::new(1, 0));
     net.0.borrow_mut().faults = false;
-    let kinds = || KINDS.into_iter().chain(["address", "card", "search"]).map(String::from).collect();
+    let kinds = || KINDS.into_iter().chain(["address", "card", "iban", "search"]).map(String::from).collect();
     let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), Choice { kinds: kinds(), ..Default::default() }).unwrap();
     ([open(), open()], net)
 }
@@ -376,25 +376,50 @@ fn deleting_a_profile_asks_nothing_more() {
     assert_eq!(a.waiting().unwrap(), 0);
 }
 
-/// One Mac still has a deleted link when it joins again. The other restores the link at the same time.
+/// A joining Mac still has X. The other Mac restored it or made the same thing again as Y.
 #[test]
-fn a_restored_bookmark_is_still_the_one_on_the_joining_mac() {
-    let ([mut a, mut b], net) = two();
-    let now = net.0.borrow().now;
-    let key = Key::new("item", "", "link");
-    let link = json!({"type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":"first", "order":"4"});
-    a.edit(key.clone(), link.clone(), now).unwrap();
-    a.delete(key.clone(), now + 1).unwrap();
-    sync(&mut a, &net);
-    sync(&mut b, &net);
-    b.join(vec![(key.clone(), link.clone(), now)], now + 2).unwrap();
-    a.edit(key.clone(), link.clone(), now + 2).unwrap();
-    sync(&mut a, &net);
-    sync(&mut b, &net);
-    sync(&mut a, &net);
-    for mac in [a, b] {
-        assert_eq!(mac.list("item", "").unwrap().len(), 1);
-        assert_eq!(mac.get(&key).unwrap().unwrap().value.as_ref(), Some(&link));
+fn joining_finds_a_replacement_or_keeps_the_id_that_restore_uses() {
+    for (kind, profile, value) in [
+        ("item", "", json!({"type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":"first", "order":"4"})),
+        ("card", "first", json!({"number":"4242424242424242"})),
+        ("iban", "first", json!({"iban":"DE1234"})),
+        ("search", "first", json!({"keyword":"look", "url":"https://a.example/?q={searchTerms}"})),
+    ] {
+        for (restore, visible) in [(false, true), (false, false), (true, true), (true, false)] {
+            let ([mut a, mut b], net) = two();
+            let now = net.0.borrow().now;
+            let x = Key::new(kind, profile, "x");
+            let y = Key::new(kind, profile, "y");
+            a.edit(x.clone(), value.clone(), now).unwrap();
+            a.delete(x.clone(), now + 1).unwrap();
+            sync(&mut a, &net);
+            sync(&mut b, &net);
+            let change = |a: &mut Engine| {
+                if restore {
+                    a.put_back(vec![(x.clone(), Some(value.clone()))], now + 2).unwrap();
+                } else {
+                    a.edit(y.clone(), value.clone(), now + 2).unwrap();
+                }
+                sync(a, &net);
+            };
+            if visible {
+                change(&mut a);
+                sync(&mut b, &net);
+            }
+            b.join(vec![(x.clone(), value.clone(), now)], now + 3).unwrap();
+            if !visible {
+                change(&mut a);
+            }
+            sync(&mut b, &net);
+            sync(&mut a, &net);
+            // Y created after B joined is independent of X. Matching happens only at join.
+            let expected = if restore { vec!["x"] } else if visible { vec!["y"] } else { vec!["x", "y"] };
+            for mac in [a, b] {
+                let mut names: Vec<_> = mac.list(kind, profile).unwrap().into_iter().map(|c| c.key.name).collect();
+                names.sort();
+                assert_eq!(names, expected, "{kind} restore={restore} visible={visible}");
+            }
+        }
     }
 }
 
