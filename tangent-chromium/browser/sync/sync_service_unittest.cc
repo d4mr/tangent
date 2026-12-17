@@ -16,6 +16,7 @@
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/common/chrome_constants.h"
+#include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
