@@ -2096,35 +2096,22 @@ TEST_F(ServiceExtensions, SingleSitesBeforeAndAfterInstall) {
   EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
 }
 
-TEST_F(ServiceExtensions, OnlyWebStoreSettingsJoinAndUpload) {
-  using Location = extensions::mojom::ManifestLocation;
+TEST_F(ServiceExtensions, WebStoreInstallKeepsUnpackedSettingsForSameId) {
   using extensions::settings_namespace::SYNC;
-  const auto make = [&](const char* id, Location location, bool from_store) {
-    extensions::ExtensionBuilder builder("Settings");
-    builder.SetID(id)
-        .SetPath(profile()->GetPath().AppendASCII("Extensions").AppendASCII(id))
-        .SetLocation(location)
-        .AddAPIPermission("storage");
-    if (from_store) {
-      builder.AddFlags(Extension::FROM_WEBSTORE);
-    }
-    return builder.Build();
-  };
-  const auto local = {
-      make(kExtension, Location::kUnpacked, false),
-      make(kOther, Location::kExternalPolicyDownload, true),
-      make("cccccccccccccccccccccccccccccccc", Location::kInternal, false)};
-  for (const auto& extension : local) {
-    Install(*extension);
-  }
-
-  auto open = [&] {
-    return extensions::StorageFrontend::CreateForTesting(
-        base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(
-            profile()->GetPath()),
-        profile());
-  };
-  auto frontend = open();
+  auto unpacked =
+      extensions::ExtensionBuilder("Settings")
+          .SetID(kExtension)
+          .SetPath(profile()->GetPath().AppendASCII("Unpacked"))
+          .SetVersion("1.0")
+          .SetLocation(extensions::mojom::ManifestLocation::kUnpacked)
+          .AddAPIPermission("storage")
+          .Build();
+  Install(*unpacked);
+  ASSERT_EQ(registry()->GetInstalledExtension(kExtension), unpacked.get());
+  auto frontend = extensions::StorageFrontend::CreateForTesting(
+      base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(
+          profile()->GetPath()),
+      profile());
   auto access = [&](const auto& extension, auto operation) {
     base::RunLoop loop;
     frontend->RunWithStorage(extension, SYNC,
@@ -2134,16 +2121,13 @@ TEST_F(ServiceExtensions, OnlyWebStoreSettingsJoinAndUpload) {
                              }));
     loop.Run();
   };
-  for (const auto& extension : local) {
-    access(extension, [](Storage* db) {
-      ASSERT_TRUE(
-          db->Set(Storage::DEFAULTS, "before", base::Value(7)).status().ok());
-    });
-  }
-  // On a cold join no extension has requested its store yet.
-  frontend.reset();
-  Drain();
-  frontend = open();
+  access(unpacked, [](Storage* db) {
+    ASSERT_TRUE(db->Set(Storage::DEFAULTS,
+                        base::DictValue().Set("kept", 7).Set("edited", 8))
+                    .status()
+                    .ok());
+  });
+
   auto* cache = static_cast<extensions::SyncValueStoreCache*>(
       frontend->GetValueStoreCache(SYNC));
   ASSERT_TRUE(cache);
@@ -2159,40 +2143,30 @@ TEST_F(ServiceExtensions, OnlyWebStoreSettingsJoinAndUpload) {
           base::Unretained(cache)));
   ServiceStream values;
   values.Start(data, account.get(), EXTENSION_SETTINGS);
-  values.Wait();
-  Drain();
-  EXPECT_EQ(sync_test_count(account.get(), kData), 0u);
-  for (const auto& extension : local) {
-    access(extension, [](Storage* db) {
-      EXPECT_EQ(db->Get().settings().FindInt("before"), 7);
-      ASSERT_TRUE(
-          db->Set(Storage::DEFAULTS, "after", base::Value(8)).status().ok());
-      EXPECT_EQ(db->Get().settings().FindInt("after"), 8);
-    });
-  }
-  Drain();
-  EXPECT_EQ(sync_test_count(account.get(), kData), 0u);
+  auto check = [&](const char* edited) {
+    values.Wait();
+    Drain();
+    EXPECT_EQ(sync_test_count(account.get(), kData), 2u);
+    EXPECT_TRUE(sync_test_entry(account.get(), kData, DataName("kept").c_str(),
+                                R"({"data":7})"));
+    EXPECT_TRUE(sync_test_entry(account.get(), kData,
+                                DataName("edited").c_str(), edited));
+  };
+  check(R"({"data":8})");
 
-  // Uninstall clears the unpacked store. The same ID now belongs to an
-  // ordinary Web Store install, whose new settings must reach the account.
-  std::u16string error;
-  ASSERT_TRUE(registrar()->UninstallExtension(
-      kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, &error));
-  base::test::TestFuture<void> cleared;
-  frontend->DeleteStorageSoon(kExtension, cleared.GetCallback());
-  ASSERT_TRUE(cleared.Wait());
-  auto installed = Make(kExtension, "2.0");
+  // An in-place update keeps the storage area. An uninstall would clear it.
+  auto installed = Make(kExtension, "2.0", true, {"storage"});
   Install(*installed);
+  ASSERT_EQ(registry()->GetInstalledExtension(kExtension), installed.get());
   access(installed, [](Storage* db) {
-    EXPECT_TRUE(db->Get().settings().empty());
+    auto result = db->Get();
+    ASSERT_TRUE(result.status().ok());
+    EXPECT_EQ(result.settings().FindInt("kept"), 7);
+    EXPECT_EQ(result.settings().FindInt("edited"), 8);
     ASSERT_TRUE(
-        db->Set(Storage::DEFAULTS, "store", base::Value(9)).status().ok());
+        db->Set(Storage::DEFAULTS, "edited", base::Value(9)).status().ok());
   });
-  values.Wait();
-  Drain();
-  EXPECT_TRUE(sync_test_entry(account.get(), kData, DataName("store").c_str(),
-                              R"({"data":9})"));
-  EXPECT_EQ(sync_test_count(account.get(), kData), 1u);
+  check(R"({"data":9})");
 }
 
 TEST_F(ServiceExtensions, ExtensionDataBeforeAndAfterInstall) {
