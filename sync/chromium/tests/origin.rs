@@ -123,7 +123,6 @@ fn a_clear_during_listing_keeps_the_revisit_and_the_other_url() {
 }
 
 #[test]
-#[ignore = "URL cutoff uses the corrected clock while visits use local time"]
 fn a_fast_clock_does_not_bring_back_a_cleared_page() {
     let mut s = Store::new();
     s.sync(START, START + HOUR);
@@ -154,7 +153,6 @@ fn a_fast_clock_does_not_bring_back_a_cleared_page() {
 }
 
 #[test]
-#[ignore = "a slow clock makes a later local revisit look older than its deletion"]
 fn a_slow_clock_does_not_erase_a_revisit() {
     let mut s = Store::new();
     s.sync(START, START - HOUR);

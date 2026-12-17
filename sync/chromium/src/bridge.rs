@@ -190,6 +190,10 @@ impl Bridge {
              CREATE INDEX IF NOT EXISTS app_again ON app_shown(profile, part) WHERE digest IS NULL;
              -- Items that got another ID when they were joined. Moving a space copies them to another profile with the ID they have here.
              CREATE TABLE IF NOT EXISTS app_renamed(local TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+             -- A URL removal and this device's visits share a wall clock.
+             CREATE TABLE IF NOT EXISTS app_visit_cutoffs(
+               profile TEXT, shared TEXT, device TEXT, name TEXT, cutoff INTEGER NOT NULL, time INTEGER NOT NULL,
+               PRIMARY KEY(profile, shared, device, name)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS app_joined(profile TEXT, part TEXT, number INTEGER, PRIMARY KEY(profile, part)) WITHOUT ROWID;
              -- The last number each type was told. If the browser has a higher one, this database isn't the one that gave it.
              CREATE TABLE IF NOT EXISTS app_told(profile TEXT, part TEXT, number INTEGER NOT NULL, PRIMARY KEY(profile, part)) WITHOUT ROWID;
@@ -559,6 +563,8 @@ impl Bridge {
             Type::Bookmarks => self.commit_items(engine, profile, shared, entities, number, now)?,
             Type::VisitDeletions => {
                 let mut deletions = Vec::new();
+                let oldest = engine.corrected(now)? - i64::from(tangent_sync::record::days(t.part())) * 86_400_000;
+                engine.db().execute("DELETE FROM app_visit_cutoffs WHERE time <= ?", [oldest])?;
                 // The browser forgets one when it's stored here. That doesn't take it back.
                 for entity in entities.iter().filter(|e| !e.deleted) {
                     let value = types::read(t, &entity.contents);
@@ -568,7 +574,13 @@ impl Bridge {
                         let at = entity.time.min(now);
                         engine.edit(key.clone(), value, at)?;
                         if let Some(deletion) = engine.get(&key)? {
-                            deletions.push((deletion, at));
+                            let mut local = deletion.clone();
+                            if local.value.as_ref().is_some_and(|v| v["from"].is_null()) {
+                                local.time = entity.time;
+                                engine.db().execute("INSERT OR REPLACE INTO app_visit_cutoffs VALUES (?, ?, ?, ?, ?, ?)",
+                                    params![profile, shared, self.device, name, local.time, deletion.time])?;
+                            }
+                            deletions.push((deletion, local, at));
                         }
                     }
                     // If history is older after a crash, it gets its own deletion back.
@@ -577,7 +589,10 @@ impl Bridge {
                 // Open each visit once for the whole selection. The page may have been opened again since its deletion.
                 if !deletions.is_empty() {
                     for visit in engine.list(Type::Visits.part(), shared)? {
-                        if let Some((_, at)) = deletions.iter().find(|(d, _)| visit_deleted(&visit, std::slice::from_ref(d))) {
+                        let own = visit.value.as_ref().is_some_and(|v| v["device"] == self.device);
+                        if let Some((_, _, at)) = deletions.iter().find(|(remote, local, _)| {
+                            visit_deleted(&visit, std::slice::from_ref(if own { local } else { remote }))
+                        }) {
                             engine.delete(visit.key, *at)?;
                         }
                     }
@@ -585,7 +600,7 @@ impl Bridge {
                 Vec::new()
             }
             Type::Visits => {
-                for entity in self.without_deleted(engine, shared, entities)? {
+                for entity in self.without_deleted(engine, profile, shared, entities)? {
                     self.commit_one(engine, profile, shared, t, entity, number, now)?;
                 }
                 Vec::new()
@@ -674,8 +689,7 @@ impl Bridge {
             return self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, None);
         }
         // Only history that was uploaded later can be from another device.
-        let here = ["".into(), self.before(), cache_guid(engine)];
-        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !here.iter().any(|h| h == d)).unwrap_or(&self.device);
+        let device = if t == Type::Visits { self.visit_device(engine, &entity.contents) } else { &self.device };
         let Some(called) = types::name(t, &entity.contents, device) else { return Ok(()) };
         // Two devices can each have a visit at the same microsecond, which is all that Chromium tells them apart by.
         if let Some(row) = known.as_ref().filter(|_| t == Type::Visits)
@@ -1035,7 +1049,9 @@ impl Bridge {
             todo.insert(known.name, contents);
         }
         todo.extend(arrived.iter().map(|c| (t.name(&c.key), Some(c.clone()))));
-        let deletions = if t == Type::Visits && !todo.is_empty() { engine.list(Type::VisitDeletions.part(), shared)? } else { Vec::new() };
+        let (account, local) = if t == Type::Visits && !todo.is_empty() {
+            self.visit_deletions(engine, profile, shared)?
+        } else { Default::default() };
 
         let listed = t == Type::Visits && self.join_number(engine, profile, HISTORY)? == Some(LISTED);
 
@@ -1047,7 +1063,9 @@ impl Bridge {
                 continue; // the older setting has not been replaced yet
             }
             let time = contents.as_ref().map_or(0, |c| c.time);
-            let value = contents.as_ref().filter(|c| t != Type::Visits || !visit_deleted(c, &deletions)).and_then(|c| Some(t.wrap(c.value.clone()?, &c.key)));
+            let value = contents.as_ref().filter(|c| {
+                t != Type::Visits || !visit_deleted(c, if c.value.as_ref().is_some_and(|v| v["device"] == self.device) { &local } else { &account })
+            }).and_then(|c| Some(t.wrap(c.value.clone()?, &c.key)));
             let Some(mut value) = value else {
                 if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {
                     // `visits-deleted` removes visits. Chromium ends if it's told to delete one.
@@ -1163,7 +1181,7 @@ impl Bridge {
         arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let recent = visits.into_iter().filter(|m| m.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000));
         let entities = recent.map(|contents| Entity { hash: t.hash(&types::tag(t, "", &contents)), contents, ..Entity::default() }).collect();
-        let entities = self.without_deleted(engine, &shared, entities)?;
+        let entities = self.without_deleted(engine, profile, &shared, entities)?;
         engine.together(|engine| entities.into_iter().try_for_each(|e| self.commit_one(engine, profile, &shared, t, e, 0, now)))?;
         if last { self.history(engine, profile, LISTED)?; }
         Ok(())
@@ -1174,12 +1192,37 @@ impl Bridge {
         types::id_from(&[&self.device, "before"])
     }
 
+    fn visit_device<'a>(&'a self, engine: &Engine, contents: &'a Message) -> &'a str {
+        let here = ["".into(), self.before(), cache_guid(engine)];
+        contents.text(2).filter(|d| !here.iter().any(|h| h == d)).unwrap_or(&self.device)
+    }
+
+    // Only this device can use History's original cutoff, and only for
+    // visits made on that clock. Peers see the unchanged account directive.
+    fn visit_deletions(&self, engine: &Engine, profile: &str, shared: &str) -> Result<(Vec<Contents>, Vec<Contents>), Error> {
+        let account = engine.list(Type::VisitDeletions.part(), shared)?;
+        let mut local = account.clone();
+        let mut find = engine.db().prepare_cached(
+            "SELECT cutoff FROM app_visit_cutoffs WHERE profile = ? AND shared = ? AND device = ? AND name = ? AND time = ?"
+        )?;
+        for deletion in &mut local {
+            let args = params![profile, shared, self.device, deletion.key.name, deletion.time];
+            if let Some(cutoff) = find.query_row(args, |r| r.get(0)).optional()? {
+                deletion.time = cutoff;
+            }
+        }
+        Ok((account, local))
+    }
+
     /// Visits can be read in the browser just before someone deletes them. Those aren't sent any more.
-    fn without_deleted(&self, engine: &Engine, shared: &str, mut visits: Vec<Entity>) -> Result<Vec<Entity>, Error> {
-        let deletions = engine.list(Type::VisitDeletions.part(), shared)?;
-        if !deletions.is_empty() {
+    fn without_deleted(&self, engine: &Engine, profile: &str, shared: &str, mut visits: Vec<Entity>) -> Result<Vec<Entity>, Error> {
+        let (account, local) = self.visit_deletions(engine, profile, shared)?;
+        if !account.is_empty() {
             let key = Key::new(Type::Visits.part(), shared, "");
-            visits.retain(|e| e.deleted || !visit_deleted(&Contents::new(key.clone(), e.time, types::read(Type::Visits, &e.contents)), &deletions));
+            visits.retain(|e| e.deleted || !visit_deleted(
+                &Contents::new(key.clone(), e.time, types::read(Type::Visits, &e.contents)),
+                if self.visit_device(engine, &e.contents) == self.device { &local } else { &account },
+            ));
         }
         Ok(visits)
     }
@@ -1760,7 +1803,7 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
     Ok(())
 }
 
-pub const PROFILE_TABLES: [&str; 8] = ["app_retirement", "app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
+pub const PROFILE_TABLES: [&str; 9] = ["app_visit_cutoffs", "app_retirement", "app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
     for table in PROFILE_TABLES {
