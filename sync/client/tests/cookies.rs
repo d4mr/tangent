@@ -804,6 +804,21 @@ fn refusing_copied_credentials_is_local_and_visible() {
     a.sync(&net, &|| now).unwrap();
     assert!(Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
 
+    // Excluding it, or turning cookies off, and then sharing it again is the way back.
+    for off in [false, true] {
+        let mut without = choice();
+        if off {
+            without.kinds.clear();
+        } else {
+            without.without_sites.insert("*".into(), [SITE.to_owned()].into());
+        }
+        event(&mut b, Cause::Explicit, &all[0], now);
+        b.db().execute("UPDATE cookie_observations SET paused = 1", []).unwrap();
+        assert!(!Jar::paused(&b).unwrap().is_empty());
+        b.choose(without).unwrap();
+        b.choose(choice()).unwrap();
+        assert!(Jar::paused(&b).unwrap().is_empty());
+    }
 }
 
 #[test]
