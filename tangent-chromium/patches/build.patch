@@ -71,12 +71,19 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,124 @@ if (is_android) {
+@@ -1228,6 +1228,132 @@ if (is_android) {
    }
  }
  
 +if (!is_android) {
 +  if (is_mac) {
++    action("payment_mutation") {
++      testonly = true
++      script = "//tangent/browser/sync/payment_mutation.py"
++      inputs = [ "//tangent/browser/sync/payment_recorder.cc", "//tangent/browser/sync/sync_connection.cc" ]
++      outputs = [ "$target_gen_dir/payment_mutant.cc", "$target_gen_dir/connection_mutant.cc" ]
++      args = rebase_path(inputs + outputs, root_build_dir)
++    }
 +    action("sync_test_support") {
 +      testonly = true
 +      script = "//tangent/browser/sync/build_test_support.py"
@@ -116,13 +123,13 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_autofill_unittest.cc",
 +        "//tangent/browser/sync/web_data_test_support.cc",
 +        "//tangent/browser/sync/web_data_test_support.h",
-+        "//tangent/browser/sync/payment_recorder.cc",
++        "$target_gen_dir/payment_mutant.cc",
 +        "//tangent/browser/sync/payment_recorder.h",
 +        "//tangent/browser/sync/sync_payment_unittest.cc",
 +        "//tangent/browser/sync/sync_test_support.cc",
 +        "//tangent/browser/sync/sync_test_support.h",
 +        "//tangent/browser/sync/sync_channel.cc",
-+        "//tangent/browser/sync/sync_connection.cc",
++        "$target_gen_dir/connection_mutant.cc",
 +        "//tangent/browser/sync/sync_connection.h",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
 +        "//tangent/browser/sync/bookmark_conflict_unittest.cc",
@@ -130,6 +137,7 @@ index 6f6d03b..4001121 100644
 +      ]
 +      deps += [
 +        "//chrome/common:constants",
++        ":payment_mutation",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
 +        "//crypto",
