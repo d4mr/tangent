@@ -34,8 +34,12 @@ def fault(name):
     return f'std::env::var_os("TEST_SERVICE_{name}").is_some()'
 
 
-gate = 'Event::WorkFinished if !matches!(self.kind, Type::Payments | Type::Preferences | Type::Spaces) => Ok(false),'
-change("connection.rs", gate, gate.replace('if !', 'if (' + fault('WAKE') + ' && self.kind == Type::Preferences) || !'))
+gate = 'Event::WorkFinished if !matches!(self.kind, Type::Payments'
+change("connection.rs", gate, gate.replace('if !',
+    'if (' + fault('WAKE') + ' && self.kind == Type::Preferences) || '
+    '(std::env::var_os("BREAK_WAKE").is_some() && self.kind == Type::Payments) || !'))
+attach = 'self.set_other(engine, profile, t, &record, named)?;'
+change("bridge.rs", attach, 'if std::env::var_os("BREAK_LINK").is_none() { ' + attach + ' }')
 commit = 'pub fn commit(&mut self, engine: &mut Engine, profile: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {'
 change("bridge.rs", commit, commit + '''
         let entities = entities.into_iter().filter(|e|
