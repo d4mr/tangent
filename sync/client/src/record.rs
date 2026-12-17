@@ -66,6 +66,11 @@ pub(crate) fn id_text(id: Bytes<16>) -> String {
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
+/// Whether the value is one thing, so that an edit replaces all of it, even if it's a list or has fields itself (8.4).
+pub fn whole(kind: &str) -> bool {
+    matches!(kind, "setting" | "site-setting" | "tabs" | "word")
+}
+
 /// Was this visit removed by one of the `visits-deleted` records (8.3)?
 pub fn visit_deleted(visit: &Contents, deletions: &[Contents]) -> bool {
     let Some(value) = &visit.value else { return true };

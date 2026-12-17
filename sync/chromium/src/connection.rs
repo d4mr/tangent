@@ -85,10 +85,7 @@ impl Worker {
     }
 
     fn arrived(&self, engine: &Engine) -> Result<bool, Error> {
-        let Some(bridge) = &self.bridge else { return Ok(false) };
-        let Some(shared) = bridge.shared(engine, "profile", &self.profile)? else { return Ok(false) };
-        let of = if self.kind == Type::Bookmarks { "" } else { &shared };
-        engine.has_arrived_for(self.kind.kind(), of)
+        self.bridge.as_ref().map_or(Ok(false), |bridge| bridge.has_arrived(engine, &self.profile, self.kind))
     }
 
     fn event(&mut self, event: Event, engine: &Engine) {
@@ -153,7 +150,7 @@ impl Worker {
                     return Ok(());
                 }
                 let listing = kind == Type::Visits && bridge.wants_visits(engine, profile)?;
-                if listing || !bridge.joined(engine, profile, kind.kind())? {
+                if listing || !bridge.joined(engine, profile, kind.part())? {
                     if engine.must_read_everything(now)? {
                         self.owed = true;
                         self.send(Reply::Waiting, 0, vec![]);

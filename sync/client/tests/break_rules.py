@@ -186,7 +186,7 @@ RECORDED = [
     ("bookmarks join before the spaces", BRIDGE, 'return Err(Error::Broken("join the spaces first"));', "{}"),
     ("something too large holds up everything of its kind", BRIDGE, "if saved != Err(Error::TooLarge) {", "if true {"),
     ("something too large holds up joining", "client/src/engine.rs", "names[*i].1 = None;", "return Err(Error::TooLarge);"),
-    ("what's too large has its record as the next base", BRIDGE, "remember(engine.db(), profile, &key.kind, &entity.hash, number, before, time)?;", "let _ = (before, time);"),
+    ("what's too large has its record as the next base", BRIDGE, "remember(engine.db(), profile, t.part(), &entity.hash, number, before, time)?;", "let _ = (before, time);"),
     ("what's too large is dropped when another device changes it", "client/src/engine.rs",
      "tx.commit()?;\n            return Err(Error::TooLarge);", "return Err(Error::TooLarge);"),
     ("each browser keeps another one of two equal addresses", BRIDGE, "if t == Type::Addresses && let Some(twin)", "if false && let Some(twin)"),
@@ -215,6 +215,18 @@ RECORDED = [
     ("what is gone stays forever", BRIDGE, "OR NOT EXISTS (SELECT 1 FROM app_shown", "OR 0 AND NOT EXISTS (SELECT 1 FROM app_shown"),
     ("a crash hides a recorded address edit", BRIDGE, "entity.version == 0 && t != Type::Visits && !entity.deleted", "t != Type::Visits && !entity.deleted"),
     ("a crash hides a recorded bookmark edit", BRIDGE, "entity.version == 0 && !entity.deleted && known", "!entity.deleted && known"),
+    ("a visit replaces one that another device had at the same time", BRIDGE, "row.name))?.and_then(|c| c.value).is_some_and(|v| v[\"device\"].as_str().is_some_and(|d| d != device))",
+     "row.name))?.and_then(|c| c.value).is_some_and(|_| false)"),
+    ("a visit from another device replaces one here", BRIDGE, 'is_some_and(|v| v["device"] != origin),', "is_some_and(|_| false),"),
+    ("the old title of another device's visit replaces its record", BRIDGE, "if !theirs && edit", "if (!theirs || true) && edit"),
+    ("earlier history is offered before the account was read", BRIDGE,
+     'if engine.must_read_everything(now)? {\n            return Err(Error::Broken("finish syncing first"));', "if false {"),
+    ("a visit deleted just before it's sent comes back", BRIDGE, "visits.retain(|e| e.deleted || !visit_deleted(", "visits.retain(|e| true || e.deleted || !visit_deleted("),
+    ("deleting a page within some time deletes all its visits", "client/src/record.rs", "is_some_and(|(from, to)| (from..=to).contains(&at)),\n        }", "is_none_or(|(from, to)| v[\"url\"].is_string() || (from..=to).contains(&at)),\n        }"),
+    ("fields of the old value stay in a setting", "client/src/engine.rs", "Some(value) if whole => Change::Value(value),", "Some(value) if whole && false => Change::Value(value),"),
+    ("a setting goes into the file of protected ones too", "chromium/src/types.rs", "Type::ProtectedPreferences => own::is_protected(key),", "Type::ProtectedPreferences => true,"),
+    ("a protected setting goes into both files", "chromium/src/types.rs", "Type::Preferences => !own::is_protected(key),", "Type::Preferences => true,"),
+    ("what the version before couldn't use never arrives", BRIDGE, "engine.arrive_again(kind, &profile.name)?;", "let _ = (kind, &profile);"),
 ]
 
 GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}

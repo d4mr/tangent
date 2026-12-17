@@ -7,8 +7,10 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use tangent_sync::Key;
 use url::Url;
 
+use crate::own;
 use crate::proto::Message;
 
 /// What the browser stores together. The numbers are those of the fields in `sync_pb.EntitySpecifics`, or for a store with a bridge of our own
@@ -23,35 +25,85 @@ pub enum Type {
     ExtensionData = 96159,
     Visits = 963_985,
     VisitDeletions = 150_251,
+    /// Settings, zoom and permissions, as far as they're in the file `Preferences`.
+    Preferences = 1,
+    /// Those in `Secure Preferences`.
+    ProtectedPreferences = 2,
 }
 
 impl Type {
-    pub const ALL: [Type; 7] = [
+    pub const ALL: [Type; 9] = [
         Type::Bookmarks, Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Visits, Type::VisitDeletions,
+        Type::Preferences, Type::ProtectedPreferences,
     ];
 
     pub fn from_number(number: u32) -> Option<Type> {
         Type::ALL.into_iter().find(|t| *t as u32 == number)
     }
 
-    /// Our own bridges all use Chromium's type for preferences. The name there is the kind and name of the record, and the value is its JSON.
+    /// Whether the bridge for it is our own. Those all use Chromium's type for preferences, see own.rs.
+    pub fn own(self) -> bool {
+        matches!(self, Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences)
+    }
+
     pub fn field(self) -> u32 {
+        if self.own() { 37702 } else { self as u32 }
+    }
+
+    /// What it's called in our tables.
+    pub fn part(self) -> &'static str {
         match self {
-            Type::VisitDeletions => 37702,
-            _ => self as u32,
+            Type::Preferences => "preferences",
+            Type::ProtectedPreferences => "protected-preferences",
+            _ => self.kinds()[0],
         }
     }
 
-    pub fn kind(self) -> &'static str {
+    /// The records in it.
+    pub fn kinds(self) -> &'static [&'static str] {
         match self {
-            Type::Bookmarks => "item",
-            Type::Passwords => "password",
-            Type::Forms => "form",
-            Type::Addresses => "address",
-            Type::ExtensionData => "extension-data",
-            Type::Visits => "visit",
-            Type::VisitDeletions => "visits-deleted",
+            Type::Bookmarks => &["item"],
+            Type::Passwords => &["password"],
+            Type::Forms => &["form"],
+            Type::Addresses => &["address"],
+            Type::ExtensionData => &["extension-data"],
+            Type::Visits => &["visit"],
+            Type::VisitDeletions => &["visits-deleted"],
+            Type::Preferences => &["setting", "site-setting", "permission"],
+            Type::ProtectedPreferences => &["setting", "permission"],
         }
+    }
+
+    /// Whether a record of one of these kinds belongs in this store and not in another one.
+    pub fn holds(self, key: &Key) -> bool {
+        match self {
+            Type::Preferences => !own::is_protected(key),
+            Type::ProtectedPreferences => own::is_protected(key),
+            _ => true,
+        }
+    }
+
+    /// The record. In a store of our own, names start with the kind.
+    pub fn key(self, profile: &str, name: &str) -> Key {
+        match name.split_once('\n').filter(|_| self.own()) {
+            Some((kind, name)) => Key::new(kind, profile, name),
+            None => Key::new(self.kinds()[0], profile, name),
+        }
+    }
+
+    /// The opposite.
+    pub fn name(self, key: &Key) -> String {
+        if self.own() { format!("{}\n{}", key.kind, key.name) } else { key.name.clone() }
+    }
+
+    /// A record's value as fields.
+    pub fn wrap(self, value: Value, key: &Key) -> Value {
+        if self.own() { own::fields(&key.kind, value) } else { value }
+    }
+
+    /// The opposite.
+    pub fn unwrap(self, fields: Value, key: &Key) -> Value {
+        if self.own() { own::value(&key.kind, fields) } else { fields }
     }
 
     /// Chromium's `ClientTagHash`.
@@ -67,7 +119,7 @@ impl Type {
             Type::Passwords => &PASSWORDS,
             Type::Forms => &FORMS,
             Type::Addresses => &ADDRESSES,
-            Type::ExtensionData | Type::VisitDeletions => &NOTHING,
+            Type::ExtensionData | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => &NOTHING,
             Type::Visits => &VISITS,
         }
     }
@@ -127,6 +179,9 @@ const REST: &str = "x-chromium";
 
 /// A record's value for Chromium's fields. Those that aren't there are `null`, so that an edit removes them.
 pub fn read(t: Type, m: &Message) -> Value {
+    if t.own() {
+        return entry(m).map(|(name, value)| own::fields(t.key("", &name).kind.as_str(), value)).unwrap_or_default();
+    }
     let table = t.table();
     let mut value = Map::new();
     let mut rest = m.clone();
@@ -189,7 +244,7 @@ pub fn read(t: Type, m: &Message) -> Value {
             }
         }
         Type::Bookmarks | Type::Addresses => {}
-        Type::VisitDeletions => return m.text(2).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => unreachable!("read above"),
     }
     value.insert(REST.into(), Value::Null);
     if !rest.is_empty() {
@@ -282,21 +337,18 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             }
         }
         Type::Bookmarks => {}
-        Type::VisitDeletions => {
-            let (url, from, to) = (&value["url"], &value["from"], &value["to"]);
-            let url = if url.is_null() { None } else { Some(Url::parse(url.as_str()?).ok()?) };
-            let range = if from.is_null() && to.is_null() { None } else { Some((from.as_i64()?, to.as_i64()?)) };
-            let what = match (url, range) {
-                (Some(url), None) => json!({"url": url.as_str()}),
-                (None, Some((from, to))) => json!({"from": from, "to": to}),
-                (Some(url), Some((from, to))) => json!({"url": url.as_str(), "from": from, "to": to}),
-                (None, None) => return None,
-            };
-            m.set(1, tag(t, name, &m).as_str());
-            m.set(2, what.to_string().as_str());
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => {
+            let (name, value) = own::to_entry(name, &own::value(&t.key("", name).kind, value.clone()))?;
+            m.set(1, name.as_str());
+            m.set(2, value.to_string().as_str());
         }
     }
     Some(m)
+}
+
+/// The record's kind, name and value.
+fn entry(m: &Message) -> Option<(String, Value)> {
+    own::to_record(m.text(1)?, &serde_json::from_str(m.text(2)?).ok()?)
 }
 
 /// What a record says once everything is left out that changes by mere use. Two with the same core need no edit.
@@ -327,7 +379,7 @@ pub fn name(t: Type, m: &Message, device: &str) -> Option<String> {
         Type::ExtensionData => parts(&[1, 2]),
         // Always the same for one visit, because Chromium can report it several times.
         Type::Visits => Some(id_from(&["visit", device, &m.number(1)?.to_string()])),
-        Type::VisitDeletions => m.text(1)?.strip_prefix(t.kind())?.strip_prefix('\n').map(String::from),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => entry(m).map(|(name, _)| name).filter(|n| t.kinds().contains(&t.key("", n).kind.as_str())),
     }
 }
 
@@ -343,7 +395,7 @@ pub fn tag(t: Type, name: &str, m: &Message) -> String {
         Type::Forms => ["autofill_entry".into(), escape(part(0)), escape(part(1))].join("|"),
         Type::ExtensionData => format!("{}/{}", part(0), part(1)),
         Type::Visits => m.number(1).unwrap_or(0).to_string(),
-        Type::VisitDeletions => format!("{}\n{name}", t.kind()),
+        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences => own::entry_name(name).unwrap_or_default(),
         Type::Bookmarks | Type::Addresses => name.into(),
     }
 }
@@ -407,7 +459,7 @@ pub fn changed(before: &[u8], core: &Value, new: &Value) -> Value {
 /// Adds what's sent along with a change, but isn't one itself. `old` is the record.
 pub fn send_along(t: Type, old: Option<&Value>, new: &Value, edit: &mut Value) {
     let rest = |v: &Value| core(t, v).get(REST).cloned();
-    if edit.get(REST).is_none() && old.is_some_and(|old| rest(old) == rest(new)) {
+    if !t.own() && edit.get(REST).is_none() && old.is_some_and(|old| rest(old) == rest(new)) {
         edit[REST] = new[REST].clone();
     }
     if t == Type::Bookmarks && let Some(icon) = new.get("favicon") {
@@ -610,22 +662,5 @@ mod tests {
             assert_eq!(write(Type::ExtensionData, "ext\nkey", &value).unwrap().text(3), Some(data));
         }
         assert_eq!(name(Type::Forms, &message(&[(1, "a\nb"), (2, "c")]), ""), None);
-    }
-
-    #[test]
-    fn deleting_history() {
-        let t = Type::VisitDeletions;
-        for what in [json!({"url": "https://a.example/"}), json!({"from": 5000, "to": 9000}), json!({"url": "https://a.example/", "from": 5000, "to": 9000})] {
-            let mut value = what.clone();
-            value["time"] = json!(9500); // when the record was made, which the entry says itself
-            let m = write(t, "one", &value).unwrap();
-            assert_eq!((m.text(1), read(t, &m), name(t, &m, "")), (Some("visits-deleted\none"), what, Some("one".into())));
-        }
-        // Only a full range is one. A part of it must not become a deletion of something else.
-        for bad in [json!({"from": 5000}), json!({"url": "https://a.example/", "to": 9000}), json!({"url": 5, "from": 5000, "to": 9000}), json!({}), json!(5), json!({"url": "no"})] {
-            assert_eq!(write(t, "one", &bad), None);
-        }
-        assert_eq!(name(t, &message(&[(1, "setting\nzoom"), (2, "5")]), ""), None);
-        assert_eq!(read(t, &message(&[(1, "visits-deleted\none"), (2, "{")])), Value::Null);
     }
 }

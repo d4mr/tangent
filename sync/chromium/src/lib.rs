@@ -3,6 +3,7 @@
 pub mod bridge;
 pub mod connection;
 mod items;
+mod own;
 pub mod position;
 mod proto;
 pub mod settings;

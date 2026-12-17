@@ -34,12 +34,17 @@ const TABLE: &[(&str, &str, How)] = &[
     ("spellcheck.dictionaries", "spelling-languages", List),
 ];
 
-/// Another record says these: which search engine is the default depends on what it's called there.
-const ELSEWHERE: &[&str] = &["default_search_provider.guid"];
+/// Other records say these: which search engine is the default depends on what it's called there, and permissions have one for each site.
+const ELSEWHERE: &[&str] = &["default_search_provider.guid", "extensions.pinned_extensions", "zoom"];
+const PERMISSIONS: &[&str] = &["profile.content_settings.", "profile.default_content_setting_values."];
+
+fn is_elsewhere(pref: &str) -> bool {
+    ELSEWHERE.contains(&pref) || PERMISSIONS.iter().any(|p| pref.starts_with(p))
+}
 
 /// The setting's name and value. `None` if the preference can't be read: offer it as `null`.
 pub fn to_record(pref: &str, value: &Value) -> Option<(String, Value)> {
-    if ELSEWHERE.contains(&pref) || value.is_null() {
+    if is_elsewhere(pref) || value.is_null() {
         return None;
     }
     let Some((_, name, how)) = TABLE.iter().find(|(p, _, _)| *p == pref) else { return Some((format!("{OTHER}{pref}"), value.clone())) };
@@ -56,14 +61,20 @@ pub fn to_record(pref: &str, value: &Value) -> Option<(String, Value)> {
     Some((name.to_string(), value))
 }
 
+/// Chromium's name for a setting.
+pub fn pref(name: &str) -> Option<String> {
+    let named = |pref: &str| TABLE.iter().any(|(p, _, _)| *p == pref);
+    match name.strip_prefix(OTHER) {
+        Some(pref) => (!is_elsewhere(pref) && !named(pref)).then(|| pref.into()),
+        None => TABLE.iter().find(|(_, n, _)| *n == name).map(|(p, _, _)| p.to_string()),
+    }
+}
+
 /// The preference and its value. `now` is what it's set to here. Some values mean the same in a record, such as opening certain pages at
 /// startup, and then this browser's stays. `None` if this browser can't use it.
 pub fn to_pref(name: &str, value: &Value, now: Option<&Value>) -> Option<(String, Value)> {
-    if let Some(pref) = name.strip_prefix(OTHER) {
-        let named = ELSEWHERE.contains(&pref) || TABLE.iter().any(|(p, _, _)| *p == pref);
-        return (!named && !value.is_null()).then(|| (pref.into(), value.clone()));
-    }
-    let (pref, _, how) = TABLE.iter().find(|(_, n, _)| *n == name)?;
+    let pref = pref(name).filter(|_| !value.is_null())?;
+    let Some((_, _, how)) = TABLE.iter().find(|(_, n, _)| *n == name) else { return Some((pref, value.clone())) };
     let new = match how {
         Flag => json!(value.as_bool()?),
         Number(yes, no, _) => {
@@ -84,8 +95,8 @@ pub fn to_pref(name: &str, value: &Value, now: Option<&Value>) -> Option<(String
         }
         List => json!(texts(value)?),
     };
-    let same = now.filter(|now| to_record(pref, now).is_some_and(|(_, v)| v == *value));
-    Some((pref.to_string(), same.cloned().unwrap_or(new)))
+    let same = now.filter(|now| to_record(&pref, now).is_some_and(|(_, v)| v == *value)).cloned();
+    Some((pref, same.unwrap_or(new)))
 }
 
 fn texts(value: &Value) -> Option<Vec<&str>> {

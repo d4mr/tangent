@@ -164,7 +164,6 @@ impl Part {
 #[derive(Clone, Default)]
 struct Profile {
     parts: BTreeMap<Type, Part>,
-    settings: BTreeMap<String, Value>,
     engines: BTreeMap<String, Value>,
 }
 
@@ -426,7 +425,7 @@ struct Browser {
     running: BTreeSet<(String, Type)>,
     on: bool,
     joining: bool,
-    /// A version that only knows the setting `s0`.
+    /// A version that has fewer settings, and refuses some search engines.
     old: bool,
     /// The account's names of the profiles and spaces that the person deleted here.
     deleted: Vec<String>,
@@ -501,8 +500,14 @@ impl Browser {
             1 => { empty(&[Type::Passwords]); "passwords" }
             2 => { empty(&[Type::Forms, Type::Addresses]); profile.engines.clear(); "forms, addresses and search engines" }
             3 => { empty(&[Type::ExtensionData]); "extension data" }
-            4 => { profile.settings.clear(); "settings" }
-            5 => { profile.settings.values_mut().for_each(|v| *v = Value::Null); "what the settings say" }
+            4 => { empty(&[[Type::Preferences, Type::ProtectedPreferences][dice.roll(2)]]); "settings" }
+            5 => {
+                // Chromium resets a protected one that another program changed. What's known of it is then for nothing.
+                let part = profile.parts.entry(Type::ProtectedPreferences).or_default();
+                part.entries.pop_first();
+                part.number = None;
+                "a protected setting"
+            }
             6 => { self.spaces.clear(); "spaces" }
             _ => {
                 self.names.truncate(1);
@@ -570,30 +575,23 @@ impl Browser {
         for of in &all {
             let Browser { engine: Some(engine), bridge, profiles, stored, running, confirm, old, .. } = &mut *self else { unreachable!() };
             let profile = profiles.get_mut(of).unwrap();
-            let offered = |all: &BTreeMap<String, Value>| all.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
-            bridge.offer(engine, of, "setting", offered(&profile.settings), now)?;
-            bridge.offer(engine, of, "search", offered(&profile.engines), now)?;
+            let engines = profile.engines.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+            bridge.offer(engine, of, "search", engines, now)?;
             risk()?;
-            for part in ["setting", "search"] {
-                for given in bridge.take(engine, of, part)? {
-                    let all = if part == "setting" { &mut profile.settings } else { &mut profile.engines };
-                    if *old && part == "setting" && given.name != "s0" {
-                        bridge.passed(engine, of, part, &given)?;
-                        continue;
-                    }
-                    let local = given.local.unwrap_or(given.name.clone());
-                    match given.value {
-                        Some(Value::Object(mut v)) if part == "search" => { v.retain(|k, _| k == "keyword" || k == "url"); all.insert(local.clone(), Value::Object(v)) }
-                        Some(v) => all.insert(local.clone(), v),
-                        None => all.remove(&local),
-                    };
-                    if part == "search" {
-                        bridge.taken(engine, of, part, &given.name, &local, None)?;
-                    }
-                    confirm.push((of.clone(), part, given.name, local, given.time));
+            for given in bridge.take(engine, of, "search")? {
+                if *old && given.value.as_ref().is_some_and(|v| v["keyword"] == "w2") {
+                    bridge.passed(engine, of, "search", &given)?;
+                    continue;
                 }
+                let local = given.local.unwrap_or(given.name.clone());
+                match given.value {
+                    Some(Value::Object(mut v)) => { v.retain(|k, _| k == "keyword" || k == "url"); profile.engines.insert(local.clone(), Value::Object(v)) }
+                    _ => profile.engines.remove(&local),
+                };
+                bridge.taken(engine, of, "search", &given.name, &local, None)?;
+                confirm.push((of.clone(), "search", given.name, local, given.time));
             }
-            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "setting")?, BTreeSet::new(), false);
+            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "search")?, BTreeSet::new(), false);
             for t in Type::ALL {
                 let part = profile.parts.entry(t).or_default();
                 let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
@@ -619,7 +617,7 @@ impl Browser {
                     later.extend(done.later.iter().map(|hash| (t, hash.clone())));
                     part.confirm(t, changes, done);
                 }
-                joined &= bridge.joined(engine, of, t.kind())?;
+                joined &= bridge.joined(engine, of, t.part())?;
             }
             if !joined {
                 if !more {
@@ -653,7 +651,8 @@ impl Browser {
                     Type::Forms => Some(9),
                     Type::Addresses => Some(10),
                     Type::ExtensionData => Some(11),
-                    _ => None,
+                    Type::Preferences | Type::ProtectedPreferences => Some(15),
+                    Type::Visits | Type::VisitDeletions => None,
                 };
                 if crashes > 0.0 && !updates.entities.is_empty() && action.is_some() && window.chance(40.0) {
                     let mut n = 1_000_000 + window.roll(1_000_000_000) as u64;
@@ -906,12 +905,23 @@ impl Browser {
                 profile.parts.get_mut(&Type::VisitDeletions).unwrap().entries = all;
             }
             15 => {
-                let name = format!("s{}", if self.old { 0 } else { dice.roll(3) });
-                if dice.chance(20.0) {
-                    profile.settings.remove(&name);
-                    self.bridge.removed(self.engine.as_mut().unwrap(), &of, "setting", &name, now).unwrap();
+                let state = json!({"state": (["allow", "ask", "block"][dice.roll(3)])});
+                let (t, name, value) = match if self.old { 0 } else { dice.roll(7) } {
+                    0 | 1 => (Type::Preferences, "setting\ns0", json!(n)),
+                    2 => (Type::Preferences, "setting\ns1", json!({text: {"a": n}})), // all of it is replaced
+                    3 => (Type::Preferences, "site-setting\nzoom\na.example", json!(25 + *n % 475)),
+                    4 => (Type::Preferences, "permission\ngeolocation\nhttps://a.example:443\n*", state),
+                    5 => (Type::ProtectedPreferences, "setting\nhomepage", json!(format!("https://a.example/{n}"))),
+                    _ => (Type::ProtectedPreferences, "permission\nfile-system-write-guard\nhttps://a.example:443\n*", state),
+                };
+                let (hash, part) = (t.hash(name), profile.parts.entry(t).or_default());
+                if dice.chance(20.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) {
+                    part.delete(t, &hash);
                 } else {
-                    profile.settings.insert(name, if dice.chance(50.0) { json!(n) } else { json!({text: 1}) });
+                    let mut m = Message::default();
+                    m.add(1, name);
+                    m.add(2, value.to_string().as_str());
+                    part.put(hash, m);
                 }
             }
             16 => {
@@ -920,7 +930,7 @@ impl Browser {
                     profile.engines.remove(&id);
                     self.bridge.removed(self.engine.as_mut().unwrap(), &of, "search", &id, now).unwrap();
                 } else {
-                    profile.engines.insert(id, json!({"keyword": format!("w{}", dice.roll(3)), "url": "https://w.example/%s"}));
+                    profile.engines.insert(id, json!({"keyword": format!("w{}", dice.roll(if self.old { 2 } else { 3 })), "url": "https://w.example/%s"}));
                 }
             }
             17 => match (dice.roll(4), any_space) {
@@ -981,8 +991,8 @@ impl Browser {
         let kind = std::env::var("TRACE").unwrap();
         let mut rows = e.db().prepare("SELECT profile, time, gone, waiting, fresh FROM items WHERE kind = ?").unwrap();
         let rows: Vec<String> = rows.query_map([&kind], |r| Ok(format!("{}/{}{}{}{}", &r.get::<_, String>(0)?.get(..4).unwrap_or(""), r.get::<_, i64>(1)? % 10_000_000, if r.get(2)? { " gone" } else { "" }, if r.get(3)? { " waiting" } else { "" }, if r.get(4)? { " fresh" } else { "" }))).unwrap().map(Result::unwrap).collect();
-        let parts: Vec<String> = self.profiles.iter().map(|(f, p)| format!("{f}={}: {:?}", self.bridge.shared(e, "profile", f).unwrap().unwrap_or_default().get(..4).unwrap_or(""), p.parts.iter().filter(|(t, _)| t.kind() == kind).map(|(_, p)| (p.number, p.entries.values().map(|e| (e.contents.is_some(), e.changes, e.sent, e.version)).collect::<Vec<_>>())).collect::<Vec<_>>())).collect();
-        let own = if kind == "space" { format!("{:?}", self.spaces) } else if kind == "profile" { format!("{:?}", self.names) } else if kind == "setting" { format!("{:?}", self.profiles.iter().map(|(f, p)| format!("{f}: {}", json!(p.settings))).collect::<Vec<_>>()) } else { format!("{parts:?}") };
+        let parts: Vec<String> = self.profiles.iter().map(|(f, p)| format!("{f}={}: {:?}", self.bridge.shared(e, "profile", f).unwrap().unwrap_or_default().get(..4).unwrap_or(""), p.parts.iter().filter(|(t, _)| t.kinds().contains(&kind.as_str())).map(|(_, p)| (p.number, p.entries.values().map(|e| (e.contents.is_some(), e.changes, e.sent, e.version)).collect::<Vec<_>>())).collect::<Vec<_>>())).collect();
+        let own = if kind == "space" { format!("{:?}", self.spaces) } else if kind == "profile" { format!("{:?}", self.names) } else { format!("{parts:?}") };
         let records: Vec<String> = e.list_with_deletions(&kind, "").unwrap().iter().map(|c| format!("{} {}{}", &c.key.name[..4], c.time % 10_000_000, c.value.as_ref().map(|v| format!(" {} {} {}", v["title"], v["order"], v["profile"])).unwrap_or_default())).collect();
         let mut known = e.db().prepare("SELECT profile, name, called, number, CASE WHEN digest IS NULL THEN 'again' WHEN length(digest) = 1 THEN hex(digest) ELSE '' END FROM app_shown WHERE part = ?").unwrap();
         let known: Vec<String> = known.query_map([&kind], |r| Ok(format!("{} {}={} {}{}", r.get::<_, String>(0)?, &r.get::<_, String>(1)?.get(..4).unwrap_or(""), &r.get::<_, String>(2)?.get(..4).unwrap_or(""), r.get::<_, i64>(3)?, r.get::<_, String>(4)?))).unwrap().map(Result::unwrap).collect();
@@ -1008,6 +1018,8 @@ impl Browser {
                     all.sort();
                     all
                 };
+                let entry = |m: &Message| json!([field(m, 1), serde_json::from_str::<Value>(&field(m, 2)).unwrap()]);
+                let settings = [Type::Preferences, Type::ProtectedPreferences].map(|t| set(t, &entry));
                 json!({
                     "id": shared("profile", id), "title": title, "bar": list(p, BAR), "other": list(p, OTHER), "favorites": folder(p, "tangent.favorites", None),
                     "passwords": set(Type::Passwords, &|m| json!([field(m, 6), field(m, 8)])),
@@ -1015,7 +1027,7 @@ impl Browser {
                     "addresses": set(Type::Addresses, &|m| json!(field(m, 21))),
                     "data": set(Type::ExtensionData, &|m| json!([field(m, 2), field(m, 3)])),
                     "visits": set(Type::Visits, &|m| json!([m.messages(3)[0].text(2), to_ms(m.number(1).unwrap())])),
-                    "settings": p.settings, "engines": p.engines.values().map(Value::to_string).collect::<BTreeSet<_>>(),
+                    "settings": settings, "engines": p.engines.values().map(Value::to_string).collect::<BTreeSet<_>>(),
                 })
             })
             .collect();
@@ -1024,7 +1036,7 @@ impl Browser {
 }
 
 fn choice() -> Choice {
-    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "search"];
+    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search"];
     Choice { kinds: kinds.map(String::from).into(), ..Default::default() }
 }
 
@@ -1271,7 +1283,9 @@ fn new_things_survive_an_unreadable_record() {
         let folder = new_id();
         profile.add(&folder, BAR, 0, None, title);
         profile.add(&new_id(), &folder, 0, Some("https://a.example/"), title);
-        profile.settings.insert("s0".into(), json!(title));
+        let mut m = Message::default();
+        [(1, "setting\ns0"), (2, &json!(title).to_string())].iter().for_each(|(n, t)| m.add(*n, *t));
+        profile.parts.entry(Type::Preferences).or_default().put(Type::Preferences.hash("setting\ns0"), m);
         let mut m = Message::default();
         [(2, "https://a.example/"), (3, "https://a.example/login"), (6, title), (8, "secret")].iter().for_each(|(n, t)| m.add(*n, *t));
         profile.parts.entry(Type::Passwords).or_default().put(Type::Passwords.hash(&format!("https%3A//a.example/login||{title}||https%3A//a.example/")), m);

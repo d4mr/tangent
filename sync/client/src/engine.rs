@@ -14,7 +14,7 @@ use crate::account::Session;
 use crate::cookies;
 use crate::crypto::{Local, Master};
 use crate::join;
-use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, lasts, new_id, stays_deleted};
+use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, lasts, new_id, stays_deleted, whole};
 use crate::wire::{Blob, Bytes, Error, Page, Record, Transport, Upload, call};
 
 const DAY: i64 = 86_400_000;
@@ -167,7 +167,9 @@ impl Engine {
             return Ok(time);
         }
         let old = self.get(&key)?;
+        let whole = whole(&key.kind);
         let how = |old: Option<&Contents>| match value {
+            Some(value) if whole => Change::Value(value),
             Some(value) => Change::Value(overlay(old.and_then(|c| c.value.clone()), value)),
             None => deleted(old),
         };

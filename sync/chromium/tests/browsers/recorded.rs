@@ -43,9 +43,11 @@ impl Store {
             Type::Forms => "q\ntext",
             Type::ExtensionData => "ext\nkey",
             Type::Addresses | Type::Bookmarks | Type::Visits => ADDRESS,
-            _ => unreachable!(),
+            Type::Preferences => "setting\nx-chromium.s0",
+            Type::ProtectedPreferences => "permission\nx-chromium.file-system-write-guard\nhttps://a.example\n*",
+            Type::VisitDeletions => unreachable!(),
         };
-        let key = Key::new(t.kind(), if t == Type::Bookmarks { "" } else { PROFILE }, name);
+        let key = t.key(if t == Type::Bookmarks { "" } else { PROFILE }, name);
         let hash = t.hash(&types::tag(t, name, &Message::default()));
         let mut store = Store { engine, bridge, net, other, profile: Profile::default(), t, key, hash };
         store.give();
@@ -101,7 +103,7 @@ impl Store {
         CLOCK.set(at);
         let hash = self.hash.clone();
         if let Some(value) = value {
-            let m = types::write(self.t, &self.key.name, value).unwrap();
+            let m = types::write(self.t, &self.t.name(&self.key), &self.t.wrap(value.clone(), &self.key)).unwrap();
             self.part().put(hash, m);
         } else {
             let t = self.t;
@@ -872,7 +874,7 @@ fn the_same_password_or_address_on_two_devices_is_joined() {
                 s.give();
                 memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
             }
-            assert_eq!((s.engine.list(t.kind(), PROFILE).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
+            assert_eq!((s.engine.list(t.part(), PROFILE).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
             assert!(s.engine.lost_edits().unwrap().is_empty());
         }
     }
@@ -1164,7 +1166,7 @@ fn a_deleted_visit_is_not_sent_afterwards() {
     ] {
         let (mut store, account) = visits();
         let t = Type::VisitDeletions;
-        let contents = types::write(t, "one", &what).unwrap();
+        let contents = types::write(t, "visits-deleted\none", &what).unwrap();
         let entity = Entity { hash: t.hash("visits-deleted\none"), version: -1, time: START, contents, ..Entity::default() };
         store.bridge.commit(&mut store.engine, PROFILE, t, vec![entity], START).unwrap();
         let all = [visit("test", 7, "https://a.example/"), visit("test", 8, "https://b.example/")];
@@ -1176,4 +1178,71 @@ fn a_deleted_visit_is_not_sent_afterwards() {
         let stays: Vec<&str> = ["https://a.example/", "https://b.example/"].into_iter().filter(|u| !gone.contains(u)).collect();
         assert_eq!(left, stays, "after {what}");
     }
+}
+
+/// Every one of these is one value, even if it has fields itself (8.4).
+#[test]
+fn a_setting_is_replaced_as_a_whole() {
+    let mut s = Store::new(Type::Preferences);
+    let mut at = START;
+    let record = |s: &Store| s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+    for value in [json!({"a": 1, "b": {"c": 2}}), json!({"b": {"d": 3}}), json!({}), json!([1, 2]), json!([]), json!(false), json!({"a": 1})] {
+        at += 10;
+        s.edit(at, Some(&value));
+        s.commit(at);
+        assert_eq!(record(&s), value);
+        s.give();
+        // And the other way.
+        let theirs = json!({"theirs": value});
+        s.arrive(at + 5, Some(theirs.clone()));
+        s.give();
+        let m = s.profile.parts[&s.t].entries[&s.hash].contents.clone().unwrap();
+        assert_eq!((m.text(1), serde_json::from_str::<Value>(m.text(2).unwrap()).unwrap()), (Some("setting\ns0"), theirs));
+    }
+    s.edit(at + 10, None);
+    s.commit(at + 10);
+    assert!(s.engine.get(&s.key).unwrap().unwrap().deleted);
+}
+
+/// Both files get only what's kept in them.
+#[test]
+fn each_file_gets_its_own_settings() {
+    for (t, other) in [(Type::Preferences, Type::ProtectedPreferences), (Type::ProtectedPreferences, Type::Preferences)] {
+        let mut s = Store::new(t);
+        s.arrive(START + 1, Some(if t == Type::Preferences { json!(true) } else { json!({"state": "allow"}) }));
+        assert!(s.bridge.has_arrived(&s.engine, PROFILE, t).unwrap());
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, other).unwrap());
+        assert!(!s.bridge.start(&mut s.engine, PROFILE, other, None).unwrap());
+        s.bridge.commit(&mut s.engine, PROFILE, other, vec![], START + 1).unwrap();
+        s.bridge.join(&mut s.engine, &[PROFILE], START + 1).unwrap();
+        assert_eq!(s.bridge.updates(&mut s.engine, PROFILE, other).unwrap().entities.len(), 0, "{other:?}");
+        s.give();
+        assert_eq!(s.part().live().count(), 1, "{t:?}");
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, t).unwrap());
+    }
+}
+
+/// A record from a newer version holds nothing up. The next version tries it again, and until then it can be set here.
+#[test]
+fn what_this_version_cannot_use_waits_for_the_next() {
+    let mut s = Store::new(Type::Preferences);
+    s.key.name = "from-a-newer-version".into();
+    s.arrive(START + 1, Some(json!("new")));
+    s.key.name = "do-not-track".into();
+    s.hash = s.t.hash("setting\nenable_do_not_track");
+    s.arrive(START + 1, Some(json!("only for some sites")));
+    let waits = |s: &Store| s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap();
+    assert!(waits(&s));
+    for version in ["1", "1", "2"] {
+        s.give();
+        s.bridge.start(&mut s.engine, PROFILE, s.t, s.profile.parts[&s.t].number).unwrap();
+        assert!(!waits(&s) && s.part().entries.is_empty());
+        s.bridge = Bridge::open(&mut s.engine, "test", version).unwrap();
+    }
+    assert!(waits(&s), "this is another version");
+    assert!(s.start().unwrap(), "and what was here stays");
+    s.give();
+    s.edit(START + 2, Some(&json!(true)));
+    s.commit(START + 2);
+    assert_eq!(s.engine.get(&s.key).unwrap().unwrap().value, Some(json!(true)));
 }
