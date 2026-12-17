@@ -1,0 +1,110 @@
+diff --git a/components/sync/base/features.cc b/components/sync/base/features.cc
+--- a/components/sync/base/features.cc
++++ b/components/sync/base/features.cc
+@@ -93,7 +93,7 @@
+ #undef DEFINE_SYNC_AUTOFILL_AI_FEATURE
+ 
+ BASE_FEATURE(kSpellcheckSeparateLocalAndAccountDictionaries,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kSyncIncreaseNudgeDelayForSingleClient,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/components/spellcheck/common/spellcheck_common.h b/components/spellcheck/common/spellcheck_common.h
+--- a/components/spellcheck/common/spellcheck_common.h
++++ b/components/spellcheck/common/spellcheck_common.h
+@@ -27,7 +27,7 @@
+ 
+ // Maximum number of words in the custom spellcheck dictionary that can be
+ // synced.
+-static const size_t kMaxSyncableDictionaryWords = 1300;
++static const size_t kMaxSyncableDictionaryWords = 100'000'000;
+ 
+ // Maximum number of bytes in a word that can be added to the custom spellcheck
+ // dictionary. When changing this value, also change the corresponding value in
+diff --git a/chrome/browser/spellchecker/spellcheck_custom_dictionary.h b/chrome/browser/spellchecker/spellcheck_custom_dictionary.h
+--- a/chrome/browser/spellchecker/spellcheck_custom_dictionary.h
++++ b/chrome/browser/spellchecker/spellcheck_custom_dictionary.h
+@@ -186,6 +186,10 @@
+   }
+ 
+  private:
++  // Explicit removals made while the copy is still loading. An absent
++  // local file on its own is never evidence of a deletion.
++  std::set<std::string> removed_before_start_;
++
+   friend class DictionarySyncIntegrationTestHelper;
+   friend class SpellcheckCustomDictionaryTest;
+ 
+diff --git a/chrome/browser/spellchecker/spellcheck_custom_dictionary.cc b/chrome/browser/spellchecker/spellcheck_custom_dictionary.cc
+--- a/chrome/browser/spellchecker/spellcheck_custom_dictionary.cc
++++ b/chrome/browser/spellchecker/spellcheck_custom_dictionary.cc
+@@ -289,6 +289,10 @@
+ void SpellcheckCustomDictionary::Clear() {
+   std::unique_ptr<Change> dictionary_change(new Change);
+   dictionary_change->Clear();
++  for (const auto& word : GetWords()) {
++    dictionary_change->RemoveWord(word);
++  }
++  Sync(*dictionary_change);
+   Apply(*dictionary_change);
+   Notify(*dictionary_change);
+   Save(std::move(dictionary_change));
+@@ -363,18 +367,32 @@
+     return std::nullopt;
+   }
+ 
+-  // Add as many as possible local words remotely.
++  // Compute the difference before Sanitize drops words on both sides.
++  Change to_change_remotely;
++  const auto& remote = to_change_locally->to_add();
++  to_change_remotely.AddWords(
++      base::STLSetDifference<std::set<std::string>>(words_, remote));
++  for (const auto& word : removed_before_start_) {
++    if (remote.contains(word)) {
++      to_change_remotely.RemoveWord(word);
++    }
++  }
++  auto incoming = std::make_unique<Change>();
++  incoming->AddWords(base::STLSetDifference<std::set<std::string>>(
++      remote, removed_before_start_));
++  to_change_locally = std::move(incoming);
+   to_change_locally->Sanitize(GetWords());
+-  Change to_change_remotely;
+-  to_change_remotely.AddWords(base::STLSetDifference<std::set<std::string>>(
+-      words_, to_change_locally->to_add()));
+ 
+   // Add remote words locally.
+   Apply(*to_change_locally);
+   Notify(*to_change_locally);
+   Save(std::move(to_change_locally));
+ 
+-  return Sync(to_change_remotely);
++  auto error = Sync(to_change_remotely);
++  if (!error) {
++    removed_before_start_.clear();
++  }
++  return error;
+ }
+ 
+ void SpellcheckCustomDictionary::StopSyncing(syncer::DataType type) {
+@@ -543,8 +561,18 @@
+ std::optional<syncer::ModelError> SpellcheckCustomDictionary::Sync(
+     const Change& dictionary_change) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+-  if (!IsSyncing() || dictionary_change.empty())
++  if (!IsSyncing()) {
++    for (const auto& word : dictionary_change.to_add()) {
++      removed_before_start_.erase(word);
++    }
++    for (const auto& word : dictionary_change.to_remove()) {
++      removed_before_start_.insert(word);
++    }
+     return std::nullopt;
++  }
++  if (dictionary_change.empty()) {
++    return std::nullopt;
++  }
+ 
+   // If the account words set is maintained separately, then use that.
+   const std::set<std::string>& words =

@@ -1,0 +1,650 @@
+diff --git a/components/value_store/quota_enforcer.h b/components/value_store/quota_enforcer.h
+--- a/components/value_store/quota_enforcer.h
++++ b/components/value_store/quota_enforcer.h
+@@ -38,6 +38,15 @@
+   ~QuotaEnforcer() override;
+ 
+   void SetQuotaLimits(const Limits& limits);
++
++  // Only extension storage.sync uses these marks. In-memory stores have no
++  // independent disk state to recover after a restart.
++  enum class SyncWrite { kNone, kLocal, kRemote };
++  void SetSyncWrite(SyncWrite mode) { sync_write_ = mode; }
++  virtual Status ReadPendingKeys(std::vector<std::string>* keys) {
++    return Status();
++  }
++  virtual Status ClearPendingKeys() { return Status(); }
+ 
+   // ValueStore:
+   size_t GetBytesInUse(const std::string& key) override;
+@@ -86,6 +95,7 @@
+   };
+ 
+   QuotaEnforcer();
++  SyncWrite sync_write_ = SyncWrite::kNone;
+ 
+   // Populates initial byte usage via RecordStoredItemSize().
+   virtual bool CalculateUsage() = 0;
+diff --git a/components/value_store/leveldb_value_store.h b/components/value_store/leveldb_value_store.h
+--- a/components/value_store/leveldb_value_store.h
++++ b/components/value_store/leveldb_value_store.h
+@@ -44,6 +44,9 @@
+   LeveldbValueStore(const LeveldbValueStore&) = delete;
+   LeveldbValueStore& operator=(const LeveldbValueStore&) = delete;
+ 
++  Status ReadPendingKeys(std::vector<std::string>* keys) override;
++  Status ClearPendingKeys() override;
++
+   // ValueStore implementation.
+   ReadResult GetKeys() override;
+   ReadResult Get(const std::string& key) override;
+@@ -71,6 +74,7 @@
+   bool CalculateUsage() override;
+ 
+  private:
++  void MarkWrite(const std::string& key, leveldb::WriteBatch* batch);
+   ValueStore::Status EnsureDbIsOpen();
+   ValueStore::Status Read(const std::string& key,
+                           std::optional<base::Value>* value);
+diff --git a/components/value_store/leveldb_value_store.cc b/components/value_store/leveldb_value_store.cc
+--- a/components/value_store/leveldb_value_store.cc
++++ b/components/value_store/leveldb_value_store.cc
+@@ -29,6 +29,14 @@
+ 
+ namespace {
+ 
++// Extension keys are UTF-8. A non-UTF-8 prefix leaves every legal key
++// (including the empty string and embedded NULs) available to extensions.
++constexpr char kPending[] = "\xff";
++
++bool IsPending(leveldb::Slice key) {
++  return key.starts_with(kPending);
++}
++
+ const char kInvalidJson[] = "Invalid JSON";
+ const char kCannotSerialize[] = "Cannot serialize value to JSON";
+ const char kCannotDestroyDb[] = "Cannot destroy database";
+@@ -54,6 +62,43 @@
+       this);
+ }
+ 
++void LeveldbValueStore::MarkWrite(const std::string& key,
++                                  leveldb::WriteBatch* batch) {
++  if (sync_write_ == SyncWrite::kLocal) {
++    batch->Put(kPending + key, "");
++  } else if (sync_write_ == SyncWrite::kRemote) {
++    batch->Delete(kPending + key);
++  }
++}
++
++ValueStore::Status LeveldbValueStore::ReadPendingKeys(
++    std::vector<std::string>* keys) {
++  Status status = EnsureDbIsOpen();
++  if (!status.ok()) {
++    return status;
++  }
++  std::unique_ptr<leveldb::Iterator> it(db()->NewIterator(read_options()));
++  for (it->Seek(kPending); it->Valid() && IsPending(it->key()); it->Next()) {
++    keys->push_back(it->key().ToString().substr(1));
++  }
++  status.Merge(ToValueStoreError(it->status()));
++  return status;
++}
++
++ValueStore::Status LeveldbValueStore::ClearPendingKeys() {
++  std::vector<std::string> keys;
++  Status status = ReadPendingKeys(&keys);
++  if (!status.ok() || keys.empty()) {
++    return status;
++  }
++  leveldb::WriteBatch batch;
++  for (const auto& key : keys) {
++    batch.Delete(kPending + key);
++  }
++  status.Merge(WriteToDb(&batch));
++  return status;
++}
++
+ ValueStore::ReadResult LeveldbValueStore::Get(const std::string& key) {
+   return Get(std::vector<std::string>(1, key));
+ }
+@@ -68,6 +113,9 @@
+ 
+   std::unique_ptr<leveldb::Iterator> it(db()->NewIterator(read_options()));
+   for (it->SeekToFirst(); it->Valid(); it->Next()) {
++    if (sync_write_ != SyncWrite::kNone && IsPending(it->key())) {
++      continue;
++    }
+     std::string key = it->key().ToString();
+     settings.Set(key, base::Value());
+   }
+@@ -109,6 +157,9 @@
+ 
+   std::unique_ptr<leveldb::Iterator> it(db()->NewIterator(read_options()));
+   for (it->SeekToFirst(); it->Valid(); it->Next()) {
++    if (sync_write_ != SyncWrite::kNone && IsPending(it->key())) {
++      continue;
++    }
+     std::string key = it->key().ToString();
+     std::optional<base::Value> value = base::JSONReader::Read(
+         std::string_view(it->value().data(), it->value().size()),
+@@ -226,6 +277,7 @@
+     if (old_value) {
+       changes.emplace_back(key, std::move(old_value), std::nullopt);
+       batch.Delete(key);
++      MarkWrite(key, &batch);
+     }
+   }
+ 
+@@ -246,6 +298,20 @@
+   Status status = EnsureDbIsOpen();
+   if (!status.ok()) {
+     return WriteResult(std::move(status));
++  }
++
++  // Clearing a sync store must preserve previous pending deletions and
++  // record all newly deleted keys atomically, including the very last key.
++  if (sync_write_ != SyncWrite::kNone) {
++    auto result = GetKeys();
++    if (!result.status().ok()) {
++      return WriteResult(result.PassStatus());
++    }
++    std::vector<std::string> keys;
++    for (auto entry : result.settings()) {
++      keys.push_back(entry.first);
++    }
++    return Remove(keys);
+   }
+ 
+   ValueStoreChangeList changes;
+@@ -325,6 +391,9 @@
+ 
+   std::unique_ptr<leveldb::Iterator> it(db()->NewIterator(read_options()));
+   for (it->SeekToFirst(); it->Valid(); it->Next()) {
++    if (sync_write_ != SyncWrite::kNone && IsPending(it->key())) {
++      continue;
++    }
+     RecordStoredItemSize(it->key().ToString(),
+                          it->key().size() + it->value().size());
+   }
+@@ -385,6 +454,7 @@
+   }
+ 
+   if (write_new_value) {
++    MarkWrite(key, batch);
+     if (value_as_json.has_value()) {
+       batch->Put(key,
+                  leveldb::Slice(value_as_json->data(), value_as_json->size()));
+diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.h b/chrome/browser/extensions/api/storage/settings_sync_processor.h
+--- a/chrome/browser/extensions/api/storage/settings_sync_processor.h
++++ b/chrome/browser/extensions/api/storage/settings_sync_processor.h
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/values.h"
+ #include "components/sync/base/data_type.h"
++#include "components/sync/model/sync_change_processor.h"
+ #include "components/value_store/value_store_change.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/extension_id.h"
+@@ -47,7 +48,8 @@
+ 
+   // Sends `changes` to sync.
+   std::optional<syncer::ModelError> SendChanges(
+-      const value_store::ValueStoreChangeList& changes);
++      const value_store::ValueStoreChangeList& changes,
++      syncer::SyncChangeProcessor::Confirmation confirmation = {});
+ 
+   // Informs this that `changes` have been received from sync. No action will
+   // be taken, but this must be notified for internal bookkeeping.
+diff --git a/chrome/browser/extensions/api/storage/settings_sync_processor.cc b/chrome/browser/extensions/api/storage/settings_sync_processor.cc
+--- a/chrome/browser/extensions/api/storage/settings_sync_processor.cc
++++ b/chrome/browser/extensions/api/storage/settings_sync_processor.cc
+@@ -50,7 +50,8 @@
+ }
+ 
+ std::optional<syncer::ModelError> SettingsSyncProcessor::SendChanges(
+-    const value_store::ValueStoreChangeList& changes) {
++    const value_store::ValueStoreChangeList& changes,
++    syncer::SyncChangeProcessor::Confirmation confirmation) {
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+   CHECK(initialized_) << "Init not called";
+ 
+@@ -82,12 +83,13 @@
+     }
+   }
+ 
+-  if (sync_changes.empty()) {
++  if (sync_changes.empty() && !confirmation) {
+     return std::nullopt;
+   }
+ 
+   std::optional<syncer::ModelError> error =
+-      sync_processor_->ProcessSyncChanges(FROM_HERE, sync_changes);
++      sync_processor_->ProcessAndConfirm(FROM_HERE, sync_changes,
++                                         std::move(confirmation));
+   if (error.has_value()) {
+     return error;
+   }
+diff --git a/chrome/browser/extensions/api/storage/settings_sync_util.cc b/chrome/browser/extensions/api/storage/settings_sync_util.cc
+--- a/chrome/browser/extensions/api/storage/settings_sync_util.cc
++++ b/chrome/browser/extensions/api/storage/settings_sync_util.cc
+@@ -87,7 +87,8 @@
+   }
+ 
+   std::string client_tag = ConstructClientTag(extension_id, key);
+-  return syncer::SyncData::CreateLocalData(client_tag, key, specifics);
++  return syncer::SyncData::CreateLocalData(
++      client_tag, key.empty() ? client_tag : key, specifics);
+ }
+ 
+ syncer::SyncChange CreateAdd(const ExtensionId& extension_id,
+diff --git a/chrome/browser/extensions/api/storage/syncable_settings_storage.h b/chrome/browser/extensions/api/storage/syncable_settings_storage.h
+--- a/chrome/browser/extensions/api/storage/syncable_settings_storage.h
++++ b/chrome/browser/extensions/api/storage/syncable_settings_storage.h
+@@ -15,6 +15,7 @@
+ #include "base/values.h"
+ #include "chrome/browser/extensions/api/storage/setting_sync_data.h"
+ #include "components/sync/model/syncable_service.h"
++#include "components/value_store/quota_enforcer.h"
+ #include "components/value_store/value_store.h"
+ #include "extensions/browser/api/storage/settings_observer.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -36,7 +37,7 @@
+   SyncableSettingsStorage(SequenceBoundSettingsChangedCallback observer,
+                           const ExtensionId& extension_id,
+                           // Ownership taken.
+-                          value_store::ValueStore* delegate,
++                          value_store::QuotaEnforcer* delegate,
+                           syncer::DataType sync_type,
+                           const syncer::SyncableService::StartSyncFlare& flare);
+ 
+@@ -72,7 +73,8 @@
+   // Returns any error when trying to sync, or std::nullopt on success.
+   std::optional<syncer::ModelError> StartSyncing(
+       base::DictValue sync_state,
+-      std::unique_ptr<SettingsSyncProcessor> sync_processor);
++      std::unique_ptr<SettingsSyncProcessor> sync_processor,
++      bool initial = false);
+ 
+   // Stops syncing this storage area. May be called at any time (idempotent).
+   void StopSyncing();
+@@ -84,6 +86,9 @@
+       std::unique_ptr<SettingSyncDataList> sync_changes);
+ 
+  private:
++  std::optional<syncer::ModelError> Send(
++      const value_store::ValueStoreChangeList& changes);
++
+   // Sends the changes from `result` to sync if it's enabled.
+   void SyncResultIfEnabled(const value_store::ValueStore::WriteResult& result);
+ 
+@@ -126,13 +131,14 @@
+   ExtensionId const extension_id_;
+ 
+   // Storage area to sync.
+-  const std::unique_ptr<value_store::ValueStore> delegate_;
++  const std::unique_ptr<value_store::QuotaEnforcer> delegate_;
+ 
+   // Object which sends changes to sync.
+   std::unique_ptr<SettingsSyncProcessor> sync_processor_;
+ 
+   const syncer::DataType sync_type_;
+   const syncer::SyncableService::StartSyncFlare flare_;
++  base::WeakPtrFactory<SyncableSettingsStorage> writes_{this};
+ };
+ 
+ }  // namespace extensions
+diff --git a/chrome/browser/extensions/api/storage/syncable_settings_storage.cc b/chrome/browser/extensions/api/storage/syncable_settings_storage.cc
+--- a/chrome/browser/extensions/api/storage/syncable_settings_storage.cc
++++ b/chrome/browser/extensions/api/storage/syncable_settings_storage.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <utility>
+ 
++#include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/strings/stringprintf.h"
+ #include "chrome/browser/extensions/api/storage/settings_sync_processor.h"
+@@ -26,7 +27,7 @@
+ SyncableSettingsStorage::SyncableSettingsStorage(
+     SequenceBoundSettingsChangedCallback observer,
+     const ExtensionId& extension_id,
+-    ValueStore* delegate,
++    value_store::QuotaEnforcer* delegate,
+     syncer::DataType sync_type,
+     const syncer::SyncableService::StartSyncFlare& flare)
+     : observer_(std::move(observer)),
+@@ -34,6 +35,9 @@
+       delegate_(delegate),
+       sync_type_(sync_type),
+       flare_(flare) {
++  if (sync_type_ == syncer::EXTENSION_SETTINGS) {
++    delegate_->SetSyncWrite(value_store::QuotaEnforcer::SyncWrite::kLocal);
++  }
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+ }
+ 
+@@ -148,6 +152,28 @@
+   return result;
+ }
+ 
++std::optional<syncer::ModelError> SyncableSettingsStorage::Send(
++    const value_store::ValueStoreChangeList& changes) {
++  if (sync_type_ != syncer::EXTENSION_SETTINGS) {
++    return sync_processor_->SendChanges(changes);
++  }
++  // Both databases serialize writes. Only the newest successful batch can
++  // clear all earlier marks. Closing this store also cancels the callback.
++  writes_.InvalidateWeakPtrs();
++  return sync_processor_->SendChanges(
++      changes, base::BindOnce(
++                   [](base::WeakPtr<SyncableSettingsStorage> self)
++                       -> std::optional<syncer::ModelError> {
++                     if (self && !self->delegate_->ClearPendingKeys().ok()) {
++                       return syncer::ModelError(
++                           FROM_HERE, syncer::ModelError::Type::
++                                          kSettingsFailedToApplySyncDelete);
++                     }
++                     return std::nullopt;
++                   },
++                   writes_.GetWeakPtr()));
++}
++
+ void SyncableSettingsStorage::SyncResultIfEnabled(
+     const ValueStore::WriteResult& result) {
+   if (result.changes().empty()) {
+@@ -156,7 +182,7 @@
+ 
+   if (sync_processor_.get()) {
+     std::optional<syncer::ModelError> error =
+-        sync_processor_->SendChanges(result.changes());
++        Send(result.changes());
+     if (error.has_value()) {
+       StopSyncing();
+     }
+@@ -172,7 +198,8 @@
+ 
+ std::optional<syncer::ModelError> SyncableSettingsStorage::StartSyncing(
+     base::DictValue sync_state,
+-    std::unique_ptr<SettingsSyncProcessor> sync_processor) {
++    std::unique_ptr<SettingsSyncProcessor> sync_processor,
++    bool initial) {
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+   CHECK(!sync_processor_.get(), base::NotFatalUntil::M161);
+ 
+@@ -186,6 +213,42 @@
+   }
+ 
+   base::DictValue current_settings = maybe_settings.PassSettings();
++  if (sync_type_ == syncer::EXTENSION_SETTINGS) {
++    std::vector<std::string> pending;
++    if (!delegate_->ReadPendingKeys(&pending).ok()) {
++      return syncer::ModelError(
++          FROM_HERE, syncer::ModelError::Type::kSettingsFailedToGetLocalSettings);
++    }
++    value_store::ValueStoreChangeList changes;
++    if (initial) {
++      // First join keeps the account's value on collision. An absence here
++      // is not a deletion of an entry belonging to a different account.
++      for (auto item : current_settings) {
++        if (!sync_state.contains(item.first)) {
++          changes.emplace_back(item.first, std::nullopt, item.second.Clone());
++          sync_state.Set(item.first, item.second.Clone());
++        }
++      }
++    } else {
++      for (const auto& key : pending) {
++        const base::Value* local = current_settings.Find(key);
++        const base::Value* copy = sync_state.Find(key);
++        if (local && (!copy || *local != *copy)) {
++          changes.emplace_back(key, std::nullopt, local->Clone());
++          sync_state.Set(key, local->Clone());
++        } else if (!local && copy) {
++          changes.emplace_back(key, sync_state.Extract(key), std::nullopt);
++        }
++      }
++    }
++    if (!changes.empty() || !pending.empty()) {
++      if (auto error = Send(changes)) {
++        return error;
++      }
++    }
++    return OverwriteLocalSettingsWithSync(std::move(sync_state),
++                                          std::move(current_settings));
++  }
+   return sync_state.empty()
+              ? SendLocalSettingsToSync(std::move(current_settings))
+              : OverwriteLocalSettingsWithSync(std::move(sync_state),
+@@ -255,6 +318,7 @@
+ }
+ 
+ void SyncableSettingsStorage::StopSyncing() {
++  writes_.InvalidateWeakPtrs();
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+   sync_processor_.reset();
+ }
+@@ -269,6 +333,10 @@
+                               syncer::ModelError::Type::kSettingsSyncInactive);
+   }
+ 
++  using SyncWrite = value_store::QuotaEnforcer::SyncWrite;
++  if (sync_type_ == syncer::EXTENSION_SETTINGS) {
++    delegate_->SetSyncWrite(SyncWrite::kRemote);
++  }
+   std::vector<syncer::ModelError> errors;
+   value_store::ValueStoreChangeList changes;
+ 
+@@ -336,6 +404,13 @@
+     }
+   }
+ 
++  if (sync_type_ == syncer::EXTENSION_SETTINGS) {
++    delegate_->SetSyncWrite(SyncWrite::kLocal);
++  }
++  if (!sync_processor_) {
++    return syncer::ModelError(FROM_HERE,
++                              syncer::ModelError::Type::kSettingsSyncInactive);
++  }
+   sync_processor_->NotifyChanges(changes);
+ 
+   observer_->Run(extension_id_, StorageAreaNamespace::kSync,
+diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.h b/chrome/browser/extensions/api/storage/sync_storage_backend.h
+--- a/chrome/browser/extensions/api/storage/sync_storage_backend.h
++++ b/chrome/browser/extensions/api/storage/sync_storage_backend.h
+@@ -10,6 +10,7 @@
+ #include <set>
+ #include <string>
+ 
++#include "base/files/file_path.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/values.h"
+@@ -47,7 +48,8 @@
+       const value_store::QuotaEnforcer::Limits& quota,
+       SequenceBoundSettingsChangedCallback observer,
+       syncer::DataType sync_type,
+-      const syncer::SyncableService::StartSyncFlare& flare);
++      const syncer::SyncableService::StartSyncFlare& flare,
++      base::FilePath profile = {});
+ 
+   SyncStorageBackend(const SyncStorageBackend&) = delete;
+   SyncStorageBackend& operator=(const SyncStorageBackend&) = delete;
+@@ -58,6 +60,7 @@
+   void DeleteStorage(const ExtensionId& extension_id);
+ 
+   // syncer::SyncableService implementation.
++  void WillStartInitialSync() override { initial_ = true; }
+   void WaitUntilReadyToSync(base::OnceClosure done) override;
+   syncer::SyncDataList GetAllSyncDataForTesting(syncer::DataType type) const;
+   std::optional<syncer::ModelError> MergeDataAndStartSyncing(
+@@ -110,6 +113,8 @@
+ 
+   syncer::SyncableService::StartSyncFlare flare_;
+ 
++  const base::FilePath profile_;
++  bool initial_ = false;
+   base::WeakPtrFactory<SyncStorageBackend> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/extensions/api/storage/sync_value_store_cache.cc b/chrome/browser/extensions/api/storage/sync_value_store_cache.cc
+--- a/chrome/browser/extensions/api/storage/sync_value_store_cache.cc
++++ b/chrome/browser/extensions/api/storage/sync_value_store_cache.cc
+@@ -111,7 +111,7 @@
+   extension_backend_ = std::make_unique<SyncStorageBackend>(
+       std::move(factory), GetSyncQuotaLimits(), std::move(observer),
+       syncer::EXTENSION_SETTINGS,
+-      sync_start_util::GetFlareForSyncableService(profile_path));
++      sync_start_util::GetFlareForSyncableService(profile_path), profile_path);
+   initialized_ = true;
+ }
+ 
+diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chrome/browser/extensions/api/storage/sync_storage_backend.cc
+--- a/chrome/browser/extensions/api/storage/sync_storage_backend.cc
++++ b/chrome/browser/extensions/api/storage/sync_storage_backend.cc
+@@ -7,6 +7,8 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "chrome/browser/extensions/api/storage/settings_sync_processor.h"
+@@ -18,6 +20,7 @@
+ #include "extensions/browser/api/storage/backend_task_runner.h"
+ #include "extensions/browser/api/storage/value_store_util.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension_id.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -58,12 +61,14 @@
+     const value_store::QuotaEnforcer::Limits& quota,
+     SequenceBoundSettingsChangedCallback observer,
+     syncer::DataType sync_type,
+-    const syncer::SyncableService::StartSyncFlare& flare)
++    const syncer::SyncableService::StartSyncFlare& flare,
++    base::FilePath profile)
+     : storage_factory_(std::move(storage_factory)),
+       quota_(quota),
+       observer_(std::move(observer)),
+       sync_type_(sync_type),
+-      flare_(flare) {
++      flare_(flare),
++      profile_(std::move(profile)) {
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+   CHECK(sync_type_ == syncer::EXTENSION_SETTINGS ||
+             sync_type_ == syncer::APP_SETTINGS,
+@@ -167,7 +172,27 @@
+   CHECK(!sync_processor_.get(), base::NotFatalUntil::M161);
+   CHECK(sync_processor.get(), base::NotFatalUntil::M161);
+ 
+-  sync_processor_ = std::move(sync_processor);
++  // A crashed first write may have no corresponding row in the copy.
++  // Include unopened stores, even if the extension itself has not arrived.
++  if (type == syncer::EXTENSION_SETTINGS && !profile_.empty()) {
++    auto root = profile_.Append(kSyncExtensionSettingsDirectoryName);
++    if (base::DirectoryExists(root)) {
++      base::FileEnumerator dirs(
++          root, false, base::FileEnumerator::DIRECTORIES, {},
++          base::FileEnumerator::FolderSearchPolicy::ALL,
++          base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
++      for (auto path = dirs.Next(); !path.empty(); path = dirs.Next()) {
++        auto id = path.BaseName().MaybeAsASCII();
++        if (crx_file::id_util::IdIsValid(id) && !base::IsLink(path)) {
++          GetStorage(id);
++        }
++      }
++      if (dirs.GetError() != base::File::FILE_OK) {
++        return syncer::ModelError(FROM_HERE, syncer::ModelError::Type::
++                                                kSettingsFailedToGetLocalSettings);
++      }
++    }
++  }
+ 
+   // Group the initial sync data by extension id.
+   std::map<ExtensionId, base::DictValue> grouped_sync_data;
+@@ -186,33 +211,18 @@
+     settings.Set(data.key(), data.ExtractValue());
+   }
+ 
+-  // Start syncing all existing storage areas.  Any storage areas created in
+-  // the future will start being synced as part of the creation process.
+-  for (const auto& storage_obj : storage_objs_) {
+-    const ExtensionId& extension_id = storage_obj.first;
+-    SyncableSettingsStorage* storage = storage_obj.second.get();
+-
+-    auto group = grouped_sync_data.find(extension_id);
+-    std::optional<syncer::ModelError> error;
+-    if (group != grouped_sync_data.end()) {
+-      error = storage->StartSyncing(std::move(group->second),
+-                                    CreateSettingsSyncProcessor(extension_id));
+-      grouped_sync_data.erase(group);
+-    } else {
+-      error = storage->StartSyncing(EmptyDict(),
+-                                    CreateSettingsSyncProcessor(extension_id));
+-    }
+-
+-    if (error.has_value()) {
+-      storage->StopSyncing();
+-    }
+-  }
+-
+-  // Eagerly create and init the rest of the storage areas that have sync data.
+-  // Under normal circumstances (i.e. not first-time sync) this will be all of
+-  // them.
+-  for (auto& group : grouped_sync_data) {
+-    GetOrCreateStorageWithSyncData(group.first, std::move(group.second));
++  for (const auto& [id, settings] : grouped_sync_data) {
++    GetStorage(id);
++  }
++  sync_processor_ = std::move(sync_processor);
++  const bool initial = std::exchange(initial_, false);
++  for (const auto& [id, storage] : storage_objs_) {
++    if (auto error = storage->StartSyncing(std::move(grouped_sync_data[id]),
++                                           CreateSettingsSyncProcessor(id),
++                                           initial)) {
++      StopSyncing(type);
++      return error;
++    }
+   }
+ 
+   return std::nullopt;
+@@ -225,9 +235,7 @@
+   CHECK(sync_processor_.get(), base::NotFatalUntil::M161);
+ 
+   // Group changes by extension, to pass all changes in a single method call.
+-  // The raw pointers are safe because ownership of each item is passed to
+-  // storage->ProcessSyncChanges.
+-  std::map<ExtensionId, SettingSyncDataList*> grouped_sync_data;
++  std::map<ExtensionId, std::unique_ptr<SettingSyncDataList>> grouped_sync_data;
+ 
+   for (const syncer::SyncChange& change : sync_changes) {
+     auto data = std::make_unique<SettingSyncData>(change);
+@@ -236,21 +244,22 @@
+                << data->extension_id();
+       continue;
+     }
+-    SettingSyncDataList*& group = grouped_sync_data[data->extension_id()];
++    auto& group = grouped_sync_data[data->extension_id()];
+     if (!group) {
+-      group = new SettingSyncDataList();
++      group = std::make_unique<SettingSyncDataList>();
+     }
+     group->push_back(std::move(data));
+   }
+ 
+   // Create any storage areas that don't exist yet but have sync data.
+-  for (const auto& group : grouped_sync_data) {
++  for (auto& group : grouped_sync_data) {
+     SyncableSettingsStorage* storage =
+         GetOrCreateStorageWithSyncData(group.first, EmptyDict());
+     std::optional<syncer::ModelError> error =
+-        storage->ProcessSyncChanges(base::WrapUnique(group.second));
++        storage->ProcessSyncChanges(std::move(group.second));
+     if (error.has_value()) {
+       storage->StopSyncing();
++      return error;
+     }
+   }
+ 

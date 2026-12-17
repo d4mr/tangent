@@ -1,0 +1,271 @@
+diff --git a/components/sync/model/sync_change_processor.h b/components/sync/model/sync_change_processor.h
+--- a/components/sync/model/sync_change_processor.h
++++ b/components/sync/model/sync_change_processor.h
+@@ -5,6 +5,7 @@
+ #ifndef COMPONENTS_SYNC_MODEL_SYNC_CHANGE_PROCESSOR_H_
+ #define COMPONENTS_SYNC_MODEL_SYNC_CHANGE_PROCESSOR_H_
+ 
++#include "base/functional/callback.h"
+ #include "components/sync/base/data_type.h"
+ #include "components/sync/model/model_error.h"
+ #include "components/sync/model/sync_change.h"
+@@ -22,6 +23,17 @@
+   SyncChangeProcessor() = default;
+   virtual ~SyncChangeProcessor() = default;
+ 
++  // A service with a separate durable local store may retire its pending
++  // marks only after this particular batch has reached the copy on disk.
++  // Implementations without persistent storage leave the marks intact.
++  using Confirmation = base::OnceCallback<std::optional<ModelError>()>;
++  virtual std::optional<ModelError> ProcessAndConfirm(
++      const base::Location& from_here,
++      const SyncChangeList& changes,
++      Confirmation confirmation) {
++    return ProcessSyncChanges(from_here, changes);
++  }
++
+   // Process a list of SyncChanges.
+   // Returns: std::nullopt if no error was encountered, otherwise a
+   //          std::optional filled with such error.
+diff --git a/components/sync/model/syncable_service_based_bridge.h b/components/sync/model/syncable_service_based_bridge.h
+--- a/components/sync/model/syncable_service_based_bridge.h
++++ b/components/sync/model/syncable_service_based_bridge.h
+@@ -8,6 +8,7 @@
+ #include <map>
+ #include <memory>
+ #include <string>
++#include <vector>
+ 
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/raw_ptr.h"
+@@ -38,7 +39,8 @@
+  public:
+   using InMemoryStore = std::map<std::string, sync_pb::PersistedEntityData>;
+ 
+-  // Pointers must not be null and `syncable_service` must outlive this object.
++  // A missing service reports a startup error. Otherwise it must outlive
++  // this object.
+   SyncableServiceBasedBridge(
+       DataType type,
+       OnceDataTypeStoreFactory store_factory,
+@@ -75,6 +77,13 @@
+       std::unique_ptr<MetadataChangeList> delete_metadata_change_list) override;
+   size_t EstimateSyncOverheadMemoryUsage() const override;
+ 
++  // Writes made by the service while merging belong to the same transaction
++  // as the initial progress marker. A partial join must never look complete.
++  struct MergeBatch {
++    std::unique_ptr<DataTypeStore::WriteBatch> batch;
++    std::vector<SyncChangeProcessor::Confirmation> confirmations;
++  };
++
+   // For testing.
+   static std::unique_ptr<SyncChangeProcessor>
+   CreateLocalChangeProcessorForTesting(DataType type,
+@@ -100,12 +109,14 @@
+   SyncChangeList StoreAndConvertRemoteChanges(
+       std::unique_ptr<MetadataChangeList> metadata_change_list,
+       EntityChangeList input_entity_change_list);
++  std::optional<ModelError> FinishMerge(const std::optional<ModelError>& error);
+   void ReportErrorIfSet(const std::optional<ModelError>& error);
+ 
+   const DataType type_;
+   const raw_ptr<SyncableService> syncable_service_;
+ 
+   std::unique_ptr<DataTypeStore> store_;
++  MergeBatch merge_;
+   bool syncable_service_started_ = false;
+ 
+   // In-memory copy of `store_`.
+diff --git a/components/sync/model/syncable_service_based_bridge.cc b/components/sync/model/syncable_service_based_bridge.cc
+--- a/components/sync/model/syncable_service_based_bridge.cc
++++ b/components/sync/model/syncable_service_based_bridge.cc
+@@ -107,6 +107,22 @@
+   return std::nullopt;
+ }
+ 
++void FinishWrite(
++    base::RepeatingCallback<void(const std::optional<ModelError>&)> report,
++    std::vector<SyncChangeProcessor::Confirmation> confirmations,
++    const std::optional<ModelError>& error) {
++  if (error) {
++    report.Run(error);
++    return;
++  }
++  for (auto& confirm : confirmations) {
++    if (auto failure = std::move(confirm).Run()) {
++      report.Run(failure);
++      return;
++    }
++  }
++}
++
+ // Object to propagate local changes to the bridge, which will ultimately
+ // propagate them to the server.
+ class LocalChangeProcessor : public SyncChangeProcessor {
+@@ -117,8 +133,10 @@
+           error_callback,
+       DataTypeStore* store,
+       SyncableServiceBasedBridge::InMemoryStore* in_memory_store,
+-      DataTypeLocalChangeProcessor* other)
+-      : type_(type),
++      DataTypeLocalChangeProcessor* other,
++      SyncableServiceBasedBridge::MergeBatch* merge = nullptr)
++      : merge_(merge),
++        type_(type),
+         error_callback_(error_callback),
+         store_(store),
+         in_memory_store_(in_memory_store),
+@@ -135,6 +153,13 @@
+   std::optional<ModelError> ProcessSyncChanges(
+       const base::Location& from_here,
+       const SyncChangeList& change_list) override {
++    return ProcessAndConfirm(from_here, change_list, {});
++  }
++
++  std::optional<ModelError> ProcessAndConfirm(
++      const base::Location& from_here,
++      const SyncChangeList& change_list,
++      Confirmation confirmation) override {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+     // Reject changes if the processor has already experienced errors.
+@@ -143,8 +168,12 @@
+       return processor_error;
+     }
+ 
+-    std::unique_ptr<DataTypeStore::WriteBatch> batch =
+-        store_->CreateWriteBatch();
++    SyncableServiceBasedBridge::MergeBatch write;
++    auto& target = merge_ && merge_->batch ? *merge_ : write;
++    if (!target.batch) {
++      target.batch = store_->CreateWriteBatch();
++    }
++    auto& batch = target.batch;
+ 
+     for (const SyncChange& change : change_list) {
+       switch (change.change_type()) {
+@@ -203,12 +232,21 @@
+       }
+     }
+ 
+-    store_->CommitWriteBatch(std::move(batch), error_callback_);
++    if (confirmation) {
++      target.confirmations.push_back(std::move(confirmation));
++    }
++    if (write.batch) {
++      store_->CommitWriteBatch(
++          std::move(write.batch),
++          base::BindOnce(&FinishWrite, error_callback_,
++                         std::move(write.confirmations)));
++    }
+ 
+     return std::nullopt;
+   }
+ 
+  private:
++  const raw_ptr<SyncableServiceBasedBridge::MergeBatch> merge_;
+   const DataType type_;
+   const base::RepeatingCallback<void(const std::optional<ModelError>&)>
+       error_callback_;
+@@ -230,7 +268,11 @@
+       type_(type),
+       syncable_service_(syncable_service),
+       init_start_time_(base::Time::Now()) {
+-  DCHECK(syncable_service_);
++  if (!syncable_service_) {
++    this->change_processor()->ReportError(ModelError(
++        FROM_HERE, ModelError::Type::kDataTypeStoreServiceBackendInitializationFailed));
++    return;
++  }
+ 
+   std::move(store_factory)
+       .Run(type_, base::BindOnce(&SyncableServiceBasedBridge::OnStoreCreated,
+@@ -265,7 +307,8 @@
+   // We ignore the output of previous call of StoreAndConvertRemoteChanges() at
+   // this point and let StartSyncableService() read from `in_memory_store_`,
+   // which has been updated above as part of StoreAndConvertRemoteChanges().
+-  return StartSyncableService();
++  auto error = StartSyncableService();
++  return FinishMerge(error);
+ }
+ 
+ std::optional<ModelError>
+@@ -280,11 +323,11 @@
+   SyncChangeList sync_change_list = StoreAndConvertRemoteChanges(
+       std::move(metadata_change_list), std::move(entity_change_list));
+ 
+-  if (sync_change_list.empty()) {
+-    return std::nullopt;
+-  }
+-
+-  return syncable_service_->ProcessSyncChanges(FROM_HERE, sync_change_list);
++  std::optional<ModelError> error;
++  if (!sync_change_list.empty()) {
++    error = syncable_service_->ProcessSyncChanges(FROM_HERE, sync_change_list);
++  }
++  return FinishMerge(error);
+ }
+ 
+ std::unique_ptr<DataBatch> SyncableServiceBasedBridge::GetDataForCommit(
+@@ -534,7 +577,7 @@
+                           weak_ptr_factory_.GetWeakPtr());
+   auto local_change_processor = std::make_unique<LocalChangeProcessor>(
+       type_, error_callback, store_.get(), &in_memory_store_,
+-      change_processor());
++      change_processor(), &merge_);
+ 
+   const std::optional<ModelError> merge_error =
+       syncable_service_->MergeDataAndStartSyncing(
+@@ -542,6 +585,9 @@
+ 
+   if (!merge_error) {
+     syncable_service_started_ = true;
++  } else if (type_ == EXTENSION_SETTINGS || type_ == EXTENSIONS ||
++             type_ == SEARCH_ENGINES || type_ == DICTIONARY) {
++    syncable_service_->StopSyncing(type_);
+   }
+ 
+   return merge_error;
+@@ -617,12 +663,37 @@
+     }
+   }
+ 
+-  store_->CommitWriteBatch(
+-      std::move(batch),
+-      base::BindOnce(&SyncableServiceBasedBridge::ReportErrorIfSet,
+-                     weak_ptr_factory_.GetWeakPtr()));
++  // Do not advance past a failed owner write. In particular, extension
++  // storage synchronously writes its LevelDB before this transaction.
++  if (type_ == EXTENSION_SETTINGS || type_ == EXTENSIONS ||
++      type_ == SEARCH_ENGINES || type_ == DICTIONARY) {
++    CHECK(!merge_.batch);
++    merge_.batch = std::move(batch);
++  } else {
++    store_->CommitWriteBatch(
++        std::move(batch),
++        base::BindOnce(&SyncableServiceBasedBridge::ReportErrorIfSet,
++                       weak_ptr_factory_.GetWeakPtr()));
++  }
+ 
+   return output_sync_change_list;
++}
++
++std::optional<ModelError> SyncableServiceBasedBridge::FinishMerge(
++    const std::optional<ModelError>& error) {
++  if (merge_.batch) {
++    if (!error) {
++      store_->CommitWriteBatch(
++          std::move(merge_.batch),
++          base::BindOnce(&FinishWrite,
++                         base::BindRepeating(
++                             &SyncableServiceBasedBridge::ReportErrorIfSet,
++                             weak_ptr_factory_.GetWeakPtr()),
++                         std::move(merge_.confirmations)));
++    }
++    merge_ = {};
++  }
++  return error;
+ }
+ 
+ void SyncableServiceBasedBridge::ReportErrorIfSet(
