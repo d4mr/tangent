@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,192 @@ if (is_android) {
+@@ -1228,6 +1228,179 @@ if (is_android) {
    }
  }
  
@@ -93,17 +93,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_service_unittest.cc",
 +      ]
 +      outputs = [ "$target_gen_dir/service_mutant.cc" ]
-+      args = rebase_path(inputs + outputs, root_build_dir)
-+    }
-+    action("rejected_page_control") {
-+      testonly = true
-+      script = "//tangent/browser/sync/rejected_page_control.py"
-+      inputs = [
-+        "//tangent/browser/sync/sync_connection.cc",
-+        "//tangent/browser/sync/sync_bookmark_unittest.cc",
-+        "//tangent/browser/sync/sync_connection_unittest.cc",
-+      ]
-+      outputs = [ "$target_gen_dir/rejected_page_control.cc" ]
 +      args = rebase_path(inputs + outputs, root_build_dir)
 +    }
 +    action("sync_test_support") {
@@ -164,7 +153,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_test_support.cc",
 +        "//tangent/browser/sync/sync_test_support.h",
 +        "//tangent/browser/sync/sync_connection.h",
-+        "$target_gen_dir/rejected_page_control.cc",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
 +        "//tangent/browser/sync/bookmark_folders.cc",
 +        "//tangent/browser/sync/bookmark_folders.h",
@@ -196,7 +184,6 @@ index 6f6d03b..4001121 100644
 +        "//net:test_support",
 +        ":listener_mutation",
 +        ":service_mutation",
-+        ":rejected_page_control",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
 +        "//crypto",
@@ -264,7 +251,7 @@ index 6f6d03b..4001121 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3076,18 @@ test("unit_tests") {
+@@ -3021,6 +3063,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",
