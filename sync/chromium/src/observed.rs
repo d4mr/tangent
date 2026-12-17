@@ -232,3 +232,137 @@ pub struct Api {
 }
 
 pub static API: Api = Api { open, submit, active, release, tabs };
+
+#[cfg(test)]
+#[path = "../../client/tests/common/memory.rs"]
+mod memory;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Entity, Type, types};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tangent_sync::crypto::Master;
+    use tangent_sync::live::{Line, News, Pace, Socket};
+    use tangent_sync::wire::{Answer, Bytes, NoAnswer};
+    use tangent_sync::{Choice, Device, Host, Key, Live, Session, Transport, new_id};
+
+    struct Offline(i64);
+    impl Transport for Offline {
+        fn call(&self, _: &str, _: &str, _: Option<&str>, _: Option<&[u8]>) -> Result<Answer, NoAnswer> { Err(NoAnswer) }
+    }
+    impl Host for Offline {
+        fn now(&self) -> i64 { self.0 }
+        fn tell(&self, _: News) {}
+        fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { panic!("offline") }
+    }
+
+    fn join(bridge: &mut Bridge, engine: &mut Engine, local: &str, now: i64) -> String {
+        let t = Type::Profiles;
+        let contents = types::write(t, local, &json!({"title":"Home"})).unwrap();
+        let entry = Entity { hash: t.hash(&format!("profile\n{local}")), contents, version: -1, time: now, ..Entity::default() };
+        assert!(!bridge.start(engine, "", t, None).unwrap());
+        bridge.commit(engine, "", t, vec![entry], now).unwrap();
+        bridge.join(engine, &[""], now).unwrap();
+        bridge.shared(engine, "profile", local).unwrap().unwrap()
+    }
+
+    #[test]
+    fn queued_cookie_events_do_not_follow_a_profile_into_another_account_profile() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let dir = std::env::temp_dir().join(new_id());
+        std::fs::create_dir(&dir).unwrap();
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let kinds = KINDS.iter().copied().chain(["profile"]).map(String::from).collect();
+        let choice = Choice { kinds, ..Default::default() };
+        let mut engine = Engine::open(rusqlite::Connection::open(dir.join("account")).unwrap(), session.clone(), choice.clone()).unwrap();
+        let net = memory::Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        net.0.borrow_mut().now = now;
+        let mut bridge = Bridge::open(&mut engine, "test", include_str!("../../../TANGENT_VERSION").trim()).unwrap();
+        let local = new_id();
+        memory::sync(&mut engine, &net, &|| now).unwrap();
+        let old = join(&mut bridge, &mut engine, &local, now);
+        memory::sync(&mut engine, &net, &|| now).unwrap();
+
+        // The other account profile was also used here. The same last cookie
+        // (e.g. a preference) belongs to different sign-in IDs in each profile.
+        let new = new_id();
+        engine.edit(Key::new("profile", "", &new), json!({"title":"Home"}), now + 1).unwrap();
+        let cookie = json!({"domain":"other.test","path":"/","name":"theme","value":"blue"});
+        let sites = BTreeMap::from([("other.test".into(), vec![serde_json::from_value(cookie.clone()).unwrap()])]);
+        for name in [&old, &new] {
+            Jar::new(&mut engine, name).reconcile(&sites, &BTreeSet::new(), now).unwrap();
+        }
+        let original = engine.list("sign-in-joined", &new).unwrap();
+        assert_eq!(original.len(), 1);
+        let live = Live::paused(engine, Arc::new(Offline(now)), Pace::default());
+        let port = live.port();
+        let (send, replies) = mpsc::channel::<Value>();
+        extern "C" fn reply(context: *mut c_void, bytes: *const u8, len: usize) {
+            let send = unsafe { &*context.cast::<mpsc::Sender<Value>>() };
+            let _ = send.send(serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, len) }).unwrap());
+        }
+        extern "C" fn release(context: *mut c_void) { drop(unsafe { Box::from_raw(context.cast::<mpsc::Sender<Value>>()) }); }
+        let sink = Sink { context: Box::into_raw(Box::new(send)).cast(), send: reply, release };
+        let channel = unsafe { open(&port, local.as_ptr(), local.len(), sink) };
+        assert!(!channel.is_null());
+        let channel = unsafe { Box::from_raw(channel) };
+        let post = |request: Value| {
+            let bytes = request.to_string();
+            assert!(unsafe { submit(&channel, bytes.as_ptr(), bytes.len()) });
+        };
+        let barrier = || {
+            post(json!({"blocked":[]}));
+            let answer = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(answer["changes"], json!([]), "{answer}");
+        };
+        barrier();
+
+        // Hold the journal before SQLite, while the account worker is free to rejoin.
+        let (resume, wait) = mpsc::channel();
+        assert!(port.post_cookie(local.clone(), move |_| wait.recv().unwrap()));
+        let login = |value: &str| {
+            post(json!({"event":"used","site":"example.test","at":now}));
+            post(json!({"event":"cookie","site":"example.test","at":now,"cause":"inserted",
+                        "cookie":{"domain":"example.test","path":"/","name":"session","value":value,"http_only":true}}));
+        };
+        post(json!({"event":"cookie","site":"other.test","cause":"expired_overwrite","at":now,"cookie":cookie}));
+        login("old");
+        let (before, after) = (old.clone(), new.clone());
+        live.with(When::AtOnce, move |engine| {
+            engine.delete(Key::new("profile", "", &before), now + 1).unwrap();
+            assert_eq!(join(&mut bridge, engine, &local, now + 3), after);
+            resume.send(()).unwrap();
+        });
+        barrier();
+        let (send, snapshot) = mpsc::channel();
+        let replacement = new.clone();
+        live.with(When::AtOnce, move |engine| {
+            let counts = KINDS.iter().map(|kind| engine.list(kind, &replacement).unwrap().len()).collect::<Vec<_>>();
+            send.send(counts).unwrap();
+        });
+        // A complete read of the inherited jar cannot donate the old login,
+        // either on a new site or as an edit of the replacement's cookie.
+        post(json!({"blocked":[], "sites":{
+            "other.test":[{"domain":"other.test","path":"/","name":"theme","value":"red"}],
+            "inherited.test":[{"domain":"inherited.test","path":"/","name":"visitor","value":"old"}]
+        }}));
+        let answer = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(answer["changes"], json!([]), "{answer}");
+        login("new");
+        barrier();
+        drop(channel);
+        let engine = Engine::open(live.stop(Duration::ZERO), session, choice).unwrap();
+        let values = engine.list("cookie", &new).unwrap().into_iter().map(|c| c.value.unwrap()["value"].clone()).collect::<Vec<_>>();
+        assert!(engine.list("sign-in", &old).unwrap().is_empty());
+        let joined = engine.list("sign-in-joined", &new).unwrap();
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(snapshot.recv().unwrap(), [1, 0, 1, 0], "replacement cookies, sign-ins, joins, sign-outs");
+        assert_eq!(joined, original);
+        assert_eq!(values.len(), 2);
+        assert!(values.contains(&json!("new")) && values.contains(&json!("blue")));
+    }
+}
