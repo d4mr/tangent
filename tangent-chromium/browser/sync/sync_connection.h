@@ -27,7 +27,7 @@ struct SpaceRecord;
 }
 
 struct SyncPort;
-extern "C" void tangent_sync_stop(const SyncPort* port);
+extern "C" void tangent_sync_stop(const SyncPort* port, bool quitting = false);
 bool WakeSyncPort(const SyncPort* port);
 void DropSyncPort(SyncPort* port);
 void ForgetDeletedProfile(const SyncPort& port, const std::string& profile);

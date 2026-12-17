@@ -251,7 +251,9 @@ unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marke
     connection.port.with(When::AtOnce, move |engine| {
         let Some(worker) = weak.upgrade() else { return };
         let mut worker = worker.lock().unwrap();
-        if !worker.port.is_open() { return; }
+        if !worker.port.is_open() && !(matches!(request, Request::Commit(_)) && worker.port.draining()) {
+            return;
+        }
         let starting = matches!(request, Request::Start(_));
         if let Err(error) = worker.run(engine, request) {
             if !starting {
@@ -268,14 +270,19 @@ extern "C" fn tangent_sync_active(connection: &Connection) -> bool {
     connection.port.is_open()
 }
 
-extern "C" fn tangent_sync_stop(port: &Port) {
-    port.close();
+extern "C" fn tangent_sync_stop(port: &Port, quitting: bool) {
+    if quitting {
+        port.stop(std::time::Duration::from_secs(2));
+    } else {
+        port.close();
+    }
 }
 
 /// # Safety
 /// Transfer the handle returned by open, once, after the last call.
 unsafe extern "C" fn tangent_sync_release(connection: *mut Connection) {
-    drop(unsafe { Box::from_raw(connection) });
+    let connection = unsafe { Box::from_raw(connection) };
+    connection.port.retire(connection.worker);
 }
 
 /// Function addresses travel with the library that owns the account. The app
@@ -286,7 +293,7 @@ pub struct Api {
     submit: unsafe extern "C" fn(&Connection, u32, i64, *const Bytes, usize) -> bool,
     active: extern "C" fn(&Connection) -> bool,
     release: unsafe extern "C" fn(*mut Connection),
-    stop: extern "C" fn(&Port),
+    stop: extern "C" fn(&Port, bool),
     wake: extern "C" fn(&Port) -> bool,
     drop_port: unsafe extern "C" fn(*mut Port),
     arrange: unsafe extern "C" fn(*const Bytes, usize, *mut c_void, extern "C" fn(*mut c_void, *const Bytes, usize)),

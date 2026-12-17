@@ -175,6 +175,26 @@ impl Port {
         let _ = self.to.send(Message::Close); // Already closed is also success.
     }
 
+    /// Stop accepting work now, even if the account queue is busy. The
+    /// owner joins through Live::stop, which cannot extend this deadline.
+    pub fn stop(&self, patience: Duration) {
+        self.end_within(patience);
+        let _ = self.to.send(Message::Stop);
+    }
+
+    pub fn draining(&self) -> bool {
+        let gate = self.gate.0.lock().unwrap();
+        gate.end.is_some_and(|end| Instant::now() < end)
+    }
+
+    /// Keep the recipient of already submitted work alive through the
+    /// queue. An ordinary disconnect still cancels its work immediately.
+    pub fn retire(&self, owner: impl Send + 'static) {
+        if !self.is_open() && self.draining() {
+            let _ = self.to.send(Message::Work(When::Soon, Box::new(move |_| drop(owner))));
+        }
+    }
+
     fn end_within(&self, patience: Duration) {
         let mut gate = self.gate.0.lock().unwrap();
         let end = Instant::now() + patience;
@@ -278,8 +298,7 @@ impl Live {
     /// Finishes all work handed over so far and tries to send it, for at most `patience`. What couldn't be sent is sent next time. After that
     /// no call starts any more, and without patience none from now on. Only what's already under way may still arrive.
     pub fn stop(mut self, patience: Duration) -> rusqlite::Connection {
-        self.port.end_within(patience);
-        let _ = self.port.to.send(Message::Stop); // join reports a failed worker
+        self.port.stop(patience);
         self.thread.take().expect("it runs until here").join().expect("the sync thread doesn't panic")
     }
 }

@@ -199,7 +199,7 @@ unsafe extern "C" fn tabs(port: &Port, data: *const u8, size: usize, sink: Sink)
     let Ok(mut request) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, size) }) else { return false };
     let gate = port.clone();
     port.with(When::Soon, move |engine| {
-        if !gate.is_open() { return; }
+        if !gate.is_open() && !gate.draining() { return; }
         let mut run = || -> Result<bool, Error> {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;
             if request["catalog"] == true {

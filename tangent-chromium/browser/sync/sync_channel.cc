@@ -30,7 +30,7 @@ struct Api {
   bool (*submit)(Handle*, SyncChannel::Request, int64_t, const Bytes*, size_t);
   bool (*active)(const Handle*);
   void (*release)(Handle*);
-  void (*stop)(const SyncPort*);
+  void (*stop)(const SyncPort*, bool);
   bool (*wake)(const SyncPort*);
   void (*drop_port)(SyncPort*);
   void (*arrange)(const Bytes*, size_t, void*,
@@ -116,8 +116,8 @@ void ForgetDeletedProfile(const SyncPort& port, const std::string& profile) {
   Functions().forget(&port, {profile.data(), profile.size()});
 }
 
-extern "C" void tangent_sync_stop(const SyncPort* port) {
-  Functions().stop(port);
+extern "C" void tangent_sync_stop(const SyncPort* port, bool quitting) {
+  Functions().stop(port, quitting);
 }
 
 bool WakeSyncPort(const SyncPort* port) {

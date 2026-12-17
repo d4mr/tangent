@@ -560,7 +560,7 @@ class SyncProfiles : public ProfileManagerObserver {
     if (it != stores_.end() && it->second.cookies)
       it->second.cookies->Used(url);
   }
-  void ClearStores() {
+  void ClearStores(bool quitting = false) {
     tab_callbacks_.InvalidateWeakPtrs();
     tabs_.clear();
     waiting_.clear();
@@ -571,7 +571,7 @@ class SyncProfiles : public ProfileManagerObserver {
       owner.cookies.reset();
     }
     if (port_)
-      tangent::tangent_sync_stop(port_.get());
+      tangent::tangent_sync_stop(port_.get(), quitting);
     stores_.clear();
     catalogs_.clear();
     if (spaces_)
@@ -1180,7 +1180,11 @@ class AccountNetworkObserver final
 }
 
 - (void)disconnect {
-  _profiles.ClearStores();
+  [self disconnectForQuit:NO];
+}
+
+- (void)disconnectForQuit:(BOOL)quitting {
+  _profiles.ClearStores(quitting);
   ++_generation;
   _started = NO;
   _deletions = nil;
@@ -1212,7 +1216,22 @@ class AccountNetworkObserver final
 }
 
 - (void)quit {
-  [self pause];
+  if (!_started || net::NetworkChangeNotifier::IsOffline()) {
+    [self pause];
+  } else {
+    const auto deadline = dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC);
+    [self disconnectForQuit:YES];
+    dispatch_group_t stopped = dispatch_group_create();
+    dispatch_group_async(stopped, _queue, ^{
+      Request(@{@"op" : @"stop"});
+    });
+    // Account requests ahead of stop may themselves be waiting for a server.
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+        base::BindOnce(^{
+          dispatch_group_wait(stopped, deadline);
+        }));
+  }
   _phase = Phase::kPaused;
   _profiles.Clear();
 }
