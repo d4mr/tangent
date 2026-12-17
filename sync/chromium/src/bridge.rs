@@ -463,6 +463,12 @@ impl Bridge {
                 }
                 Vec::new()
             }
+            Type::Visits => {
+                for entity in self.without_deleted(engine, &shared, entities)? {
+                    self.commit_one(engine, profile, &shared, t, entity, number, now)?;
+                }
+                Vec::new()
+            }
             _ => {
                 // An address that was deleted for being the same as another one can come together with that one.
                 let (gone, here): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted && t == Type::Addresses);
@@ -509,7 +515,7 @@ impl Bridge {
 
     fn commit_one(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entity: Entity, number: i64, now: i64) -> Result<(), Error> {
         let part = t.kind();
-        let known = self.known(engine, profile, part, &entity.hash)?;
+        let mut known = self.known(engine, profile, part, &entity.hash)?;
         if entity.version == 0 && t != Type::Visits && !entity.deleted && known.as_ref().is_some_and(|k| k.digest.is_none()) {
             return Ok(()); // only snapshots have no base version
         }
@@ -531,8 +537,14 @@ impl Bridge {
             return self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, None);
         }
         // Only history that was uploaded later can be from another device.
-        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !d.is_empty()).unwrap_or(&self.device);
+        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !d.is_empty() && *d != self.before()).unwrap_or(&self.device);
         let Some(called) = types::name(t, &entity.contents, device) else { return Ok(()) };
+        // Two devices can each have a visit at the same microsecond, which is all that Chromium tells them apart by.
+        if let Some(row) = known.as_ref().filter(|_| t == Type::Visits)
+            && engine.get(&Key::new(part, shared, &row.name))?.and_then(|c| c.value).is_some_and(|v| v["device"].as_str().is_some_and(|d| d != device))
+        {
+            known = None;
+        }
         let name = known.as_ref().map_or(called.clone(), |k| k.name.clone());
         let mut value = types::read(t, &entity.contents);
         if t == Type::Visits {
@@ -550,7 +562,8 @@ impl Bridge {
         }
         let old = old.and_then(|c| c.value);
         let differs = |old: &Value| types::core(t, &over(old, &edit)) != types::core(t, old);
-        if edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
+        let theirs = t == Type::Visits && device != self.device && old.is_some(); // only that device knows more about it
+        if !theirs && edit != json!({}) && (entity.version != 0 || old.as_ref().is_none_or(differs)) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
             let fields = if old.is_some() { edit } else { value.clone() };
             let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
@@ -695,12 +708,13 @@ impl Bridge {
                 }
                 continue;
             };
-            if t == Type::Visits && value["device"] == self.device {
+            let origin = value["device"].clone();
+            if t == Type::Visits && origin == self.device {
                 if known.as_ref().map_or(!listed, |k| k.digest.is_some()) {
                     continue;
                 }
                 // It was lost in a crash. Chromium only takes visits from other devices.
-                value["device"] = json!(types::id_from(&[&self.device, "before"]));
+                value["device"] = json!(self.before());
             }
             let digest = types::marks(&types::core(t, &value));
             if known.as_ref().is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
@@ -708,8 +722,27 @@ impl Bridge {
             }
             value["time"] = json!(time);
             let called = known.as_ref().map_or(name.as_str(), |k| &k.called);
-            let Some(contents) = types::write(t, called, &value) else { continue };
-            let hash = known.as_ref().map_or_else(|| t.hash(&types::tag(t, called, &contents)), |k| k.local.clone());
+            let Some(mut contents) = types::write(t, called, &value) else { continue };
+            let mut hash = t.hash(&types::tag(t, called, &contents));
+            if t == Type::Visits {
+                // Another device can have one at the same microsecond. Then this one goes next to it, in the same millisecond.
+                let at = contents.number(1).unwrap_or(0);
+                for i in 1..1000 {
+                    let other = match &known {
+                        Some(k) => k.local != hash,
+                        None => match self.known(engine, profile, part, &hash)? {
+                            Some(k) => engine.get(&Key::new(part, shared, &k.name))?.and_then(|c| c.value).is_some_and(|v| v["device"] != origin),
+                            None => false,
+                        },
+                    };
+                    if !other {
+                        break;
+                    }
+                    contents.set(1, at - at % 1000 + (at + i) % 1000);
+                    hash = t.hash(&types::tag(t, called, &contents));
+                }
+            }
+            let hash = known.as_ref().map_or(hash, |k| k.local.clone());
             // Two records can be the same thing to Chromium. It keeps the first.
             let here = self.known(engine, profile, part, &hash)?;
             if here.as_ref().is_some_and(|k| k.name != name && k.digest.as_deref() != Some(GONE)) {
@@ -771,6 +804,7 @@ impl Bridge {
     }
 
     /// All visits that Chromium has stored since it stored a number for this type, of at least the last 90 days and also those from other devices.
+    /// Fails with `Broken` as long as the account wasn't read, because it can have deleted some of them.
     pub fn add_visits(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64) -> Result<(), Error> {
         self.add_visit_page(engine, profile, visits, now, true)
     }
@@ -778,15 +812,32 @@ impl Bridge {
     // An interrupted listing must be requested again, including after a restart.
     pub(crate) fn add_visit_page(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64, last: bool) -> Result<(), Error> {
         let Some(shared) = self.shared(engine, "profile", profile)? else { return Ok(()) };
-        for contents in visits {
-            let t = Type::Visits;
-            let hash = t.hash(&types::tag(t, "", &contents));
-            if contents.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000) {
-                self.commit_one(engine, profile, &shared, t, Entity { hash, contents, ..Entity::default() }, 0, now)?;
-            }
+        if engine.must_read_everything(now)? {
+            return Err(Error::Broken("finish syncing first"));
+        }
+        let t = Type::Visits;
+        let recent = visits.into_iter().filter(|m| m.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000));
+        let entities = recent.map(|contents| Entity { hash: t.hash(&types::tag(t, "", &contents)), contents, ..Entity::default() }).collect();
+        for entity in self.without_deleted(engine, &shared, entities)? {
+            self.commit_one(engine, profile, &shared, t, entity, 0, now)?;
         }
         if last { self.history(engine, profile, LISTED)?; }
         Ok(())
+    }
+
+    /// Chromium only takes visits from other devices. So this is what it calls this one when it gets back a visit that it has lost.
+    fn before(&self) -> String {
+        types::id_from(&[&self.device, "before"])
+    }
+
+    /// Visits can be read in the browser just before someone deletes them. Those aren't sent any more.
+    fn without_deleted(&self, engine: &Engine, shared: &str, mut visits: Vec<Entity>) -> Result<Vec<Entity>, Error> {
+        let deletions = engine.list(Type::VisitDeletions.kind(), shared)?;
+        if !deletions.is_empty() {
+            let key = Key::new(Type::Visits.kind(), shared, "");
+            visits.retain(|e| e.deleted || !visit_deleted(&Contents::new(key.clone(), e.time, types::read(Type::Visits, &e.contents)), &deletions));
+        }
+        Ok(visits)
     }
 
     fn delete_visits(&self, engine: &mut Engine, shared: &str, name: &str, value: Value, now: i64) -> Result<(), Error> {

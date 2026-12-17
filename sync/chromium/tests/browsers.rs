@@ -628,7 +628,7 @@ impl Browser {
                 continue;
             }
             let visits = stored.get(of).and_then(|p| p.parts.get(&Type::Visits)).filter(|p| p.number.is_some());
-            if let Some(visits) = visits && bridge.wants_visits(engine, of)? {
+            if let Some(visits) = visits && bridge.wants_visits(engine, of)? && !engine.must_read_everything(now)? {
                 bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now)?;
                 risk()?;
             }

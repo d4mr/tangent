@@ -42,7 +42,7 @@ impl Store {
             Type::Passwords => "https://a.example/\nhttps://a.example/login\nuser\n\n",
             Type::Forms => "q\ntext",
             Type::ExtensionData => "ext\nkey",
-            Type::Addresses | Type::Bookmarks => ADDRESS,
+            Type::Addresses | Type::Bookmarks | Type::Visits => ADDRESS,
             _ => unreachable!(),
         };
         let key = Key::new(t.kind(), if t == Type::Bookmarks { "" } else { PROFILE }, name);
@@ -1049,4 +1049,118 @@ fn bookmarks_that_arrived_are_not_given_again() {
     };
     assert_eq!(rename(&mut s, ADDRESS, START + 3), 0, "it was changed after the account's");
     assert_eq!(rename(&mut s, OTHERS, START + 4), 0, "nothing was on its way any more");
+}
+
+/// History with nothing in it, and the visits that the account has.
+fn visits() -> (Store, impl Fn(&Store) -> Vec<Value>) {
+    let mut store = Store::new(Type::Visits);
+    store.bridge.add_visits(&mut store.engine, PROFILE, vec![], START).unwrap();
+    (store, |store| store.engine.list("visit", PROFILE).unwrap().into_iter().filter_map(|c| c.value).collect())
+}
+
+/// A visit at that microsecond after `START`.
+fn visit(device: &str, at: i64, url: &str) -> Message {
+    let (mut m, mut step) = (Message::default(), Message::default());
+    m.add(1, to_micros(START).unwrap() + at);
+    m.add(2, device);
+    step.add(2, url);
+    m.add(3, step);
+    m
+}
+
+fn visit_hash(m: &Message) -> String {
+    Type::Visits.hash(&types::tag(Type::Visits, "", m))
+}
+
+/// Chromium tells visits apart only by the microsecond.
+#[test]
+fn two_devices_can_visit_at_the_same_microsecond() {
+    let (theirs, ours) = (visit("other", 7, "https://theirs.example/"), visit("test", 7, "https://ours.example/"));
+    let name = |m: &Message| Key::new("visit", PROFILE, &types::name(Type::Visits, m, "other").unwrap());
+    let record = { let mut v = types::read(Type::Visits, &theirs); v["device"] = json!("other"); v };
+    for ours_first in [true, false] {
+        let (mut store, account) = visits();
+        let arrive = |store: &mut Store| {
+            memory::sync(&mut store.other, &store.net, &|| START).unwrap();
+            store.other.edit(name(&theirs), record.clone(), START).unwrap();
+            memory::sync(&mut store.other, &store.net, &|| START).unwrap();
+            memory::sync(&mut store.engine, &store.net, &|| START).unwrap();
+            store.bridge.updates(&mut store.engine, PROFILE, Type::Visits).unwrap().entities
+        };
+        let commit = |store: &mut Store| {
+            let entity = Entity { hash: visit_hash(&ours), version: 1, time: START, contents: ours.clone(), ..Entity::default() };
+            store.bridge.commit(&mut store.engine, PROFILE, Type::Visits, vec![entity], START).unwrap();
+        };
+        if ours_first {
+            commit(&mut store);
+        }
+        let given = arrive(&mut store);
+        assert_eq!(given.len(), 1, "theirs is given, ours first: {ours_first}");
+        assert_eq!(given[0].contents.messages(3)[0].text(2), Some("https://theirs.example/"));
+        assert_eq!(given[0].hash, visit_hash(&given[0].contents), "Chromium works out the same name for it");
+        assert_eq!(given[0].hash == visit_hash(&ours), !ours_first, "it doesn't replace ours");
+        assert_eq!(types::to_ms(given[0].contents.number(1).unwrap()), START);
+        if !ours_first {
+            commit(&mut store);
+        }
+        let mut urls: Vec<_> = account(&store).iter().map(|v| (v["url"].clone(), v["device"].clone())).collect();
+        urls.sort_by_key(|u| u.0.to_string());
+        assert_eq!(json!(urls), json!([["https://ours.example/", "test"], ["https://theirs.example/", "other"]]));
+        // After a crash it's given again under the same name.
+        store.bridge = Bridge::open(&mut store.engine, "test", "1").unwrap();
+        if ours_first {
+            store.bridge.start(&mut store.engine, PROFILE, Type::Visits, Some(0)).unwrap();
+            let again = store.bridge.updates(&mut store.engine, PROFILE, Type::Visits).unwrap().entities;
+            assert!(again.iter().any(|e| e.hash == given[0].hash && e.contents == given[0].contents), "{again:?}");
+        }
+    }
+}
+
+/// The history that was here before says nothing new about a visit that the account has from another device.
+#[test]
+fn earlier_history_changes_no_record_of_another_device() {
+    let mut store = Store::new(Type::Visits);
+    let mut theirs = visit("other", 7, "https://theirs.example/");
+    let key = Key::new("visit", PROFILE, &types::name(Type::Visits, &theirs, "other").unwrap());
+    let mut record = types::read(Type::Visits, &theirs);
+    (record["device"], record["title"]) = (json!("other"), json!("The last title"));
+    memory::sync(&mut store.other, &store.net, &|| START).unwrap();
+    store.other.edit(key.clone(), record, START).unwrap();
+    memory::sync(&mut store.other, &store.net, &|| START).unwrap();
+
+    theirs.set(6, 5); // how long it was open, as Chromium knew it back then
+    store.engine.read_everything().unwrap();
+    let early = store.bridge.add_visits(&mut store.engine, PROFILE, vec![theirs.clone()], START);
+    assert!(early.is_err(), "the account comes first");
+    memory::sync(&mut store.engine, &store.net, &|| START).unwrap();
+    store.bridge.add_visits(&mut store.engine, PROFILE, vec![theirs, visit("other", 8, "https://lost.example/")], START).unwrap();
+    assert_eq!(store.engine.waiting().unwrap(), 1, "only the one that the account has lost");
+    assert_eq!(store.engine.get(&key).unwrap().unwrap().value.unwrap()["title"], "The last title");
+    let given = store.bridge.updates(&mut store.engine, PROFILE, Type::Visits).unwrap().entities;
+    assert_eq!(given.iter().map(|e| field(&e.contents.messages(3)[0], 3)).collect::<Vec<_>>(), ["The last title"]);
+}
+
+/// A visit that was read just before its page was deleted isn't sent any more.
+#[test]
+fn a_deleted_visit_is_not_sent_afterwards() {
+    for (what, gone) in [
+        (json!({"url": "https://a.example/"}), ["https://a.example/"].as_slice()),
+        (json!({"from": START, "to": START}), &["https://a.example/", "https://b.example/"]),
+        (json!({"url": "https://a.example/", "from": START, "to": START}), &["https://a.example/"]),
+        (json!({"url": "https://a.example/", "from": START + 1, "to": START + 5}), &[]),
+    ] {
+        let (mut store, account) = visits();
+        let t = Type::VisitDeletions;
+        let contents = types::write(t, "one", &what).unwrap();
+        let entity = Entity { hash: t.hash("visits-deleted\none"), version: -1, time: START, contents, ..Entity::default() };
+        store.bridge.commit(&mut store.engine, PROFILE, t, vec![entity], START).unwrap();
+        let all = [visit("test", 7, "https://a.example/"), visit("test", 8, "https://b.example/")];
+        let entities = all.iter().map(|m| Entity { hash: visit_hash(m), version: -1, time: START, contents: m.clone(), ..Entity::default() }).collect();
+        store.bridge.commit(&mut store.engine, PROFILE, Type::Visits, entities, START).unwrap();
+        store.bridge.add_visits(&mut store.engine, PROFILE, all.to_vec(), START).unwrap();
+        let mut left: Vec<String> = account(&store).iter().map(|v| v["url"].as_str().unwrap().into()).collect();
+        left.sort();
+        let stays: Vec<&str> = ["https://a.example/", "https://b.example/"].into_iter().filter(|u| !gone.contains(u)).collect();
+        assert_eq!(left, stays, "after {what}");
+    }
 }
