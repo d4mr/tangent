@@ -884,6 +884,7 @@ fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
         let entries = bubble.entries.iter().map(|entry| {
             well_row()
                 .hover(move |s| s.fill(wash.rest))
+                .pressed(move |s| s.fill(wash.hover))
                 .animate_look(motion::SNAPPY)
                 .role(Role::Link)
                 .label(entry.title.clone())
@@ -913,6 +914,7 @@ fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
             // Fixed by policy, the choice is shown and neither is offered.
             row = if choice.modifiable {
                 row.hover(move |s| s.fill(wash.rest))
+                    .pressed(move |s| s.fill(wash.hover))
                     .animate_look(motion::SNAPPY)
                     .role(Role::Radio)
                     .label(label.clone())
@@ -1256,8 +1258,8 @@ impl GalleryPage {
     /// The rail's groups, in order, under their headings.
     const GROUPS: [(&'static str, &'static [GalleryPage]); 4] = [
         ("Prompt cards", &[Self::Permissions, Self::Passwords, Self::Choosers, Self::Downloads, Self::PageBars]),
-        ("Tangent Account", &[Self::Catalog(CatalogPage::SignIn), Self::Catalog(CatalogPage::Recovery), Self::Catalog(CatalogPage::SignedOut)]),
-        ("Sync", &[Self::Catalog(CatalogPage::Status), Self::Catalog(CatalogPage::Deletions), Self::Catalog(CatalogPage::Devices)]),
+        ("Tangent Account", &[Self::Catalog(CatalogPage::SignIn), Self::Catalog(CatalogPage::Recovery), Self::Catalog(CatalogPage::Account), Self::Catalog(CatalogPage::SignedOut)]),
+        ("Sync", &[Self::Catalog(CatalogPage::Status), Self::Catalog(CatalogPage::Deletions), Self::Catalog(CatalogPage::Earlier), Self::Catalog(CatalogPage::Devices)]),
         ("Browser", &[Self::Catalog(CatalogPage::Autofill), Self::Catalog(CatalogPage::Notices)]),
     ];
 
@@ -1308,9 +1310,11 @@ impl GalleryPage {
             Self::PageBars => ph::APP_WINDOW,
             Self::Catalog(CatalogPage::SignIn) => ph::USER_PLUS,
             Self::Catalog(CatalogPage::Recovery) => ph::LIFEBUOY,
+            Self::Catalog(CatalogPage::Account) => ph::PROFILE,
             Self::Catalog(CatalogPage::SignedOut) => ph::SIGN_OUT,
             Self::Catalog(CatalogPage::Status) => ph::CLOUD_CHECK,
             Self::Catalog(CatalogPage::Deletions) => ph::TRASH,
+            Self::Catalog(CatalogPage::Earlier) => ph::HISTORY,
             Self::Catalog(CatalogPage::Devices) => ph::DEVICES,
             Self::Catalog(CatalogPage::Autofill) => ph::ID_CARD,
             Self::Catalog(CatalogPage::Notices) => ph::BELL,
