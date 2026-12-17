@@ -376,7 +376,7 @@ fn a_space_moves_with_everything_in_any_order() {
 /// The other browser renames a link just before the move but sends the edit only once the destination has its copy.
 #[test]
 fn moving_a_space_does_not_edit_its_bookmarks() {
-    for source_first in [false, true] {
+    for (rounds, restart) in [(0, false), (1, false), (3, false), (3, true)] {
         for local in [false, true] {
             let mut two = Two::with_work();
             let t = Type::Bookmarks;
@@ -397,8 +397,18 @@ fn moving_a_space_does_not_edit_its_bookmarks() {
             two.browsers[0].crash();
             two.round(0, Type::Profiles);
             two.round(0, Type::Spaces);
-            for of in if source_first { [&from, &to] } else { [&to, &from] } {
-                two.round_of(0, of, t);
+            for n in 0..rounds {
+                two.round_of(0, &from, t);
+                if n == 0 && restart {
+                    two.browsers[0].store();
+                    two.browsers[0].crash();
+                    two.round(0, Type::Profiles);
+                    two.round(0, Type::Spaces);
+                }
+            }
+            two.round_of(0, &to, t);
+            if rounds == 0 {
+                two.round_of(0, &from, t);
             }
             two.sync(0);
             two.round_of(1, &peer, t);
@@ -406,7 +416,7 @@ fn moving_a_space_does_not_edit_its_bookmarks() {
             let title = if local { "here" } else { "on the other browser" };
             let items = two.browsers[1].engine.as_ref().unwrap().list("item", "").unwrap();
             let titles: Vec<_> = items.iter().map(|c| c.value.as_ref().unwrap()["title"].as_str().unwrap_or("")).collect();
-            assert!(titles.contains(&title), "{source_first} {local} {titles:?}");
+            assert!(titles.contains(&title), "{rounds} {restart} {local} {titles:?}");
             let view = two.settle().to_string();
             assert_eq!(view.matches(title).count(), 1, "{view}");
         }
