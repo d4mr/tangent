@@ -280,6 +280,8 @@ void ProfileRecorder::Cancel(const std::string& id) {
 }
 
 bool ProfileRecorder::Authorize(std::string id, uint64_t request) const {
+  if (prefs_->ReadOnly() || change_processor()->GetError())
+    return false;
   if (!active() || !PendingDeletion(id) || !closing_.contains(id) ||
       closing_.at(id) != request || !host_->Allowed(id))
     return false;

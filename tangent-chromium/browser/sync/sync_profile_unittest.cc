@@ -483,6 +483,23 @@ TEST_F(ProfileSync, DeleteWhileCreating) {
   EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
 }
 
+TEST_F(ProfileSync, RecorderFailureRevokesRemoval) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  ASSERT_TRUE(authorize.Run());
+  recorder->change_processor()->ReportError(
+      {FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue});
+  EXPECT_FALSE(authorize.Run());
+  std::move(cancelled).Run();
+  EXPECT_TRUE(recorder->PendingDeletion(kTwo));
+  EXPECT_EQ(LocalId("Work"), kTwo);
+}
+
 TEST_F(ProfileSync, RestartBeforeMarking) {
   Put(kOne, "Home");
   Put(kTwo, "Work");
