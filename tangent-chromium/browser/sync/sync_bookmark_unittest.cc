@@ -24,6 +24,7 @@
 #include "components/bookmarks/test/bookmark_test_helpers.h"
 #include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/favicon/core/test/mock_favicon_service.h"
+#include "components/os_crypt/async/browser/test_utils.h"
 #include "components/sync/model/forwarding_data_type_controller_delegate.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
@@ -55,6 +56,8 @@ extern "C" bool sync_test_entry(const Account*,
 // Google's account store, which clears its nodes on CLEAR_METADATA.
 class Client final : public bookmarks::TestBookmarkClient {
  public:
+  using bookmarks::TestBookmarkClient::TestBookmarkClient;
+
   void Init(Model* model) override {
     bookmarks::TestBookmarkClient::Init(model);
     owner = model;
@@ -125,7 +128,7 @@ class Store {
 
   void Open() {
     ASSERT_TRUE(base::CreateDirectory(path));
-    model = std::make_unique<Model>(std::make_unique<Client>());
+    model = std::make_unique<Model>(std::make_unique<Client>(crypt.get()));
     model->Load(path);
     bookmarks::test::WaitForBookmarkModelToLoad(model.get());
   }
@@ -253,6 +256,10 @@ class Store {
   const std::string profile_id;
   const std::string space_id;
   testing::NiceMock<favicon::MockFaviconService> icons;
+  // The default test client generates a new key on every load. Reopen the
+  // encrypted file with this store's original key, as a real profile does.
+  std::unique_ptr<os_crypt_async::OSCryptAsync> crypt =
+      os_crypt_async::GetTestOSCryptAsyncForTesting();
   std::unique_ptr<Model> model;
   int delivered = 0;
   int retries = 0;
@@ -520,32 +527,42 @@ TEST_F(Bookmarks, LimitErrorIsIsolatedToOneProfile) {
   EXPECT_EQ(second->bar()->children().size(), 1u);
 }
 
-TEST_F(Bookmarks, WaitingDoesNotConfirmTheNextPage) {
-  auto& s = *first;
+void RejectedPage(Store& s, bool fresh) {
   auto* parent = s.model->AddFolder(s.bar(), 0, u"parent");
   auto* last = s.model->AddFolder(parent, 0, u"last");
   const auto id = last->uuid();
   s.Start(Cut::kBeforeCommit);
   s.Paused();
   ASSERT_EQ(s.observed->commits.size(), 2u);
-  // No rows reached the account because the catalog hadn't joined yet.
   s.observed->paused.Reset();
-  s.observed->Signal(SyncChannel::Reply::kWaiting);
   s.observed->commits.clear();
   // Tracker traversal is parent first, then children in model order.
   // Acknowledging the original page would silently skip the last child.
   for (int i = 0; i < 127; ++i) {
     s.model->AddFolder(parent, i, base::NumberToString16(i));
   }
-  s.observed->Signal();
+  if (fresh) {
+    // Ask Rust for the real First payload, including the permanent folders.
+    ASSERT_TRUE(s.observed->Send(SyncChannel::Request::kStart, -1, {}));
+  } else {
+    s.observed->Signal(SyncChannel::Reply::kWaiting);
+    s.observed->Signal();
+  }
   s.Wait();
   ASSERT_EQ(s.observed->commits.size(), 129u);
   EXPECT_EQ(s.observed->commits.back().specifics().bookmark().guid(),
             id.AsLowercaseString());
-  EXPECT_EQ(sync_test_count(account.get(), "item"), 129u);
-  EXPECT_TRUE(sync_test_entry(account.get(), "item",
-                              id.AsLowercaseString().c_str(),
+  EXPECT_EQ(sync_test_count(s.engine, "item"), 129u);
+  EXPECT_TRUE(sync_test_entry(s.engine, "item", id.AsLowercaseString().c_str(),
                               R"({"title":"last"})"));
+}
+
+TEST_F(Bookmarks, WaitingDoesNotConfirmTheNextPage) {
+  RejectedPage(*first, false);
+}
+
+TEST_F(Bookmarks, FreshStartDoesNotConfirmTheNextPage) {
+  RejectedPage(*first, true);
 }
 
 TEST_F(Bookmarks, StopAndRestartWithAnOutstandingIcon) {
@@ -570,9 +587,13 @@ TEST_F(Bookmarks, StopAndRestartWithAnOutstandingIcon) {
   ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(link->url()));
   s.Start();
   s.Wait();
-  ASSERT_EQ(s.observed->commits.size(), 1u);
-  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().full_title(),
-            "offline");
+  // The folder was staged, but the join never finished. Reoffer both.
+  ASSERT_EQ(s.observed->commits.size(), 2u);
+  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().guid(),
+            folder->uuid().AsLowercaseString());
+  const auto& saved = s.observed->commits.back().specifics().bookmark();
+  EXPECT_EQ(saved.guid(), link->uuid().AsLowercaseString());
+  EXPECT_EQ(saved.full_title(), "offline");
   EXPECT_EQ(sync_test_count(account.get(), "item"), 2u);
 }
 
@@ -941,7 +962,11 @@ void LoadIcons(Store& store, int count) {
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return store.client().HasFaviconLoadTasks(); }));
   for (int i = 0; i < count; ++i) {
-    ASSERT_TRUE(store.client().SimulateEmptyFaviconLoaded(Address(i))) << i;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindLambdaForTesting([&store, i] {
+          EXPECT_TRUE(store.client().SimulateEmptyFaviconLoaded(Address(i)))
+              << i;
+        }));
   }
 }
 
@@ -994,10 +1019,15 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
   LongestTask busy;
   const auto start = base::TimeTicks::Now();
   s.Start();
+  base::TimeTicks sent;
+  s.observed->on_commit =
+      base::BindLambdaForTesting([&] { sent = base::TimeTicks::Now(); });
   LoadIcons(s, count);
   s.Wait();
+  ASSERT_FALSE(sent.is_null());
   auto joined = base::TimeTicks::Now();
-  LOG(INFO) << count << " links joined in " << joined - start
+  LOG(INFO) << count << " links, last page sent in " << sent - start
+            << ", joined in " << joined - start
             << ", longest controller task " << busy.longest;
   EXPECT_EQ(sync_test_count(account.get(), "item"),
             static_cast<size_t>(count + 1));
@@ -1008,10 +1038,14 @@ TEST_P(BookmarkScale, ColdJoinAndOneRename) {
   busy.longest = {};
   s.observed->commits.clear();
   auto* link = folder->children().back().get();
+  sent = {};
   const auto rename = base::TimeTicks::Now();
   s.model->SetTitle(link, u"only one", kEdit);
   s.Wait(s.delivered);
-  LOG(INFO) << count << " links, rename in " << base::TimeTicks::Now() - rename
+  s.observed->on_commit.Reset();
+  ASSERT_FALSE(sent.is_null());
+  LOG(INFO) << count << " links, rename sent in " << sent - rename
+            << ", settled in " << base::TimeTicks::Now() - rename
             << ", longest controller task " << busy.longest;
   ASSERT_EQ(s.observed->commits.size(), 1u);
   EXPECT_EQ(s.observed->commits.front().specifics().bookmark().guid(),
