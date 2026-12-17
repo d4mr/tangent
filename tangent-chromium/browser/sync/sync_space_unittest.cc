@@ -499,6 +499,15 @@ TEST_F(SpaceSync, LastSurvives) {
   EXPECT_TRUE(sync_test_entry(account.get(), kind, old.c_str(), nullptr));
   EXPECT_EQ(LocalId("Home"), kOne);
 }
+TEST_F(SpaceSync, StopDuringLoad) {
+  StopWhileLoading();
+}
+TEST_F(SpaceSync, BeforeIncomingDeletion) {
+  IncomingDeletion(true);
+}
+TEST_F(SpaceSync, AfterIncomingDeletion) {
+  IncomingDeletion(false);
+}
 TEST_F(SpaceSync, FailedController) {
   Put(kOne, "Home");
   Sync();
@@ -507,6 +516,7 @@ TEST_F(SpaceSync, FailedController) {
   EXPECT_FALSE(connection->IsSettled());
   Restart();
   Sync();
+  EXPECT_TRUE(trace->commits.empty());
   EXPECT_EQ(LocalId("Home"), kOne);
 }
 }  // namespace

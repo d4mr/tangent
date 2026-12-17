@@ -74,7 +74,7 @@ class CatalogTest : public testing::Test {
     Close();
     tasks.RunUntilIdle();
   }
-  void Start() {
+  void Start(base::ScopedClosureRunner stopped = {}) {
     Stop();
     auto* processor = Recorder().change_processor();
     ASSERT_FALSE(processor->GetError());
@@ -100,7 +100,7 @@ class CatalogTest : public testing::Test {
           if (waiting)
             std::move(waiting).Run();
         }));
-    connection->Start();
+    connection->Start(std::move(stopped));
   }
   void Wait(Result expected = Result::kDelivered) {
     if (results.empty()) {
@@ -248,6 +248,47 @@ class CatalogTest : public testing::Test {
     Sync();
     EXPECT_EQ(Titles(), expected);
     EXPECT_TRUE(trace->commits.empty());
+  }
+
+  void StopWhileLoading() {
+    bool stopped = false;
+    Start(base::ScopedClosureRunner(
+        base::BindLambdaForTesting([&] { stopped = true; })));
+    control = nullptr;
+    trace = nullptr;
+    connection.reset();
+    EXPECT_FALSE(stopped);
+    tasks.RunUntilIdle();
+    EXPECT_TRUE(stopped);
+    Put(kOne, "Home");
+    Sync();
+    EXPECT_EQ(Shared("Home").size(), 36u);
+  }
+
+  void IncomingDeletion(bool before) {
+    Put(kOne, "Home");
+    Put(kTwo, "Work");
+    Sync();
+    auto id = Shared("Work");
+    base::RunLoop loop;
+    if (before) {
+      trace->pause_reply = SyncChannel::Reply::kUpdates;
+      trace->reached = loop.QuitClosure();
+    }
+    Remote(id, "");
+    if (before) {
+      loop.Run();
+      EXPECT_EQ(LocalId("Work"), kTwo);
+    } else {
+      Wait();
+      EXPECT_TRUE(LocalId("Work").empty());
+    }
+    Restart();
+    Sync();
+    EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+    EXPECT_FALSE(Recorder().PendingDeletion(kTwo));
+    EXPECT_TRUE(trace->commits.empty());
+    EXPECT_TRUE(sync_test_entry(account.get(), kind, id.c_str(), nullptr));
   }
 
   void Offline() {

@@ -556,6 +556,15 @@ TEST_F(ProfileSync, LastSurvives) {
   EXPECT_TRUE(sync_test_entry(account.get(), kind, old.c_str(), nullptr));
   EXPECT_EQ(LocalId("Home"), kOne);
 }
+TEST_F(ProfileSync, StopDuringLoad) {
+  StopWhileLoading();
+}
+TEST_F(ProfileSync, BeforeIncomingDeletion) {
+  IncomingDeletion(true);
+}
+TEST_F(ProfileSync, AfterIncomingDeletion) {
+  IncomingDeletion(false);
+}
 TEST_F(ProfileSync, FailedController) {
   Put(kOne, "Home");
   Sync();
@@ -564,6 +573,7 @@ TEST_F(ProfileSync, FailedController) {
   EXPECT_FALSE(connection->IsSettled());
   Restart();
   Sync();
+  EXPECT_TRUE(trace->commits.empty());
   EXPECT_EQ(LocalId("Home"), kOne);
 }
 }  // namespace
