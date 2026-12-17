@@ -1382,10 +1382,11 @@ fn put(tx: &Connection, session: &Session, c: &Contents, waiting: bool, fresh: b
 }
 
 fn put_sealed(tx: &Connection, session: &Session, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
-    // A link has no children. Replacing a folder or a deletion can move other items too (8.1).
+    // A link edited in place has no children. Adding or moving one can change how a tie with a sibling is shown (8.1).
     if matches!(c.key.kind.as_str(), "item" | "space" | "profile") {
         let link = c.key.kind == "item" && field(c, "type") == "link"
-            && own(tx, &record.id)?.is_none_or(|row| open(session, &record.id, "item", row.sealed).is_some_and(|old| field(&old, "type") == "link"));
+            && own(tx, &record.id)?.and_then(|row| open(session, &record.id, "item", row.sealed))
+                .is_some_and(|old| ["type", "parent", "profile", "order"].iter().all(|f| field(&old, f) == field(c, f)));
         let name = if link { c.key.name.as_str() } else { "" };
         tx.execute("INSERT OR REPLACE INTO tree_changes SELECT profile, ? FROM tree_readers", [name])?;
     }

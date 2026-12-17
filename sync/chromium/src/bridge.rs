@@ -1225,7 +1225,17 @@ impl Bridge {
             if let Some(folder) = parent.and_then(|p| p.strip_prefix("item:")) {
                 todo.push(folder.into());
             }
-            rows.extend(find.query_map([profile, part, &name], known)?.collect::<Result<Vec<_>, _>>()?);
+            for row in find.query_map([profile, part, &name], known)? {
+                let row = row?;
+                // Its position may include a tie-break that only the whole set of siblings can give it.
+                if let Some(value) = &c.value && row.digest.as_deref() != Some(GONE) {
+                    let position = position::from_order(value["order"].as_str().unwrap_or(""), &name);
+                    if !row.digest.as_ref().is_some_and(|d| types::says(engine, d, "order", &json!(position))) {
+                        return Ok(None);
+                    }
+                }
+                rows.push(row);
+            }
             records.push(c);
         }
         if !records.is_empty() {
@@ -1295,6 +1305,7 @@ impl Bridge {
             }
         }
         while let Some((place, parent)) = open.pop() {
+            let mut previous = Vec::new();
             for name in shown.items.get(&place).into_iter().flatten() {
                 let Some(record) = records.get(name) else { continue };
                 let Some(value) = &record.value else { continue };
@@ -1318,7 +1329,13 @@ impl Bridge {
                 }
                 open.push((Place::Folder(name.clone()), id.to_string()));
                 let order = value["order"].as_str().unwrap_or("");
-                let position = position::from_order(order, name);
+                // arrange breaks ties by account name. Chromium only compares position bytes.
+                let mut position = position::from_order(order, name);
+                if position <= previous {
+                    position.clone_from(&previous);
+                    position.push(1);
+                }
+                previous.clone_from(&position);
                 let digest = types::marks(engine, &items::shown(value, &parent, &position));
                 if row.is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
                     continue;
