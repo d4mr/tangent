@@ -204,7 +204,7 @@ class ControlledPresentationBackend final : public PresentationBackend {
       const DisplayedSplit& displayed_split,
       int pane,
       const TabId& replacement,
-      bool replacement_active,
+      int active_pane,
       const std::vector<TabId>& excluded_tabs) override {
     return {};
   }
