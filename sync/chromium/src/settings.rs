@@ -15,6 +15,8 @@ enum How {
     /// Like `en-GB,en`.
     Tags,
     List,
+    /// Which search engine, by its ID. The bridge puts the account's name for it there.
+    Id,
 }
 use How::*;
 
@@ -32,14 +34,15 @@ const TABLE: &[(&str, &str, How)] = &[
     ("translate.enabled", "offer-translation", Flag),
     ("intl.selected_languages", "languages", Tags),
     ("spellcheck.dictionaries", "spelling-languages", List),
+    ("extensions.pinned_extensions", "pinned-extensions", List),
+    ("default_search_provider.guid", "default-search", Id),
 ];
 
-/// Other records say these: which search engine is the default depends on what it's called there, and permissions have one for each site.
-const ELSEWHERE: &[&str] = &["default_search_provider.guid", "extensions.pinned_extensions", "zoom"];
+/// Other records say these. Zoom isn't one of Chromium's preferences, and permissions have a record for each site.
 const PERMISSIONS: &[&str] = &["profile.content_settings.", "profile.default_content_setting_values."];
 
 fn is_elsewhere(pref: &str) -> bool {
-    ELSEWHERE.contains(&pref) || PERMISSIONS.iter().any(|p| pref.starts_with(p))
+    pref == "zoom" || PERMISSIONS.iter().any(|p| pref.starts_with(p))
 }
 
 /// The setting's name and value. `None` if the preference can't be read: offer it as `null`.
@@ -57,6 +60,7 @@ pub fn to_record(pref: &str, value: &Value) -> Option<(String, Value)> {
         }
         Tags => json!(value.as_str()?.split(',').map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>()),
         List => json!(texts(value)?),
+        Id => json!(value.as_str().filter(|id| !id.is_empty())?),
     };
     Some((name.to_string(), value))
 }
@@ -94,6 +98,7 @@ pub fn to_pref(name: &str, value: &Value, now: Option<&Value>) -> Option<(String
             json!(tags.join(","))
         }
         List => json!(texts(value)?),
+        Id => json!(value.as_str().filter(|id| !id.is_empty())?),
     };
     let same = now.filter(|now| to_record(&pref, now).is_some_and(|(_, v)| v == *value)).cloned();
     Some((pref, same.unwrap_or(new)))
@@ -117,6 +122,8 @@ mod tests {
             ("translate.enabled", json!(false), "offer-translation", json!(false)),
             ("intl.selected_languages", json!("en-GB,en,hi"), "languages", json!(["en-GB", "en", "hi"])),
             ("spellcheck.dictionaries", json!(["en-GB"]), "spelling-languages", json!(["en-GB"])),
+            ("extensions.pinned_extensions", json!(["b", "a"]), "pinned-extensions", json!(["b", "a"])),
+            ("default_search_provider.guid", json!("a"), "default-search", json!("a")),
             ("bookmark_bar.show_on_all_tabs", json!(true), "x-chromium.bookmark_bar.show_on_all_tabs", json!(true)),
         ];
         for (pref, here, name, value) in all {
@@ -147,6 +154,6 @@ mod tests {
             assert_eq!(to_pref(name, &value, None), None, "{name} {value}");
         }
         assert_eq!(to_record("translate.enabled", &json!("yes")), None);
-        assert_eq!(to_record("default_search_provider.guid", &json!("a")), None);
+        assert_eq!(to_record("default_search_provider.guid", &json!("")), None); // nobody chose one
     }
 }

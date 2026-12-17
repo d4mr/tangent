@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::crypto::Master;
-use crate::record::{Contents, Key, id_text};
+use crate::record::{Contents, Key, id_text, is_built_in};
 use crate::tree::{Place, arrange};
 use crate::wire::Bytes;
 
@@ -152,7 +152,7 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<O
     let mut others: HashMap<String, String> = HashMap::new();
     // There can be two cards with one number. Those that are the same altogether find each other first, or joining again would make copies of them.
     for altogether in [true, false] {
-        for (key, value, _) in own.iter().filter(|o| !ids.contains(&o.0)) {
+        for (key, value, _) in own.iter().filter(|o| !ids.contains(&o.0) && !(o.0.kind == "search" && is_built_in(&o.0.name))) {
             let fields: &[&str] = match key.kind.as_str() {
                 "card" => &["number"],
                 "iban" => &["iban"],
@@ -221,7 +221,6 @@ pub fn shown(kind: &str, value: &Value) -> Value {
         let ignored = |name: &str| match name {
             "added" | "favicon" | "order" => true,
             "realm" | "url" | "user" | "user_field" | "password_field" => kind == "password",
-            "device" => kind == "extension",
             "address" => kind == "card",
             _ => name.starts_with("x-"),
         };
@@ -449,7 +448,6 @@ mod tests {
             ("search", json!({"url": "https://a.example/"}), json!({"url": "https://b.example/"}), false),
             ("card", json!({"number": "4242", "address": "a"}), json!({"number": "4242"}), true),
             ("card", json!({"number": "4242", "year": 2030}), json!({"number": "4242"}), false),
-            ("extension", json!({"device": "a", "enabled": true}), json!({"device": "b", "enabled": true}), true),
             ("extension", json!({"enabled": false}), json!({"enabled": true}), false),
             ("setting", json!({"order": 1}), json!({"order": 2}), false),
             ("extension-data", json!({"data": {"added": 1}}), json!({"data": {"added": 2}}), false),

@@ -164,8 +164,13 @@ impl Part {
 #[derive(Clone, Default)]
 struct Profile {
     parts: BTreeMap<Type, Part>,
-    engines: BTreeMap<String, Value>,
+    /// A kind that the browser has no recorder for, so it says everything that's here each time.
+    plain: BTreeMap<String, Value>,
 }
+
+/// Every browser comes with this one, under this ID.
+const BUILT_IN: &str = "485bf7d3-0215-45af-87dc-538868000001";
+const DEFAULT_SEARCH: &str = "setting\ndefault_search_provider.guid";
 
 fn field(m: &Message, n: u32) -> String {
     m.text(n).unwrap_or("").into()
@@ -338,6 +343,39 @@ impl Profile {
         part.put(hash, m);
     }
 
+    /// Few keywords, so that devices which join have some in common.
+    fn edit_engine(&mut self, dice: &mut Dice, text: &str) {
+        let chosen = self.default_search();
+        let part = self.parts.entry(Type::SearchEngines).or_default();
+        let some = part.live().nth(dice.roll(3)).map(|(h, m)| (h.clone(), m.clone()));
+        if let Some((hash, mut m)) = some.filter(|_| dice.chance(60.0)) {
+            if dice.chance(30.0) && chosen.as_deref() != m.text(18) {
+                return part.delete(Type::SearchEngines, &hash);
+            }
+            m.set(1, text);
+            part.put(hash, m);
+        } else {
+            let (id, keyword) = if dice.chance(30.0) { (BUILT_IN.into(), "built in".into()) } else { (new_id(), format!("w{}", dice.roll(3))) };
+            let mut m = Message::default();
+            [(1, text), (2, &keyword), (4, "https://w.example/?q={searchTerms}"), (18, &id)].iter().for_each(|(n, t)| m.add(*n, *t));
+            m.add(27, 1);
+            part.put(Type::SearchEngines.hash(&id), m);
+        }
+        let all: Vec<String> = part.live().map(|(_, m)| field(m, 18)).collect();
+        if !all.is_empty() && dice.chance(50.0) {
+            let mut m = Message::default();
+            m.add(1, DEFAULT_SEARCH);
+            m.add(2, json!(all[dice.roll(all.len())]).to_string().as_str());
+            self.parts.entry(Type::Preferences).or_default().put(Type::Preferences.hash(DEFAULT_SEARCH), m);
+        }
+    }
+
+    /// The ID of the engine that the person chose.
+    fn default_search(&self) -> Option<String> {
+        let entry = self.parts.get(&Type::Preferences)?.entries.get(&Type::Preferences.hash(DEFAULT_SEARCH))?.contents.as_ref()?;
+        Some(serde_json::from_str::<Value>(entry.text(2)?).ok()?.as_str()?.into())
+    }
+
     fn card(&self, m: &Message) -> Value {
         let mut card: Value = serde_json::from_str(&field(m, 2)).unwrap();
         let address = card["address"].as_str().and_then(|id| self.parts.get(&Type::Addresses)?.live().find(|(_, m)| field(m, 15) == id));
@@ -458,7 +496,7 @@ struct Browser {
     running: BTreeSet<(String, Type)>,
     on: bool,
     joining: bool,
-    /// A version that has fewer settings, and refuses some search engines.
+    /// A version that has fewer settings, and can't use some of what it's offered.
     old: bool,
     /// The account's names of the profiles and spaces that the person deleted here.
     deleted: Vec<String>,
@@ -531,7 +569,7 @@ impl Browser {
         let what = match file {
             0 => { empty(&[Type::Bookmarks]); "bookmarks" }
             1 => { empty(&[Type::Passwords]); "passwords" }
-            2 => { empty(&[Type::Forms, Type::Addresses, Type::Payments]); profile.engines.clear(); "forms, addresses, cards and search engines" }
+            2 => { empty(&[Type::Forms, Type::Addresses, Type::Payments, Type::SearchEngines]); profile.plain.clear(); "forms, addresses, cards and search engines" }
             3 => { empty(&[Type::ExtensionData]); "extension data" }
             4 => { empty(&[[Type::Preferences, Type::ProtectedPreferences][dice.roll(2)]]); "settings" }
             5 => {
@@ -608,23 +646,22 @@ impl Browser {
         for of in &all {
             let Browser { engine: Some(engine), bridge, profiles, stored, running, confirm, old, .. } = &mut *self else { unreachable!() };
             let profile = profiles.get_mut(of).unwrap();
-            let engines = profile.engines.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
-            bridge.offer(engine, of, "search", engines, now)?;
+            bridge.offer(engine, of, "passkey", profile.plain.clone().into_iter().collect(), now)?;
             risk()?;
-            for given in bridge.take(engine, of, "search")? {
-                if *old && given.value.as_ref().is_some_and(|v| v["keyword"] == "w2") {
-                    bridge.passed(engine, of, "search", &given)?;
+            for given in bridge.take(engine, of, "passkey")? {
+                if *old && given.value.as_ref().is_some_and(|v| v["site"] == "s2") {
+                    bridge.passed(engine, of, "passkey", &given)?;
                     continue;
                 }
                 let local = given.local.unwrap_or(given.name.clone());
                 match given.value {
-                    Some(Value::Object(mut v)) => { v.retain(|k, _| k == "keyword" || k == "url"); profile.engines.insert(local.clone(), Value::Object(v)) }
-                    _ => profile.engines.remove(&local),
+                    Some(value) => profile.plain.insert(local.clone(), value),
+                    _ => profile.plain.remove(&local),
                 };
-                bridge.taken(engine, of, "search", &given.name, &local, None)?;
-                confirm.push((of.clone(), "search", given.name, local, given.time));
+                bridge.taken(engine, of, "passkey", &given.name, &local, None)?;
+                confirm.push((of.clone(), "passkey", given.name, local, given.time));
             }
-            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "search")?, BTreeSet::new(), false);
+            let (mut joined, mut later, mut more) = (bridge.joined(engine, of, "passkey")?, BTreeSet::new(), false);
             for t in Type::ALL {
                 let part = profile.parts.entry(t).or_default();
                 let goes_on = running.contains(&(of.clone(), t)) || bridge.start(engine, of, t, part.number)?;
@@ -683,7 +720,8 @@ impl Browser {
                     Type::Passwords => Some(8),
                     Type::Forms => Some(9),
                     Type::Addresses => Some(10),
-                    Type::ExtensionData => Some(11),
+                    Type::ExtensionData | Type::Extensions | Type::Words => Some(11),
+                    Type::SearchEngines => Some(16),
                     Type::Preferences | Type::ProtectedPreferences => Some(15),
                     Type::Payments => Some(20),
                     Type::Visits | Type::VisitDeletions => None,
@@ -913,6 +951,20 @@ impl Browser {
                 let mut m = Message::default();
                 [(1, "ext"), (2, &key), (3, &format!("{{\"n\":{n}}}"))].iter().for_each(|(n, t)| m.add(*n, *t));
                 profile.parts.entry(Type::ExtensionData).or_default().put(Type::ExtensionData.hash(&format!("ext/{key}")), m);
+                let mut more = Dice(now as u64 ^ *n);
+                let (mut m, id) = (Message::default(), "a".repeat(32));
+                let (t, name) = if more.chance(50.0) { (Type::Extensions, id) } else { (Type::Words, format!("word{}", more.roll(2))) };
+                m.add(1, name.as_str());
+                if t == Type::Extensions {
+                    m.add(2, format!("1.{}", more.roll(3)).as_str());
+                    m.add(4, more.chance(50.0));
+                }
+                let (part, hash) = (profile.parts.entry(t).or_default(), t.hash(&name));
+                if more.chance(30.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) {
+                    part.delete(t, &hash);
+                } else {
+                    part.put(hash, m);
+                }
             }
             12 | 13 => {
                 let (mut m, mut step) = (Message::default(), Message::default());
@@ -963,12 +1015,14 @@ impl Browser {
                 }
             }
             16 => {
-                let id = profile.engines.keys().next().cloned().filter(|_| dice.chance(50.0)).unwrap_or_else(new_id);
-                if dice.chance(20.0) {
-                    profile.engines.remove(&id);
-                    self.bridge.removed(self.engine.as_mut().unwrap(), &of, "search", &id, now).unwrap();
+                let id = profile.plain.keys().next().cloned().filter(|_| dice.chance(50.0)).unwrap_or_else(new_id);
+                if dice.chance(60.0) {
+                    profile.edit_engine(dice, &text);
+                } else if dice.chance(20.0) {
+                    profile.plain.remove(&id);
+                    self.bridge.removed(self.engine.as_mut().unwrap(), &of, "passkey", &id, now).unwrap();
                 } else {
-                    profile.engines.insert(id, json!({"keyword": format!("w{}", dice.roll(if self.old { 2 } else { 3 })), "url": "https://w.example/%s"}));
+                    profile.plain.insert(id, json!({"site": format!("s{}", dice.roll(if self.old { 2 } else { 3 }))}));
                 }
             }
             17 => match (dice.roll(4), any_space) {
@@ -1058,7 +1112,14 @@ impl Browser {
                     all
                 };
                 let entry = |m: &Message| json!([field(m, 1), serde_json::from_str::<Value>(&field(m, 2)).unwrap()]);
-                let settings = [Type::Preferences, Type::ProtectedPreferences].map(|t| set(t, &entry));
+                let mut settings = [Type::Preferences, Type::ProtectedPreferences].map(|t| set(t, &entry));
+                settings[0].retain(|s| !s.contains("default_search_provider"));
+                // Whose engine was deleted says nothing any more, and each browser keeps the one it had.
+                let named = || {
+                    let name = engine.get(&Key::new("setting", &shared("profile", id), "default-search"))?.and_then(|c| c.value).unwrap_or_default();
+                    Ok(engine.get(&Key::new("search", &shared("profile", id), name.as_str().unwrap_or_default()))?.is_some_and(|c| !c.deleted))
+                };
+                let default = p.default_search().filter(|_| named().unwrap_or_else(|why: Error| why == Error::Unreadable));
                 json!({
                     "id": shared("profile", id), "title": title, "bar": list(p, BAR), "other": list(p, OTHER), "favorites": folder(p, "tangent.favorites", None),
                     "passwords": set(Type::Passwords, &|m| json!([field(m, 6), field(m, 8)])),
@@ -1066,7 +1127,9 @@ impl Browser {
                     "addresses": set(Type::Addresses, &|m| json!(field(m, 21))), "cards": set(Type::Payments, &|m| p.card(m)),
                     "data": set(Type::ExtensionData, &|m| json!([field(m, 2), field(m, 3)])),
                     "visits": set(Type::Visits, &|m| json!([m.messages(3)[0].text(2), to_ms(m.number(1).unwrap())])),
-                    "settings": settings, "engines": p.engines.values().map(Value::to_string).collect::<BTreeSet<_>>(),
+                    "settings": settings, "plain": p.plain.values().map(Value::to_string).collect::<BTreeSet<_>>(),
+                    "words": set(Type::Words, &|m| json!(field(m, 1))), "extensions": set(Type::Extensions, &|m| json!([field(m, 2), m.number(4)])),
+                    "engines": set(Type::SearchEngines, &|m| json!([field(m, 2), field(m, 1), default.as_deref() == m.text(18)])),
                 })
             })
             .collect();
@@ -1075,7 +1138,7 @@ impl Browser {
 }
 
 fn choice() -> Choice {
-    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search", "card", "iban"];
+    let kinds = ["item", "space", "profile", "password", "form", "address", "extension-data", "visit", "visits-deleted", "setting", "site-setting", "permission", "search", "card", "iban", "word", "extension", "extension-sites", "passkey"];
     Choice { kinds: kinds.map(String::from).into(), ..Default::default() }
 }
 

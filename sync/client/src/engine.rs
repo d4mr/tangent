@@ -14,7 +14,7 @@ use crate::account::Session;
 use crate::cookies;
 use crate::crypto::{Local, Master};
 use crate::join;
-use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, lasts, new_id, stays_deleted, whole};
+use crate::record::{Contents, FORMAT, Key, MAX_SEALED, days, is_built_in, lasts, new_id, stays_deleted, whole};
 use crate::wire::{Blob, Bytes, Error, Page, Record, Transport, Upload, call};
 
 const DAY: i64 = 86_400_000;
@@ -407,7 +407,7 @@ impl Engine {
         let account = self.select("kind IN (SELECT value FROM json_each(?))", [json!(join::KINDS).to_string()])?;
         let own = join::rename(own, &account, &self.session.master);
         let now = self.corrected(now)?;
-        let (mut new, mut lost, mut names) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut new, mut lost, mut names, mut again) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (key, value, time) in own {
             let theirs = self.get(&key)?;
             let mut time = if days(&key.kind) == 0 { now.max(theirs.as_ref().map_or(1, |t| t.time + 1)) } else { time.max(1) };
@@ -418,7 +418,12 @@ impl Engine {
                 lost.push(mine);
             } else {
                 // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
-                match theirs.filter(|c| !c.deleted) {
+                match theirs.filter(|c| !c.deleted || key.kind == "search" && is_built_in(&key.name)) {
+                    // Someone removed it, and here it only came with the browser.
+                    Some(theirs) if theirs.deleted => {
+                        time = theirs.time;
+                        again.push(key.clone());
+                    }
                     Some(theirs) if !differs(&mine, &theirs) => time = theirs.time,
                     Some(_) if !copied(&key.kind) => {
                         time = 0;
@@ -440,6 +445,9 @@ impl Engine {
         }
         for c in &lost {
             lose(&tx, &self.session, c, now)?;
+        }
+        for key in &again {
+            tx.execute("UPDATE items SET fresh = 1 WHERE id = ?", [key.id(&self.session.master).0])?;
         }
         // The next full read compares them with the account.
         set(&tx, "read everything", true)?;

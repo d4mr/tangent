@@ -7,6 +7,8 @@ const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 const ADDRESS: &str = "20000000-0000-4000-8000-000000000002";
 const CARD: &str = "card\n50000000-0000-4000-8000-000000000001";
 const OTHERS: &str = "20000000-0000-4000-8000-000000000003";
+const ENGINE: &str = "60000000-0000-4000-8000-000000000001";
+const DEFAULT: &str = "setting\ndefault-search";
 const SPACE: &str = "30000000-0000-4000-8000-000000000001";
 
 struct Store {
@@ -49,6 +51,9 @@ impl Store {
             Type::Preferences => "setting\nx-chromium.s0",
             Type::ProtectedPreferences => "permission\nx-chromium.file-system-write-guard\nhttps://a.example\n*",
             Type::Payments => CARD,
+            Type::Extensions => "abcdefghijklmnopabcdefghijklmnop",
+            Type::Words => "tangent",
+            Type::SearchEngines => ENGINE,
             Type::VisitDeletions => unreachable!(),
         };
         let shared = bridge.shared(&engine, "profile", PROFILE).unwrap().unwrap();
@@ -1480,4 +1485,104 @@ fn an_address_whose_id_is_in_use_comes_back() {
     s.arrive(START + 10, None);
     s.give();
     assert_eq!(names(&s), [(ADDRESS.into(), "Ada".into())].into());
+}
+
+fn wiki() -> Value {
+    json!({"keyword": "w", "title": "Wiki", "url": "https://w.example/?q={searchTerms}"})
+}
+
+/// The engine that the account's setting names, and the one that the browser's does.
+fn default_search(s: &Store) -> (Value, Option<String>) {
+    (s.engine.get(&Type::Preferences.key(&s.shared, DEFAULT)).unwrap().and_then(|c| c.value).unwrap_or_default(), s.profile.default_search())
+}
+
+/// The person's own engine has another name in the account than here, whether the account had it already or not.
+#[test]
+fn the_default_engine_joins_in_any_order() {
+    for theirs in [None, Some(OTHERS)] {
+        for order in [[Type::Preferences, Type::SearchEngines], [Type::SearchEngines, Type::Preferences]] {
+            let mut s = Store::new(Type::Addresses);
+            if let Some(name) = theirs {
+                s.turn_to(Type::SearchEngines, name);
+                s.arrive(START + 1, Some(wiki()));
+            }
+            for t in order {
+                s.turn_to(t, if t == Type::Preferences { DEFAULT } else { ENGINE });
+                s.edit(START, Some(&if t == Type::Preferences { json!(ENGINE) } else { wiki() }));
+                s.join(START + 1);
+            }
+            let engines: Vec<String> = s.engine.list("search", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect();
+            assert!(engines.len() == 1 && engines[0] != ENGINE && theirs.is_none_or(|name| engines[0] == name), "{engines:?}");
+            let wanted = (json!(engines[0]), Some(ENGINE.to_string()));
+            assert_eq!(default_search(&s), wanted, "{theirs:?} {order:?}");
+            s.turn_to(Type::Preferences, DEFAULT);
+            assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+            s.restart();
+            s.give();
+            assert_eq!(default_search(&s), wanted);
+            // Another one, and back.
+            for (named, here) in [(BUILT_IN, BUILT_IN), (&*engines[0], ENGINE)] {
+                s.edit(START + 5, Some(&json!(here)));
+                s.commit(START + 5);
+                s.give();
+                assert_eq!(default_search(&s), (json!(named), Some(here.into())));
+            }
+        }
+    }
+}
+
+/// Until the browser has that engine, it keeps the one it had.
+#[test]
+fn a_default_engine_can_come_before_its_engine() {
+    for had in [None, Some(BUILT_IN)] {
+        let mut s = Store::new(Type::SearchEngines);
+        s.turn_to(Type::Preferences, DEFAULT);
+        s.join(START);
+        if let Some(had) = had {
+            s.arrive(START + 1, Some(json!(had)));
+            s.give();
+        }
+        assert_eq!(default_search(&s).1.as_deref(), had, "a built-in one is called the same everywhere");
+        s.arrive(START + 2, Some(json!(OTHERS)));
+        s.give();
+        assert_eq!(default_search(&s).1.as_deref(), had);
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap(), "it isn't asked again and again");
+        s.restart();
+        s.give();
+        s.turn_to(Type::SearchEngines, OTHERS);
+        s.arrive(START + 3, Some(wiki()));
+        s.give();
+        s.turn_to(Type::Preferences, DEFAULT);
+        assert!(s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+        s.give();
+        assert_eq!(default_search(&s), (json!(OTHERS), Some(OTHERS.into())));
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
+    }
+}
+
+/// A browser comes with it, so having it says nothing. Otherwise it would be back on every device whenever another one joins.
+#[test]
+fn a_built_in_engine_that_was_removed_stays_away_when_a_device_joins() {
+    for joins_again in [false, true] {
+        let mut s = Store::new(Type::Preferences);
+        s.turn_to(Type::SearchEngines, BUILT_IN);
+        if joins_again {
+            s.join(START);
+        }
+        s.arrive(START + 1, Some(wiki()));
+        s.arrive(START + 2, None);
+        if joins_again {
+            s.give();
+        }
+        s.edit(START + 3, Some(&wiki()));
+        s.part().number = None; // whatever it knew about syncing is lost
+        s.join(START + 3);
+        assert!(s.part().live().next().is_none());
+        assert!(s.engine.list("search", &s.shared).unwrap().is_empty());
+        // Adding it back is something else.
+        s.edit(START + 5, Some(&wiki()));
+        s.commit(START + 5);
+        s.give();
+        assert_eq!(s.engine.list("search", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect::<Vec<_>>(), [BUILT_IN]);
+    }
 }

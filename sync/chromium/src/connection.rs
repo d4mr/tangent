@@ -99,8 +99,8 @@ impl Worker {
                 }
             }
             Event::StepSucceeded if self.owed => self.owed = false,
-            // Addresses have a connection of their own, and what comes there can change a card.
-            Event::WorkFinished if self.kind != Type::Payments => return,
+            // Addresses and search engines have connections of their own. What comes there can change a card or which engine is the default.
+            Event::WorkFinished if !matches!(self.kind, Type::Payments | Type::Preferences) => return,
             Event::Arrived | Event::WorkFinished if !self.owed => match self.arrived(engine) {
                 Ok(false) => return,
                 Ok(true) => {}

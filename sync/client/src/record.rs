@@ -68,7 +68,12 @@ pub(crate) fn id_text(id: Bytes<16>) -> String {
 
 /// Whether the value is one thing, so that an edit replaces all of it, even if it's a list or has fields itself (8.4).
 pub fn whole(kind: &str) -> bool {
-    matches!(kind, "setting" | "site-setting" | "tabs" | "word")
+    matches!(kind, "setting" | "site-setting" | "tabs" | "word" | "extension-sites")
+}
+
+/// Whether a browser comes with this search engine. Chromium's are called the same everywhere, so nobody chose to add one.
+pub fn is_built_in(search: &str) -> bool {
+    ["485bf7d3-0215-45af-87dc-538868", "ec205736-edd7-4022-a9a3-b431fc"].iter().any(|start| search.starts_with(start))
 }
 
 /// Was this visit removed by one of the `visits-deleted` records (8.3)?

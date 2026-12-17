@@ -4,6 +4,7 @@
 //! - `setting` and the preference, or `zoom` for the default one
 //! - `site-setting`, the setting and the host
 //! - `permission`, Chromium's name for it, and both patterns as Chromium writes them
+//! - `extension-sites` and the extension's ID: the sites where it may always run, if it has to wait for a click on all others
 //! - `visits-deleted` and a random ID
 //! - `card` or `iban` and its ID. Which address goes with a card is an ID too, see bridge.rs
 //!
@@ -14,7 +15,8 @@ use tangent_sync::Key;
 use tangent_sync::record::whole;
 use url::Url;
 
-use crate::{settings, types::is_id};
+use crate::settings;
+use crate::types::{is_extension, is_id};
 
 /// Names in the Permissions standard. Everything else that a site can be allowed gets `x-chromium.` in front of it.
 const PERMISSIONS: &[(&str, &str)] = &[
@@ -37,6 +39,7 @@ pub fn is_protected(key: &Key) -> bool {
             key.name.split('\n').next(),
             Some("x-chromium.file-system-read-guard" | "x-chromium.file-system-write-guard" | "x-chromium.file-system-access-extended-permission")
         ),
+        "extension-sites" => true,
         _ => false,
     }
 }
@@ -65,6 +68,7 @@ pub fn to_record(name: &str, value: &Value) -> Option<(String, Value)> {
             let state = if matches!(state, "allow" | "ask" | "block") { state.to_string() } else { format!("{OTHER}{state}") };
             (format!("{}\n{}\n{}", permission(what), to_site(site), to_site(within)), json!({"state": state}))
         }
+        "extension-sites" => (rest.to_string(), sites(rest, value)?),
         "visits-deleted" => (rest.to_string(), deletion(value)?),
         "card" | "iban" => (rest.to_string(), payment(kind, rest, value)?),
         _ => return None,
@@ -83,6 +87,7 @@ pub fn to_entry(name: &str, value: &Value) -> Option<(String, Value)> {
             let state = value["state"].as_str()?;
             json!({"state": state.strip_prefix(OTHER).unwrap_or(state)})
         }
+        "extension-sites" => sites(rest, value)?,
         "visits-deleted" => deletion(value)?,
         "card" | "iban" => {
             let mut value = payment(kind, rest, value)?;
@@ -160,6 +165,15 @@ fn site_setting(name: &str, value: &Value) -> Option<Value> {
     .filter(|_| !host.contains('/'))
 }
 
+/// In order, so that the same sites are the same value.
+fn sites(extension: &str, value: &Value) -> Option<Value> {
+    let all = value.as_array().filter(|_| is_extension(extension))?;
+    let mut all = all.iter().map(|s| s.as_str().filter(|s| !s.is_empty())).collect::<Option<Vec<_>>>()?;
+    all.sort();
+    all.dedup();
+    Some(json!(all))
+}
+
 /// Only a full range is one. A part of it must not become a deletion of something else.
 fn deletion(value: &Value) -> Option<Value> {
     let (url, from, to) = (&value["url"], &value["from"], &value["to"]);
@@ -234,6 +248,8 @@ mod tests {
             ("permission\ncookies\nhttps://a.example:443\n*", state("session_only"),
              "permission\nx-chromium.cookies\nhttps://a.example\n*", state("x-chromium.session_only")),
             ("visits-deleted\none", json!({"from": 1, "to": 2}), "visits-deleted\none", json!({"from": 1, "to": 2})),
+            ("extension-sites\nabcdefghijklmnopabcdefghijklmnop", json!(["https://a.example/*", "https://b.example/*"]),
+             "extension-sites\nabcdefghijklmnopabcdefghijklmnop", json!(["https://a.example/*", "https://b.example/*"])),
         ];
         for (name, here, record, value) in all {
             assert_eq!(to_record(name, &here), Some((record.into(), value.clone())));
@@ -252,7 +268,8 @@ mod tests {
             // One permission can't have two names.
             ("permission\nx-chromium.media-stream-camera\nhttps://a.example\n*", json!({"state": "allow"})),
             ("permission\nfrom-a-newer-app\nhttps://a.example\n*", json!({"state": "allow"})),
-            ("word\ntangent", json!(true)), ("setting", json!(true)),
+            ("word\ntangent", json!(true)), ("setting", json!(true)), ("extension-sites\nmine", json!([])),
+            ("extension-sites\nabcdefghijklmnopabcdefghijklmnop", json!("https://a.example/*")), ("extension-sites\nabcdefghijklmnopabcdefghijklmnop", json!([1])),
         ] {
             assert_eq!(to_entry(name, &value), None, "{name} {value}");
         }
@@ -283,6 +300,13 @@ mod tests {
             assert_eq!(to_record(&name, &value), None, "{name} {value}");
             assert_eq!(to_entry(&name, &value), None, "{name} {value}");
         }
+    }
+
+    #[test]
+    fn the_same_sites_are_the_same_value() {
+        let name = "extension-sites\nabcdefghijklmnopabcdefghijklmnop";
+        let sites = |all: Value| to_record(name, &all).unwrap().1;
+        assert_eq!(sites(json!(["b", "a", "b"])), sites(json!(["a", "b"])));
     }
 
     #[test]

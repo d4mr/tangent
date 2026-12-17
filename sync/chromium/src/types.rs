@@ -23,6 +23,9 @@ pub enum Type {
     Forms = 31729,
     Addresses = 63951,
     ExtensionData = 96159,
+    Extensions = 48119,
+    Words = 170_540,
+    SearchEngines = 88610,
     Visits = 963_985,
     VisitDeletions = 150_251,
     /// Settings, zoom and permissions, as far as they're in the file `Preferences`.
@@ -34,9 +37,9 @@ pub enum Type {
 }
 
 impl Type {
-    pub const ALL: [Type; 10] = [
-        Type::Bookmarks, Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Visits, Type::VisitDeletions,
-        Type::Preferences, Type::ProtectedPreferences, Type::Payments,
+    pub const ALL: [Type; 13] = [
+        Type::Bookmarks, Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Extensions, Type::Words, Type::SearchEngines,
+        Type::Visits, Type::VisitDeletions, Type::Preferences, Type::ProtectedPreferences, Type::Payments,
     ];
 
     pub fn from_number(number: u32) -> Option<Type> {
@@ -70,10 +73,13 @@ impl Type {
             Type::Forms => &["form"],
             Type::Addresses => &["address"],
             Type::ExtensionData => &["extension-data"],
+            Type::Extensions => &["extension"],
+            Type::Words => &["word"],
+            Type::SearchEngines => &["search"],
             Type::Visits => &["visit"],
             Type::VisitDeletions => &["visits-deleted"],
             Type::Preferences => &["setting", "site-setting", "permission"],
-            Type::ProtectedPreferences => &["setting", "permission"],
+            Type::ProtectedPreferences => &["setting", "permission", "extension-sites"],
             Type::Payments => &["card", "iban"],
         }
     }
@@ -102,12 +108,12 @@ impl Type {
 
     /// A record's value as fields.
     pub fn wrap(self, value: Value, key: &Key) -> Value {
-        if self.own() { own::fields(&key.kind, value) } else { value }
+        own::fields(&key.kind, value)
     }
 
     /// The opposite.
     pub fn unwrap(self, fields: Value, key: &Key) -> Value {
-        if self.own() { own::value(&key.kind, fields) } else { fields }
+        own::value(&key.kind, fields)
     }
 
     /// Chromium's `ClientTagHash`.
@@ -123,7 +129,9 @@ impl Type {
             Type::Passwords => &PASSWORDS,
             Type::Forms => &FORMS,
             Type::Addresses => &ADDRESSES,
-            Type::ExtensionData | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => &NOTHING,
+            Type::Extensions => &EXTENSIONS,
+            Type::SearchEngines => &SEARCH_ENGINES,
+            Type::ExtensionData | Type::Words | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => &NOTHING,
             Type::Visits => &VISITS,
         }
     }
@@ -176,6 +184,13 @@ const ADDRESSES: Table = Table {
     depends: true,
 };
 
+/// Whether it's on, in incognito and on which sites is handled by code.
+const EXTENSIONS: Table = Table { fields: &[(2, "version", Text)], dropped: &[1, 3, 4, 5, 12], quiet: &[], depends: false };
+const WEB_STORE: &str = "https://clients2.google.com/service/update2/crx";
+
+const SEARCH_ENGINES: Table =
+    Table { fields: &[(1, "title", Text), (2, "keyword", Text), (4, "url", Text), (10, "suggest_url", Text)], dropped: &[18], quiet: &[], depends: false };
+
 /// Without what Chromium notes for its own statistics.
 const VISITS: Table = Table { fields: &[], dropped: &[2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 24, 25, 26], quiet: &[7], depends: false };
 
@@ -185,6 +200,9 @@ const REST: &str = "x-chromium";
 pub fn read(t: Type, m: &Message) -> Value {
     if t.own() {
         return entry(m).map(|(name, value)| own::fields(t.key("", &name).kind.as_str(), value)).unwrap_or_default();
+    }
+    if t == Type::Words {
+        return own::fields("word", json!(true));
     }
     let table = t.table();
     let mut value = Map::new();
@@ -233,6 +251,12 @@ pub fn read(t: Type, m: &Message) -> Value {
             value.insert("data".into(), m.text(3).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default());
             rest = Message::default();
         }
+        Type::Extensions => {
+            value.insert("store".into(), json!("chrome"));
+            value.insert("enabled".into(), json!(m.number(4) != Some(0)));
+            value.insert("incognito".into(), json!(m.number(5) == Some(1)));
+            value.insert("sites".into(), json!(m.number(12).map(|on_click| if on_click == 0 { "all" } else { "click" })));
+        }
         Type::Visits => {
             let steps = m.messages(3);
             let last = steps.last().cloned().unwrap_or_default();
@@ -247,8 +271,8 @@ pub fn read(t: Type, m: &Message) -> Value {
                 rest.add(3, step);
             }
         }
-        Type::Bookmarks | Type::Addresses => {}
-        Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => unreachable!("read above"),
+        Type::Bookmarks | Type::Addresses | Type::SearchEngines => {}
+        Type::Words | Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => unreachable!("read above"),
     }
     value.insert(REST.into(), Value::Null);
     if !rest.is_empty() {
@@ -319,6 +343,36 @@ pub fn write(t: Type, name: &str, value: &Value) -> Option<Message> {
             m.set(2, second?);
             m.set(3, value["data"].to_string().as_str());
         }
+        Type::Extensions => {
+            if !is_extension(name) || value["store"] != "chrome" {
+                return None;
+            }
+            m.set(1, name);
+            m.set(3, WEB_STORE);
+            if text("version").is_empty() {
+                m.set(2, "0"); // Chromium needs one. It installs the newest, and asks for what that may do
+            }
+            m.set(4, value["enabled"] != false);
+            m.set(5, value["incognito"] == true);
+            if let Some(on_click) = [("click", true), ("all", false)].iter().find(|s| s.0 == text("sites")) {
+                m.set(12, on_click.1);
+            }
+        }
+        Type::Words => {
+            // SpellcheckCustomDictionary leaves out any other one.
+            let fits = value[""] == true && (1..=99).contains(&name.len()) && name.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b') == name;
+            m.set(1, Some(name).filter(|_| fits)?);
+        }
+        Type::SearchEngines => {
+            // Chromium deletes one without these from the account.
+            if text("keyword").is_empty() || text("url").is_empty() {
+                return None;
+            }
+            m.set(18, name);
+            if m.number(27).is_none() {
+                m.set(27, 1); // it can be used, as one that the person added
+            }
+        }
         Type::Visits => {
             let url = Url::parse(text("url")).ok()?;
             let at = value["at"].as_i64()?;
@@ -381,6 +435,9 @@ pub fn name(t: Type, m: &Message, device: &str) -> Option<String> {
         Type::Forms => parts(&[1, 2]),
         Type::Addresses => parts(&[15]),
         Type::ExtensionData => parts(&[1, 2]),
+        Type::Extensions => parts(&[1]).filter(|id| is_extension(id) && m.text(3).is_none_or(|from| from.is_empty() || from == WEB_STORE)),
+        Type::Words => parts(&[1]),
+        Type::SearchEngines => parts(&[18]),
         // Always the same for one visit, because Chromium can report it several times.
         Type::Visits => Some(id_from(&["visit", device, &m.number(1)?.to_string()])),
         Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => entry(m).map(|(name, _)| name).filter(|n| t.kinds().contains(&t.key("", n).kind.as_str())),
@@ -400,8 +457,12 @@ pub fn tag(t: Type, name: &str, m: &Message) -> String {
         Type::ExtensionData => format!("{}/{}", part(0), part(1)),
         Type::Visits => m.number(1).unwrap_or(0).to_string(),
         Type::VisitDeletions | Type::Preferences | Type::ProtectedPreferences | Type::Payments => own::entry_name(name).unwrap_or_default(),
-        Type::Bookmarks | Type::Addresses => name.into(),
+        Type::Bookmarks | Type::Addresses | Type::Extensions | Type::Words | Type::SearchEngines => name.into(),
     }
+}
+
+pub fn is_extension(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'a'..=b'p'))
 }
 
 fn via(transition: i64) -> &'static str {
@@ -671,5 +732,65 @@ mod tests {
             assert_eq!(write(Type::ExtensionData, "ext\nkey", &value).unwrap().text(3), Some(data));
         }
         assert_eq!(name(Type::Forms, &message(&[(1, "a\nb"), (2, "c")]), ""), None);
+    }
+
+    #[test]
+    fn an_extension_from_the_web_store() {
+        let (t, id) = (Type::Extensions, "abcdefghijklmnopabcdefghijklmnop");
+        let mut m = message(&[(1, id), (2, "1.2"), (3, WEB_STORE)]);
+        for (n, value) in [(4, 0), (5, 1), (7, 0), (10, 1), (11, 1), (12, 1)] {
+            m.add(n, value);
+        }
+        let value = read(t, &m);
+        let shown = |v: &Value| ["store", "version", "enabled", "incognito", "sites"].map(|f| v[f].clone());
+        assert_eq!(shown(&value), [json!("chrome"), json!("1.2"), json!(false), json!(true), json!("click")]);
+        let back = write(t, id, &value).unwrap();
+        assert_eq!(read(t, &back), value);
+        assert_eq!((back.text(3), back.numbers(11), back.number(12)), (Some(WEB_STORE), vec![1], Some(1)), "why it's off is kept");
+        // Another app says less. It's on, not in incognito, and nothing is said about sites.
+        let back = write(t, id, &json!({"store": "chrome"})).unwrap();
+        assert_eq!([2, 3].map(|n| back.text(n)), [Some("0"), Some(WEB_STORE)]);
+        assert_eq!([4, 5, 12].map(|n| back.number(n)), [Some(1), Some(0), None]);
+        assert_eq!(write(t, id, &json!({"store": "elsewhere"})), None);
+        assert_eq!(write(t, "../../evil", &json!({"store": "chrome"})), None);
+        assert_eq!(name(t, &m, "").as_deref(), Some(id));
+        for (n, other) in [(3, "https://elsewhere.example/update"), (1, "mine")] {
+            let mut m = m.clone();
+            m.set(n, other);
+            assert_eq!(name(t, &m, ""), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn words_of_the_dictionary() {
+        let (t, m) = (Type::Words, message(&[(1, "Tangent")]));
+        let key = t.key("profile", &name(t, &m, "").unwrap());
+        assert_eq!((key.name.as_str(), t.unwrap(read(t, &m), &key)), ("Tangent", json!(true)));
+        assert_eq!(write(t, "Tangent", &t.wrap(json!(true), &key)), Some(m));
+        for (word, value) in [("", json!(true)), (" a", json!(true)), (&*"a".repeat(100), json!(true)), ("a", json!(false)), ("a", json!("yes"))] {
+            assert_eq!(write(t, word, &t.wrap(value, &key)), None, "{word}");
+        }
+        assert_eq!(name(t, &message(&[(1, "two\nwords")]), ""), None);
+    }
+
+    #[test]
+    fn a_search_engine_keeps_what_only_chromium_knows() {
+        let (t, id) = (Type::SearchEngines, "20000000-0000-4000-8000-000000000002");
+        let mut m = message(&[(1, "Wiki"), (2, "w"), (4, "https://w.example/?q={searchTerms}"), (10, ""), (3, "https://w.example/icon"), (18, id), (22, "a=b")]);
+        m.add(17, 13_000_000_000_000_000_i64);
+        m.add(27, 2);
+        let value = read(t, &m);
+        assert_eq!(["title", "keyword", "url"].map(|f| value[f].as_str().unwrap()), ["Wiki", "w", "https://w.example/?q={searchTerms}"]);
+        let back = write(t, id, &value).unwrap();
+        for n in [1, 2, 3, 4, 18, 22] {
+            assert_eq!(back.text(n), m.text(n));
+        }
+        assert_eq!([17, 27].map(|n| back.number(n)), [17, 27].map(|n| m.number(n)));
+        // From another app. It's one that a person added, so it can be used.
+        let back = write(t, id, &json!({"keyword": "w", "url": "https://w.example/"})).unwrap();
+        assert_eq!((back.number(27), back.text(1), back.text(10)), (Some(1), None, None));
+        for bad in [json!({"keyword": "w"}), json!({"url": "https://w.example/"}), json!({"keyword": "", "url": "https://w.example/"})] {
+            assert_eq!(write(t, id, &bad), None, "Chromium would delete it from the account");
+        }
     }
 }
