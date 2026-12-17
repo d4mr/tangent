@@ -1479,6 +1479,7 @@ class ServiceExtensions : private ProfileTestProcess,
     ASSERT_TRUE(pending()->Remove(id));
     Install(*response);
   }
+  base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(20)};
   base::ScopedTempDir sync_dir;
   AccountPtr account{nullptr, sync_test_drop};
   std::unique_ptr<syncer::DataTypeStoreServiceImpl> copy;

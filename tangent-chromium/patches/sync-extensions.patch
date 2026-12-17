@@ -670,3 +670,15 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
    return ShouldReceiveSyncData(extension);
  }
  
+diff --git a/chrome/browser/extensions/extension_service_test_base.cc b/chrome/browser/extensions/extension_service_test_base.cc
+--- a/chrome/browser/extensions/extension_service_test_base.cc
++++ b/chrome/browser/extensions/extension_service_test_base.cc
+@@ -91,6 +91,8 @@
+     ExtensionServiceTestBase::ExtensionServiceInitParams params,
+     policy::PolicyService* policy_service) {
+   TestingProfile::Builder profile_builder;
++  // Tangent accepts only UUIDs for regular profile directories.
++  profile_builder.SetProfileName("97c4891f-1add-42bb-823b-c32f81271419");
+ 
+   base::FilePath profile_dir =
+       testing_profile_manager.GetProfilePath(profile_builder.profile_name());
