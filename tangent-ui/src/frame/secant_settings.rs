@@ -2877,6 +2877,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .role(Role::Button)
                 .label(format!("{} filter lists", filter_group_label(&group_key)))
                 .hover(move |s| s.fill(c.wash.rest))
+                .pressed(move |s| s.fill(c.wash.hover))
                 .on_press(move |act| {
                     let cur = expanded_group.get(act);
                     expanded_group.set(act, if cur == toggle_group { String::new() } else { toggle_group.clone() });
@@ -3283,14 +3284,7 @@ fn proxy_url_row(
                 .fill_width()
                 .gap(12.0)
                 .align(Align::Center)
-                .child(
-                    column()
-                        .grow()
-                        .min_width(0.0)
-                        .gap(2.0)
-                        .child(text(title).font_size(13.5).weight(500.0).ink(Ink::Primary).truncate())
-                        .child(text(detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap()),
-                )
+                .child(row_text(title, detail))
                 .child(
                     text(active_display)
                         .font_size(11.5)
@@ -3454,7 +3448,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     );
     let doh_group = group(
         Some("Secure DNS (DNS-over-HTTPS)"),
-        rows(&craft, 14.0, [doh_mode_row, column().fill_width().gap(10.0).child(doh_pills).child(doh_custom_row)]),
+        rows(&craft, 14.0, [doh_mode_row, column().fill_width().padding_xy(14.0, 12.0).gap(12.0).child(doh_pills).child(doh_custom_row)]),
         Some("Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported."),
     );
 
@@ -3501,7 +3495,8 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     "extension_update_proxy_url",
                     host,
                 ),
-            ],
+            ]
+            .map(|row| row.padding_xy(14.0, 12.0)),
         ),
         Some("Tangent does not operate proxy servers. Only plain https:// URLs without query strings are accepted."),
     );
@@ -4583,6 +4578,27 @@ mod tests {
             host.take_requests(),
             vec![RootRequest::BrowserSettingAction { key: "search_suggest_enabled".into(), value: "true".into() }]
         );
+    }
+
+    /// The address rows keep the card's margins: their fields start where the
+    /// presets do, and their buttons end where the switches do.
+    #[test]
+    fn address_rows_line_up_with_the_other_rows() {
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Privacy);
+        let rect = |key: &str| ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"));
+        let [left, ..] = rect("settings-doh-preset-Cloudflare");
+        let [x, _, width, _] = rect("settings-toggle-https_only_mode");
+        let mut above = 0.0;
+        for row in ["settings-doh-template", "settings-proxy-sb", "settings-proxy-components", "settings-proxy-extensions"] {
+            let [field, ..] = rect(&format!("{row}-field"));
+            let [save, top, wide, tall] = rect(&format!("{row}-save"));
+            // The field's own padding is ten points.
+            assert_eq!(field - 10.0, left, "{row}");
+            assert_eq!(save + wide, x + width, "{row}");
+            assert!(top - above > 60.0, "{row} keeps its distance");
+            above = top + tall;
+        }
     }
 
     #[test]
