@@ -145,24 +145,25 @@ impl Worker {
                 self.send(if next == 0 { Reply::Listed } else { Reply::List }, next, vec![]);
             }
             Request::Updates => {
-                if kind == Type::Visits && bridge.wants_visits(engine, profile)? {
-                    self.send(Reply::List, i64::MAX, vec![]);
+                // Even stores with no join marker need the account profile
+                // before their first fetch can finish.
+                if bridge.shared(engine, "profile", profile)?.is_none() {
+                    self.awaiting_profile = true;
+                    self.send(Reply::Waiting, 0, vec![]);
                     return Ok(());
                 }
-                // Only this connection stages in this Bridge. Joining cannot
-                // finish another type whose first fetch is still in flight.
-                if !bridge.joined(engine, profile, kind.kind())? {
-                    // The catalog and the processor can join in either order.
-                    if bridge.shared(engine, "profile", profile)?.is_none() {
-                        self.awaiting_profile = true;
-                        self.send(Reply::Waiting, 0, vec![]);
-                        return Ok(());
-                    }
+                let listing = kind == Type::Visits && bridge.wants_visits(engine, profile)?;
+                if listing || !bridge.joined(engine, profile, kind.kind())? {
                     if engine.must_read_everything(now)? {
                         self.owed = true;
                         self.send(Reply::Waiting, 0, vec![]);
                         return Ok(());
                     }
+                    if listing {
+                        self.send(Reply::List, i64::MAX, vec![]);
+                        return Ok(());
+                    }
+                    // Each connection stages only its own type.
                     bridge.join(engine, &[profile], now)?;
                 }
                 let batch = bridge.updates(engine, profile, kind)?;
