@@ -3,6 +3,7 @@
 #include "tangent/browser/sync/profile_recorder.h"
 
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
