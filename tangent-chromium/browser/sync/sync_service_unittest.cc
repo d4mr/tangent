@@ -4,7 +4,6 @@
 
 #include <deque>
 
-#include "base/apple/bundle_locations.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
@@ -14,7 +13,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_path_override.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -26,7 +24,6 @@
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_constants.h"
-#include "chrome/common/chrome_paths.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -1184,35 +1181,35 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   sync_test_flush(account.get());
   using Reply = SyncChannel::Reply;
   using Request = SyncChannel::Request;
+  int signals = 0;
+  base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
   auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
                                      syncer::PREFERENCES, 1);
-  base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
-  ASSERT_TRUE(channel->Listen(future.GetRepeatingCallback()));
+  ASSERT_TRUE(channel->Listen(base::BindLambdaForTesting(
+      [&](Reply reply, int64_t marker, SyncChannel::Batch batch) {
+        if (reply == Reply::kReady) {
+          ++signals;
+          return;
+        }
+        future.SetValue(reply, marker, std::move(batch));
+      })));
   ASSERT_TRUE(channel->Send(Request::kStart, -1, {}));
   EXPECT_EQ(std::get<0>(future.Take()), Reply::kFirst);
   ASSERT_TRUE(channel->Send(Request::kUpdates, 0, {}));
-  // Registering the listener can also post an initial ready signal.
-  // Consume it before measuring the wake caused by a different store.
-  auto response = future.Take();
-  while (std::get<0>(response) == Reply::kReady)
-    response = future.Take();
-  auto [reply, marker, batch] = std::move(response);
+  auto [reply, marker, batch] = future.Take();
   ASSERT_EQ(reply, Reply::kUpdates);
   ASSERT_TRUE(batch.empty());
+  // Barrier on the Rust worker, then drain initial notifications. Measure
+  // only signals after the settings stream has run out of eligible rows.
+  ASSERT_EQ(sync_test_count(account.get(), kSearch), 1u);
   task_environment.RunUntilIdle();
-  ASSERT_FALSE(future.IsReady());
+  const int before = signals;
   Sync();
-  // A synchronous engine read is a barrier after the search job. Drain
-  // posted replies before testing the wake, without another settings request.
   ASSERT_FALSE(Find("site").empty());
   task_environment.RunUntilIdle();
-  ASSERT_TRUE(future.IsReady());
-  ASSERT_EQ(std::get<0>(future.Take()), Reply::kReady);
+  ASSERT_GT(signals, before);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
-  response = future.Take();
-  while (std::get<0>(response) == Reply::kReady)
-    response = future.Take();
-  auto [next, number, updates] = std::move(response);
+  auto [next, number, updates] = future.Take();
   ASSERT_EQ(next, Reply::kUpdates);
   ASSERT_EQ(updates.size(), 1u);
   sync_pb::SyncEntity entity;
