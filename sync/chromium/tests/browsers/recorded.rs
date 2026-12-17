@@ -2747,3 +2747,24 @@ fn restarting_both_stores_never_publishes_a_local_engine_name() {
         assert_ne!(name, json!(ENGINE));
     }
 }
+
+#[test]
+fn an_unresolved_choice_leaves_the_previous_account_default_alone() {
+    let mut s = Store::new(Type::SearchEngines);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.join(START);
+    s.arrive(START + 1, Some(json!(BUILT_IN)));
+    s.give();
+    s.edit(START + 2, Some(&json!(ENGINE)));
+    s.commit(START + 2);
+    s.restart();
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(ENGINE.into())));
+    memory::sync(&mut s.engine, &s.net, &|| START + 3).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 3).unwrap();
+    assert_eq!(s.other.get(&s.key).unwrap().unwrap().value, Some(json!(BUILT_IN)));
+    s.turn_to(Type::SearchEngines, ENGINE);
+    s.edit(START + 4, Some(&wiki()));
+    s.commit(START + 4);
+    assert_eq!(peer_default(&mut s, START + 5), Some(json!(ENGINE)));
+}

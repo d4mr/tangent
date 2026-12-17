@@ -143,6 +143,14 @@ const TAKEN: &[u8] = &[2];
 
 const DEFAULT_SEARCH: &str = "setting\ndefault-search";
 
+fn references_to(t: Type) -> Option<Type> {
+    match t {
+        Type::Addresses => Some(Type::Payments),
+        Type::SearchEngines => Some(Type::Preferences),
+        _ => None,
+    }
+}
+
 /// The field of a record that names one in another store.
 fn names_other(t: Type, name: &str) -> Option<(&'static str, Type)> {
     match t {
@@ -244,6 +252,7 @@ impl Bridge {
             version: i64,
         }
         let number = self.next(engine)?;
+        let mut defaults = Vec::new();
         let (mut mine, mut own, mut done) = (Vec::new(), Vec::new(), Vec::new());
         for profile in profiles {
             for ((of, t), entities) in &self.staged {
@@ -274,8 +283,15 @@ impl Bridge {
                             value = without_nulls(value);
                         }
                         let digest = types::marks(engine, &types::core(*t, &value));
-                        let other = names_other(*t, &name).filter(|(_, to)| *to != Type::Profiles).and_then(|(field, _)| value[field].as_str()).map(String::from);
-                        self.name_other(engine, of, *t, &name, &mut value)?;
+                        let other = value["address"].as_str().filter(|_| *t == Type::Payments).map(String::from);
+                        let waits = self.name_other(engine, of, *t, &name, &mut value)?;
+                        if *t == Type::Preferences && let Some(local) = waits {
+                            // The account's setting wins a join. Without one, remember the local choice until its engine joins.
+                            if !engine.has(&t.key(&shared, &name))? {
+                                defaults.push((of, hash, local, digest, *version, engine.corrected(now)?));
+                            }
+                            continue;
+                        }
                         let time = value["used"].as_i64().unwrap_or(now);
                         // A space or profile that was here before keeps its name, also when only this file was lost.
                         let before = if t.of_all() { self.shared(engine, t.part(), &name)? } else { None };
@@ -288,6 +304,11 @@ impl Bridge {
             }
         }
         engine.join_with(own, now, |tx, names, cards| {
+            for (of, hash, local, digest, version, at) in defaults {
+                let part = Type::Preferences.part();
+                show(tx, of, part, hash, DEFAULT_SEARCH, Some(&digest), version, DEFAULT_SEARCH, Some(&local))?;
+                remember(tx, of, part, hash, version, &digest, at)?;
+            }
             for (mine, (key, _)) in mine.iter().zip(names).filter(|(m, _)| m.store == Type::Profiles) {
                 let mut find = tx.prepare("SELECT name FROM app_shown WHERE profile = '' AND part = ? AND called = ?")?;
                 let before: Option<String> = find.query_row([mine.store.part(), &mine.called], |r| r.get(0)).optional()?;
@@ -367,6 +388,10 @@ impl Bridge {
                     let used: HashSet<&str> = items.iter().filter_map(|c| c.value.as_ref()?["parent"].as_str()?.strip_prefix("item:")).collect();
                     let homes = homes(&shown);
                     names.retain(|n| !used.contains(n.as_str()) && !is_elsewhere(&homes, n, &shared));
+                }
+                // A setting already naming a joined engine needs that record even if its store starts over.
+                if t == Type::SearchEngines && let Some(default) = engine.get(&Type::Preferences.key(&shared, DEFAULT_SEARCH))?.and_then(|c| c.value) {
+                    names.retain(|n| default != **n);
                 }
                 let keys: Vec<Key> = names.iter().map(|n| t.key(of, n)).collect();
                 engine.unjoin(&keys)?;
@@ -450,6 +475,9 @@ impl Bridge {
         let shared = if t == Type::Bookmarks { Some(String::new()) } else { self.shared(engine, "profile", profile)? };
         let Some(shared) = shared else { return Ok(false) };
         for known in self.all(engine, profile, part, false)? {
+            if t == Type::Preferences && known.name == DEFAULT_SEARCH && known.tab.is_some() {
+                continue; // no record until its engine has a name
+            }
             if known.digest.as_deref() != Some(GONE) && !known.name.starts_with('=') && !engine.has(&t.key(&shared, &known.name))? {
                 return Ok(true);
             }
@@ -507,7 +535,7 @@ impl Bridge {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
         let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces | Type::Addresses) {
+        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces | Type::Addresses | Type::SearchEngines) {
             engine.together(store)
         } else {
             store(engine)
@@ -567,12 +595,12 @@ impl Bridge {
                 waits
             }
         };
-        // Resolve waiting cards in the same transaction as the local address.
+        // Resolve waiting references in the same transaction as their local target.
         // A restart can lose either store before the next Updates.
-        if t == Type::Addresses && engine.db().prepare_cached(
-            "SELECT 1 FROM app_shown WHERE profile = ? AND part = 'payments' AND tab IS NOT NULL",
-        )?.exists([profile])? {
-            self.match_others(engine, profile, shared, Type::Payments)?;
+        if let Some(owner) = references_to(t) && engine.db().prepare_cached(
+            "SELECT 1 FROM app_shown WHERE profile = ? AND part = ? AND tab IS NOT NULL",
+        )?.exists([profile, owner.part()])? {
+            self.match_others(engine, profile, shared, owner)?;
         }
         self.tell(engine, profile, t.part(), number)?;
         Ok(Committed { number, later })
@@ -677,6 +705,12 @@ impl Bridge {
         } else {
             other = other.filter(|o| known.as_ref().is_some_and(|k| k.tab.as_ref() == Some(o))); // it still waits
         }
+        if t == Type::Preferences && let Some(local) = other {
+            let marks = types::marks(engine, &types::core(t, &value));
+            let at = engine.corrected(entity.time.min(now))?.max(time + 1);
+            remember(engine.db(), profile, part, &entity.hash, number, &marks, at)?;
+            return self.show(engine, profile, part, &entity.hash, &name, Some(&marks), number, &called, Some(&local));
+        }
         if t == Type::Forms && let Some(old) = old.as_ref().filter(|c| !c.deleted) && !only_news(engine, old, &value, &mut edit, now)? {
             replaces = Some(old.time); // the last use is no later than the account's, so it can't say when this was
         }
@@ -756,10 +790,10 @@ impl Bridge {
     }
 
     // A card names its billing address, and a setting the default search engine. The browser calls both something else. Each of these is stored and
-    // joined on its own, so either can come first. Nothing waits for what it names. That may never come, if a policy or the person has turned it off.
+    // joined on its own, so either can come first. Neither store blocks the other, even if one is turned off.
 
     /// Puts the account's name for what this names in place of the browser's. If there's none yet, a card goes without an address, and the setting
-    /// goes as it is. Then this returns the browser's name.
+    /// waits here. Then this returns the browser's name.
     fn name_other(&self, engine: &Engine, profile: &str, t: Type, name: &str, value: &mut Value) -> Result<Option<String>, Error> {
         let Some((field, to)) = names_other(t, name) else { return Ok(None) };
         let Some(local) = value[field].as_str().map(String::from) else { return Ok(None) };
@@ -767,13 +801,15 @@ impl Bridge {
             value[field] = json!(self.shared(engine, "profile", &local)?.ok_or(Error::Broken("join the profiles first"))?);
             return Ok(None);
         }
+        if to == Type::SearchEngines && is_built_in(&local) {
+            return Ok(None); // Chromium assigns this name on every device (8)
+        }
         let known = self.known(engine, profile, to.part(), &to.hash(&local))?;
-        if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE)) {
+        if let Some(known) = known.filter(|k| k.digest.as_deref() != Some(GONE))
+            && let Some(shared) = self.shared(engine, "profile", profile)?
+            && engine.has(&to.key(&shared, &known.name))? {
             value[field] = json!(known.name);
             return Ok(None);
-        }
-        if to == Type::SearchEngines {
-            return Ok(Some(local));
         }
         if let Value::Object(fields) = value {
             fields.remove(field);
@@ -790,7 +826,7 @@ impl Bridge {
                 let home = if engine.get(&Key::new("profile", "", named))?.is_some_and(|p| !p.deleted) { named.to_string() } else { first_profile(engine)? };
                 self.by_name(engine, "", "profile", &home)?.filter(|k| k.digest.as_deref().is_some_and(|d| d != GONE)).map(|k| k.called)
             }
-            Some(named) if to != Type::SearchEngines || waits.as_deref() != Some(named) => {
+            Some(named) => {
                 *waits = None;
                 let here = self.by_name(engine, profile, to.part(), named)?.filter(|k| k.digest.as_deref() != Some(GONE));
                 here.map(|k| k.called).or_else(|| Some(named.to_string()).filter(|n| is_built_in(n)))
@@ -807,17 +843,38 @@ impl Bridge {
     /// Some addresses, search engines or profiles may be new, gone or have a name now. What waited for one names it, and what looks different in the
     /// browser is given again.
     fn match_others(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type) -> Result<(), Error> {
+        if t == Type::Preferences && let Some(here) = self.by_name(engine, profile, t.part(), DEFAULT_SEARCH)?
+            && let Some(local) = &here.tab {
+            let key = t.key(shared, DEFAULT_SEARCH);
+            let current = engine.get(&key)?;
+            let at: Option<i64> = engine.db().prepare_cached(
+                "SELECT time FROM app_bases WHERE profile = ? AND part = ? AND local = ? AND version = ?",
+            )?.query_row(params![profile, t.part(), here.local, here.number], |r| r.get(0)).optional()?;
+            // An older default stays in the account until the local edit can be named.
+            // A more recent choice from another device takes precedence as usual.
+            if let Some(at) = at && current.as_ref().is_none_or(|c| c.time <= at) {
+                let mut named = json!({"": local});
+                if self.name_other(engine, profile, t, DEFAULT_SEARCH, &mut named)?.is_some() {
+                    return Ok(());
+                }
+                if let Some(old) = current.filter(|c| c.time == at) {
+                    self.set_other(engine, profile, t, &old, named)?; // a lost engine got a new name
+                } else {
+                    let local_time = at - engine.corrected(0)?;
+                    engine.recorded(key, Some(named[""].clone()), Some(0), local_time, local_time)?;
+                }
+            }
+            engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, t.part(), &here.local])?;
+        }
         for mut record in naming(engine, shared, t)? {
             let name = t.name(&record.key);
-            let Some((field, to)) = names_other(t, &name) else { continue };
+            let Some((field, _)) = names_other(t, &name) else { continue };
             let here = self.by_name(engine, profile, t.part(), &name)?.filter(|k| k.digest.as_deref() != Some(GONE));
             let mut waits = here.as_ref().and_then(|k| k.tab.clone());
             if let Some(local) = &waits {
                 let value = t.wrap(record.value.clone().unwrap_or_default(), &record.key);
                 let mut named = json!({field: local});
-                // With a record of its own, even a deletion, that's the account's name and not the browser's.
-                let untranslated = value[field] == **local && !engine.has(&to.key(shared, local))?;
-                if (value[field].is_null() || untranslated) && self.name_other(engine, profile, t, &name, &mut named)?.is_none() {
+                if value[field].is_null() && self.name_other(engine, profile, t, &name, &mut named)?.is_none() {
                     if named[field] != value[field] {
                         self.set_other(engine, profile, t, &record, named)?;
                         record = engine.get(&record.key)?.unwrap_or(record);
@@ -847,11 +904,7 @@ impl Bridge {
     /// Addresses or search engines are about to join again. One that was lost before it was sent can get another name then. What names it waits for
     /// that, as if it had come first.
     fn wait_for_lost(&self, engine: &mut Engine, profile: &str, shared: &str, lost: Type) -> Result<(), Error> {
-        let t = match lost {
-            Type::Addresses => Type::Payments,
-            Type::SearchEngines => Type::Preferences,
-            _ => return Ok(()),
-        };
+        let Some(t) = references_to(lost) else { return Ok(()) };
         for record in naming(engine, shared, t)? {
             let name = t.name(&record.key);
             let Some((field, _)) = names_other(t, &name) else { continue };
@@ -861,9 +914,8 @@ impl Bridge {
             if engine.has(&lost.key(shared, named))? {
                 continue;
             }
-            let untranslated = if lost == Type::SearchEngines { json!(here.called) } else { Value::Null }; // as in `name_other`
-            if value[field] != untranslated {
-                self.set_other(engine, profile, t, &record, json!({field: untranslated}))?;
+            if lost == Type::Addresses {
+                self.set_other(engine, profile, t, &record, json!({field: Value::Null}))?;
             }
             engine.db().execute("UPDATE app_shown SET tab = ? WHERE profile = ? AND part = ? AND name = ?", [&here.called, profile, t.part(), &name])?;
         }
@@ -984,6 +1036,9 @@ impl Bridge {
         let mut new_addresses = Vec::new();
         for (name, contents) in todo {
             let known = self.by_name(engine, profile, part, &name)?;
+            if t == Type::Preferences && name == DEFAULT_SEARCH && known.as_ref().is_some_and(|k| k.tab.is_some()) {
+                continue; // the older setting has not been replaced yet
+            }
             let time = contents.as_ref().map_or(0, |c| c.time);
             let value = contents.as_ref().filter(|c| t != Type::Visits || !visit_deleted(c, &deletions)).and_then(|c| Some(t.wrap(c.value.clone()?, &c.key)));
             let Some(mut value) = value else {
@@ -1050,10 +1105,9 @@ impl Bridge {
             if t != Type::Visits && t != Type::VisitDeletions {
                 remember(engine.db(), profile, part, &hash, number, &digest, time)?;
             }
-            // An incoming address can reuse a lost local GUID. Only an address
-            // offered by this device can resolve a pending local reference.
-            if t == Type::Addresses && known.as_ref().is_none_or(|k| k.digest.as_deref() == Some(GONE)) {
-                engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = 'payments' AND tab = ?", [profile, &called])?;
+            // Only a local offer can resolve a pending local reference. An incoming record can reuse a lost GUID.
+            if let Some(owner) = references_to(t) && known.as_ref().is_none_or(|k| k.digest.as_deref() == Some(GONE)) {
+                engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = ? AND tab = ?", [profile, owner.part(), &called])?;
             }
             self.show(engine, profile, part, &hash, &name, Some(&digest), number, &called, other.as_deref())?;
             let entity = Entity { hash, version: number, time, contents, ..Entity::default() };
