@@ -33,6 +33,8 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
@@ -47,6 +49,8 @@
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/policy/core/browser/browser_policy_connector.h"
+#include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/webdata/common/web_data_results.h"
@@ -2337,6 +2341,100 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryReturn) {
   ASSERT_TRUE(changes.Wait([&] { return VisitCount(home_, page) == 0; }));
   Meet("offline deletion arrived");
   EXPECT_EQ(VisitCount(home_, page), 0u);
+}
+
+class TangentSyncPolicyTest : public TangentSyncDevicesTest {
+ protected:
+  void SetUpInProcessBrowserTestFixture() override {
+    TangentSyncDevicesTest::SetUpInProcessBrowserTestFixture();
+    provider_.SetDefaultReturns(true, true);
+    policy::BrowserPolicyConnector::SetPolicyProviderForTesting(&provider_);
+  }
+
+  void ForceOff(const char* name) {
+    policy::PolicyMap policies;
+    if (name) {
+      policies.Set(name, policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
+                   policy::POLICY_SOURCE_CLOUD, base::Value(false), nullptr);
+    }
+    provider_.UpdateChromePolicy(policies);
+  }
+
+ private:
+  testing::NiceMock<policy::MockConfigurationPolicyProvider> provider_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Settings) {
+  constexpr char kTrack[] = "enable_do_not_track";
+  constexpr char kHome[] = "browser.show_home_button";
+  auto* prefs = home_->GetPrefs();
+  if (a()) {
+    prefs->SetBoolean(kTrack, true);
+  } else {
+    ForceOff("ShowHomeButton");
+    ASSERT_TRUE(prefs->IsManagedPreference(kHome));
+  }
+  JoinDevices(true);
+  ASSERT_TRUE(Until([&] { return prefs->GetBoolean(kTrack); }));
+  Measure("protected preference", a(), [&] { prefs->SetBoolean(kHome, true); },
+          [&] {
+            ASSERT_TRUE(Until([&] {
+              const auto* value = prefs->GetUserPrefValue(kHome);
+              return value && value->is_bool() && value->GetBool();
+            }));
+            EXPECT_EQ(prefs->GetBoolean(kHome), a());
+          });
+  if (!a()) {
+    ForceOff(nullptr);
+    ASSERT_TRUE(Until([&] { return prefs->GetBoolean(kHome); }));
+  }
+  auto* theme = ThemeServiceFactory::GetForProfile(home_);
+  constexpr SkColor kColor = SkColorSetRGB(57, 85, 162);
+  Measure("theme", !a(), [&] { theme->SetUserColor(kColor); }, [&] {
+    ASSERT_TRUE(Until([&] {
+      return theme->GetThemeID() == ThemeService::kUserColorThemeID &&
+             theme->GetUserColor() == kColor;
+    }));
+  });
+  auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(home_);
+  auto* rules = HostContentSettingsMapFactory::GetForProfile(home_);
+  const GURL site("https://asks.test/");
+  for (bool set : {true, false}) {
+    const double level = set ? blink::ZoomFactorToZoomLevel(1.5)
+                             : zoom->GetDefaultZoomLevel();
+    Measure(set ? "site zoom" : "reset zoom", set == a(),
+            [&] { zoom->SetZoomLevelForHost("zoom.test", level); }, [&] {
+              ASSERT_TRUE(Until([&] {
+                return blink::ZoomValuesEqual(
+                    zoom->GetZoomLevelForHostAndScheme("https", "zoom.test"),
+                    level);
+              }));
+            });
+    Measure(set ? "permission" : "reset permission", set != a(), [&] {
+      rules->SetContentSettingCustomScope(
+          ContentSettingsPattern::FromURLNoWildcard(site),
+          ContentSettingsPattern::Wildcard(), ContentSettingsType::NOTIFICATIONS,
+          set ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_DEFAULT);
+    }, [&] {
+      ASSERT_TRUE(Until([&] {
+        return rules->GetContentSetting(site, site, ContentSettingsType::NOTIFICATIONS) ==
+               (set ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ASK);
+      }));
+    });
+  }
+  if (a()) {
+    ASSERT_EQ(Ask("offline"), "done");
+  }
+  Meet("settings offline");
+  prefs->ClearPref(a() ? kHome : kTrack);
+  Meet("settings cleared");
+  if (a()) {
+    ASSERT_EQ(Ask("online"), "done");
+  }
+  ASSERT_TRUE(Until([&] {
+    return !prefs->GetUserPrefValue(kHome) && !prefs->GetUserPrefValue(kTrack);
+  }, 60));
+  Meet("both files updated");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {

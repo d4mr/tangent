@@ -23,7 +23,6 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sync/base/pref_names.h"
-#include "content/public/browser/host_zoom_map.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/extension_registrar.h"
@@ -483,6 +482,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     @"protected" : @{@"cookies" : @NO, @"except" : @[]}
   }
              forKey:@"record"];
+  work->GetPrefs()->SetBoolean("enable_do_not_track", true);
   [account start];
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return [[account valueForKey:@"started"] boolValue]; }));
@@ -638,14 +638,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   CreateProfileWithId(u"Work", id, created.GetCallback());
   ASSERT_TRUE(created.Get().has_value());
   auto* work = created.Get().value()->GetPrefs();
-  auto* home = browser()->GetProfile()->GetPrefs();
-  constexpr char kPref[] = "enable_do_not_track";
-  work->SetBoolean(kPref, false);
-  home->SetBoolean(kPref, false);
   browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   NSString* key = base::SysUTF8ToNSString(id);
   ASSERT_TRUE(base::test::RunUntil(
-      [&] { return account::SnapshotForTesting()[@"prefs"][key] != nil; }));
+      [&] { return account::SnapshotForTesting()[@"extras"][key] != nil; }));
   NSDictionary* before = account::SnapshotForTesting();
   EXPECT_EQ([before[@"profile"] count], 2u);
   // A second regular profile blocked by policy must stop the entire device.
@@ -655,34 +651,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   work->ClearPref(syncer::prefs::internal::kSyncManaged);
   before = account::SnapshotForTesting();
   ASSERT_EQ([before[@"profile"] count], 2u);
-  ASSERT_NE(before[@"prefs"][key][@"enable_do_not_track"], nil);
-  auto setting = ^(NSString* name, NSNumber* value) {
-    return
-        @{@"part" : @"setting", @"id" : key, @"key" : name, @"value" : value};
-  };
+  EXPECT_EQ(before[@"prefs"], nil);
   NSString* space = base::SysUTF8ToNSString(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
   NSDictionary* result = @{
-    @"actions" : @[
-      setting(@"unknown.preference", @YES),
-      setting(@"enable_do_not_track", @YES), @{
-        @"part" : @"space",
-        @"id" : space,
-        @"value" : @{@"profile" : key, @"title" : @"School", @"icon" : @"📚"}
-      }
-    ]
+    @"actions" : @[ @{
+      @"part" : @"space",
+      @"id" : space,
+      @"value" : @{@"profile" : key, @"title" : @"School", @"icon" : @"📚"}
+    } ]
   };
-  // What the person changed since the snapshot stays. Everything else in the
-  // same answer still counts.
-  work->SetBoolean(kPref, true);
-  account::ApplyForTesting(
-      before, @{@"actions" : @[ setting(@"enable_do_not_track", @NO) ]});
-  EXPECT_TRUE(work->GetBoolean(kPref));
-  work->SetBoolean(kPref, false);
-  home->SetBoolean(kPref, true);
   account::ApplyForTesting(before, result);
-  EXPECT_TRUE(work->GetBoolean(kPref));
-  EXPECT_TRUE(home->GetBoolean(kPref));
   ASSERT_TRUE(base::test::RunUntil([&] {
     for (NSArray* row in account::SnapshotForTesting()[@"space"]) {
       if ([row[0] isEqual:space]) {
@@ -738,44 +717,19 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncSiteSettingsStayInTheOwningRegularProfile) {
+                       SyncSearchAndWordsStayInTheOwningRegularProfile) {
   auto* home = browser()->GetProfile();
   NSString* key = base::SysUTF8ToNSString(home->GetPath().BaseName().value());
   NSString* search = base::SysUTF8ToNSString(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
-  NSString* site = @"notifications\nhttps://example.org\n*";
-  NSString* zoom = @"zoom\nexample.org";
   auto snapshot = [&] { return account::SnapshotForTesting(); };
   ASSERT_TRUE(base::test::RunUntil([&] {
     NSDictionary* extras = snapshot()[@"extras"][key];
-    return extras[@"search"] && extras[@"permission"] &&
-           extras[@"site-setting/zoom"] && extras[@"word"];
+    return extras[@"search"] && extras[@"word"];
   }));
-  // Service-owned settings use the same gates as the Settings UI.
-  auto set = [&](NSString* name, id value) {
-    account::ApplyForTesting(
-        snapshot(), @{
-          @"actions" : @[ @{
-            @"part" : @"setting",
-            @"id" : key,
-            @"key" : name,
-            @"value" : value
-          } ]
-        });
-  };
-  set(@"zoom", @150);
-  EXPECT_EQ([snapshot()[@"prefs"][key][@"zoom"] intValue], 150);
-  set(@"zoom", @100);
-  NSString* initial = snapshot()[@"prefs"][key][@"default-search"];
-  if (initial) {
-    NSString* other =
-        [initial isEqual:@"duckduckgo.com"] ? @"google.com" : @"duckduckgo.com";
-    set(@"default-search", other);
-    EXPECT_TRUE([snapshot()[@"prefs"][key][@"default-search"] isEqual:other]);
-    set(@"default-search", @"untrusted.example");
-    EXPECT_TRUE([snapshot()[@"prefs"][key][@"default-search"] isEqual:other]);
-    set(@"default-search", initial);
-  }
+  NSDictionary* extras = snapshot()[@"extras"][key];
+  EXPECT_EQ(extras[@"permission"], nil);
+  EXPECT_EQ(extras[@"site-setting/zoom"], nil);
   auto apply = [&](bool remove) {
     NSMutableArray* actions = [NSMutableArray array];
     auto put = ^(NSString* part, NSString* name, id value) {
@@ -786,40 +740,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         @"value" : remove ? NSNull.null : value
       }];
     };
-    put(@"site-setting/zoom", zoom, @125);
-    put(@"permission", site, @{@"state" : @"block"});
     put(@"word", @"Tangentword", @YES);
     put(@"search", search, @{
       @"title" : @"Example",
       @"keyword" : @"tangentexample",
       @"url" : @"https://example.org/?q={searchTerms}"
     });
-    put(@"permission", @"camera\n*\n*", @{@"state" : @"allow"});
     account::ApplyForTesting(snapshot(), @{@"actions" : actions});
   };
   apply(false);
   NSDictionary* after = snapshot()[@"extras"][key];
   EXPECT_TRUE([after[@"search"][search][@"keyword"] isEqual:@"tangentexample"]);
   EXPECT_TRUE([after[@"word"][@"Tangentword"] boolValue]);
-  EXPECT_EQ([after[@"site-setting/zoom"][zoom] intValue], 125);
-  EXPECT_TRUE([after[@"permission"][site][@"state"] isEqual:@"block"]);
-  auto* settings = HostContentSettingsMapFactory::GetForProfile(home);
-  EXPECT_NE(settings->GetDefaultContentSetting(
-                ContentSettingsType::MEDIASTREAM_CAMERA, nullptr),
-            CONTENT_SETTING_ALLOW);
   apply(true);
   after = snapshot()[@"extras"][key];
   EXPECT_EQ(after[@"word"][@"Tangentword"], nil);
   EXPECT_EQ(after[@"search"][search], nil);
-  EXPECT_EQ(after[@"site-setting/zoom"][zoom], nil);
-  EXPECT_EQ(after[@"permission"][site], nil);
-  // Remote deletes don't echo. A local reset does produce a directive.
-  EXPECT_EQ([after[@"removed"][@"site-setting/zoom"] count], 0u);
-  auto* map = content::HostZoomMap::GetDefaultForBrowserContext(home);
-  map->SetZoomLevelForHost("example.org", 1.0);
-  map->SetZoomLevelForHost("example.org", map->GetDefaultZoomLevel());
-  EXPECT_TRUE([snapshot()[@"extras"][key][@"removed"][@"site-setting/zoom"]
-      containsObject:zoom]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

@@ -48,6 +48,7 @@ PARTS = {
                        ("", "Quit", "Return", "Seed", "Restart", "Empty", "Bulk")),
     "history": tuple(("History" + step, "ab", None) for step in
                      ("", "Quit", "Return", "Bulk")),
+    "settings": (("Settings", "ab", None),),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
     "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),
                 ("Resume", "A", "signed out\n"), ("Clean", "Ab", "signed out\n")),
@@ -169,7 +170,8 @@ def answer_questions(root, server, browsers):
 
 
 def run(name, roles, request, root, args, server, display):
-    short = name.startswith(("Password", "Forms", "Addresses", "History"))
+    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings"))
+    fixture = "TangentSyncPolicyTest" if name == "Settings" else "TangentSyncDevicesTest"
     for old in root.glob("*.[ab]*"):
         old.unlink()  # what they told each other in the last round
     browsers = {}
@@ -195,7 +197,7 @@ def run(name, roles, request, root, args, server, display):
                    if name in ("Forms", "Addresses") else []),
                  f"--tangent-sync-test-dir={root}", f"--tangent-sync-role={role}",
                  f"--tangent-sync-email={server.email}", "--gtest_also_run_disabled_tests",
-                 f"--gtest_filter=TangentSyncDevicesTest.DISABLED_{name}",
+                 f"--gtest_filter={fixture}.DISABLED_{name}",
                  "--ui-test-action-timeout=60000", "--ui-test-action-max-timeout=120000",
                  "--test-launcher-timeout=3600000"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
@@ -268,7 +270,7 @@ def main():
         if args.only != "history" or not (args.legacy_binary and args.legacy_library):
             parser.error("The upgrade test needs --only history and both legacy paths")
         PARTS["history"] += (("HistorySeed", "ab", None), ("HistoryUpgrade", "ab", None))
-    if args.only in ("passwords", "forms", "addresses", "history") and "SYNC_SERVER" in os.environ:
+    if args.only in ("passwords", "forms", "addresses", "history", "settings") and "SYNC_SERVER" in os.environ:
         parser.error(f"--only {args.only} needs the local test server")
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
@@ -283,7 +285,8 @@ def main():
     try:
         passed = True
         for part in [args.only] if args.only else PARTS:
-            kind = {"passwords":"password", "forms":"form", "addresses":"address", "history":"visit"}.get(part)
+            kind = {"passwords":"password", "forms":"form", "addresses":"address", "history":"visit",
+                    "settings":"setting"}.get(part)
             if kind and not server.process:
                 print("Skipping local store checks for a deployed server.")
                 continue
