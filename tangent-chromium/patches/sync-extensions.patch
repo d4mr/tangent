@@ -531,7 +531,7 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
    if (!ignore_updates_) {
      // A local change to the withholding preference overrides any pending
      // synced `withhold_permissions` value.
-@@ -966,6 +1003,108 @@
+@@ -966,6 +1003,111 @@
      // OnExtensionDisableReasonsChanged).
      ExtensionPrefs::Get(profile_)->SetNeedsSync(extension_id, true);
    }
@@ -550,6 +550,9 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
 +                                 const Extension& extension) {
 +  std::set<URLPattern> result;
 +  auto runtime = manager->GetRuntimePermissionsFromPrefs(extension);
++  if (!runtime) {
++    return result;
++  }
 +  for (const auto& pattern : runtime->effective_hosts()) {
 +    if (SingleSite(pattern)) {
 +      result.insert(pattern);
@@ -640,7 +643,7 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
  }
  
  void ExtensionSyncService::OnExtensionPrefsWillBeDestroyed(
-@@ -1033,28 +1172,10 @@
+@@ -1033,28 +1175,10 @@
  
  bool ExtensionSyncService::ShouldReceiveSyncData(
      const extensions::Extension& extension) const {
