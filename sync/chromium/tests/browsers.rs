@@ -636,11 +636,11 @@ impl Browser {
         app.parts.entry(t).or_default().put(entry_hash(t, id), m);
     }
 
-    /// Changes as few as possible, as the browser does.
-    fn arrange(&mut self, t: Type, ids: Vec<String>) {
+    /// SpaceRecorder::Prepare and CatalogRecorder::Arrange omit the old key of the dragged space.
+    fn arrange(&mut self, t: Type, ids: Vec<String>, moved: &str) {
         let all: BTreeMap<String, Value> = self.all(t).into_iter().collect();
         let order = |id: &String| all.get(id).and_then(|v| v["order"].as_str()).map(String::from);
-        let orders = in_order(ids.iter().map(|id| (order(id), id.clone())).collect());
+        let orders = in_order(ids.iter().map(|id| (order(id).filter(|_| id != moved), id.clone())).collect());
         for (id, new) in ids.iter().zip(orders) {
             if order(id).as_ref() != Some(&new) {
                 self.put(t, id, json!({"order": new}));
@@ -657,7 +657,7 @@ impl Browser {
         let mut ids = self.staying(t);
         ids.retain(|i| i != id);
         ids.insert(at.min(ids.len()), id.into());
-        self.arrange(t, ids);
+        self.arrange(t, ids, if t == Type::Spaces { id } else { "" });
     }
 
     fn new_space(&mut self, id: &str, title: &str, profile: &str, at: usize) {
