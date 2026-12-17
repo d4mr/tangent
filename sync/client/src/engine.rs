@@ -188,7 +188,7 @@ impl Engine {
         let guess = base.is_none() && !new.deleted;
         if closed || old.as_ref().is_some_and(|c| guess && !c.deleted || !wins(&new.key.kind, (new.deleted, time), c)) {
             let now = self.corrected(now)?;
-            let tx = self.db.transaction()?;
+            let tx = self.db.savepoint()?;
             // Repeating an answer must not displace an earlier lost edit.
             if closed || old.as_ref().is_none_or(|c| c.value != new.value) {
                 lose(&tx, &self.session, &new, now)?;
@@ -340,11 +340,17 @@ impl Engine {
 
     /// Makes one write to the disk out of many edits, which would each wait for it. After an error, none of them is stored. `edits` can only call what
     /// an edit by itself needs.
-    pub fn together(&mut self, edits: impl FnOnce(&mut Engine) -> Result<(), Error>) -> Result<(), Error> {
+    pub fn together<T>(&mut self, edits: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<T, Error> {
         self.db.execute_batch("BEGIN")?;
-        let done = edits(self).and_then(|()| Ok(self.db.execute_batch("COMMIT")?));
+        let done = edits(self).and_then(|result| {
+            self.db.execute_batch("COMMIT")?;
+            Ok(result)
+        });
         if done.is_err() && !self.db.is_autocommit() {
             self.db.execute_batch("ROLLBACK")?;
+        }
+        if matches!(done, Err(Error::Unreadable)) {
+            self.read_everything()?; // the rollback also undid the request from unseal
         }
         done
     }

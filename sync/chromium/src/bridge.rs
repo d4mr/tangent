@@ -528,8 +528,8 @@ impl Bridge {
 
     /// Changes made in the browser. They're stored when this returns. Before each [`Bridge::updates`], commit until there are none left.
     pub fn commit(&mut self, engine: &mut Engine, profile: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
-        let number = self.next(engine)?;
         if !self.joined(engine, profile, t.part())? {
+            let number = self.next(engine)?;
             let later = self.stage(engine, profile, t, entities, number)?;
             return Ok(Committed { number, later });
         }
@@ -539,9 +539,22 @@ impl Bridge {
             }
         }
         let Some(shared) = self.shared(engine, "profile", profile)? else {
-            return Ok(Committed { number, later: entities.into_iter().map(|e| e.hash).collect() });
+            return Ok(Committed { number: self.next(engine)?, later: entities.into_iter().map(|e| e.hash).collect() });
         };
         arrive_in(&mut self.homes, engine, profile, t, &shared)?;
+        if t == Type::Bookmarks {
+            self.doubt_last_updates(engine, profile, &entities)?;
+        }
+        let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
+        if matches!(t, Type::Bookmarks | Type::Passwords) {
+            engine.together(store)
+        } else {
+            store(engine)
+        }
+    }
+
+    fn store_changes(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
+        let number = self.next(engine)?;
         let mut waits = Vec::new();
         for entity in entities.iter().filter(|e| t == Type::Spaces && !e.deleted) {
             if !self.knows_profile(engine, &entity.contents)? {
@@ -550,25 +563,22 @@ impl Bridge {
         }
         let entities: Vec<Entity> = entities.into_iter().filter(|e| !waits.contains(&e.hash)).collect();
         let later = match t {
-            Type::Bookmarks => {
-                self.doubt_last_updates(engine, profile, &entities)?;
-                self.commit_items(engine, profile, &shared, entities, number, now)?
-            }
+            Type::Bookmarks => self.commit_items(engine, profile, shared, entities, number, now)?,
             Type::VisitDeletions => {
                 // The browser forgets one when it's stored here. That doesn't take it back.
                 for entity in entities.iter().filter(|e| !e.deleted) {
                     let value = types::read(t, &entity.contents);
                     let Some(name) = types::name(t, &entity.contents, "").filter(|n| types::write(t, n, &value).is_some()) else { continue };
                     // The page may have been opened again since then.
-                    self.delete_visits(engine, &shared, &name, value, entity.time.min(now))?;
+                    self.delete_visits(engine, shared, &name, value, entity.time.min(now))?;
                     // If history is older after a crash, it gets its own deletion back.
                     self.show(engine, profile, t.part(), &entity.hash, &name, Some(TAKEN), number, &name, None)?;
                 }
                 Vec::new()
             }
             Type::Visits => {
-                for entity in self.without_deleted(engine, &shared, entities)? {
-                    self.commit_one(engine, profile, &shared, t, entity, number, now)?;
+                for entity in self.without_deleted(engine, shared, entities)? {
+                    self.commit_one(engine, profile, shared, t, entity, number, now)?;
                 }
                 Vec::new()
             }
@@ -576,7 +586,7 @@ impl Bridge {
                 // An address that was deleted for being the same as another one can come together with that one.
                 let (gone, here): (Vec<_>, Vec<_>) = entities.into_iter().partition(|e| e.deleted && t == Type::Addresses);
                 for entity in here.into_iter().chain(gone) {
-                    self.commit_one(engine, profile, &shared, t, entity, number, now)?;
+                    self.commit_one(engine, profile, shared, t, entity, number, now)?;
                 }
                 waits
             }
