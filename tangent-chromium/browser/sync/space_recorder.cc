@@ -7,6 +7,7 @@
 
 #include "base/functional/bind.h"
 #include "base/uuid.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
@@ -103,15 +104,24 @@ class WorkspaceHost final : public SpaceRecorder::Host {
     return ready_.Run(profile);
   }
   std::optional<uint32_t> Tabs(const std::string& id) const override {
+    const auto space = Service()->FindSpace(id);
+    if (!space || space->lifetime != workspace::SpaceLifetime::kDurable)
+      return std::nullopt;
+    if (!space->host)
+      return 0;
+    // An assigned host that cannot be resolved is not evidence of zero tabs.
     auto* browser = Service()->SpaceHostBrowser(id);
+    if (!browser || !browser->GetProfile()->IsRegularProfile() ||
+        browser->GetProfile()->IsOffTheRecord() ||
+        browser->GetProfile()->GetPath().BaseName().value() !=
+            space->profile_key.value())
+      return std::nullopt;
     uint32_t count = 0;
-    if (browser) {
-      auto* tabs = browser->tab_strip_model();
-      for (int i = 0; i < tabs->count(); ++i) {
-        const auto& url = tabs->GetWebContentsAt(i)->GetLastCommittedURL();
-        if (!url.is_empty() && !url.IsAboutBlank())
-          ++count;
-      }
+    auto* tabs = browser->tab_strip_model();
+    for (int i = 0; i < tabs->count(); ++i) {
+      const auto& url = tabs->GetWebContentsAt(i)->GetLastCommittedURL();
+      if (!url.is_empty() && !url.IsAboutBlank())
+        ++count;
     }
     return count;
   }
