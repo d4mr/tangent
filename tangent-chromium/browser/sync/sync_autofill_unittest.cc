@@ -400,7 +400,18 @@ TEST_P(RecordedWebData, JoinReopenEditAndDelete) {
   stream.Wait();
   CheckLocal(true);
   ASSERT_EQ(stream.trace->commits.size(), 1u);
-  EXPECT_TRUE(Has(type == AUTOFILL ? "{}" : R"({"organization":"Local"})"));
+  if (type == AUTOFILL) {
+    auto rows = Read();
+    ASSERT_EQ(rows->forms.size(), 1u);
+    auto expected = R"({"used":)" +
+                    base::NumberToString(rows->forms.front()
+                                             .date_last_used()
+                                             .InMillisecondsSinceUnixEpoch()) +
+                    "}";
+    EXPECT_TRUE(Has(expected.c_str()));
+  } else {
+    EXPECT_TRUE(Has(R"({"organization":"Local"})"));
+  }
   Remove();
   stream.Wait();
   EXPECT_TRUE(stream.trace->commits.back().deleted());
@@ -738,6 +749,24 @@ TEST_F(WebDataSync, FutureUseAndFractionalSecondConverge) {
   EXPECT_TRUE(Has());
 }
 
+TEST_F(WebDataSync, RemoteReuseKeepsFirstAndLastAcrossReopen) {
+  type = AUTOFILL;
+  Seed();
+  Join();
+  Remote();
+  stream.Wait();
+  auto rows = Read();
+  ASSERT_EQ(rows->forms.size(), 1u);
+  EXPECT_EQ(rows->forms.front().date_created(), first);
+  EXPECT_EQ(rows->forms.front().date_last_used(), first + base::Minutes(5));
+  stream.trace->Signal();
+  stream.Wait();
+  Restart();
+  Join();
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_EQ(Read()->forms, rows->forms);
+}
+
 TEST_F(WebDataSync, ExpiryUntracksWithoutSendingDeletion) {
   type = AUTOFILL;
   auto old = first - base::Days(500);
@@ -806,6 +835,26 @@ TEST_F(WebDataSync, ShorterNameSurvivesPhoneEdit) {
   store->service->UpdateAutofillProfile(profile, base::DoNothing());
   stream.Wait();
   EXPECT_TRUE(Has(R"({"name":"Ada Lovelace","tel":"6175550180"})"));
+}
+
+TEST_F(WebDataSync, NameRemovalPreservesTheAddress) {
+  Seed();
+  Join();
+  sync_test_change(
+      account.get(), Kind(), Key(),
+      R"({"country":"US","street-address":"10 Main Street","address-level2":"Boston","postal-code":"02108"})");
+  stream.Wait();
+  Restart();
+  Join();
+  auto rows = Read();
+  ASSERT_EQ(rows->addresses.size(), 1u);
+  const auto& profile = rows->addresses.front();
+  EXPECT_EQ(profile.guid(), kGuid);
+  EXPECT_TRUE(profile.GetRawInfo(autofill::NAME_FULL).empty());
+  EXPECT_TRUE(profile.GetRawInfo(autofill::NAME_FIRST).empty());
+  EXPECT_EQ(profile.GetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS),
+            u"10 Main Street");
+  EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_F(WebDataSync, EqualAddressesKeepSameAccountIdentity) {
