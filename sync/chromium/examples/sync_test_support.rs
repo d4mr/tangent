@@ -236,6 +236,19 @@ unsafe extern "C" fn sync_test_profile_password(test: &Fixture, profile: *const 
     })
 }
 
+// A later edit belongs in recoverable local history, never in a deleted
+// account profile. Check the exact login and its original shared profile.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_lost_password(test: &Fixture, profile: *const c_char, password: *const c_char) -> bool {
+    let profile = unsafe { CStr::from_ptr(profile) }.to_str().unwrap().to_owned();
+    let password = unsafe { CStr::from_ptr(password) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| {
+        let lost = engine.lost_edits().unwrap();
+        matches!(lost.as_slice(), [entry] if entry.key == Key::new("password", &profile, LOGIN)
+            && entry.value.as_ref().is_some_and(|v| v["password"] == password))
+    })
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_remote(test: &Fixture, password: *const c_char) {
     let value = (!password.is_null()).then(|| {
