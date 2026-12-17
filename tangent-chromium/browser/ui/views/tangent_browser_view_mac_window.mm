@@ -8,6 +8,7 @@
 // tangent_browser_view_mac.mm, which loads the bridge and owns g_host_views.
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/webkit/tangent_webkit_surface.h"
 
 #import <Cocoa/Cocoa.h>
@@ -24,6 +25,9 @@
 #include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
 #include "tangent_gpui.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -313,6 +317,30 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
   CallWindow(handle, &TangentGpuiApi::window_set_active, active);
+}
+
+void RestorePageFocusOnActivationMac(views::Widget* widget,
+                                     content::WebContents* page) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  if (!window || window.attachedSheet || !page || page->IsBeingDestroyed()) {
+    return;
+  }
+  NSResponder* responder = window.firstResponder;
+  if (!responder || responder == window || responder == window.contentView) {
+    // Only the window itself has the keyboard. There is no Views control
+    // or native editor to restore, so return it to the attached page.
+    TangentContentEngine::FocusPresentedSurface(page);
+    return;
+  }
+  // AppKit can retain the renderer as first responder across deactivation
+  // while Blink loses page focus. WebContents::Focus() alone is a no-op
+  // for an existing first responder. Restore Blink without moving DOM focus.
+  if (!TangentContentEngine::IsCarrier(page) &&
+      responder == page->GetContentNativeView().GetNativeNSView()) {
+    if (auto* renderer = page->GetRenderWidgetHostView()) {
+      renderer->GetRenderWidgetHost()->Focus();
+    }
+  }
 }
 
 void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark) {

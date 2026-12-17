@@ -426,6 +426,11 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 // visuals on window activity.
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
 
+// Reconnect the displayed page to the keyboard on a key-window transition
+// without taking it from another native responder.
+void RestorePageFocusOnActivationMac(views::Widget* widget,
+                                     content::WebContents* page);
+
 // System light/dark appearance changed (space themes still own the chrome
 // palette; this keeps gpui's WindowAppearance truthful for anything that
 // consults it).

@@ -27,8 +27,49 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   auto* focus = view_->GetFocusManager();
+  ASSERT_TRUE(focus);
+  auto* widget = view_->GetWidget();
+  auto* input = page->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  NSView* renderer = page->GetContentNativeView().GetNativeNSView();
+  const auto press_space = [&] {
+    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window sendEvent:[NSEvent keyEventWithType:type
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:NSProcessInfo.processInfo.systemUptime
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                       characters:@" "
+                      charactersIgnoringModifiers:@" "
+                                        isARepeat:NO
+                                          keyCode:kVK_Space]];
+    }
+    content::RunUntilInputProcessed(input);
+  };
+
+  // No browser field or menu involved. Exercise the key-window callbacks
+  // without bringing the test process to the user's desktop.
+  page->Focus();
+  ASSERT_EQ(window.firstResponder, renderer);
+  int presses = 0;
+  for (bool lose_responder : {false, true}) {
+    widget->OnNativeWidgetActivationChanged(false);
+    focus->StoreFocusedView(false);
+    input->Blur();
+    if (lose_responder) {
+      [window makeFirstResponder:nil];
+    }
+    ASSERT_EQ(false, content::EvalJs(page, "document.hasFocus()"));
+    focus->RestoreFocusedView();
+    widget->OnNativeWidgetActivationChanged(true);
+    ASSERT_EQ(window.firstResponder, renderer);
+    press_space();
+    EXPECT_EQ(true, content::EvalJs(page, "document.hasFocus()"));
+    EXPECT_EQ(++presses, content::EvalJs(page, "window.spaces"));
+  }
+
   auto* field = view_->gpui_host();
-  ASSERT_TRUE(focus && field);
+  ASSERT_TRUE(field);
   view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":true})");
   // NativeWidgetMac stores and restores the Views target on a key-window
   // round trip. A field that is still open must keep receiving input.
@@ -36,8 +77,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(field->IsFocusable());
   EXPECT_EQ(focus->GetStoredFocusView(), field);
   focus->RestoreFocusedView();
+  widget->OnNativeWidgetActivationChanged(true);
+  EXPECT_NE(window.firstResponder, renderer);
   view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":false})");
-  NSView* renderer = page->GetContentNativeView().GetNativeNSView();
   ASSERT_TRUE(base::test::RunUntil([&] {
     return window.firstResponder == renderer;
   }));
@@ -48,21 +90,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_FALSE(focus->RestoreFocusedView());
   EXPECT_FALSE(field->HasFocus());
   ASSERT_EQ(window.firstResponder, renderer);
-  for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-    [window sendEvent:[NSEvent keyEventWithType:type
-                                       location:NSZeroPoint
-                                  modifierFlags:0
-                                      timestamp:NSProcessInfo.processInfo.systemUptime
-                                   windowNumber:window.windowNumber
-                                        context:nil
-                                     characters:@" "
-                    charactersIgnoringModifiers:@" "
-                                      isARepeat:NO
-                                        keyCode:kVK_Space]];
-  }
-  content::RunUntilInputProcessed(
-      page->GetPrimaryMainFrame()->GetRenderWidgetHost());
-  EXPECT_EQ(1, content::EvalJs(page, "window.spaces"));
+  press_space();
+  EXPECT_EQ(3, content::EvalJs(page, "window.spaces"));
   EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), page);
   ExpectSystemInvariants();
 }

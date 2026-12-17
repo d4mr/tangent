@@ -991,6 +991,16 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
       tabs_projection_->SyncPeeks();
     }
   }
+  if (active && widget == GetWidget() && !viewport_id_.empty() &&
+      !headless_home_browser_ && !gpui_wants_keys_) {
+    // Views restores its controls before notifying activation observers.
+    // Preserve an explicit keyboard target (F6, DevTools, an infobar).
+    auto* focus = GetFocusManager();
+    auto* target = focus ? focus->GetFocusedView() : nullptr;
+    if (!target || target == page_pane_.get()) {
+      RestorePageFocusOnActivationMac(widget, EffectivePageWebContents());
+    }
+  }
 }
 
 void TangentBrowserView::OnThemeChanged() {
