@@ -19,6 +19,7 @@
 #include "base/test/test_future.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
+#include "chrome/browser/extensions/api/storage/sync_value_store_cache.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
@@ -58,6 +59,7 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
+#include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/api/storage/value_store_util.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
@@ -2092,6 +2094,105 @@ TEST_F(ServiceExtensions, SingleSitesBeforeAndAfterInstall) {
   connect();
   EXPECT_TRUE(owner()->GetExtensionSites().empty());
   EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+}
+
+TEST_F(ServiceExtensions, OnlyWebStoreSettingsJoinAndUpload) {
+  using Location = extensions::mojom::ManifestLocation;
+  using extensions::settings_namespace::SYNC;
+  const auto make = [&](const char* id, Location location, bool from_store) {
+    extensions::ExtensionBuilder builder("Settings");
+    builder.SetID(id)
+        .SetPath(profile()->GetPath().AppendASCII("Extensions").AppendASCII(id))
+        .SetLocation(location)
+        .AddAPIPermission("storage");
+    if (from_store) {
+      builder.AddFlags(Extension::FROM_WEBSTORE);
+    }
+    return builder.Build();
+  };
+  const auto local = {
+      make(kExtension, Location::kUnpacked, false),
+      make(kOther, Location::kExternalPolicyDownload, true),
+      make("cccccccccccccccccccccccccccccccc", Location::kInternal, false)};
+  for (const auto& extension : local) {
+    Install(*extension);
+  }
+
+  auto open = [&] {
+    return extensions::StorageFrontend::CreateForTesting(
+        base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(
+            profile()->GetPath()),
+        profile());
+  };
+  auto frontend = open();
+  auto access = [&](const auto& extension, auto operation) {
+    base::RunLoop loop;
+    frontend->RunWithStorage(extension, SYNC,
+                             base::BindLambdaForTesting([&](Storage* db) {
+                               operation(db);
+                               loop.Quit();
+                             }));
+    loop.Run();
+  };
+  for (const auto& extension : local) {
+    access(extension, [](Storage* db) {
+      ASSERT_TRUE(
+          db->Set(Storage::DEFAULTS, "before", base::Value(7)).status().ok());
+    });
+  }
+  // On a cold join no extension has requested its store yet.
+  frontend.reset();
+  Drain();
+  frontend = open();
+  auto* cache = static_cast<extensions::SyncValueStoreCache*>(
+      frontend->GetValueStoreCache(SYNC));
+  ASSERT_TRUE(cache);
+  syncer::DataTypeStoreServiceImpl files(sync_dir.GetPath(),
+                                         profile()->GetPrefs());
+  ServiceRecorder data(
+      EXTENSION_SETTINGS, files.GetStoreFactory(),
+      extensions::GetBackendTaskRunner(),
+      base::BindOnce(
+          [](extensions::SyncValueStoreCache* cache) {
+            return cache->GetSyncableService(EXTENSION_SETTINGS)->AsWeakPtr();
+          },
+          base::Unretained(cache)));
+  ServiceStream values;
+  values.Start(data, account.get(), EXTENSION_SETTINGS);
+  values.Wait();
+  Drain();
+  EXPECT_EQ(sync_test_count(account.get(), kData), 0u);
+  for (const auto& extension : local) {
+    access(extension, [](Storage* db) {
+      EXPECT_EQ(db->Get().settings().FindInt("before"), 7);
+      ASSERT_TRUE(
+          db->Set(Storage::DEFAULTS, "after", base::Value(8)).status().ok());
+      EXPECT_EQ(db->Get().settings().FindInt("after"), 8);
+    });
+  }
+  Drain();
+  EXPECT_EQ(sync_test_count(account.get(), kData), 0u);
+
+  // Uninstall clears the unpacked store. The same ID now belongs to an
+  // ordinary Web Store install, whose new settings must reach the account.
+  std::u16string error;
+  ASSERT_TRUE(registrar()->UninstallExtension(
+      kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, &error));
+  base::test::TestFuture<void> cleared;
+  frontend->DeleteStorageSoon(kExtension, cleared.GetCallback());
+  ASSERT_TRUE(cleared.Wait());
+  auto installed = Make(kExtension, "2.0");
+  Install(*installed);
+  access(installed, [](Storage* db) {
+    EXPECT_TRUE(db->Get().settings().empty());
+    ASSERT_TRUE(
+        db->Set(Storage::DEFAULTS, "store", base::Value(9)).status().ok());
+  });
+  values.Wait();
+  Drain();
+  EXPECT_TRUE(sync_test_entry(account.get(), kData, DataName("store").c_str(),
+                              R"({"data":9})"));
+  EXPECT_EQ(sync_test_count(account.get(), kData), 1u);
 }
 
 TEST_F(ServiceExtensions, ExtensionDataBeforeAndAfterInstall) {
