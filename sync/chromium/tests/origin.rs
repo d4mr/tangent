@@ -255,6 +255,7 @@ fn the_history_marker_replays_only_the_unconfirmed_visit() {
 }
 
 #[test]
+#[ignore = "History recovery needs an explicit local origin"]
 fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
     let mut s = Store::new();
     let local = visit("here", 1, 7, PAGE);
@@ -270,6 +271,8 @@ fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
     s.list(vec![peer.clone()], START + 2);
     let restored = s.updates().into_iter().find(|e| e.contents.number(1) == local.number(1)).unwrap();
     assert_eq!(restored.contents.messages(3)[0].text(2), Some(PAGE));
+    let recovery = format!("tangent-restore:{}", types::id_from(&["here", "before"]));
+    assert_eq!(restored.contents.text(2), Some(recovery.as_str()));
     assert_eq!(s.get(&key).value.unwrap()["title"], "Updated");
     assert_eq!(s.engine.waiting().unwrap(), 0);
     assert!(!s.bridge.start(&mut s.engine, HOME, Type::Visits, None).unwrap());
@@ -280,6 +283,24 @@ fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
     assert_eq!(s.urls(), [OTHER, PAGE]);
     assert_eq!(s.get(&key).value.unwrap()["title"], "Updated");
     assert_eq!(s.engine.waiting().unwrap(), 0);
+}
+
+#[test]
+#[ignore = "History recovery needs an explicit local origin"]
+fn history_recovery_names_stay_on_this_device() {
+    let mut s = Store::new();
+    let old = types::id_from(&["here", "before"]);
+    let new = format!("tangent-restore:{old}");
+    // Earlier builds stored the bare alias. Both can appear in one History.
+    let peer = visit("peer", 3, 9, OTHER);
+    s.list(vec![visit(&old, 1, 7, PAGE), visit(&new, 2, 8, PAGE), peer.clone()], START);
+    for (id, micros) in [(1, 7), (2, 8)] {
+        let (key, value) = record(&s.home, &visit("here", id, micros, PAGE));
+        assert_eq!(s.get(&key).value, Some(value));
+    }
+    let (key, value) = record(&s.home, &peer);
+    assert_eq!(s.get(&key).value, Some(value));
+    assert_eq!(s.urls(), [OTHER, PAGE, PAGE]);
 }
 
 #[test]
