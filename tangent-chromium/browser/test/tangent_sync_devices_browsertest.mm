@@ -756,13 +756,13 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     Meet("both offline");
     store.Add("offline " + role_);
     if (a()) {
-      store.Remove("a");
+      store.Change("a");
       store.Change("common", "Earlier Value");
-      ASSERT_FALSE(store.Read().contains("a"));
+      ASSERT_EQ(store.Read().at("a"), edited);
       Write("first edit.a", "");
     } else {
       ASSERT_TRUE(Until([&] { return Theirs("first edit").has_value(); }));
-      store.Change("a");
+      store.Remove("a");
       store.Change("common", "Latest Value");
     }
     ASSERT_TRUE(store.Read().contains("offline " + role_));
@@ -772,8 +772,9 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     Meet("back online");
     expected["offline a"] = expected["offline b"] = first;
     expected["common"] = forms ? edited : "Latest Value";
-    // B edited after A deleted, with both devices offline (5.3).
-    expected["a"] = edited;
+    // Autocomplete stores the last use to the second. Delete after the
+    // use so both clocks order the offline edits the same way (5.3).
+    expected.erase("a");
     store.Expect(expected, 45);
     ASSERT_FALSE(HasFailure());
     Meet("concurrent edits");
