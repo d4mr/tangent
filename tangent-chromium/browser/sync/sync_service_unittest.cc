@@ -20,8 +20,10 @@
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
+#include "chrome/browser/extensions/sync/extension_sync_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
+#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_constants.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -43,6 +45,7 @@
 #include "components/sync/model/data_type_store_service_impl.h"
 #include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/string_ordinal.h"
+#include "components/sync/test/test_sync_service.h"
 #include "components/translate/core/browser/translate_prefs.h"
 #include "components/value_store/leveldb_value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
@@ -1435,6 +1438,14 @@ class ServiceExtensions : private ProfileTestProcess,
     params.prefs_content = "{}";
     params.use_test_sync_service = true;
     InitializeExtensionService(std::move(params));
+    // The test factory normally starts signed in with every type enabled.
+    // Tangent's connection must work without any Google sync selection.
+    if (auto* sync = SyncServiceFactory::GetForProfile(profile())) {
+      auto* test = static_cast<syncer::TestSyncService*>(sync);
+      test->SetSignedOut();
+      test->GetUserSettings()->SetSelectedTypes(false, {});
+    }
+    ASSERT_FALSE(extensions::sync_util::IsSyncingExtensionsEnabled(profile()));
     service()->Init();
     Drain();
     ASSERT_TRUE(owner());
