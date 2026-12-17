@@ -267,7 +267,7 @@ RECORDED = [
     ("a visit replaces one that another device had at the same time", BRIDGE, "row.name))?.and_then(|c| c.value).is_some_and(|v| v[\"device\"].as_str().is_some_and(|d| d != device))",
      "row.name))?.and_then(|c| c.value).is_some_and(|_| false)"),
     ("a visit from another device replaces one here", BRIDGE, 'is_some_and(|v| v["device"] != origin),', "is_some_and(|_| false),"),
-    ("the old title of another device's visit replaces its record", BRIDGE, "if !theirs && !unchanged", "if !unchanged"),
+    ("the old title of another device's visit replaces its record", BRIDGE, "if !existing_visit && edit", "if edit"),
     ("earlier history is offered before the account was read", BRIDGE,
      'if engine.must_read_everything(now)? {\n            return Err(Error::Broken("finish syncing first"));', "if false {"),
     ("a visit deleted just before it's sent comes back", BRIDGE, "visits.retain(|e| e.deleted || !visit_deleted(", "visits.retain(|e| true || e.deleted || !visit_deleted("),
