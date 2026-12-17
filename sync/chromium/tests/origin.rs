@@ -252,7 +252,6 @@ fn a_displaced_visit_does_not_hide_its_origins_next_visit() {
 }
 
 #[test]
-#[ignore = "restart discards listed visits before comparing them"]
 fn a_crash_after_listing_does_not_restore_the_visit_still_in_history() {
     recover_after_listing(false);
 }

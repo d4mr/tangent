@@ -427,7 +427,10 @@ impl Bridge {
         self.places.remove(profile);
         // The browser never stored what came after that number.
         engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version > ?", params![profile, part, stored])?;
-        let here = params![profile, part, stored, GONE, t.of_all()];
+        // The final page is durable, but comparison still needs every listed visit,
+        // including those whose live commits were already confirmed.
+        let comparing = t == Type::Visits && self.join_number(engine, profile, HISTORY)? == Some(LISTED);
+        let here = params![profile, part, stored, GONE, t.of_all() || comparing];
         // What it has stored needs no row, unless an earlier crash lost it and it hasn't been given again yet. A profile or space can be here for
         // a while after its entry is gone, and what's in it still has to find the account's name.
         engine.db().execute(
