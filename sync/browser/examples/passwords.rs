@@ -59,7 +59,7 @@ fn main() {
     let proofs = Proofs { password: Some(PASSWORD), ..Default::default() };
     assert_eq!(account.sign_in(&email, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
     let other = account.sign_in(&email, &Proofs { code: Some(&server.code(&email)), ..proofs }, device).unwrap();
-    let mut socket = server.socket(&other);
+    let mut socket = server.try_socket(&other.credential(), std::time::Duration::from_secs(30)).unwrap();
     let mut peer = Engine::open(Connection::open_in_memory().unwrap(), other, choice()).unwrap();
     let root = std::env::temp_dir().join(tangent_sync::new_id());
     std::fs::create_dir(&root).unwrap();
@@ -84,7 +84,7 @@ fn main() {
                 (home, work) = (a.to_string(), b.to_string());
                 prepare(&root, &session, &server, [a, b]);
                 sync(&mut peer, &server);
-                json!({"session":session})
+                json!({"session":session,"email":email})
             }
             ["expect", user, secret] => loop {
                 sync(&mut peer, &server);
@@ -112,6 +112,37 @@ fn main() {
                 sync(&mut peer, &server);
                 json!({})
             }
+            ["hold"] => {
+                assert_eq!(server.hook("watch-uploads", json!({})), true);
+                assert_eq!(server.hook("hold-read", json!({})), true);
+                json!({})
+            }
+            [event @ ("reading" | "release-read")] => {
+                assert_eq!(server.hook(event, json!({})), true);
+                json!({})
+            }
+            ["quiet"] => {
+                assert_eq!(server.hook("upload-attempts", json!({})), json!([]));
+                json!({})
+            }
+            ["remove-work"] => {
+                peer.delete(Key::new("profile", "", &work), server.now()).unwrap();
+                sync(&mut peer, &server);
+                json!({})
+            }
+            ["local", id, state] => loop {
+                sync(&mut peer, &server);
+                let profile = peer.get(&Key::new("profile", "", id)).unwrap();
+                let rows = peer.list("password", id).unwrap();
+                if *state == "added" && rows.len() == 1 {
+                    assert_eq!(rows[0].value.as_ref().unwrap()["password"], "late");
+                    break json!({});
+                }
+                if *state == "removed" && profile.is_some_and(|p| p.deleted) {
+                    break json!({});
+                }
+                socket.read().expect("missing profile change");
+            },
             ["done"] => { passed = true; json!({}) }
             _ => panic!("unexpected request {command}"),
         };

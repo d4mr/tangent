@@ -11,6 +11,8 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/password_manager/core/browser/password_store/password_store_change.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
@@ -30,6 +32,11 @@
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
+
+@protocol PasswordTestAccount <NSObject>
+- (void)start;
+- (void)signOut;
+@end
 
 namespace tangent::presentation_test {
 
@@ -151,7 +158,8 @@ class IncomingPassword final : public Store::Observer {
       Store*,
       const password_manager::PasswordStoreChangeList& changes) override {
     for (const auto& change : changes) {
-      if (change.credential().username_value == u"same" &&
+      if (!changed_.IsReady() &&
+          change.credential().username_value == u"same" &&
           change.credential().password_value.value() == u"incoming")
         changed_.SetValue();
     }
@@ -198,8 +206,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   store->AddLogin(TestLogin(u"same", u"home"), first.GetCallback());
   office->AddLogin(TestLogin(u"same", u"office"), second.GetCallback());
   ASSERT_TRUE(first.Wait() && second.Wait());
-  NSDictionary* session = Peer("start " + home->GetPath().BaseName().value() +
-                               " " + id)[@"session"];
+  NSDictionary* login =
+      Peer("start " + home->GetPath().BaseName().value() + " " + id);
+  NSDictionary* session = login[@"session"];
   ASSERT_TRUE(session);
   NSString* directory = base::SysUTF8ToNSString(
       g_browser_process->profile_manager()->user_data_dir().value());
@@ -207,7 +216,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   std::shared_ptr<SyncPort> port;
   std::unique_ptr<PasswordSync> a, b;
   auto start = [&] {
-    base::test::TestFuture<std::shared_ptr<SyncPort>> started;
+    using Start = std::pair<std::shared_ptr<SyncPort>, std::string>;
+    base::test::TestFuture<Start> started;
     queue->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(^{
           NSDictionary* result = account::ProtectedRequest(
@@ -224,26 +234,33 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
               },
               nullptr);
           CHECK(!result[@"error"]);
-          return std::shared_ptr<SyncPort>(
-              static_cast<SyncPort*>(gpui_bridge_internal::g_api.sync_port()),
-              DropSyncPort);
+          return Start{std::shared_ptr<SyncPort>(
+                           static_cast<SyncPort*>(
+                               gpui_bridge_internal::g_api.sync_port()),
+                           DropSyncPort),
+                       base::SysNSStringToUTF8(result[@"cacheGuid"])};
         }),
         started.GetCallback());
-    port = started.Take();
+    auto [handle, cache_guid] = started.Take();
+    port = std::move(handle);
     ASSERT_TRUE(port);
-    const auto device = base::SysNSStringToUTF8(session[@"device"][@"id"]);
+    ASSERT_FALSE(cache_guid.empty());
     auto report = base::BindRepeating([](PasswordSync::Result result) {
       EXPECT_EQ(result, PasswordSync::Result::kDelivered);
     });
     a = std::make_unique<PasswordSync>(report);
     b = std::make_unique<PasswordSync>(report);
-    a->Start(home, *port, device);
-    b->Start(work, *port, device);
+    a->Start(home, *port, cache_guid);
+    b->Start(work, *port, cache_guid);
     ASSERT_TRUE(WakeSyncPort(port.get()));
     ASSERT_TRUE(base::test::RunUntil([&] { return a->Seen() && b->Seen(); }));
   };
-  auto stop = [&] {
+  auto stop = [&](bool blocked = false) {
+    const auto click = base::TimeTicks::Now();
     tangent_sync_stop(port.get());
+    EXPECT_LT(base::TimeTicks::Now() - click, base::Milliseconds(250));
+    if (blocked)
+      Peer("release-read");
     a.reset();
     b.reset();
     port.reset();
@@ -288,7 +305,57 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NO_FATAL_FAILURE(stop());
   ASSERT_NO_FATAL_FAILURE(start());
   Peer("expect same quit");
+  Peer("hold");
+  store->UpdateLogin(TestLogin(u"same", u"blocked"));
+  Peer("reading");
+  ASSERT_NO_FATAL_FAILURE(stop(true));
+  Peer("quiet");
+  ASSERT_NO_FATAL_FAILURE(start());
+  Peer("expect same blocked");
   ASSERT_NO_FATAL_FAILURE(stop());
+
+  // Now hand that same session to the app. Exercise the profile manager and
+  // the coordinator’s deletion guard, including a profile loaded after start.
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  account::Present(view_->GetWidget()->GetNativeWindow());
+  ASSERT_TRUE(window.attachedSheet);
+  NSObject<PasswordTestAccount>* account =
+      [window.attachedSheet valueForKey:@"actions"];
+  ASSERT_TRUE(account);
+  [window.attachedSheet cancelOperation:nil];
+  [account setValue:@{
+    @"account" : session[@"account"],
+    @"device" : session[@"device"],
+    @"session" : session,
+    @"email" : login[@"email"],
+    @"protected" : @{@"cookies" : @NO, @"except" : @[]}
+  }
+             forKey:@"record"];
+  [account start];
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return [[account valueForKey:@"started"] boolValue]; }));
+  auto* manager = g_browser_process->profile_manager();
+  const auto path = work->GetPath();
+  Peer("remove-work");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return ProfileDeletionPending(path) || !manager->GetProfileByPath(path);
+  }));
+  const auto late = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<ProfileResult> added;
+  CreateProfileWithId(u"Late", late, added.GetCallback());
+  ASSERT_TRUE(added.Get().has_value());
+  ProfilePasswordStoreFactory::GetForProfile(added.Get().value(),
+                                             ServiceAccessType::EXPLICIT_ACCESS)
+      ->AddLogin(TestLogin(u"same", u"late"));
+  Peer("local " + late + " added");
+  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+      manager->user_data_dir().AppendASCII(late), base::DoNothing(),
+      ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  Peer("local " + late + " removed");
+  [account signOut];
+  ASSERT_FALSE([[account valueForKey:@"started"] boolValue]);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return ![account valueForKey:@"record"][@"session"]; }));
   Peer("done");
 }
 
