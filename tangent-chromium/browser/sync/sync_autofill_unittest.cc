@@ -18,6 +18,7 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
+#include "base/uuid.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/webdata/addresses/address_autofill_table.h"
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
@@ -387,6 +388,32 @@ class RecordedWebData : public WebDataSync,
   }
 };
 
+TEST_P(RecordedWebData, JoinFetchesTheLastPage) {
+  for (int i = 0; i < 129; ++i) {
+    auto value = base::NumberToString16(i);
+    if (type == AUTOFILL) {
+      store->service->UpdateAutocompleteEntries(
+          {{{u"project|code", value}, first, first}});
+    } else {
+      auto profile = Address();
+      profile.set_guid(base::Uuid::GenerateRandomV4().AsLowercaseString());
+      profile.SetRawInfo(autofill::COMPANY_NAME, value);
+      store->service->AddAutofillProfile(profile, base::DoNothing());
+    }
+  }
+  tasks.RunUntilIdle();
+  Join();
+  ASSERT_EQ(stream.trace->commits.size(), 129u);
+  EXPECT_EQ(sync_test_count(account.get(), Kind()), 129u);
+  Restart();
+  Join();
+  EXPECT_TRUE(stream.trace->commits.empty());
+  auto rows = Read();
+  EXPECT_EQ(type == AUTOFILL ? rows->forms.size() : rows->addresses.size(),
+            129u);
+  EXPECT_EQ(rows->metadata.GetAllMetadata().size(), 129u);
+}
+
 TEST_P(RecordedWebData, JoinReopenEditAndDelete) {
   Seed();
   Join();
@@ -403,7 +430,9 @@ TEST_P(RecordedWebData, JoinReopenEditAndDelete) {
   if (type == AUTOFILL) {
     auto rows = Read();
     ASSERT_EQ(rows->forms.size(), 1u);
-    auto expected = R"({"used":)" +
+    auto expected = R"({"x-chromium-first":)" +
+                    base::NumberToString(first.InMillisecondsSinceUnixEpoch()) +
+                    R"(,"used":)" +
                     base::NumberToString(rows->forms.front()
                                              .date_last_used()
                                              .InMillisecondsSinceUnixEpoch()) +

@@ -23,6 +23,7 @@ void sync_test_remote(const Account*, const char* password);
 void sync_test_fault(const Account*, bool fail);
 Account* sync_test_peer(const Account*, const char* path);
 void sync_test_flush(const Account*);
+size_t sync_test_count(const Account*, const char* kind);
 void sync_test_change(const Account*,
                       const char* kind,
                       const char* name,
