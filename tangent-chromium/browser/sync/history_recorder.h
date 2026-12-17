@@ -42,6 +42,7 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
 
  private:
   friend class HistoryBackend;
+  friend class HistoryRecorderTestPeer;
   struct Scope {
     std::set<GURL> urls;
     base::Time begin;

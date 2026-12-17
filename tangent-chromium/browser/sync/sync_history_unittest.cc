@@ -16,6 +16,7 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
+#include "components/history/core/browser/expire_history_backend.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_backend_client.h"
 #include "components/history/core/browser/history_database_params.h"
@@ -23,6 +24,19 @@
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "sql/database.h"
 #include "sql/statement.h"
+
+namespace history {
+
+// Stop at the same boundaries that HistoryBackend commits. Closing the
+// backend commits just that work without running the next deletion batch.
+class HistoryRecorderTestPeer {
+ public:
+  static void Record(HistoryRecorder& recorder, DeletionTimeRange range) {
+    recorder.Record({}, range);
+  }
+};
+
+}  // namespace history
 
 namespace tangent::sync_test {
 namespace {
@@ -490,6 +504,68 @@ TEST_F(HistoryConnection, AfterProcessorErrorAndLostAccountFile) {
   EXPECT_EQ(observed->commits.size(), 2u);
   EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 2u);
   EXPECT_EQ(Pending(), 0);
+}
+
+TEST_F(HistoryConnection, RestartBeforeClearHistory) {
+  Sync(PREFERENCES);
+  Stop();
+  Visit(at);
+  Visit(at, kOther);
+  history::HistoryRecorderTestPeer::Record(
+      *recorder, history::DeletionTimeRange::AllTime());
+  ASSERT_EQ(Pending(), 1);
+  ASSERT_EQ(Read().visits.size(), 1u);
+  Restart();
+  EXPECT_TRUE(Read().visits.empty());
+  EXPECT_TRUE(Read(kOther).visits.empty());
+  ASSERT_EQ(Pending(), 1);
+
+  // Reopening again before confirmation must keep a later visit, even
+  // when the wire format rounds the end of the clear to milliseconds.
+  base::Time later;
+  {
+    sql::Statement row(backend->GetDBForTesting().GetUniqueStatement(
+        "SELECT cutoff FROM tangent_history_deletions"));
+    ASSERT_TRUE(row.Step());
+    later = row.ColumnTime(0) + base::Microseconds(1);
+  }
+  Visit(later);
+  Restart();
+  EXPECT_EQ(Times(), std::set<base::Time>{later});
+  ASSERT_EQ(Pending(), 1);
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 1u);
+  EXPECT_EQ(Pending(), 0);
+  EXPECT_EQ(Times(), std::set<base::Time>{later});
+}
+
+TEST_F(HistoryConnection, RestartBetweenHistoryBatches) {
+  Sync(PREFERENCES);
+  Stop();
+  const auto begin = base::Time::FromMillisecondsSinceUnixEpoch(
+      at.InMillisecondsSinceUnixEpoch());
+  const auto end = begin + base::Minutes(1);
+  Visit(begin - base::Milliseconds(1));
+  for (size_t i = 0; i <= history::internal::kMaxVisitsToExpirePerBatch; ++i) {
+    Visit(begin + base::Milliseconds(i));
+  }
+  Visit(end);
+  history::HistoryRecorderTestPeer::Record(
+      *recorder, history::DeletionTimeRange(begin, end));
+  ASSERT_TRUE(backend->expire_backend()->ExpireSomeHistoryBetween(
+      {}, std::nullopt, begin, end, true));
+  ASSERT_EQ(Read().visits.size(), 3u);
+  Restart();
+  EXPECT_EQ(Times(), (std::set<base::Time>{begin - base::Milliseconds(1), end}));
+  ASSERT_EQ(Pending(), 1);
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 1u);
+  EXPECT_EQ(Pending(), 0);
+  SwitchMac();
+  Visit(begin);
+  Visit(end);
+  Sync(PREFERENCES);
+  EXPECT_EQ(Times(), std::set<base::Time>{end});
 }
 
 TEST_F(HistoryConnection, OneRequestSpanningMultipleExpirationBatches) {
