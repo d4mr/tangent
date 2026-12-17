@@ -788,3 +788,39 @@ fn an_unreadable_deletion_does_not_make_a_search_engine_the_default() {
     assert_eq!(db.execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ? AND gone", [deleted.id(&b.session.master).0]).unwrap(), 1);
     assert_eq!(before, b.view());
 }
+
+/// The download is in the account database when the deletion is recorded, but the bookmark store has never seen the new link.
+#[test]
+fn deleting_a_space_or_profile_leaves_unseen_bookmarks() {
+    for t in [Type::Spaces, Type::Profiles] {
+        let mut two = Two::with_work();
+        let work = two.id(1, Type::Profiles, "Work");
+        let office = two.id(1, Type::Spaces, "Office");
+        let here = two.id(0, t, if t == Type::Spaces { "Office" } else { "Work" });
+        if t == Type::Profiles {
+            two.act(0, |b| {
+                let profile = b.profiles.get_mut(&here).unwrap();
+                let folder = new_id();
+                profile.add(&folder, OTHER, 0, None, "Archive");
+                profile.add(&new_id(), &folder, 0, Some("https://closed.example/"), "Closed");
+            });
+            assert!(two.settle().to_string().contains("Closed"));
+        }
+        two.link(1, &work, (t == Type::Spaces).then_some(&office), "Unseen");
+        two.round_of(1, &work, Type::Bookmarks);
+        two.sync(1);
+        two.act(0, |b| if t == Type::Spaces { b.drop_space(&here) } else { b.drop_profile(&here) });
+        two.sync(0);
+        two.round(0, t);
+        let view = two.settle();
+        let links = bookmarks(&view);
+        assert_eq!(links.iter().filter(|l| l.contains("Unseen")).count(), 1, "{t:?} {links:?}");
+        if t == Type::Spaces {
+            assert!(!links.iter().any(|l| l.contains("in the office")));
+            assert_eq!(view["profiles"][1]["other"][0][0], "Unseen");
+        } else {
+            assert!(!links.iter().any(|l| l.contains("work bar") || l.contains("Closed") || l.contains("Archive")));
+            assert!(links.iter().any(|l| l.contains("in the office")));
+        }
+    }
+}

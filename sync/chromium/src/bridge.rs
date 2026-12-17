@@ -1393,7 +1393,12 @@ impl Bridge {
         while let Some(place) = open.pop() {
             for item in shown.items.get(&place).into_iter().flatten() {
                 open.push(Place::Folder(item.clone()));
-                engine.recorded(Key::new("item", "", item), None, None, edited, now)?;
+                // A new link can have arrived after the person deleted the space or profile, before its store told us.
+                let shown: bool = engine.db().prepare_cached("SELECT EXISTS(SELECT 1 FROM app_shown WHERE part = 'item' AND name = ? AND digest <> ?)")?
+                    .query_row(params![item, GONE], |r| r.get(0))?;
+                if shown {
+                    engine.recorded(Key::new("item", "", item), None, None, edited, now)?;
+                }
             }
         }
         Ok(())
