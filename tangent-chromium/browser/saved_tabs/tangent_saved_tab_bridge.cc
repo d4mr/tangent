@@ -27,6 +27,7 @@
 #include "components/bookmarks/browser/bookmark_storage.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -635,7 +636,7 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
   const FolderLookup lookup = LookupSpaceFolder(space_id);
   if (lookup.state == LookupState::kFound) {
     model_->Remove(lookup.node, bookmarks::metrics::BookmarkEditSource::kUser,
-                   FROM_HERE);
+                   SpaceFolderRetirement());
   }
   return LookupSpaceFolder(space_id).state == LookupState::kAbsent;
 }

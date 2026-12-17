@@ -7,10 +7,12 @@
 #include <limits>
 
 #include "base/functional/bind.h"
+#include "base/hash/hash.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/sync/protocol/sync_entity.pb.h"
+#include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "third_party/protobuf/src/google/protobuf/io/coded_stream.h"
 #include "third_party/protobuf/src/google/protobuf/io/zero_copy_stream_impl_lite.h"
@@ -334,6 +336,11 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
         }
         outside = !owner || local.front() != folders_.profile;
       }
+    } else if (controller_->type() == syncer::BOOKMARKS && entity.is_deleted() &&
+               entity.deletion_origin &&
+               entity.deletion_origin->file_name_hash() ==
+                   base::PersistentHash(SpaceFolderRetirement().file_name())) {
+      local.emplace_back("retired");
     } else if (deleted_links_ && entity.is_deleted()) {
       local = deleted_links_.Run(hash);
     }

@@ -190,7 +190,8 @@ impl Part {
 
     fn entity(&self, hash: &str) -> Entity {
         let e = &self.entries[hash];
-        Entity { hash: hash.into(), local: e.removed.clone(), version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
+        let local = if e.retired { vec!["retired".into()] } else { e.removed.clone() };
+        Entity { hash: hash.into(), local, version: e.version, time: e.time, deleted: e.contents.is_none(), contents: e.contents.clone().unwrap_or_default(), ..Entity::default() }
     }
 
     fn live(&self) -> impl Iterator<Item = (&String, &Message)> {

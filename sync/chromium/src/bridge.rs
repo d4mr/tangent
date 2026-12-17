@@ -1127,7 +1127,11 @@ impl Bridge {
                         self.forget(engine, profile, part, &entity.hash)?;
                     } else {
                         self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, known.tab.as_deref())?;
-                        gone.push((known.name, entity));
+                        // Removing a whole space folder only retires this local copy. The catalog
+                        // records the move, or names exactly which links were in a deleted space.
+                        if !entity.local.first().is_some_and(|origin| origin == "retired") {
+                            gone.push((known.name, entity));
+                        }
                     }
                 }
                 continue;
