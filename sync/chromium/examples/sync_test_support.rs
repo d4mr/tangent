@@ -279,6 +279,23 @@ unsafe extern "C" fn sync_test_search_name(test: &Fixture, keyword: *const c_cha
     true
 }
 
+// Resolve a unique test title independently of the browser's local UUID.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_catalog_id(test: &Fixture, kind: *const c_char, title: *const c_char, out: *mut u8, size: usize) -> bool {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    let title = unsafe { CStr::from_ptr(title) }.to_str().unwrap().to_owned();
+    let id = test.inspect(move |engine| {
+        let entries = engine.list(&kind, "").unwrap();
+        let mut found = entries.iter().filter(|row| row.value.as_ref().is_some_and(|v| v["title"] == title));
+        let id = found.next()?.key.name.clone();
+        found.next().is_none().then_some(id)
+    });
+    let Some(id) = id.filter(|s| s.len() == size) else { return false };
+    // SAFETY: caller supplies size writable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), out, size) };
+    true
+}
+
 // Check a named entry even when a join produces several entries of one kind.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_entry(test: &Fixture, kind: *const c_char, name: *const c_char, expected: *const c_char) -> bool {
