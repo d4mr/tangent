@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""Breaks one rule at a time in a copy of this crate, and checks that the random tests notice.
-`browsers` does that for what's between this crate and the browser.
+"""Break one rule at a time in private copies. A test failure must expose each break.
 
     tests/break_rules.py [cookies|random|orders|history|decisions|live|browsers]
-    tests/break_rules.py "wins a tie"    only the rules with that in their name
+    tests/break_rules.py "wins a tie"    only rules with that in their name
+    tests/break_rules.py --since HEAD~1 --jobs 8
 
-`sync/check.sh long` runs it. If a rule's code changed, change its line here too.
+--since compares the working tree with a commit. Select changed rule definitions,
+all rules in changed files and whole groups whose tests changed. Without it,
+sync/check.sh long checks every rule.
 """
-import filecmp
+import argparse
+import ast
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+import json
 import os
-import pathlib
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 # What breaks, the file, the code, and the broken code.
 EVENTS = "cookies/events.rs"
@@ -256,84 +263,258 @@ RECORDED = [
 
 GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "recorded": RECORDED}
 
-crate = pathlib.Path(__file__).resolve().parent.parent
-scratch = tempfile.TemporaryDirectory(prefix="sync-rules-")
-copy = pathlib.Path(scratch.name)
+ROOT = Path(__file__).resolve().parents[3]
 PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
 
-
-def update(source, target):
-    """With a new time when it differs, or Cargo keeps the last rule's broken crate for the next rule."""
-    if not os.path.exists(target) or not filecmp.cmp(source, target, shallow=False):
-        shutil.copyfile(source, target)
-
-
-def duplicate(source, target):
-    target.mkdir(parents=True, exist_ok=True)
-    for part in (source / name for name in PARTS):
-        if part.is_dir():
-            shutil.copytree(part, target / part.name, copy_function=update, dirs_exist_ok=True)
-        elif part.exists():
-            update(part, target / part.name)
+# Test binaries with long histories. Don't skip any of the other tests in those binaries.
+HISTORIES = {
+    "cookies": ["random_cookie_histories", "random_listener_histories"],
+    "random": ["random_histories"],
+    "history": ["every_moment_can_be_brought_back"],
+    "decisions": ["decisions_hold"],
+    "live": ["devices_left_alone_agree"],
+    "browsers": ["browsers_agree"],
+}
 
 
-def verdict(test, file, code, broken):
-    if test == "recorded":
-        original, place, where = crate.parent / file, copy / "sync" / file, copy / "sync/chromium"
-        command = ["cargo", "test", "--release", "--test", "browsers"]
-    else:
-        original, place, where = crate / "src" / file, copy / "sync/client/src" / file, copy / "sync/client"
-        command = ["cargo", "test", "--release", "--test", test]
-    source = original.read_text()
-    if source.count(code) != 1:
-        return False, "its code changed, so update this list"
-    for name in ["client", "chromium"]:
-        duplicate(crate.parent / name, copy / "sync" / name)
-    shutil.copy(crate.parent.parent / "TANGENT_VERSION", copy)
-    place.write_text(source.replace(code, broken))
-    if test == "decisions":
-        command += ["--test", "choices"]
-    if test == "history":
-        command += ["--lib", "--", "--skip", "vectors"]  # their file isn't in the copy
-    # Each rule of the recorder has a direct test, next to the histories.
-    env = {**os.environ, "RUNS": "300" if test == "recorded" else "3000", "CARGO_TARGET_DIR": str(copy / "target")}
-    if test == "live":
-        command += ["--", "--ignored"]
-        env |= {"RUNS": "3", "SERVER": str(crate.parent / "server")}
+def source(group, file):
+    return "sync/" + (file if group == "recorded" else "client/src/" + file)
+
+
+def binaries(group):
+    return {"recorded": ["browsers"], "decisions": ["choices", "decisions"],
+            "history": ["--lib", "history"]}.get(group, [group])
+
+
+def tests_changed(group, paths):
+    if group == "recorded":
+        return any(p.startswith(("sync/chromium/tests/browsers/", "sync/chromium/tests/browsers.rs",
+                                 "sync/client/tests/common/memory.rs")) for p in paths)
+    if any(p.startswith("sync/client/tests/common/") for p in paths):
+        return True
+    if group == "history":  # Also runs the client's inline unit tests.
+        for p in paths:
+            if p.startswith("sync/client/src/") and (not (ROOT / p).exists() or "#[test]" in (ROOT / p).read_text()):
+                return True
+    return any(f"sync/client/tests/{name}.rs" in paths or any(p.startswith(f"sync/client/tests/{name}/") for p in paths)
+               for name in binaries(group))
+
+
+def changed(since):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True)
+
+    commit = git("rev-parse", "--verify", "--end-of-options", since + "^{commit}").strip()
+    paths = set(git("diff", "--no-renames", "--name-only", "-z", commit, "--", "sync").split("\0"))
+    groups = {group for group in GROUPS if tests_changed(group, paths)}
+    # Read old definitions as text. Never run code from the supplied revision.
+    script = "sync/client/tests/break_rules.py"
+    names = set()
+    if script in paths:
+        old = git("show", f"{commit}:{script}") if git("ls-tree", commit, script) else ""
+        current = (ROOT / script).read_text()
+        for node in ast.walk(ast.parse(current)):
+            if isinstance(node, ast.Tuple) and len(node.elts) == 4 and isinstance(node.elts[0], ast.Constant):
+                if ast.get_source_segment(current, node) not in old:
+                    names.add(node.elts[0].value)
+    return lambda group, rule: group in groups or source(group, rule[1]) in paths or rule[0] in names
+
+
+def snapshot(folder):
+    config = Path("sync/.cargo/config.toml")
+    if (ROOT / config).is_file():
+        (folder / config).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / config, folder / config)
+    for name in ("client", "chromium"):
+        for part in PARTS:
+            path = Path("sync", name, part)
+            if (ROOT / path).is_dir():
+                shutil.copytree(ROOT / path, folder / path)
+            elif (ROOT / path).exists():
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, folder / path)
+    shutil.copyfile(ROOT / "TANGENT_VERSION", folder / "TANGENT_VERSION")
+
+
+# Some Rust tests launch their own threads even with --test-threads=1.
+class Budget:
+    def __init__(self, jobs):
+        self.free = self.jobs = jobs
+        self.ready = threading.Condition()
+
+    @contextmanager
+    def reserve(self, count):
+        count = min(count, self.jobs)
+        with self.ready:
+            self.ready.wait_for(lambda: self.free >= count)
+            self.free -= count
+        try:
+            yield
+        finally:
+            with self.ready:
+                self.free += count
+                self.ready.notify_all()
+
+
+def compile_tests(group, cwd, env):
+    command = ["cargo", "test", "--release", "--no-run", "--message-format=json"]
+    for name in binaries(group):
+        command += ["--lib"] if name == "--lib" else ["--test", name]
+    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+    targets = {}
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event.get("executable") and event["profile"]["test"]:
+            target = event["target"]
+            targets["--lib" if "lib" in target["kind"] else target["name"]] = event["executable"]
+        if event["reason"] == "compiler-message" and event["message"]["level"] == "error":
+            raise RuntimeError(event["message"]["message"])
+    if result.returncode or targets.keys() != set(binaries(group)):
+        raise RuntimeError("build failed: " + result.stderr[-400:])
+    return targets
+
+
+def check(group, cwd, env, budget, control):
+    with budget.reserve(1):
+        targets = compile_tests(group, cwd, env)
+    runs = {"recorded": 300, "live": 3}.get(group, 3000)
+
+    def run(name, flags, count, threads=1, harness=1, start=0):
+        extra = {"live": ["--ignored"], "--lib": ["--skip", "vectors"]}.get(name, [])
+        command = [targets[name], f"--test-threads={harness}", *extra, *flags]
+        settings = {**env, "RUNS": str(count)}
+        if start:
+            settings["START_SEED" if name == "cookies" else "SEED"] = str(start)
+        with budget.reserve(threads * harness):
+            result = subprocess.run(command, cwd=cwd, env=settings, capture_output=True, text=True, timeout=600)
+        if result.returncode:
+            if "test result: FAILED" in result.stdout:
+                for line in result.stdout.splitlines():
+                    if line.startswith("test ") and line.endswith(" ... FAILED"):
+                        return line.removeprefix("test ").removesuffix(" ... FAILED")
+            raise RuntimeError("no failing test: " + (result.stdout + result.stderr)[-300:])
+        if "test result: ok." not in result.stdout or "test result: ok. 0 passed" in result.stdout:
+            raise RuntimeError(f"no tests ran in {name} {flags}")
+        return None
+
+    for name in binaries(group):
+        if name == "orders":
+            if failed := run(name, [], runs, 6):
+                return "orders " + failed
+            continue
+        if control and name == "cookies":
+            # Two independent single-threaded history tests dominate this control.
+            return run(name, [], runs, harness=min(2, budget.jobs))
+        skip = [arg for test in HISTORIES.get(name, []) for arg in ("--skip", test)]
+        # The 180-cookie upload costs more than all the other direct tests together.
+        upload = "a_sign_in_is_never_seen_without_its_cookies"
+        if name == "cookies":
+            skip += ["--skip", upload]
+        if failed := run(name, ["--exact", *skip] if skip else [], runs):
+            return "direct " + failed
+        if name == "cookies" and (failed := run(name, ["--exact", upload], runs)):
+            return "direct " + failed
+
+    # Most breaks found by histories show up in the first few seeds. Always
+    # cover the original range before declaring a survivor or a clean control.
+    for name in binaries(group):
+        threads = {"decisions": 6, "browsers": 4}.get(name, 1)
+        counts = [runs] if control else [n for n in (32, 384) if n < runs] + [runs]
+        start = 0
+        for end in counts:
+            for test in HISTORIES.get(name, []):
+                if failed := run(name, ["--exact", test], end - start, threads, start=start):
+                    return "random " + failed
+            # In the other suites SEED selects one history, not a starting point.
+            if name in ("cookies", "browsers"):
+                start = end
+    return None
+
+
+local = threading.local()
+
+
+def verdict(root, budget, group, rule):
+    if not hasattr(local, "folder"):
+        local.folder = root / threading.current_thread().name
+        shutil.copytree(root / "clean", local.folder)
+    folder = local.folder
+    cwd = folder / "sync" / ("chromium" if group == "recorded" else "client")
+    env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_BUILD_JOBS": "1",
+           "CARGO_INCREMENTAL": "1", "SERVER": str(ROOT / "sync/server")}
+    for key in ("SEED", "START_SEED", "SYNC_SERVER"):
+        env.pop(key, None)
+    if rule:
+        _, file, code, broken = rule
+        path = folder / source(group, file)
+        original = path.read_text()
+        path.write_text(original.replace(code, broken))
     try:
-        result = subprocess.run(command, cwd=where, env=env, capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        return False, "timed out without a test result"
-    output = (result.stdout + result.stderr).splitlines()
-    if any("could not compile" in line for line in output):
-        return False, "doesn't compile"
-    if result.returncode == 0:
-        return False, "NOBODY NOTICED"
-    if not any("test result: FAILED" in line for line in output):
-        return False, "no failing test: " + " ".join(output[-3:])[:200]
-    reasons = [line for line in output if line[:1].isdigit() and ": " in line and " | " not in line] or [line for line in output if "panicked" in line]
-    return True, reasons[0][:90] if reasons else "it failed"
+        return check(group, cwd, env, budget, rule is None)
+    finally:
+        if rule:
+            path.write_text(original)
 
 
-def unbroken(test):
-    """Nothing may fail by itself, or every rule would count as noticed."""
-    file, code = GROUPS[test][0][1:3]
-    return verdict(test, file, code, code)[1] == "NOBODY NOTICED"
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--since", metavar="COMMIT")
+    parser.add_argument("--jobs", type=int, choices=range(1, 9), default=3)
+    parser.add_argument("filters", nargs="*")
+    args = parser.parse_args()
+    filters = ["recorded" if a == "browsers" else a for a in args.filters]
+    groups = [a for a in filters if a in GROUPS] or GROUPS
+    some = [a for a in filters if a not in GROUPS]
+    include = changed(args.since) if args.since else lambda group, rule: True
+    selected = {g: [r for r in GROUPS[g] if (not some or any(s in r[0] for s in some)) and include(g, r)]
+                for g in groups}
+    budget = Budget(args.jobs)
+    bad = []
+    with tempfile.TemporaryDirectory(prefix="sync-rules-") as tmp, ThreadPoolExecutor(args.jobs) as pool:
+        root = Path(tmp)
+        snapshot(root / "clean")
+        pending = {}
+
+        def submit(group, rule):
+            pending[pool.submit(verdict, root, budget, group, rule)] = group, rule
+
+        def error(message):
+            print("BAD " + message, flush=True)
+            bad.append(message)
+
+        for group, rules in selected.items():
+            if rules:
+                submit(group, None)
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                group, rule = pending.pop(future)
+                name = rule[0] if rule else group + " control"
+                try:
+                    failure = future.result()
+                except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as exc:
+                    error(f"{name}: {exc}")
+                    continue
+                if rule:
+                    if failure:
+                        print(f"ok  {name}: {failure}", flush=True)
+                    else:
+                        error(f"{name}: NOBODY NOTICED")
+                elif failure:
+                    error(f"{name} failed without breaking anything: {failure}")
+                else:
+                    print(f"ok  {name}", flush=True)
+                    for item in selected[group]:
+                        path = root / "clean" / source(group, item[1])
+                        if not path.is_file() or path.read_text().count(item[2]) != 1:
+                            error(f"{item[0]}: its code changed, so update this list")
+                        else:
+                            submit(group, item)
+
+    if bad:
+        sys.exit("Failed checks:\n" + "\n".join(bad))
+    print(f"{sum(map(len, selected.values()))} rules noticed")
 
 
-bad = 0
-args = ["recorded" if a == "browsers" else a for a in sys.argv[1:]]
-some = [a for a in args if a not in GROUPS]
-groups = [a for a in args if a in GROUPS] or GROUPS
-for test, rules in GROUPS.items():
-    rules = [r for r in rules if not some or any(text in r[0] for text in some)]
-    if test not in groups or not rules:
-        continue
-    if not unbroken(test):
-        sys.exit(f"{test} fails without breaking anything")
-    for name, file, code, broken in rules:
-        good, why = verdict(test, file, code, broken)
-        bad += not good
-        print(f"{'ok ' if good else 'BAD'} {name}: {why}", flush=True)
-scratch.cleanup()
-sys.exit(f"{bad} broken rules weren't noticed" if bad else 0)
+if __name__ == "__main__":
+    main()
