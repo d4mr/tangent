@@ -731,6 +731,41 @@ fn one_removal_survives_the_network_process_and_a_new_key() {
 }
 
 #[test]
+fn refusal_requires_a_recent_copy_and_either_http_only_or_the_last_cookie() {
+    for (index, last, elapsed, pauses) in [
+        (0, false, 59_999, true),
+        (1, false, 59_999, false),
+        (1, true, 59_999, true),
+        (0, false, 60_000, false),
+        (1, true, 60_000, false),
+    ] {
+        let (net, mut a, mut b, all) = pair();
+        let now = net.0.borrow().now + elapsed;
+        if last {
+            // Ordinary expirations leave one non-HttpOnly cookie for the site to remove.
+            for c in [&all[0], &all[2]] {
+                event(&mut b, Cause::Expired, c, now);
+            }
+        }
+        event(&mut b, Cause::ExpiredOverwrite, &all[index], now);
+        Jar::new(&mut b, "p").settle(SITE, now).unwrap();
+        assert_eq!(!Jar::paused(&b).unwrap().is_empty(), pauses, "index={index} last={last} elapsed={elapsed}");
+        b.sync(&net, &|| now).unwrap();
+        a.sync(&net, &|| now).unwrap();
+        let peer = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        assert_eq!(peer.len(), usize::from(!pauses));
+        if let Some(change) = peer.first() {
+            assert_eq!(change.clear, last);
+            assert!(change.set.is_empty());
+            if !last {
+                assert_eq!(change.remove.len(), 1);
+                assert_eq!(change.remove[0].name, all[index].name);
+            }
+        }
+    }
+}
+
+#[test]
 fn refusing_copied_credentials_is_local_and_visible() {
     let (net, mut a, mut b, all) = pair();
     let now = net.0.borrow().now + 100;
