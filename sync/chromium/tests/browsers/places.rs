@@ -1067,3 +1067,40 @@ fn restart_finishes_only_a_committed_space_move() {
     b.crash();
     assert_eq!(folder(&b.profiles[&work]), None, "an explicit deletion retires the remaining copy");
 }
+
+#[test]
+fn local_commit_facts_stop_at_the_bridge() {
+    let mut deletion = Entity { hash: "test".into(), deleted: true, ..Entity::default() }.write(Type::Spaces);
+    let read = |wire: &Message| Entity::read(Type::Spaces, wire).unwrap().local;
+    assert!(read(&deletion).is_empty());
+    deletion.add(50001, "known-empty");
+    assert_eq!(read(&deletion), ["known-empty"]);
+    deletion.add(50001, "link");
+    assert_eq!(read(&deletion), ["known-empty", "link"]);
+
+    let mut two = Two::with_work();
+    let work = two.id(0, Type::Profiles, "Work");
+    let office = two.id(0, Type::Spaces, "Office");
+    let t = Type::Bookmarks;
+    two.link(0, &work, Some(&office), "transport");
+    let now = two.now();
+    let b = &mut two.browsers[0];
+    let part = b.profiles.get_mut(&work).unwrap().marks();
+    let hash = part.live().find(|(_, m)| field(m, 11) == "transport").unwrap().0;
+    let mut wire = part.entity(hash).write(t);
+    wire.add(50001, work.as_str());
+    // The profile key can also be the account profile. A second local string is unambiguous.
+    wire.add(50001, "only-on-this-device");
+    let entry = Entity::read(t, &Message::read(&wire.write()).unwrap()).unwrap();
+    assert_eq!(entry.local, [work.as_str(), "only-on-this-device"]);
+    assert_eq!(entry.write(t), part.entity(hash).write(t));
+    let engine = b.engine.as_mut().unwrap();
+    b.connections.get_mut(&(work.clone(), t)).unwrap().commit(engine, &work, t, vec![entry], now).unwrap();
+    two.sync(0);
+    two.sync(1);
+    for b in &two.browsers {
+        let records = b.engine.as_ref().unwrap().list("item", "").unwrap();
+        let record = records.iter().find(|c| c.value.as_ref().is_some_and(|v| v["title"] == "transport")).unwrap();
+        assert!(!format!("{record:?}").contains("only-on-this-device"));
+    }
+}

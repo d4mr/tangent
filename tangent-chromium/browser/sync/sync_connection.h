@@ -99,12 +99,16 @@ class SyncConnection final : public syncer::CommitQueue {
         space_for_bookmark;
   };
 
+  // Profile key followed by the links it held. Empty means unknown.
+  using DeletedLinks = base::RepeatingCallback<SyncChannel::Batch(const std::string&)>;
+
   SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,
                  std::unique_ptr<SyncChannel> channel,
                  std::string device,
                  Report report,
                  List list = {},
-                 BookmarkFolders folders = {});
+                 BookmarkFolders folders = {},
+                 DeletedLinks deleted_links = {});
   ~SyncConnection() override;
   // A controller stopped during loading may outlive this connection. Release
   // its successor only once OnSyncStopping is queued on the model sequence.
@@ -161,6 +165,7 @@ class SyncConnection final : public syncer::CommitQueue {
   Report report_;
   List list_;
   BookmarkFolders folders_;
+  DeletedLinks deleted_links_;
   base::CallbackListSubscription moves_finished_;
   Phase phase_ = Phase::kNew;
   std::unique_ptr<syncer::DataTypeActivationResponse> active_;

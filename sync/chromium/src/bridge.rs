@@ -23,6 +23,8 @@ use crate::types::{self, Type};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Entity {
     pub hash: String,
+    /// Local commit only. No profile key means unknown. A key alone can certify an empty deletion.
+    pub local: Vec<String>,
     /// Only for Chromium's own folders.
     pub permanent: String,
     pub version: i64,
@@ -39,6 +41,7 @@ impl Entity {
         let contents = if t == Type::Passwords { contents.and_then(|c| c.message(2)) } else { contents };
         Some(Entity {
             hash: entity.text(23)?.into(),
+            local: entity.strings(50001)?,
             permanent: String::new(),
             version: entity.number(4).unwrap_or(0),
             deleted,

@@ -12,6 +12,9 @@
 #include "base/task/sequenced_task_runner.h"
 #include "components/sync/protocol/sync_entity.pb.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "third_party/protobuf/src/google/protobuf/io/coded_stream.h"
+#include "third_party/protobuf/src/google/protobuf/io/zero_copy_stream_impl_lite.h"
+#include "third_party/protobuf/src/google/protobuf/wire_format_lite.h"
 
 namespace tangent {
 namespace {
@@ -53,13 +56,15 @@ SyncConnection::SyncConnection(
     std::string device,
     Report report,
     List list,
-    BookmarkFolders folders)
+    BookmarkFolders folders,
+    DeletedLinks deleted_links)
     : controller_(std::move(controller)),
       channel_(std::move(channel)),
       device_(std::move(device)),
       report_(std::move(report)),
       list_(std::move(list)),
-      folders_(std::move(folders)) {}
+      folders_(std::move(folders)),
+      deleted_links_(std::move(deleted_links)) {}
 
 SyncConnection::~SyncConnection() {
   Stop();
@@ -337,6 +342,20 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     wire.set_deleted(entity.is_deleted());
     *wire.mutable_specifics() = std::move(entity.specifics);
     batch.push_back(wire.SerializeAsString());
+    // Our local commit reader (Entity::read) is the only reader of this
+    // additional field. It is outside EntitySpecifics and the account format.
+    Batch local;
+    if (deleted_links_ && wire.deleted()) {
+      local = deleted_links_.Run(hash);
+    }
+    if (!local.empty()) {
+      google::protobuf::io::StringOutputStream stream(&batch.back());
+      google::protobuf::io::CodedOutputStream output(&stream);
+      for (const auto& value : local) {
+        google::protobuf::internal::WireFormatLite::WriteString(50001, value,
+                                                               &output);
+      }
+    }
     auto& response = pending_.emplace_back();
     response.id = hash;
     response.client_tag_hash = entity.client_tag_hash;

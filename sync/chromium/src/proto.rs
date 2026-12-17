@@ -101,6 +101,13 @@ impl Message {
         Message::read(self.bytes(n)?)
     }
 
+    pub fn strings(&self, n: u32) -> Option<Vec<String>> {
+        self.0.iter().filter(|(m, _)| *m == n).map(|(_, field)| {
+            let Field::Bytes(b) = field else { return None };
+            String::from_utf8(b.clone()).ok()
+        }).collect()
+    }
+
     pub fn messages(&self, n: u32) -> Vec<Message> {
         self.0.iter().filter_map(|f| if let (m, Field::Bytes(b)) = f { (*m == n).then(|| Message::read(b))? } else { None }).collect()
     }
