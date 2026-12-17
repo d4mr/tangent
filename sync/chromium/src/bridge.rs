@@ -860,9 +860,14 @@ impl Bridge {
             if let Some(at) = at && current.as_ref().is_none_or(|c| c.time <= at) {
                 let mut named = json!({"": local});
                 if self.name_other(engine, profile, t, DEFAULT_SEARCH, &mut named)?.is_some() {
-                    return Ok(());
-                }
-                if let Some(old) = current.filter(|c| c.time == at) {
+                    // The person can select an engine as its deletion arrives. Chromium
+                    // postpones removal until the valid account choice is given again.
+                    let search = Type::SearchEngines;
+                    let target = self.known(engine, profile, search.part(), &search.hash(local))?;
+                    if !target.is_some_and(|k| k.digest.as_deref() == Some(GONE)) {
+                        return Ok(());
+                    }
+                } else if let Some(old) = current.filter(|c| c.time == at) {
                     self.set_other(engine, profile, t, &old, named)?; // a lost engine got a new name
                 } else {
                     let local_time = at - engine.corrected(0)?;
