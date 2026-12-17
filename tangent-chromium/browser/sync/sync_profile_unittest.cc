@@ -27,6 +27,9 @@ namespace {
 extern "C" bool sync_test_profile_password(const Account*,
                                            const char*,
                                            const char*);
+extern "C" bool sync_test_lost_password(const Account*,
+                                        const char*,
+                                        const char*);
 using Gate = ProfileDeletionGate;
 class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
  public:
@@ -440,11 +443,15 @@ TEST_F(ProfileSync, UnsentPassword) {
   ASSERT_EQ(passwords.GetAllLogins()->size(), 1u);
   EXPECT_FALSE(
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
+  EXPECT_FALSE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
   std::move(stream->paused).Run();
   delivered.Run();
   tasks.RunUntilIdle();
-  ASSERT_TRUE(
+  // A deleted profile cannot receive new records. Its unsent edits have
+  // to be recoverable on this device before removal is authorized.
+  EXPECT_FALSE(
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
+  ASSERT_TRUE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
   EXPECT_TRUE(gate->Ready(kSecond));
   recorder->Resume();
   EXPECT_EQ(scheduled, 1);
@@ -453,6 +460,11 @@ TEST_F(ProfileSync, UnsentPassword) {
   password_check.Reset();
   writer.Stop();
   tasks.RunUntilIdle();
+  Restart();
+  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_TRUE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
+  EXPECT_FALSE(
+      sync_test_profile_password(account.get(), shared.c_str(), "first"));
 }
 
 TEST_F(ProfileSync, DeleteWhileCreating) {
