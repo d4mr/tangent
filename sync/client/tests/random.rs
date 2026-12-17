@@ -333,6 +333,8 @@ fn an_unreadable_record_is_neither_sent_nor_deleted() {
         assert_eq!(e.delete(k.clone(), clock()), Err(Error::Unreadable));
     }
     assert_eq!(e.list("password", "p"), Err(Error::Unreadable), "a list without it would look as if it had been deleted");
+    assert_eq!(e.step(&net, &clock), Ok(Progress::More));
+    assert_eq!(e.get(&Key::new("password", "p", "new")), Ok(None));
     assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
     let now: Vec<(String, Value)> = e.list("password", "p").unwrap().into_iter().map(|c| (c.key.name, c.value.unwrap())).collect();
     let wanted = [("0", "sent"), ("2", "sent"), ("1", "not sent, but readable")].map(|(k, v)| (k.to_string(), json!(v)));
@@ -340,6 +342,14 @@ fn an_unreadable_record_is_neither_sent_nor_deleted() {
     assert!(wanted.iter().all(|w| now.contains(w)), "{now:?}");
     let arrived: HashSet<String> = e.arrived(&["password"], "p").unwrap().into_iter().map(|c| c.key.name).collect();
     assert_eq!(arrived, HashSet::from(["0".into(), "2".into()]), "the browser gets the account's copy");
+    // This time the upload is the first to discover the damage. No browser read has requested a full read yet.
+    e.edit(keys[0].clone(), json!("damaged in the queue"), clock()).unwrap();
+    spoil(&e, &keys[0]);
+    assert!(!e.must_read_everything(clock()).unwrap());
+    let before = net.0.borrow().sent.len();
+    assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
+    assert_eq!(net.0.borrow().sent.len(), before);
+    assert_eq!(e.get(&keys[0]).unwrap().unwrap().value, Some(json!("sent")));
     let server = net.0.borrow();
     for record in server.store.log.iter().flat_map(|u| &u.2) {
         assert!(Contents::open(record, &session.account.0, &session.master).is_ok(), "something unreadable was sent");
@@ -367,6 +377,9 @@ fn an_unreadable_record_does_not_stop_a_new_master_key() {
     let next = a.replace_master_key(&net, &clock, |_| json!({})).unwrap();
     let mut b = Engine::open(b.close(), next, choice(false)).unwrap();
     for e in [&mut a, &mut b] {
+        // Check the full read itself. If the damaged row remains, sync can keep requesting another full read.
+        assert_eq!(e.step(&net, &clock), Ok(Progress::More));
+        assert_eq!(e.list("password", "p").unwrap().len(), 3);
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
         assert_eq!(e.list("password", "p").unwrap().len(), 3);
     }
@@ -490,6 +503,26 @@ fn random_histories() {
         }
     }
     assert_eq!(failed, 0, "of {runs} histories");
+}
+
+#[test]
+fn a_local_edit_still_delivers_the_field_that_arrived_before_it() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let [mut a, mut b] = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice(false)).unwrap());
+    a.edit(key(0), json!({"password":"theirs"}), START).unwrap();
+    a.sync(&net, &|| START).unwrap();
+    b.sync(&net, &|| START).unwrap();
+    let given = b.arrived(&["password"], "p").unwrap();
+    assert_eq!(given[0].value, Some(json!({"password":"theirs"})));
+    b.recorded(key(0), Some(json!({"note":"mine"})), Some(0), START + 1, START + 1).unwrap();
+    b.applied(&given).unwrap();
+    let next = b.arrived(&["password"], "p").unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].value, Some(json!({"password":"theirs","note":"mine"})));
+    b.applied(&next).unwrap();
+    assert!(!b.has_arrived().unwrap());
 }
 
 #[test]
