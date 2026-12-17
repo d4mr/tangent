@@ -42,7 +42,7 @@ constexpr char kProfile[] = "10000000-0000-4000-8000-000000000001";
 constexpr char kSecond[] = "10000000-0000-4000-8000-000000000002";
 
 // Pause at the public channel boundary, never inside a store transaction.
-// All requests and replies pass through unchanged except in the later test.
+// Tests can inject a deferred hash or a wait before dispatch.
 class Observed final : public SyncChannel {
  public:
   explicit Observed(std::unique_ptr<SyncChannel> channel);
@@ -52,7 +52,7 @@ class Observed final : public SyncChannel {
   bool Active() const override;
   bool Send(Request request, int64_t marker, const Batch& data) override;
 
-  void Signal() { receive_.Run(Reply::kReady, 0, {}); }
+  void Signal(Reply reply = Reply::kReady) { receive_.Run(reply, 0, {}); }
 
   std::vector<sync_pb::SyncEntity> commits;
   int updates = 0;
