@@ -6,6 +6,9 @@
 #[path = "../../client/tests/common/memory.rs"]
 mod memory;
 
+#[path = "browsers/checks.rs"]
+mod checks;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,6 +63,9 @@ impl From<Error> for Crash {
 struct Entry {
     /// `None`: deleted.
     contents: Option<Message>,
+    // What the model actually edited. A space copy inherits this from the source.
+    before: Option<Message>,
+    retired: bool,
     changes: u64,
     sent: u64,
     version: i64,
@@ -88,6 +94,10 @@ impl Part {
         if e.contents.as_ref() == Some(&contents) {
             return;
         }
+        if e.sent == e.changes || e.contents.is_none() {
+            e.before = e.contents.take();
+        }
+        e.retired = false;
         e.time = CLOCK.get();
         e.contents = Some(contents);
         e.changes += 1;
@@ -97,7 +107,7 @@ impl Part {
     // BookmarkModelObserverImpl::ProcessDelete tests whether a commit could have started.
     fn delete(&mut self, t: Type, hash: &str) {
         let e = self.entries.get_mut(hash).unwrap();
-        e.contents = None;
+        e.before = e.contents.take();
         e.changes += 1;
         e.time = CLOCK.get();
         if t == Type::Bookmarks && e.version == -1 && !e.bookmark_started {
@@ -544,6 +554,7 @@ impl Profile {
 }
 
 struct Browser {
+    checks: checks::Checks,
     engine: Option<Engine>,
     /// For the names shared by all stores.
     bridge: Bridge,
@@ -568,6 +579,7 @@ impl Browser {
         let bridge = Bridge::open(&mut engine, &session.device.id.text(), if old { "1" } else { "2" }).unwrap();
         let app = BTreeMap::from([(APP.to_string(), Profile::default())]);
         let mut b = Browser {
+            checks: checks::Checks::default(),
             engine: Some(engine), bridge, session, profiles: app.clone(), stored: app, connections: BTreeMap::new(), on: false,
             joining: Vec::new(), old, deleted: BTreeMap::new(),
         };
@@ -654,6 +666,7 @@ impl Browser {
 
     /// Where a profile's files are. They can be there already, from before a crash.
     fn make_folder(&mut self, id: &str) {
+        self.checks.removed.remove(id);
         self.profiles.entry(id.into()).or_default();
         self.stored.entry(id.into()).or_default();
     }
@@ -687,7 +700,9 @@ impl Browser {
         db.execute_batch("DROP TABLE IF EXISTS temp.app_started").unwrap(); // it ends with the process
         let mut engine = Engine::open(db, self.session.clone(), choice()).unwrap();
         self.bridge = Bridge::open(&mut engine, &self.device(), self.version()).unwrap();
+        self.checks.attach(&engine);
         self.engine = Some(engine);
+        self.check_profiles();
     }
 
     /// Starts again with a file that it can't read any more, as after an update that changed a format or lost a key. It comes up empty.
@@ -739,8 +754,12 @@ impl Browser {
     }
 
     fn backup(&self) -> Connection {
+        Self::snapshot(self.engine.as_ref().unwrap())
+    }
+
+    fn snapshot(engine: &Engine) -> Connection {
         let mut db = Connection::open_in_memory().unwrap();
-        let copy = rusqlite::backup::Backup::new(self.engine.as_ref().unwrap().db(), &mut db).unwrap();
+        let copy = rusqlite::backup::Backup::new(engine.db(), &mut db).unwrap();
         assert_eq!(copy.step(-1).unwrap(), rusqlite::backup::StepResult::Done);
         drop(copy);
         db
@@ -798,6 +817,7 @@ impl Browser {
             }
         }
         self.carry_out(busy.then_some(&mut window));
+        self.check_profiles();
         Ok(())
     }
 
@@ -829,7 +849,8 @@ impl Browser {
     /// One round of a store's SyncConnection, see connection.rs. `person`: goes on while it's at work.
     fn exchange(&mut self, of: &str, t: Type, risk: &mut impl FnMut() -> Result<(), Crash>, person: Option<&mut Dice>, now: i64) -> Result<(), Crash> {
         let (device, version) = (self.device(), self.version());
-        let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, .. } = &mut *self else { unreachable!() };
+        self.checks.step += 1;
+        let Browser { engine: Some(engine), connections, profiles, stored, joining, deleted, checks, session, .. } = &mut *self else { unreachable!() };
         let place = (of.to_string(), t);
         let profile = profiles.get_mut(of).unwrap();
         let mut begin = |bridge: &Bridge, part: &mut Part| {
@@ -870,6 +891,7 @@ impl Browser {
                 if done.is_err() {
                     part.disconnect(t, false); // OnCommitCompleted without entries, or it never offers these again
                 }
+                checks.writes(engine, of, Some((t, part)), false);
                 let done = done?;
                 risk()?;
                 deferred.extend(changes.iter().filter(|(h, _)| done.later.contains(h)).cloned());
@@ -894,17 +916,33 @@ impl Browser {
                 if listing {
                     // HistoryRecorder::List commits before reading its first page.
                     profile.store_history(stored.get_mut(of).unwrap());
-                    bridge.add_visits(engine, of, profile.parts[&t].live().map(|(_, m)| m.clone()).collect(), now)?;
+                    let listed = bridge.add_visits(engine, of, profile.parts[&t].live().map(|(_, m)| m.clone()).collect(), now);
+                    checks.writes(engine, of, Some((t, &profile.parts[&t])), true);
+                    listed?;
                     risk()?;
                     continue;
                 }
-                bridge.join(engine, &[of], now)?;
+                let joined = bridge.join(engine, &[of], now);
+                checks.writes(engine, of, Some((t, part)), true);
+                joined?;
                 risk()?;
             }
             if t == Type::Bookmarks {
                 bridge.folders(engine, of, part.live().map(|(_, m)| m.clone()).collect())?;
             }
-            break bridge.updates(engine, of, t)?;
+            let full = if t == Type::Bookmarks && checks.sample() {
+                let mut copy = Engine::open(Self::snapshot(engine), session.clone(), choice()).unwrap();
+                let mut fresh = Bridge::open(&mut copy, &device, version).unwrap();
+                Some(fresh.updates(&mut copy, of, t))
+            } else {
+                None
+            };
+            let updates = bridge.updates(engine, of, t);
+            checks.writes(engine, of, None, false);
+            if let Some(full) = full {
+                checks.compare(of, full, &updates);
+            }
+            break updates?;
         };
         risk()?;
         // The person goes on while that's on its way.
@@ -1032,6 +1070,8 @@ impl Browser {
             self.move_space(&space, &to);
         }
         self.connections.retain(|c, _| c.0 != id);
+        self.witness(Type::Profiles, id);
+        self.checks.removed.insert(id.into());
         self.profiles.remove(id);
         self.drop_entry(Type::Profiles, id);
     }
@@ -1066,7 +1106,11 @@ impl Browser {
                 if id == &folder {
                     m.set(14, root.as_str());
                 }
-                target.marks().put(Type::Bookmarks.hash(id), m);
+                let hash = Type::Bookmarks.hash(id);
+                target.marks().put(hash.clone(), m);
+                let old = &source.parts[&Type::Bookmarks].entries[&hash];
+                let new = target.marks().entries.get_mut(&hash).unwrap();
+                new.before = if old.sent == old.changes { old.contents.clone() } else { old.before.clone() };
             }
         }
         // TangentSavedTabBridge::SaveSpaceCopy waits for the bookmark file alone.
@@ -1117,7 +1161,13 @@ impl Browser {
     fn drop_folder(&mut self, space: &str, profile: &str) {
         let Some(profile) = self.profiles.get_mut(profile) else { return };
         if let Some(folder) = profile.own("tangent.space_uuid", Some(space)) {
+            let removed = profile.below(&folder);
             profile.remove(&folder);
+            for id in removed {
+                if let Some(e) = profile.marks().entries.get_mut(&Type::Bookmarks.hash(&id)) {
+                    e.retired = true;
+                }
+            }
         }
     }
 
@@ -1127,6 +1177,7 @@ impl Browser {
         if all.len() == 1 {
             self.new_space(&new_id(), "Home", &profile, 0);
         }
+        self.witness(Type::Spaces, space);
         self.drop_folder(space, &profile);
         self.drop_entry(Type::Spaces, space);
     }
@@ -1178,7 +1229,10 @@ impl Browser {
                     (6, Some(item)) => profile.change(&item, |mut m| { m.set(11, text.as_str()); m }),
                     (7, Some(item)) => profile.change(&item, |m| with_meta(m, "tangent.icon", &text)),
                     (8, Some(item)) => profile.change(&item, |mut m| { m.set(17, now); m }), // only opened
-                    (_, Some(item)) => profile.remove(&item),
+                    (_, Some(item)) => {
+                        self.checks.removing(self.engine.as_ref().unwrap(), &of, profile, &item);
+                        profile.remove(&item);
+                    }
                 }
             }
             8 => {
@@ -1456,10 +1510,9 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             if round < 12 && std::env::var("TRACE").is_ok() {
                 eprintln!("settle {round} {}", b.trace());
             }
-            let engine = b.engine.as_mut().unwrap();
             // They did mean to delete all that.
-            while let Progress::AskAboutDeletes(question) = engine.sync(net, &now).map_err(|e| format!("{e:?}"))? {
-                engine.confirm_deletes(question);
+            while let Progress::AskAboutDeletes(question) = b.sync(net, &now).map_err(|e| format!("{e:?}"))? {
+                b.engine.as_mut().unwrap().confirm_deletes(question);
             }
             b.store();
         }
@@ -1511,6 +1564,10 @@ fn history(seed: u64) -> Result<(), String> {
     let mut other_dice = Dice(seed ^ 0x9e37_79b9_7f4a_7c15);
     let old = other_dice.chance(50.0).then(|| other_dice.roll(count));
     let mut browsers: Vec<Browser> = (0..count).map(|i| Browser::new(session(), old == Some(i))).collect();
+    for (i, b) in browsers.iter_mut().enumerate() {
+        b.checks.dice = Some(Dice(seed ^ i as u64));
+        b.checks.attach(b.engine.as_ref().unwrap());
+    }
     let mut n = 0;
     for step in 0..60 {
         net.0.borrow_mut().now += 1 + dice.roll(100_000) as i64;
@@ -1523,10 +1580,11 @@ fn history(seed: u64) -> Result<(), String> {
                     b.crash();
                 }
             }
-            14..18 => drop(b.engine.as_mut().unwrap().sync(&net, &now)),
+            14..18 => drop(b.sync(&net, &now)),
             18 => b.store(),
             _ => b.crash(),
         }
+        b.check_profiles();
         browsers[i].on |= step > 10 * i;
         if std::env::var("TRACE").is_ok() {
             let b = &browsers[i];
@@ -1575,7 +1633,7 @@ fn history(seed: u64) -> Result<(), String> {
             net.0.borrow_mut().now += 1 + busy.roll(1000) as i64;
             b.edit(&mut busy, &mut n_busy, now());
             assert!(b.pump(&mut busy, Activity::Editing, now()).is_ok());
-            b.engine.as_mut().unwrap().sync(&net, &now).ok();
+            b.sync(&net, &now).ok();
             assert!(b.pump(&mut busy, Activity::Editing, now()).is_ok());
             if busy.chance(25.0) {
                 b.store();
@@ -1650,7 +1708,7 @@ fn history(seed: u64) -> Result<(), String> {
             if b.exchange(of, t, &mut risk, None, now()).is_err() {
                 b.crash();
             }
-            b.engine.as_mut().unwrap().sync(&net, &now).ok();
+            b.sync(&net, &now).ok();
         }
         settle(&mut browsers, &net, &mut moves)?;
         let left = bookmarks(&same(&browsers, "they differ after a space has moved")?);
@@ -1829,7 +1887,9 @@ fn browsers_agree() {
                     let mut work = work.lock().unwrap();
                     let (_, next, pending, done, failed, last) = &mut *work;
                     *done += 1;
-                    if let Err(why) = result {
+                    if let Err(ref why) = result && let Some(owner) = checks::known(seed, why) {
+                        report(format!("Known ({owner}) {seed}: {why}"));
+                    } else if let Err(why) = result {
                         *failed += 1;
                         report(format!("{seed}: {}", why.chars().take(700).collect::<String>()));
                     }

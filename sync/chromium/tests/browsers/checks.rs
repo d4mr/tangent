@@ -1,0 +1,320 @@
+//! Invariants that don't require the other devices to have caught up.
+use super::*;
+use rusqlite::OptionalExtension;
+use tangent_sync::{Contents, record::days, wire::{Blob, Record}};
+use tangent_sync_chromium::{Updates, types};
+
+// Each stops the history. Only this check on this victim in this seed is known.
+pub(super) fn known(seed: u64, failure: &str) -> Option<&'static str> {
+    let (owner, check, victim) = match seed {
+        1515 => ("S", "profile cascade", "38b47055"),
+        8 => ("S", "space cascade", "4944657a"),
+        37947 if failure.starts_with("profile cascade") => ("S", "profile cascade", "7b939afd"),
+        32831 => ("K", "repeat deletion", "84818c16"),
+        37266 => ("K", "repeat deletion", "ed6b53a5"),
+        37947 => ("K", "repeat deletion", "702ab38c"),
+        9 => ("R", "profile cleanup", "3a3b897a"),
+        41116 => ("R", "profile cleanup", "c9bc74e9"),
+        77880 => ("R", "profile cleanup", "394ce20c"),
+        102320 => ("R", "profile cleanup", "a3e043e0"),
+        2 => ("R", "profile cleanup", "4aa2321b"),
+        3572400148 => ("R", "profile cleanup", "ad9d33d6"),
+        _ => return None,
+    };
+    failure.starts_with(&format!("{check} {victim}-")).then_some(owner)
+}
+
+#[derive(Default)]
+pub(super) struct Checks {
+    pub step: usize,
+    pub dice: Option<Dice>,
+    pub removed: BTreeSet<String>,
+    victims: BTreeSet<String>,
+    copies: Vec<Contents>,
+    checked: BTreeSet<Vec<u8>>,
+}
+
+impl Checks {
+    pub fn removing(&mut self, e: &Engine, of: &str, p: &Profile, root: &str) {
+        for child in p.below(root) {
+            let hash = Type::Bookmarks.hash(&child);
+            self.victims.insert(mapping(e, of, Type::Bookmarks, &hash).unwrap_or(child));
+        }
+    }
+
+    pub fn sample(&mut self) -> bool {
+        self.dice.as_mut().is_some_and(|d| d.roll(20) == 0)
+    }
+
+    pub fn compare(&self, of: &str, full: Result<Updates, Error>, actual: &Result<Updates, Error>) {
+        // The order of unrelated entities depends on the hash table seed.
+        // Deliberate damage to an unrelated row can prevent a full read altogether.
+        if full == Err(Error::Unreadable) { return; }
+        let sorted = |u: &Updates| {
+            let mut entities = u.entities.clone();
+            entities.sort_by(|a, b| a.hash.cmp(&b.hash));
+            let mut spaces = u.needs_spaces.clone();
+            spaces.sort();
+            (u.number, entities, u.needs_favorites, spaces)
+        };
+        assert_eq!(full.as_ref().map(sorted), actual.as_ref().map(sorted), "step {} incremental bookmarks in {of}", self.step);
+    }
+}
+
+impl Browser {
+    pub(super) fn check_profiles(&self) {
+        let app = &self.profiles[APP];
+        for id in &self.checks.removed {
+            // A local removal stays in the recorder until its commit is confirmed.
+            let hash = entry_hash(Type::Profiles, id);
+            if app.parts[&Type::Profiles].entries.get(&hash).is_some_and(|e| e.contents.is_none() && e.sent < e.changes) {
+                continue;
+            }
+            let db = self.engine.as_ref().unwrap().db();
+            let mut query = db.prepare_cached(
+                "SELECT 'app_shown' FROM app_shown WHERE profile = ?1
+                 UNION ALL SELECT 'app_joined' FROM app_joined WHERE profile = ?1
+                 UNION ALL SELECT 'app_bases' FROM app_bases WHERE profile = ?1
+                 UNION ALL SELECT 'app_told' FROM app_told WHERE profile = ?1
+                 UNION ALL SELECT 'tree_readers' FROM tree_readers WHERE profile = ?1
+                 UNION ALL SELECT 'tree_changes' FROM tree_changes WHERE profile = ?1 LIMIT 1"
+            ).unwrap();
+            if let Some(table) = query.query([id]).unwrap().next().unwrap() {
+                panic!("profile cleanup {id} at step {} still in {}", self.checks.step, table.get::<_, String>(0).unwrap());
+            }
+        }
+    }
+}
+
+
+impl Browser {
+    // Section 8. Record the actual children before closing the profile or space. A later
+    // account tree can already have another child in the same place.
+    pub(super) fn witness(&mut self, t: Type, id: &str) {
+        for (of, p) in &self.profiles {
+            let roots = if t == Type::Profiles && of == id {
+                let mut roots = vec![BAR.into(), OTHER.into()];
+                roots.extend(p.own("tangent.favorites", None));
+                roots
+            } else if t == Type::Spaces {
+                p.own("tangent.space_uuid", Some(id)).into_iter().collect()
+            } else { continue };
+            for root in roots {
+                for m in p.children(&root) {
+                    if meta(m, "tangent.root").is_none() {
+                        self.checks.removing(self.engine.as_ref().unwrap(), of, p, &field(m, 10));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn sync(&mut self, net: &Net, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
+        let engine = self.engine.as_mut().unwrap();
+        let (start, sent) = (net.0.borrow().tried.len(), net.0.borrow().sent.len());
+        let result = engine.sync(net, now);
+        if self.checks.dice.is_some() {
+            self.checks.step += 1;
+            self.checks.writes(engine, APP, None, false);
+            let server = net.0.borrow();
+            for (_, _, records) in &server.tried[start..] {
+                for r in records {
+                    // Section 5.3 permits retransmitting the exact record that won a conflict.
+                    assert!(self.checks.checked.contains(&r.sealed.0) || server.sent[..sent].iter().any(|batch| batch.contains(r)),
+                            "step {} upload without a recorded edit: {:?}", self.checks.step, open(engine, r));
+                }
+            }
+        }
+        result
+    }
+}
+
+fn mapping(e: &Engine, of: &str, t: Type, hash: &str) -> Option<String> {
+    e.db().prepare_cached("SELECT name FROM app_shown WHERE profile=? AND part=? AND local=?").unwrap()
+        .query_row([of, t.part(), hash], |r| r.get(0)).optional().unwrap()
+}
+
+fn open(e: &Engine, r: &Record) -> Option<Contents> {
+    Contents::open(r, &e.session().account.0, &e.session().master).ok()
+}
+
+impl Checks {
+    // Observe writes in their transaction, including two writes to one name in a single
+    // batch. A rolled back edit leaves no evidence. The device's clock isn't an edit ID.
+    pub fn attach(&self, e: &Engine) {
+        if self.dice.is_none() { return; }
+        e.db().execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS edits(id, kind, before, after);
+             CREATE TEMP TRIGGER IF NOT EXISTS wrote BEFORE INSERT ON items WHEN new.waiting BEGIN
+               INSERT INTO edits VALUES(new.id, new.kind, (SELECT sealed FROM items WHERE id=new.id), new.sealed);
+             END;
+             CREATE TEMP TRIGGER IF NOT EXISTS joined AFTER UPDATE OF time ON items WHEN new.time <= 0 BEGIN
+               INSERT INTO edits VALUES(new.id, new.kind, NULL, new.sealed);
+             END;"
+        ).unwrap();
+    }
+
+    pub fn writes(&mut self, e: &Engine, of: &str, store: Option<(Type, &Part)>, joining: bool) {
+        if self.dice.is_none() { return; }
+        let mut query = e.db().prepare_cached("SELECT id, kind, before, after FROM edits").unwrap();
+        let mut rows = query.query([]).unwrap();
+        let mut any = false;
+        while let Some(row) = rows.next().unwrap() {
+            any = true;
+            let mut r = Record { id: Bytes(row.get(0).unwrap()), days: days(&row.get::<_, String>(1).unwrap()), sealed: Blob(row.get(3).unwrap()) };
+            let new = open(e, &r).unwrap();
+            self.checked.insert(std::mem::take(&mut r.sealed.0));
+            let old = row.get::<_, Option<Vec<u8>>>(2).unwrap().and_then(|bytes| { r.sealed = Blob(bytes); open(e, &r) });
+            if joining && matches!(new.key.kind.as_str(), "password" | "card") && !new.deleted {
+                let mut value = new.value.clone().unwrap();
+                let copy = copy_key(e, new.key.clone(), &mut value);
+                self.copies.push(Contents::new(copy, new.time, value));
+            }
+            if !self.reason(e, of, store, joining, old.as_ref(), &new) {
+                if new.deleted && new.key.kind == "item" {
+                    let check = match store.map(|s| s.0) {
+                        Some(Type::Profiles) => "profile cascade",
+                        Some(Type::Spaces) => "space cascade",
+                        Some(Type::Bookmarks) if old.as_ref().is_some_and(|o| o.deleted && o.parent.is_some()) && new.parent.is_none() => "repeat deletion",
+                        _ => "unexplained deletion",
+                    };
+                    panic!("{check} {} at step {} in {of}, was {old:?}", new.key.name, self.step);
+                }
+                panic!("step {} no model reason for {:?} during {:?} in {of}, was {:?}", self.step, new, store.map(|s| s.0), old);
+            }
+        }
+        if any { e.db().prepare_cached("DELETE FROM edits").unwrap().execute([]).unwrap(); }
+    }
+
+    fn reason(&mut self, e: &Engine, of: &str, store: Option<(Type, &Part)>, joining: bool, old: Option<&Contents>, new: &Contents) -> bool {
+        let key = &new.key;
+        if new.deleted {
+            if !key.profile.is_empty() && e.get(&Key::new("profile", "", &key.profile)).ok().flatten().is_some_and(|p| p.deleted) {
+                return true; // 5.3 also covers records that arrive after profile deletion
+            }
+            if key.kind == "item" && self.victims.contains(&key.name) { return true; }
+            if key.kind == "visit" && let Some(v) = old {
+                return tangent_sync::visit_deleted(v, &e.list("visits-deleted", &key.profile).unwrap());
+            }
+        }
+        if old.is_some_and(|o| o.value == new.value && o.deleted == new.deleted) && store.is_none() {
+            return true; // the join was compared, only its time changed
+        }
+        let kind = key.kind.as_str();
+        if matches!(kind, "password" | "card") && !new.deleted {
+            if self.copies.iter().any(|c| c.key == *key && c.value == new.value) { return true; }
+        }
+        // A reference can resolve after its owner or change during address deduplication.
+        if let (Some(a), Some(b)) = (old.and_then(|o| o.value.as_ref()), new.value.as_ref()) {
+            if kind == "card" && without_address(a) == without_address(b) && a["address"] != b["address"]
+                && reference(e, &key.profile, "address", &b["address"]) { return true; }
+            if kind == "setting" && key.name == "default-search" && (reference(e, &key.profile, "search", b)
+                || e.db().query_row("SELECT EXISTS(SELECT 1 FROM app_shown WHERE profile=? AND part='preferences' AND tab=?)",
+                        [of, b.as_str().unwrap_or_default()], |r| r.get::<_, bool>(0)).unwrap()) { return true; }
+        }
+        let Some((t, part)) = store else { return false };
+        if !t.kinds().contains(&kind) { return false; }
+        let name = t.name(key);
+        for (hash, entry) in &part.entries {
+            if !joining && entry.changes == entry.sent { continue; }
+            let matches = mapping(e, of, t, hash).as_deref() == Some(&name);
+            let Some(m) = &entry.contents else {
+                if new.deleted && matches && !entry.retired { return true; }
+                continue;
+            };
+            if new.deleted { continue; }
+            let mut value = fields(t, m);
+            if joining && matches!(kind, "password" | "card") {
+                let mut copy = value.clone();
+                let local = types::name(t, m, "").unwrap();
+                let id = copy_key(e, t.key(&key.profile, &local), &mut copy);
+                if id == *key {
+                    value = copy;
+                } else if !matches { continue; }
+            } else if !matches { continue; }
+            let before = entry.before.as_ref().filter(|_| !joining).map(|m| fields(t, m));
+            let a = old.and_then(|o| o.value.clone()).map(|v| t.wrap(v, key)).unwrap_or_default();
+            let b = t.wrap(new.value.clone().unwrap(), key);
+            let changed = |f: &String| {
+                if a[f] == b[f] { return true; }
+                if f == "profile" && t == Type::Bookmarks { return b[f] == mapping(e, APP, Type::Profiles, &entry_hash(Type::Profiles, of)).unwrap_or_default(); }
+                if !a.is_null() && before.as_ref().is_some_and(|v| v[f] == value[f]) && !f.starts_with("x-") { return false; }
+                match (t, f.as_str()) {
+                    (Type::Bookmarks, "parent") => parent(e, of, &field(m, 14)) == b[f],
+                    (Type::Spaces, "profile") => mapping(e, APP, Type::Profiles, &entry_hash(Type::Profiles, value[f].as_str().unwrap())).as_deref() == b[f].as_str(),
+                    (Type::Payments, "address") => reference(e, &key.profile, "address", &b[f]),
+                    (Type::Preferences, "") if key.name == "default-search" => b[f] == value[f] || reference(e, &key.profile, "search", &b[f]),
+                    (Type::Visits, "device") => {
+                        let device = e.session().device.id.text();
+                        let local = field(m, 2);
+                        let here = ["".into(), types::id_from(&[&device, "before"]), tangent_sync_chromium::cache_guid(e)];
+                        b[f] == if here.contains(&local) { device } else { local }
+                    },
+                    (Type::Forms, "x-chromium-first") => b[f] == a["used"] || b[f] == value[f],
+                    _ => b[f] == value[f],
+                }
+            };
+            let diff: Vec<_> = b.as_object().unwrap().keys().chain(a.as_object().into_iter().flatten().map(|(k, _)| k)).filter(|f| !changed(f)).collect();
+            if !diff.is_empty() { panic!("step {} unexplained {diff:?} of {key:?}, model {before:?} -> {value}, account {a} -> {b}", self.step); }
+            return true;
+        }
+        false
+    }
+}
+
+fn without_address(v: &Value) -> Value {
+    let mut v = v.clone();
+    v.as_object_mut().unwrap().remove("address");
+    v
+}
+
+fn reference(e: &Engine, profile: &str, kind: &str, v: &Value) -> bool {
+    v.is_null() || v.as_str().is_some_and(|name| e.has(&Key::new(kind, profile, name)).unwrap())
+}
+
+fn fields(t: Type, m: &Message) -> Value {
+    let mut value = types::read(t, m);
+    if t == Type::Bookmarks {
+        value["title"] = json!(m.text(11));
+        value["url"] = json!(m.text(1));
+        value["type"] = json!(if m.number(15) == Some(1) { "link" } else { "folder" });
+        value["icon"] = json!(meta(m, "tangent.icon"));
+        value["order"] = json!(to_order(&bytes(m)));
+        value["parent"] = json!(m.text(14));
+    }
+    value
+}
+
+fn parent(e: &Engine, of: &str, id: &str) -> Value {
+    if id == BAR { return json!("bar"); }
+    if id == OTHER { return json!("bookmarks"); }
+    let name = mapping(e, of, Type::Bookmarks, &Type::Bookmarks.hash(id)).unwrap_or_else(|| id.into());
+    if name == "=favorites" { return json!("favorites"); }
+    if let Some(space) = name.strip_prefix("=space:") {
+        return json!(format!("space:{}", mapping(e, APP, Type::Spaces, &entry_hash(Type::Spaces, space)).unwrap()));
+    }
+    json!(format!("item:{name}"))
+}
+
+// Section 5.5. A racing join can produce a copy later, on the download.
+fn copy_key(e: &Engine, mut key: Key, value: &mut Value) -> Key {
+    let password = key.kind == "password";
+    let mut names = vec![];
+    let fields: &[&str] = if password {
+        names.push(key.name.clone());
+        &["password", "note"]
+    } else {
+        &["number", "holder", "month", "year", "nickname"]
+    };
+    names.extend(fields.iter().map(|f| value[f].as_str().unwrap_or_default().to_string()));
+    let hex = Key::of("copy", &key.profile, &names.iter().map(String::as_str).collect::<Vec<_>>()).id(&e.session().master).hex();
+    key.name = if password {
+        let mut parts: Vec<_> = key.name.split('\n').map(String::from).collect();
+        parts[2].push_str(&format!(" (copy {})", &hex[..4]));
+        value["user"] = json!(parts[2]);
+        parts.join("\n")
+    } else {
+        [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
+    };
+    key
+}
