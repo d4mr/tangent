@@ -271,18 +271,18 @@ class TangentSavedTabBridge final
 
   // A profile rebind moves the space's folder to the rebound profile's
   // bridge (docs/tab-model.md, "Profile binding and lifetime"). The
-  // preflight is true when both bridges are Ready, this folder is absent or
-  // unique (so the later RemoveSpaceFolder is infallible), `target`'s root is
-  // not conflicted, `target` holds no folder for the space, and no node of
-  // this folder's subtree has a UUID `target`'s model already holds.
+  // read-only preflight allows an existing target folder only if the
+  // workspace binds this durable space to the source. Both bridges must be
+  // ready, with unique tags and no UUID collision outside that folder.
   bool CanCopySpaceFolderTo(const TangentSavedTabBridge& target,
                             const base::Uuid& space_id,
                             const workspace::WorkspaceState& state) const;
-  // Copies the folder subtree under `target`'s root, keeping titles, URLs,
-  // order, creation times, node UUIDs and meta_info (so rows keep their
-  // TabIds). Both counts are read back from the two models; an absent folder
-  // copies nothing and counts zero. Nullopt when the preflight fails. The
-  // source is untouched; `target.RemoveSpaceFolder` undoes the copy.
+  // Rechecks and removes any leftover, then copies under the target root
+  // with the original titles, URLs, order, creation times, node UUIDs and
+  // meta_info (so rows keep their TabIds). Both counts are read back from
+  // the models. An absent folder copies nothing and counts zero. A failed
+  // preflight returns nullopt. The source stays untouched and
+  // `target.RemoveSpaceFolder` undoes the copy.
   struct SpaceFolderCopyCounts {
     size_t source_nodes = 0;
     size_t copied_nodes = 0;

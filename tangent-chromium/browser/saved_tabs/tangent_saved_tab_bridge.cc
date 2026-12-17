@@ -630,10 +630,29 @@ bool TangentSavedTabBridge::CanCopySpaceFolderTo(
     const TangentSavedTabBridge& target,
     const base::Uuid& space_id,
     const workspace::WorkspaceState& state) const {
-  if (&target == this || !CanRemoveSpaceFolder(space_id) || !target.ready() ||
-      !target.model_ || target.LookupRoot().state == LookupState::kConflict ||
-      target.LookupSpaceFolder(space_id).state != LookupState::kAbsent) {
+  if (&target == this || !CanRemoveSpaceFolder(space_id) ||
+      !target.CanRemoveSpaceFolder(space_id)) {
     return false;
+  }
+  std::set<const bookmarks::BookmarkNode*> replaceable;
+  const FolderLookup previous = target.LookupSpaceFolder(space_id);
+  if (previous.state == LookupState::kFound) {
+    // The catalog and either bookmark file can reach disk first. Only the
+    // committed source binding authorizes replacing an old destination.
+    const auto* space =
+        state.FindSpace(workspace::SpaceId(space_id.AsLowercaseString()));
+    std::vector<TraversedBookmarkNode> old_nodes;
+    if (!space || space->lifetime != workspace::SpaceLifetime::kDurable ||
+        space->profile_key.value() != profile_key_ ||
+        space->profile_key.value() == target.profile_key_ ||
+        LocationOf(previous.node).kind != BoundaryLocation::Kind::kSpace ||
+        !CollectSubtreeDepthFirst(previous.node, /*include_root=*/true,
+                                  /*first_depth=*/0, &old_nodes)) {
+      return false;
+    }
+    for (const auto& node : old_nodes) {
+      replaceable.insert(node.node);
+    }
   }
   const FolderLookup source = LookupSpaceFolder(space_id);
   if (source.state == LookupState::kAbsent) {
@@ -645,9 +664,10 @@ bool TangentSavedTabBridge::CanCopySpaceFolderTo(
     return false;
   }
   return std::ranges::none_of(nodes, [&](const TraversedBookmarkNode& node) {
-    return target.model_->GetNodeByUuid(
+    const auto* existing = target.model_->GetNodeByUuid(
         node.node->uuid(),
         bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+    return existing && !replaceable.contains(existing);
   });
 }
 
@@ -656,7 +676,8 @@ TangentSavedTabBridge::CopySpaceFolderTo(
     TangentSavedTabBridge& target,
     const base::Uuid& space_id,
     const workspace::WorkspaceState& state) const {
-  if (!CanCopySpaceFolderTo(target, space_id, state)) {
+  if (!CanCopySpaceFolderTo(target, space_id, state) ||
+      !target.RemoveSpaceFolder(space_id)) {
     return std::nullopt;
   }
   const FolderLookup source = LookupSpaceFolder(space_id);
