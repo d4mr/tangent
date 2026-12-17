@@ -461,7 +461,6 @@ fn a_form_merge_after_clock_reset_settles_and_can_be_removed() {
 }
 
 #[test]
-#[ignore = "a delayed merge uses fetch time and revives a removed suggestion"]
 fn a_pending_form_merge_cannot_restore_a_fully_removed_suggestion() {
     let (mut s, key, merged) = pending_merge();
     let other = Type::Forms.key(&s.home, "q\nother");
@@ -471,6 +470,12 @@ fn a_pending_form_merge_cannot_restore_a_fully_removed_suggestion() {
     s.commit(Type::Forms, merged, START + 8000);
     assert_eq!(s.get(&other), untouched);
     assert!(s.get(&key).deleted);
+    assert!(s.deliver(Type::Forms, &key).deleted);
+    // A real use after removal still creates the same suggestion.
+    let again = entry(Type::Forms, &key.name, json!({"used":START + 9000}), -1, START + 9000);
+    s.commit(Type::Forms, again, START + 9000);
+    assert_eq!(s.get(&key).value.unwrap()["used"], START + 9000);
+    assert_eq!(s.get(&other), untouched);
 }
 
 #[test]

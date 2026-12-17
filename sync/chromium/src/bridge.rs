@@ -732,6 +732,11 @@ impl Bridge {
         if t == Type::Forms && let Some(old) = old.as_ref().filter(|c| !c.deleted) && !only_news(engine, old, &value, &mut edit, now)? {
             replaces = Some(old.time); // the last use is no later than the account's, so it can't say when this was
         }
+        // A merge can carry a use from a fast clock. Against a removal
+        // only the time the processor recorded this Put can bring it back.
+        let edited = value["used"].as_i64()
+            .filter(|_| t == Type::Forms && !old.as_ref().is_some_and(|c| c.deleted))
+            .unwrap_or(entity.time);
         let old = old.and_then(|c| c.value).map(|v| t.wrap(v, &key));
         let listed = t == Type::Visits && entity.version == 0; // from add_visit_page, including visits already here
         // A listing can recover a missing visit. Only a live update from
@@ -740,7 +745,6 @@ impl Bridge {
         if !existing_visit && edit != json!({}) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
             let fields = if old.is_some() { edit } else { record };
-            let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
             let Some(saved) = self.save(engine, profile, t, &entity, &key, fields, (&before, replaces), (number, edited, now))? else { return Ok(()) };
             time = saved;
         }
