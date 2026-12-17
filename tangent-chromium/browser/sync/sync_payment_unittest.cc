@@ -192,14 +192,14 @@ class PaymentCase : public Payments {
       const auto& card = *rows->cards.front();
       EXPECT_EQ(card.guid(), guid);
       EXPECT_EQ(autofill::StripSeparatorsAndNormalizeDigits(card.number()),
-                base::UTF8ToUTF16(kNumber));
+                u"4111111111111111");
       EXPECT_EQ(card.nickname(), nickname);
       EXPECT_TRUE(rows->ibans.empty());
     } else {
       ASSERT_EQ(rows->ibans.size(), 1u);
       const auto& iban = *rows->ibans.front();
       EXPECT_EQ(iban.guid(), guid);
-      EXPECT_EQ(iban.value(), base::UTF8ToUTF16(kIban));
+      EXPECT_EQ(iban.value(), u"DE89370400440532013000");
       EXPECT_EQ(iban.nickname(), nickname);
       EXPECT_TRUE(rows->cards.empty());
     }
@@ -527,6 +527,82 @@ TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
+TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
+  Add(*store);
+  Join();
+  ASSERT_TRUE(Has());
+  stream.Stop();
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
+        auto* db = backend->GetDatabase()->GetSQLConnection();
+        if (IsCard()) {
+          ASSERT_TRUE(db->Execute("DELETE FROM credit_cards"));
+        } else {
+          ASSERT_TRUE(db->Execute("DELETE FROM local_ibans"));
+        }
+        ASSERT_EQ(db->GetLastChangeCount(), 1);
+      }));
+  tasks.RunUntilIdle();
+  store->Reopen();
+  Empty();
+  EXPECT_TRUE(Marker().empty());
+  Join();
+  Check(*store);
+  EXPECT_TRUE(Has());
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_P(RecordedPayment, MetadataFailureRollsBackLocalEdit) {
+  Add(*store);
+  Join();
+  auto prior = Entry().SerializeAsString();
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([](AutofillWebDataBackend* backend) {
+        ASSERT_TRUE(backend->GetDatabase()->GetSQLConnection()->Execute(
+            "CREATE TEMP TRIGGER reject_sequence BEFORE INSERT ON "
+            "autofill_sync_metadata BEGIN SELECT RAISE(FAIL,'sequence'); END"));
+      }));
+  tasks.RunUntilIdle();
+  Edit();
+  stream.Wait(Result::kFailed);
+  Restart();
+  Check(*store);
+  EXPECT_EQ(Entry().SerializeAsString(), prior);
+  Join();
+  EXPECT_TRUE(stream.trace->commits.empty());
+  EXPECT_TRUE(Has(R"({"nickname":"Travel"})"));
+}
+
+TEST_P(RecordedPayment, MarkerFailureRollsBackRemoteEdit) {
+  Add(*store);
+  Join();
+  auto prior = Entry().SerializeAsString();
+  auto marker = Marker();
+  base::RunLoop held;
+  stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
+  stream.trace->reached = held.QuitClosure();
+  Remote();
+  held.Run();
+  store->service->GetAutofillBackend(
+      base::BindLambdaForTesting([](AutofillWebDataBackend* backend) {
+        ASSERT_TRUE(backend->GetDatabase()->GetSQLConnection()->Execute(
+            "CREATE TEMP TRIGGER reject_marker BEFORE INSERT ON "
+            "autofill_model_type_state BEGIN SELECT RAISE(FAIL,'marker'); "
+            "END"));
+      }));
+  tasks.RunUntilIdle();
+  std::move(stream.trace->paused).Run();
+  stream.Wait(Result::kDelivered);
+  stream.Wait(Result::kFailed);
+  Restart();
+  Check(*store);
+  EXPECT_EQ(Marker(), marker);
+  EXPECT_EQ(Entry().SerializeAsString(), prior);
+  Join();
+  Check(*store, u"Remote");
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
 INSTANTIATE_TEST_SUITE_P(Chromium,
                          RecordedPayment,
                          testing::Values(Method::kCard, Method::kIban));
@@ -792,7 +868,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(received.billing_address_id(), kOther);
   auto& iban = *rows->ibans.front();
   EXPECT_EQ(iban.guid(), kBankGuid);
-  EXPECT_EQ(iban.value(), base::UTF8ToUTF16(kIban));
+  EXPECT_EQ(iban.value(), u"DE89370400440532013000");
   EXPECT_EQ(iban.nickname(), u"Travel");
   received.SetNumber(u"4242424242424242");
   received.SetRawInfo(autofill::CREDIT_CARD_NAME_FULL, u"Grace");
@@ -918,7 +994,7 @@ TEST_F(Payments, WalletChangesNeverCommit) {
         auto* table = autofill::PaymentsAutofillTable::FromWebDatabase(
             backend->GetDatabase());
         std::vector<std::unique_ptr<CreditCard>> cards;
-        ASSERT_TRUE(table->GetServerCreditCards(&cards));
+        ASSERT_TRUE(table->GetServerCreditCards(cards));
         ASSERT_EQ(cards.size(), 1u);
         Iban iban{Iban::InstrumentId(42)};
         backend->NotifyOfIbanChanged(autofill::IbanChange(
