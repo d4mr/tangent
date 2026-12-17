@@ -520,6 +520,62 @@ TEST_F(Bookmarks, LimitErrorIsIsolatedToOneProfile) {
   EXPECT_EQ(second->bar()->children().size(), 1u);
 }
 
+TEST_F(Bookmarks, WaitingDoesNotConfirmTheNextPage) {
+  auto& s = *first;
+  auto* parent = s.model->AddFolder(s.bar(), 0, u"parent");
+  auto* last = s.model->AddFolder(parent, 0, u"last");
+  const auto id = last->uuid();
+  s.Start(Cut::kBeforeCommit);
+  s.Paused();
+  ASSERT_EQ(s.observed->commits.size(), 2u);
+  // No rows reached the account because the catalog hadn't joined yet.
+  s.observed->paused.Reset();
+  s.observed->Signal(SyncChannel::Reply::kWaiting);
+  s.observed->commits.clear();
+  // Tracker traversal is parent first, then children in model order.
+  // Acknowledging the original page would silently skip the last child.
+  for (int i = 0; i < 127; ++i) {
+    s.model->AddFolder(parent, i, base::NumberToString16(i));
+  }
+  s.observed->Signal();
+  s.Wait();
+  ASSERT_EQ(s.observed->commits.size(), 129u);
+  EXPECT_EQ(s.observed->commits.back().specifics().bookmark().guid(),
+            id.AsLowercaseString());
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 129u);
+  EXPECT_TRUE(sync_test_entry(account.get(), "item",
+                              id.AsLowercaseString().c_str(),
+                              R"({"title":"last"})"));
+}
+
+TEST_F(Bookmarks, StopAndRestartWithAnOutstandingIcon) {
+  auto& s = *first;
+  auto* folder = s.model->AddFolder(s.bar(), 0, u"ready");
+  auto* link = s.model->AddURL(folder, 0, u"unloaded", GURL(kPage));
+  s.Start();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    if (s.observed->commits.empty()) {
+      return false;
+    }
+    auto row = s.Row(folder);
+    return row.acked_sequence_number() == row.sequence_number();
+  }));
+  tasks.RunUntilIdle();
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->updates, 0);
+  EXPECT_FALSE(s.connection->IsSettled());
+  s.Stop();
+  tasks.RunUntilIdle();
+  s.model->SetTitle(link, u"offline", kEdit);
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(link->url()));
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().full_title(),
+            "offline");
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 2u);
+}
+
 TEST_F(Bookmarks, ColdRenameWaitsForIconAndRecoversAfterStop) {
   auto& s = *first;
   s.Start();
