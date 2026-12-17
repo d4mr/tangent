@@ -418,3 +418,63 @@ fn clearing_recent_form_data_preserves_only_the_earlier_range() {
     assert_eq!(result["x-chromium-first"], START - 9000);
     assert_eq!(result["used"], START - 3000);
 }
+
+#[test]
+fn a_waiting_tab_report_is_read_again_from_the_returned_host() {
+    use tangent_sync_chromium::tabs;
+    let mut s = Store::new();
+    let device = s.engine.session().device.id.text();
+    let space = s.bridge.shared(&s.engine, "space", SPACE).unwrap().unwrap();
+    let work = s.bridge.shared(&s.engine, "profile", WORK).unwrap().unwrap();
+    let binding = Key::new("space", "", &space);
+    let here = Key::of("tabs", &s.home, &[&device, &space]);
+    let away = Key::of("tabs", &work, &[&device, &space]);
+    let peer = Key::of("tabs", &s.home, &["peer", &space]);
+    let report = |s: &mut Store, profile, url: &str, time| {
+        tabs::report(&mut s.engine, &s.bridge, profile, SPACE, vec![json!({"url":url})], time).unwrap()
+    };
+    s.engine.replace(peer.clone(), json!({"tabs":[{"url":"https://peer.test/"}]}), START).unwrap();
+    let untouched = s.get(&peer);
+    assert!(report(&mut s, HOME, PAGE, START));
+    let original = s.get(&here);
+    assert!(report(&mut s, HOME, PAGE, START + 1));
+    assert_eq!(s.get(&here), original);
+
+    s.engine.edit(binding.clone(), json!({"profile":work}), START + 2).unwrap();
+    assert!(!report(&mut s, HOME, PAGE, START + 3));
+    tabs::retire(&mut s.engine, START + 4).unwrap();
+    assert!(s.get(&here).deleted);
+    assert!(report(&mut s, WORK, OTHER, START + 5));
+    s.engine.edit(binding, json!({"profile":s.home}), START + 6).unwrap();
+    tabs::retire(&mut s.engine, START + 7).unwrap();
+    // SyncProfiles remembers the waiting space ID. The replacement reporter
+    // reads the current strip. No earlier report is retained for resubmission.
+    assert!(s.get(&here).deleted);
+    assert!(report(&mut s, HOME, OTHER, START + 8));
+    assert_eq!(s.get(&here).value.unwrap()["tabs"], json!([{"url":OTHER}]));
+    assert!(s.get(&away).deleted);
+    assert_eq!(s.get(&peer), untouched);
+}
+
+#[test]
+fn opposite_drags_with_the_same_final_order_keep_different_neighbors() {
+    use tangent_sync_chromium::bridge::in_order;
+    // CatalogRecorder::Arrange passes no previous key for the dragged ID.
+    // Either drag turns A B C into B A C.
+    let arrange = |moved: &str| in_order([("b","4"), ("a","2"), ("c","6")].map(|(id, old)| {
+        ((id != moved).then(|| old.to_string()), id.to_string())
+    }).into());
+    let right = arrange("a");
+    let left = arrange("b");
+    assert!(right.is_sorted() && left.is_sorted());
+    assert_eq!((&right[0][..], &right[2][..]), ("4", "6"));
+    assert_eq!(&left[1..], ["2", "6"]);
+    assert!(right[1].as_str() > "4" && right[1].as_str() < "6");
+    assert!(left[0].as_str() < "2");
+    // A seed or a profile list supplies no moved ID. Sorting the assigned
+    // keys must reproduce the list and leave the unrelated row in place.
+    let seed = arrange("");
+    assert!(seed.is_sorted());
+    assert_eq!(seed[2], "6");
+    assert_eq!(usize::from(seed[0] == "4") + usize::from(seed[1] == "2"), 1);
+}
