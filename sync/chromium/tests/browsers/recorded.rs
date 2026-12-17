@@ -26,10 +26,14 @@ struct Store {
 
 impl Store {
     fn new(t: Type) -> Store {
+        Self::with_db(t, Connection::open_in_memory().unwrap())
+    }
+
+    fn with_db(t: Type, db: Connection) -> Store {
         let session = Session { account: Bytes(random()), device: Device::new("test"), master: Master::from_bytes(1, random()), old: Vec::new() };
         let other = Session { device: Device::new("other"), ..session.clone() };
         let other = Engine::open(Connection::open_in_memory().unwrap(), other, choice()).unwrap();
-        let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, choice()).unwrap();
+        let mut engine = Engine::open(db, session, choice()).unwrap();
         let mut bridge = Bridge::open(&mut engine, "test", "1").unwrap();
         let net = Net::new(1, 1);
         net.0.borrow_mut().faults = false;
@@ -1700,4 +1704,49 @@ fn renaming_one_of_ten_thousand_bookmarks_stays_quick() {
     assert_eq!(s.engine.get(&Key::new("item", "", &id)).unwrap().unwrap().value.unwrap()["title"], "renamed");
     assert_eq!(s.part().entries.len(), 10_001);
     assert!(elapsed < std::time::Duration::from_millis(50), "rename took {elapsed:?}");
+}
+
+/// A first import after signing in costs a write per fetched batch. Use an ordinary file so each write waits for disk.
+#[test]
+fn importing_while_signed_in() {
+    let passwords = (0..2_000).map(|i| {
+        let name = format!("https://a.example/\nhttps://a.example/login\nuser{i}\n\n");
+        let contents = types::write(Type::Passwords, &name, &json!({"password":"test"})).unwrap();
+        Entity { hash: Type::Passwords.hash(&name), contents, version: -1, time: START + 1, ..Entity::default() }
+    }).collect::<Vec<_>>();
+    let mut elapsed = std::time::Duration::ZERO;
+    for (t, entries) in [(Type::Bookmarks, links(10_000, BAR)), (Type::Passwords, passwords)] {
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(new_id());
+        let mut s = Store::with_db(t, Connection::open(&path).unwrap());
+        let start = std::time::Instant::now();
+        for batch in entries.chunks(128) {
+            let done = s.bridge.commit(&mut s.engine, PROFILE, t, batch.to_vec(), START + 1).unwrap();
+            assert!(done.later.is_empty());
+        }
+        let took = start.elapsed();
+        elapsed += took;
+        eprintln!("{} {t:?} {took:?}", entries.len());
+        let of = if t == Type::Bookmarks { "" } else { &s.shared };
+        assert_eq!(s.engine.list(t.part(), of).unwrap().len(), entries.len());
+        drop(s);
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(elapsed < std::time::Duration::from_secs(5), "import took {elapsed:?}");
+}
+
+/// A bad record near the end of the batch must still order a full read, even though the batch rolls back.
+#[test]
+fn an_unreadable_bookmark_interrupts_the_whole_batch() {
+    let mut s = Store::new(Type::Bookmarks);
+    let batch = links(2, BAR);
+    let key = |i: usize| Key::new("item", "", &field(&batch[i].contents, 10));
+    s.engine.edit(key(1), json!({"title":"before"}), START).unwrap();
+    assert_eq!(s.engine.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE kind = 'item'", []), Ok(1));
+    let result = s.bridge.commit(&mut s.engine, PROFILE, s.t, batch.clone(), START + 1);
+    assert_eq!(result, Err(Error::Unreadable));
+    assert!(!s.engine.has(&key(0)).unwrap());
+    assert!(s.engine.must_read_everything(START + 1).unwrap());
+    memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    s.bridge.commit(&mut s.engine, PROFILE, s.t, batch, START + 1).unwrap();
+    assert_eq!(s.engine.list("item", "").unwrap().len(), 2);
 }
