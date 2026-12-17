@@ -506,7 +506,7 @@ impl Bridge {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
         let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions) {
+        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles) {
             engine.together(store)
         } else {
             store(engine)
@@ -1524,10 +1524,44 @@ impl Bridge {
         Ok(now.is_some() && self.homes.get(&(profile.into(), t)).is_some_and(|home| Some(home) != now.as_ref()))
     }
 
+    /// The profile recorder gives the list after offering its changes. This also retires stores
+    /// left by a crash or an older sync database. Absence never deletes an account record.
+    pub fn profiles(&self, engine: &Engine, present: &[String]) -> Result<(), Error> {
+        if present.is_empty() || present.iter().any(|id| !types::is_id(id)) {
+            return Ok(());
+        }
+        // Each table starts its index with profile. Seek between the names, including the
+        // global store "", so an ordinary update doesn't scan every bookmark and version.
+        static MISSING: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let queries = PROFILE_TABLES.map(|table| format!(
+                "SELECT profile FROM gaps CROSS JOIN {table} WHERE profile > lo AND profile < hi"
+            ));
+            format!("WITH kept(id) AS (SELECT '' UNION SELECT value FROM json_each(?)),
+                          gaps(lo, hi) AS (SELECT id, lead(id, 1, x'ff') OVER (ORDER BY id) FROM kept)
+                     {}", queries.join(" UNION "))
+        });
+        let db = engine.db();
+        let missing = db.prepare_cached(&MISSING)?.query_map([json!(present).to_string()], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !missing.is_empty() {
+            let tx = db.unchecked_transaction()?;
+            for id in missing {
+                forget_profile(&tx, &id)?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// The browser has carried out that another device deleted this profile, so nothing about what was in it has to stay here.
     pub fn forget_deleted(&self, engine: &Engine, profile: &str) -> Result<(), Error> {
         let known = self.known(engine, "", Type::Profiles.part(), &Type::Profiles.hash(&types::tag(Type::Profiles, profile, &Message::default())))?;
-        if known.is_some_and(|k| k.digest.as_deref() == Some(GONE)) { forget_profile(engine.db(), profile) } else { Ok(()) }
+        if known.is_some_and(|k| k.digest.as_deref() == Some(GONE)) {
+            let tx = engine.db().unchecked_transaction()?;
+            forget_profile(&tx, profile)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// The ID of a deleted profile or space is never used again.
@@ -1600,8 +1634,10 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
     Ok(())
 }
 
+const PROFILE_TABLES: [&str; 7] = ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"];
+
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
-    for table in ["app_shown", "app_joined", "app_bases", "app_told", "app_delivery", "tree_readers", "tree_changes"] {
+    for table in PROFILE_TABLES {
         db.execute(&format!("DELETE FROM {table} WHERE profile = ?"), [local])?;
     }
     Ok(())

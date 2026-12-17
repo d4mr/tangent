@@ -184,6 +184,11 @@ impl Worker {
                     let folders = folders.iter().map(|data| Message::read(data).ok_or(Error::Broken("invalid bookmark folder"))).collect::<Result<_, _>>()?;
                     bridge.folders(engine, profile, folders)?;
                 }
+                if kind == Type::Profiles {
+                    let present = folders.into_iter().map(String::from_utf8).collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| Error::Broken("invalid profile list"))?;
+                    bridge.profiles(engine, &present)?;
+                }
                 let batch = bridge.updates(engine, profile, kind)?;
                 // The IDs here are local. Folder creation is a normal model edit.
                 // Deliver independent updates even if no folder can be made.
