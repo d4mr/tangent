@@ -306,6 +306,8 @@ impl Bridge {
                 remember(tx, &mine.profile, mine.store.part(), &mine.local, mine.version, &mine.digest, *time)?;
                 if mine.store == Type::Bookmarks && mine.called != key.name {
                     tx.execute("INSERT OR REPLACE INTO app_renamed VALUES (?, ?)", [&mine.called, &key.name])?;
+                } else if mine.store == Type::Bookmarks {
+                    tx.execute("DELETE FROM app_renamed WHERE local = ?", [&mine.called])?;
                 }
             }
             for (profile, part) in done {
@@ -1096,7 +1098,7 @@ impl Bridge {
     /// updates, perhaps just before they arrived, all of them are given again. A change to what they brought was made after that.
     fn doubt_last_updates(&mut self, engine: &Engine, profile: &str, entities: &[Entity]) -> Result<(), Error> {
         let Some((number, hashes)) = self.last_items.get(profile) else { return Ok(()) };
-        if entities.iter().all(|e| e.version == *number) {
+        if entities.iter().all(|e| e.version >= *number) {
             // Another batch can still contain an older change, for example a link waiting for its favicon.
             return Ok(());
         }
@@ -1135,8 +1137,8 @@ impl Bridge {
         for (entity, item) in found {
             let hash = entity.hash.clone();
             let known = self.known(engine, profile, part, &hash)?;
-            // A rejoin in another profile can have given the UUID a new record since it left this one.
-            let current = known.as_ref().filter(|k| entity.version != -1 || k.digest.as_deref() != Some(GONE));
+            // A rejoin elsewhere can rename a returning UUID. An uncertain row can be its old deletion.
+            let current = known.as_ref().filter(|k| entity.version != -1 || k.digest.as_deref().is_some_and(|d| d != GONE));
             let name = if let Some(k) = current { k.name.clone() } else { self.item_name(engine, &item.id)? };
             let Some(parent) = self.parent(engine, profile, &item.parent)?.filter(|_| !waits.contains(&item.id)) else {
                 later.push(hash);
