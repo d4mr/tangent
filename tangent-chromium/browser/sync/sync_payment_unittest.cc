@@ -92,7 +92,7 @@ TEST_F(Payments, StartupKeepsExpiredCardUnusedHere) {
   old.usage_history().set_use_date(first - base::Days(800));
   ASSERT_TRUE(old.IsDeletable());
   store->service->AddCreditCard(old);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   stream.Stop();
   OpenManager();
@@ -101,7 +101,7 @@ TEST_F(Payments, StartupKeepsExpiredCardUnusedHere) {
   store->Reopen();
   OpenManager();
   EXPECT_TRUE(payments().GetCreditCardByGUID(kGuid));
-  Join();
+  ASSERT_TRUE(Join());
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
@@ -115,9 +115,10 @@ TEST_F(Payments, MetadataIsEncryptedInWebData) {
         auto transaction = db->AcquireTransaction();
         auto* table = autofill::AutofillSyncMetadataTable::FromWebDatabase(db);
         ASSERT_TRUE(table->UpdateEntityMetadata(PREFERENCES, key, metadata));
-        backend->CommitChanges();
         if (transaction) {
           ASSERT_TRUE(transaction->Commit());
+        } else {
+          backend->CommitChanges();
         }
         sql::Statement row(db->GetSQLConnection()->GetUniqueStatement(
             "SELECT value FROM autofill_sync_metadata WHERE storage_key=?"));
@@ -233,24 +234,24 @@ TEST_P(RecordedPayment, JoinFetchesTheLastPage) {
     Add(*store, guid.c_str());
     keys.insert(std::string(Kind()) + "\n" + guid);
   }
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 129u);
   for (const auto& wire : stream.trace->commits) {
     EXPECT_EQ(keys.erase(wire.specifics().preference().name()), 1u);
   }
   EXPECT_TRUE(keys.empty());
   Restart();
-  Join();
+  ASSERT_TRUE(Join());
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_P(RecordedPayment, JoinEditDeleteAndReopen) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(Has(R"({"nickname":"Travel"})"));
   Restart();
-  Join();
+  ASSERT_TRUE(Join());
   Check(*store);
   EXPECT_TRUE(stream.trace->commits.empty());
   Edit();
@@ -262,14 +263,14 @@ TEST_P(RecordedPayment, JoinEditDeleteAndReopen) {
   EXPECT_TRUE(stream.trace->commits.back().deleted());
   EXPECT_TRUE(Has(nullptr));
   Restart();
-  Join();
+  ASSERT_TRUE(Join());
   Empty();
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_P(RecordedPayment, IncomingUpdatesReachOpenManager) {
   OpenManager();
-  Join();
+  ASSERT_TRUE(Join());
   Remote();
   stream.Wait();
   Check(*store, u"Remote");
@@ -296,28 +297,28 @@ TEST_P(RecordedPayment, StopWhileLoadingAndRecordWhileDisconnected) {
   Start();
   stream.Stop();
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   stream.Stop();
   Edit();
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(Has(R"({"nickname":"Local"})"));
   stream.Stop();
   Remove();
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(stream.trace->commits.front().deleted());
   EXPECT_TRUE(Has(nullptr));
 }
 
 TEST_P(RecordedPayment, DeleteBeforeFirstSend) {
-  Join();
+  ASSERT_TRUE(Join());
   stream.Stop();
   Add(*store);
   Remove();
   Restart();
   EXPECT_TRUE(Entry().is_deleted());
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(stream.trace->commits.front().deleted());
   EXPECT_TRUE(Has(nullptr));
@@ -325,7 +326,7 @@ TEST_P(RecordedPayment, DeleteBeforeFirstSend) {
 }
 
 TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
-  Join();
+  ASSERT_TRUE(Join());
   base::RunLoop held;
   stream.trace->reached = held.QuitClosure();
   stream.trace->pause_reply = SyncChannel::Reply::kCommitted;
@@ -334,7 +335,7 @@ TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
   EXPECT_TRUE(Has());
   Restart();
   Remove();
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(stream.trace->commits.front().deleted());
   EXPECT_TRUE(Has(nullptr));
@@ -343,23 +344,23 @@ TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
 
 TEST_P(RecordedPayment, LossOfWebDataRestoresPayment) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_TRUE(Has());
   stream.Stop();
   store->Reopen(true);
   Empty();
-  Join();
+  ASSERT_TRUE(Join());
   Check(*store);
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_P(RecordedPayment, LossOfSyncFileRejoins) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   sync_test_flush(account.get());
   stream.Stop();
   sync_test_restart(account.get(), true);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_EQ(stream.trace->commits.front().version(), -1);
   Check(*store);
@@ -368,7 +369,7 @@ TEST_P(RecordedPayment, LossOfSyncFileRejoins) {
 
 TEST_P(RecordedPayment, FailureReoffersSameChangeBeforeGiving) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto prior = Entry();
   int given = stream.trace->updates;
   stream.trace->commits.clear();
@@ -390,7 +391,7 @@ TEST_P(RecordedPayment, FailureReoffersSameChangeBeforeGiving) {
 
 TEST_P(RecordedPayment, LateConfirmationAfterStop) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto prior = Marker();
   base::RunLoop held;
   stream.trace->reached = held.QuitClosure();
@@ -409,12 +410,13 @@ TEST_P(RecordedPayment, LateConfirmationAfterStop) {
 
 TEST_P(RecordedPayment, FailedProcessorLeavesOtherProfileRunning) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   WebStore other(tasks, Path("Other Web Data"));
   Add(other);
   Stream second(tasks);
   second.Start(other, account.get(), type, kSecond);
   second.Wait();
+  ASSERT_TRUE(second.trace);
   ASSERT_TRUE(Has("{}", true));
   second.controller->ReportBridgeErrorForTest();
   second.Wait(Result::kFailed);
@@ -427,7 +429,7 @@ TEST_P(RecordedPayment, FailedProcessorLeavesOtherProfileRunning) {
 
 TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
@@ -436,6 +438,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   Stream second(tasks);
   second.Start(other, peer.get(), type);
   second.Wait();
+  ASSERT_TRUE(second.trace);
   sync_test_flush(peer.get());
   ASSERT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid, "{}"));
   Check(other, u"Travel", kOther);
@@ -444,6 +447,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   sync_test_restart(peer.get(), false);
   second.Start(other, peer.get(), type);
   second.Wait();
+  ASSERT_TRUE(second.trace);
   Check(other, u"Travel", kOther);
   EXPECT_TRUE(second.trace->commits.empty());
   Edit();
@@ -452,6 +456,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   sync_test_flush(peer.get());
   second.trace->Signal();
   second.Wait();
+  ASSERT_TRUE(second.trace);
   Check(other, u"Local", kOther);
   EXPECT_TRUE(sync_test_record(peer.get(), false, Kind(), kGuid,
                                R"({"nickname":"Local"})"));
@@ -459,7 +464,7 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
 
 TEST_P(RecordedPayment, UseStaysLocal) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto before = Entry();
   OpenManager();
   if (IsCard()) {
@@ -477,7 +482,7 @@ TEST_P(RecordedPayment, UseStaysLocal) {
   tasks.RunUntilIdle();
   CloseManager();
   Restart();
-  Join();
+  ASSERT_TRUE(Join());
   auto rows = Read();
   ASSERT_EQ(rows->cards.size() + rows->ibans.size(), 1u);
   // UpdateLocalIban skips an equal IBAN. Iban::Compare ignores usage,
@@ -492,7 +497,7 @@ TEST_P(RecordedPayment, UseStaysLocal) {
 TEST_P(RecordedPayment, RemoteDeletionBeforeOrAfterRestart) {
   for (bool before : {true, false}) {
     Add(*store);
-    Join();
+    ASSERT_TRUE(Join());
     base::RunLoop held;
     if (before) {
       stream.trace->pause_reply = SyncChannel::Reply::kUpdates;
@@ -507,7 +512,7 @@ TEST_P(RecordedPayment, RemoteDeletionBeforeOrAfterRestart) {
       Empty();
     }
     Restart();
-    Join();
+    ASSERT_TRUE(Join());
     Empty();
     EXPECT_TRUE(stream.trace->commits.empty());
     EXPECT_TRUE(Has(nullptr));
@@ -517,24 +522,24 @@ TEST_P(RecordedPayment, RemoteDeletionBeforeOrAfterRestart) {
 
 TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   stream.Stop();
   store->Backup(Path("backup"), false);
-  Join();
+  ASSERT_TRUE(Join());
   Edit();
   stream.Wait();
   ASSERT_TRUE(Has(R"({"nickname":"Local"})"));
   stream.Stop();
   store->Backup(Path("backup"), true);
   Check(*store);
-  Join();
+  ASSERT_TRUE(Join());
   Check(*store, u"Local");
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
 TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_TRUE(Has());
   stream.Stop();
   store->service->GetAutofillBackend(
@@ -551,7 +556,7 @@ TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
   store->Reopen();
   Empty();
   EXPECT_TRUE(Marker().empty());
-  Join();
+  ASSERT_TRUE(Join());
   Check(*store);
   EXPECT_TRUE(Has());
   EXPECT_TRUE(stream.trace->commits.empty());
@@ -559,7 +564,7 @@ TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
 
 TEST_P(RecordedPayment, MetadataFailureRollsBackLocalEdit) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto prior = Entry().SerializeAsString();
   store->service->GetAutofillBackend(
       base::BindLambdaForTesting([](AutofillWebDataBackend* backend) {
@@ -573,14 +578,14 @@ TEST_P(RecordedPayment, MetadataFailureRollsBackLocalEdit) {
   Restart();
   Check(*store);
   EXPECT_EQ(Entry().SerializeAsString(), prior);
-  Join();
+  ASSERT_TRUE(Join());
   EXPECT_TRUE(stream.trace->commits.empty());
   EXPECT_TRUE(Has(R"({"nickname":"Travel"})"));
 }
 
 TEST_P(RecordedPayment, MarkerFailureRollsBackRemoteEdit) {
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto prior = Entry().SerializeAsString();
   auto marker = Marker();
   base::RunLoop held;
@@ -603,7 +608,7 @@ TEST_P(RecordedPayment, MarkerFailureRollsBackRemoteEdit) {
   Check(*store);
   EXPECT_EQ(Marker(), marker);
   EXPECT_EQ(Entry().SerializeAsString(), prior);
-  Join();
+  ASSERT_TRUE(Join());
   Check(*store, u"Remote");
   EXPECT_TRUE(stream.trace->commits.empty());
 }
@@ -620,8 +625,10 @@ class PaymentCut : public PaymentCase,
     method = kind;
     Add(*store);
     Start();
+    ASSERT_TRUE(stream.trace);
     if (edit) {
       stream.Wait();
+      ASSERT_TRUE(stream.trace);
     }
     base::RunLoop held;
     stream.trace->reached = held.QuitClosure();
@@ -636,7 +643,7 @@ class PaymentCut : public PaymentCase,
       ASSERT_TRUE(stream.trace->paused);
     }
     Restart();
-    Join();
+    ASSERT_TRUE(Join());
     Check(*store, edit ? u"Local" : u"Travel");
     EXPECT_TRUE(
         Has(edit ? R"({"nickname":"Local"})" : R"({"nickname":"Travel"})"));
@@ -673,7 +680,7 @@ TEST_P(PaymentRace, PreservePendingBase) {
   auto [kind, remove] = GetParam();
   method = kind;
   Add(*store);
-  Join();
+  ASSERT_TRUE(Join());
   auto prior = Entry();
   auto marker = Marker();
   base::RunLoop held;
@@ -698,7 +705,7 @@ TEST_P(PaymentRace, PreservePendingBase) {
   } else {
     Check(*store, u"Local");
   }
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_FALSE(stream.trace->commits.empty());
   EXPECT_EQ(stream.trace->commits.front().version(), prior.server_version());
   EXPECT_EQ(stream.trace->commits.front().deleted(), remove);
@@ -737,7 +744,7 @@ TEST_F(Payments, CvcNeverTravelsAndEditingNumberMatchesSettings) {
   auto card = Card();
   card.set_cvc(u"937");
   store->service->AddCreditCard(card);
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   const auto& pref = stream.trace->commits.front().specifics().preference();
   auto fields = base::JSONReader::ReadDict(pref.value(), base::JSON_PARSE_RFC);
@@ -776,7 +783,7 @@ TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
   other.SetNumber(u"4242424242424242");
   store->service->AddCreditCard(other);
   store->service->AddLocalIban(Bank(kBankGuid));
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 3u);
   stream.Stop();
   // Give the older card an earlier date without changing any synced field.
@@ -789,7 +796,7 @@ TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
         ASSERT_TRUE(older.Run());
       }));
   OpenManager();
-  Join();
+  ASSERT_TRUE(Join());
   payments().RemoveLocalDataModifiedBetween(first, base::Time::Max());
   stream.Wait();
   ASSERT_EQ(stream.trace->commits.size(), 1u);
@@ -820,11 +827,11 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   auto connect = [&] {
     forms.Start(*store, account.get(), AUTOFILL);
     addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
-    Join();
+    ASSERT_TRUE(Join());
     forms.Wait();
     addresses.Wait();
   };
-  connect();
+  ASSERT_NO_FATAL_FAILURE(connect());
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   ASSERT_EQ(forms.trace->commits.size(), 1u);
   ASSERT_EQ(addresses.trace->commits.size(), 1u);
@@ -835,7 +842,7 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   auto rows = Read();
   ASSERT_TRUE(rows->forms.empty() && rows->addresses.empty() &&
               rows->cards.empty() && rows->ibans.empty());
-  connect();
+  ASSERT_NO_FATAL_FAILURE(connect());
   rows = Read();
   ASSERT_EQ(rows->forms.size(), 1u);
   EXPECT_EQ(rows->forms.front().key().value(), u"München #7");
@@ -865,7 +872,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   bank.usage_history().set_use_count(7);
   bank.usage_history().set_use_date(first);
   store->service->AddLocalIban(bank);
-  Join();
+  ASSERT_TRUE(Join());
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
@@ -876,6 +883,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   Stream second(tasks), peer_addresses(tasks);
   second.Start(other, peer.get(), type);
   second.Wait();
+  ASSERT_TRUE(second.trace);
   auto rows = other.Read(type);
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_TRUE(rows->cards.front()->billing_address_id().empty());
@@ -886,6 +894,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   peer_addresses.Wait();
   second.trace->Signal();
   second.Wait();
+  ASSERT_TRUE(second.trace);
   rows = other.Read(type);
   ASSERT_EQ(rows->cards.size(), 1u);
   ASSERT_EQ(rows->ibans.size(), 1u);
@@ -914,8 +923,10 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   other.service->UpdateCreditCard(received);
   other.service->UpdateLocalIban(iban);
   second.Wait();
+  ASSERT_TRUE(second.trace);
   second.trace->Signal();
   second.Wait();
+  ASSERT_TRUE(second.trace);
   sync_test_flush(peer.get());
   sync_test_flush(account.get());
   stream.trace->Signal();
@@ -941,7 +952,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
 
 TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   store->service->AddCreditCard(Card());
-  Join();
+  ASSERT_TRUE(Join());
   stream.Stop();
   auto marker = Marker();
   auto metadata = Entry().SerializeAsString();
@@ -977,7 +988,7 @@ TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
   EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
                                R"({"number":"4111111111111111"})"));
   replace(true);
-  Join();
+  ASSERT_TRUE(Join());
   rows = Read();
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->number(), Card().number());
@@ -986,7 +997,7 @@ TEST_F(Payments, UnreadableNumberStopsSyncUntilNextOpen) {
 
 TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
   store->service->AddCreditCard(Card());
-  Join();
+  ASSERT_TRUE(Join());
   // SetNickname trims spaces. Applying only part of the update would
   // silently discard both the original card and the precise account value.
   sync_test_change(account.get(), "card", kGuid,
@@ -1013,7 +1024,7 @@ TEST_F(Payments, RefusedEditSurvivesUseUntilAnExplicitEdit) {
     payments().RecordUseOfCard(*card);
     CloseManager();
     Restart();
-    Join();
+    ASSERT_TRUE(Join());
     EXPECT_TRUE(stream.trace->commits.empty());
     EXPECT_TRUE(sync_test_record(
         account.get(), false, "card", kGuid,
@@ -1035,7 +1046,7 @@ TEST_F(Payments, RefusedValueRetriedWithItsOriginalGuid) {
   // Chromium's remove-by-GUID cannot distinguish a card and IBAN that
   // collide. Free the ID while stopped so only startup can retry it.
   store->service->AddCreditCard(Card());
-  Join();
+  ASSERT_TRUE(Join());
   sync_test_change(account.get(), "iban", kGuid,
                    R"({"iban":"DE89370400440532013000","nickname":"Work"})");
   stream.Wait();
@@ -1060,13 +1071,13 @@ TEST_F(Payments, RefusedValueRetriedWithItsOriginalGuid) {
   EXPECT_FALSE(rows->metadata.GetAllMetadata()
                    .at(key)
                    ->has_possibly_trimmed_base_specifics());
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 1u);
   EXPECT_TRUE(stream.trace->commits.front().deleted());
 }
 
 TEST_F(Payments, WalletChangesNeverCommit) {
-  Join();
+  ASSERT_TRUE(Join());
   CreditCard wallet(CreditCard::RecordType::kMaskedServerCard, "wallet-id");
   wallet.SetNumber(u"1111");
   wallet.SetNetworkForMaskedCard("visaCC");
@@ -1092,7 +1103,7 @@ TEST_F(Payments, WalletChangesNeverCommit) {
 TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
   store->service->AddCreditCard(Card());
   store->service->AddLocalIban(Bank(kBankGuid));
-  Join();
+  ASSERT_TRUE(Join());
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   std::vector<std::string> needles;
   auto include = [&](std::string bytes) {

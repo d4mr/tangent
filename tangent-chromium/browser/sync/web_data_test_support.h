@@ -141,9 +141,10 @@ class WebDataTest : public testing::Test {
     return dir.GetPath().AppendASCII(leaf);
   }
   void Start() { stream.Start(*store, account.get(), type); }
-  void Join() {
+  bool Join() {
     Start();
     stream.Wait();
+    return stream.trace != nullptr;
   }
   void Restart() {
     stream.Stop();
