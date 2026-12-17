@@ -150,7 +150,14 @@ def collect(rows, changed, *, require_menu=False):
             if kind == "call" and name == GATEWAY + "Classify":
                 classified.add(method)
 
-        if kind in ("call", "reference") and (owned or added):
+        # These two calls are now stock lines in Chromium 160. Keep checking
+        # the extension controller boundary even when a patch moves around it.
+        controller_read = (
+            (caller == "extensions::TabsCaptureVisibleTabFunction::GetWebContentsForID"
+             and name == "extensions::WindowController::GetActiveTab") or
+            (caller == "extensions::ChromeExtensionFunctionDetails::GetCurrentWindowController"
+             and name == "extensions::WindowController::GetBrowserWindowInterface"))
+        if kind in ("call", "reference") and (owned or added or controller_read):
             # The Mojo bindings exist in production, but invoking the recorder
             # requires EnableVizTestApis and terminates an ordinary browser.
             if name in {"viz::mojom::FrameSinkManager::CreateMetricsRecorderForTest",
@@ -232,6 +239,8 @@ def collect(rows, changed, *, require_menu=False):
         if path.endswith("/extension_api_adapter.cc") and caller.endswith("::ResolveRequestEventIds"):
             if kind == "call" and symbol in ("LookupIndexedIds", "TabForContents", "IdForTab"):
                 record("hooks")
+        if controller_read and kind == "call" and symbol == "GetActiveTab":
+            record("hooks")
         if added and not owned:
             if kind == "indirect" and symbol in ("tangent_hook", "g_event_id_resolver"):
                 record("hooks")
@@ -249,7 +258,7 @@ def collect(rows, changed, *, require_menu=False):
                         "CreateJavaScriptDialog", "HandleQuitConfirmation"
                     } or "Windowless" in name or "Extension" in name):
                 record("hooks")
-            if (kind == "enum" and name.startswith("WindowOpenDisposition::")) or (
+            if (kind == "enum" and name.startswith(("WindowOpenDisposition::", "ui::mojom::WindowOpenDisposition::"))) or (
                     kind == "call" and name in {"extensions::ExtensionTabUtil::GetWindowId", "Navigate"}):
                 record("hooks")
             if kind == "call" and symbol == "make_unique" and "TangentTabListGateway" in detail:

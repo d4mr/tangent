@@ -492,6 +492,34 @@ class CompilerTest(unittest.TestCase):
             "Inspect -> ProfileBrowserCollection::ForEach",
         })
 
+    def test_chromium_160_extension_boundaries(self):
+        path = "chrome/browser/extensions/api/tabs/tabs_api.cc"
+        rows = self.compile(path, """
+            namespace ui::mojom {
+            enum class WindowOpenDisposition { kNewPopup };
+            }
+            namespace extensions {
+            struct WindowController {
+              void GetActiveTab();
+              void GetBrowserWindowInterface();
+            };
+            struct TabsCaptureVisibleTabFunction {
+              void GetWebContentsForID(WindowController& w) { w.GetActiveTab(); }
+            };
+            struct ChromeExtensionFunctionDetails {
+              void GetCurrentWindowController(WindowController& w) {
+                w.GetBrowserWindowInterface();
+              }
+            };
+            }
+            auto Open() { return ui::mojom::WindowOpenDisposition::kNewPopup; }
+        """)
+        edges = contracts.collect(rows, {})[0]
+        self.assertEqual(len(edges["physical"]), 2)
+        self.assertEqual(len(edges["hooks"]), 1)
+        edges = contracts.collect(rows, {path: set(range(1, 30))})[0]
+        self.assertIn("Open -> ui::mojom::WindowOpenDisposition::kNewPopup", edges["hooks"])
+
     def test_hidden_host_birth_hider_requires_was_hidden(self):
         source = """
             namespace content {
