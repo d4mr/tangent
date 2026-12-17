@@ -983,6 +983,33 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
     }
 }
 
+/// The browser can have different GUIDs for the same addresses after matching
+/// duplicates. With a fresh sync database the old local value of HIGH is about
+/// to change. It must not cause Chromium to discard LOW as a duplicate.
+#[test]
+fn an_address_replaced_during_rejoin_cannot_hide_another_address() {
+    const LOW: &str = "10000000-0000-4000-8000-000000000000";
+    const HIGH: &str = "f0000000-0000-4000-8000-000000000000";
+    let mut s = Store::new(Type::Addresses);
+    for (id, name) in [(LOW, "work"), (HIGH, "home")] {
+        s.key = Key::new("address", &s.shared, id);
+        s.arrive(START + 1, Some(json!({"name":name})));
+    }
+    s.part().number = None;
+    for (id, name) in [(ADDRESS, "home"), (HIGH, "work")] {
+        let data = types::write(Type::Addresses, id, &json!({"name":name})).unwrap();
+        s.part().put(Type::Addresses.hash(id), data);
+    }
+    s.join(START + 2);
+    s.commit(START + 3);
+    let here: BTreeSet<_> = s.part().live().map(|(_, m)| field(m, 21)).collect();
+    assert_eq!(here, BTreeSet::from(["home".to_string(), "work".to_string()]));
+    for (id, name) in [(LOW, "work"), (HIGH, "home")] {
+        let key = Key::new("address", &s.shared, id);
+        assert_eq!(s.engine.get(&key).unwrap().unwrap().value.unwrap()["name"], name);
+    }
+}
+
 /// Another device replaced an address with an equal one under a lower ID. Chromium would drop the new one in favour of the one that goes.
 #[test]
 fn an_equal_address_takes_the_place_of_one_that_goes() {
