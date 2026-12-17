@@ -172,6 +172,40 @@ fn there_is_always_a_profile_and_a_space() {
     assert_eq!(left, ["Home", "Office"], "each browser puts its last one again, as a new one");
 }
 
+/// The browser ended before it had stored that its profile is the account's, and then the person deleted that profile. Nothing tells that they
+/// didn't mean a new one, so the one that takes its place is the account's again, and gets everything that the other one had already. A store can
+/// start before anyone knows that.
+#[test]
+fn a_profile_gets_what_another_one_here_had() {
+    let stores = [Type::Passwords, Type::Forms, Type::Addresses, Type::ExtensionData, Type::Preferences, Type::Visits, Type::SearchEngines];
+    for early in [false, true] {
+        let mut two = Two::apart();
+        let before = two.browsers[1].stored.clone();
+        two.settle();
+        for action in [8, 9, 10, 11, 12, 15, 16] {
+            two.net.0.borrow_mut().now += 1000;
+            let now = two.now();
+            let (of, mut n) = (two.browsers[0].names()[0].0.clone(), now as u64);
+            for dice in 0..6 {
+                two.browsers[0].edit_in(of.clone(), Some(action), &mut Dice(dice), &mut n, now);
+            }
+        }
+        let view = two.settle();
+        let here = &two.browsers[1].profiles[&two.browsers[1].names()[0].0];
+        assert!(stores.iter().all(|t| here.parts[t].live().next().is_some()));
+
+        two.browsers[1].stored = before;
+        two.browsers[1].crash();
+        let old = two.browsers[1].names()[0].0.clone();
+        two.act(1, |b| b.drop_profile(&old));
+        let new = two.browsers[1].names()[0].0.clone();
+        if early {
+            stores.iter().for_each(|t| two.round_of(1, &new, *t));
+        }
+        assert_eq!(difference(&view, &two.settle(), String::new()), None, "{early}");
+    }
+}
+
 /// Each store has a connection of its own, and any can be first.
 #[test]
 fn a_space_comes_after_its_profile() {

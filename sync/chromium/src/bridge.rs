@@ -8,6 +8,7 @@
 //! - Everywhere else the browser confirms what it has stored with [`Bridge::taken`].
 //! - Both can repeat what they said before, and that changes nothing.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -132,7 +133,7 @@ pub struct Bridge {
     last_items: HashMap<String, (i64, Vec<String>)>,
     /// What each entry of the last [`Bridge::updates`] replaced, for [`Bridge::refused`].
     replaced: HashMap<(String, Type), HashMap<String, Option<Known>>>,
-    /// What the account called each type's profile when it was started.
+    /// What the account calls the profile that each type belongs to, since the type was started or since there's a name.
     homes: HashMap<(String, Type), String>,
 }
 
@@ -282,6 +283,7 @@ impl Bridge {
                 }
                 done.push((of.clone(), t.part().to_string()));
                 let Some(shared) = self.shared(engine, "profile", of)? else { return Err(Error::Broken("join the profiles first")) };
+                arrive_in(&mut self.homes, engine, of, *t, &shared)?;
                 let part = t.part().to_string();
                 if *t == Type::Bookmarks {
                     let found: Vec<_> = entities.iter().filter_map(|(hash, (m, _))| Some((hash, items::read(m)?))).collect();
@@ -379,9 +381,11 @@ impl Bridge {
         if t.of_all() {
             engine.db().execute("INSERT OR IGNORE INTO app_started VALUES (?)", [part])?;
         }
-        if let Some(shared) = self.shared(engine, "profile", profile)? {
-            self.homes.insert(place.clone(), shared);
-        }
+        let shared = self.shared(engine, "profile", profile)?;
+        match &shared {
+            Some(shared) => self.homes.insert(place.clone(), shared.clone()),
+            None => self.homes.remove(&place),
+        };
         let told = self.told(engine, profile, part)?;
         if stored > told {
             engine.read_everything()?; // what this database knows of the account is just as old
@@ -391,10 +395,9 @@ impl Bridge {
         let joined = self.join_number(engine, profile, part)?;
         let complete = !self.lacks_records(engine, profile, t)?;
         let Some(stored) = stored.filter(|n| complete && Some(*n) <= told && joined.is_some_and(|j| j <= *n)) else {
-            if let Some(shared) = self.shared(engine, "profile", profile)? {
-                for kind in t.kinds() {
-                    engine.arrive_again(kind, &shared)?;
-                }
+            self.homes.remove(&place);
+            if let Some(shared) = shared {
+                arrive_in(&mut self.homes, engine, profile, t, &shared)?;
                 // A folder stays if something is in it by now.
                 let (of, items) = if t == Type::Bookmarks { ("", engine.list(part, "")?) } else { (shared.as_str(), Vec::new()) };
                 let used: HashSet<&str> = items.iter().filter_map(|c| c.value.as_ref()?["parent"].as_str()?.strip_prefix("item:")).collect();
@@ -522,6 +525,7 @@ impl Bridge {
         let Some(shared) = self.shared(engine, "profile", profile)? else {
             return Ok(Committed { number, later: entities.into_iter().map(|e| e.hash).collect() });
         };
+        arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let mut waits = Vec::new();
         for entity in entities.iter().filter(|e| t == Type::Spaces && !e.deleted) {
             if !self.knows_profile(engine, &entity.contents)? {
@@ -870,6 +874,7 @@ impl Bridge {
         }
         let joined = self.join_number(engine, profile, part)?;
         let Some(shared) = self.shared(engine, "profile", profile)?.filter(|_| joined.is_some()) else { return Ok(Updates::default()) };
+        arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let place = (profile.to_string(), t);
         if let Some((number, named)) = self.resumed.remove(&place) {
             self.forget_bases(engine, profile, t, number, &named)?;
@@ -1060,17 +1065,18 @@ impl Bridge {
 
     /// All visits that Chromium has stored since it stored a number for this type, of at least the last 90 days and also those from other devices.
     /// Fails with `Broken` as long as the account wasn't read, because it can have deleted some of them.
-    pub fn add_visits(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64) -> Result<(), Error> {
+    pub fn add_visits(&mut self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64) -> Result<(), Error> {
         self.add_visit_page(engine, profile, visits, now, true)
     }
 
     // An interrupted listing must be requested again, including after a restart.
-    pub(crate) fn add_visit_page(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64, last: bool) -> Result<(), Error> {
+    pub(crate) fn add_visit_page(&mut self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64, last: bool) -> Result<(), Error> {
         let Some(shared) = self.shared(engine, "profile", profile)? else { return Ok(()) };
         if engine.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
         let t = Type::Visits;
+        arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let recent = visits.into_iter().filter(|m| m.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000));
         let entities = recent.map(|contents| Entity { hash: t.hash(&types::tag(t, "", &contents)), contents, ..Entity::default() }).collect();
         for entity in self.without_deleted(engine, &shared, entities)? {
@@ -1698,11 +1704,11 @@ impl Bridge {
         value["profile"].as_str().map_or(Ok(true), |p| Ok(self.shared(engine, "profile", p)?.is_some()))
     }
 
-    /// Whether the profile is another one in the account than when this type was started. The only profile goes on as a new one if another device
-    /// deletes it, and one can be joined again. Then what's in it is all new to the account, and the type has to be started again.
-    pub fn moved(&mut self, engine: &Engine, profile: &str, t: Type) -> Result<bool, Error> {
-        let Some(now) = self.shared(engine, "profile", profile)? else { return Ok(false) };
-        Ok(*self.homes.entry((profile.into(), t)).or_insert_with(|| now.clone()) != now)
+    /// Whether the profile is another one in the account than it was for this type. The only profile goes on as a new one if another device deletes
+    /// it, and one can be joined again. Then what's in it is all new to the account, and the type has to be started again.
+    pub fn moved(&self, engine: &Engine, profile: &str, t: Type) -> Result<bool, Error> {
+        let now = self.shared(engine, "profile", profile)?;
+        Ok(now.is_some() && self.homes.get(&(profile.into(), t)).is_some_and(|home| Some(home) != now.as_ref()))
     }
 
     /// The browser has carried out that another device deleted this profile, so nothing about what was in it has to stay here.
@@ -1799,6 +1805,18 @@ impl Bridge {
         let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND (digest IS NULL OR NOT ?)"))?;
         Ok(find.query_map(params![profile, part, only_again], known)?.collect::<Result<_, _>>()?)
     }
+}
+
+/// A type belongs to this profile of the account from now on. Another profile here may have been that one before, and what it had already is new to
+/// this one.
+fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, profile: &str, t: Type, shared: &str) -> Result<(), Error> {
+    if let Entry::Vacant(home) = homes.entry((profile.into(), t)) {
+        for kind in t.kinds() {
+            engine.arrive_again(kind, shared)?;
+        }
+        home.insert(shared.into());
+    }
+    Ok(())
 }
 
 fn forget_profile(db: &Connection, local: &str) -> Result<(), Error> {
