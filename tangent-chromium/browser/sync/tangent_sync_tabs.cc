@@ -125,6 +125,30 @@ TEST_F(TangentSyncTabs, OnlyAJoinedSpaceReachesTheAccount) {
   }
 }
 
+TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
+  TabReporter reporter(strip, "study", Capture());
+  for (int i = 0; i < 100; ++i) {
+    auto* page = Add("https://read.test/");
+    auto& icon = page->GetController().GetLastCommittedEntry()->GetFavicon();
+    icon.valid = true;
+    icon.image = gfx::test::CreateImage(32, 32);
+  }
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  const auto start = base::TimeTicks::Now();
+  for (int i = 0; i < 10; ++i) {
+    reporter.Changed();
+    tasks.RunUntilIdle();
+  }
+  RecordProperty("microseconds_per_report",
+                 (base::TimeTicks::Now() - start).InMicroseconds() / 10);
+  ASSERT_EQ(reports.size(), 11u);
+  const auto* pages = reports.back().FindList("tabs");
+  ASSERT_EQ(pages->size(), 100u);
+  for (const auto& row : *pages)
+    EXPECT_TRUE(row.GetDict().FindString("favicon"));
+}
+
 TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   auto* page = Add("https://left.test/");
   Add("https://right.test/");

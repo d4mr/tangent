@@ -72,6 +72,8 @@
 #include "extensions/common/extension_urls.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/payment_recorder.h"
@@ -2909,6 +2911,95 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_ServiceReplacement) {
     EXPECT_TRUE(extensions::ExtensionRegistry::Get(home_)->GetInstalledExtension(
         kExtension));
   }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_CookieEvents) {
+  if (a()) {
+    SetCookie(home_, "news.test", "member");
+    SetCookie(home_, "other.test", "first");
+  }
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  ASSERT_TRUE(Until([&] {
+    return Cookie(home_, "news.test") == "member" &&
+           Cookie(home_, "other.test") == "first";
+  }));
+  Meet("shared both sites");
+  if (!a()) {
+    ClearSite(home_, "news.test");
+    SetCookie(home_, "news.test", "visitor");
+    SetCookie(home_, "other.test", "second");
+  }
+  ASSERT_TRUE(Until([&] { return Cookie(home_, "other.test") == "second"; }));
+  Meet("renewal arrived");
+  EXPECT_EQ(Cookie(home_, "news.test"), a() ? "member" : "visitor");
+
+  if (a())
+    SignInToSite("first");
+  ASSERT_TRUE(Until([&] { return Cookie(home_, "a.test") == "first"; }));
+  Meet("signed in");
+  if (a())
+    Visit("/out");
+  ASSERT_TRUE(Until([&] { return Cookie(home_, "a.test").empty(); }));
+  Meet("signed out");
+  if (a())
+    SignInToSite("second");
+  ASSERT_TRUE(Until([&] { return Cookie(home_, "a.test") == "second"; }));
+  Meet("signed in again");
+  if (!a()) {
+    Visit("/out");
+    Open();
+    const auto notice = "In " + ProfileTitle(profile_key_) +
+        ", a.test isn't shared any more because it kept signing you out.";
+    EXPECT_TRUE(Until([&] { return SheetText().contains(notice); }, 10))
+        << SheetText();
+    Close();
+  }
+  Meet("refused here");
+  EXPECT_EQ(Cookie(home_, "a.test"), a() ? "second" : "");
+  EXPECT_EQ(Cookie(home_, "news.test"), a() ? "member" : "visitor");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  if (a()) {
+    Browser* host = AddBoundSpace(kSchool);
+    ASSERT_TRUE(host);
+    auto* strip = host->tab_strip_model();
+    for (const auto* path : {"/home", "/login"}) {
+      AddTab(host, true);
+      ASSERT_TRUE(content::NavigateToURL(
+          strip->GetActiveWebContents(),
+          embedded_https_test_server().GetURL("a.test", path)));
+    }
+    ASSERT_EQ(strip->count(), 2);
+    ASSERT_TRUE(TangentTabId::SetCustomTitle(strip->GetWebContentsAt(0),
+                                             "Read together"));
+    strip->AddToNewSplit({0},
+                         split_tabs::SplitTabVisualData(
+                             split_tabs::SplitTabLayout::kStacked, 0.375),
+                         split_tabs::SplitTabCreatedSource::kToolbarButton);
+    ASSERT_TRUE(strip->GetSplitForTab(0));
+  }
+  Meet("split ready");
+  if (!a()) {
+    std::string first;
+    EXPECT_TRUE(Until([&] {
+      NSArray* devices = ListDevices();
+      Close();
+      for (NSDictionary* device in devices) {
+        NSArray* rows = device[@"tabs"];
+        for (NSUInteger i = 1; i < rows.count; ++i) {
+          if ([rows[i - 1][@"url"] hasSuffix:@"/home"] &&
+              [rows[i][@"url"] hasSuffix:@"/login"]) {
+            first = base::SysNSStringToUTF8(rows[i - 1][@"title"]);
+            return first == "Read together";
+          }
+        }
+      }
+      return false;
+    }, 20)) << first;
+  }
+  Meet("read split");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
