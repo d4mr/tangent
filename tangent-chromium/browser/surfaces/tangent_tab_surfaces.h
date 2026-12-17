@@ -74,6 +74,8 @@ class TangentTabSurfaces
   // Live surfaces in registration order. Null contents or no surfaces: empty.
   static std::vector<Surface> SurfacesOf(content::WebContents* contents);
 
+  static void Projected(content::WebContents* contents, SurfaceId id);
+
   // Routes a user action to the surface's adapter. Returns false for an id
   // this tab does not own (stale, foreign or forged — hostile input, never a
   // crash) or an action the adapter's kind rejects. The adapter may destroy

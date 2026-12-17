@@ -419,6 +419,11 @@ pub struct ContentChip {
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
+    FedCm {
+        title: String,
+        message: String,
+        actions: Vec<String>,
+    },
     DeviceChooser(DeviceChooser),
     HttpAuth(HttpAuth),
     DownloadWarning(DownloadWarning),

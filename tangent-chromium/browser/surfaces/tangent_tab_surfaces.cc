@@ -119,6 +119,18 @@ std::vector<Surface> TangentTabSurfaces::SurfacesOf(
 }
 
 // static
+void TangentTabSurfaces::Projected(content::WebContents* contents, SurfaceId id) {
+  auto* self = contents ? FromWebContents(contents) : nullptr;
+  if (!self) {
+    return;
+  }
+  auto it = self->entries_.find(id);
+  if (it != self->entries_.end()) {
+    it->second.client->OnProjected();
+  }
+}
+
+// static
 bool TangentTabSurfaces::Dispatch(content::WebContents* contents,
                                   SurfaceId id,
                                   const SurfaceAnswer& answer) {

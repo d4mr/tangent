@@ -401,6 +401,9 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_SAD_TAB 9u
 #define TANGENT_SURFACE_KIND_CONTENT_CHIP 10u
 
+/* FedCM uses title, origin (message) and keyed action labels (kind 0). */
+#define TANGENT_SURFACE_KIND_FEDCM 11u
+
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL 1u

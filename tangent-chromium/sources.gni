@@ -75,6 +75,8 @@ tangent_ui_sources = [
   "//tangent/browser/surfaces/tangent_extension_popup.mm",
   "//tangent/browser/surfaces/tangent_external_protocol.cc",
   "//tangent/browser/surfaces/tangent_external_protocol.h",
+  "//tangent/browser/surfaces/tangent_fedcm.cc",
+  "//tangent/browser/surfaces/tangent_fedcm.h",
   "//tangent/browser/surfaces/tangent_find_bar.cc",
   "//tangent/browser/surfaces/tangent_find_bar.h",
   "//tangent/browser/surfaces/tangent_hung_renderer.cc",

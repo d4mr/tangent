@@ -49,6 +49,8 @@
 #import <AppKit/AppKit.h>
 
 #include "base/command_line.h"
+#include "chrome/browser/ui/webid/identity_dialog_controller.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -2041,6 +2043,67 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
     static_cast<views::WidgetDelegate*>(view)->GetAccessiblePanes(&panes);
     EXPECT_TRUE(std::ranges::find(panes, strip) == panes.end())
         << "an empty strip is no keyboard stop";
+  }
+
+  // Host A stays active while the same native window presents B. Exercise
+  // both the real FedCM factory and an unrelated stock tab-modal widget.
+  {
+    bool projected = false;
+    SetSurfacesPushCallbackForTesting(base::BindLambdaForTesting(
+        [&](uintptr_t handle, const std::vector<GpuiSurfaceInfo>& rows) {
+          if (handle == view->gpui_handle()) {
+            projected = std::ranges::any_of(rows, [](const auto& row) {
+              return row.kind == GpuiSurfaceKind::kFedCm;
+            });
+          }
+        }));
+    base::ScopedClosureRunner clear_hook(base::BindOnce(
+        [] { SetSurfacesPushCallbackForTesting({}); }));
+    IdentityDialogController controller(page);
+    ASSERT_TRUE(controller.ShowLoadingDialog(
+        content::RelyingPartyData(u"rp.test", u""), "idp.test",
+        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+        base::DoNothing()));
+    ASSERT_TRUE(base::test::RunUntil([&] { return projected; }));
+    auto dialog = show_tab_modal();
+    ASSERT_TRUE(dialog && dialog->IsVisible());
+
+    const auto other_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    base::test::TestFuture<workspace::Status> made;
+    service->CreateDetachedSpace(other_space, profile_key, "Other",
+                                 "phosphor:planet", made.GetCallback());
+    ASSERT_EQ(made.Get(), workspace::Status::kOk);
+    base::test::TestFuture<std::optional<workspace::TabTarget>> other;
+    service->OpenTabInSpace(other_space, GURL("data:text/html,other"),
+                            other.GetCallback());
+    ASSERT_TRUE(other.Get());
+    base::test::TestFuture<workspace::SelectionOutcome> switched;
+    service->SelectSpace(view->viewport_id(), other_space, switched.GetCallback());
+    ASSERT_EQ(switched.Get(), workspace::SelectionOutcome::kCommitted);
+    base::test::TestFuture<workspace::TabSelectionOutcome> chosen;
+    service->SelectTab(view->viewport_id(), *other.Get(), chosen.GetCallback());
+    ASSERT_EQ(chosen.Get(), workspace::TabSelectionOutcome::kSelected);
+    auto* sibling = service->Resolve(*other.Get()).contents.get();
+    ASSERT_TRUE(sibling && sibling != page);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return transplant->StockAnchorFor(sibling) != nullptr; }));
+    EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+    EXPECT_FALSE(projected);
+    EXPECT_FALSE(dialog->IsVisible());
+    EXPECT_FALSE(tabs::TabDialogManager::From(page_tab)->UpdateDialogVisibility());
+    EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(sibling).empty());
+    EXPECT_TRUE(std::ranges::any_of(TangentTabSurfaces::SurfacesOf(page),
+        [](const auto& row) {
+          return std::holds_alternative<surfaces::FedCmFacts>(row.facts);
+        }));
+
+    base::test::TestFuture<workspace::SelectionOutcome> returned;
+    service->SelectSpace(view->viewport_id(), space_id, returned.GetCallback());
+    ASSERT_EQ(returned.Get(), workspace::SelectionOutcome::kCommitted);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return projected && dialog->IsVisible(); }));
+    EXPECT_EQ(dialog->parent(), viewport_widget);
+    dialog->CloseNow();
   }
 
   // A tab no viewport presents: the bubble stays where Chromium put it

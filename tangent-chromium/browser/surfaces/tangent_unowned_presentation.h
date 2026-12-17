@@ -20,8 +20,8 @@ namespace tangent::surfaces {
 // parent is a hidden host's window is moved, before its native window
 // exists, to the viewport presenting the surface's tab
 // (PresentationWindowForTab). The tab is the one the surface names where
-// Chromium records it (a location-bar bubble's WebContents); window-only UI
-// can borrow an anchor only from a single unambiguous pane. Its
+// Chromium records it (a location-bar bubble's WebContents). A surface
+// without a requesting tab stays on the host for the audit. A named tab's
 // parent becomes that viewport's window, and a bubble hangs from the top
 // edge of the pane showing the tab, arrow turned to hang down
 // (PaneStockSurfaces). It is still Chromium's stock surface, and the

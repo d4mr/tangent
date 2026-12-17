@@ -70,21 +70,9 @@ void PresentUnownedSurface(views::Widget::InitParams* params) {
   }
   content::WebContents* contents = SurfaceTab(params->delegate);
   if (!contents) {
-    // Window-only UI can use a unique attached pane for geometry. Never
-    // break ties by focus, physical activation or enumeration order.
-    for (const DisplayContext& context :
-         DisplayContextRegistry::GetInstance()->All()) {
-      if (context.contents_host != owner_view->browser()) {
-        continue;
-      }
-      auto* view = TangentBrowserView::ForBrowser(context.viewport_browser);
-      if (contents || !view || !view->transplant_controller() ||
-          view->transplant_controller()->pane_count() != 1) {
-        LOG(WARNING) << "tangent-unowned-surface: ambiguous window anchor";
-        return;
-      }
-      contents = context.contents;
-    }
+    // A single attached pane still cannot identify a dialog's requesting
+    // tab. Leave it on the host for the audit instead of guessing.
+    return;
   }
   tabs::TabInterface* const tab =
       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;

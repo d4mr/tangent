@@ -965,6 +965,7 @@ const SURFACE_PANE_FOURTH: u32 = 4;
 const SURFACE_KIND_PERMISSION: u32 = 1;
 /// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
 const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
+const SURFACE_KIND_FEDCM: u32 = 11;
 /// `TANGENT_SURFACE_KIND_DEVICE_CHOOSER`.
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
 /// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
@@ -1475,6 +1476,20 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
                 abort_label: unsafe { c_str_to_string(info.secondary_label) },
                 icon_png,
             })
+        }
+        SURFACE_KIND_FEDCM => {
+            let mut actions = Vec::new();
+            for item in unsafe { surface_items(info) }? {
+                if item.kind != 0 || item.key != actions.len() as u64 + 1 || item.text.is_empty() {
+                    return None;
+                }
+                actions.push(item.text);
+            }
+            SurfaceFacts::FedCm {
+                title: unsafe { c_str_to_string(info.title) },
+                message: unsafe { c_str_to_string(info.origin) },
+                actions,
+            }
         }
         SURFACE_KIND_DEVICE_CHOOSER => {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
@@ -4255,6 +4270,27 @@ mod surface_ingress_tests {
             icon_png: std::ptr::null(),
             icon_png_len: 0,
         }
+    }
+
+    #[test]
+    fn fedcm_sheet_keys_are_dense_and_local() {
+        let mut items = [item(0, c"Continue"), item(0, c"Privacy policy")];
+        items[0].key = 1;
+        items[1].key = 2;
+        let parse = |items: &[SurfaceItemInfo]| {
+            let mut info = row(items, items.len(), 0);
+            info.kind = SURFACE_KIND_FEDCM;
+            unsafe { surface_from_ffi(&info) }.map(|s| s.facts)
+        };
+        assert!(
+            matches!(parse(&items), Some(SurfaceFacts::FedCm { actions, .. })
+            if actions == ["Continue", "Privacy policy"])
+        );
+        items[1].key = 1;
+        assert!(parse(&items).is_none());
+        assert!(
+            matches!(parse(&[]), Some(SurfaceFacts::FedCm { actions, .. }) if actions.is_empty())
+        );
     }
 
     fn chooser_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {

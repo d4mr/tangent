@@ -710,6 +710,7 @@ struct GpuiDownloadRowInfo {
 enum class GpuiSurfaceKind : uint32_t {
   kPermission = TANGENT_SURFACE_KIND_PERMISSION,
   kExtensionInstall = TANGENT_SURFACE_KIND_EXTENSION_INSTALL,
+  kFedCm = TANGENT_SURFACE_KIND_FEDCM,
   kDeviceChooser = TANGENT_SURFACE_KIND_DEVICE_CHOOSER,
   kHttpAuth = TANGENT_SURFACE_KIND_HTTP_AUTH,
   kDownloadWarning = TANGENT_SURFACE_KIND_DOWNLOAD_WARNING,

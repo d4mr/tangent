@@ -138,6 +138,7 @@ std::string_view KindName(const SurfaceFacts& facts) {
       absl::Overload{
           [](const PermissionPromptFacts&) { return "permission"; },
           [](const ExtensionInstallFacts&) { return "extension-install"; },
+          [](const FedCmFacts&) { return "fedcm"; },
           [](const DeviceChooserFacts&) { return "device-chooser"; },
           [](const HttpAuthFacts&) { return "http-auth"; },
           [](const DownloadWarningFacts&) { return "download-warning"; },

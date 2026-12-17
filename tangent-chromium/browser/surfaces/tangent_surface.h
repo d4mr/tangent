@@ -361,8 +361,17 @@ struct ContentChipFacts {
   std::string done_label;
 };
 
+struct FedCmFacts {
+  std::string title;
+  std::string message;
+  // One-based keys scoped to this sheet's fresh SurfaceId. Account ids and
+  // navigation targets never cross the UI boundary.
+  std::vector<std::string> actions;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
+                                  FedCmFacts,
                                   DeviceChooserFacts,
                                   HttpAuthFacts,
                                   DownloadWarningFacts,
@@ -390,6 +399,9 @@ bool RendersOverPeek(const SurfaceFacts& facts);
 // destroyed.
 class SurfaceClient {
  public:
+  // Delivered asynchronously after a window projects this registration.
+  virtual void OnProjected() {}
+
   // Returns false when this surface kind does not accept `answer` (an action
   // outside its subset, or a choice it cannot honor).
   virtual bool OnSurfaceAction(const SurfaceAnswer& answer) = 0;

@@ -434,6 +434,10 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
         SurfaceFacts::ExtensionInstall(prompt) => {
             prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
         }
+        SurfaceFacts::FedCm { actions, .. } => (1..=actions.len() as u64)
+            .map(choose)
+            .chain([dismiss])
+            .collect(),
         SurfaceFacts::DeviceChooser(chooser) => {
             let mut stops = Vec::new();
             match &chooser.adapter {
@@ -896,6 +900,31 @@ mod tests {
                 quiet,
             }),
         }
+    }
+
+    #[test]
+    fn fedcm_verification_drops_picker_actions() {
+        let ui = SurfacesUi::default();
+        let sheet = |actions| Surface {
+            id: SurfaceId(7),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::FedCm {
+                title: "Sign in".into(),
+                message: String::new(),
+                actions,
+            },
+        };
+        assert_eq!(
+            key_stops(&sheet(vec!["Ada".into()]), &ui),
+            [
+                KeyStop::Answer(SurfaceAction::Choose, vec![1]),
+                stop(SurfaceAction::Dismiss)
+            ]
+        );
+        assert_eq!(
+            key_stops(&sheet(vec![]), &ui),
+            [stop(SurfaceAction::Dismiss)]
+        );
     }
 
     fn stop(action: SurfaceAction) -> KeyStop {

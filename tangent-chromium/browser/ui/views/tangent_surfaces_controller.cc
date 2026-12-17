@@ -13,6 +13,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
@@ -95,6 +96,16 @@ void Project(const surfaces::ExtensionInstallFacts& facts,
     }
   }
   row.icon_png = facts.icon_png;
+}
+
+void Project(const surfaces::FedCmFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kFedCm;
+  row.title = facts.title;
+  row.origin = facts.message;
+  uint64_t key = 0;
+  for (const auto& label : facts.actions) {
+    row.items.push_back({.kind = 0, .key = ++key, .text = label});
+  }
 }
 
 void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
@@ -333,6 +344,25 @@ void TangentSurfacesController::Refresh() {
       }
       std::visit([&row](const auto& facts) { Project(facts, row); },
                  surface.facts);
+      if (row.kind == GpuiSurfaceKind::kFedCm) {
+        // Never re-enter the controller during registration or an FFI push.
+        // Both the presenter and the sheet can change before this runs.
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                [](base::WeakPtr<TangentSurfacesController> self,
+                   base::WeakPtr<content::WebContents> page,
+                   surfaces::SurfaceId id) {
+                  if (self && page &&
+                      DisplayContextRegistry::GetInstance()
+                              ->ForContents(page.get()).viewport_id ==
+                          self->view_->viewport_id() &&
+                      !self->view_->viewport_id().empty()) {
+                    surfaces::TangentTabSurfaces::Projected(page.get(), id);
+                  }
+                },
+                weak_factory_.GetWeakPtr(), projected.contents->GetWeakPtr(),
+                surface.id));
+      }
       rows.push_back(std::move(row));
     }
   }
