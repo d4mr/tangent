@@ -831,17 +831,17 @@ impl Bridge {
             }
             let mut value = t.wrap(record.value.unwrap_or_default(), &record.key);
             self.local_other(engine, profile, t, &name, &mut value, &mut waits)?;
-            let Some(here) = here else {
-                // What this names may have come only now. A card is given either way.
-                if t != Type::Payments && types::write(t, &name, &value).is_some() {
-                    engine.arrive_again_one(&record.key)?;
+            // A card is given even without its address. A new default waits for its engine, even if it replaces an old one.
+            let mut give = here.is_none() && t != Type::Payments;
+            if let Some(here) = here {
+                if waits != here.tab {
+                    engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, t.part(), &here.local])?;
                 }
-                continue;
-            };
-            if waits != here.tab {
-                engine.db().execute("UPDATE app_shown SET tab = NULL WHERE profile = ? AND part = ? AND local = ?", [profile, t.part(), &here.local])?;
+                if here.digest.is_some_and(|d| d != types::marks(engine, &types::core(t, &value))) {
+                    give = true;
+                }
             }
-            if here.digest.is_some_and(|d| d != types::marks(engine, &types::core(t, &value))) {
+            if give && types::write(t, &name, &value).is_some() {
                 engine.arrive_again_one(&record.key)?;
             }
         }
