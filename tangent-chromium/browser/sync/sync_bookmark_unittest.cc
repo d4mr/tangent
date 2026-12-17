@@ -1729,6 +1729,9 @@ TEST_P(HeldBookmarkMove, BothProfilesWaitForDestinationWrite) {
   EXPECT_EQ(sync_test_count(engine.get(), "item"), 1u);
   if (!GetParam())
     ASSERT_NO_FATAL_FAILURE(unblock(a));
+  // TestBookmarkClient ignores cancellation. Complete its queued request
+  // while the copied node still exists, before rollback can remove it.
+  a.work.client().SimulateEmptyFaviconLoaded(GURL(kPage));
   std::move(a.held_write).Run();
   EXPECT_EQ(moved.Get(), GetParam());
   ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
@@ -1742,6 +1745,7 @@ TEST_P(HeldBookmarkMove, BothProfilesWaitForDestinationWrite) {
     ASSERT_TRUE(base::test::RunUntil([&] { return !!b.held_write; }));
     ASSERT_NO_FATAL_FAILURE(unblock(b));
     b.hold_write = false;
+    b.work.client().SimulateEmptyFaviconLoaded(GURL(kPage));
     std::move(b.held_write).Run();
     tasks.RunUntilIdle();
     EXPECT_TRUE(b.home.Find(tab));

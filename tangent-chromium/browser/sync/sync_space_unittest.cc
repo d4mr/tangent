@@ -427,6 +427,7 @@ TEST_F(SpaceSync, RejectedRebindStaysPendingUntilResume) {
   fail_rebind = false;
   recorder->Resume();
   EXPECT_GT(rebound, attempts);
+  tasks.RunUntilIdle();  // The final install follows the rebind on a task.
   EXPECT_FALSE(recorder->IsMoving());
   EXPECT_EQ(state->FindSpace(SpaceId(kOne))->profile_key, ProfileKey(kSecond));
   EXPECT_EQ(LocalId("Work"), kOne);
