@@ -154,7 +154,6 @@ impl Gate {
 /// A handle to one incarnation, independent of the account and the engine thread.
 #[derive(Clone)]
 pub struct Port {
-    cookies: Arc<crate::cookies::Journal>,
     cookie_queue: Option<crate::cookies::Queue>,
     to: Sender<Message>,
     gate: Gate,
@@ -165,13 +164,6 @@ impl Port {
     pub fn post_cookie(&self, local: String, job: impl FnOnce(Result<&crate::cookies::Writer, Error>) + Send + 'static) -> bool {
         let gate = self.gate.0.lock().unwrap();
         gate.end.is_none() && !gate.signed_out && self.cookie_queue.as_ref().is_some_and(|q| q.post(local, Box::new(job)))
-    }
-
-    /// A listener must be able to record even while this port's thread
-    /// waits for the network. Only the engine consumes these events.
-    pub fn cookie_writer(&self, local: &str) -> Result<crate::cookies::Writer, Error> {
-        if !self.is_open() { return Err(Error::SignedOut); }
-        self.cookies.writer(local)
     }
 
     pub fn is_open(&self) -> bool {
@@ -235,9 +227,9 @@ impl Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
         let net = Net { host: host.clone(), gate: gate.clone() };
-        let cookies = Arc::new(crate::cookies::Journal::new(&engine));
-        let (cookie_queue, drain) = engine.choice().kinds.contains("cookie")
-            .then(|| crate::cookies::Queue::start((*cookies).clone())).flatten().unzip();
+        let (cookie_queue, drain) = if engine.choice().kinds.contains("cookie") {
+            crate::cookies::Queue::start(crate::cookies::Journal::new(&engine)).unzip()
+        } else { (None, None) };
         let device = Running {
             engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: None, not_before: None, failures: 0,
             signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
@@ -248,7 +240,7 @@ impl Live {
             if let Some(drain) = drain { drain(); }
             db
         }).expect("a thread");
-        Live { port: Port { to, gate, cookies, cookie_queue }, thread: Some(thread) }
+        Live { port: Port { to, gate, cookie_queue }, thread: Some(thread) }
     }
 
     pub fn port(&self) -> Port {
