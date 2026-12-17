@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -209,8 +210,57 @@ SpaceRecorder::Snapshot SpaceRecorder::Current() const {
 const CatalogRecorder::Fields& SpaceRecorder::Metadata() const {
   return registry_->recording();
 }
+bool SpaceRecorder::IsMoving() const {
+  if (registry_->moving() || Metadata().contains("moves"))
+    return true;
+  // Incoming installations stay durable through profile loading, rebind and
+  // the final install. A deletion awaiting consent has no incoming fields.
+  if (const auto* pending = Pending()) {
+    for (auto [id, value] : *pending)
+      if (value.is_dict())
+        return true;
+  }
+  return false;
+}
+
+base::CallbackListSubscription SpaceRecorder::OnMovesFinished(
+    base::RepeatingClosure retry) {
+  return moves_finished_.Add(std::move(retry));
+}
+
+void SpaceRecorder::MovesFinished() {
+  moves_finished_.Notify();
+}
+
 bool SpaceRecorder::Save(Fields dict) {
-  return registry_->PersistRecording(Current(), std::move(dict));
+  const bool was_moving = IsMoving();
+  if (auto* moves = dict.FindDict("moves")) {
+    std::vector<std::string> confirmed;
+    for (auto [id, target] : *moves) {
+      // First starts a new sequence for every live row.
+      if (!dict.contains("state")) {
+        target = base::Value("1");
+        continue;
+      }
+      sync_pb::EntityMetadata data;
+      int64_t sequence;
+      if (!target.is_string() ||
+          !base::StringToInt64(target.GetString(), &sequence) ||
+          !ReadMetadata(dict, id, data))
+        return false;
+      if (data.acked_sequence_number() >= sequence)
+        confirmed.push_back(id);
+    }
+    for (const auto& id : confirmed)
+      moves->Remove(id);
+    if (moves->empty())
+      dict.Remove("moves");
+  }
+  if (!registry_->PersistRecording(Current(), std::move(dict)))
+    return false;
+  if (was_moving && !IsMoving())
+    MovesFinished();
+  return true;
 }
 void SpaceRecorder::Rejected() {
   // A speculative Put cannot be rolled back inside Chromium's processor.
@@ -308,6 +358,11 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
   }
   if (edit.kind == Edit::kRemove) {
     orders->Remove(id);
+    if (auto* moves = dict.FindDict("moves")) {
+      moves->Remove(id);
+      if (moves->empty())
+        dict.Remove("moves");
+    }
     return Record(dict, id, nullptr);
   }
   std::set<std::string> changed;
@@ -326,6 +381,21 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
     auto fields = Encode(row, *order);
     if (!Record(dict, key, &fields))
       return false;
+    if ((edit.kind == Edit::kCreate || edit.kind == Edit::kRebind) &&
+        key == id) {
+      // A later rename must not extend the wait, and confirmation of an
+      // earlier move must not clear a newer one. Before First the next Put
+      // will be the first recorded version.
+      sync_pb::EntityMetadata data;
+      if (change_processor()->IsTrackingMetadata()) {
+        if (!ReadMetadata(dict, key, data))
+          return false;
+      } else {
+        data.set_sequence_number(1);
+      }
+      dict.EnsureDict("moves")->Set(
+          key, base::NumberToString(data.sequence_number()));
+    }
   }
   return true;
 }
@@ -453,7 +523,12 @@ void SpaceRecorder::Apply(const std::string& id, const Fields* fields) {
     }
   }
   requests_[id] = {Request::kInstalling, request, position, {}, false, before};
-  host_->Install(std::move(*seed), before, request, std::move(done));
+  // PersistSnapshotNow consumes the request before the coordinator publishes
+  // the installed space. Keep the gate through publication.
+  host_->Install(
+      std::move(*seed), before, request,
+      std::move(done).Then(base::BindOnce([](base::ScopedClosureRunner) {},
+                                          registry_->BeginSpaceMove())));
 }
 
 }  // namespace tangent

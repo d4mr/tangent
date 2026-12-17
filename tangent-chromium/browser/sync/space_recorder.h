@@ -51,12 +51,13 @@ class SpaceRecorder final : public CatalogRecorder,
   void Rejected() override;
   // Bookmark processors must check this synchronously before fetching edits.
   // Each profile can subscribe to retry when the last move finishes.
-  bool IsMoving() const;
+  bool IsMoving() const override;
   base::CallbackListSubscription OnMovesFinished(base::RepeatingClosure retry);
 
   bool References(const std::string& profile) const;
 
  private:
+  void MovesFinished() override;
   Snapshot Current() const;
   const Fields& Metadata() const override;
   bool Save(Fields metadata) override;
@@ -82,6 +83,7 @@ class SpaceRecorder final : public CatalogRecorder,
     bool consent = false;
     std::optional<workspace::SpaceId> before;
   };
+  base::RepeatingClosureList moves_finished_;
   std::map<std::string, Request> requests_;
   const raw_ref<SpaceRegistry> registry_;
   const raw_ref<Host> host_;

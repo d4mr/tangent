@@ -163,6 +163,21 @@ using workspace::ViewportRecord;
 using workspace::WorkspaceSnapshot;
 
 namespace {
+// A rebind copies saved tabs before catalog persistence and removes the old
+// folder afterwards. Cover queued work and both effects, even without a caller
+// callback. A committed local change continues to wait in the recording.
+template <typename Result>
+base::OnceCallback<void(Result)> TrackSpaceMove(
+    base::OnceCallback<void(Result)> callback) {
+  return base::BindOnce(
+      [](base::ScopedClosureRunner move, base::OnceCallback<void(Result)> done,
+         Result result) {
+        if (done)
+          std::move(done).Run(std::move(result));
+      },
+      SpaceRegistry::GetInstance()->BeginSpaceMove(), std::move(callback));
+}
+
 // Translate the destination gap back into pre-move coordinates. A gap
 // inside a split snaps past the entire split, in either direction.
 int MoveDestination(TabStripModel &model, int start, int length, int requested) {
@@ -471,7 +486,7 @@ void TangentWorkspaceService::CreateSpaceForViewport(
       SpaceSeed{SpaceId(space_id), durable_profile->runtime_key(), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
                 theme_translucency},
-      std::move(callback));
+      TrackSpaceMove(std::move(callback)));
 }
 
 void TangentWorkspaceService::CancelCreateSpaceForViewport(
@@ -573,7 +588,7 @@ void TangentWorkspaceService::CreateDetachedSpace(
   coordinator_->CreateDetachedSpace(
       SpaceSeed{SpaceId(space_id), durable_profile->runtime_key(), name, icon,
                 {"#8a8f98"}, 0.0, 0, 0.0},
-      std::move(callback));
+      TrackSpaceMove(std::move(callback)));
 }
 
 void TangentWorkspaceService::OpenTabInSpace(const std::string &space_id,
@@ -871,7 +886,7 @@ void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,
   }
   coordinator_->RebindSpaceProfile(SpaceId(space_id),
                                    durable_profile->runtime_key(),
-                                   std::move(callback), delivery);
+                                   TrackSpaceMove(std::move(callback)), delivery);
 }
 
 void TangentWorkspaceService::RegisterViewport(const std::string &viewport_id,

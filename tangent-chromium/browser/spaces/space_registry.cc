@@ -781,6 +781,18 @@ void SpaceRegistry::SetRecorder(Recorder* recorder) {
   recorder_ = recorder;
 }
 
+base::ScopedClosureRunner SpaceRegistry::BeginSpaceMove() {
+  ++moves_in_flight_;
+  return base::ScopedClosureRunner(base::BindOnce(
+      &SpaceRegistry::EndSpaceMove, weak_factory_.GetWeakPtr()));
+}
+
+void SpaceRegistry::EndSpaceMove() {
+  --moves_in_flight_;
+  if (recorder_ && !recorder_->IsMoving())
+    recorder_->MovesFinished();
+}
+
 bool SpaceRegistry::PersistRecording(
     const workspace::DurableCatalogSnapshot& snapshot,
     base::DictValue recording) {
@@ -801,6 +813,8 @@ bool SpaceRegistry::PersistSnapshotNow(
     *error = "the requested space change was cancelled";
     return false;
   }
+  // A local edit may supersede the last pending incoming installation.
+  const bool was_moving = recorder_ && recorder_->IsMoving();
   base::DictValue previous;
   if (recorder_) {
     auto candidate = recording_.Clone();
@@ -846,6 +860,8 @@ bool SpaceRegistry::PersistSnapshotNow(
   persistence_receipt_ = {PersistenceStatus::kClean,
                           snapshot.source_revision, 1, std::string()};
   UpdateProfileKeepAlives();
+  if (was_moving && recorder_ && !recorder_->IsMoving())
+    recorder_->MovesFinished();
   return true;
 }
 

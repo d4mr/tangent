@@ -17,6 +17,7 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -213,11 +214,16 @@ class SpaceRegistry : public ProfileManagerObserver {
                          const workspace::CatalogEdit& edit,
                          base::DictValue& recording) = 0;
     virtual void Rejected() = 0;
+    virtual bool IsMoving() const = 0;
+    virtual void MovesFinished() = 0;
 
    protected:
     virtual ~Recorder() = default;
   };
   void SetRecorder(Recorder* recorder);
+  // Hold through the coordinator callback, including cancellation or rollback.
+  base::ScopedClosureRunner BeginSpaceMove();
+  bool moving() const { return moves_in_flight_ != 0; }
   const base::DictValue& recording() const { return recording_; }
   bool PersistRecording(const workspace::DurableCatalogSnapshot& snapshot,
                         base::DictValue recording);
@@ -330,6 +336,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   // or written by Save). A failed save puts them back into the backup.
   std::string last_good_contents_;
   base::DictValue recording_;
+  void EndSpaceMove();
+  size_t moves_in_flight_ = 0;
   raw_ptr<Recorder> recorder_ = nullptr;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;

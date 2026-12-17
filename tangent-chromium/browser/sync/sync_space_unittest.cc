@@ -364,7 +364,9 @@ TEST_F(SpaceSync, WaitForProfileAndUseLatest) {
   Wait();
   EXPECT_TRUE(recorder->References(kSecond));
   EXPECT_EQ(installed, 0);
+  EXPECT_TRUE(recorder->IsMoving());
   Restart();
+  EXPECT_TRUE(recorder->IsMoving());
   Sync();
   Remote(kThree, "Update");
   Wait();
@@ -381,9 +383,22 @@ TEST_F(SpaceSync, WaitForProfileAndUseLatest) {
   EXPECT_EQ(row->theme_appearance, 0);
   EXPECT_DOUBLE_EQ(row->theme_grain, .3);
   EXPECT_DOUBLE_EQ(row->theme_translucency, .45);
+  EXPECT_FALSE(recorder->IsMoving());
   remote_profile = kProfile;
+  hold_install = true;
   Remote(kThree, "Rebound");
   Wait();
+  ASSERT_TRUE(install);
+  EXPECT_TRUE(recorder->IsMoving());
+  int wakes = 0;
+  auto subscription = recorder->OnMovesFinished(base::BindLambdaForTesting([&] {
+    EXPECT_FALSE(LocalId("Rebound").empty());
+    ++wakes;
+  }));
+  hold_install = false;
+  std::move(install).Run();
+  EXPECT_FALSE(recorder->IsMoving());
+  EXPECT_EQ(wakes, 1);
   EXPECT_EQ(rebound, 1);
   EXPECT_FALSE(recorder->References(kSecond));
   EXPECT_FALSE(LocalId("Rebound").empty());
@@ -481,6 +496,65 @@ TEST_F(SpaceSync, QueuedInstallAfterAnchorRemoval) {
   EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
 }
 
+TEST_F(SpaceSync, OnlyLastMoveWakesEverySubscriber) {
+  int first = 0, second = 0;
+  auto a = recorder->OnMovesFinished(base::BindLambdaForTesting([&] {
+    EXPECT_FALSE(recorder->IsMoving());
+    ++first;
+  }));
+  auto b =
+      recorder->OnMovesFinished(base::BindLambdaForTesting([&] { ++second; }));
+  auto one = registry->BeginSpaceMove();
+  auto two = registry->BeginSpaceMove();
+  EXPECT_TRUE(recorder->IsMoving());
+  one.RunAndReset();
+  EXPECT_TRUE(recorder->IsMoving());
+  EXPECT_EQ(first, 0);
+  two.RunAndReset();
+  EXPECT_EQ(first, 1);
+  EXPECT_EQ(second, 1);
+  b = {};
+  Put(kOne, "Home");
+  EXPECT_TRUE(recorder->IsMoving());
+  Sync();
+  EXPECT_EQ(first, 2);
+  EXPECT_EQ(second, 1);
+  Put(kOne, "Renamed");
+  EXPECT_FALSE(recorder->IsMoving());
+  Wait();
+  EXPECT_EQ(first, 2);
+}
+
+TEST_F(SpaceSync, NewBindingOutlivesOlderConfirmationAndRestart) {
+  Put(kOne, "Home");
+  Sync();
+  int wakes = 0;
+  auto subscription =
+      recorder->OnMovesFinished(base::BindLambdaForTesting([&] { ++wakes; }));
+  Rebind(kOne, kSecond, 0, base::BindOnce([](bool ok) { EXPECT_TRUE(ok); }));
+  EXPECT_TRUE(recorder->IsMoving());
+  Pause(Cut::kBeforeConfirmation);
+  Rebind(kOne, kProfile, 0, base::BindOnce([](bool ok) { EXPECT_TRUE(ok); }));
+  std::move(trace->paused).Run();
+  Pause(Cut::kBeforeCommit);
+  EXPECT_TRUE(recorder->IsMoving());
+  EXPECT_EQ(wakes, 0);
+  Restart();
+  EXPECT_TRUE(recorder->IsMoving());
+  Start();
+  Pause(Cut::kBeforeConfirmation);
+  Put(kOne, "Renamed");
+  std::move(trace->paused).Run();
+  Pause(Cut::kBeforeCommit);
+  EXPECT_FALSE(recorder->IsMoving());
+  EXPECT_TRUE(recorder->change_processor()->IsEntityUnsynced(Key(kOne)));
+  std::move(trace->paused).Run();
+  Wait();
+  EXPECT_FALSE(recorder->IsMoving());
+  EXPECT_TRUE(recorder->References(kProfile));
+  EXPECT_FALSE(recorder->References(kSecond));
+}
+
 TEST_F(SpaceSync, LocalThemeIconAndRebind) {
   Put(kOne, "Home");
   Sync();
@@ -543,7 +617,9 @@ TEST_F(SpaceSync, NotNowUntilTabsClose) {
   tabs = 2;
   BeginDelete();
   ASSERT_TRUE(answer);
+  EXPECT_FALSE(recorder->IsMoving());
   std::move(answer).Run(false);
+  EXPECT_FALSE(recorder->IsMoving());
   tasks.RunUntilIdle();
   recorder->Resume();
   EXPECT_EQ(questions, 1);

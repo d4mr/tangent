@@ -10,6 +10,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "components/sync/model/data_type_sync_bridge.h"
+#include "components/sync/protocol/entity_metadata.pb.h"
 
 namespace tangent {
 
@@ -41,6 +42,9 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   void Load();
   void Fail();
   bool Record(Fields& metadata, const std::string& id, const Fields* fields);
+  bool ReadMetadata(const Fields& dict,
+                    const std::string& id,
+                    sync_pb::EntityMetadata& data) const;
   void Finish(const std::string& id);
   const Fields* Pending() const;
   bool active() const { return active_; }
