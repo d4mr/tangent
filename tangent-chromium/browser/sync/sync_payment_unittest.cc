@@ -953,10 +953,15 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   const int signals = second.trace->signals;
   peer_addresses.Start(other, peer.get(), AUTOFILL_PROFILE);
   peer_addresses.Wait();
-  // Only the address connection ran. Its mapping must wake payments.
+  // Reading the account puts a barrier behind the address worker. Only
+  // that connection ran. Its mapping must wake payments without a poll.
+  ASSERT_EQ(sync_test_count(peer.get(), "address"), 1u);
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(second.trace);
+  ASSERT_GT(second.trace->signals, signals);
   second.Wait();
   ASSERT_TRUE(second.trace);
-  EXPECT_GT(second.trace->signals, signals);
+  EXPECT_TRUE(second.trace->commits.empty());
   rows = other.Read(type);
   ASSERT_EQ(rows->cards.size(), 1u);
   ASSERT_EQ(rows->ibans.size(), 1u);
@@ -1011,6 +1016,131 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(rows->ibans.front()->nickname(), u"Work");
   EXPECT_EQ(rows->ibans.front()->usage_history().use_count(), 7u);
   EXPECT_EQ(rows->ibans.front()->usage_history().use_date(), first);
+}
+
+TEST_F(Payments, LocalCardGetsItsLinkWhenTheAddressIsUploaded) {
+  auto card = Card();
+  card.set_billing_address_id(kAddressGuid);
+  store->service->AddCreditCard(card);
+  ASSERT_TRUE(Join());
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  auto link = R"({"address":")" + std::string(kAddressGuid) + R"("})";
+  ASSERT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+                               R"({"number":"4111111111111111"})"));
+  EXPECT_FALSE(
+      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
+  auto sequence = Entry().sequence_number();
+  auto address = Address();
+  address.set_guid(kAddressGuid);
+  store->service->AddAutofillProfile(address, base::DoNothing());
+  Stream addresses(tasks);
+  addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
+  addresses.Wait();
+  ASSERT_TRUE(
+      sync_test_record(account.get(), false, "address", kAddressGuid, "{}"));
+  EXPECT_TRUE(
+      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
+  EXPECT_EQ(Entry().sequence_number(), sequence);
+  EXPECT_EQ(stream.trace->commits.size(), 1u);
+  rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
+}
+
+TEST_F(Payments, RemovingAddressElsewhereKeepsTheCard) {
+  auto address = Address();
+  address.set_guid(kAddressGuid);
+  store->service->AddAutofillProfile(address, base::DoNothing());
+  Stream addresses(tasks);
+  addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
+  addresses.Wait();
+  auto card = Card();
+  card.set_billing_address_id(kAddressGuid);
+  card.set_cvc(u"937");
+  store->service->AddCreditCard(card);
+  ASSERT_TRUE(Join());
+  auto rows = Read();
+  ASSERT_EQ(rows->cards.size(), 1u);
+  EXPECT_EQ(rows->cards.front()->billing_address_id(), kAddressGuid);
+  auto before = Entry();
+  auto signals = stream.trace->signals;
+  sync_test_change(account.get(), "address", kAddressGuid, nullptr);
+  addresses.Wait();
+  ASSERT_EQ(sync_test_count(account.get(), "address"), 0u);
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(stream.trace);
+  ASSERT_GT(stream.trace->signals, signals);
+  stream.Wait();
+  ASSERT_TRUE(stream.trace);
+  rows = Read();
+  EXPECT_TRUE(rows->addresses.empty());
+  ASSERT_EQ(rows->cards.size(), 1u);
+  const auto& remaining = *rows->cards.front();
+  EXPECT_TRUE(remaining.billing_address_id().empty());
+  EXPECT_EQ(remaining.guid(), kGuid);
+  EXPECT_EQ(remaining.nickname(), u"Travel");
+  EXPECT_EQ(remaining.GetRawInfo(autofill::CREDIT_CARD_NAME_FULL), u"Zoë 李");
+  EXPECT_EQ(remaining.number(), u"4111111111111111");
+  EXPECT_EQ(remaining.expiration_month(), 4);
+  EXPECT_EQ(remaining.expiration_year(), 2031);
+  EXPECT_EQ(remaining.cvc(), u"937");
+  EXPECT_EQ(Entry().sequence_number(), before.sequence_number());
+  EXPECT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(sync_test_record(account.get(), false, "card", kGuid,
+                               R"({"number":"4111111111111111"})"));
+}
+
+TEST_F(Payments, SameNumberPairsKeepBothNicknamesWhenRejoining) {
+  auto pair = [](WebStore& web, const char* travel, const char* work) {
+    web.service->AddCreditCard(Card(travel));
+    auto card = Card(work);
+    card.SetNickname(u"Work");
+    web.service->AddCreditCard(card);
+  };
+  pair(*store, kGuid, kOther);
+  ASSERT_TRUE(Join());
+  sync_test_flush(account.get());
+  ASSERT_EQ(sync_test_count(account.get(), "card"), 2u);
+  // Use both pairings. An implementation that takes the first number
+  // match must pick the wrong card in at least one ordering.
+  for (bool reversed : {false, true}) {
+    const char* travel = reversed ? kAddressGuid : kBankGuid;
+    const char* work = reversed ? kBankGuid : kAddressGuid;
+    AccountPtr peer(
+        sync_test_peer(account.get(),
+                       Path(reversed ? "two" : "one").value().c_str()),
+        sync_test_drop);
+    WebStore other(tasks, Path(reversed ? "Two Web Data" : "One Web Data"));
+    pair(other, travel, work);
+    for (bool fresh : {false, true}) {
+      if (fresh) {
+        other.Reopen();
+        sync_test_restart(peer.get(), true);
+      }
+      Stream second(tasks);
+      second.Start(other, peer.get(), type);
+      second.Wait();
+      ASSERT_TRUE(second.trace);
+      ASSERT_EQ(second.trace->commits.size(), 2u);
+      sync_test_flush(peer.get());
+      EXPECT_EQ(sync_test_count(peer.get(), "card"), 2u);
+      auto rows = other.Read(type);
+      ASSERT_EQ(rows->cards.size(), 2u);
+      ASSERT_EQ(rows->metadata.GetAllMetadata().size(), 2u);
+      for (const auto& card : rows->cards) {
+        ASSERT_TRUE(card->guid() == travel || card->guid() == work);
+        EXPECT_EQ(card->nickname(),
+                  card->guid() == travel ? u"Travel" : u"Work");
+        EXPECT_EQ(autofill::StripSeparatorsAndNormalizeDigits(card->number()),
+                  u"4111111111111111");
+      }
+    }
+  }
+  sync_test_flush(account.get());
+  EXPECT_EQ(sync_test_count(account.get(), "card"), 2u);
 }
 
 TEST_F(Payments, MissingKeysBeforeAndAfterFirstSync) {
