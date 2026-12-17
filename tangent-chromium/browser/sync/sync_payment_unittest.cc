@@ -596,20 +596,35 @@ INSTANTIATE_TEST_SUITE_P(Chromium,
 class PaymentCut : public PaymentCase,
                    public testing::WithParamInterface<std::tuple<Method, Cut>> {
  protected:
-  void Interrupt(bool edit) {
+  enum class Action { kJoin, kEdit, kDelete };
+
+  void Interrupt(Action action) {
     auto [kind, cut] = GetParam();
     method = kind;
     Add(*store);
     Start();
     ASSERT_TRUE(stream.trace);
-    if (edit) {
+    const bool joining = action == Action::kJoin;
+    const bool deleting = action == Action::kDelete;
+    std::string marker = "0";
+    int64_t version = -1;
+    int64_t sequence = 0;
+    if (!joining) {
       stream.Wait();
       ASSERT_TRUE(stream.trace);
+      marker = Marker();
+      auto prior = Entry();
+      version = prior.server_version();
+      sequence = prior.sequence_number();
+      ASSERT_GT(version, 0);
+      ASSERT_EQ(sequence, prior.acked_sequence_number());
     }
     base::RunLoop held;
     stream.trace->reached = held.QuitClosure();
     PauseAt(*stream.trace, cut);
-    if (edit) {
+    if (deleting) {
+      Remove();
+    } else if (!joining) {
       Edit();
     }
     if (cut == Cut::kAfterGive) {
@@ -618,24 +633,60 @@ class PaymentCut : public PaymentCase,
       held.Run();
       ASSERT_TRUE(stream.trace->paused);
     }
+    // Inspect the reopened database before Rust has a chance to repair it.
     Restart();
+    const bool pending =
+        cut == Cut::kBeforeCommit || cut == Cut::kBeforeConfirmation;
+    if (pending) {
+      EXPECT_EQ(Marker(), marker);
+    } else {
+      EXPECT_FALSE(Marker().empty());
+      EXPECT_NE(Marker(), marker);
+    }
+    if (deleting) {
+      Empty();
+    } else {
+      Check(*store, joining ? u"Travel" : u"Local");
+    }
+    if (deleting && !pending) {
+      EXPECT_TRUE(Read()->metadata.GetAllMetadata().empty());
+    } else {
+      auto entry = Entry();
+      EXPECT_EQ(entry.is_deleted(), deleting);
+      EXPECT_EQ(entry.sequence_number(), sequence + 1);
+      EXPECT_EQ(entry.acked_sequence_number(),
+                pending ? sequence : sequence + 1);
+      if (pending) {
+        EXPECT_EQ(entry.server_version(), version);
+      } else {
+        EXPECT_GT(entry.server_version(), version);
+      }
+    }
     ASSERT_TRUE(Join());
-    Check(*store, edit ? u"Local" : u"Travel");
-    EXPECT_TRUE(
-        Has(edit ? R"({"nickname":"Local"})" : R"({"nickname":"Travel"})"));
-    bool replay =
-        edit ? (cut == Cut::kBeforeCommit || cut == Cut::kBeforeConfirmation)
-             : cut != Cut::kAfterGive;
+    const bool replay = joining ? cut != Cut::kAfterGive : pending;
     EXPECT_EQ(stream.trace->commits.size(), replay ? 1u : 0u);
-    EXPECT_EQ(Entry().sequence_number(), Entry().acked_sequence_number());
+    if (deleting) {
+      Empty();
+      EXPECT_TRUE(Has(nullptr));
+      EXPECT_TRUE(Read()->metadata.GetAllMetadata().empty());
+    } else {
+      Check(*store, joining ? u"Travel" : u"Local");
+      EXPECT_TRUE(Has(joining ? R"({"nickname":"Travel"})"
+                              : R"({"nickname":"Local"})"));
+      auto entry = Entry();
+      EXPECT_EQ(entry.sequence_number(), entry.acked_sequence_number());
+    }
   }
 };
 
 TEST_P(PaymentCut, Join) {
-  Interrupt(false);
+  Interrupt(Action::kJoin);
 }
 TEST_P(PaymentCut, Edit) {
-  Interrupt(true);
+  Interrupt(Action::kEdit);
+}
+TEST_P(PaymentCut, Deletion) {
+  Interrupt(Action::kDelete);
 }
 
 INSTANTIATE_TEST_SUITE_P(
