@@ -12,7 +12,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 root="$(git rev-parse --show-toplevel)"
 export CARGO_TERM_COLOR=never
 say() { printf '\n== %s\n' "$*"; }
-cargo_test() { (cd client && nice cargo test --release --quiet "$@"); }
+# Cargo also succeeds when a filter no longer matches anything.
+checked_tests() {
+  nice cargo test --release --quiet "$@" | awk '
+    { print; fflush() }
+    /^test result: (ok|FAILED)[.] [1-9][0-9]* passed/ || /; [1-9][0-9]* failed;/ { ran = 1 }
+    END { if (!ran) { print "No tests ran in this step" > "/dev/stderr"; exit 1 } }
+  '
+}
+cargo_test() { (cd client && checked_tests "$@"); }
 
 [ -d server/node_modules ] || (cd server && npm ci --silent)
 
@@ -27,18 +35,18 @@ quick() {
   say "Library: deleted profiles and spaces, in every order of ${5} steps"
   STEPS="$5" cargo_test --test orders
   say "Browsers: ${4} histories of Chromium's data, with crashes, lost files and an older version"
-  (cd chromium && RUNS="$4" nice cargo test --release --quiet)
-  say "Browsers: ${4} histories of people who use two or three of them, down to the rows in each file"
-  (cd browser && RUNS="$4" nice cargo test --locked --release --quiet -- simulat)
+  (cd chromium && RUNS="$4" checked_tests)
   say "Known values, in a second implementation"
   node ../docs/sync-protocol/check_vectors.mjs
   say "Server"
   (cd server && npm run --silent typecheck && nice npm test --silent)
   say "Browser account, restart, incoming writes and revocation against the Worker"
-  (cd browser && nice cargo test --locked --release --quiet -- --include-ignored --skip simulat)
+  (cd browser && checked_tests --locked -- --include-ignored)
   say "Library and server together"
   (cd client && nice cargo build --release --quiet --example device)
-  RUNS="$3" cargo_test --test server --test live --test versions -- --ignored --test-threads=1
+  for suite in server live versions; do
+    RUNS="$3" cargo_test --test "$suite" -- --ignored --test-threads=1
+  done
 }
 
 against() {

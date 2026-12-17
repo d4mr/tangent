@@ -1681,7 +1681,7 @@ fn browsers_agree() {
     });
     drop(std::panic::take_hook());
     let failed = failed.into_inner().unwrap();
-    failed.iter().take(12).for_each(|(seed, why)| println!("{seed}: {}", why.chars().take(700).collect::<String>()));
+    failed.iter().for_each(|(seed, why)| println!("{seed}: {}", why.chars().take(700).collect::<String>()));
     assert_eq!(failed.len(), 0, "of {runs} histories");
 }
 
