@@ -2598,3 +2598,60 @@ fn the_connecting_folder_also_has_a_base_in_the_other_root_order() {
 fn changing_the_connecting_folder_during_delivery_repairs_the_skipped_move() {
     rotate_folders(ADDRESS, OTHERS, true);
 }
+
+/// The card was committed first. Losing Web Data must not make an incoming
+/// address the target of a dangling local GUID. A confirmed link must survive.
+fn lose_billing_store(sent: bool) {
+    for addresses_first in [true, false] {
+        let mut s = Store::new(Type::Addresses);
+        let billing = json!({"number": NUMBER, "address": OTHERS});
+        if !sent {
+            // After a duplicate was removed, this account name belongs to a
+            // different local GUID. The open card editor still has the old one.
+            for id in [ADDRESS, OTHERS] {
+                s.turn_to(Type::Addresses, id);
+                s.edit(START + 1, Some(&json!({"name": "Ada"})));
+                s.commit(START + 1);
+            }
+            s.edit(START + 2, None);
+            s.commit(START + 2);
+            s.give();
+            assert_eq!(field(s.part().live().next().unwrap().1, 15), ADDRESS);
+        }
+        s.turn_to(Type::Payments, CARD);
+        s.join(START + 3);
+        s.edit(START + 4, Some(&billing));
+        s.commit(START + 4);
+        assert_eq!(cards(&s), [json!({"number": NUMBER})]);
+        if sent {
+            s.turn_to(Type::Addresses, OTHERS);
+            s.edit(START + 5, Some(&json!({"name": "Grace"})));
+            s.commit(START + 5);
+        }
+        // No Updates between that commit and the loss of both stores.
+        memory::sync(&mut s.engine, &s.net, &|| START + 6).unwrap();
+        s.profile = Profile::default();
+        s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
+        let mut stores = [(Type::Addresses, OTHERS), (Type::Payments, CARD)];
+        if !addresses_first { stores.reverse(); }
+        for (t, name) in stores {
+            s.turn_to(t, name);
+            s.join(START + 7);
+        }
+        s.turn_to(Type::Payments, CARD);
+        s.give();
+        let expected = if sent { billing } else { json!({"number": NUMBER}) };
+        assert_eq!((cards(&s), card_here(&s)), (vec![expected.clone()], expected), "addresses first = {addresses_first}");
+        assert_eq!(s.engine.list("address", &s.shared).unwrap()[0].key.name, OTHERS);
+    }
+}
+
+#[test]
+fn a_restored_address_does_not_inherit_a_dangling_local_billing_reference() {
+    lose_billing_store(false);
+}
+
+#[test]
+fn a_confirmed_local_billing_reference_survives_losing_both_stores() {
+    lose_billing_store(true);
+}
