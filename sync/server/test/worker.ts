@@ -1,5 +1,6 @@
 // The server as it is, with a clock and a mailbox that tests control, and with hooks under /test. None of this is in src/, so no
 // configuration can turn it on in a real server.
+import { maybeBearer } from "../src/http.ts";
 import { cloudflareMailer, type Letter } from "../src/mail.ts";
 import type { Env } from "../src/object.ts";
 import type { Order } from "../src/restore.ts";
@@ -18,6 +19,11 @@ let bucketBroken = false;
 let closed: boolean | null = null;
 let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
+
+// The device tests need to distinguish an unchanged store from one that sent
+// everything again. Record only opaque IDs, including attempts the server refused.
+type Attempt = { device: string; ids: string[]; accepted: boolean };
+let attempts: Attempt[] | undefined;
 
 const now = () => Date.now() + ahead;
 const post = {
@@ -150,6 +156,8 @@ async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Ord
   const address = () =>
     env.ADDRESSES.get(env.ADDRESSES.idFromName(Secrets.of(env).addressName(input.email))) as unknown as DurableObjectStub<AddressObject>;
   switch (name) {
+    case "watch-uploads": attempts = []; return true;
+    case "upload-attempts": return attempts ?? null;
     case "mail": return mailbox.filter(({ to }) => to === input.to);
     case "clock": return (ahead = input.ahead);
     case "break-mail": return (mailBroken = input.code);
@@ -177,7 +185,19 @@ async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Ord
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (!pathname.startsWith("/test/")) return server.fetch(request, { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS, CLOSED: closed ?? env.CLOSED });
+    if (!pathname.startsWith("/test/")) {
+      const service = { ...env, STOPPED_VERSIONS: stopped ?? env.STOPPED_VERSIONS, CLOSED: closed ?? env.CLOSED };
+      if (attempts && pathname === "/v1/records" && request.method === "POST") {
+        if (attempts.length >= 1000) throw new Error("Too many upload attempts");
+        const { records } = await request.clone().json<{ records: { id: string }[] }>();
+        const attempt = { device: maybeBearer(request)?.who.id ?? "", ids: records.map(({ id }) => id), accepted: false };
+        attempts.push(attempt);
+        const response = await server.fetch(request, service);
+        attempt.accepted = response.ok;
+        return response;
+      }
+      return server.fetch(request, service);
+    }
     return Response.json((await hook(pathname.slice(6), await request.json(), env)) ?? null);
   },
 } satisfies ExportedHandler<Env & { RESTORE: Workflow<Order> }>;
