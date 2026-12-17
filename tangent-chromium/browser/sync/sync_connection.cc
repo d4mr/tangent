@@ -135,15 +135,19 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
   if (reply == Reply::kReady) {
     return NudgeForCommit();
   }
+  // A rejected page owns no part of the next confirmation. Release its
+  // sequences on the old processor before a fresh start can disconnect it.
+  if (phase_ == Phase::kCommitting &&
+      (reply == Reply::kFailed || reply == Reply::kWaiting ||
+       reply == Reply::kFirst)) {
+    active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
+                                               {});
+    pending_.clear();
+  }
   if (reply == Reply::kFailed) {
     std::string error = data.at(0);
     if (phase_ == Phase::kStarting) {
       return Fail(std::move(error));
-    }
-    if (phase_ == Phase::kCommitting) {
-      active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
-                                                 {});
-      pending_.clear();
     }
     deferred_.clear();
     phase_ = Phase::kIdle;
@@ -171,6 +175,8 @@ void SyncConnection::Receive(Reply reply, int64_t number, Batch data) {
       phase_ = Phase::kIdle;
       return;
     case Reply::kFirst:
+      deferred_.clear();
+      nudged_ = false;
       first_ = std::move(data);
       if (active_->data_type_state.initial_sync_state() ==
           sync_pb::DataTypeState::INITIAL_SYNC_STATE_UNSPECIFIED) {
