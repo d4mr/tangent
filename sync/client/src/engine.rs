@@ -109,6 +109,9 @@ impl Engine {
              -- What [`crate::Jar`] remembers about each site.
              CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL, was TEXT,
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS cookie_observations(profile TEXT, site TEXT, paused INTEGER NOT NULL, sealed BLOB NOT NULL,
+               PRIMARY KEY(profile, site)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS cookie_events(number INTEGER PRIMARY KEY AUTOINCREMENT, local TEXT NOT NULL, sealed BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;",
         )?;
         let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new() };
@@ -372,6 +375,14 @@ impl Engine {
     /// This device's time by the server's clock.
     pub fn corrected(&self, now: i64) -> Result<i64, Error> {
         Ok(now + self.state::<i64>("clock")?.unwrap_or(0))
+    }
+
+    pub(crate) fn cookie_key(&self) -> crate::crypto::Secret {
+        self.local.cookie_key()
+    }
+
+    pub(crate) fn fresh(&self, key: &Key) -> Result<bool, Error> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND fresh)", [key.id(&self.session.master).0], |r| r.get(0))?)
     }
 
     /// The app can keep tables of its own next to the engine's, so that all of it is removed together. Their names start with `app_`.
@@ -997,11 +1008,12 @@ impl Engine {
         for id in unwanted {
             tx.execute("DELETE FROM items WHERE id = ?", [id.0])?;
         }
-        let mut rows = tx.prepare("SELECT profile, site FROM sites")?;
+        let mut rows = tx.prepare("SELECT profile, site FROM sites UNION SELECT profile, site FROM cookie_observations")?;
         let sites: Vec<Key> = rows.query_map([], |r| Ok(Key { kind: "sign-in".into(), profile: r.get(0)?, name: r.get(1)? }))?.collect::<Result<_, _>>()?;
         drop(rows);
         for site in sites.iter().filter(|s| !self.choice.wants(s)) {
             // Someone else can be signed in there by the time it's shared again. Then it joins like a new one.
+            tx.execute("DELETE FROM cookie_observations WHERE profile = ? AND site = ?", [&site.profile, &site.name])?;
             tx.execute("DELETE FROM sites WHERE profile = ? AND site = ?", [&site.profile, &site.name])?;
         }
         let mut rows = tx.prepare("SELECT DISTINCT kind, profile FROM items")?;
@@ -1043,7 +1055,7 @@ impl Engine {
 const LOCAL_KEY: &str = "local key";
 
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database.
-const LAYOUT: i64 = 4;
+const LAYOUT: i64 = 5;
 
 /// A database of another version of the app, older or newer, becomes that of a device that has just signed in. The account has what it had, and the
 /// browser offers its own data again (5.5). Once people use this, an update also has to bring along what wasn't sent yet.

@@ -132,6 +132,10 @@ impl Local {
         Ok(Self(Zeroizing::new(key.as_slice().try_into().map_err(|_| DoesNotOpen)?)))
     }
 
+    pub fn cookie_key(&self) -> Secret {
+        hkdf(&self.0[..], b"", "tangent-sync/1/local-cookie-events")
+    }
+
     pub fn digest(&self, parts: &[&str]) -> [u8; 16] {
         digest(&self.0, parts)
     }
