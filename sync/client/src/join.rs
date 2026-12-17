@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::crypto::Master;
-use crate::record::{Contents, Key, id_text, is_built_in};
+use crate::record::{Contents, Key, id_text, is_built_in, stays_deleted};
 use crate::tree::{Place, arrange};
 use crate::wire::Bytes;
 
@@ -23,6 +23,10 @@ struct Fresh<'a> {
 impl Fresh<'_> {
     fn id(&mut self, own: &Key, by: &[&str]) -> String {
         let (kind, profile) = (&*own.kind, &*own.profile);
+        // No live match. A deletion still identifies what another device can restore with this ID.
+        if !stays_deleted(kind) && self.used.contains(own) {
+            return own.name.clone();
+        }
         let mut next = (1..).map(|n: u32| {
             let name = [&[kind], by, &[&n.to_string()]].concat().join("\n");
             Key::new(kind, profile, &id_text(Key::new("joined", profile, &name).id(self.master)))
