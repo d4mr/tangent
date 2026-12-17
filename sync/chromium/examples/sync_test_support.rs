@@ -83,7 +83,7 @@ struct Fixture {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "password", "form", "address"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "password", "form", "address", "visit", "visits-deleted"].map(String::from).into(), ..Default::default() }
 }
 
 impl Fixture {
@@ -239,4 +239,19 @@ unsafe extern "C" fn sync_test_record(test: &Fixture, second: bool, kind: *const
             _ => false,
         }
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_device(test: &Fixture, output: *mut u8, capacity: usize) -> usize {
+    let id = test.session.device.id.text();
+    if id.len() <= capacity {
+        unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), output, id.len()) };
+    }
+    id.len()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_count(test: &Fixture, kind: *const c_char) -> usize {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| engine.list(&kind, PROFILE).unwrap().len())
 }
