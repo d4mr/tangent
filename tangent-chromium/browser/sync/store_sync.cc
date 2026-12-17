@@ -376,7 +376,8 @@ void StoreSync::StartBookmarks(Profile* profile,
             base::BindRepeating(&SpaceRecorder::IsMoving,
                                 base::Unretained(&spaces)),
             base::BindOnce(&SpaceRecorder::OnMovesFinished,
-                           base::Unretained(&spaces))};
+                           base::Unretained(&spaces)),
+            base::BindRepeating(&BookmarkSpace, base::Unretained(model))};
         // Count after the posted model writes. A metadata reset invalidates
         // the controller weak pointer, so reacquire it on the model sequence.
         auto counts = std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
@@ -639,7 +640,7 @@ void StoreSync::Round(Result result, std::string error) {
 
 void StoreSync::Counted(size_t count) {
   if (connection_->IsSettled()) {
-    settled_ = count == 0;
+    settled_ = !connection_->HasOpenChanges(count);
     if (settled_ && after_first_round_) {
       std::move(after_first_round_).Run();
     }

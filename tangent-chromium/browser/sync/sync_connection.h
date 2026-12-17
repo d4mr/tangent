@@ -95,6 +95,8 @@ class SyncConnection final : public syncer::CommitQueue {
     base::RepeatingCallback<bool()> is_moving;
     base::OnceCallback<base::CallbackListSubscription(base::RepeatingClosure)>
         on_moves_finished;
+    base::RepeatingCallback<std::optional<std::string>(const std::string&)>
+        space_for_bookmark;
   };
 
   SyncConnection(std::unique_ptr<syncer::DataTypeController> controller,
@@ -113,6 +115,9 @@ class SyncConnection final : public syncer::CommitQueue {
   // Only a subsequent exchange with that folder can clear the deletion gate.
   bool WaitingForBookmarkFolders() const {
     return awaiting_folders_ || (folders_.is_moving && folders_.is_moving.Run());
+  }
+  bool HasOpenChanges(size_t count) const {
+    return count != absent_space_changes_;
   }
   bool IsSettled() const {
     return phase_ == Phase::kSettled && !posted_->load();
@@ -164,6 +169,7 @@ class SyncConnection final : public syncer::CommitQueue {
   std::map<std::string, int64_t> deferred_;
   // A model edit invalidates settlement before its UI task can run.
   std::shared_ptr<std::atomic_bool> posted_;
+  size_t absent_space_changes_ = 0;
   bool awaiting_folders_ = false;
   bool nudged_ = false;
   base::WeakPtrFactory<SyncConnection> weak_{this};

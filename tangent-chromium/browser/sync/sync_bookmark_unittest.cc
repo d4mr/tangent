@@ -245,7 +245,8 @@ class Store {
         }),
         base::BindLambdaForTesting([this](base::RepeatingClosure resume) {
           return spaces->finished.Add(std::move(resume));
-        })};
+        }),
+        base::BindRepeating(&BookmarkSpace, base::Unretained(model.get()))};
     StartWith(std::move(folders), cut);
   }
 
@@ -1291,7 +1292,8 @@ class MoveDevice : public SpaceRecorder::Host {
         base::BindRepeating(&SpaceRecorder::IsMoving,
                             base::Unretained(recorder.get())),
         base::BindOnce(&SpaceRecorder::OnMovesFinished,
-                       base::Unretained(recorder.get()))});
+                       base::Unretained(recorder.get())),
+        base::BindRepeating(&BookmarkSpace, base::Unretained(store.model.get()))});
   }
 
   void Close() {
@@ -1470,10 +1472,26 @@ TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
       &a.home.icons);
   base::test::TestFuture<size_t> count;
   delegate->GetUnsyncedDataCount(count.GetCallback());
-  EXPECT_EQ(count.Get(), 0u);
+  EXPECT_GT(count.Get(), 0u);
+  EXPECT_FALSE(a.home.connection->HasOpenChanges(count.Get()));
   ASSERT_TRUE(a.home.Find(child));
   auto row = a.home.Row(a.home.Find(child));
   EXPECT_GT(row.sequence_number(), row.acked_sequence_number());
+
+  // The same local space can return after catalog recovery. No new edit
+  // to Projects should be needed to offer its original sequence again.
+  next = a.Candidate();
+  ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kSpace), ProfileKey(kProfile),
+                                       "Reading", "phosphor:star",
+                                       {"#123456"}, .25, 1, .5}, true),
+            Status::kOk);
+  ASSERT_TRUE(a.Commit(std::move(next), {Edit::kCreate, SpaceId(kSpace)}));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 1;
+  }));
+  ASSERT_TRUE(a.home.Find(child));
+  EXPECT_EQ(a.home.Row(a.home.Find(child)).acked_sequence_number(),
+            row.sequence_number());
 }
 
 TEST(BookmarkProfile, SendsEditsThroughChromiumService) {

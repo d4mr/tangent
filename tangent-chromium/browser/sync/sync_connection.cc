@@ -313,11 +313,21 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     return;
   }
   Batch batch;
+  absent_space_changes_ = 0;
   for (auto& change : changes) {
     auto& entity = *change->entity;
     const auto& hash = entity.client_tag_hash.value();
     auto it = deferred_.find(hash);
     if (it != deferred_.end() && it->second == change->sequence_number) {
+      // Count only the exact sequences the bridge withheld. IsMoving above
+      // also guards catalog load, incoming installs and uncommitted spaces.
+      // The processor keeps these changes for the next catalog wake.
+      if (folders_.space_for_bookmark && !entity.is_deleted()) {
+        auto space = folders_.space_for_bookmark.Run(
+            entity.specifics.bookmark().guid());
+        if (space && !folders_.find_space.Run(*space))
+          ++absent_space_changes_;
+      }
       continue;
     }
     sync_pb::SyncEntity wire;
