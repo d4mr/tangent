@@ -104,13 +104,12 @@ LIVE = [
 ]
 
 HISTORY = [
-    ("joining again replaces what someone did with the copy", "engine.rs", "Some(_) => lose(tx, &self.session, &mine, self.now)?,",
-     "Some(_) => put(tx, &self.session, &mine, true, true)?,"),
+    ("joining again replaces what someone did with the copy", "engine.rs", "lose(tx, session, mine, now)?;", "return Ok(false);"),
     ("a copy that is too large holds everything up", "engine.rs", "put_or_lose(tx, &self.session, &mine, self.now, true, true)?;", "put(tx, &self.session, &mine, true, true)?;"),
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
     ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
-    ("a deleted profile can be edited", "engine.rs", "            let now = self.corrected(now)?;\n            let new = self.version(key, now, how)?;\n            let tx = self.db.transaction()?;\n            lose(&tx, &self.session, &new, now)?;\n            return Ok(tx.commit()?);\n", ""),
+    ("a deleted profile can be edited", "engine.rs", "            let now = self.corrected(now)?;\n            let new = self.version(key, now, how)?;\n            let tx = self.db.savepoint()?;\n            lose(&tx, &self.session, &new, now)?;\n            return Ok(tx.commit()?);\n", ""),
     ("an edit in a deleted profile is dropped", "engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),
     ("what joins a deleted profile is dropped", "engine.rs", "if self.is_closed(&key)? {\n                lost.push(mine);", "if self.is_closed(&key)? {"),
     ("what joining replaces is dropped", "engine.rs", "time = 0;\n                        lost.push(mine);", "time = 0;"),
@@ -123,7 +122,7 @@ HISTORY = [
     ("joining again makes another one", "join.rs", "(key == own || !self.own.contains(key))", "!self.own.contains(key)"),
     ("joining loses something over a place that nobody sees", "join.rs", '(value["parent"], value["profile"]) = (theirs["parent"].clone(), theirs["profile"].clone());', "let _ = theirs;"),
     ("what goes with a profile needs another question", "engine.rs", "json!(self.deleted_profiles()?).to_string()", 'String::from("[]")'),
-    ("what is brought back isn't sent", "engine.rs", "put(&tx, &self.session, &version, true, true)?;", "put(&tx, &self.session, &version, false, true)?;"),
+    ("what is brought back isn't sent", "engine.rs", "match put(&tx, &self.session, &version, true, true)", "match put(&tx, &self.session, &version, false, true)"),
 ]
 
 DECISIONS = [
