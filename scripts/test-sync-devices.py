@@ -37,7 +37,8 @@ LOCAL = "http://127.0.0.1:53613"
 # for each round, with what they had. An upper case one ends by itself, and
 # leaves this request to remove its data.
 PARTS = {
-    "passwords": (("Passwords", "ab", None), ("PasswordForms", "ab", None),
+    "passwords": (("Passwords", "ab", None), ("PasswordOffline", "ab", None),
+                  ("PasswordProfiles", "ab", None), ("PasswordForms", "ab", None),
                   ("PasswordQuit", "ab", None), ("PasswordReturn", "ab", None),
                   ("PasswordSeed", "ab", None), ("PasswordRestart", "ab", None),
                   ("PasswordEmpty", "ab", None), ("PasswordBulk", "ab", None)),
@@ -270,9 +271,9 @@ def main():
             if part == "passwords" and not server.process:
                 print("Skipping local password checks for a deployed server.")
                 continue
-            for name, roles, request in PARTS[part]:
-                if name in ("First", "Remove", "Passwords", "PasswordForms",
-                            "PasswordQuit", "PasswordSeed", "PasswordBulk"):
+            for index, (name, roles, request) in enumerate(PARTS[part]):
+                restart = name in ("PasswordReturn", "PasswordRestart", "PasswordEmpty")
+                if index == 0 or (part == "passwords" and not restart):
                     folder = root / (name if part == "passwords" else part)
                     folder.mkdir()
                     server.new_account()

@@ -1555,8 +1555,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
 
   // While A's older change is still local, B edits the very same version.
   // Don't let A send until the server has accepted B's change (5.4).
-  if (a())
+  if (a()) {
     ASSERT_EQ(Ask("watch"), "done");
+  }
   Meet("race ready");
   if (a()) {
     SetPassword(home_, "same", "earlier");
@@ -1576,28 +1577,54 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
     Open();
     Click(@"Bring back earlier data…");
     Click(@"Changes replaced by another device");
-    Shows(@"What to bring back");
-    EXPECT_NE(SheetText().find("https://login.test/"), std::string::npos)
+    ASSERT_TRUE(Until([&] {
+      return [Sheet().title isEqual:@"What to bring back"] ||
+             SheetText().find("nothing to bring back") != std::string::npos;
+    })) << SheetText();
+    ASSERT_NE(SheetText().find("https://login.test/"), std::string::npos)
         << SheetText();
+    // The list names the site but hides the password. Bring it back to
+    // distinguish this exact edit from another login on the same site.
+    for (NSButton* kind in [Sheet() valueForKey:@"kinds"]) {
+      if ([kind.identifier isEqual:@"password"])
+        kind.state = NSControlStateValueOn;
+    }
+    Next();
+    Shows(@"Bring back earlier data");
     Close();
   }
-  Meet("lost edit listed");
+  expected["same"] = "earlier";
+  ExpectLogins(home_, expected);
+  Meet("recovered lost edit");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordOffline) {
+  Secrets expected{{"only a", "a"}, {"only b", "b"}, {"same", "common"},
+                   {"shared", "original"}, {"removed", "original"}};
+  if (a()) {
+    for (const auto& [user, secret] : expected)
+      SetPassword(home_, user, secret);
+  }
+  JoinPasswords(true);
+  ExpectLogins(home_, expected);
+  Meet("ready to go offline");
 
   // Deletion is an ordinary timed edit (5.3). Exercise both orders, plus
   // changes to different logins and a second conflict without the network.
-  if (a())
+  if (a()) {
     ASSERT_EQ(Ask("offline"), "done");
+  }
   Meet("server stopped");
   if (a()) {
     SetPassword(home_, "only a", "offline a");
     SetPassword(home_, "same", "offline earlier");
     RemovePassword(home_, "shared");
-    SetPassword(home_, copy, "before deletion");
+    SetPassword(home_, "removed", "before deletion");
     auto local = expected;
     local["only a"] = "offline a";
     local["same"] = "offline earlier";
     local.erase("shared");
-    local[copy] = "before deletion";
+    local["removed"] = "before deletion";
     EXPECT_EQ(Passwords(home_), local);
   }
   Meet("first offline edits");
@@ -1606,22 +1633,28 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
     SetPassword(home_, "only b", "offline b");
     SetPassword(home_, "same", "offline later");
     SetPassword(home_, "shared", "after deletion");
-    RemovePassword(home_, copy);
+    RemovePassword(home_, "removed");
   }
   expected["only b"] = "offline b";
   expected["same"] = "offline later";
   expected["shared"] = "after deletion";
-  expected.erase(copy);
-  if (!a())
+  expected.erase("removed");
+  if (!a()) {
     EXPECT_EQ(Passwords(home_), expected);
+  }
   Meet("second offline edits");
-  if (a())
+  if (a()) {
     ASSERT_EQ(Ask("online"), "done");
+  }
   expected["only a"] = "offline a";
   ExpectLogins(home_, expected, 60);
   Meet("offline edits merged");
   EXPECT_EQ(Passwords(home_), expected);
+}
 
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
+  JoinPasswords(true);
+  Secrets expected{{"same", "personal"}};
   if (a()) {
     base::test::TestFuture<ProfileResult> created;
     CreateProfileWithId(u"Work", kWork, created.GetCallback());
@@ -1638,7 +1671,6 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
     SetPassword(work, "same", "office");
   else
     SetPassword(home_, "same", "personal");
-  expected["same"] = "personal";
   ExpectLogins(work, {{"same", "office"}});
   ExpectLogins(home_, expected);
   Meet("profiles separate");
@@ -1663,8 +1695,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
     EXPECT_EQ(Ask("silent " + device), "quiet");
   }
   Meet("signed out with a pending edit");
-  if (!a())
+  if (!a()) {
     EXPECT_EQ(Passwords(home_), expected);
+  }
   Meet("unsent");
   if (a())
     SignIn(kPassword);
