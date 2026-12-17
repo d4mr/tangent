@@ -789,3 +789,29 @@ fn a_copy_that_is_too_large_holds_nothing_up() {
     assert_eq!(b.list("password", "first").unwrap().len(), 1);
     assert_eq!(b.lost_edits().unwrap().len(), 1);
 }
+
+/// Equal links in different places exchange order on the other Mac.
+/// A matching order in another folder cannot reserve this folder's link.
+#[test]
+fn matching_order_in_another_folder_cannot_reserve_a_bookmark() {
+    let mut results = Vec::new();
+    for reverse in [false, true] {
+        let ([mut mac, _], net) = two();
+        let now = net.0.borrow().now;
+        let link = |id: &str, parent: &str, order: &str| (Key::new("item", "", id), json!({
+            "type":"link", "title":"Reading", "url":"https://a.example/", "parent":parent, "profile":"first", "order":order
+        }), now);
+        let mut account = [link("one", "bar", "4"), link("two", "bookmarks", "8")];
+        let mut local = [link("here", "bar", "8"), link("there", "bookmarks", "4")];
+        if reverse {
+            local.reverse();
+            account.reverse();
+        }
+        for (key, value, time) in account.clone() {
+            mac.edit(key, value, time).unwrap();
+        }
+        let names = mac.join(local.to_vec(), now).unwrap();
+        results.push((names == account.map(|row| row.0), mac.list("item", "").unwrap().len()));
+    }
+    assert_eq!(results, [(true, 2); 2], "reuse both IDs in either input order");
+}
