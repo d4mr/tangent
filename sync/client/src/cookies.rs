@@ -168,6 +168,11 @@ impl<'e> Jar<'e> {
 
     /// What other devices changed. Do it, then call [`Jar::applied`]. If the app quits in between, it comes again.
     pub fn changes(&mut self, has_cookies: &dyn Fn(&str) -> bool, now: i64) -> Result<Vec<Change>, Error> {
+        self.changes_except(has_cookies, &BTreeSet::new(), now)
+    }
+
+    /// Policy and device-bound sessions forbid even starting a replacement.
+    pub fn changes_except(&mut self, has_cookies: &dyn Fn(&str) -> bool, blocked: &BTreeSet<String>, now: i64) -> Result<Vec<Change>, Error> {
         let ended = self.ended()?;
         let corrected = self.engine.corrected(now)?;
         let mut cookies: HashMap<(String, String), Vec<(Contents, Cookie)>> = HashMap::new();
@@ -184,7 +189,7 @@ impl<'e> Jar<'e> {
         let mut out = Vec::new();
         let paused: BTreeSet<_> = Self::paused(self.engine)?.into_iter().filter(|(p, _)| p == self.profile).map(|(_, s)| s).collect();
         for site in sites {
-            if paused.contains(&site) || !self.is_shared(&site) {
+            if blocked.contains(&site) || paused.contains(&site) || !self.is_shared(&site) {
                 continue;
             }
             let state = self.site(&site)?;

@@ -898,3 +898,20 @@ fn a_partial_replacement_cannot_be_published_as_a_new_sign_in() {
     assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
     assert_eq!(b.waiting().unwrap(), 0);
 }
+
+#[test]
+fn a_blocked_site_does_not_start_switching() {
+    let (net, mut a, mut b, _) = pair();
+    let now = net.0.borrow().now + HOUR;
+    net.0.borrow_mut().now = now;
+    let incoming = fresh(2).into_values().collect::<Vec<_>>();
+    Jar::new(&mut a, "p").signed_in(SITE, &incoming, now).unwrap();
+    a.sync(&net, &|| now).unwrap();
+    b.sync(&net, &|| now).unwrap();
+    let blocked = BTreeSet::from([SITE.to_string()]);
+    let mut jar = Jar::new(&mut b, "p");
+    assert!(jar.changes_except(&|_| true, &blocked, now).unwrap().is_empty());
+    let switching: bool = b.db().query_row("SELECT switching FROM sites WHERE profile = 'p' AND site = ?", [SITE], |r| r.get(0)).unwrap();
+    assert!(!switching);
+    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap()[0].clear);
+}

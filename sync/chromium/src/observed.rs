@@ -39,6 +39,7 @@ struct Worker {
     bridge: Option<Bridge>,
     profile: Option<String>,
     waiting: bool,
+    incoming: bool,
     occupied: BTreeSet<String>,
 }
 
@@ -66,6 +67,7 @@ impl Worker {
         };
         if ready {
             self.waiting = false;
+            self.incoming = true;
             self.send(json!({"wake":true}));
         }
         Ok(())
@@ -97,6 +99,7 @@ impl Worker {
         if let Some(sites) = request.get_mut("sites") {
             let sites: BTreeMap<String, Vec<Cookie>> = serde_json::from_value(sites.take()).map_err(|_| Error::Broken("cookie inventory"))?;
             jar.reconcile(&sites, &blocked, now)?;
+            self.incoming = true;
             self.occupied = sites.keys().cloned().collect();
         } else {
             for site in touched {
@@ -104,8 +107,14 @@ impl Worker {
                 if jar.occupied(&site)? { self.occupied.insert(site); } else { self.occupied.remove(&site); }
             }
         }
-        let mut changes = jar.changes(&|s| self.occupied.contains(s) || blocked.contains(s), now)?;
-        changes.retain(|change| !blocked.contains(&change.site));
+        // A local renewal only needs its own inventory. Keep the incoming
+        // pass pending until every change is confirmed, even on a retry.
+        let changes = if self.incoming {
+            jar.changes_except(&|s| self.occupied.contains(s), &blocked, now)?
+        } else {
+            Vec::new()
+        };
+        self.incoming = !changes.is_empty();
         Ok(json!({"changes":changes, "paused":Jar::paused(engine)?}))
     }
 }
@@ -121,7 +130,7 @@ unsafe extern "C" fn open(port: &Port, bytes: *const u8, size: usize, sink: Sink
     let Ok(local) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, size) }) else { return std::ptr::null_mut() };
     let Ok(writer) = port.cookie_writer(local) else { return std::ptr::null_mut() };
     let worker = Arc::new(Mutex::new(Worker {
-        sink, port: port.clone(), local: local.into(), bridge: None, profile: None, waiting: false, occupied: BTreeSet::new(),
+        sink, port: port.clone(), local: local.into(), bridge: None, profile: None, waiting: false, incoming: true, occupied: BTreeSet::new(),
     }));
     let weak = Arc::downgrade(&worker);
     let listener: Arc<Listener> = Arc::new(move |event, engine| {
