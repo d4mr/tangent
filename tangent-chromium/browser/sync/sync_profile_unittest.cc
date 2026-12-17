@@ -89,7 +89,6 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     prefs.reset();
     complete.Reset();
     authorize.Reset();
-    cancelled.Reset();
   }
   base::FilePath File() override { return root.AppendASCII("Local State"); }
   base::DictValue Disk() override {
@@ -170,8 +169,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     return true;
   }
   void Remove(const std::string& id,
-              base::RepeatingCallback<bool()> check,
-              base::OnceClosure cancel) override {
+              base::RepeatingCallback<bool()> check) override {
     if (spaces)
       EXPECT_NE(
           spaces->FindSpace(workspace::SpaceId(kThree))->profile_key.value(),
@@ -179,13 +177,10 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     ++scheduled;
     if (stage == Stage::kClosing) {
       authorize = check;
-      cancelled = std::move(cancel);
       return;
     }
     if (check.Run())
       Erase(id);
-    else
-      std::move(cancel).Run();
   }
   enum class Stage { kNormal, kCreating, kRegistered, kClosing };
   Stage stage = Stage::kNormal;
@@ -196,7 +191,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   int created = 0, attempts = 0, scheduled = 0;
   base::OnceCallback<void(bool)> complete;
   base::RepeatingCallback<bool()> authorize;
-  base::OnceClosure cancelled, move;
+  base::OnceClosure move;
   std::unique_ptr<workspace::WorkspaceState> spaces;
   // ProfileAttributesEntry reads this process policy during initialization.
   // The catalog fixture has Local State but no global browser process.
@@ -339,7 +334,6 @@ TEST_F(ProfileSync, CancelledBrowserCloseLeavesDeletionRetryable) {
   ASSERT_TRUE(authorize);
   // Beforeunload can discard the entire success continuation.
   authorize.Reset();
-  cancelled.Reset();
   EXPECT_EQ(LocalId("Work"), kTwo);
   EXPECT_TRUE(recorder->PendingDeletion(kTwo));
   stage = Stage::kNormal;
@@ -481,7 +475,6 @@ TEST_F(ProfileSync, UnsentPassword) {
   EXPECT_FALSE(password_check.Run(kSecond));
   EXPECT_FALSE(authorize.Run());
   authorize.Reset();
-  std::move(cancelled).Run();
   held.Run();
   ASSERT_TRUE(stream->paused);
   ASSERT_TRUE(recorder->PendingDeletion(kSecond));
@@ -562,7 +555,6 @@ TEST_F(ProfileSync, RecorderFailureRevokesRemoval) {
   recorder->change_processor()->ReportError(
       {FROM_HERE, syncer::ModelError::Type::kPrefFailedToDeserializeValue});
   EXPECT_FALSE(authorize.Run());
-  std::move(cancelled).Run();
   EXPECT_TRUE(recorder->PendingDeletion(kTwo));
   EXPECT_EQ(LocalId("Work"), kTwo);
 }

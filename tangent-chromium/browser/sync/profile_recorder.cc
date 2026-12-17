@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/uuid.h"
@@ -90,11 +91,9 @@ class Profiles final : public ProfileRecorder::Host {
     return false;
   }
   void Remove(const std::string& id,
-              base::RepeatingCallback<bool()> authorize,
-              base::OnceClosure cancelled) override {
-    if (!remove_)
-      return std::move(cancelled).Run();
-    remove_.Run(id, std::move(authorize), std::move(cancelled));
+              base::RepeatingCallback<bool()> authorize) override {
+    if (remove_)
+      remove_.Run(id, std::move(authorize));
   }
 
  private:
@@ -332,8 +331,9 @@ void ProfileRecorder::Create(const std::string& id, std::u16string name) {
   if (!host_->CanCreate())
     return;
   creating_.insert(id);
-  host_->Create(id, std::move(name),
-                base::BindOnce(&ProfileRecorder::Created, weak_.GetWeakPtr(), id));
+  host_->Create(
+      id, std::move(name),
+      base::BindOnce(&ProfileRecorder::Created, weak_.GetWeakPtr(), id));
 }
 
 void ProfileRecorder::Cancelled(std::string id, uint64_t request) {
@@ -379,15 +379,18 @@ void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
       return;
     if (!Authorize(id, request))
       return Cancel(id);
-    host_->Remove(id,
-                  base::BindRepeating(
-                      [](base::WeakPtr<ProfileRecorder> self, std::string key,
-                         uint64_t request) {
-                        return self && self->Authorize(key, request);
-                      },
-                      weak_.GetWeakPtr(), id, request),
-                  base::BindOnce(&ProfileRecorder::Cancelled,
-                                 weak_.GetWeakPtr(), id, request));
+    // Chromium can discard the continuation without calling it, including
+    // when beforeunload vetoes the close. Release only this request.
+    host_->Remove(
+        id, base::BindRepeating(
+                [](base::WeakPtr<ProfileRecorder> self, const std::string& key,
+                   uint64_t request, const base::ScopedClosureRunner&) {
+                  return self && self->Authorize(key, request);
+                },
+                weak_.GetWeakPtr(), id, request,
+                base::ScopedClosureRunner(
+                    base::BindOnce(&ProfileRecorder::Cancelled,
+                                   weak_.GetWeakPtr(), id, request))));
     return;
   }
   auto* title = fields->FindString("title");

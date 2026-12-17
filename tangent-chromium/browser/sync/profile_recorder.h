@@ -27,8 +27,8 @@ class ProfileRecorder final : public CatalogRecorder,
 
   // The browser owns asynchronous loads and deletion. Creation is always by
   // the supplied UUID. Deletion must call authorize at the irreversible step,
-  // including after asynchronous browser close. A cancelled attempt reports
-  // failure. Removal itself is witnessed by ProfileAttributesStorage.
+  // including after asynchronous browser close. Dropping the callback
+  // cancels the attempt. Storage witnesses the removal itself.
   class Host {
    public:
     virtual ~Host() = default;
@@ -42,14 +42,13 @@ class ProfileRecorder final : public CatalogRecorder,
                               const std::string& to,
                               base::OnceCallback<void(bool)> done) = 0;
     virtual void Remove(const std::string& id,
-                        base::RepeatingCallback<bool()> authorize,
-                        base::OnceClosure cancelled) = 0;
+                        base::RepeatingCallback<bool()> authorize) = 0;
   };
 
   using Settled = base::RepeatingCallback<bool(const std::string&)>;
-  using Removal = base::RepeatingCallback<void(const std::string&,
-                                               base::RepeatingCallback<bool()>,
-                                               base::OnceClosure)>;
+  using Removal =
+      base::RepeatingCallback<void(const std::string&,
+                                   base::RepeatingCallback<bool()>)>;
   static std::unique_ptr<Host> BrowserHost(ProfileManager& manager,
                                            Removal remove);
   using ProfileManagerObserver::OnProfileAdded;
