@@ -36,9 +36,11 @@
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_service_observer.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
@@ -54,6 +56,7 @@
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
+#include "tangent/browser/test/sync_web_store.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
@@ -626,7 +629,226 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     return base::SysNSStringToUTF8(record[@"device"][@"id"]);
   }
 
-  void JoinPasswords(bool first) {
+  void CheckWindow(const std::string& label,
+                   const std::function<void()>& work) {
+    auto start = base::TimeTicks::Now();
+    auto last = start;
+    base::TimeDelta longest;
+    int samples = 0;
+    auto probe = [&] {
+      NSWindow* window = Owner();
+      EXPECT_TRUE(window.visible);
+      [window displayIfNeeded];
+      const auto now = base::TimeTicks::Now();
+      longest = std::max(longest, now - last);
+      last = now;
+      ++samples;
+    };
+    base::RepeatingTimer timer;
+    timer.Start(FROM_HERE, base::Milliseconds(100),
+                base::BindLambdaForTesting(probe));
+    work();
+    timer.Stop();
+    probe();
+    printf("SYNC %s %s in %.3f s, longest UI gap %.3f s (%d samples)\n",
+           role_.c_str(), label.c_str(), (last - start).InSecondsF(),
+           longest.InSecondsF(), samples);
+    EXPECT_GT(samples, 1);
+    EXPECT_LT(longest, base::Seconds(1));
+  }
+
+  void Measure(const std::string& label,
+               bool writer,
+               const std::function<void()>& write,
+               const std::function<void()>& verify) {
+    Meet("ready " + label);
+    if (writer) {
+      Write("start " + label + "." + role_,
+            base::NumberToString(
+                base::TimeTicks::Now().since_origin().InMicroseconds()));
+      write();
+    }
+    verify();
+    if (!writer) {
+      auto end = base::TimeTicks::Now().since_origin();
+      int64_t start = 0;
+      ASSERT_TRUE(
+          base::StringToInt64(Theirs("start " + label).value_or(""), &start));
+      auto elapsed = end - base::Microseconds(start);
+      printf("SYNC %s received %s in %.3f s\n", role_.c_str(), label.c_str(),
+             elapsed.InSecondsF());
+      EXPECT_GT(elapsed, base::TimeDelta());
+      EXPECT_LE(elapsed, base::Seconds(5));
+    }
+    Meet("received " + label);
+  }
+
+  void WebRound(WebRows::Kind kind) {
+    WebRows store(home_, kind);
+    const bool forms = kind == WebRows::Kind::kForms;
+    const auto first = forms ? "first" : "Ada M. Lovelace";
+    const auto edited = forms ? "updated" : "Ada Lovelace";
+    store.Seed(role_);
+    store.Seed("common");
+    store.Seed("edit " + role_);
+    ASSERT_EQ(store.Read().size(), 3u);
+    WebRows::Rows expected{{"a", first},
+                           {"b", first},
+                           {"common", first},
+                           {"edit a", first},
+                           {"edit b", first}};
+    JoinDevices(true);
+    store.Expect(expected);
+    ASSERT_FALSE(HasFailure());
+    Meet("joined five");
+    // An ordinary user preference hides suggestions, it does not turn off sync.
+    home_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillProfileEnabled,
+                                  false);
+    for (const auto& who : {std::string("a"), std::string("b")}) {
+      const bool writer = who == role_;
+      auto verify = [&] { store.Expect(expected); };
+      expected["live"] = first;
+      Measure(who + " add", writer, [&] { store.Add("live"); }, verify);
+      expected["edit " + who] = edited;
+      Measure(
+          who + " change", writer, [&] { store.Change("edit " + who); },
+          verify);
+      expected.erase("live");
+      Measure(who + " delete", writer, [&] { store.Remove("live"); }, verify);
+    }
+    if (a())
+      ASSERT_EQ(Ask("offline"), "done");
+    Meet("both offline");
+    store.Add("offline " + role_);
+    if (a()) {
+      store.Remove("a");
+      store.Change("common", "Earlier Value");
+      ASSERT_FALSE(store.Read().contains("a"));
+      Write("first edit.a", "");
+    } else {
+      ASSERT_TRUE(Until([&] { return Theirs("first edit").has_value(); }));
+      store.Change("a");
+      store.Change("common", "Latest Value");
+    }
+    ASSERT_TRUE(store.Read().contains("offline " + role_));
+    Meet("both wrote");
+    if (a())
+      ASSERT_EQ(Ask("online"), "done");
+    Meet("back online");
+    expected["offline a"] = expected["offline b"] = first;
+    expected["common"] = forms ? edited : "Latest Value";
+    // B edited after A deleted, with both devices offline (5.3).
+    expected["a"] = edited;
+    store.Expect(expected, 45);
+    ASSERT_FALSE(HasFailure());
+    Meet("concurrent edits");
+    if (a()) {
+      base::test::TestFuture<ProfileResult> created;
+      CreateProfileWithId(u"Work", kWork, created.GetCallback());
+      ASSERT_TRUE(created.Get().has_value());
+    }
+    ASSERT_TRUE(Until(
+        [&] { return ProfileWithId(kWork) && Loaded(ProfileWithId(kWork)); }));
+    WebRows work(ProfileWithId(kWork), kind);
+    if (a())
+      work.Add("office");
+    work.Expect({{"office", first}});
+    EXPECT_EQ(store.Read(), expected);
+    Meet("profiles separate");
+    if (a()) {
+      const auto device = DeviceId();
+      Open();
+      Click(@"Sign out of this Mac");
+      ASSERT_EQ(Ask("watch"), "done");
+      ASSERT_EQ(Ask("offline"), "done");
+      store.Add("pending");
+      ASSERT_TRUE(store.Read().contains("pending"));
+      Click(@"Keep data on this Mac");
+      ASSERT_EQ(Ask("online"), "done");
+      ASSERT_TRUE(Until([&] {
+        return SheetText().find("Signed out.") != std::string::npos;
+      }));
+      Close();
+      EXPECT_EQ(Ask("silent " + device), "quiet");
+    }
+    Meet("signed out");
+    if (!a())
+      EXPECT_EQ(store.Read(), expected);
+    Meet("unsent edit");
+    if (a())
+      SignIn(kPassword);
+    expected["pending"] = first;
+    store.Expect(expected);
+    Meet("delivered on return");
+    EXPECT_EQ(store.Read(), expected);
+  }
+
+  void WebRestart(WebRows::Kind kind, int step) {
+    WebRows store(home_, kind);
+    const bool forms = kind == WebRows::Kind::kForms;
+    WebRows::Rows before{{"kept", forms ? "first" : "Ada M. Lovelace"}};
+    WebRows::Rows after{{"kept", forms ? "updated" : "Ada Lovelace"}};
+    if (step == 0) {
+      if (a())
+        store.Seed("kept");
+      JoinDevices(true);
+      store.Expect(before);
+      ASSERT_FALSE(HasFailure());
+      Meet("both have original");
+      if (a()) {
+        ASSERT_EQ(Ask("watch"), "done");
+        ASSERT_EQ(Ask("offline"), "done");
+        store.Change("kept");
+        ASSERT_EQ(store.Read(), after);
+        Write("quitting.a", "");
+        base::Process::TerminateCurrentProcessImmediately(0);
+      }
+      ASSERT_TRUE(Until([&] { return Theirs("quitting").has_value(); }));
+      EXPECT_EQ(store.Read(), before);
+      return;
+    }
+    if (step == 3 && a())
+      EXPECT_TRUE(store.Read().empty());
+    else
+      EXPECT_EQ(store.Read(), step == 1 && !a() ? before : after);
+    JoinDevices(false);
+    store.Expect(after);
+    Meet("both have edit");
+    if (step == 2 && a())
+      Write("web-profile", home_->GetPath().BaseName().value());
+    EXPECT_EQ(store.Read(), after);
+  }
+
+  void WebBulk(WebRows::Kind kind) {
+    WebRows store(home_, kind);
+    WebRows::Rows expected;
+    for (int i = 0; i < 1000; ++i) {
+      const auto name = base::NumberToString(i);
+      expected[name] =
+          kind == WebRows::Kind::kForms ? "first" : "Ada M. Lovelace";
+      if (a())
+        store.Seed(name);
+    }
+    if (a())
+      ASSERT_EQ(store.Read(), expected);
+    Meet("prepared 1000");
+    CheckWindow("1000 rows", [&] {
+      JoinDevices(true);
+      store.Expect(expected, 120);
+      Meet("received 1000");
+    });
+  }
+
+  size_t VisitCount(Profile* profile, const GURL& page) {
+    base::CancelableTaskTracker tracker;
+    base::test::TestFuture<history::QueryURLAndVisitsResult> result;
+    History(profile)->QueryURLAndVisits(
+        page, history::VisitQuery404sPolicy::kInclude404s, result.GetCallback(),
+        &tracker);
+    return result.Get().visits.size();
+  }
+
+  void JoinDevices(bool first) {
     if (a()) {
       if (first)
         SignUp();
@@ -1605,7 +1827,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordOffline) {
     for (const auto& [user, secret] : expected)
       SetPassword(home_, user, secret);
   }
-  JoinPasswords(true);
+  JoinDevices(true);
   ExpectLogins(home_, expected);
   Meet("ready to go offline");
 
@@ -1653,7 +1875,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordOffline) {
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
-  JoinPasswords(true);
+  JoinDevices(true);
   Secrets expected{{"same", "personal"}};
   if (a()) {
     base::test::TestFuture<ProfileResult> created;
@@ -1711,7 +1933,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordForms) {
-  JoinPasswords(true);
+  JoinDevices(true);
   using Scheme = password_manager::PasswordForm::Scheme;
   if (a()) {
     auto http = Login("http", "plain");
@@ -1771,7 +1993,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordForms) {
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordQuit) {
   if (a())
     SetPassword(home_, "kept", "original");
-  JoinPasswords(true);
+  JoinDevices(true);
   ExpectLogins(home_, {{"kept", "original"}});
   Meet("ready to quit");
   if (a()) {
@@ -1790,7 +2012,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordQuit) {
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordReturn) {
   EXPECT_EQ(Passwords(home_)["kept"],
             a() ? "just before quitting" : "original");
-  JoinPasswords(false);
+  JoinDevices(false);
   const Secrets expected{{"kept", "just before quitting"}};
   ExpectLogins(home_, expected);
   Meet("quit edit arrived");
@@ -1800,7 +2022,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordReturn) {
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordSeed) {
   SetPassword(home_, role_, "kept");
-  JoinPasswords(true);
+  JoinDevices(true);
   ExpectLogins(home_, {{"a", "kept"}, {"b", "kept"}});
   Meet("ready for restart");
 }
@@ -1808,7 +2030,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordSeed) {
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordRestart) {
   const Secrets expected{{"a", "kept"}, {"b", "kept"}};
   EXPECT_EQ(Passwords(home_), expected);
-  JoinPasswords(false);
+  JoinDevices(false);
   VerifyRestart(expected);
   if (a())
     Write("login-profile", home_->GetPath().BaseName().value());
@@ -1817,7 +2039,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordRestart) {
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordEmpty) {
   const Secrets expected{{"a", "kept"}, {"b", "kept"}};
   ASSERT_EQ(Passwords(home_), a() ? Secrets() : expected);
-  JoinPasswords(false);
+  JoinDevices(false);
   ExpectLogins(home_, expected);
   Meet("empty login file restored");
   EXPECT_EQ(Passwords(home_), expected);
@@ -1842,35 +2064,77 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordBulk) {
   ASSERT_EQ(Passwords(home_), a() ? expected : Secrets());
   Meet("prepared 1000");
 
-  // Exercise the real window on the UI sequence during sign-in and transfer.
-  // The timer samples responsiveness, it never advances the test.
-  const auto start = base::TimeTicks::Now();
-  auto last = start;
-  base::TimeDelta longest;
-  int samples = 0;
-  auto probe = [&] {
-    NSWindow* window = Owner();
-    EXPECT_TRUE(window.visible);
-    [window displayIfNeeded];
-    const auto now = base::TimeTicks::Now();
-    longest = std::max(longest, now - last);
-    last = now;
-    ++samples;
-  };
-  base::RepeatingTimer timer;
-  timer.Start(FROM_HERE, base::Milliseconds(100),
-              base::BindLambdaForTesting(probe));
-  JoinPasswords(true);
-  ExpectLogins(home_, expected, 120);
-  Meet("received 1000");
-  timer.Stop();
-  probe();
-  printf("SYNC %s 1000 logins in %.3f s, longest UI gap %.3f s (%d samples)\n",
-         role_.c_str(), (last - start).InSecondsF(), longest.InSecondsF(),
-         samples);
-  EXPECT_GT(samples, 1);
-  EXPECT_LT(longest, base::Seconds(1));
+  CheckWindow("1000 logins", [&] {
+    JoinDevices(true);
+    ExpectLogins(home_, expected, 120);
+    Meet("received 1000");
+  });
   EXPECT_EQ(Passwords(home_), expected);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Forms) {
+  WebRound(WebRows::Kind::kForms);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsQuit) {
+  WebRestart(WebRows::Kind::kForms, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsReturn) {
+  WebRestart(WebRows::Kind::kForms, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsRestart) {
+  WebRestart(WebRows::Kind::kForms, 2);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsEmpty) {
+  WebRestart(WebRows::Kind::kForms, 3);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_FormsBulk) {
+  WebBulk(WebRows::Kind::kForms);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Addresses) {
+  WebRound(WebRows::Kind::kAddresses);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesQuit) {
+  WebRestart(WebRows::Kind::kAddresses, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesReturn) {
+  WebRestart(WebRows::Kind::kAddresses, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesRestart) {
+  WebRestart(WebRows::Kind::kAddresses, 2);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesEmpty) {
+  WebRestart(WebRows::Kind::kAddresses, 3);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_AddressesBulk) {
+  WebBulk(WebRows::Kind::kAddresses);
+}
+
+// Used with an older binary before the history switch. Both processes
+// must see precisely the same two visits before either quits.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistorySeed) {
+  const GURL page("https://history.test/earlier");
+  auto* history = History(home_);
+  StoreWrites writes(home_, "History");
+  history->AddPage(page, base::Time::Now() - base::Minutes(a() ? 2 : 3),
+                   history::SOURCE_BROWSED);
+  ASSERT_EQ(VisitCount(home_, page), 1u);
+  JoinDevices(true);
+  ASSERT_TRUE(writes.Wait([&] { return VisitCount(home_, page) == 2; },
+                          base::Seconds(45)));
+  Meet("both have two visits");
+  Write("history-profile." + role_ + ".txt",
+        home_->GetPath().BaseName().value());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
