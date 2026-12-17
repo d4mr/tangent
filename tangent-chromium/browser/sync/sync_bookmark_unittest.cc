@@ -3,6 +3,7 @@
 #include "tangent/browser/sync/bookmark_folders.h"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include "base/files/file_util.h"
@@ -331,6 +332,15 @@ class Store {
 class MoveStore : public Store {
  public:
   using Store::Store;
+
+  std::unique_ptr<TangentSavedTabBridge> ObserveLoad(
+      base::OnceCallback<void(std::string)> opened) {
+    model = std::make_unique<Model>(std::make_unique<Client>(crypt.get()));
+    auto bridge = Bridge();
+    bridge->opened_ = std::move(opened);
+    model->Load(path);
+    return bridge;
+  }
 
   std::unique_ptr<TangentSavedTabBridge> Bridge() {
     return std::unique_ptr<TangentSavedTabBridge>(
@@ -1368,17 +1378,27 @@ class MoveDevice : public SpaceRecorder::Host {
     auto copy = from.CopySpaceFolderTo(to, uuid, *state);
     ASSERT_TRUE(copy);
     ASSERT_EQ(copy->copied_nodes, copy->source_nodes);
-    from.SaveSpaceCopy(to, base::BindLambdaForTesting(
+    Done finish = base::BindLambdaForTesting(
         [this, &from, &to, uuid, id, request, next = std::move(next),
-         hold = std::move(hold), done = std::move(done)](bool saved) mutable {
-          if (!saved) {
+         source = profile == kSecond ? kProfile : kSecond,
+         folder = copy->folder_uuid, hold = std::move(hold),
+         done = std::move(done)](bool ok) mutable {
+          if (!ok) {
             EXPECT_TRUE(to.RemoveSpaceFolder(uuid));
             return std::move(done).Run(false);
           }
           EXPECT_TRUE(Commit(std::move(next),
-                             {Edit::kRebind, SpaceId(id), request}));
+                             {Edit::kRebind, SpaceId(id), request, source,
+                              legacy ? std::string() : folder}));
           EXPECT_TRUE(from.RemoveSpaceFolder(uuid));
           std::move(done).Run(true);
+        });
+    from.SaveSpaceCopy(to, base::BindLambdaForTesting(
+        [this, finish = std::move(finish)](bool saved, bool unchanged) mutable {
+          if (hold_write && saved && unchanged)
+            held_write = std::move(finish);
+          else
+            std::move(finish).Run(saved && unchanged);
         }));
   }
 
@@ -1397,6 +1417,9 @@ class MoveDevice : public SpaceRecorder::Host {
            home.connection->IsSettled() && work.connection->IsSettled();
   }
 
+  bool legacy = false;
+  bool hold_write = false;
+  Done held_write;
   const base::FilePath root;
   const raw_ptr<Account> account;
   Spaces space{kSpace};
@@ -1408,6 +1431,264 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   std::unique_ptr<SyncConnection> catalog;
 };
+
+class OfflineBookmarkMove : public Bookmarks,
+    public testing::WithParamInterface<std::tuple<int, bool>> {};
+
+TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
+  const auto [cut, erase] = GetParam();
+  MoveDevice a(File("offline"), account.get());
+  const auto space = base::Uuid::ParseLowercase(kSpace);
+  auto open = [&] {
+    a.LoadCatalog();
+    a.home_bridge = a.home.Bridge();
+    a.work_bridge = a.work.Bridge();
+  };
+  auto restart = [&] {
+    a.Close();
+    tasks.RunUntilIdle();
+    a.home.Open();
+    a.work.Open();
+    open();
+  };
+  ASSERT_NO_FATAL_FAILURE(open());
+  auto next = a.Candidate();
+  ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kPeerSpace), ProfileKey(kProfile),
+                                       "Home", "phosphor:star", {"#123456"}, .25, 1, .5},
+                                      true), Status::kOk);
+  ASSERT_TRUE(a.Commit(std::move(next), {Edit::kCreate, SpaceId(kPeerSpace)}));
+  const auto tab = a.home.model->AddURL(a.home.Ensure(false), 0, u"Book",
+                                        GURL(kPage))->uuid();
+  a.home.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state);
+  ASSERT_TRUE(copy);
+  base::test::TestFuture<bool, bool> saved;
+  a.home_bridge->SaveSpaceCopy(*a.work_bridge, saved.GetCallback());
+  ASSERT_EQ(saved.Get(), std::make_tuple(true, true));
+  if (cut >= 1) {
+    next = a.Candidate();
+    ASSERT_EQ(next->CommitRebindSpaceProfile(SpaceId(kSpace), ProfileKey(kSecond),
+                                             std::nullopt, {}, {}), Status::kOk);
+    ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRebind, SpaceId(kSpace), 0,
+                                           kProfile, copy->folder_uuid}));
+  }
+  if (cut == 2)
+    ASSERT_TRUE(a.home_bridge->RemoveSpaceFolder(space));
+  ASSERT_NO_FATAL_FAILURE(restart());
+  ASSERT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(),
+            cut ? kSecond : kProfile);
+  ASSERT_TRUE(a.work.Find(tab));
+  ASSERT_EQ(!!a.home.Find(tab), cut < 2);
+  ASSERT_EQ(a.registry->recording().contains("folder_moves"), cut > 0);
+  if (erase) {
+    next = a.Candidate();
+    ASSERT_EQ(next->RemoveSpace(SpaceId(kSpace)), Status::kOk);
+    ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRemove, SpaceId(kSpace)}));
+    ASSERT_TRUE((cut ? a.work_bridge : a.home_bridge)->RemoveSpaceFolder(space));
+    ASSERT_NO_FATAL_FAILURE(restart());
+  }
+  auto loaded = [&](const std::string& key) {
+    return key == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+  };
+  if (cut == 1 && !erase) {
+    a.registry->RecoverFolderMoves(*a.state, kProfile,
+        [&](const std::string& key) {
+          return key == kProfile ? a.home_bridge.get() : nullptr;
+        });
+    EXPECT_TRUE(a.home.Find(tab));
+    EXPECT_TRUE(a.registry->recording().contains("folder_moves"));
+  }
+  a.registry->RecoverFolderMoves(*a.state, kProfile, loaded);
+  EXPECT_EQ(!!a.home.Find(tab), !cut && !erase);
+  // Before the catalog write there is no authority to discard Work's copy.
+  EXPECT_EQ(!!a.work.Find(tab), !cut || !erase);
+  EXPECT_EQ(a.registry->recording().contains("folder_moves"), cut == 1);
+  ASSERT_NO_FATAL_FAILURE(restart());
+  a.registry->RecoverFolderMoves(*a.state, kProfile, loaded);
+  EXPECT_FALSE(a.registry->recording().contains("folder_moves"));
+  EXPECT_EQ(!!a.home.Find(tab), !cut && !erase);
+  EXPECT_EQ(!!a.work.Find(tab), !cut || !erase);
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery, OfflineBookmarkMove,
+                         testing::Combine(testing::Range(0, 3), testing::Bool()));
+
+TEST_F(Bookmarks, BookmarkMoveRecoveryAfterLoadPreservesObserverWrite) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("a"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  a.home.Stop();
+  a.work.Stop();
+  const auto tab = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                            u"Projects")->uuid();
+  auto row = a.home.Row(a.home.Find(tab));
+  ASSERT_GT(row.sequence_number(), row.acked_sequence_number());
+  a.home.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(base::CopyDirectory(a.home.path, File("before"), true));
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  a.Close();
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(base::DeletePathRecursively(a.home.path));
+  ASSERT_TRUE(base::Move(File("before"), a.home.path));
+  sync_test_restart(engine.get(), false);
+  a.work.Open();
+  ASSERT_NO_FATAL_FAILURE(a.StartCatalog());
+  a.work_bridge = a.work.Bridge();
+  ASSERT_TRUE(a.work.Find(tab));
+  // Retire a missing profile during the same pass as the real removal.
+  const std::string gone = "10000000-0000-4000-8000-000000000003";
+  auto dict = a.registry->recording().Clone();
+  dict.EnsureDict("folder_moves")->EnsureDict(kSpace)->EnsureDict("sources")
+      ->Set(gone, base::Uuid::GenerateRandomV4().AsLowercaseString());
+  ASSERT_TRUE(a.registry->PersistRecording(
+      workspace::ProjectDurableCatalogSnapshot(a.Current()), std::move(dict)));
+  class Observer final : public bookmarks::BaseBookmarkModelObserver {
+   public:
+    void BookmarkModelLoaded(bool) override { loaded = true; }
+    void BookmarkModelChanged() override {
+      EXPECT_TRUE(loaded);
+      if (changed)
+        std::move(changed).Run();
+    }
+    bool loaded = false;
+    base::OnceClosure changed;
+  } observer;
+  observer.changed = base::BindLambdaForTesting([&] {
+    auto current = a.registry->recording().Clone();
+    current.Set("observer", true);
+    EXPECT_TRUE(a.registry->PersistRecording(
+        workspace::ProjectDurableCatalogSnapshot(a.Current()), std::move(current)));
+  });
+  bool replayed = false;
+  a.home_bridge = a.home.ObserveLoad(base::BindLambdaForTesting(
+      [&](std::string key) {
+        EXPECT_TRUE(observer.loaded);
+        EXPECT_TRUE(a.home.Find(tab));
+        EXPECT_TRUE(a.home.client().local.IsTrackingMetadata());
+        a.registry->RecoverFolderMoves(*a.state, key,
+            [&](const std::string& id) {
+              return id == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+            }, gone);
+        replayed = true;
+      }));
+  a.home.model->AddObserver(&observer);
+  const bool ran = base::test::RunUntil([&] { return replayed; });
+  a.home.model->RemoveObserver(&observer);
+  ASSERT_TRUE(ran);
+  EXPECT_FALSE(a.home.Find(tab));
+  EXPECT_TRUE(a.registry->recording().FindBool("observer").value_or(false));
+  const auto* sources = a.registry->recording().FindDict("folder_moves")
+                            ->FindDict(kSpace)->FindDict("sources");
+  EXPECT_FALSE(sources->contains(gone));
+  EXPECT_TRUE(sources->contains(kProfile));
+  a.Connect(a.home, *a.home_bridge);
+  a.Connect(a.work, *a.work_bridge);
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  auto delegate = a.home.client().local.GetBookmarkSyncControllerDelegate(
+      &a.home.icons);
+  base::test::TestFuture<size_t> count;
+  delegate->GetUnsyncedDataCount(count.GetCallback());
+  EXPECT_EQ(count.Get(), 0u);
+  EXPECT_TRUE(a.work.Find(tab));
+  EXPECT_EQ(sync_test_count(engine.get(), "item"), 1u);
+}
+
+TEST_F(Bookmarks, BookmarkMove500Tabs) {
+  for (bool ordered : {false, true}) {
+    MoveDevice a(File(ordered ? "ordered" : "old"), account.get());
+    ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+    a.home_bridge = a.home.Bridge();
+    a.work_bridge = a.work.Bridge();
+    const auto* folder = a.home.Ensure(false);
+    for (int i = 0; i < 500; ++i)
+      a.home.model->AddURL(folder, i, u"Book", GURL(kPage));
+    a.home.model->CommitPendingWriteForTest();
+    tasks.RunUntilIdle();
+    const auto space = base::Uuid::ParseLowercase(kSpace);
+    auto next = a.Candidate();
+    const auto start = base::TimeTicks::Now();
+    auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state);
+    ASSERT_TRUE(copy);
+    if (ordered) {
+      base::test::TestFuture<bool, bool> saved;
+      a.home_bridge->SaveSpaceCopy(*a.work_bridge, saved.GetCallback());
+      ASSERT_EQ(saved.Get(), std::make_tuple(true, true));
+    }
+    ASSERT_EQ(next->CommitRebindSpaceProfile(SpaceId(kSpace), ProfileKey(kSecond),
+                                             std::nullopt, {}, {}), Status::kOk);
+    ASSERT_TRUE(a.Commit(std::move(next), {Edit::kRebind, SpaceId(kSpace), 0,
+                     kProfile, ordered ? copy->folder_uuid : std::string()}));
+    ASSERT_TRUE(a.home_bridge->RemoveSpaceFolder(space));
+    LOG(INFO) << "500 tabs " << (ordered ? "ordered " : "old ")
+              << (base::TimeTicks::Now() - start).InMillisecondsF() << " ms";
+    EXPECT_EQ(a.work.space()->children().size(), 500u);
+    a.Close();
+    tasks.RunUntilIdle();
+  }
+}
+
+class HeldBookmarkMove : public Bookmarks,
+                         public testing::WithParamInterface<bool> {};
+
+TEST_P(HeldBookmarkMove, BothProfilesWaitForDestinationWrite) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("a"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  const auto tab = a.home.model->AddURL(a.home.Ensure(false), 0, u"Book",
+                                        GURL(kPage))->uuid();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 1;
+  }));
+  sync_test_flush(engine.get());
+  AccountPtr remote(sync_test_peer(engine.get(), File("peer").value().c_str()),
+                    sync_test_drop);
+  MoveDevice b(File("b"), remote.get());
+  ASSERT_NO_FATAL_FAILURE(b.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return b.Settled() && b.home.Find(tab); }));
+  a.hold_write = true;
+  base::test::TestFuture<bool> moved;
+  a.Rebind(kSpace, kSecond, 0, moved.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.held_write || moved.IsReady(); }));
+  ASSERT_TRUE(a.held_write);
+  EXPECT_TRUE(a.home.Find(tab));
+  EXPECT_TRUE(a.work.Find(tab));
+  EXPECT_TRUE(a.recorder->IsMoving());
+  for (auto* store : {&a.home, &a.work}) {
+    store->observed->commits.clear();
+    store->observed->Signal();
+  }
+  tasks.RunUntilIdle();
+  for (auto* store : {&a.home, &a.work}) {
+    EXPECT_TRUE(store->observed->commits.empty());
+    EXPECT_TRUE(store->connection->WaitingForBookmarkFolders());
+    EXPECT_FALSE(store->connection->IsSettled());
+  }
+  sync_test_flush(engine.get());
+  ASSERT_TRUE(WakeSyncPort(sync_test_port(remote.get())));
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(b.home.Find(tab));
+  EXPECT_FALSE(b.work.Find(tab));
+  EXPECT_EQ(sync_test_count(engine.get(), "item"), 1u);
+  std::move(a.held_write).Run(GetParam());
+  EXPECT_EQ(moved.Get(), GetParam());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  sync_test_flush(engine.get());
+  ASSERT_TRUE(WakeSyncPort(sync_test_port(remote.get())));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return b.Settled() && !!b.work.Find(tab) == GetParam();
+  }));
+  for (auto* device : {&a, &b}) {
+    EXPECT_EQ(!!device->home.Find(tab), !GetParam());
+    EXPECT_EQ(!!device->work.Find(tab), GetParam());
+    EXPECT_EQ(sync_test_count(device->account, "item"), 1u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery, HeldBookmarkMove, testing::Bool());
 
 TEST_F(Bookmarks, EditDuringDestinationWriteKeepsSource) {
   MoveDevice a(File("offline"), account.get());
@@ -1465,6 +1746,7 @@ class LegacyBookmarkMove : public Bookmarks,
 TEST_P(LegacyBookmarkMove, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
   MoveDevice a(File("device"), engine.get());
+  a.legacy = true;
   if (GetParam()) {
     ASSERT_NO_FATAL_FAILURE(a.Start());
     ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));

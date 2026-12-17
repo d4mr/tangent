@@ -17,6 +17,7 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -35,7 +36,10 @@ class ScopedProfileKeepAlive;
 
 namespace tangent {
 
+class TangentSavedTabBridge;
+
 namespace workspace {
+class WorkspaceState;
 struct DurableCatalogSnapshot;
 struct CatalogEdit;
 struct RebindSpaceProfileResult;
@@ -227,6 +231,16 @@ class SpaceRegistry : public ProfileManagerObserver {
   const base::DictValue& recording() const { return recording_; }
   bool PersistRecording(const workspace::DurableCatalogSnapshot& snapshot,
                         base::DictValue recording);
+  // Replay only explicit source removals. A missing bridge means its file
+  // is not available. Only a freshly opened file can retire a receipt.
+  void RecoverFolderMoves(const workspace::WorkspaceState& state,
+                          const std::string& opened,
+                          base::FunctionRef<TangentSavedTabBridge*(
+                              const std::string&)> loaded,
+                          const std::string& deleted_profile = {});
+  void BookmarksOpened(const std::string& profile,
+                       const std::string& deleted_profile = {});
+
   // True when startup could not parse the existing catalog, so every
   // replacement is refused to keep a bad read from destroying real spaces.
   // Callers must distinguish this from an IO failure when telling a user what

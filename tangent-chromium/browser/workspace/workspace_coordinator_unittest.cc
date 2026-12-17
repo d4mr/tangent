@@ -926,10 +926,11 @@ public:
                                   copied_nodes};
   }
 
+  int disturbed = 0, saves = 0;
   bool save_copy = true;
   void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt&,
-                           base::OnceCallback<void(bool)> done) override {
-    std::move(done).Run(save_copy);
+                           base::OnceCallback<void(bool, bool)> done) override {
+    std::move(done).Run(save_copy, ++saves > disturbed);
   }
   bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) override {
     calls.push_back("undo_space_folder_copy");
@@ -4151,6 +4152,25 @@ TEST_F(WorkspaceCoordinatorRebindMoveTest,
   EXPECT_EQ(result.status, Status::kPersistenceFailed);
   EXPECT_FALSE(result.profile_binding_committed);
   EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest, RetriesCopyOnSamePreparedHost) {
+  favorites.disturbed = 2;
+  EXPECT_TRUE(RebindToProfile2().profile_binding_committed);
+  EXPECT_EQ(favorites.saves, 3);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 2);
+  EXPECT_EQ(hosts.carries.size(), 1u);
+  EXPECT_EQ((favorites.space_folders[{Profile(2), Space(1)}]), 3u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest, StopsAfterThreeDisturbedCopies) {
+  favorites.disturbed = 3;
+  EXPECT_FALSE(RebindToProfile2().profile_binding_committed);
+  EXPECT_EQ(favorites.saves, 3);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 3);
   ExpectSpaceStayedOnProfile1();
   ExpectValid();
 }

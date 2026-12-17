@@ -503,8 +503,8 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
                                   target_profile_key};
   }
   void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt&,
-                           base::OnceCallback<void(bool)> done) override {
-    std::move(done).Run(true);
+                           base::OnceCallback<void(bool, bool)> done) override {
+    std::move(done).Run(true, true);
   }
   bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt&) override {
     return true;

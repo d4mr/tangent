@@ -357,17 +357,18 @@ public:
     }
     return workspace::SpaceFolderCopyReceipt{
         space_id, source_profile_key, target_profile_key,
-        counts->source_nodes, counts->copied_nodes};
+        counts->source_nodes, counts->copied_nodes,
+        counts->folder_uuid};
   }
 
   void SaveSpaceFolderCopy(const workspace::SpaceFolderCopyReceipt& receipt,
-                           base::OnceCallback<void(bool)> done) override {
+                           base::OnceCallback<void(bool, bool)> done) override {
     auto* source = TangentSavedTabBridge::GetForProfile(
         LoadedProfileForKey(receipt.source_profile_key.value()));
     auto* target = TangentSavedTabBridge::GetForProfile(
         LoadedProfileForKey(receipt.target_profile_key.value()));
     if (!source || !target)
-      return std::move(done).Run(false);
+      return std::move(done).Run(false, false);
     source->SaveSpaceCopy(*target, std::move(done));
   }
 

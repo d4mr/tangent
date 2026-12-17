@@ -57,6 +57,7 @@ struct SpaceFolderCopyReceipt {
   ProfileKey target_profile_key;
   size_t source_nodes = 0;
   size_t copied_nodes = 0;
+  std::string folder_uuid = {};
 };
 
 // Browser-free result of resolving the BookmarkModel row and enforcing live
@@ -356,7 +357,7 @@ public:
                            const ProfileKey &source_profile_key,
                            const ProfileKey &target_profile_key) = 0;
   virtual void SaveSpaceFolderCopy(const SpaceFolderCopyReceipt& receipt,
-                                   base::OnceCallback<void(bool)> done) = 0;
+                                   base::OnceCallback<void(bool, bool)> done) = 0;
   // Removes the copy from the target profile; the source is untouched.
   virtual bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) = 0;
 };
@@ -1301,7 +1302,7 @@ private:
   void OnRebindHostPrepared(uint64_t generation, HostPreparationResult result);
   void OnRebindCopySaved(uint64_t generation, HostPreparationResult prepared,
                          std::optional<SpaceFolderCopyReceipt> folder_copy,
-                         bool saved);
+                         bool saved, bool unchanged);
   void FinishRebind(uint64_t generation, RebindSpaceProfileResult result);
   void ReduceRenameSpace(SpaceId space_id, std::string name,
                          StatusCallback callback);
@@ -1620,6 +1621,7 @@ private:
     ProfileKey new_profile_key;
     std::optional<HostHandle> old_host;
     // False only when the old profile can neither load nor exists on disk.
+    int copy_attempts = 0;
     bool move_saved_folder = true;
     std::vector<ViewportId> affected_viewports;
     std::vector<SelectionToken> superseded_selections;

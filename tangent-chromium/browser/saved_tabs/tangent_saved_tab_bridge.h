@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -165,6 +166,7 @@ class TangentSavedTabBridge final
   };
 
   static TangentSavedTabBridge* GetForProfile(Profile* profile);
+  static TangentSavedTabBridge* IfLoaded(Profile* profile);
 
   TangentSavedTabBridge(const TangentSavedTabBridge&) = delete;
   TangentSavedTabBridge& operator=(const TangentSavedTabBridge&) = delete;
@@ -286,6 +288,7 @@ class TangentSavedTabBridge final
   struct SpaceFolderCopyCounts {
     size_t source_nodes = 0;
     size_t copied_nodes = 0;
+    std::string folder_uuid = {};
   };
   std::optional<SpaceFolderCopyCounts> CopySpaceFolderTo(
       TangentSavedTabBridge& target,
@@ -294,7 +297,7 @@ class TangentSavedTabBridge final
 
   // Fail the move if either model changes while the copy reaches disk.
   void SaveSpaceCopy(TangentSavedTabBridge& target,
-                     base::OnceCallback<void(bool)> done);
+                     base::OnceCallback<void(bool, bool)> done);
 
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. The row lands in front of `before` (another favorite), or
@@ -692,6 +695,7 @@ class TangentSavedTabBridge final
   void EndExternalTransaction();
   void BeginProjectionSuppression();
   void EndProjectionSuppression();
+  void PostRecovery();
   void NotifyChanged();
 
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
@@ -719,6 +723,7 @@ class TangentSavedTabBridge final
   // workspace receipt. They share one observer barrier: the projection is
   // withheld while any is pending.
   size_t pending_external_transactions_ = 0;
+  base::OnceCallback<void(std::string)> opened_;
   base::WeakPtrFactory<TangentSavedTabBridge> unchanged_{this};
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };

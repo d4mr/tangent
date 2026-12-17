@@ -27,6 +27,7 @@
 #include "components/bookmarks/browser/bookmark_storage.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -249,8 +250,7 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
   if (!profile || profile->IsOffTheRecord()) {
     return nullptr;
   }
-  auto* existing = static_cast<TangentSavedTabBridge*>(
-      profile->GetUserData(kBridgeUserDataKey));
+  auto* existing = IfLoaded(profile);
   if (existing) {
     return existing;
   }
@@ -259,7 +259,19 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
                                 profile->GetBaseName().AsUTF8Unsafe()));
   auto* result = bridge.get();
   profile->SetUserData(kBridgeUserDataKey, std::move(bridge));
+  result->opened_ = base::BindOnce([](std::string key) {
+    SpaceRegistry::GetInstance()->BookmarksOpened(key);
+  });
+  if (result->ready())
+    result->PostRecovery();
   return result;
+}
+
+// static
+TangentSavedTabBridge* TangentSavedTabBridge::IfLoaded(Profile* profile) {
+  return profile ? static_cast<TangentSavedTabBridge*>(
+                       profile->GetUserData(kBridgeUserDataKey))
+                 : nullptr;
 }
 
 TangentSavedTabBridge::TangentSavedTabBridge(bookmarks::BookmarkModel* model,
@@ -629,15 +641,15 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
 }
 
 void TangentSavedTabBridge::SaveSpaceCopy(TangentSavedTabBridge& target,
-                                          base::OnceCallback<void(bool)> done) {
+                                          base::OnceCallback<void(bool, bool)> done) {
   if (!ready() || !target.ready())
-    return std::move(done).Run(false);
+    return std::move(done).Run(false, false);
   bookmarks::BookmarkStorage::SaveLocal(
       *target.model_, base::BindPostTaskToCurrentDefault(base::BindOnce(
           [](base::WeakPtr<TangentSavedTabBridge> from,
              base::WeakPtr<TangentSavedTabBridge> to,
-             base::OnceCallback<void(bool)> done, bool saved) {
-            std::move(done).Run(saved && from && to);
+             base::OnceCallback<void(bool, bool)> done, bool saved) {
+            std::move(done).Run(saved, from && to);
           },
           unchanged_.GetWeakPtr(), target.unchanged_.GetWeakPtr(),
           std::move(done))));
@@ -736,7 +748,8 @@ TangentSavedTabBridge::CopySpaceFolderTo(
     }
     copied_parents.push_back(copy);
   }
-  SpaceFolderCopyCounts counts{nodes.size(), 0};
+  SpaceFolderCopyCounts counts{nodes.size(), 0,
+                               source.node->uuid().AsLowercaseString()};
   const FolderLookup copied = target.LookupSpaceFolder(space_id);
   std::vector<TraversedBookmarkNode> copied_nodes;
   if (copied.state == LookupState::kFound &&
@@ -2001,6 +2014,21 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
   NotifyChanged();
 }
 
+void TangentSavedTabBridge::PostRecovery() {
+  // Let all load observers run first. A subsequent in-memory removal
+  // cannot attest to the contents of the file we just opened.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+          [](base::WeakPtr<TangentSavedTabBridge> bridge,
+             base::WeakPtr<TangentSavedTabBridge> fresh,
+             base::OnceCallback<void(std::string)> opened) {
+            if (bridge)
+              std::move(opened).Run(
+                  fresh && !bridge->projection_invalid_ ? bridge->profile_key_ : "");
+          }, weak_factory_.GetWeakPtr(), unchanged_.GetWeakPtr(),
+          std::move(opened_)));
+}
+
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   unchanged_.InvalidateWeakPtrs();
   // Every external move/removal completion is posted through this factory.
@@ -2945,6 +2973,8 @@ void TangentSavedTabBridge::EndProjectionSuppression() {
 
 void TangentSavedTabBridge::NotifyChanged() {
   unchanged_.InvalidateWeakPtrs();
+  if (ready() && opened_)
+    PostRecovery();
   if (!ready()) {
     return;
   }

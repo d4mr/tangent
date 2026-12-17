@@ -29,6 +29,8 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_paths.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/workspace/production_backends.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -503,6 +505,7 @@ void SpaceRegistry::OnProfileAdded(Profile* profile) {
 
 void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   const std::string deleted_key = profile->GetBaseName().AsUTF8Unsafe();
+  BookmarksOpened({}, deleted_key);
 
   // Peeks are retired BEFORE the pin is released (docs/peek.md, "Closing and
   // lifetime", step 1): parking an overlay and destroying a kPeek tab both need
@@ -805,6 +808,89 @@ bool SpaceRegistry::PersistRecording(
   return false;
 }
 
+void SpaceRegistry::BookmarksOpened(const std::string& profile,
+                                    const std::string& deleted_profile) {
+  if (!recording_.contains("folder_moves"))
+    return;
+  auto* service = TangentWorkspaceService::GetInstance();
+  if (!service->catalog_initialized())
+    return;
+  RecoverFolderMoves(service->state(), profile, [](const std::string& key) {
+    return TangentSavedTabBridge::IfLoaded(production::LoadedProfileForKey(key));
+  }, deleted_profile);
+}
+
+void SpaceRegistry::RecoverFolderMoves(
+    const workspace::WorkspaceState& state, const std::string& opened,
+    base::FunctionRef<TangentSavedTabBridge*(const std::string&)> loaded,
+    const std::string& deleted_profile) {
+  const auto* moves = recording_.FindDict("folder_moves");
+  if (!moves || moving() || durable_authority_unestablished())
+    return;
+  // Removing a node notifies observers synchronously. Do not keep pointers
+  // into the live recording across those callbacks.
+  const auto pending = moves->Clone();
+  std::vector<std::pair<std::string, std::string>> retired;
+  for (auto [id, value] : pending) {
+    const auto uuid = base::Uuid::ParseLowercase(id);
+    const auto* sources = value.is_dict() ? value.GetDict().FindDict("sources") : nullptr;
+    if (!uuid.is_valid() || !sources)
+      continue;
+    const auto* owner = state.FindSpace(workspace::SpaceId(id));
+    const std::string target_key = owner ? owner->profile_key.value() : "";
+    for (auto [key, folder] : *sources) {
+      if (!folder.is_string() || !workspace::DurableProfileKey::CreateExact(key))
+        continue;
+      if (key == deleted_profile) {
+        retired.emplace_back(id, key);
+        continue;
+      }
+      auto* source = loaded(key);
+      if (!source || !source->CanRemoveSpaceFolder(uuid) || key == target_key)
+        continue;
+      const auto actual = source->SpaceFolderUuid(uuid);
+      if (!actual && key == opened) {
+        retired.emplace_back(id, key);
+        continue;
+      }
+      if (!actual || actual->AsLowercaseString() != folder.GetString())
+        continue;
+      if (!target_key.empty()) {
+        auto* target = loaded(target_key);
+        if (!target || !target->ready())
+          continue;
+      } else if (!value.GetDict().FindBool("deleted").value_or(false)) {
+        continue;
+      }
+      if (!source->RemoveSpaceFolder(uuid))
+        LOG(ERROR) << "Could not finish moved folder removal " << id;
+    }
+  }
+  if (retired.empty())
+    return;
+  auto next = recording_.Clone();
+  auto* current = next.FindDict("folder_moves");
+  if (!current)
+    return;
+  for (const auto& [id, key] : retired) {
+    auto* row = current->FindDict(id);
+    auto* sources = row ? row->FindDict("sources") : nullptr;
+    if (!sources || !sources->contains(key) ||
+        *sources->Find(key) != *pending.FindDict(id)->FindDict("sources")->Find(key))
+      continue;
+    sources->Remove(key);
+    if (sources->empty())
+      current->Remove(id);
+  }
+  if (current->empty())
+    next.Remove("folder_moves");
+  std::optional<workspace::SpaceId> startup;
+  if (!startup_active_space_id_.empty())
+    startup.emplace(startup_active_space_id_);
+  PersistRecording(workspace::ProjectDurableCatalogSnapshot(state.Snapshot(), startup),
+                   std::move(next));
+}
+
 bool SpaceRegistry::PersistSnapshotNow(
     const workspace::DurableCatalogSnapshot& snapshot,
     std::string* error,
@@ -813,12 +899,41 @@ bool SpaceRegistry::PersistSnapshotNow(
     *error = "the requested space change was cancelled";
     return false;
   }
+  // The optional recording dictionary also survives older readers and
+  // sign-out. The removal belongs to the catalog, even without sync.
+  const bool recording = recorder_ || (edit && (!edit->retired_folder.empty() ||
+                                                 recording_.contains("folder_moves")));
   base::DictValue previous;
-  if (recorder_) {
+  if (recording) {
     auto candidate = recording_.Clone();
-    if (!edit || !recorder_->Prepare(snapshot, *edit, candidate)) {
+    if (recorder_ && (!edit || !recorder_->Prepare(snapshot, *edit, candidate))) {
       *error = "space recording rejected";
       return false;
+    }
+    if (edit && (!edit->retired_folder.empty() || candidate.contains("folder_moves"))) {
+      auto* moves = candidate.EnsureDict("folder_moves");
+      const auto& id = edit->id.value();
+      if (!edit->retired_folder.empty())
+        moves->EnsureDict(id)->EnsureDict("sources")->Set(
+            edit->retired_profile, edit->retired_folder);
+      if (auto* move = moves->FindDict(id)) {
+        if (edit->kind == workspace::CatalogEdit::kRemove) {
+          move->Set("deleted", true);
+        } else {
+          for (const auto& row : snapshot.contents.spaces) {
+            if (row.id != edit->id)
+              continue;
+            move->Remove("deleted");
+            auto* sources = move->EnsureDict("sources");
+            sources->Remove(row.profile_key.value());  // moved back
+            if (sources->empty())
+              moves->Remove(id);
+            break;
+          }
+        }
+      }
+      if (moves->empty())
+        candidate.Remove("folder_moves");
     }
     previous = std::exchange(recording_, std::move(candidate));
   }
@@ -838,10 +953,10 @@ bool SpaceRegistry::PersistSnapshotNow(
   startup_active_space_id_ = std::move(candidate_active_space_id);
   if (!Save(snapshot, error)) {
     startup_active_space_id_ = previous_active_space_id;
-    if (recorder_) {
+    if (recording)
       recording_ = std::move(previous);
+    if (recorder_)
       recorder_->Rejected();
-    }
     persistence_receipt_ = {PersistenceStatus::kFailed,
                             snapshot.source_revision, 1, *error};
     return false;

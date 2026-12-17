@@ -174,6 +174,8 @@ base::OnceCallback<void(Result)> TrackSpaceMove(
          Result result) {
         if (done)
           std::move(done).Run(std::move(result));
+        move.RunAndReset();
+        SpaceRegistry::GetInstance()->BookmarksOpened({});
       },
       SpaceRegistry::GetInstance()->BeginSpaceMove(), std::move(callback));
 }
@@ -441,6 +443,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
             CHECK_EQ(status, Status::kOk);
             service->catalog_initialization_state_ =
                 CatalogInitializationState::kInitialized;
+            SpaceRegistry::GetInstance()->BookmarksOpened({});
             account::SpaceHostsChanged();
           },
           base::Unretained(this)));
@@ -857,7 +860,14 @@ void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
                                           StatusCallback callback,
                                           uint64_t delivery) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RemoveSpace(SpaceId(space_id), std::move(callback), delivery);
+  coordinator_->RemoveSpace(
+      SpaceId(space_id),
+      base::BindOnce([](StatusCallback done, Status result) {
+        if (result == Status::kOk)
+          SpaceRegistry::GetInstance()->BookmarksOpened({});
+        if (done)
+          std::move(done).Run(result);
+      }, std::move(callback)), delivery);
 }
 
 void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,

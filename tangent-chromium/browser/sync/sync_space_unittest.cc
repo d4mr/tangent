@@ -190,6 +190,8 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
                                              std::nullopt, {}, {}),
               Status::kOk);
     ++rebound;
+    if (fail_rebind)
+      return std::move(done).Run(false);
     std::move(done).Run(
         Commit(std::move(next), {Edit::kRebind, SpaceId(id), request}));
   }
@@ -282,6 +284,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   Done answer;
   base::OnceClosure finish, install;
+  bool fail_rebind = false;
   bool hold_install = false;
   bool fail = false, hold = false, private_space = false;
   std::string blocked, remote_profile = kProfile;
@@ -408,6 +411,25 @@ TEST_F(SpaceSync, WaitForProfileAndUseLatest) {
   EXPECT_FALSE(recorder->References(kSecond));
   EXPECT_FALSE(LocalId("Rebound").empty());
   EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(SpaceSync, RejectedRebindStaysPendingUntilResume) {
+  Put(kOne, "Home");
+  Sync();
+  fail_rebind = true;
+  remote_profile = kSecond;
+  Remote(Shared("Home"), "Work");
+  Wait();
+  ASSERT_GT(rebound, 0);
+  EXPECT_TRUE(recorder->IsMoving());
+  EXPECT_EQ(state->FindSpace(SpaceId(kOne))->profile_key, ProfileKey(kProfile));
+  const int attempts = rebound;
+  fail_rebind = false;
+  recorder->Resume();
+  EXPECT_GT(rebound, attempts);
+  EXPECT_FALSE(recorder->IsMoving());
+  EXPECT_EQ(state->FindSpace(SpaceId(kOne))->profile_key, ProfileKey(kSecond));
+  EXPECT_EQ(LocalId("Work"), kOne);
 }
 
 TEST_F(SpaceSync, DisappearedBeforeCreation) {

@@ -1686,16 +1686,16 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     }
   }
   if (!folder_copy)
-    return OnRebindCopySaved(generation, std::move(prepared), {}, true);
+    return OnRebindCopySaved(generation, std::move(prepared), {}, true, true);
   favorite_backend_->SaveSpaceFolderCopy(
       *folder_copy, base::BindOnce(
           [](base::WeakPtr<WorkspaceCoordinator> coordinator,
              uint64_t generation, HostPreparationResult prepared,
-             SpaceFolderCopyReceipt receipt, bool saved) {
+             SpaceFolderCopyReceipt receipt, bool saved, bool unchanged) {
             if (coordinator)
               coordinator->Enqueue(base::BindOnce(
                   &WorkspaceCoordinator::OnRebindCopySaved, coordinator,
-                  generation, std::move(prepared), std::move(receipt), saved));
+                  generation, std::move(prepared), std::move(receipt), saved, unchanged));
           },
           weak_factory_.GetWeakPtr(), generation, std::move(prepared),
           *folder_copy));
@@ -1703,7 +1703,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
 
 void WorkspaceCoordinator::OnRebindCopySaved(
     uint64_t generation, HostPreparationResult prepared,
-    std::optional<SpaceFolderCopyReceipt> folder_copy, bool saved) {
+    std::optional<SpaceFolderCopyReceipt> folder_copy, bool saved, bool unchanged) {
   if (!pending_rebind_ || pending_rebind_->generation != generation) {
     host_backend_->RetireHost(prepared.host->handle);
     return;
@@ -1721,7 +1721,13 @@ void WorkspaceCoordinator::OnRebindCopySaved(
     host_backend_->RetireHost(prepared.host->handle);
   };
 
-  if (!saved) {
+  if (saved && !unchanged && ++request.copy_attempts < 3) {
+    if (favorite_backend_->UndoSpaceFolderCopy(*folder_copy))
+      return OnRebindHostPrepared(generation, std::move(prepared));
+    folder_copy.reset();
+    LOG(ERROR) << "Could not discard disturbed saved-folder copy";
+  }
+  if (!saved || !unchanged) {
     abandon_candidate();
     RebindSpaceProfileResult failed;
     failed.status = Status::kPersistenceFailed;
@@ -1765,7 +1771,9 @@ void WorkspaceCoordinator::OnRebindCopySaved(
   if (durable_status != Status::kOk ||
       projection_sink_->PersistCatalogMutation(
           durable_candidate.Snapshot(),
-          {CatalogEdit::kRebind, request.space_id, request.delivery}) !=
+          {CatalogEdit::kRebind, request.space_id, request.delivery,
+           request.old_profile_key.value(),
+           folder_copy ? folder_copy->folder_uuid : std::string()}) !=
           CatalogPersistOutcome::kCommitted) {
     RestoreParkedPeeksOrDegrade(*parked);
     abandon_candidate();

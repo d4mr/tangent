@@ -342,6 +342,9 @@ struct CatalogEdit {
   Kind kind;
   SpaceId id;
   uint64_t request = 0;
+  // Only a verified, durable copy authorizes finishing a source removal.
+  std::string retired_profile = {};
+  std::string retired_folder = {};
 };
 
 struct DurableCatalogSnapshot {
