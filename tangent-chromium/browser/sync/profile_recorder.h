@@ -45,6 +45,7 @@ class ProfileDeletionGate {
   using Check = base::RepeatingCallback<bool(const std::string&)>;
   using Checks = std::array<Check, kCount>;
   explicit ProfileDeletionGate(Checks checks);
+  ~ProfileDeletionGate();
   bool Ready(const std::string& id) const;
 
  private:

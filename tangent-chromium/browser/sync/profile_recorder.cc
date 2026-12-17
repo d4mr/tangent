@@ -90,6 +90,7 @@ std::unique_ptr<ProfileRecorder::Host> ProfileRecorder::BrowserHost(
 
 ProfileDeletionGate::ProfileDeletionGate(Checks checks)
     : checks_(std::move(checks)) {}
+ProfileDeletionGate::~ProfileDeletionGate() = default;
 bool ProfileDeletionGate::Ready(const std::string& id) const {
   return std::ranges::all_of(
       checks_, [&](const Check& check) { return check && check.Run(id); });
