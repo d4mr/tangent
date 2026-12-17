@@ -505,7 +505,7 @@ impl Bridge {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
         let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords) {
+        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions) {
             engine.together(store)
         } else {
             store(engine)
@@ -524,14 +524,29 @@ impl Bridge {
         let later = match t {
             Type::Bookmarks => self.commit_items(engine, profile, shared, entities, number, now)?,
             Type::VisitDeletions => {
+                let mut deletions = Vec::new();
                 // The browser forgets one when it's stored here. That doesn't take it back.
                 for entity in entities.iter().filter(|e| !e.deleted) {
                     let value = types::read(t, &entity.contents);
                     let Some(name) = types::name(t, &entity.contents, "").filter(|n| types::write(t, n, &value).is_some()) else { continue };
-                    // The page may have been opened again since then.
-                    self.delete_visits(engine, shared, &name, value, entity.time.min(now))?;
+                    let key = t.key(shared, &name);
+                    if engine.get(&key)?.is_none() {
+                        let at = entity.time.min(now);
+                        engine.edit(key.clone(), value, at)?;
+                        if let Some(deletion) = engine.get(&key)? {
+                            deletions.push((deletion, at));
+                        }
+                    }
                     // If history is older after a crash, it gets its own deletion back.
                     self.show(engine, profile, t.part(), &entity.hash, &name, Some(TAKEN), number, &name, None)?;
+                }
+                // Open each visit once for the whole selection. The page may have been opened again since its deletion.
+                if !deletions.is_empty() {
+                    for visit in engine.list(Type::Visits.part(), shared)? {
+                        if let Some((_, at)) = deletions.iter().find(|(d, _)| visit_deleted(&visit, std::slice::from_ref(d))) {
+                            engine.delete(visit.key, *at)?;
+                        }
+                    }
                 }
                 Vec::new()
             }
@@ -1059,22 +1074,6 @@ impl Bridge {
             visits.retain(|e| e.deleted || !visit_deleted(&Contents::new(key.clone(), e.time, types::read(Type::Visits, &e.contents)), &deletions));
         }
         Ok(visits)
-    }
-
-    fn delete_visits(&self, engine: &mut Engine, shared: &str, name: &str, value: Value, now: i64) -> Result<(), Error> {
-        let key = Type::VisitDeletions.key(shared, name);
-        if engine.get(&key)?.is_some() {
-            return Ok(());
-        }
-        engine.edit(key.clone(), value, now)?;
-        let deletion: Vec<Contents> = engine.get(&key)?.into_iter().collect();
-        engine.applied(&deletion)?;
-        for visit in engine.list(Type::Visits.part(), shared)? {
-            if visit_deleted(&visit, &deletion) {
-                engine.delete(visit.key, now)?;
-            }
-        }
-        Ok(())
     }
 
     // ---- Bookmarks ----

@@ -1879,3 +1879,23 @@ fn an_update_requests_one_full_read_across_all_stores() {
         memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
     }
 }
+
+/// A selection on the history page comes as one deletion per URL, in batches of up to 128.
+#[test]
+fn deleting_a_hundred_pages_from_fifty_thousand_visits() {
+    let (mut s, account) = visits();
+    let url = |i| format!("https://a.example/{i}");
+    let pages = (0..50_000).map(|i| visit("test", i, &url(i))).collect();
+    s.bridge.add_visits(&mut s.engine, PROFILE, pages, START + 50).unwrap();
+    let t = Type::VisitDeletions;
+    let entries = (0..100).map(|i| catalog_entry(t, &new_id(), json!({"url":url(i)}), START + 51)).collect();
+    let start = std::time::Instant::now();
+    s.bridge.commit(&mut s.engine, PROFILE, t, entries, START + 52).unwrap();
+    let elapsed = start.elapsed();
+    eprintln!("100 page deletions among 50,000 visits took {elapsed:?}");
+    assert!(s.engine.arrived(t.kinds(), &s.shared).unwrap().is_empty(), "does not echo this deletion");
+    let left: BTreeSet<_> = account(&s).into_iter().map(|v| v["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(left.len(), 49_900);
+    assert!((0..100).all(|i| !left.contains(&url(i))));
+    assert!(elapsed < std::time::Duration::from_secs(2), "deletion took {elapsed:?}");
+}
