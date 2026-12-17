@@ -595,3 +595,30 @@ fn a_store_follows_a_profile_that_joins_again_under_another_name() {
     assert_eq!(peer.profiles[&office].parts[&t].live().next().unwrap().1.text(1), Some("example"));
     assert_eq!(peer.profiles[&personal].parts[&t].live().count(), 0);
 }
+
+/// The link can arrive before the new space's local folder exists. It stays visible until the move can be applied.
+#[test]
+fn a_link_moves_from_the_bar_into_a_new_space() {
+    let mut two = Two::new();
+    let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Personal"));
+    two.link(0, &here, None, "Reading");
+    two.settle();
+    two.act(0, |b| {
+        let space = new_id();
+        b.new_space(&space, "Later", &here, 1);
+        let p = b.profiles.get_mut(&here).unwrap();
+        let link = field(p.children(BAR)[0], 10);
+        let folder = p.ensure("tangent.space_uuid", &space);
+        p.change(&link, |mut m| { m.set(14, folder.as_str()); m });
+    });
+    two.round(0, Type::Spaces);
+    two.round_of(0, &here, Type::Bookmarks);
+    two.sync(0);
+    two.sync(1);
+    two.round(1, Type::Spaces);
+    two.round_of(1, &there, Type::Bookmarks);
+    assert_eq!(bookmarks(&two.browsers[1].view()).len(), 1);
+    let view = two.settle();
+    assert_eq!(view["spaces"][1][3][0][0], "Reading");
+    assert_eq!(bookmarks(&view).len(), 1);
+}
