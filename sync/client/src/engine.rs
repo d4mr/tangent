@@ -471,11 +471,17 @@ impl Engine {
                 lost.push(mine);
             } else {
                 // Where the account has a version, that wins. Of a password or card this device's own is kept next to it.
-                match theirs.as_ref().filter(|c| !c.deleted || key.kind == "search" && is_built_in(&key.name)) {
-                    // Someone removed it, and here it only came with the browser.
+                match theirs.as_ref() {
                     Some(theirs) if theirs.deleted => {
-                        time = theirs.time;
-                        again.push(key.clone());
+                        // A previous join can have saved this password before the browser stored the result.
+                        let copy = if key.kind == "password" { self.matching_copy(&mine)? } else { None };
+                        if copy.is_some() || key.kind == "search" && is_built_in(&key.name) {
+                            time = theirs.time;
+                            again.push(key.clone());
+                            again.extend(copy);
+                        } else {
+                            new.push((names.len(), mine, true));
+                        }
                     }
                     Some(theirs) if !differs(&mine, theirs) => time = theirs.time,
                     Some(_) if !copied(&key.kind) => {
@@ -487,7 +493,7 @@ impl Engine {
                         again.push(key.clone());
                         copies.push((names.len(), join::copy(mine, &self.session.master)));
                     }
-                    None => new.push((names.len(), mine, theirs.is_some())),
+                    None => new.push((names.len(), mine, false)),
                 }
             }
             names.push((key, Some(time)));
@@ -528,6 +534,15 @@ impl Engine {
         also(&tx, &names, &cards)?;
         tx.commit()?; // the next download compares them with what the account has by then
         Ok(names)
+    }
+
+    fn matching_copy(&self, mine: &Contents) -> Result<Option<Key>, Error> {
+        let copy = join::copy(mine.clone(), &self.session.master);
+        match self.get(&copy.key) {
+            Ok(Some(saved)) if !differs(&copy, &saved) => Ok(Some(copy.key)),
+            Ok(_) | Err(Error::Unreadable) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Takes back [`Engine::join`] for what hasn't been compared with the account yet. The app is about to offer it again.

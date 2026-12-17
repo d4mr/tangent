@@ -116,6 +116,8 @@ LIVE = [
 ]
 
 HISTORY = [
+    ("a different password copy hides the local password", "engine.rs", "!differs(&copy, &saved)", "!saved.deleted"),
+    ("a deleted password copy hides the local password", "engine.rs", "!differs(&copy, &saved)", "saved.deleted || !differs(&copy, &saved)"),
     ("undoing a join loses the deletion it replaced", "engine.rs", "FROM before_join b WHERE items.id = ?", "FROM before_join b WHERE 0 AND items.id = ?"),
     ("joining gives a deleted item a new ID", "join.rs", "!stays_deleted(kind) && self.used.contains(own)", "false && !stays_deleted(kind) && self.used.contains(own)"),
     ("joining again replaces what someone did with the copy", "engine.rs", "lose(tx, session, mine, now)?;", "return Ok(false);"),
