@@ -146,14 +146,19 @@ impl Part {
 
     // SyncConnection::Fetched and StoreSync::Counted. A leftover under a missing
     // space stays unsent and will be offered again on the next exchange.
-    fn under_missing_space(&self, hash: &str, spaces: &[(String, String, String)]) -> bool {
+    fn quiet(&self, t: Type, browser: &Browser) -> bool {
+        self.entries.iter().all(|(hash, e)| e.changes == e.sent ||
+            (t == Type::Bookmarks && self.under_missing_space(hash, browser)))
+    }
+
+    fn under_missing_space(&self, hash: &str, browser: &Browser) -> bool {
         let mut entry = self.entries.get(hash);
         while let Some(mark) = entry.and_then(|e| e.contents.as_ref()) {
             let Some(parent) = mark.text(14) else { break };
             entry = self.entries.get(&Type::Bookmarks.hash(parent));
             if let Some(space) = meta(mark, "tangent.space_uuid") {
                 return entry.and_then(|e| e.contents.as_ref()).and_then(|m| meta(m, "tangent.root")).is_some()
-                    && !spaces.iter().any(|s| s.0 == space);
+                    && !browser.spaces().iter().any(|s| s.0 == space);
             }
         }
         false
@@ -954,7 +959,7 @@ impl Browser {
                     self.drop_space(&id);
                 }
             } else {
-                let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].entries.values().all(|e| e.changes == e.sent);
+                let sent = |t: &Type| self.connections.contains_key(&(id.clone(), *t)) && self.profiles[&id].parts[t].quiet(*t, self);
                 if Type::ALL.iter().filter(|t| !t.of_all()).all(sent) {
                     self.drop_profile(&id);
                     self.bridge.forget_deleted(self.engine.as_ref().unwrap(), &id).unwrap();
@@ -1372,10 +1377,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             let e = b.engine.as_ref().unwrap();
             let names = b.names();
             let history = names.iter().any(|p| b.bridge.wants_visits(e, &p.0).unwrap());
-            let spaces = b.spaces();
-            let quiet_store = |(&t, part): (&Type, &Part)| part.changes().iter().all(|(hash, _)|
-                t == Type::Bookmarks && part.under_missing_space(hash, &spaces));
-            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.iter().all(quiet_store);
+            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.iter().all(|(t, p)| p.quiet(*t, b));
             b.joining.is_empty() && !history && e.waiting().unwrap() == 0 && !b.has_arrived() && sent(APP) && names.iter().all(|p| sent(&p.0))
         });
         let after: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();
