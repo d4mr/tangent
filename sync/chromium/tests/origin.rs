@@ -291,3 +291,130 @@ fn recover_after_listing(interrupt_comparison: bool) {
     assert_eq!(s.get(&untouched.key), untouched);
     assert_eq!(given.iter().map(|e| e.contents.number(1)).collect::<Vec<_>>(), [missing.number(1)]);
 }
+
+impl Store {
+    fn join_empty(&mut self, t: Type) {
+        assert!(!self.bridge.start(&mut self.engine, HOME, t, None).unwrap());
+        self.bridge.commit(&mut self.engine, HOME, t, vec![], START).unwrap();
+        self.bridge.join(&mut self.engine, &[HOME], START).unwrap();
+        self.bridge.updates(&mut self.engine, HOME, t).unwrap();
+    }
+
+    fn deliver(&mut self, t: Type, key: &Key) -> Entity {
+        self.engine.arrive_again_one(key).unwrap();
+        let [given]: [Entity; 1] = self.bridge.updates(&mut self.engine, HOME, t).unwrap().entities.try_into().unwrap();
+        given
+    }
+
+    fn form(&mut self, value: Value, time: i64) -> (Key, Entity) {
+        self.join_empty(Type::Forms);
+        let key = Type::Forms.key(&self.home, "q\nterm");
+        self.engine.edit(key.clone(), value, time).unwrap();
+        let given = self.deliver(Type::Forms, &key);
+        (key, given)
+    }
+}
+
+#[test]
+fn password_use_does_not_displace_a_peer_edit_but_a_note_still_travels() {
+    let mut s = Store::new();
+    let t = Type::Passwords;
+    s.join_empty(t);
+    let name = "https://page.test/\nhttps://page.test/login\nuser\n\n";
+    let key = t.key(&s.home, name);
+    let mut local = entry(t, name, json!({"password":"first"}), -1, START);
+    local.version = s.commit(t, local.clone(), START);
+    s.engine.edit(key.clone(), json!({"password":"second"}), START + 1).unwrap();
+    let peer = s.get(&key);
+    local.time = START + 2;
+    local.contents.set(14, 1);
+    local.contents.set(18, types::to_micros(local.time).unwrap());
+    let version = s.commit(t, local, START + 2);
+    assert_eq!(s.get(&key), peer);
+    let note = entry(t, name, json!({"password":"first","note":"Keep"}), version, START + 3);
+    s.commit(t, note, START + 3);
+    let value = s.get(&key).value.unwrap();
+    assert_eq!(value["password"], "second");
+    assert_eq!(value["note"], "Keep");
+}
+
+#[test]
+#[ignore = "coalesced title edits carry no touched fields"]
+fn a_return_to_the_original_space_title_is_a_later_edit() {
+    let mut s = Store::new();
+    let t = Type::Spaces;
+    let key = t.key("", &s.bridge.shared(&s.engine, "space", SPACE).unwrap().unwrap());
+    s.engine.edit(key.clone(), json!({"title":"A","icon":"old"}), START + 1).unwrap();
+    s.engine.arrive_again_one(&key).unwrap();
+    let [shown]: [Entity; 1] = s.bridge.updates(&mut s.engine, "", t).unwrap().entities.try_into().unwrap();
+    s.engine.edit(key.clone(), json!({"title":"C","icon":"new"}), START + 2).unwrap();
+    // Two puts before fetch. The processor sends the last specifics against
+    // the same shown version. Neither rename touched the icon.
+    let mut pending = shown;
+    for (time, title) in [(START + 3, "B"), (START + 4, "A")] {
+        let change = entry(t, SPACE, json!({"profile":HOME,"title":title,"icon":"old"}), pending.version, time);
+        assert_eq!(pending.hash, change.hash);
+        assert_ne!(pending.contents, change.contents);
+        pending = change;
+    }
+    s.bridge.commit(&mut s.engine, "", t, vec![pending], START + 4).unwrap();
+    let value = s.get(&key).value.unwrap();
+    assert_eq!(value["icon"], "new");
+    assert_eq!(value["title"], "A");
+}
+
+#[test]
+#[ignore = "WebData merge and use carry the same dates and no cause"]
+fn resetting_a_fast_clock_before_a_form_merge_does_not_invent_a_use() {
+    let mut s = Store::new();
+    s.sync(START, START + HOUR);
+    let t = Type::Forms;
+    s.join_empty(t);
+    let name = "q\nterm";
+    let key = t.key(&s.home, name);
+    let local = entry(t, name, json!({"used":START + HOUR}), -1, START + HOUR);
+    s.commit(t, local, START + HOUR);
+    assert_eq!(s.get(&key).time, START);
+    s.sync(START, START + HOUR);
+    // The clock is fixed before WebData merges the peer's later use.
+    s.sync(START + 5000, START + 5000);
+    s.engine.replace(key.clone(), json!({"used":START + 5000}), START + 5000).unwrap();
+    let peer = s.get(&key);
+    let shown = s.deliver(t, &key);
+    let dates = json!({"x-chromium-first":START + 5000,"used":START + HOUR});
+    let merged = entry(t, name, dates, shown.version, START + 6000);
+    s.commit(t, merged, START + 6000);
+    let result = s.get(&key);
+    assert_eq!(result.time, peer.time);
+    assert_eq!(result.value, peer.value);
+}
+
+#[test]
+#[ignore = "the account edit clock suppresses a real use within the same second"]
+fn a_real_use_after_delivery_survives_a_tie_with_the_edit_clock() {
+    let mut s = Store::new();
+    // First device was one second slow. The next use here falls in the
+    // same corrected second as its edit, after we saw that edit.
+    let (key, shown) = s.form(json!({"used":START - 1000}), START);
+    let local = entry(Type::Forms, &key.name, json!({"x-chromium-first":START - 1000,"used":START}), shown.version, START + 500);
+    s.commit(Type::Forms, local, START + 500);
+    let result = s.get(&key);
+    let value = result.value.unwrap();
+    assert_eq!(value["x-chromium-first"].as_i64().unwrap_or(value["used"].as_i64().unwrap()), START - 1000);
+    assert_eq!(value["used"], START);
+    assert_eq!(result.time, START + 1);
+}
+
+#[test]
+#[ignore = "only_news discards the recorded shortening of the range"]
+fn clearing_recent_form_data_preserves_only_the_earlier_range() {
+    let mut s = Store::new();
+    let (key, shown) = s.form(json!({"x-chromium-first":START - 9000,"used":START}), START);
+    // AutocompleteTable clips the last use to one second before the range.
+    let dates = json!({"x-chromium-first":START - 9000,"used":START - 3000});
+    let trimmed = entry(Type::Forms, &key.name, dates, shown.version, START + 1000);
+    s.commit(Type::Forms, trimmed, START + 1000);
+    let result = s.get(&key).value.unwrap();
+    assert_eq!(result["x-chromium-first"], START - 9000);
+    assert_eq!(result["used"], START - 3000);
+}
