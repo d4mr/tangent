@@ -518,7 +518,18 @@ TEST_F(TangentSyncCookies, IncomingExcludedSiteDoesNotStopOtherSites) {
   before = b.reports;
   b.recorder->PolicyChanged();
   b.Wait(before);
-  EXPECT_EQ(b.All().size(), 2u);
+  auto included = b.All();
+  ASSERT_EQ(included.size(), 2u);
+  bool restored = false;
+  bool retained = false;
+  for (const auto& cookie : included) {
+    if (cookie.DomainWithoutDot() == "example.test")
+      restored = cookie.Name() == "secret" && cookie.Value() == "private";
+    if (cookie.DomainWithoutDot() == "other.test")
+      retained = cookie.Name() == "color" && cookie.Value() == "blue";
+  }
+  EXPECT_TRUE(restored);
+  EXPECT_TRUE(retained);
 }
 
 TEST_F(TangentSyncCookies, HttpPartitionAndExclusion) {
