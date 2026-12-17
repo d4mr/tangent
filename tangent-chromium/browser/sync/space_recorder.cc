@@ -12,6 +12,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
+#include "tangent/browser/sync/profile_recorder.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
@@ -94,14 +95,18 @@ std::optional<SpaceSeed> Decode(const std::string& id,
 class WorkspaceHost final : public SpaceRecorder::Host {
  public:
   using Done = SpaceRecorder::Done;
-  explicit WorkspaceHost(
-      base::RepeatingCallback<bool(const std::string&)> ready)
-      : ready_(std::move(ready)) {}
+  WorkspaceHost(base::RepeatingCallback<bool(const std::string&)> ready,
+                const ProfileRecorder& profiles)
+      : ready_(std::move(ready)), profiles_(profiles) {}
   workspace::WorkspaceSnapshot Current() const override {
     return Service()->CatalogSnapshot();
   }
   bool Ready(const std::string& profile) const override {
     return ready_.Run(profile);
+  }
+  std::optional<std::string> ReplacementFor(
+      const std::string& profile) const override {
+    return profiles_->ReplacementFor(profile);
   }
   std::optional<uint32_t> Tabs(const std::string& id) const override {
     const auto space = Service()->FindSpace(id);
@@ -176,13 +181,15 @@ class WorkspaceHost final : public SpaceRecorder::Host {
         std::move(done));
   }
   base::RepeatingCallback<bool(const std::string&)> ready_;
+  const raw_ref<const ProfileRecorder> profiles_;
 };
 
 }  // namespace
 
 std::unique_ptr<SpaceRecorder::Host> SpaceRecorder::BrowserHost(
-    base::RepeatingCallback<bool(const std::string&)> ready) {
-  return std::make_unique<WorkspaceHost>(std::move(ready));
+    base::RepeatingCallback<bool(const std::string&)> ready,
+    const ProfileRecorder& profiles) {
+  return std::make_unique<WorkspaceHost>(std::move(ready), profiles);
 }
 
 SpaceRecorder::SpaceRecorder(SpaceRegistry& registry, Host& host)
@@ -304,9 +311,19 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
     for (const auto& old : Current().contents.spaces)
       if (old.id == edit.id && !host_->Ready(old.profile_key.value()))
         return false;
-    for (const auto& incoming : snapshot.contents.spaces)
-      if (incoming.id == edit.id && !host_->Ready(incoming.profile_key.value()))
+    const auto row = std::ranges::find(snapshot.contents.spaces, edit.id,
+                                       &Seed::id);
+    bool redirected = false;
+    if (row != snapshot.contents.spaces.end()) {
+      const auto& target = row->profile_key.value();
+      const auto* fields = Pending()->FindDict(id);
+      const auto* original = fields ? fields->FindString("profile") : nullptr;
+      if (!original || !host_->Ready(target))
         return false;
+      redirected = *original != target;
+      if (redirected && host_->ReplacementFor(*original) != target)
+        return false;
+    }
     auto& request = it->second;
     if (edit.kind == Edit::kRebind)
       return request.phase == Request::kRebinding;
@@ -333,6 +350,11 @@ bool SpaceRecorder::Prepare(const Snapshot& snapshot,
         Cancel(id);
         Schedule();
         return false;
+      }
+      if (redirected) {
+        // Record the surviving binding in the same write as installation.
+        auto actual = Encode(*row, request.order);
+        return Record(dict, id, &actual);
       }
     } else {
       return false;
@@ -444,9 +466,14 @@ void SpaceRecorder::Apply(const std::string& id, const Fields* fields) {
   }
 
   auto seed = Decode(id, *fields);
-  if (!seed || requests_.contains(id) ||
-      !host_->Ready(seed->profile_key.value()))
+  if (!seed || requests_.contains(id))
     return;
+  if (!host_->Ready(seed->profile_key.value())) {
+    auto target = host_->ReplacementFor(seed->profile_key.value());
+    if (!target || !host_->Ready(*target))
+      return;
+    seed->profile_key = workspace::ProfileKey(*target);
+  }
   uint64_t request = NewRequest();
   auto done = base::BindOnce(&SpaceRecorder::Completed, weak_.GetWeakPtr(), id,
                              request);

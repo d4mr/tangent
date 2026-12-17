@@ -11,6 +11,8 @@
 
 namespace tangent {
 
+class ProfileRecorder;
+
 class SpaceRecorder final : public CatalogRecorder,
                             public SpaceRegistry::Recorder {
  public:
@@ -27,6 +29,8 @@ class SpaceRecorder final : public CatalogRecorder,
     virtual ~Host() = default;
     virtual workspace::WorkspaceSnapshot Current() const = 0;
     virtual bool Ready(const std::string& profile) const = 0;
+    virtual std::optional<std::string> ReplacementFor(
+        const std::string& profile) const = 0;
     virtual std::optional<uint32_t> Tabs(const std::string& id) const = 0;
     virtual bool Ask(std::string title, uint32_t count, Done answer) = 0;
     virtual void Install(Seed seed,
@@ -41,7 +45,8 @@ class SpaceRecorder final : public CatalogRecorder,
     virtual void Select(std::string window, std::string id) = 0;
   };
   static std::unique_ptr<Host> BrowserHost(
-      base::RepeatingCallback<bool(const std::string&)> ready);
+      base::RepeatingCallback<bool(const std::string&)> ready,
+      const ProfileRecorder& profiles);
 
   SpaceRecorder(SpaceRegistry& registry, Host& host);
   ~SpaceRecorder() override;

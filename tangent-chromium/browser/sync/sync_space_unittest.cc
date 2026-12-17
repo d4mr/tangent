@@ -144,7 +144,8 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     return snapshot;
   }
   bool Ready(const std::string& id) const override { return id != blocked; }
-  std::optional<std::string> ReplacementFor(const std::string& id) const {
+  std::optional<std::string> ReplacementFor(
+      const std::string& id) const override {
     return id == blocked ? survivor : std::nullopt;
   }
   std::optional<uint32_t> Tabs(const std::string&) const override {
