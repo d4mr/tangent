@@ -11,7 +11,7 @@ namespace tangent {
 struct SyncPort;
 namespace observed {
 // Mirrors sync/chromium/src/observed.rs. Only the posting callback crosses
-// threads. Each event has reached the journal before submit returns true.
+// threads. A successful submit queues work in order. Write errors reach the sink.
 struct Handle;
 struct Sink {
   RAW_PTR_EXCLUSION void* context;

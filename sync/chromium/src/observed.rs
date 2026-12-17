@@ -1,8 +1,9 @@
-//! The regular profile's network store. Every listener call appends before
-//! returning. Only Live may interpret an event or issue a replacement.
+//! The regular profile's network store. One journal queue orders
+//! appends and barriers. Only Live may interpret an event or issue a replacement.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -126,12 +127,12 @@ pub struct Channel {
     port: Port,
     worker: Arc<Mutex<Worker>>,
     _listener: Arc<Listener>,
-    writer: Writer,
+    local: String,
+    failed: Arc<AtomicBool>,
 }
 
 unsafe extern "C" fn open(port: &Port, bytes: *const u8, size: usize, sink: Sink) -> *mut Channel {
     let Ok(local) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, size) }) else { return std::ptr::null_mut() };
-    let Ok(writer) = port.cookie_writer(local) else { return std::ptr::null_mut() };
     let worker = Arc::new(Mutex::new(Worker {
         sink, port: port.clone(), local: local.into(), bridge: None, profile: None, waiting: false, incoming: true, occupied: BTreeSet::new(),
     }));
@@ -143,26 +144,48 @@ unsafe extern "C" fn open(port: &Port, bytes: *const u8, size: usize, sink: Sink
         }
     });
     if !port.watch(Arc::downgrade(&listener)) { return std::ptr::null_mut(); }
-    Box::into_raw(Box::new(Channel { port: port.clone(), worker, _listener: listener, writer }))
+    Box::into_raw(Box::new(Channel { port: port.clone(), worker, _listener: listener, local: local.into(), failed: Arc::default() }))
+}
+
+// A barrier captures exactly its prefix, even if Live is still busy when
+// subsequent events reach SQLite. Only appends survive channel teardown.
+fn journal(writer: &Writer, data: &[u8]) -> Result<Option<(Value, i64)>, Error> {
+    let invalid = || Error::Broken("invalid cookie request");
+    let request: Value = serde_json::from_slice(data).map_err(|_| invalid())?;
+    if request.get("event").is_none() {
+        return Ok(Some((request, writer.through()?)));
+    }
+    let site = request["site"].as_str().ok_or_else(invalid)?.to_owned();
+    let at = request["at"].as_i64().ok_or_else(invalid)?;
+    writer.append(site, serde_json::from_value(request).map_err(|_| invalid())?, at)?;
+    Ok(None)
 }
 
 unsafe extern "C" fn submit(channel: &Channel, data: *const u8, size: usize) -> bool {
-    if !channel.port.is_open() { return false; }
-    let Ok(request) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, size) }) else { return false };
-    if request.get("event").is_some() {
-        let (Some(site), Some(at)) = (request["site"].as_str(), request["at"].as_i64()) else { return false };
-        let site = site.to_owned();
-        let Ok(event) = serde_json::from_value(request) else { return false };
-        return channel.writer.append(site, event, at).is_ok();
-    }
-    let Ok(through) = channel.writer.through() else { return false };
+    let data = unsafe { std::slice::from_raw_parts(data, size) }.to_vec();
     let worker = Arc::downgrade(&channel.worker);
-    channel.port.with(When::AtOnce, move |engine| {
-        let Some(worker) = worker.upgrade() else { return };
-        let mut worker = worker.lock().unwrap();
-        if !worker.port.is_open() { return; }
-        let result = worker.run(engine, request, through).unwrap_or_else(|error| json!({"error":format!("{error:?}")}));
-        worker.send(result);
+    let failed = channel.failed.clone();
+    let port = channel.port.clone();
+    channel.port.post_cookie(channel.local.clone(), move |writer| {
+        if failed.load(Ordering::Relaxed) { return; }
+        let (request, through) = match writer.and_then(|writer| journal(writer, &data)) {
+            Ok(None) => return,
+            Ok(Some(barrier)) => barrier,
+            Err(_) => {
+                failed.store(true, Ordering::Relaxed);
+                if let Some(worker) = worker.upgrade() {
+                    worker.lock().unwrap().send(json!({"error":"cookie journal failed"}));
+                }
+                return;
+            }
+        };
+        port.with(When::AtOnce, move |engine| {
+            let Some(worker) = worker.upgrade() else { return };
+            let mut worker = worker.lock().unwrap();
+            if !worker.port.is_open() { return; }
+            let result = worker.run(engine, request, through).unwrap_or_else(|error| json!({"error":format!("{error:?}")}));
+            worker.send(result);
+        });
     })
 }
 
