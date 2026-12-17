@@ -141,6 +141,8 @@ tangent_ui_sources = [
   "//tangent/browser/sync/payment_recorder.h",
   "//tangent/browser/sync/preference_recorder.cc",
   "//tangent/browser/sync/preference_recorder.h",
+  "//tangent/browser/sync/service_recorder.cc",
+  "//tangent/browser/sync/service_recorder.h",
   "//tangent/browser/sync/store_sync.cc",
   "//tangent/browser/sync/store_sync.h",
   "//tangent/browser/sync/sync_channel.cc",

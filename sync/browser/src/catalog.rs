@@ -190,9 +190,7 @@ impl Catalog {
         let mut joining = vec![];
         let mut observed = vec![];
         for (id, _) in &profiles {
-            // The browser supplies an extras dictionary even when none of
-            // this profile's services have finished loading yet.
-            let Some(extras) = snapshot["extras"].get(id).filter(|v| v.is_object()) else {
+            if snapshot["loaded"][id] != true {
                 continue;
             };
             if let Some(stores) = stores
@@ -208,12 +206,8 @@ impl Catalog {
                     },
                 )?;
             }
-            if let Some(shared) = bridge.shared(engine, "profile", id)? {
-                crate::extension_storage::exchange(engine, id, &shared, extras, at, &mut actions)?;
-            }
-            let mut needs_join = crate::extras::exchange(bridge, engine, id, extras, at, &mut actions)?;
             if let Some(model) = snapshot["bookmarks"].get(id) {
-                needs_join |= self.bookmarks.entry(id.clone()).or_default().exchange(
+                let needs_join = self.bookmarks.entry(id.clone()).or_default().exchange(
                     bridge,
                     engine,
                     id,
@@ -222,9 +216,9 @@ impl Catalog {
                     &mut actions,
                 )?;
                 observed.push(id);
-            }
-            if needs_join {
-                joining.push(id.as_str());
+                if needs_join {
+                    joining.push(id.as_str());
+                }
             }
         }
         if !joining.is_empty() {

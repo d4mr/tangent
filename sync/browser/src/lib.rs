@@ -4,11 +4,8 @@ mod account;
 mod bookmarks;
 mod catalog;
 mod devices;
-mod extension_storage;
-mod extras;
 mod network;
 pub mod protected;
-mod receipts;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -377,10 +374,6 @@ mod common;
 mod simulation;
 
 #[cfg(test)]
-#[rustfmt::skip]
-mod values;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use common::http::Server;
@@ -466,16 +459,11 @@ mod tests {
             tangent_sync::new_id(),
         );
         sending.lock().unwrap().sending = Some(home.clone());
-        let extension = "abcdefghijklmnopabcdefghijklmnop";
         let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
             "space":[[space,{"profile":home,"title":"School","icon":"📚"}]]});
         let folder = tangent_sync::new_id();
         let saved = tangent_sync::new_id();
-        first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","version":"1.10","enabled":true}}}});
-        first["extras"][&home]["storage"] =
-            json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
-        let search = tangent_sync::new_id();
-        first["extras"][&home]["search"] = json!({&search:{"title":"Example","keyword":"example","url":"https://example.org/?q={searchTerms}"}});
+        first["loaded"] = json!({&home:true,&work:true});
         first["tabs"] =
             json!({&space:[{"url":"https://example.com/class","title":"Lesson","active":true}]});
         first["space"][0][1]["theme"] =
@@ -519,9 +507,7 @@ mod tests {
         );
         let local = tangent_sync::new_id();
         let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[]});
-        second["extras"] = json!({&local:{"word":{},"extension":{extension:{"store":"chrome","version":"1.9","enabled":false}}}});
-        second["extras"][&local]["search"] = json!({});
-        second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
+        second["loaded"] = json!({&local:true});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // On first join the account assigns its own IDs. The second browser
         // uses the names in the actions, including when retrying a failed write.
@@ -547,20 +533,11 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!([other_work, {"title":"Work"}]));
-        second["extras"][&other_work] = json!({});
+        second["loaded"][&other_work] = json!(true);
         until(|| {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
-                    "extension-data" => {
-                        assert_eq!(action["key"], extension);
-                        second["extras"][&local]["storage"][extension]["values"] =
-                            action["set"].clone();
-                    }
-                    "word" | "extension" | "search" => {
-                        second["extras"][&local][action["part"].as_str().unwrap()]
-                            [action["key"].as_str().unwrap()] = action["value"].clone();
-                    }
                     "item" => {
                         assert_eq!(action["id"], local);
                         second["bookmarks"][&local]["number"] = action["number"].clone();
@@ -630,21 +607,6 @@ mod tests {
             first["bookmarks"][&home]["rows"][1][1]["title"] == "Documentation"
                 && first["space"][0][1]["title"] == "Books"
         });
-        let searches = second["extras"][&local]["search"].as_object().unwrap();
-        assert_eq!(searches.len(), 1);
-        assert_eq!(
-            searches.values().next().unwrap(),
-            &first["extras"][&home]["search"][&search]
-        );
-        assert_eq!(
-            first["extras"][&home]["storage"],
-            second["extras"][&local]["storage"]
-        );
-        assert_eq!(second["extras"][&local]["word"]["Secant"], true);
-        assert_eq!(
-            second["extras"][&local]["extension"][extension]["enabled"],
-            true
-        );
         assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
         let devices = call(&mut b, json!({"op":"devices","session":signed["session"]}));
         assert_eq!(devices["devices"].as_array().unwrap().len(), 2);

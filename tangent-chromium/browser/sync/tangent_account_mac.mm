@@ -18,8 +18,6 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
 #include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
@@ -32,7 +30,6 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
-#include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/lifetime/termination_notification.h"
@@ -42,10 +39,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
-#include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
-#include "chrome/browser/spellchecker/spellcheck_factory.h"
-#include "chrome/browser/spellchecker/spellcheck_service.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
@@ -59,27 +52,10 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
-#include "components/search_engines/template_url.h"
-#include "components/search_engines/template_url_service.h"
-#include "components/search_engines/template_url_service_observer.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/service/sync_prefs.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/browser/api/storage/storage_area_namespace.h"
-#include "extensions/browser/api/storage/storage_frontend.h"
-#include "extensions/browser/disable_reason.h"
-#include "extensions/browser/extension_prefs.h"
-#include "extensions/browser/extension_registrar.h"
-#include "extensions/browser/extension_registry.h"
-#include "extensions/browser/extension_registry_observer.h"
-#include "extensions/browser/extension_system.h"
-#include "extensions/browser/management_policy.h"
-#include "extensions/browser/pending_extension_manager.h"
-#include "extensions/browser/uninstall_reason.h"
-#include "extensions/common/extension.h"
-#include "extensions/common/extension_urls.h"
-#include "extensions/common/permissions/permissions_data.h"
 #include "net/base/network_change_notifier.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/account_requests_mac.h"
@@ -265,11 +241,6 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
 
-#include "tangent/browser/sync/search_mac.inc"
-
-#include "tangent/browser/sync/extras_mac.inc"
-
-// The snapshot consumes the profile adapters above.
 #include "tangent/browser/sync/browser_models_mac.inc"
 
 namespace {
@@ -464,6 +435,13 @@ class SyncProfiles : public ProfileManagerObserver {
       stores.Add(syncer::PREFERENCES, name, report_, store)
           .StartPreferences(profile, port_, cache_guid_, membership_, store);
     }
+    auto service = [&](syncer::DataType type, const char* name) {
+      stores.Add(type, name, report_).StartService(profile, port_, cache_guid_);
+    };
+    service(syncer::EXTENSION_SETTINGS, "Extension data");
+    service(syncer::EXTENSIONS, "Extensions");
+    service(syncer::DICTIONARY, "Dictionary");
+    service(syncer::SEARCH_ENGINES, "Search engines");
     auto& visits = stores.Add(syncer::HISTORY, "History", report_);
     stores.Add(syncer::PREFERENCES, "History removals", report_,
                history::HistoryRecorder::kDeletionStore)

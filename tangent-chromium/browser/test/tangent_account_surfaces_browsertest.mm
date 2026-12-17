@@ -25,10 +25,6 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sync/base/pref_names.h"
-#include "extensions/browser/api/storage/storage_area_namespace.h"
-#include "extensions/browser/api/storage/storage_frontend.h"
-#include "extensions/browser/extension_registrar.h"
-#include "extensions/browser/uninstall_reason.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
@@ -632,7 +628,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   NSString* key = base::SysUTF8ToNSString(id);
   ASSERT_TRUE(base::test::RunUntil(
-      [&] { return account::SnapshotForTesting()[@"extras"][key] != nil; }));
+      [&] { return [account::SnapshotForTesting()[@"loaded"][key] boolValue]; }));
   NSDictionary* before = account::SnapshotForTesting();
   EXPECT_EQ([before[@"profile"] count], 2u);
   // A second regular profile blocked by policy must stop the entire device.
@@ -719,48 +715,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncSearchAndWordsStayInTheOwningRegularProfile) {
-  auto* home = browser()->GetProfile();
-  NSString* key = base::SysUTF8ToNSString(home->GetPath().BaseName().value());
-  NSString* search = base::SysUTF8ToNSString(
-      base::Uuid::GenerateRandomV4().AsLowercaseString());
-  auto snapshot = [&] { return account::SnapshotForTesting(); };
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    NSDictionary* extras = snapshot()[@"extras"][key];
-    return extras[@"search"] && extras[@"word"];
-  }));
-  NSDictionary* extras = snapshot()[@"extras"][key];
-  EXPECT_EQ(extras[@"permission"], nil);
-  EXPECT_EQ(extras[@"site-setting/zoom"], nil);
-  auto apply = [&](bool remove) {
-    NSMutableArray* actions = [NSMutableArray array];
-    auto put = ^(NSString* part, NSString* name, id value) {
-      [actions addObject:@{
-        @"part" : part,
-        @"id" : key,
-        @"key" : name,
-        @"value" : remove ? NSNull.null : value
-      }];
-    };
-    put(@"word", @"Tangentword", @YES);
-    put(@"search", search, @{
-      @"title" : @"Example",
-      @"keyword" : @"tangentexample",
-      @"url" : @"https://example.org/?q={searchTerms}"
-    });
-    account::ApplyForTesting(snapshot(), @{@"actions" : actions});
-  };
-  apply(false);
-  NSDictionary* after = snapshot()[@"extras"][key];
-  EXPECT_TRUE([after[@"search"][search][@"keyword"] isEqual:@"tangentexample"]);
-  EXPECT_TRUE([after[@"word"][@"Tangentword"] boolValue]);
-  apply(true);
-  after = snapshot()[@"extras"][key];
-  EXPECT_EQ(after[@"word"][@"Tangentword"], nil);
-  EXPECT_EQ(after[@"search"][search], nil);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncKeepsBookmarksThatChangedMeanwhile) {
   constexpr auto kOther = bookmarks::metrics::BookmarkEditSource::kOther;
   auto* profile = browser()->GetProfile();
@@ -824,104 +778,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   NSString* mine = name(one);
   marks->Remove(one, kOther, FROM_HERE);
   EXPECT_TRUE([model()[@"removed"] isEqual:@[ mine ]]);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncTellsAnUninstallFromAMissingExtension) {
-  auto* profile = browser()->GetProfile();
-  NSString* key =
-      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
-  auto extras = [&] { return account::SnapshotForTesting()[@"extras"][key]; };
-  ASSERT_TRUE(base::test::RunUntil([&] { return extras() != nil; }));
-  auto* registrar = extensions::ExtensionRegistrar::Get(profile);
-  auto install = [&](const char* title) {
-    auto extension =
-        extensions::ExtensionBuilder(title)
-            .SetLocation(extensions::mojom::ManifestLocation::kInternal)
-            .AddFlags(extensions::Extension::FROM_WEBSTORE)
-            .Build();
-    registrar->OnExtensionInstalled(extension.get(), syncer::StringOrdinal());
-    return extension->id();
-  };
-  const auto mine = install("Mine");
-  const auto theirs = install("Theirs");
-  NSString* own = base::SysUTF8ToNSString(mine);
-  NSString* other = base::SysUTF8ToNSString(theirs);
-  EXPECT_TRUE(extras()[@"extension"][own] && extras()[@"extension"][other]);
-  registrar->UninstallExtension(
-      mine, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
-  auto act = [&](NSString* part, NSString* name, id value) {
-    account::ApplyForTesting(account::SnapshotForTesting(), @{
-      @"actions" :
-          @[ @{@"part" : part, @"id" : key, @"key" : name, @"value" : value} ]
-    });
-  };
-  act(@"extension", other, NSNull.null);
-  EXPECT_EQ([extras()[@"extension"] count], 0u);
-  EXPECT_TRUE([extras()[@"removed"][@"extension"] isEqual:@[ own ]]);
-  act(@"observedExtra", @"extension", NSNull.null);
-  EXPECT_EQ([extras()[@"removed"][@"extension"] count], 0u);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncReadsOnlyEligibleExtensionSyncStorage) {
-  auto* profile = browser()->GetProfile();
-  NSString* key =
-      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
-  auto installed =
-      extensions::ExtensionBuilder("Sync storage")
-          .AddAPIPermission("storage")
-          .SetLocation(extensions::mojom::ManifestLocation::kInternal)
-          .AddFlags(extensions::Extension::FROM_WEBSTORE)
-          .Build();
-  auto unpacked =
-      extensions::ExtensionBuilder("Local storage")
-          .AddAPIPermission("storage")
-          .SetLocation(extensions::mojom::ManifestLocation::kUnpacked)
-          .Build();
-  auto* registry = extensions::ExtensionRegistry::Get(profile);
-  registry->AddEnabled(installed);
-  registry->AddEnabled(unpacked);
-  auto* storage = extensions::StorageFrontend::Get(profile);
-  ASSERT_TRUE(storage);
-  using Area = extensions::StorageAreaNamespace;
-  using Status = extensions::StorageFrontend::ResultStatus;
-  auto put = [&](Area area, const std::string& field) {
-    base::test::TestFuture<Status> wrote;
-    storage->Set(installed, area, base::DictValue().Set(field, "blue"),
-                 wrote.GetCallback());
-    EXPECT_TRUE(wrote.Get().success);
-  };
-  put(Area::kLocal, "local");
-  put(Area::kSync, "palette");
-  NSString* name = base::SysUTF8ToNSString(installed->id());
-  auto snapshot = [&] { return account::SnapshotForTesting(); };
-  auto row = [&] { return snapshot()[@"extras"][key][@"storage"][name]; };
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return [row()[@"values"][@"palette"] isEqual:@"blue"]; }));
-  EXPECT_EQ(row()[@"values"][@"local"], nil);
-  EXPECT_EQ(snapshot()[@"extras"][key][@"storage"]
-                      [base::SysUTF8ToNSString(unpacked->id())],
-            nil);
-  account::ApplyForTesting(
-      snapshot(), @{
-        @"actions" : @[ @{
-          @"part" : @"extension-data",
-          @"id" : key,
-          @"key" : name,
-          @"set" : @{@"palette" : @"green"},
-          @"remove" : @[]
-        } ]
-      });
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return [row()[@"values"][@"palette"] isEqual:@"green"]; }));
-  base::test::TestFuture<Status> removed;
-  storage->Remove(installed, Area::kSync, {"palette"}, removed.GetCallback());
-  ASSERT_TRUE(removed.Get().success);
-  EXPECT_TRUE(base::test::RunUntil(
-      [&] { return [row()[@"removed"] containsObject:@"palette"]; }));
-  registry->RemoveEnabled(installed->id());
-  registry->RemoveEnabled(unpacked->id());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

@@ -5,12 +5,20 @@
 #include <deque>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/task/bind_post_task.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/extensions/api/storage/settings_sync_util.h"
+#include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
+#include "chrome/browser/spellchecker/spellcheck_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_service.h"
+#include "chrome/browser/sync/data_type_store_service_factory.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "components/autofill/core/browser/webdata/addresses/autofill_profile_sync_bridge.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_sync_bridge.h"
@@ -22,13 +30,19 @@
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/sync/model/data_type_local_change_processor.h"
+#include "components/sync/model/data_type_store_service.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
+#include "components/sync/model/syncable_service.h"
 #include "components/translate/core/browser/translate_prefs.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "extensions/browser/api/storage/backend_task_runner.h"
+#include "extensions/browser/api/storage/storage_frontend.h"
 #include "tangent/browser/sync/history_recorder.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
+#include "tangent/browser/sync/service_recorder.h"
 
 namespace tangent {
 namespace {
@@ -92,15 +106,50 @@ class Recorders final : public base::SupportsUserData::Data {
 
   explicit Recorders(Profile& profile)
       : prefs_(*profile.GetPrefs()), translate_(profile.GetPrefs()) {
+    auto* extension_service = ExtensionSyncService::Get(&profile);
     auto* permissions = HostContentSettingsMapFactory::GetForProfile(&profile);
     auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(&profile);
     auto* defaults = profile.GetZoomLevelPrefs();
     if (permissions && zoom && defaults) {
       for (auto store : {Store::kPreferences, Store::kSecure}) {
-        preferences_.try_emplace(store, store, prefs_.get(), *permissions,
-                                 *defaults, *zoom, translate_);
+        preferences_.try_emplace(
+            store, store, prefs_.get(), *permissions, *defaults, *zoom,
+            translate_, store == Store::kSecure ? extension_service : nullptr);
       }
     }
+
+    auto* stores = DataTypeStoreServiceFactory::GetForProfile(&profile);
+    if (!stores)
+      return;
+    auto add = [&](syncer::DataType type, syncer::SyncableService* service) {
+      if (service) {
+        services_.try_emplace(type, type, stores->GetStoreFactory(),
+                              base::SequencedTaskRunner::GetCurrentDefault(),
+                              base::ReturnValueOnce(service->AsWeakPtr()));
+      }
+    };
+    add(syncer::EXTENSIONS, extension_service);
+    if (auto* spellcheck = SpellcheckServiceFactory::GetForContext(&profile))
+      add(syncer::DICTIONARY, spellcheck->GetCustomDictionary());
+    if (auto* search = TemplateURLServiceFactory::GetForProfile(&profile)) {
+      search->Load();
+      add(syncer::SEARCH_ENGINES, search);
+    }
+    auto* storage = extensions::StorageFrontend::Get(&profile);
+    if (storage &&
+        storage->IsStorageEnabled(extensions::settings_namespace::SYNC)) {
+      constexpr auto type = syncer::EXTENSION_SETTINGS;
+      services_.try_emplace(
+          type, type, stores->GetStoreFactory(),
+          extensions::GetBackendTaskRunner(),
+          extensions::settings_sync_util::GetSyncableServiceProvider(&profile,
+                                                                     type));
+    }
+  }
+
+  ServiceRecorder* service(syncer::DataType type) {
+    auto it = services_.find(type);
+    return it == services_.end() ? nullptr : &it->second;
   }
 
   StoreQueue& queue(uint32_t store) { return queues_[store]; }
@@ -134,6 +183,7 @@ class Recorders final : public base::SupportsUserData::Data {
   const raw_ref<PrefService> prefs_;
   translate::TranslatePrefs translate_;
   std::map<Store, PreferenceRecorder> preferences_;
+  std::map<syncer::DataType, ServiceRecorder> services_;
   std::map<uint32_t, StoreQueue> queues_;
 };
 
@@ -210,6 +260,33 @@ StoreSync::StoreSync(syncer::DataType type, std::string name, Report report)
     : type_(type), name_(std::move(name)), report_(std::move(report)) {}
 
 StoreSync::~StoreSync() = default;
+
+void StoreSync::StartService(Profile* profile,
+                             std::shared_ptr<SyncPort> port,
+                             const std::string& cache_guid) {
+  auto* recorders = Recorders::Get(profile);
+  auto* service = recorders ? recorders->service(type_) : nullptr;
+  if (!service)
+    return Finish(Result::kFailed);
+  auto& queue =
+      recorders->queue(syncer::GetSpecificsFieldNumberFromDataType(type_));
+  queue.Run(base::BindOnce(
+      [](base::WeakPtr<StoreSync> owner, Profile* profile,
+         std::shared_ptr<SyncPort> port, const std::string& cache_guid,
+         ServiceRecorder* service, base::ScopedClosureRunner stopped) {
+        if (!owner)
+          return;
+        Delegate transport;
+        if (owner->type_ == syncer::EXTENSIONS ||
+            owner->type_ == syncer::EXTENSION_SETTINGS)
+          transport = service->Delegate();
+        owner->Start(profile, *port, cache_guid, service->Delegate(),
+                     service->Delegate(), 0, {}, std::move(stopped),
+                     std::move(transport));
+      },
+      weak_.GetWeakPtr(), profile, port, cache_guid,
+      base::Unretained(service)));
+}
 
 void StoreSync::StartPasswords(Profile* profile,
                                const SyncPort& port,
@@ -417,14 +494,15 @@ void StoreSync::Start(Profile* profile,
                       Delegate counts,
                       uint32_t store,
                       SyncConnection::List list,
-                      base::ScopedClosureRunner stopped) {
+                      base::ScopedClosureRunner stopped,
+                      Delegate transport) {
   CHECK(profile->IsRegularProfile() && !profile->IsOffTheRecord());
   if (!delegate || !counts) {
     return Finish(Result::kFailed);
   }
   counts_ = std::move(counts);
   auto controller = std::make_unique<syncer::DataTypeController>(
-      type_, std::move(delegate), nullptr);
+      type_, std::move(delegate), std::move(transport));
   connection_ = std::make_unique<SyncConnection>(
       std::move(controller),
       SyncChannel::Create(port, profile->GetPath().BaseName().value(), type_,

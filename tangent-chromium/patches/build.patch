@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,159 @@ if (is_android) {
+@@ -1228,6 +1228,157 @@ if (is_android) {
    }
  }
  
@@ -103,8 +103,6 @@ index 6f6d03b..4001121 100644
 +      sources += [
 +        "//tangent/browser/sync/data_removal_mac.h",
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
-+        "//tangent/browser/sync/service_recorder.cc",
-+        "//tangent/browser/sync/service_recorder.h",
 +        "//tangent/browser/sync/sync_service_unittest.cc",
 +        "//tangent/browser/sync/sync_preference_unittest.cc",
 +        "//tangent/browser/sync/sync_history_unittest.cc",

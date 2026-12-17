@@ -43,6 +43,9 @@ class StoreSync {
                         const std::string& cache_guid,
                         const std::string& membership,
                         uint32_t store);
+  void StartService(Profile* profile,
+                    std::shared_ptr<SyncPort> port,
+                    const std::string& cache_guid);
   void StartPasswords(Profile* profile,
                       const SyncPort& port,
                       const std::string& cache_guid);
@@ -85,7 +88,8 @@ class StoreSync {
              Delegate counts,
              uint32_t store = 0,
              SyncConnection::List list = {},
-             base::ScopedClosureRunner stopped = {});
+             base::ScopedClosureRunner stopped = {},
+             Delegate transport = {});
   void StartVisits(Profile* profile,
                    std::shared_ptr<SyncPort> port,
                    const std::string& cache_guid,

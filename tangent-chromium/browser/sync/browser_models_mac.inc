@@ -27,7 +27,7 @@ NSDictionary* Snapshot() {
       TangentWorkspaceService::GetInstance()->catalog_authority_unestablished())
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
-  NSMutableDictionary* extras = [NSMutableDictionary dictionary];
+  NSMutableDictionary* loaded = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   for (auto* entry : VisibleProfiles(manager)) {
     Profile* profile = manager->GetProfileByPath(entry->GetPath());
@@ -38,7 +38,7 @@ NSDictionary* Snapshot() {
     [profiles addObject:@[
       key, @{@"title" : base::SysUTF16ToNSString(entry->GetName())}
     ]];
-    extras[key] = ReadExtras(profile);
+    loaded[key] = @YES;
     if (auto* model = SyncBookmarks::Get(profile))
       marks[key] = model->Read();
   }
@@ -51,7 +51,7 @@ NSDictionary* Snapshot() {
     if (space.lifetime != tangent::workspace::SpaceLifetime::kDurable)
       continue;
     NSString* home = SysUTF8ToNSString(space.profile_key.value());
-    if (!extras[home])
+    if (!loaded[home])
       return nil;
     auto* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
         space.id.value());
@@ -104,7 +104,7 @@ NSDictionary* Snapshot() {
     @"space" : spaces,
     @"tabs" : tabs,
     @"bookmarks" : marks,
-    @"extras" : extras
+    @"loaded" : loaded
   };
 }
 
@@ -184,7 +184,7 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
     return;
   auto* workspace = TangentWorkspaceService::GetInstance();
   auto participant = [&](NSString* key) -> Profile* {
-    if (!UUID(key) || !before[@"extras"][key])
+    if (!UUID(key) || !before[@"loaded"][key])
       return nullptr;
     auto* profile = manager->GetProfileByPath(
         manager->user_data_dir().AppendASCII(SysNSStringToUTF8(key)));
@@ -222,11 +222,7 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
         !data || !data->IsDataLoaded() ||
         data->address_data_manager().IsAwaitingPendingAddressChanges())
       return false;
-    for (NSString* part in @[ @"bookmarks", @"extras" ]) {
-      if (!Same(before[part][key], now[part][key]))
-        return false;
-    }
-    return true;
+    return Same(before[@"bookmarks"][key], now[@"bookmarks"][key]);
   };
   for (NSDictionary* action in result[@"actions"]) {
     NSString* part = action[@"part"];
@@ -240,15 +236,6 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
           model->Apply(profile, before[@"bookmarks"][key], action,
                        before[@"space"]);
       }
-      continue;
-    }
-    if ([part isEqual:@"word"] || [part isEqual:@"observedExtra"] ||
-        [part isEqual:@"search"] || [part isEqual:@"extension"] ||
-        [part isEqual:@"extension-data"]) {
-      if (auto* profile = participant(key);
-          profile && Same(before[@"extras"][key][part][action[@"key"]],
-                          now[@"extras"][key][part][action[@"key"]]))
-        ApplyExtra(profile, before[@"extras"][key], action);
       continue;
     }
     if (!same_catalog)
@@ -285,10 +272,10 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
                                      base::DoNothing());
         return;
       }
-      if (entry && before[@"extras"][key])
+      if (entry && before[@"loaded"][key])
         tangent::RenameProfile(manager, id_string, title);
     } else if ([part isEqual:@"space"] && UUID(value[@"profile"]) &&
-               before[@"extras"][value[@"profile"]] &&
+               before[@"loaded"][value[@"profile"]] &&
                [value[@"icon"] isKindOfClass:NSString.class] &&
                [value[@"icon"] length] <= 128) {
       NSString* home = value[@"profile"];
