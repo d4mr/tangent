@@ -704,12 +704,18 @@ std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts>
 TangentSavedTabBridge::CopySpaceFolderTo(
     TangentSavedTabBridge& target,
     const base::Uuid& space_id,
-    const workspace::WorkspaceState& state) const {
-  if (!CanCopySpaceFolderTo(target, space_id, state) ||
-      !target.RemoveSpaceFolder(space_id)) {
+    const workspace::WorkspaceState& state,
+    SpaceRegistry& registry) const {
+  if (!CanCopySpaceFolderTo(target, space_id, state))
     return std::nullopt;
-  }
   const FolderLookup source = LookupSpaceFolder(space_id);
+  if (source.state == LookupState::kFound &&
+      !registry.RecordFolderCopy(state, space_id.AsLowercaseString(),
+                                 target.profile_key_,
+                                 source.node->uuid().AsLowercaseString()))
+    return std::nullopt;
+  if (!target.RemoveSpaceFolder(space_id))
+    return std::nullopt;
   if (source.state == LookupState::kAbsent) {
     return SpaceFolderCopyCounts{};
   }

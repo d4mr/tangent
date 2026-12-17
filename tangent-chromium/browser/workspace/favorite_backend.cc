@@ -351,7 +351,8 @@ public:
     const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
         source->CopySpaceFolderTo(
             *target, base::Uuid::ParseLowercase(space_id.value()),
-            TangentWorkspaceService::GetInstance()->state());
+            TangentWorkspaceService::GetInstance()->state(),
+            *SpaceRegistry::GetInstance());
     if (!counts) {
       return std::nullopt;
     }

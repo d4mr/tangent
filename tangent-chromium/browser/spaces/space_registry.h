@@ -231,7 +231,12 @@ class SpaceRegistry : public ProfileManagerObserver {
   const base::DictValue& recording() const { return recording_; }
   bool PersistRecording(const workspace::DurableCatalogSnapshot& snapshot,
                         base::DictValue recording);
-  // Replay only explicit source removals. A missing bridge means its file
+  // Before a move binds the space, its candidate is the folder to retire.
+  bool RecordFolderCopy(const workspace::WorkspaceState& state,
+                        const std::string& id,
+                        const std::string& target,
+                        const std::string& folder);
+  // Replay only explicit folder removals. A missing bridge means its file
   // is not available. Only a freshly opened file can retire a receipt.
   void RecoverFolderMoves(const workspace::WorkspaceState& state,
                           const std::string& opened,

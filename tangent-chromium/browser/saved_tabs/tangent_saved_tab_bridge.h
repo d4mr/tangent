@@ -29,6 +29,8 @@ class Profile;
 
 namespace tangent {
 
+class SpaceRegistry;
+
 namespace sync_test {
 class MoveStore;
 }
@@ -293,7 +295,8 @@ class TangentSavedTabBridge final
   std::optional<SpaceFolderCopyCounts> CopySpaceFolderTo(
       TangentSavedTabBridge& target,
       const base::Uuid& space_id,
-      const workspace::WorkspaceState& state) const;
+      const workspace::WorkspaceState& state,
+      SpaceRegistry& registry) const;
 
   // Fail the move if either model changes while the copy reaches disk.
   void SaveSpaceCopy(TangentSavedTabBridge& target,

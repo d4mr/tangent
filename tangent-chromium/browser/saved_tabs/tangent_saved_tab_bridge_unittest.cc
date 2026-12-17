@@ -17,6 +17,7 @@
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
 #include "content/public/test/browser_task_environment.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -1457,6 +1458,9 @@ class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
   }
 
   workspace::WorkspaceState state_;
+  std::unique_ptr<SpaceRegistry> registry_ = SpaceRegistry::CreateForTesting(
+      base::CreateUniqueTempDirectoryScopedToTest().AppendASCII("catalog"), {});
+  base::ScopedClosureRunner move_ = registry_->BeginSpaceMove();
   std::unique_ptr<TestingProfile> target_profile_;
 };
 
@@ -1478,7 +1482,7 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest,
 
   ASSERT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
   const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
-      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_);
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_, *registry_);
   ASSERT_TRUE(counts);
   EXPECT_EQ(counts->source_nodes, 4u);
   EXPECT_EQ(counts->copied_nodes, 4u);
@@ -1520,7 +1524,7 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest,
                          *saved);
 
   EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
-  EXPECT_FALSE(bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_));
+  EXPECT_FALSE(bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_, *registry_));
   EXPECT_EQ(target_bridge()->SpaceFolderUuid(space_id_), std::nullopt);
 }
 
@@ -1529,7 +1533,7 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
   const size_t target_nodes = target_model()->other_node()->children().size();
 
   const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
-      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_);
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_, *registry_);
 
   ASSERT_TRUE(counts);
   EXPECT_EQ(counts->source_nodes, 0u);

@@ -808,6 +808,26 @@ bool SpaceRegistry::PersistRecording(
   return false;
 }
 
+bool SpaceRegistry::RecordFolderCopy(const workspace::WorkspaceState& state,
+                                     const std::string& id,
+                                     const std::string& target,
+                                     const std::string& folder) {
+  if (!moving() || durable_authority_unestablished())
+    return false;
+  // The binding write cancels this removal. Undo leaves it until a freshly
+  // opened file proves it was saved. As on any crash, the owner's last
+  // unflushed edits can be lost. A hidden candidate is not a restore point.
+  auto next = recording_.Clone();
+  next.EnsureDict("folder_moves")->EnsureDict(id)->EnsureDict("sources")->Set(
+      target, folder);
+  std::optional<workspace::SpaceId> startup;
+  if (!startup_active_space_id_.empty())
+    startup.emplace(startup_active_space_id_);
+  return PersistRecording(
+      workspace::ProjectDurableCatalogSnapshot(state.Snapshot(), startup),
+      std::move(next));
+}
+
 void SpaceRegistry::BookmarksOpened(const std::string& profile,
                                     const std::string& deleted_profile) {
   if (!recording_.contains("folder_moves"))

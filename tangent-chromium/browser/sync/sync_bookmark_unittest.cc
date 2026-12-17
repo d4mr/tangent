@@ -1142,10 +1142,12 @@ TEST_F(Bookmarks, ReturnToProfileWithOldFolderAfterRestart) {
   auto source = home.Bridge();
   auto target = work.Bridge();
   workspace::WorkspaceState state;
+  auto registry = SpaceRegistry::CreateForTesting(File("catalog"), {});
+  auto move = registry->BeginSpaceMove();
   const auto id = base::Uuid::ParseLowercase(kSpace);
   const auto row = home.model->AddFolder(home.Ensure(false), 0, u"old")->uuid();
   const auto kept = home.model->AddFolder(home.Ensure(true), 0, u"keep")->uuid();
-  ASSERT_TRUE(source->CopySpaceFolderTo(*target, id, state));
+  ASSERT_TRUE(source->CopySpaceFolderTo(*target, id, state, *registry));
   // Work saved the copy and the catalog committed. Home's last file still
   // contains the original. Reopen it with the same encryption key.
   source.reset();
@@ -1157,15 +1159,15 @@ TEST_F(Bookmarks, ReturnToProfileWithOldFolderAfterRestart) {
   ASSERT_TRUE(work.Find(row));
   work.model->SetTitle(work.Find(row), u"current", kEdit);
 
-  EXPECT_FALSE(target->CopySpaceFolderTo(*source, id, state));
+  EXPECT_FALSE(target->CopySpaceFolderTo(*source, id, state, *registry));
   ASSERT_EQ(state.AddSpaceForTesting(workspace::SpaceId(kSpace),
                                      workspace::ProfileKey(kSecond)),
             workspace::Status::kOk);
-  EXPECT_FALSE(source->CopySpaceFolderTo(*target, id, state));
+  EXPECT_FALSE(source->CopySpaceFolderTo(*target, id, state, *registry));
   ASSERT_TRUE(target->CanCopySpaceFolderTo(*source, id, state));
   ASSERT_TRUE(home.Find(row));
   EXPECT_EQ(home.Find(row)->GetTitle(), u"old");
-  ASSERT_TRUE(target->CopySpaceFolderTo(*source, id, state));
+  ASSERT_TRUE(target->CopySpaceFolderTo(*source, id, state, *registry));
   ASSERT_TRUE(home.Find(row));
   EXPECT_EQ(home.Find(row)->GetTitle(), u"current");
   EXPECT_EQ(home.Find(row)->parent(), home.space());
@@ -1347,8 +1349,10 @@ class MoveDevice : public SpaceRecorder::Host {
   void LoadCatalog() {
     registry = SpaceRegistry::CreateForTesting(
         root.AppendASCII("TangentSpaces.json"),
-        base::BindLambdaForTesting([](const base::FilePath& path,
-                                      std::string_view bytes) {
+        base::BindLambdaForTesting([this](const base::FilePath& path,
+                                          std::string_view bytes) {
+          if (reject_catalog)
+            return false;
           return base::ImportantFileWriter::WriteFileAtomically(path, bytes);
         }));
     auto loaded = registry->TakeLoadedCatalogForHydration();
@@ -1494,7 +1498,7 @@ class MoveDevice : public SpaceRecorder::Host {
                                              std::nullopt, {}, {}),
               Status::kOk);
     ASSERT_TRUE(from.CanCopySpaceFolderTo(to, uuid, *state));
-    auto copy = from.CopySpaceFolderTo(to, uuid, *state);
+    auto copy = from.CopySpaceFolderTo(to, uuid, *state, *registry);
     ASSERT_TRUE(copy);
     ASSERT_EQ(copy->copied_nodes, copy->source_nodes);
     Done finish = base::BindLambdaForTesting(
@@ -1536,6 +1540,7 @@ class MoveDevice : public SpaceRecorder::Host {
            home.connection->IsSettled() && work.connection->IsSettled();
   }
 
+  bool reject_catalog = false;
   bool legacy = false;
   bool hold_write = false;
   base::OnceClosure held_write;
@@ -1550,6 +1555,61 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   std::unique_ptr<SyncConnection> catalog;
 };
+
+TEST_F(Bookmarks, BookmarkMoveRecordsBeforeReplacingAndGuardsRecovery) {
+  MoveDevice a(File("attempt"), account.get());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  const auto space = base::Uuid::ParseLowercase(kSpace);
+  const auto tab = a.home.model->AddURL(a.home.Ensure(false), 0, u"Book",
+                                        GURL(kPage))->uuid();
+  const auto old = a.work.Ensure(false)->uuid();
+  auto copy = [&] {
+    return a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state,
+                                            *a.registry);
+  };
+  EXPECT_FALSE(copy());  // No move barrier.
+  auto move = a.registry->BeginSpaceMove();
+  a.reject_catalog = true;
+  EXPECT_FALSE(copy());
+  EXPECT_TRUE(a.work.Find(old));
+  EXPECT_FALSE(a.work.Find(tab));
+  EXPECT_FALSE(a.registry->recording().contains("folder_moves"));
+  a.reject_catalog = false;
+  ASSERT_TRUE(copy());
+  auto recover = [&] {
+    a.registry->RecoverFolderMoves(*a.state, kSecond, [&](const std::string& key) {
+      return key == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+    });
+  };
+  recover();
+  EXPECT_TRUE(a.work.Find(tab));
+  move.RunAndReset();
+  recover();
+  EXPECT_FALSE(a.work.Find(tab));
+  EXPECT_TRUE(a.home.Find(tab));
+  EXPECT_TRUE(a.registry->recording().contains("folder_moves"));
+}
+
+TEST_F(Bookmarks, BookmarkMoveFullCatalogWrite) {
+  MoveDevice a(File("large"), account.get());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  auto next = a.Candidate();
+  for (int i = 1; i < 512; ++i) {
+    ASSERT_EQ(next->CreateDetachedSpace(
+                  {SpaceId(base::Uuid::GenerateRandomV4().AsLowercaseString()),
+                   ProfileKey(kProfile), "Reading", "phosphor:star",
+                   {"#123456"}, .25, 1, .5}, true), Status::kOk);
+  }
+  auto move = a.registry->BeginSpaceMove();
+  const auto folder = a.home.Ensure(false)->uuid().AsLowercaseString();
+  const auto start = base::TimeTicks::Now();
+  for (int i = 0; i < 10; ++i)
+    ASSERT_TRUE(a.registry->RecordFolderCopy(*next, kSpace, kSecond, folder));
+  LOG(INFO) << "512 spaces, mean attempt write "
+            << (base::TimeTicks::Now() - start).InMillisecondsF() / 10 << " ms";
+}
 
 class OfflineBookmarkMove : public Bookmarks,
     public testing::WithParamInterface<std::tuple<int, bool>> {};
@@ -1580,7 +1640,9 @@ TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
                                         GURL(kPage))->uuid();
   a.home.model->CommitPendingWriteForTest();
   tasks.RunUntilIdle();
-  auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state);
+  auto move = a.registry->BeginSpaceMove();
+  auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state,
+                                              *a.registry);
   ASSERT_TRUE(copy);
   base::test::TestFuture<bool, bool> saved;
   a.home_bridge->SaveSpaceCopy(*a.work_bridge, saved.GetCallback());
@@ -1594,12 +1656,13 @@ TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
   }
   if (cut == 2)
     ASSERT_TRUE(a.home_bridge->RemoveSpaceFolder(space));
+  move.RunAndReset();
   ASSERT_NO_FATAL_FAILURE(restart());
   ASSERT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(),
             cut ? kSecond : kProfile);
   ASSERT_TRUE(a.work.Find(tab));
   ASSERT_EQ(!!a.home.Find(tab), cut < 2);
-  ASSERT_EQ(a.registry->recording().contains("folder_moves"), cut > 0);
+  ASSERT_TRUE(a.registry->recording().contains("folder_moves"));
   if (erase) {
     next = a.Candidate();
     ASSERT_EQ(next->RemoveSpace(SpaceId(kSpace)), Status::kOk);
@@ -1620,14 +1683,13 @@ TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
   }
   a.registry->RecoverFolderMoves(*a.state, kProfile, loaded);
   EXPECT_EQ(!!a.home.Find(tab), !cut && !erase);
-  // Before the catalog write there is no authority to discard Work's copy.
-  EXPECT_EQ(!!a.work.Find(tab), !cut || !erase);
-  EXPECT_EQ(a.registry->recording().contains("folder_moves"), cut == 1);
+  EXPECT_EQ(!!a.work.Find(tab), cut && !erase);
+  EXPECT_EQ(a.registry->recording().contains("folder_moves"), cut < 2);
   ASSERT_NO_FATAL_FAILURE(restart());
-  a.registry->RecoverFolderMoves(*a.state, kProfile, loaded);
+  a.registry->RecoverFolderMoves(*a.state, cut ? kProfile : kSecond, loaded);
   EXPECT_FALSE(a.registry->recording().contains("folder_moves"));
   EXPECT_EQ(!!a.home.Find(tab), !cut && !erase);
-  EXPECT_EQ(!!a.work.Find(tab), !cut || !erase);
+  EXPECT_EQ(!!a.work.Find(tab), cut && !erase);
 }
 
 INSTANTIATE_TEST_SUITE_P(Recovery, OfflineBookmarkMove,
@@ -1768,7 +1830,9 @@ TEST_F(Bookmarks, BookmarkMove500Tabs) {
     const auto space = base::Uuid::ParseLowercase(kSpace);
     auto next = a.Candidate();
     const auto start = base::TimeTicks::Now();
-    auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state);
+    auto move = a.registry->BeginSpaceMove();
+    auto copy = a.home_bridge->CopySpaceFolderTo(*a.work_bridge, space, *a.state,
+                                                *a.registry);
     ASSERT_TRUE(copy);
     if (ordered) {
       base::test::TestFuture<bool, bool> saved;
