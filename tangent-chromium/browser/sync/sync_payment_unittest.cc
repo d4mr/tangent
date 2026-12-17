@@ -28,6 +28,7 @@ using autofill::CreditCard;
 using autofill::Iban;
 using syncer::PREFERENCES;
 
+constexpr char kAddressGuid[] = "50000000-0000-4000-8000-000000000005";
 constexpr char kBankGuid[] = "40000000-0000-4000-8000-000000000004";
 constexpr char kNumber[] = "4111111111111111";
 constexpr char kIban[] = "DE89370400440532013000";
@@ -870,7 +871,9 @@ TEST_F(Payments, TimeRangeAndDeleteAllOnlyRemoveSelectedCards) {
 }
 
 TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
-  store->service->AddAutofillProfile(Address(), base::DoNothing());
+  auto billing = Address();
+  billing.set_guid(kAddressGuid);
+  store->service->AddAutofillProfile(billing, base::DoNothing());
   store->service->UpdateAutocompleteEntries(
       {{{u"project|code", u"München #7"}, first, first}});
   store->service->AddCreditCard(Card());
@@ -899,7 +902,7 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   ASSERT_EQ(rows->forms.size(), 1u);
   EXPECT_EQ(rows->forms.front().key().value(), u"München #7");
   ASSERT_EQ(rows->addresses.size(), 1u);
-  EXPECT_EQ(rows->addresses.front().guid(), kGuid);
+  EXPECT_EQ(rows->addresses.front().guid(), kAddressGuid);
   ASSERT_EQ(rows->cards.size(), 1u);
   EXPECT_EQ(rows->cards.front()->guid(), kGuid);
   ASSERT_EQ(rows->ibans.size(), 1u);
@@ -911,11 +914,13 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
 
 TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   auto card = Card();
-  card.set_billing_address_id(kGuid);
+  card.set_billing_address_id(kAddressGuid);
   card.set_cvc(u"937");
   card.usage_history().set_use_count(9);
   card.usage_history().set_use_date(first);
-  store->service->AddAutofillProfile(Address(), base::DoNothing());
+  auto billing = Address();
+  billing.set_guid(kAddressGuid);
+  store->service->AddAutofillProfile(billing, base::DoNothing());
   Stream addresses(tasks);
   addresses.Start(*store, account.get(), AUTOFILL_PROFILE);
   addresses.Wait();
@@ -925,6 +930,9 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   bank.usage_history().set_use_date(first);
   store->service->AddLocalIban(bank);
   ASSERT_TRUE(Join());
+  auto link = R"({"address":")" + std::string(kAddressGuid) + R"("})";
+  EXPECT_TRUE(
+      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
   sync_test_flush(account.get());
   AccountPtr peer(sync_test_peer(account.get(), Path("peer").value().c_str()),
                   sync_test_drop);
@@ -960,6 +968,7 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(received.expiration_month(), 4);
   EXPECT_EQ(received.expiration_year(), 2031);
   EXPECT_EQ(received.billing_address_id(), kOther);
+  EXPECT_TRUE(sync_test_record(peer.get(), false, "card", kGuid, link.c_str()));
   auto& iban = *rows->ibans.front();
   EXPECT_EQ(iban.guid(), kBankGuid);
   EXPECT_EQ(iban.value(), u"DE89370400440532013000");
@@ -992,7 +1001,9 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_EQ(updated.nickname(), u"Home");
   EXPECT_EQ(updated.expiration_month(), 6);
   EXPECT_EQ(updated.expiration_year(), 2032);
-  EXPECT_EQ(updated.billing_address_id(), kGuid);
+  EXPECT_EQ(updated.billing_address_id(), kAddressGuid);
+  EXPECT_TRUE(
+      sync_test_record(account.get(), false, "card", kGuid, link.c_str()));
   EXPECT_EQ(updated.cvc(), u"937");
   EXPECT_EQ(updated.usage_history().use_count(), 9u);
   EXPECT_EQ(updated.usage_history().use_date(), first);
