@@ -37,7 +37,10 @@
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
+#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -53,6 +56,8 @@
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/sync/base/pref_names.h"
+#include "components/sync/model/data_type_local_change_processor.h"
 #include "components/webdata/common/web_data_results.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
@@ -61,6 +66,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
+#include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/sync_web_store.h"
@@ -1718,10 +1724,9 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
         all += part;
       for (const auto& [user, secret] : Passwords(profile))
         all += "password " + user + " " + secret + "\n";
-      for (const auto* card :
-           Data(profile).payments_data_manager().GetLocalCreditCards())
-        all += "card " +
-               Narrow(card->GetRawInfo(autofill::CREDIT_CARD_NAME_FULL)) + "\n";
+      all += "cards " + base::NumberToString(
+          Data(profile).payments_data_manager().GetLocalCreditCards().size()) +
+          "\n";
       for (const auto* entry :
            Data(profile).address_data_manager().GetProfiles())
         all += "address " +
@@ -2435,6 +2440,210 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Settings) {
     return !prefs->GetUserPrefValue(kHome) && !prefs->GetUserPrefValue(kTrack);
   }, 60));
   Meet("both files updated");
+}
+
+// Simulate a session saved before the browser asked about cookies. Only
+// change the disposable lab record, while policy has stopped the connection.
+IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_PaymentDefaults) {
+  JoinDevices(true);
+  auto* prefs = home_->GetPrefs();
+  prefs->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+  ASSERT_TRUE(Until([&] { return [Says() isEqual:@"Waiting for eligible profiles."]; }));
+  NSMutableDictionary* record = [[account_ valueForKey:@"record"] mutableCopy];
+  ASSERT_TRUE(record[@"session"]);
+  if (a()) {
+    record[@"protected"] = @{@"cookies" : @YES, @"except" : @[], @"payments" : @NO};
+  } else {
+    [record removeObjectForKey:@"protected"];
+  }
+  [account_ setValue:record forKey:@"record"];
+  auto& payments = Data(home_).payments_data_manager();
+  if (a()) {
+    SetCookie(home_, "shop.test", "local");
+    SetPassword(home_, "sample", "secret");
+    autofill::CreditCard card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+    card.SetNumber(u"4111111111111111");
+    card.SetExpirationMonth(4);
+    card.SetExpirationYear(2031);
+    payments.AddCreditCard(card);
+  }
+  Meet("before reconnect");
+  prefs->ClearPref(syncer::prefs::internal::kSyncManaged);
+  ASSERT_TRUE(Until([&] { return [Says() hasPrefix:@"Connected"]; }));
+  ExpectLogins(home_, {{"sample", "secret"}});
+  ASSERT_TRUE(Until([&] { return payments.GetLocalCreditCards().size() == 1; }));
+  Meet("password and card");
+  // Wait for a full account exchange in each direction before checking the jar.
+  AddLink(home_, "https://" + role_ + ".test/", "Here");
+  ASSERT_TRUE(Until([&] { return Link(home_, a() ? "https://b.test/" : "https://a.test/"); }));
+  EXPECT_EQ(Cookie(home_, "shop.test"), a() ? "local" : "");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_Payments) {
+  auto& book = Data(home_).address_data_manager();
+  auto& payments = Data(home_).payments_data_manager();
+  autofill::AutofillProfile billing(autofill::AddressCountryCode("US"));
+  billing.SetRawInfo(autofill::NAME_FULL, u"Ada Sample");
+  billing.SetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS, u"123 Test Street");
+  billing.SetRawInfo(autofill::ADDRESS_HOME_ZIP, u"10001");
+  billing.FinalizeAfterImport();
+  book.AddProfile(billing);
+  ASSERT_TRUE(Until([&] { return book.GetProfileByGUID(billing.guid()); }));
+  Write("billing." + role_, billing.guid());
+  if (a()) {
+    autofill::CreditCard initial(base::Uuid::GenerateRandomV4().AsLowercaseString());
+    initial.SetNumber(u"4111111111111111");
+    initial.SetExpirationMonth(4);
+    initial.SetExpirationYear(2031);
+    initial.set_billing_address_id(billing.guid());
+    initial.set_nickname(u"First");
+    payments.AddCreditCard(initial);
+    autofill::Iban bank{autofill::Iban::Guid(
+        base::Uuid::GenerateRandomV4().AsLowercaseString())};
+    bank.set_value(u"DE89370400440532013000");
+    bank.set_nickname(u"First");
+    Web(home_)->AddLocalIban(bank);
+    payments.Refresh();
+  } else {
+    ForceOff("AutofillAddressEnabled");
+    ASSERT_TRUE(autofill::prefs::IsAutofillProfileManaged(home_->GetPrefs()));
+  }
+  auto card = [&]() -> const autofill::CreditCard* {
+    auto rows = payments.GetLocalCreditCards();
+    EXPECT_LE(rows.size(), 1u);
+    return rows.empty() ? nullptr : rows.front();
+  };
+  auto bank = [&]() -> const autofill::Iban* {
+    auto rows = payments.GetLocalIbans();
+    EXPECT_LE(rows.size(), 1u);
+    return rows.empty() ? nullptr : rows.front();
+  };
+  JoinDevices(true);
+  auto other = Theirs("billing");
+  ASSERT_TRUE(other);
+  ASSERT_NE(*other, billing.guid());
+  ASSERT_TRUE(Until([&] { return card() && bank(); }));
+  if (!a()) {
+    EXPECT_TRUE(card()->billing_address_id().empty());
+    EXPECT_TRUE(card()->cvc().empty());
+    ForceOff(nullptr);
+  }
+  ASSERT_TRUE(Until([&] {
+    return card() && bank() && card()->billing_address_id() == billing.guid();
+  }));
+  EXPECT_EQ(book.GetProfiles().size(), 1u);
+  Meet("billing linked");
+  if (a()) {
+    ASSERT_EQ(Ask("offline"), "done");
+  }
+  Meet("payment edits offline");
+  if (a()) {
+    auto changed = *card();
+    changed.set_nickname(u"Second");
+    payments.UpdateCreditCard(changed);
+    ASSERT_TRUE(Until([&] { return card() && card()->nickname() == u"Second"; }));
+  } else {
+    auto changed = *bank();
+    changed.set_nickname(u"Second");
+    Web(home_)->UpdateLocalIban(changed);
+    payments.Refresh();
+    ASSERT_TRUE(Until([&] { return bank() && bank()->nickname() == u"Second"; }));
+  }
+  Meet("payments stored");
+  if (a()) {
+    ASSERT_EQ(Ask("online"), "done");
+  }
+  ASSERT_TRUE(Until([&] {
+    return card() && bank() && card()->nickname() == u"Second" &&
+           bank()->nickname() == u"Second";
+  }, 60));
+  if (!a()) {
+    ForceOff("AutofillCreditCardEnabled");
+    ASSERT_TRUE(autofill::prefs::IsAutofillCreditCardManaged(home_->GetPrefs()));
+  }
+  Meet("policy blocks payments");
+  if (a()) {
+    auto changed = *card();
+    changed.set_nickname(u"Third");
+    payments.UpdateCreditCard(changed);
+    home_->GetPrefs()->SetBoolean("enable_do_not_track", true);
+  } else {
+    ASSERT_TRUE(Until([&] { return home_->GetPrefs()->GetBoolean("enable_do_not_track"); }));
+    ASSERT_TRUE(card());
+    EXPECT_EQ(card()->nickname(), u"Second");
+    ForceOff(nullptr);
+  }
+  ASSERT_TRUE(Until([&] { return card() && card()->nickname() == u"Third"; }));
+  Meet("policy lifted");
+  Measure("remove card", a(), [&] { payments.RemoveByGUID(card()->guid()); },
+          [&] { ASSERT_TRUE(Until([&] { return !card() && bank(); })); });
+  // Hiding suggestions is a personal setting. It leaves the store connected.
+  if (!a()) {
+    home_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillCreditCardEnabled,
+                                 false);
+    ASSERT_FALSE(autofill::prefs::IsAutofillCreditCardManaged(home_->GetPrefs()));
+  }
+  Meet("hidden suggestions");
+  if (a()) {
+    autofill::CreditCard fresh(base::Uuid::GenerateRandomV4().AsLowercaseString());
+    fresh.SetNumber(u"4242424242424242");
+    fresh.SetExpirationMonth(12);
+    fresh.SetExpirationYear(2035);
+    payments.AddCreditCard(fresh);
+  }
+  ASSERT_TRUE(Until([&] { return card() && bank(); }));
+  Meet("new card with suggestions off");
+  if (a()) {
+    Open();
+    Click(@"Sign out of this Mac");
+    Click(@"Keep data on this Mac");
+    ASSERT_TRUE(Until([&] { return SheetText().find("Signed out.") != std::string::npos; }));
+    Close();
+    EXPECT_TRUE(bank());
+  }
+  Meet("local bank retained");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_PaymentFailure) {
+  JoinDevices(true);
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+  }
+  ASSERT_TRUE(Until([&] { return ProfileWithId(kWork) && Loaded(ProfileWithId(kWork)); }));
+  if (!a()) {
+    auto service = Web(ProfileWithId(kWork));
+    service->GetAutofillBackend(base::BindOnce(
+        [](scoped_refptr<autofill::AutofillWebDataService> service,
+           autofill::AutofillWebDataBackend*) {
+          auto* recorder = PaymentRecorder::From(*service);
+          ASSERT_TRUE(recorder);
+          recorder->change_processor()->ReportError(
+              {FROM_HERE, syncer::ModelError::Type::kAutofillWalletFailedToLoadDatabase});
+        },
+        service));
+    Open();
+    ASSERT_TRUE(Until([&] {
+      return SheetText().find("Payment cards and IBANs stopped syncing") != std::string::npos;
+    })) << SheetText();
+    Close();
+  }
+  Meet("work payment error");
+  if (a()) {
+    auto* manager = g_browser_process->profile_manager();
+    manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+        manager->user_data_dir().AppendASCII(kWork), base::DoNothing(),
+        ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+    ASSERT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }));
+    AddLink(home_, "https://after-removal.test/", "After removal");
+  } else {
+    ASSERT_TRUE(Until([&] { return Link(home_, "https://after-removal.test/"); }));
+    EXPECT_FALSE(ProfileTitle(kWork).empty());
+    ForceOff("AutofillCreditCardEnabled");
+    ASSERT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }));
+  }
+  Meet("profile released");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {

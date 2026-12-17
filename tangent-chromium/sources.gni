@@ -137,6 +137,8 @@ tangent_ui_sources = [
   "//tangent/browser/sync/data_removal_mac.h",
   "//tangent/browser/sync/data_removal_mac.mm",
   "//tangent/browser/sync/account_requests_mac.h",
+  "//tangent/browser/sync/payment_recorder.cc",
+  "//tangent/browser/sync/payment_recorder.h",
   "//tangent/browser/sync/preference_recorder.cc",
   "//tangent/browser/sync/preference_recorder.h",
   "//tangent/browser/sync/store_sync.cc",

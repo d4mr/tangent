@@ -49,6 +49,8 @@ PARTS = {
     "history": tuple(("History" + step, "ab", None) for step in
                      ("", "Quit", "Return", "Bulk")),
     "settings": (("Settings", "ab", None),),
+    "payments": (("PaymentDefaults", "ab", None), ("Payments", "ab", None),
+                 ("PaymentFailure", "ab", None)),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
     "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),
                 ("Resume", "A", "signed out\n"), ("Clean", "Ab", "signed out\n")),
@@ -170,8 +172,8 @@ def answer_questions(root, server, browsers):
 
 
 def run(name, roles, request, root, args, server, display):
-    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings"))
-    fixture = "TangentSyncPolicyTest" if name == "Settings" else "TangentSyncDevicesTest"
+    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings", "Payment"))
+    fixture = "TangentSyncPolicyTest" if name.startswith(("Settings", "Payment")) else "TangentSyncDevicesTest"
     for old in root.glob("*.[ab]*"):
         old.unlink()  # what they told each other in the last round
     browsers = {}
@@ -270,7 +272,7 @@ def main():
         if args.only != "history" or not (args.legacy_binary and args.legacy_library):
             parser.error("The upgrade test needs --only history and both legacy paths")
         PARTS["history"] += (("HistorySeed", "ab", None), ("HistoryUpgrade", "ab", None))
-    if args.only in ("passwords", "forms", "addresses", "history", "settings") and "SYNC_SERVER" in os.environ:
+    if args.only in ("passwords", "forms", "addresses", "history", "settings", "payments") and "SYNC_SERVER" in os.environ:
         parser.error(f"--only {args.only} needs the local test server")
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
@@ -286,7 +288,7 @@ def main():
         passed = True
         for part in [args.only] if args.only else PARTS:
             kind = {"passwords":"password", "forms":"form", "addresses":"address", "history":"visit",
-                    "settings":"setting"}.get(part)
+                    "settings":"setting", "payments":"card"}.get(part)
             if kind and not server.process:
                 print("Skipping local store checks for a deployed server.")
                 continue
