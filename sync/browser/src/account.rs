@@ -139,9 +139,13 @@ pub fn new_key(
     let account = Account::new(network.as_ref());
     let locks = account.new_master_locks(email, &proofs(input)?, new, &recovery)?;
     let network = network.clone();
-    // Encrypts and sends all of it again.
+    // Retire the old session before any more model work can run, even
+    // while the account queue is still saving the new session.
+    let port = live.port();
     let result = with_engine(live, Duration::from_secs(1800), move |engine| {
-        engine.replace_master_key(network.as_ref(), &now, locks)
+        let session = engine.replace_master_key(network.as_ref(), &now, locks)?;
+        port.close();
+        Ok(session)
     });
     match result {
         Err(Error::Broken("finish syncing first")) => Ok(

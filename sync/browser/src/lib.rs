@@ -961,7 +961,9 @@ mod tests {
         assert_eq!(request, json!({"what":"recovery-key","until":until_then,"email":null}));
         call(&mut a, ask("keep", json!({})));
         let new_key = ask("new-key", json!({"password":PASSWORD,"new":NEW,"proof":key}));
+        let previous = a.port().unwrap();
         let answer = call(&mut a, new_key);
+        assert!(!previous.is_open());
         assert_ne!(answer["session"], mine);
         assert_ne!(answer["recovery"].as_str().unwrap(), key);
         // With its new session it goes on with the same data.
