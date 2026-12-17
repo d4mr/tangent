@@ -115,7 +115,10 @@ impl Worker {
             Vec::new()
         };
         self.incoming = !changes.is_empty();
-        Ok(json!({"changes":changes, "paused":Jar::paused(engine)?}))
+        // The native owner shows these sites under its own profile title.
+        let mut paused = Jar::paused(engine)?;
+        paused.retain(|(owner, _)| owner == profile);
+        Ok(json!({"changes":changes, "paused":paused}))
     }
 }
 
