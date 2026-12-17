@@ -107,7 +107,8 @@ LIVE = [
     ("something urgent waits with the history", "live.rs", "self.due.map_or(at, |d| d.min(at))", "self.due.unwrap_or(at)"),
     ("quitting forgets the last change", "live.rs", "while !self.signed_out && self.engine", "while false && self.engine"),
     ("quitting waits for a server that hangs", "live.rs", "answer.recv_timeout(end.saturating_duration_since(Instant::now())).ok()", "answer.recv().ok()"),
-    ("a call starts after the stop", "live.rs", "if gate.over() { Err(NoAnswer) } else { host.call", "if false { Err(NoAnswer) } else { host.call"),
+    # Both before spawning and in the thread itself.
+    ("a call starts after the stop", "live.rs", ("state.end.is_some_and(|end| end <= Instant::now())", "if gate.over() { Err(NoAnswer) }"), ("false", "if false { Err(NoAnswer) }")),
     ("a socket opens after the stop", "live.rs", "if self.socket.is_none() && !self.net.gate.over() {", "if self.socket.is_none() {"),
     ("keeps calling after it was signed out", "live.rs", "(self.signed_out, self.socket) = (true, None);", "self.socket = None;"),
     ("a stopped version keeps its socket", "live.rs", "self.socket = None;\n                self.set_state(State::Stopped);", "self.set_state(State::Stopped);"),
@@ -223,12 +224,12 @@ RECORDED = [
     ("a device that joins keeps a built-in engine that was removed", BRIDGE, "if contents.is_none() {", "if contents.is_none() || t == Type::SearchEngines && is_built_in(&name) {"),
     ("an address put in later hides an earlier edit", BRIDGE, "AND part = ?3 AND time = ?4 AND", "AND part = ?3 AND time = ?4 AND 0 AND"),
     ("another billing address makes another card", "client/src/join.rs", '            "address" => kind == "card",\n', ""),
-    ("an address is compared with one that goes with it", BRIDGE, "entities.sort_by_key(|e| e.deleted == t.of_all());", "entities.sort_by_key(|e| e.deleted);"),
+    ("an address is compared with one that goes with it", BRIDGE, "entities.extend(new_addresses);", "entities.splice(..0, new_addresses);"),
     ("a form entry goes back and forth", BRIDGE, 'if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {', "if false {"),
     ("merging a form entry is a use", BRIDGE, "if t == Type::Forms && let Some(old)", "if false && let Some(old)"),
     ("what Chromium left out is not given again", BRIDGE, "self.doubt_last_updates(engine, profile, &entities)?;", ""),
     ("a restart forgets which bookmarks came last", BRIDGE, "self.last_items.insert(profile.into(), (stored, last));", "let _: Vec<String> = last;"),
-    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| e.version == number) {", "if false {"),
+    ("every change here has the last bookmarks given again", BRIDGE, "if entities.iter().all(|e| e.version >= *number) {", "if false {"),
     ("a copied password has another name each time", "client/src/join.rs", 'let id = Key::new("copy", &mine.key.profile, &name.join("\\n")).id(master);',
      "let _ = (&name, master);\n    let id: Bytes<16> = Bytes(crate::crypto::random());"),
     ("when a password was added makes it another one", "client/src/join.rs", '"added" | "favicon" | "order" => true,', '"favicon" | "order" => true,'),
@@ -443,6 +444,11 @@ def check(group, cwd, env, budget, control):
 local = threading.local()
 
 
+def replacements(rule):
+    _, _, code, broken = rule
+    return [(code, broken)] if isinstance(code, str) else zip(code, broken, strict=True)
+
+
 def verdict(root, budget, group, rule):
     if not hasattr(local, "folder"):
         local.folder = root / threading.current_thread().name
@@ -454,10 +460,11 @@ def verdict(root, budget, group, rule):
     for key in ("SEED", "SYNC_SERVER"):
         env.pop(key, None)
     if rule:
-        _, file, code, broken = rule
-        path = folder / source(group, file)
-        original = path.read_text()
-        path.write_text(original.replace(code, broken))
+        path = folder / source(group, rule[1])
+        original = changed_text = path.read_text()
+        for code, broken in replacements(rule):
+            changed_text = changed_text.replace(code, broken)
+        path.write_text(changed_text)
     try:
         return check(group, cwd, env, budget, rule is None)
     finally:
@@ -522,7 +529,8 @@ def main():
                     print(f"ok  {name}", flush=True)
                     for item in selected[group]:
                         path = root / "clean" / source(group, item[1])
-                        if not path.is_file() or path.read_text().count(item[2]) != 1:
+                        text = path.read_text() if path.is_file() else ""
+                        if any(text.count(code) != 1 for code, _ in replacements(item)):
                             error(f"{item[0]}: its code changed, so update this list")
                         else:
                             submit(group, item)
