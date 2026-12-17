@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
+--- a/chrome/browser/metrics/chrome_feature_list_creator.cc
++++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/base_switches.h"
+ #include "base/check.h"
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+@@ -83,6 +84,14 @@
+   webui_toolbar::ExpandInitialWebUIFeaturesSwitch(
+       *base::CommandLine::ForCurrentProcess());
+ #endif  // !BUILDFLAG(IS_ANDROID)
++  // Tangent records changes only in the original autocomplete table.
++  auto* command = base::CommandLine::ForCurrentProcess();
++  std::string disabled = command->GetSwitchValueASCII(switches::kDisableFeatures);
++  if (!disabled.empty())
++    disabled += ",";
++  command->RemoveSwitch(switches::kDisableFeatures);
++  command->AppendSwitchASCII(switches::kDisableFeatures,
++                             disabled + "AutofillLabelSensitiveAutocomplete");
+   variations::CreateFeatureList(*this);
+ }
+ 
