@@ -54,11 +54,8 @@
 #include "chrome/common/chrome_switches.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/webdata/autocomplete/autocomplete_table.h"
-#include "components/autofill/core/browser/webdata/autofill_webdata_backend.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
-#include "components/autofill/core/browser/webdata/autofill_webdata_service_observer.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/device_reauth/device_authenticator.h"
@@ -73,7 +70,6 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/service/sync_prefs.h"
-#include "components/webdata/common/web_database.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
@@ -91,11 +87,10 @@
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "net/base/network_change_notifier.h"
-#include "sql/transaction.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
-#include "tangent/browser/sync/password_sync.h"
+#include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_window_confirm.h"
@@ -270,8 +265,6 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 #include "tangent/browser/sync/bookmarks_mac.inc"
 #include "tangent/browser/sync/history_mac.inc"
 
-#include "tangent/browser/sync/addresses_mac.inc"
-#include "tangent/browser/sync/form_history_mac.inc"
 #include "tangent/browser/sync/site_settings_mac.inc"
 
 #include "tangent/browser/sync/extras_mac.inc"
@@ -282,7 +275,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 namespace {
 struct ProfileStores {
   PrefChangeRegistrar policy;
-  std::unique_ptr<tangent::PasswordSync> passwords;
+  std::map<syncer::DataType, tangent::StoreSync> models;
   std::unique_ptr<AccountPayments> payments;
   std::unique_ptr<AccountCookies> cookies;
 };
@@ -297,28 +290,32 @@ class SyncProfiles : public ProfileManagerObserver {
 
   void Activate(Port port,
                 NSString* cache_guid,
+                bool passwords,
                 base::RepeatingClosure pause,
-                tangent::PasswordSync::Report report) {
+                tangent::StoreSync::Report report) {
     port_ = std::move(port);
     pause_ = std::move(pause);
     report_ = std::move(report);
-    if (cache_guid)
-      cache_guid_ = SysNSStringToUTF8(cache_guid);
+    cache_guid_ = SysNSStringToUTF8(cache_guid);
+    passwords_ = passwords;
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
   }
 
-  NSString* PasswordError() const {
-    using Result = tangent::PasswordSync::Result;
-    bool retry = false;
+  NSString* StoreError() const {
+    using Result = tangent::StoreSync::Result;
+    NSString* retry = nil;
     for (const auto& [path, owner] : stores_) {
-      if (!owner.passwords)
-        continue;
-      if (owner.passwords->result() == Result::kFailed)
-        return @"Passwords stopped syncing in one profile. Your local passwords are safe.";
-      retry |= owner.passwords->result() == Result::kRetry;
+      for (const auto& [type, model] : owner.models) {
+        if (model.result() == Result::kFailed)
+          return [NSString stringWithFormat:@"%@ stopped syncing in one profile. Your local data is safe.",
+                                            SysUTF8ToNSString(model.name())];
+        if (model.result() == Result::kRetry)
+          retry = SysUTF8ToNSString(model.name());
+      }
     }
-    return retry ? @"Passwords couldn’t sync. Tangent will try again." : nil;
+    return retry ? [NSString stringWithFormat:@"%@ couldn’t sync. Tangent will try again.", retry]
+                 : nil;
   }
 
   bool Ready() {
@@ -338,8 +335,9 @@ class SyncProfiles : public ProfileManagerObserver {
                            path));
         return false;
       }
+      Pin(profile);
       if (!pins_.contains(path))
-        Pin(profile);
+        return false;
     }
     return true;
   }
@@ -397,11 +395,13 @@ class SyncProfiles : public ProfileManagerObserver {
         owner.cookies->Apply(profile, model, effects[id]);
     }
   }
-  // Profiles with passwords or cards that sync hasn't seen yet.
+  // A settled catalog alone cannot authorize removing a profile.
   NSSet* Unseen() {
     NSMutableSet* profiles = [NSMutableSet set];
     for (const auto& [path, owner] : stores_) {
-      if ((owner.passwords && !owner.passwords->Seen()) ||
+      if (std::ranges::any_of(owner.models, [](const auto& entry) {
+            return !entry.second.Seen();
+          }) ||
           (owner.payments && !owner.payments->Seen()))
         [profiles addObject:SysUTF8ToNSString(path.BaseName().value())];
     }
@@ -452,10 +452,41 @@ class SyncProfiles : public ProfileManagerObserver {
     auto& stores = stores_[profile->GetPath()];
     stores.policy.Init(profile->GetPrefs());
     stores.policy.Add(syncer::prefs::internal::kSyncManaged, pause_);
-    if (!cache_guid_.empty()) {
-      stores.passwords = std::make_unique<tangent::PasswordSync>(report_);
-      stores.passwords->Start(profile, *port_, cache_guid_);
+    stores.policy.Add(autofill::prefs::kAutofillProfileEnabled,
+                      base::BindRepeating(&SyncProfiles::Autofill,
+                                          weak_factory_.GetWeakPtr(), profile));
+    if (passwords_) {
+      auto& model = stores.models.try_emplace(syncer::PASSWORDS, syncer::PASSWORDS,
+                                              "Passwords", report_).first->second;
+      model.StartPasswords(profile, *port_, cache_guid_);
     }
+    Autofill(profile);
+  }
+  void Autofill(Profile* profile) {
+    auto& models = stores_.at(profile->GetPath()).models;
+    auto* prefs = profile->GetPrefs();
+    if (autofill::prefs::IsAutofillProfileManaged(prefs) &&
+        !autofill::prefs::IsAutofillProfileEnabled(prefs)) {
+      for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE}) {
+        auto it = models.find(type);
+        if (it != models.end()) {
+          it->second.Disable();
+          models.erase(it);
+        }
+      }
+      report_.Run();
+      return;
+    }
+    if (models.contains(syncer::AUTOFILL))
+      return;
+    auto service = WebDataServiceFactory::GetAutofillWebDataForProfile(
+        profile, ServiceAccessType::IMPLICIT_ACCESS);
+    auto start = [&](syncer::DataType type, const char* name) {
+      auto& model = models.try_emplace(type, type, name, report_).first->second;
+      model.StartWebData(profile, *port_, cache_guid_, service);
+    };
+    start(syncer::AUTOFILL, "Form entries");
+    start(syncer::AUTOFILL_PROFILE, "Addresses");
   }
   void Pin(Profile* profile) {
     if (pins_.contains(profile->GetPath()))
@@ -481,8 +512,9 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   Port port_;
   std::string cache_guid_;
+  bool passwords_ = false;
   base::RepeatingClosure pause_;
-  tangent::PasswordSync::Report report_;
+  tangent::StoreSync::Report report_;
   bool loading_ = false;
   std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>> pins_;
   std::map<base::FilePath, ProfileStores> stores_;
@@ -650,7 +682,7 @@ class AccountNetworkObserver final
   } else {
     self.sheet.deletions = _deletions;
     [self.sheet showMessage:@"Tangent Sync"
-                     detail:_profiles.PasswordError() ?: _status ?: @"Connecting…"
+                     detail:_profiles.StoreError() ?: _status ?: @"Connecting…"
                allowSignOut:_record[@"session"] && _phase != Phase::kStopping];
   }
 }
@@ -964,11 +996,11 @@ class AccountNetworkObserver final
       }
       __weak TangentAccount* account = self;
       self->_profiles.Activate(
-          port, choices ? result[@"cacheGuid"] : nil, base::BindRepeating(^{
+          port, result[@"cacheGuid"], choices != nil, base::BindRepeating(^{
             [account policyChanged];
           }),
-          base::BindRepeating(^(tangent::PasswordSync::Result) {
-            [account passwordStatusChanged];
+          base::BindRepeating(^{
+            [account storeStatusChanged];
           }));
       if (!tangent::WakeSyncPort(port.get())) {
         [self pause];
@@ -988,7 +1020,7 @@ class AccountNetworkObserver final
   [self schedule];
 }
 
-- (void)passwordStatusChanged {
+- (void)storeStatusChanged {
   if (self.sheet.showingStatus)
     [self showStatus];
 }

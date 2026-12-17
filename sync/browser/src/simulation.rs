@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tangent_sync::{Choice, Contents, Device, Engine, Session, crypto::Master, wire::Bytes};
+use tangent_sync::{Choice, Device, Engine, Session, crypto::Master, wire::Bytes};
 
 use crate::catalog::Catalog;
 use crate::common::{Dice, Net, sync};
@@ -176,46 +176,9 @@ impl Marks {
     }
 }
 
-/// The addresses of a profile. `number` isn't in the file, it only says which answer was applied last.
-#[derive(Clone, Default)]
-struct Book {
-    rows: BTreeMap<String, Value>,
-    removed: BTreeSet<String>,
-    number: Option<i64>,
-    /// The browser can't store an address of this organization.
-    refuses: Option<String>,
-}
-
-/// Chromium works out the parts of a name.
-fn complete(mut row: Value) -> Value {
-    if let Some((given, family)) = row["name"].as_str().and_then(|n| n.split_once(' ')).map(|(a, b)| (a.to_string(), b.to_string())) {
-        row["given-name"] = json!(given);
-        row["family-name"] = json!(family);
-    }
-    row
-}
-
-impl Book {
-    fn apply(&mut self, before: &Value, action: &Value) {
-        if action["part"] == "observedAddresses" {
-            self.removed.retain(|id| !before["removed"].as_array().unwrap().contains(&json!(id)));
-            return;
-        }
-        self.number = action["number"].as_i64();
-        for (id, row) in action["rows"].as_object().unwrap() {
-            let fits = self.refuses.as_deref().is_none_or(|name| row["organization"] != name);
-            if !fits || before["rows"].get(id) != self.rows.get(id) {
-                continue;
-            }
-            if row.is_null() { self.rows.remove(id) } else { self.rows.insert(id.clone(), complete(row.clone())) };
-        }
-    }
-}
-
 /// What's in its files.
 #[derive(Clone, Default)]
 struct Files {
-    books: BTreeMap<String, Book>,
     profiles: Nodes,
     spaces: Nodes,
     marks: BTreeMap<String, Marks>,
@@ -227,15 +190,13 @@ impl Files {
     fn snapshot(&self) -> Value {
         let marks: BTreeMap<_, _> = self.marks.iter().map(|(id, m)| (id, m.read())).collect();
         let prefs: BTreeMap<_, _> = self.profiles.iter().map(|(id, _)| (id, json!({}))).collect();
-        let books: BTreeMap<_, _> = self.books.iter().map(|(id, b)| (id, json!({"rows":b.rows,"removed":b.removed,"number":b.number}))).collect();
-        json!({"profile":self.profiles,"space":self.spaces,"bookmarks":marks,"prefs":prefs,"addresses":books,
+        json!({"profile":self.profiles,"space":self.spaces,"bookmarks":marks,"prefs":prefs,
                "removed":{"space":self.removed_spaces,"profile":self.removed_profiles}})
     }
 
     fn add_profile(&mut self, id: &str, title: &str) {
         self.profiles.push((id.into(), json!({"title":title})));
         self.marks.insert(id.into(), Marks::default());
-        self.books.insert(id.into(), Book::default());
     }
 
     /// Moves the space's folder along, like the real one.
@@ -279,7 +240,6 @@ impl Files {
         }
         self.profiles.retain(|p| p.0 != id);
         self.marks.remove(id);
-        self.books.remove(id);
         self.removed_profiles.insert(id.into());
     }
 
@@ -295,9 +255,7 @@ impl Files {
         }).collect();
         let mut profiles: Vec<Value> = self.profiles.iter().map(|(id, p)| {
             let marks = &self.marks[id];
-            let mut addresses: Vec<Value> = self.books[id].rows.values().cloned().map(complete).collect();
-            addresses.sort_by_key(Value::to_string);
-            json!([p["title"], addresses, tree(marks, BAR), tree(marks, OTHER), marks.folder("tangent.favorites", "1").map_or(json!([]), |f| tree(marks, &f))])
+            json!([p["title"], tree(marks, BAR), tree(marks, OTHER), marks.folder("tangent.favorites", "1").map_or(json!([]), |f| tree(marks, &f))])
         }).collect();
         profiles.sort_by_key(Value::to_string);
         json!({"spaces":spaces,"profiles":profiles})
@@ -318,7 +276,7 @@ impl Files {
 
     fn items(&self) -> BTreeSet<String> {
         let all = self.marks.values().flat_map(|m| m.nodes.iter().filter(|n| !m.container(&n.0)));
-        all.map(|n| n.0.clone()).chain(self.books.values().flat_map(|b| b.rows.keys().map(|id| format!("address {id}")))).collect()
+        all.map(|n| n.0.clone()).collect()
     }
 }
 
@@ -350,7 +308,7 @@ pub(crate) fn new_id(dice: &mut Dice) -> String {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "space", "item", "address", "device"].map(String::from).into(), ..Choice::default() }
+    Choice { kinds: ["profile", "space", "item", "device"].map(String::from).into(), ..Choice::default() }
 }
 
 impl Browser {
@@ -367,9 +325,6 @@ impl Browser {
             let url = format!("https://{n}{i}.test/");
             marks.nodes.push((new_id(dice), json!({"parent":BAR,"title":format!("{n} {i}"),"url":url,"meta":{}})));
         }
-        if dice.chance(50.0) {
-            files.books.get_mut(&home).unwrap().rows.insert(new_id(dice), complete(json!({"name":format!("Person {n}"),"country":"US"})));
-        }
         Browser { name: n, engine: Some(engine), session, catalog, stored: files.clone(), files, flight: None }
     }
 
@@ -378,7 +333,7 @@ impl Browser {
             let before = self.files.snapshot();
             let reply = self.catalog.exchange(self.engine.as_mut().unwrap(), &before, None, now).unwrap();
             if PRINT.get() {
-                println!("   {} saw {} {} {}\n      gets {}", self.name, before["bookmarks"], before["removed"], before["addresses"], reply);
+                println!("   {} saw {} {}\n      gets {}", self.name, before["bookmarks"], before["removed"], reply);
             }
             self.flight = Some((before, reply));
         }
@@ -407,8 +362,7 @@ impl Browser {
         for action in &actions {
             let (id, value) = (action["id"].as_str().unwrap(), &action["value"]);
             match action["part"].as_str().unwrap() {
-                "item" | "roots" | "address" | "observedAddresses" if !open(id) || !files.marks.contains_key(id) => {}
-                "address" | "observedAddresses" => files.books.get_mut(id).unwrap().apply(&before["addresses"][id], action),
+                "item" | "roots" if !open(id) || !files.marks.contains_key(id) => {}
                 "item" => files.marks.get_mut(id).unwrap().apply(&before["bookmarks"][id]["rows"], action),
                 "profile" | "space" if !same => return true,
                 "roots" => {
@@ -424,7 +378,7 @@ impl Browser {
                 }
                 "profile" if value.is_null() => {
                     // Something in it that sync hasn't seen yet comes first.
-                    if ["bookmarks", "addresses"].iter().all(|part| before[part][id] == now[part][id]) {
+                    if before["bookmarks"][id] == now["bookmarks"][id] {
                         files.remove_profile(dice, id);
                     }
                     return true;
@@ -474,9 +428,6 @@ impl Browser {
             marks.receipt = None;
             marks.removed.clear();
         }
-        for book in self.files.books.values_mut() {
-            (book.removed, book.number) = (BTreeSet::new(), None);
-        }
         self.files.removed_spaces.clear();
         self.files.removed_profiles.clear();
     }
@@ -488,7 +439,7 @@ impl Browser {
         let (before, seen) = (files.items(), files.seen());
         let profile = files.profiles[dice.roll(files.profiles.len())].0.clone();
         let space = files.spaces[dice.roll(files.spaces.len())].clone();
-        let did = match dice.roll(18) {
+        let did = match dice.roll(16) {
             0 => {
                 let id = new_id(dice);
                 files.add_profile(&id, &format!("Profile {n}"));
@@ -520,29 +471,6 @@ impl Browser {
                 let row = files.spaces.remove(from);
                 files.spaces.insert(dice.roll(files.spaces.len() + 1), row);
                 "move a space".into()
-            }
-            16 | 17 => {
-                let book = files.books.get_mut(&profile).unwrap();
-                let some: Option<String> = (!book.rows.is_empty()).then(|| book.rows.keys().nth(dice.roll(book.rows.len())).unwrap().clone());
-                match (some, dice.roll(3)) {
-                    (Some(id), 0) => {
-                        book.rows.remove(&id);
-                        book.removed.insert(id.clone());
-                        format!("delete address {id}")
-                    }
-                    (Some(id), 1) => {
-                        let field = ["organization", "postal-code", "address-level2"][dice.roll(3)];
-                        book.rows.get_mut(&id).unwrap()[field] = json!(format!("{n}"));
-                        format!("change address {id}")
-                    }
-                    _ => {
-                        let id = new_id(dice);
-                        let row = json!({"name":format!("New {n}"),"country":"US"});
-                        // Another device may not work out the parts.
-                        book.rows.insert(id.clone(), if dice.chance(50.0) { complete(row) } else { row });
-                        format!("add address {id}")
-                    }
-                }
             }
             kind => {
                 let saved = space.1["profile"] == profile.as_str() && dice.chance(60.0);
@@ -688,7 +616,6 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
                     1 => b.files = b.stored.clone(),
                     2 => {
                         b.files.marks.values_mut().for_each(|m| *m = Marks::default());
-                        b.files.books.values_mut().for_each(|b| *b = Book::default());
                     }
                     _ => b.files.spaces.truncate(1),
                 }
@@ -699,10 +626,7 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
                     engine.db().query_row("SELECT time > 0 FROM items WHERE id = ?", [id.0], |r| r.get::<_, bool>(0)).unwrap()
                 };
                 let sent = |kind: &str, profile: &str| engine.list(kind, profile).unwrap().into_iter().filter(|r| compared(&r.key)).map(|r| r.key.name);
-                let mut sure: BTreeSet<String> = sent("item", "").collect();
-                for profile in engine.list("profile", "").unwrap() {
-                    sure.extend(sent("address", &profile.key.name).map(|id| format!("address {id}")));
-                }
+                let sure: BTreeSet<String> = sent("item", "").collect();
                 known.retain(|i| !before.contains(i) || after.contains(i) || sure.contains(i));
                 b.restart();
                 format!("crash {what}")
@@ -742,14 +666,10 @@ fn check(browsers: &[Browser], known: &BTreeSet<String>, deleted: &BTreeSet<Stri
         }
     }
     let items = browsers[0].files.items();
-    // A deleted profile or space takes along what other devices had added by then. An address that the account didn't have can be brought back.
+    // A deleted profile or space takes along what other devices had added by then.
     let gone = |kind| browsers[0].engine.as_ref().unwrap().list_with_deletions(kind, "").unwrap().into_iter().filter(|r| r.deleted);
     let when: BTreeSet<i64> = gone("profile").chain(gone("space")).map(|r| r.time).collect();
     let along: BTreeSet<String> = gone("item").filter(|r| when.contains(&r.time)).map(|r| r.key.name).collect();
-    let addresses = |all: Vec<Contents>| all.into_iter().filter(|r| r.key.kind == "address").map(|r| format!("address {}", r.key.name));
-    let engines = || browsers.iter().map(|b| b.engine.as_ref().unwrap());
-    let account = gone("profile").flat_map(|p| addresses(browsers[0].engine.as_ref().unwrap().list_with_deletions("address", &p.key.name).unwrap()));
-    let along: BTreeSet<String> = along.into_iter().chain(account).chain(engines().flat_map(|e| addresses(e.lost_edits().unwrap()))).collect();
     let along = |i: &String| along.contains(i);
     if let Some(lost) = known.difference(&items).find(|i| !deleted.contains(*i) && !along(i)) {
         return Err(format!("{lost} is lost"));
@@ -765,7 +685,6 @@ fn files_that_come_up_empty_are_filled_again() {
     let (mut dice, net) = (Dice(5), Net::new(1, 5));
     let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
     for (n, b) in all.iter_mut().enumerate() {
-        b.files.books.values_mut().next().unwrap().rows.insert(new_id(&mut dice), complete(json!({"name":format!("Also {n}"),"country":"US"})));
         b.files.marks.values_mut().next().unwrap().nodes.push((new_id(&mut dice), json!({"parent":BAR,"title":"Link","url":format!("https://also{n}.test/"),"meta":{}})));
     }
     settle(&mut all, &net, &mut dice).unwrap();
@@ -773,14 +692,12 @@ fn files_that_come_up_empty_are_filled_again() {
     assert_eq!(whole, all[1].files.view());
     for lost in [0, 1] {
         all[lost].files.marks.values_mut().for_each(|m| *m = Marks::default());
-        all[lost].files.books.values_mut().for_each(|b| *b = Book::default());
         all[lost].restart();
         settle(&mut all, &net, &mut dice).unwrap();
         assert!(all.iter().all(|b| b.files.view() == whole), "{lost}");
     }
 }
 
-/// It gets again what it may have lost, because the number in its file is older. What the person deletes before that stays deleted.
 /// Brings back all that other devices replaced, as the account window does.
 fn bring_back(b: &mut Browser, now: i64) -> usize {
     b.restart(); // it's kept for longer than the app runs
@@ -790,7 +707,7 @@ fn bring_back(b: &mut Browser, now: i64) -> usize {
 }
 
 #[test]
-fn what_was_added_to_a_profile_deleted_elsewhere_can_be_brought_back() {
+fn bookmarks_added_to_a_profile_deleted_elsewhere_move_to_another_profile() {
     // Once before sync has seen it, once while the answer that removes the profile is on its way, and once after it was sent.
     for when in 0..3 {
         let (mut dice, net) = (Dice(41 + when), Net::new(1, 41));
@@ -802,9 +719,8 @@ fn what_was_added_to_a_profile_deleted_elsewhere_can_be_brought_back() {
         all[0].files.remove_profile(&mut dice, &there);
         settle(&mut all[..1], &net, &mut dice).unwrap();
 
-        let (person, link) = (new_id(&mut dice), new_id(&mut dice));
+        let link = new_id(&mut dice);
         let add = |b: &mut Browser| {
-            b.files.books.get_mut(&here).unwrap().rows.insert(person.clone(), complete(json!({"name":"Offline","country":"US"})));
             b.files.marks.get_mut(&here).unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Offline","url":"https://offline.test/","meta":{}})));
         };
         let b = &mut all[1];
@@ -828,13 +744,6 @@ fn what_was_added_to_a_profile_deleted_elsewhere_can_be_brought_back() {
         settle(&mut all, &net, &mut dice).unwrap();
         assert!(!all[1].files.marks.contains_key(&here), "{when}");
         assert!(all.iter().all(|b| b.files.items().contains(&link)), "{when}: bookmarks move to another profile");
-        assert!(!all[1].files.items().contains(&format!("address {person}")));
-        let now = net.0.borrow().now;
-        assert_eq!(bring_back(&mut all[1], now), 1, "{when}");
-        settle(&mut all, &net, &mut dice).unwrap();
-        for b in &all {
-            assert!(b.files.books.values().any(|book| book.rows.values().any(|v| v["name"] == "Offline")), "{when}: {}", b.name);
-        }
     }
 }
 
@@ -872,37 +781,6 @@ fn what_is_deleted_right_after_a_crash_stays_deleted() {
     all[1].files.marks.values_mut().find(|m| m.get(&link).is_some()).unwrap().remove(&link);
     settle(&mut all, &net, &mut dice).unwrap();
     assert!(all.iter().all(|b| !b.files.items().contains(&link)));
-}
-
-/// The app quits right after it wrote an address, so it's not known whether that worked.
-#[test]
-fn what_is_deleted_right_after_it_was_written_stays_deleted() {
-    let (mut dice, net) = (Dice(9), Net::new(1, 9));
-    let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
-    let person = new_id(&mut dice);
-    all[0].files.books.values_mut().next().unwrap().rows.insert(person.clone(), json!({"name":"Someone","country":"US"}));
-    settle(&mut all, &net, &mut dice).unwrap();
-    fn row<'b>(b: &'b mut Browser, id: &str) -> Option<&'b mut Value> {
-        b.files.books.values_mut().find_map(|b| b.rows.get_mut(id))
-    }
-    row(&mut all[0], &person).unwrap()["organization"] = json!("Changed");
-    for _ in 0..20 {
-        for b in all.iter_mut() {
-            net.0.borrow_mut().now += 1000;
-            b.ask(net.0.borrow().now);
-            b.apply(&mut dice);
-            sync(b.engine.as_mut().unwrap(), &net, &|| net.0.borrow().now).unwrap();
-        }
-        if row(&mut all[1], &person).unwrap()["organization"] == "Changed" {
-            break;
-        }
-    }
-    all[1].restart();
-    let book = all[1].files.books.values_mut().find(|b| b.rows.contains_key(&person)).unwrap();
-    book.rows.remove(&person);
-    book.removed.insert(person.clone());
-    settle(&mut all, &net, &mut dice).unwrap();
-    assert!(all.iter_mut().all(|b| row(b, &person).is_none()));
 }
 
 /// The space comes later than what's in it, because the browser has to make its folder first.
@@ -956,20 +834,14 @@ fn what_a_browser_cannot_store_does_not_keep_it_busy() {
     // And it isn't deleted for the others.
     assert!(has(&all[0], "bad"));
     // Nor is what it has instead given to them, if it was something else before.
-    all[1].files.books.values_mut().for_each(|b| b.refuses = Some("bad".into()));
-    let id = new_id(&mut dice);
     for name in ["fine", "bad"] {
         let marks = all[0].files.marks.values_mut().find(|m| m.nodes.iter().any(|n| n.1["title"] == "good" || n.1["title"] == "fine")).unwrap();
         marks.nodes.iter_mut().find(|n| n.1["title"] == "good" || n.1["title"] == "fine").unwrap().1["title"] = json!(name);
-        all[0].files.books.values_mut().next().unwrap().rows.insert(id.clone(), json!({"name":"Someone","organization":name}));
         settle(&mut all, &net, &mut dice).unwrap();
     }
-    let at = |b: &Browser| b.files.books.values().find_map(|b| b.rows.get(&id)).unwrap()["organization"].clone();
     assert!(has(&all[1], "fine") && !has(&all[0], "fine"));
-    assert_eq!((at(&all[0]), at(&all[1])), (json!("bad"), json!("fine")));
     // A later version of the browser can.
     all[1].files.marks.values_mut().for_each(|m| m.refuses = None);
-    all[1].files.books.values_mut().for_each(|b| b.refuses = None);
     all[1].restart();
     settle(&mut all, &net, &mut dice).unwrap();
     assert!(has(&all[1], "bad") && all[0].files.view() == all[1].files.view());

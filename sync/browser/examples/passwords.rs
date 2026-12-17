@@ -18,7 +18,7 @@ fn sync(engine: &mut Engine, server: &Server) {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "space", "setting", "password"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "space", "setting", "password", "form", "address"].map(String::from).into(), ..Default::default() }
 }
 
 // An existing account database that knows both profiles, and login stores
@@ -81,6 +81,8 @@ fn main() {
     let mut home = String::new();
     let mut work = String::new();
     let mut passed = false;
+    let address = tangent_sync::new_id();
+    let first = server.now() - 3_600_000;
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let line = line.unwrap();
         println!("{line}");
@@ -111,6 +113,54 @@ fn main() {
                 }
                 // Wait for a server push. No timer reads the database.
                 socket.read().expect("missing password upload");
+            },
+            ["web", change @ ("incoming" | "update" | "delete")] => {
+                let form = Key::of("form", &home, &["project|code", "remote"]);
+                let person = Key::new("address", &home, &address);
+                let at = server.now();
+                if *change == "delete" {
+                    peer.delete(form, at).unwrap();
+                    peer.delete(person, at).unwrap();
+                } else {
+                    let (name, used) = if *change == "incoming" {
+                        ("First Person", json!({"used":first}))
+                    } else {
+                        ("Second Person", json!({"x-chromium-first":first,"used":at}))
+                    };
+                    peer.edit(form, used, at).unwrap();
+                    peer.edit(person, json!({"name":name,"country":"US","organization":"remote",
+                        "street-address":"456 Test Street","postal-code":"02108"}), at).unwrap();
+                }
+                sync(&mut peer, &server);
+                json!({})
+            }
+            ["web", stage] => loop {
+                sync(&mut peer, &server);
+                let forms = peer.list("form", &home).unwrap();
+                let addresses = peer.list("address", &home).unwrap();
+                let keys: &[&str] = match *stage {
+                    "local" | "changed" | "removed" => &["local"],
+                    "added" => &["local", "extra"],
+                    "offline" => &["local", "offline"],
+                    "held" => &["local", "offline", "held"],
+                    _ => panic!("{stage}"),
+                };
+                let ready = |key: &&str| {
+                    let changed = *stage != "local" && *key == "local";
+                    let name = if changed { "Ada Lovelace" } else { "Ada M. Lovelace" };
+                    forms.iter().any(|f| f.key.name == format!("project|code\n{key}") &&
+                        f.value.as_ref().unwrap()["x-chromium-first"].is_number() == changed)
+                        && addresses.iter().any(|a| {
+                            let row = a.value.as_ref().unwrap();
+                            row["organization"] == *key && row["name"] == name
+                        })
+                };
+                if forms.len() == keys.len() && addresses.len() == keys.len() && keys.iter().all(ready) {
+                    assert!(peer.list("address", &work).unwrap().is_empty());
+                    assert!(peer.list("form", &work).unwrap().is_empty());
+                    break json!({});
+                }
+                socket.read().expect("missing Web Data upload");
             },
             ["incoming"] => {
                 let key = Key::of("password", &home, &["https://login.test/", "https://login.test/in", "same", "", ""]);

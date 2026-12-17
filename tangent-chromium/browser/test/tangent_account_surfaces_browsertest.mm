@@ -27,7 +27,8 @@
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/account_requests_mac.h"
 #include "tangent/browser/sync/data_removal_mac.h"
-#include "tangent/browser/sync/password_sync.h"
+#include "tangent/browser/sync/store_sync.h"
+#include "tangent/browser/test/sync_web_store.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
@@ -214,7 +215,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       g_browser_process->profile_manager()->user_data_dir().value());
   auto queue = base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()});
   std::shared_ptr<SyncPort> port;
-  std::unique_ptr<PasswordSync> a, b;
+  WebRows forms(home, WebRows::Kind::kForms);
+  WebRows addresses(home, WebRows::Kind::kAddresses);
+  forms.Seed("local");
+  addresses.Seed("local");
+  ASSERT_EQ(forms.Read().size(), 1u);
+  ASSERT_EQ(addresses.Read().size(), 1u);
+  std::vector<std::unique_ptr<StoreSync>> models;
   auto start = [&] {
     using Start = std::pair<std::shared_ptr<SyncPort>, std::string>;
     base::test::TestFuture<Start> started;
@@ -245,15 +252,23 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     port = std::move(handle);
     ASSERT_TRUE(port);
     ASSERT_FALSE(cache_guid.empty());
-    auto report = base::BindRepeating([](PasswordSync::Result result) {
-      EXPECT_EQ(result, PasswordSync::Result::kDelivered);
-    });
-    a = std::make_unique<PasswordSync>(report);
-    b = std::make_unique<PasswordSync>(report);
-    a->Start(home, *port, cache_guid);
-    b->Start(work, *port, cache_guid);
+    auto make = [&](syncer::DataType type) -> StoreSync& {
+      return *models.emplace_back(
+          std::make_unique<StoreSync>(type, "Test", base::DoNothing()));
+    };
+    for (auto* profile : {home, work}) {
+      make(syncer::PASSWORDS).StartPasswords(profile, *port, cache_guid);
+      auto web = WebDataServiceFactory::GetAutofillWebDataForProfile(
+          profile, ServiceAccessType::IMPLICIT_ACCESS);
+      for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE})
+        make(type).StartWebData(profile, *port, cache_guid, web);
+    }
     ASSERT_TRUE(WakeSyncPort(port.get()));
-    ASSERT_TRUE(base::test::RunUntil([&] { return a->Seen() && b->Seen(); }));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return std::ranges::all_of(models, [](const auto& model) {
+        return model->Seen();
+      });
+    }));
   };
   auto stop = [&](bool blocked = false) {
     const auto click = base::TimeTicks::Now();
@@ -261,8 +276,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     EXPECT_LT(base::TimeTicks::Now() - click, base::Milliseconds(250));
     if (blocked)
       Peer("release-read");
-    a.reset();
-    b.reset();
+    models.clear();
     port.reset();
     base::test::TestFuture<bool> stopped;
     queue->PostTaskAndReplyWithResult(
@@ -279,6 +293,25 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   };
   ASSERT_NO_FATAL_FAILURE(start());
   Peer("expect same home");
+  Peer("web local");
+  forms.Change("local");
+  addresses.Change("local");
+  Peer("web changed");
+  forms.Add("extra");
+  addresses.Add("extra");
+  Peer("web added");
+  forms.Remove("extra");
+  addresses.Remove("extra");
+  Peer("web removed");
+  Peer("web incoming");
+  forms.Expect({{"local", "updated"}, {"remote", "first"}});
+  addresses.Expect({{"local", "Ada Lovelace"}, {"remote", "First Person"}});
+  Peer("web update");
+  forms.Expect({{"local", "updated"}, {"remote", "updated"}});
+  addresses.Expect({{"local", "Ada Lovelace"}, {"remote", "Second Person"}});
+  Peer("web delete");
+  forms.Expect({{"local", "updated"}});
+  addresses.Expect({{"local", "Ada Lovelace"}});
   store->AddLogin(TestLogin(u"extra", u"one"));
   Peer("expect extra one");
   store->UpdateLogin(TestLogin(u"extra", u"two"));
@@ -290,12 +323,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(incoming.Wait());
   ASSERT_NO_FATAL_FAILURE(stop());
 
+  forms.Add("offline");
+  addresses.Add("offline");
+  EXPECT_TRUE(forms.Read().contains("offline"));
+  EXPECT_TRUE(addresses.Read().contains("offline"));
   const auto before = base::Time::Now().InMillisecondsSinceUnixEpoch();
   base::test::TestFuture<void> edited;
   store->UpdateLogin(TestLogin(u"same", u"offline"), edited.GetCallback());
   ASSERT_TRUE(edited.Wait());
   const auto after = base::Time::Now().InMillisecondsSinceUnixEpoch();
   ASSERT_NO_FATAL_FAILURE(start());
+  Peer("web offline");
   auto time = [Peer("expect same offline")[@"time"] longLongValue];
   EXPECT_GE(time, before - 5);
   EXPECT_LE(time, after + 5);
@@ -308,10 +346,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Peer("hold");
   store->UpdateLogin(TestLogin(u"same", u"blocked"));
   Peer("reading");
+  forms.Add("held");
+  addresses.Add("held");
+  ASSERT_TRUE(forms.Read().contains("held"));
+  ASSERT_TRUE(addresses.Read().contains("held"));
   ASSERT_NO_FATAL_FAILURE(stop(true));
   Peer("quiet");
   ASSERT_NO_FATAL_FAILURE(start());
   Peer("expect same blocked");
+  Peer("web held");
   ASSERT_NO_FATAL_FAILURE(stop());
 
   // Now hand that same session to the app. Exercise the profile manager and
@@ -551,7 +594,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   auto snapshot = [&] { return account::SnapshotForTesting(); };
   ASSERT_TRUE(base::test::RunUntil([&] {
     NSDictionary* now = snapshot();
-    return now[@"bookmarks"][key] && now[@"addresses"][key];
+    return now[@"bookmarks"][key] &&
+           autofill::PersonalDataManagerFactory::GetForBrowserContext(work)
+               ->IsDataLoaded();
   }));
   NSDictionary* remove = @{
     @"actions" :
@@ -568,10 +613,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   account::ApplyForTesting(before, remove);
   EXPECT_FALSE(ProfileDeletionPending(path)) << "It's still being stored";
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return [snapshot()[@"addresses"][key][@"rows"] count] == 1u;
+    return !book.IsAwaitingPendingAddressChanges() &&
+           book.GetProfileByGUID(person.guid());
   }));
-  account::ApplyForTesting(before, remove);
-  EXPECT_FALSE(ProfileDeletionPending(path)) << "Sync hasn't seen it";
+  // The real coordinator also waits for the store to deliver. This fixture
+  // passes an empty set of pending stores to exercise the readback guard.
   ASSERT_TRUE(base::test::RunUntil([&] {
     account::ApplyForTesting(snapshot(), remove);
     return ProfileDeletionPending(path);
@@ -833,41 +879,18 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(AddBoundSpace(space));
   SelectSpace(space);
   auto* profile = browser()->GetProfile();
-  NSString* home =
-      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
-  NSString* guid = base::SysUTF8ToNSString(
-      base::Uuid::GenerateRandomV4().AsLowercaseString());
-  auto snapshot = [&] { return account::SnapshotForTesting(); };
-  auto addresses = [&] { return snapshot()[@"addresses"][home]; };
-  ASSERT_TRUE(base::test::RunUntil([&] { return addresses() != nil; }));
-  auto change = [&](id value) {
-    account::ApplyForTesting(
-        snapshot(), @{
-          @"actions" : @[
-            @{@"part" : @"address",
-              @"id" : home,
-              @"rows" : @{guid : value}}
-          ]
-        });
-  };
-  change(@{
-    @"name" : @"Sample Person",
-    @"street-address" : @"123 Test Street",
-    @"country" : @"US",
-    @"postal-code" : @"10001"
-  });
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return [addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10001"];
-  }));
-  change(@{
-    @"name" : @"Sample Person",
-    @"street-address" : @"123 Test Street",
-    @"country" : @"US",
-    @"postal-code" : @"10002"
-  });
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return [addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10002"];
-  }));
+  auto* data =
+      autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+  ASSERT_TRUE(base::test::RunUntil([&] { return data->IsDataLoaded(); }));
+  auto& book = data->address_data_manager();
+  autofill::AutofillProfile person(autofill::AddressCountryCode("US"));
+  person.SetRawInfo(autofill::NAME_FULL, u"Sample Person");
+  person.SetRawInfo(autofill::ADDRESS_HOME_STREET_ADDRESS, u"123 Test Street");
+  person.SetRawInfo(autofill::ADDRESS_HOME_ZIP, u"10002");
+  person.FinalizeAfterImport();
+  book.AddProfile(person);
+  auto stored = [&] { return book.GetProfileByGUID(person.guid()); };
+  ASSERT_TRUE(base::test::RunUntil([&] { return stored() != nullptr; }));
   auto* controller = view_->SavedDataForTesting();
   ASSERT_TRUE(controller);
   controller->Open("addresses");
@@ -878,49 +901,29 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return controller->status_for_testing() != "saving";
   }));
-  EXPECT_TRUE([addresses()[@"rows"][guid][@"postal-code"] isEqual:@"10003"]);
   ASSERT_EQ(controller->status_for_testing(), "ready");
-
-  change(NSNull.null);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    auto* result = addresses();
-    return result && !result[@"rows"][guid];
-  }));
-  EXPECT_FALSE([addresses()[@"removed"] containsObject:guid]);
+  ASSERT_TRUE(stored());
+  EXPECT_EQ(stored()->GetRawInfo(autofill::ADDRESS_HOME_ZIP), u"10003");
+  book.RemoveProfile(person.guid());
+  ASSERT_TRUE(base::test::RunUntil([&] { return stored() == nullptr; }));
   controller->Action(controller->token_for_testing() + kEdit);
   EXPECT_EQ(controller->status_for_testing(), "conflict");
-  EXPECT_FALSE(addresses()[@"rows"][guid]);
+  EXPECT_FALSE(stored());
   controller->Deactivate();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncStoresOnlyContactSuggestions) {
-  NSString* home = base::SysUTF8ToNSString(
-      browser()->GetProfile()->GetPath().BaseName().value());
-  auto snapshot = [&] { return account::SnapshotForTesting(); };
-  auto forms = [&] { return snapshot()[@"forms"][home]; };
-  ASSERT_TRUE(base::test::RunUntil([&] { return forms()[@"rows"] != nil; }));
-  NSString* city = @"city\nBergen";
-  NSString* unknown = @"other\nIgnored";
-  auto change = [&](NSDictionary* set, NSArray* remove) {
-    account::ApplyForTesting(
-        snapshot(), @{
-          @"actions" : @[
-            @{@"part" : @"form", @"id" : home, @"set" : set, @"remove" : remove}
-          ]
-        });
-  };
-  auto used = @(
-      (base::Time::Now() - base::Time::UnixEpoch()).InSeconds() * 1000 - 60000);
-  change(@{city : used, unknown : used}, @[]);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return [forms()[@"rows"][city] isEqual:used]; }));
-  EXPECT_EQ(forms()[@"rows"][unknown], nil);
-  change(@{}, @[ city ]);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    auto* rows = forms()[@"rows"];
-    return rows && !rows[city];
-  }));
+                       WebDataStaysOutOfAccountSnapshots) {
+  WebRows forms(browser()->GetProfile(), WebRows::Kind::kForms);
+  WebRows book(browser()->GetProfile(), WebRows::Kind::kAddresses);
+  forms.Add("local");
+  book.Add("local");
+  ASSERT_TRUE(forms.Read().contains("local"));
+  ASSERT_TRUE(book.Read().contains("local"));
+  auto* facts = account::SnapshotForTesting();
+  ASSERT_TRUE(facts);
+  EXPECT_FALSE(facts[@"forms"]);
+  EXPECT_FALSE(facts[@"addresses"]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

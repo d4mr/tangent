@@ -1,6 +1,6 @@
 //! Random histories of everything that's a single value under a name: settings, words, the zoom and permissions of sites, search shortcuts,
-//! contact suggestions, and what extensions saved. They go through the same snapshots and answers as in `extras_mac.inc`,
-//! `site_settings_mac.inc`, `extension_storage_mac.inc`, `form_history_mac.inc` and `browser_models_mac.inc`: the person or an extension goes on
+//! and what extensions saved. They go through the same snapshots and answers as in `extras_mac.inc`,
+//! `site_settings_mac.inc`, `extension_storage_mac.inc` and `browser_models_mac.inc`: the person or an extension goes on
 //! while an answer is on its way, and an answer only changes what's still as it was in the snapshot.
 //!
 //! RUNS=10000 cargo test --release values, and SEED=<number> repeats one and prints its steps
@@ -14,9 +14,8 @@ use crate::common::{Dice, Net, sync};
 use crate::simulation::{PRINT, connection, session};
 
 const SETTING: &str = "setting";
-const FORM: &str = "form";
 const DATA: &str = "extension-data";
-const KINDS: [&str; 7] = [SETTING, "word", "site-setting/zoom", "permission", "search", FORM, DATA];
+const KINDS: [&str; 6] = [SETTING, "word", "site-setting/zoom", "permission", "search", DATA];
 const HOME: &str = "00000000-0000-4000-8000-00000000aaaa";
 const EXTENSIONS: [&str; 2] = ["aaaaaaaabbbbbbbbccccccccdddddddd", "eeeeeeeeffffffffgggggggghhhhhhhh"];
 
@@ -44,20 +43,11 @@ struct Browser {
     flight: Option<(BTreeMap<&'static str, Shelf>, Value)>,
 }
 
-/// What everyone has to have in the end: of each thing, the last edit. Of a contact suggestion, the last use.
-type Truth = BTreeMap<(&'static str, String), (i64, Last)>;
-
-#[derive(Clone, Debug, Default, PartialEq)]
-enum Last {
-    #[default]
-    Gone,
-    Is(Value),
-    /// Someone used a suggestion before another device removed it, and only passed that on afterwards. It may stay or go.
-    Either,
-}
+/// What everyone has to have in the end, the last edit of each value.
+type Truth = BTreeMap<(&'static str, String), Option<Value>>;
 
 fn choice() -> Choice {
-    let kinds = ["profile", "space", "device", SETTING, "word", "site-setting", "permission", "search", FORM, DATA];
+    let kinds = ["profile", "space", "device", SETTING, "word", "site-setting", "permission", "search", DATA];
     Choice { kinds: kinds.map(String::from).into(), ..Choice::default() }
 }
 
@@ -78,7 +68,7 @@ impl Browser {
 
     fn snapshot(&self) -> Value {
         let mut extras = json!({"removed":{},"storage":{},"extension":{}});
-        for (kind, s) in self.shelves.iter().filter(|(kind, _)| ![SETTING, FORM, DATA].contains(kind)) {
+        for (kind, s) in self.shelves.iter().filter(|(kind, _)| ![SETTING, DATA].contains(kind)) {
             extras[kind] = json!(s.rows);
             extras["removed"][kind] = json!(s.removed);
         }
@@ -91,14 +81,12 @@ impl Browser {
             extras["storage"][id] = json!({"values":values,"removed":removed});
             extras["extension"][id] = json!({"store":"chrome","version":"1.0","enabled":true});
         }
-        let forms = &self.shelves[FORM];
         json!({
             "profile": [[HOME, {"title":"Home"}]],
             "space": [[HOME, {"title":"Personal","profile":HOME,"icon":"x"}]],
             "removed": {"space":[],"profile":[]},
             "prefs": {HOME: self.shelves[SETTING].rows},
             "extras": {HOME: extras},
-            "forms": {HOME: {"rows":forms.rows,"removed":forms.removed}},
         })
     }
 
@@ -112,7 +100,6 @@ impl Browser {
                 let Some(v) = c.value else { continue };
                 let (name, v) = match kind {
                     SETTING if c.key.name == "do-not-track" => ("enable_do_not_track".to_string(), v),
-                    FORM => (c.key.name, v["used"].clone()),
                     DATA => (c.key.name, v["data"].clone()),
                     _ => (c.key.name, v),
                 };
@@ -138,19 +125,12 @@ impl Browser {
                 // Giving it what the account already has isn't an edit.
                 let is = |m: &BTreeMap<String, Option<Value>>| m.get(&name).is_some_and(|v| v.as_ref() == new);
                 let by_sync = is(&s.given) || is(&s.before) && !s.removed.contains(&name);
-                // Taking away what has just arrived counts, and so does a suggestion that the account has too, because it's only a text.
-                let went = new.is_none() && s.removed.contains(&name) && (*kind == FORM || s.given.contains_key(&name));
+                let went = new.is_none() && s.removed.contains(&name) && s.given.contains_key(&name);
                 if (old != new || went) && theirs.get(&(*kind, name.clone())) != new && !by_sync {
-                    let time = new.filter(|_| *kind == FORM).and_then(Value::as_i64).unwrap_or(now);
                     if PRINT.get() {
                         println!("   {} changed {kind} {name:?} to {new:?}", self.number);
                     }
-                    let last = truth.entry((kind, name)).or_default();
-                    if time > last.0 {
-                        *last = (time, new.cloned().map_or(Last::Gone, Last::Is));
-                    } else if last.1 == Last::Gone {
-                        last.1 = Last::Either;
-                    }
+                    truth.insert((kind, name), new.cloned());
                 }
             }
             s.base = s.rows.clone();
@@ -166,8 +146,6 @@ impl Browser {
         if PRINT.get() {
             println!("   {} gets {}", self.number, json!(actions));
         }
-        let same = |kind: &str, s: &Shelf| before[kind].rows == s.rows && before[kind].removed == s.removed;
-        let forms = same(FORM, &self.shelves[FORM]);
         let shelves = &mut self.shelves;
         let mut write = |kind: &'static str, name: String, v: Option<&Value>| {
             let s = shelves.get_mut(kind).unwrap();
@@ -202,16 +180,6 @@ impl Browser {
                     }
                     seen.push((DATA, key));
                 }
-                FORM if !forms => {}
-                FORM => {
-                    for (name, v) in action["set"].as_object().into_iter().flatten() {
-                        write(FORM, name.clone(), Some(v));
-                    }
-                    for name in action["remove"].as_array().into_iter().flatten() {
-                        write(FORM, name.as_str().unwrap().into(), None);
-                    }
-                    seen.push((FORM, ""));
-                }
                 "observedExtra" => seen.push((KINDS.into_iter().find(|k| *k == key).unwrap(), "")),
                 "history" | "device" => {}
                 part => write(KINDS.into_iter().find(|k| *k == part).unwrap_or_else(|| panic!("{action}")), key.into(), Some(&action["value"]).filter(|v| !v.is_null())),
@@ -229,7 +197,7 @@ impl Browser {
         s.removed.retain(|name| !(of(name) && before[kind].removed.contains(name)));
     }
 
-    fn edit(&mut self, dice: &mut Dice, n: &mut usize, now: i64) -> String {
+    fn edit(&mut self, dice: &mut Dice, n: &mut usize) -> String {
         *n += 1;
         let kind = KINDS[dice.roll(KINDS.len())];
         let one = dice.roll(2);
@@ -239,7 +207,6 @@ impl Browser {
             "site-setting/zoom" => ["zoom\na.test", "zoom\nb.test"][one].into(),
             "permission" => ["camera\nhttps://a.test\n*", "microphone\nhttps://a.test\n*"][one].into(),
             "search" => ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"][one].into(),
-            FORM => ["city\nBergen", "name\nAda"][one].into(),
             _ => format!("{}\n{}", EXTENSIONS[one], ["palette", "size"][dice.roll(2)]),
         };
         let s = self.shelves.get_mut(kind).unwrap();
@@ -259,7 +226,6 @@ impl Browser {
             "word" => json!(true),
             "permission" => json!({"state":if i % 2 == 0 { "allow" } else { "block" }}),
             "search" => json!({"title":"Search","keyword":format!("k{one}"),"url":format!("https://{i}.test/?q={{searchTerms}}")}),
-            FORM => json!(now / 1000 * 1000),
             _ if i == 2 => Value::Null,
             _ => json!({"v":i}),
         };
@@ -311,7 +277,7 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
     let mut all: Vec<Browser> = (0..2 + dice.roll(2)).map(Browser::new).collect();
     settle(&mut all, &net, &mut truth)?;
     PRINT.set(print);
-    truth = all[0].view().into_iter().map(|(id, v)| (id, (0, Last::Is(v)))).collect();
+    truth = all[0].view().into_iter().map(|(id, v)| (id, Some(v))).collect();
     for _ in 0..10 + dice.roll(60) {
         let i = dice.roll(all.len());
         net.0.borrow_mut().now += 1000 + dice.roll(2000) as i64;
@@ -319,7 +285,7 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
         let now = net.0.borrow().now;
         let b = &mut all[i];
         let did = match dice.roll(12) {
-            0..4 => b.edit(&mut dice, &mut n, now),
+            0..4 => b.edit(&mut dice, &mut n),
             4..6 => {
                 b.ask(now, &mut truth);
                 "ask".into()
@@ -342,16 +308,10 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
         }
     }
     settle(&mut all, &net, &mut truth)?;
-    let first = all[0].view();
     for (i, b) in all.iter().enumerate() {
         let here = b.view();
         for id in here.keys().chain(truth.keys()) {
-            let right = match truth.get(id).map_or(&Last::Gone, |t| &t.1) {
-                Last::Either => here.get(id) == first.get(id),
-                Last::Is(v) => here.get(id) == Some(v),
-                Last::Gone => !here.contains_key(id),
-            };
-            if !right {
+            if here.get(id) != truth.get(id).and_then(Option::as_ref) {
                 return Err(format!("{i} has {:?} instead of {:?} for {id:?}", here.get(id), truth.get(id)));
             }
         }

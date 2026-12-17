@@ -12,7 +12,6 @@ type Entries = Vec<(String, Value)>;
 
 pub struct Catalog {
     bridge: Bridge,
-    addresses: std::collections::HashMap<String, crate::addresses::Addresses>,
     bookmarks: std::collections::HashMap<String, crate::bookmarks::Bookmarks>,
     pending: Vec<Receipt>,
 }
@@ -110,9 +109,7 @@ impl Catalog {
             "CREATE TABLE IF NOT EXISTS browser_extensions(
                 profile TEXT, id TEXT, PRIMARY KEY(profile, id)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS browser_addresses(
-                profile TEXT PRIMARY KEY, number INTEGER NOT NULL
-             ) WITHOUT ROWID;
+             DROP TABLE IF EXISTS browser_addresses;
              CREATE TABLE IF NOT EXISTS browser_bookmarks(
                 profile TEXT PRIMARY KEY, positions TEXT NOT NULL
              ) WITHOUT ROWID",
@@ -120,7 +117,6 @@ impl Catalog {
         Ok(Self {
             bridge: Bridge::open(engine, &device, version)?,
             pending: vec![],
-            addresses: Default::default(),
             bookmarks: Default::default(),
         })
     }
@@ -174,7 +170,6 @@ impl Catalog {
                 if find(part, id).is_none() {
                     bridge.removed(engine, "", part, id, at)?;
                     if part == "profile" {
-                        self.addresses.remove(id);
                         self.bookmarks.remove(id);
                     }
                 }
@@ -255,7 +250,6 @@ impl Catalog {
         let mut actions = vec![];
         let mut joining = vec![];
         let mut observed = vec![];
-        let mut observed_forms = vec![];
         for (id, _) in &profiles {
             let Some(values) = prefs[id].as_object() else {
                 continue;
@@ -278,15 +272,6 @@ impl Catalog {
             {
                 crate::extension_storage::exchange(engine, id, &shared, extras, at, &mut actions)?;
             }
-            if let Some(forms) = snapshot["forms"].get(id)
-                && let Some(shared) = bridge.shared(engine, "profile", id)?
-            {
-                let before = actions.len();
-                crate::forms::exchange(engine, id, &shared, forms, at, &mut actions)?;
-                if actions.len() == before && forms["rows"].is_object() {
-                    observed_forms.push(id);
-                }
-            }
             if let Some(history) = snapshot["history"].get(id)
                 && let Some(shared) = bridge.shared(engine, "profile", id)?
             {
@@ -298,16 +283,6 @@ impl Catalog {
                 .collect();
             bridge.offer(engine, id, "setting", offered, at)?;
             let mut needs_join = !bridge.joined(engine, id, "setting")?;
-            if let Some(model) = snapshot["addresses"].get(id) {
-                needs_join |= self.addresses.entry(id.clone()).or_default().exchange(
-                    bridge,
-                    engine,
-                    id,
-                    model,
-                    at,
-                    &mut actions,
-                )?;
-            }
             if let Some(model) = snapshot["extras"].get(id) {
                 needs_join |= crate::extras::exchange(bridge, engine, id, model, at, &mut actions)?;
             }
@@ -374,7 +349,7 @@ impl Catalog {
         }
         let order = bridge.order(engine, "space")?;
         Ok(
-            json!({"actions":actions,"order":order,"deferred":deferred,"joining":!joining.is_empty(),"observedBookmarks":observed,"observedForms":observed_forms,"observedRemovals":true}),
+            json!({"actions":actions,"order":order,"deferred":deferred,"joining":!joining.is_empty(),"observedBookmarks":observed,"observedRemovals":true}),
         )
     }
 }

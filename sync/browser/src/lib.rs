@@ -1,13 +1,11 @@
 //! One account per browser process. The native coordinator calls this on a
 //! serial background queue. Only the Live thread touches the engine and bridge.
 mod account;
-mod addresses;
 mod bookmarks;
 mod catalog;
 mod devices;
 mod extension_storage;
 mod extras;
-mod forms;
 mod history;
 mod network;
 pub mod protected;
@@ -460,10 +458,6 @@ mod tests {
         first["extras"] = json!({&home:{"word":{"Secant":true},"extension":{extension:{"store":"chrome","version":"1.10","pinned":true,"enabled":true}}}});
         first["extras"][&home]["storage"] =
             json!({extension:{"values":{"palette":["blue",2],"missing":null}}});
-        let used = network::now() / 1000 * 1000 - 60_000;
-        first["forms"] = json!({&home:{"rows":{"city\nBergen":used,"unknown\nignored":used}}});
-        let address = tangent_sync::new_id();
-        first["addresses"] = json!({&home:{"rows":{&address:{"name":"Sample Person","country":"US","street-address":"123 Test Street","postal-code":"10001"}}}});
         let search = tangent_sync::new_id();
         first["extras"][&home]["site-setting/zoom"] = json!({"zoom\nexample.org":125});
         first["extras"][&home]["permission"] =
@@ -481,12 +475,8 @@ mod tests {
         let settled = |browser: &mut Browser, facts: &mut Value| {
             let r = call(browser, facts.clone());
             for action in r["actions"].as_array().into_iter().flatten() {
-                if action["rows"] == json!({}) {
-                    let part = match action["part"].as_str().unwrap() {
-                        "item" => "bookmarks",
-                        _ => "addresses",
-                    };
-                    facts[part][action["id"].as_str().unwrap()]["number"] =
+                if action["part"] == "item" && action["rows"] == json!({}) {
+                    facts["bookmarks"][action["id"].as_str().unwrap()]["number"] =
                         action["number"].clone();
                 }
             }
@@ -513,8 +503,6 @@ mod tests {
             second["extras"][&local][part] = json!({});
         }
         second["extras"][&local]["storage"] = json!({extension:{"values":{}}});
-        second["addresses"] = json!({&local:{"rows":{}}});
-        second["forms"] = json!({&local:{"rows":{}}});
         second["bookmarks"] = json!({&local:{"rows":[]}});
         // Model a failed native write. The same change must still be pending.
         for _ in 0..2 {
@@ -533,19 +521,6 @@ mod tests {
             let reply = call(&mut b, second.clone());
             for action in reply["actions"].as_array().into_iter().flatten() {
                 match action["part"].as_str().unwrap() {
-                    "form" => {
-                        if action["set"].is_object() {
-                            assert_eq!(action["set"], json!({"city\nBergen":used}));
-                            second["forms"][&local]["rows"] = action["set"].clone();
-                        }
-                    }
-                    "address" => {
-                        assert_eq!(action["id"], local);
-                        second["addresses"][&local]["number"] = action["number"].clone();
-                        if action["rows"] != json!({}) {
-                            second["addresses"][&local]["rows"] = action["rows"].clone();
-                        }
-                    }
                     "extension-data" => {
                         assert_eq!(action["key"], extension);
                         second["extras"][&local]["storage"][extension]["values"] =
@@ -635,14 +610,6 @@ mod tests {
         assert_eq!(
             first["extras"][&home]["storage"],
             second["extras"][&local]["storage"]
-        );
-        assert_eq!(
-            second["forms"][&local]["rows"],
-            json!({"city\nBergen":used})
-        );
-        assert_eq!(
-            first["addresses"][&home]["rows"],
-            second["addresses"][&local]["rows"]
         );
         assert_eq!(second["extras"][&local]["word"]["Secant"], true);
         assert_eq!(

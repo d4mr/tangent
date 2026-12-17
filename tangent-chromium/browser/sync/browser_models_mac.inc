@@ -70,8 +70,6 @@ NSDictionary* Snapshot() {
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
   NSMutableDictionary* extras = [NSMutableDictionary dictionary];
-  NSMutableDictionary* forms = [NSMutableDictionary dictionary];
-  NSMutableDictionary* addresses = [NSMutableDictionary dictionary];
   NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
@@ -86,10 +84,6 @@ NSDictionary* Snapshot() {
     ]];
     prefs[key] = ReadSettings(profile);
     extras[key] = ReadExtras(profile);
-    if (auto* model = SyncForms::Get(profile))
-      forms[key] = model->Read();
-    if (auto* book = SyncAddresses::Get(profile))
-      addresses[key] = book->Read();
     if (auto* visits = SyncHistory::Get(profile))
       history[key] = visits->Read();
     if (auto* model = SyncBookmarks::Get(profile))
@@ -158,8 +152,6 @@ NSDictionary* Snapshot() {
     @"tabs" : tabs,
     @"bookmarks" : marks,
     @"history" : history,
-    @"addresses" : addresses,
-    @"forms" : forms,
     @"extras" : extras,
     @"prefs" : prefs
   };
@@ -259,12 +251,6 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
         model->Observed(before[@"bookmarks"][key][@"removed"]);
     }
   }
-  for (NSString* key in result[@"observedForms"]) {
-    if (auto* profile = participant(key)) {
-      if (auto* model = SyncForms::Get(profile))
-        model->Observed();
-    }
-  }
   NSMutableArray* local = [NSMutableArray array];
   for (NSArray* pair in before[@"space"])
     [local addObject:pair[0]];
@@ -279,11 +265,13 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
   // Another device deleted this profile without knowing what was only here. The
   // engine keeps that for the person, so it has to see it first.
   auto seen = [&](NSString* key, Profile* profile) {
-    if ([unseen containsObject:key] || SyncAddresses::Loading(profile) ||
-        !before[@"bookmarks"][key])
+    auto* data =
+        autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+    if ([unseen containsObject:key] || !before[@"bookmarks"][key] ||
+        !data || !data->IsDataLoaded() ||
+        data->address_data_manager().IsAwaitingPendingAddressChanges())
       return false;
-    for (NSString* part in
-         @[ @"bookmarks", @"addresses", @"extras", @"prefs" ]) {
+    for (NSString* part in @[ @"bookmarks", @"extras", @"prefs" ]) {
       if (!Same(before[part][key], now[part][key]))
         return false;
     }
@@ -311,21 +299,6 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
           profile && Same(before[@"extras"][key][part][action[@"key"]],
                           now[@"extras"][key][part][action[@"key"]]))
         ApplyExtra(profile, before[@"extras"][key], action);
-      continue;
-    }
-    if ([part isEqual:@"address"] || [part isEqual:@"observedAddresses"]) {
-      if (auto* profile = participant(key);
-          profile && before[@"addresses"][key]) {
-        if (auto* book = SyncAddresses::Get(profile))
-          book->Apply(before[@"addresses"][key], action);
-      }
-      continue;
-    }
-    if ([part isEqual:@"form"]) {
-      if (auto* profile = participant(key); profile && before[@"forms"][key]) {
-        if (auto* model = SyncForms::Get(profile))
-          model->Apply(action);
-      }
       continue;
     }
     if ([part isEqual:@"history"]) {
