@@ -2497,3 +2497,41 @@ fn profile_removal_follows_a_renamed_bookmark_only_in_its_own_profile() {
     assert!(s.engine.get(&Key::new("item", "", &reading)).unwrap().unwrap().deleted);
     assert!(!s.engine.get(&Key::new("item", "", &keep)).unwrap().unwrap().deleted);
 }
+
+#[test]
+fn a_space_can_be_deleted_before_its_new_profile_sends_the_copy() {
+    for restart in [false, true] {
+        let mut two = super::places::Two::with_work();
+        let work = two.id(0, Type::Profiles, "Work");
+        let personal = two.id(0, Type::Profiles, "Personal");
+        let office = two.id(0, Type::Spaces, "Office");
+        let plain = new_id();
+        two.act(0, |b| {
+            let p = b.profiles.get_mut(&work).unwrap();
+            let folder = p.own("tangent.space_uuid", Some(&office)).unwrap();
+            p.add(&plain, &folder, 1, Some("https://plain.example/"), "plain");
+        });
+        two.settle();
+        let b = &mut two.browsers[0];
+        let p = &b.profiles[&work];
+        let folder = p.own("tangent.space_uuid", Some(&office)).unwrap();
+        let renamed = field(p.children(&folder).into_iter().find(|m| field(m, 11) == "in the office").unwrap(), 10);
+        let engine = b.engine.as_ref().unwrap();
+        let name: String = engine.db().query_row("SELECT name FROM app_renamed WHERE local = ?", [&renamed], |r| r.get(0)).unwrap();
+        assert_ne!(name, renamed);
+        let keys = [name, plain].map(|id| Key::new("item", "", &id));
+        assert!(keys.iter().all(|key| engine.get(key).unwrap().is_some_and(|c| !c.deleted)));
+        two.act(0, |b| {
+            b.move_space(&office, &personal);
+            if restart {
+                b.crash();
+            }
+            b.drop_space(&office);
+        });
+        two.round(0, Type::Spaces);
+        let engine = two.browsers[0].engine.as_ref().unwrap();
+        assert!(keys.iter().all(|key| engine.get(key).unwrap().is_some_and(|c| c.deleted)), "restart {restart}");
+        let view = two.settle().to_string();
+        assert!(!view.contains("in the office") && !view.contains("plain") && view.contains("at home"));
+    }
+}
