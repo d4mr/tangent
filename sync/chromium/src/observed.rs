@@ -25,6 +25,13 @@ impl Drop for Sink {
     fn drop(&mut self) { (self.release)(self.context); }
 }
 
+impl Sink {
+    fn reply(&self, value: Value) {
+        let data = value.to_string();
+        (self.send)(self.context, data.as_ptr(), data.len());
+    }
+}
+
 struct Worker {
     sink: Sink,
     port: Port,
@@ -38,8 +45,7 @@ struct Worker {
 impl Worker {
     fn send(&self, value: Value) {
         if self.port.is_open() {
-            let data = value.to_string();
-            (self.sink.send)(self.sink.context, data.as_ptr(), data.len());
+            self.sink.reply(value);
         }
     }
 
@@ -151,6 +157,34 @@ unsafe extern "C" fn submit(channel: &Channel, data: *const u8, size: usize) -> 
 extern "C" fn active(channel: &Channel) -> bool { channel.port.is_open() }
 unsafe extern "C" fn release(channel: *mut Channel) { drop(unsafe { Box::from_raw(channel) }); }
 
+// A tab report is replaceable and has no incoming stream. Submit the whole
+// turn with Live's ordinary pacing and report a missing mapping separately
+// from a write failure. The workspace sends the latest list again on join.
+unsafe extern "C" fn tabs(port: &Port, data: *const u8, size: usize, sink: Sink) -> bool {
+    let Ok(mut request) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, size) }) else { return false };
+    let gate = port.clone();
+    port.with(When::Soon, move |engine| {
+        if !gate.is_open() { return; }
+        let mut run = || -> Result<bool, Error> {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;
+            if request["catalog"] == true {
+                crate::tabs::retire(engine, now)?;
+                return Ok(true);
+            }
+            let Some(Value::Array(pages)) = request.get_mut("tabs").map(Value::take) else { return Err(Error::Broken("missing tabs")) };
+            let (Some(local), Some(space)) = (request["profile"].as_str(), request["space"].as_str()) else { return Err(Error::Broken("missing tab owner")) };
+            let device = engine.session().device.id.text();
+            let bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?;
+            crate::tabs::report(engine, &bridge, local, space, pages, now)
+        };
+        let reply = match run() {
+            Ok(ready) => json!({"waiting":!ready}),
+            Err(error) => json!({"error":format!("{error:?}")}),
+        };
+        if gate.is_open() { sink.reply(reply); }
+    })
+}
+
 /// The native owner borrows all slices for one call, transfers its posting
 /// callback on open (including failure), and releases each live handle once.
 #[repr(C)]
@@ -159,6 +193,7 @@ pub struct Api {
     submit: unsafe extern "C" fn(&Channel, *const u8, usize) -> bool,
     active: extern "C" fn(&Channel) -> bool,
     release: unsafe extern "C" fn(*mut Channel),
+    tabs: unsafe extern "C" fn(&Port, *const u8, usize, Sink) -> bool,
 }
 
-pub static API: Api = Api { open, submit, active, release };
+pub static API: Api = Api { open, submit, active, release, tabs };
