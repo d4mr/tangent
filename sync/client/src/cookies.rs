@@ -184,9 +184,14 @@ impl<'e> Jar<'e> {
         let (markers, arrivals): (Vec<_>, Vec<_>) = self.engine.arrived(KINDS, self.profile)?.into_iter().partition(|c| c.key.kind != "cookie");
         let fresh: BTreeSet<Key> = arrivals.into_iter().map(|c| c.key).collect();
         let mut sites: BTreeSet<String> = self.sites()?.into_iter().collect();
-        for kind in ["sign-in", "sign-in-joined"] {
-            sites.extend(self.engine.list(kind, self.profile)?.into_iter().map(|c| c.key.name));
+        let mut replaced = HashMap::new();
+        for c in self.engine.list("sign-in", self.profile)? {
+            if c.value.as_ref().and_then(|v| v["id"].as_str()).is_some_and(|id| ended.ids.contains(id)) {
+                replaced.insert(c.key.name.clone(), c.time);
+            }
+            sites.insert(c.key.name);
         }
+        sites.extend(self.engine.list("sign-in-joined", self.profile)?.into_iter().map(|c| c.key.name));
         let mut out = Vec::new();
         let paused: BTreeSet<_> = Self::paused(self.engine)?.into_iter().filter(|(p, _)| p == self.profile).map(|(_, s)| s).collect();
         for site in sites {
@@ -195,7 +200,10 @@ impl<'e> Jar<'e> {
             }
             let state = self.site(&site)?;
             let mut next = state.clone();
-            let over = next.sign_in.as_ref().is_some_and(|id| ended.ids.contains(id));
+            // A sleeping Mac can receive the replacement and its end together.
+            // A later local login or an unshared site still belongs to this Mac.
+            let replacement = replaced.get(&site).copied().unwrap_or_default();
+            let over = next.sign_in.as_ref().is_some_and(|id| ended.ids.contains(id) || replacement > next.moved);
             if over {
                 next = Site { sign_in: None, switching: true, ..next };
             }
@@ -204,7 +212,8 @@ impl<'e> Jar<'e> {
                 if !c.joined {
                     next = Site { sign_in: Some(c.id), moved: c.time, switching: true, ..next };
                 } else if over || (next.sign_in.is_none() && !has_cookies(&site)) {
-                    next = Site { sign_in: Some(c.id), switching: true, ..next };
+                    // Remember the ended replacement so it cannot clear this later join again.
+                    next = Site { sign_in: Some(c.id), moved: next.moved.max(replacement), switching: true, ..next };
                 }
             }
             if next != state {
