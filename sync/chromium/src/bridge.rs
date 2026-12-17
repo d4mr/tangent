@@ -952,6 +952,7 @@ impl Bridge {
         }
 
         let mut entities = Vec::new();
+        let mut new_addresses = Vec::new();
         for (name, contents) in todo {
             let known = self.by_name(engine, profile, part, &name)?;
             let time = contents.as_ref().map_or(0, |c| c.time);
@@ -1021,10 +1022,17 @@ impl Bridge {
                 remember(engine.db(), profile, part, &hash, number, &digest, time)?;
             }
             self.show(engine, profile, part, &hash, &name, Some(&digest), number, &called, other.as_deref())?;
-            entities.push(Entity { hash, version: number, time, contents, ..Entity::default() });
+            let entity = Entity { hash, version: number, time, contents, ..Entity::default() };
+            if t == Type::Addresses && known.as_ref().is_none_or(|k| k.digest.as_deref() == Some(GONE)) {
+                new_addresses.push(entity);
+            } else {
+                entities.push(entity);
+            }
         }
-        // Chromium must not take an address for the same as one that goes with it. But a new profile comes before the last other one goes.
+        // Chromium checks new addresses against the old values of rows it
+        // hasn't processed yet. Remove or update those rows first.
         entities.sort_by_key(|e| e.deleted == t.of_all());
+        entities.extend(new_addresses);
         engine.applied(&arrived)?;
         Ok(Updates { number: Some(number), entities, ..Updates::default() })
     }
