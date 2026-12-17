@@ -757,6 +757,42 @@ TEST_F(Bookmarks, ColdRenameWaitsForIconAndRecoversAfterStop) {
                               R"({"title":"unsent"})"));
 }
 
+class FolderRotation : public Bookmarks,
+                       public testing::WithParamInterface<bool> {};
+
+TEST_P(FolderRotation, MoveBelowFormerDescendant) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  const auto low = base::Uuid::ParseLowercase("10000000-0000-4000-8000-00000007a001");
+  const auto high = base::Uuid::ParseLowercase("90000000-0000-4000-8000-00000007a002");
+  const auto c = GetParam() ? low : high;
+  const auto p = GetParam() ? high : low;
+  const auto a = s.model->AddFolder(s.bar(), 0, u"A")->uuid();
+  const auto b = s.model->AddFolder(s.Find(a), 0, u"B")->uuid();
+  s.model->AddFolder(s.Find(b), 0, u"C", nullptr, std::nullopt, c);
+  s.model->AddFolder(s.bar(), 1, u"P", nullptr, std::nullopt, p);
+  s.Wait(s.delivered);
+  const auto before = s.Row(s.Find(c)).server_version();
+  Peer();
+  auto& remote = *second;
+  remote.Start();
+  remote.Wait();
+  ASSERT_TRUE(remote.Find(a) && remote.Find(b) && remote.Find(c) && remote.Find(p));
+  remote.model->Move(remote.Find(b), remote.Find(p), 0);
+  remote.model->Move(remote.Find(a), remote.Find(c), 0);
+  remote.Wait(remote.delivered);
+  Exchange(remote, s);
+  ASSERT_TRUE(s.Find(a) && s.Find(b) && s.Find(c) && s.Find(p));
+  EXPECT_EQ(s.Find(a)->parent(), s.Find(c));
+  EXPECT_EQ(s.Find(c)->parent(), s.Find(b));
+  EXPECT_EQ(s.Find(b)->parent(), s.Find(p));
+  EXPECT_GT(s.Row(s.Find(c)).server_version(), before);
+  EXPECT_EQ(s.Row(s.Find(c)).server_version(), s.Row(s.Find(a)).server_version());
+}
+
+INSTANTIATE_TEST_SUITE_P(Replay, FolderRotation, testing::Bool());
+
 enum class Race { kRename, kDelete, kNewChild, kMissingParent, kCycle };
 class BookmarkRace
     : public Bookmarks,

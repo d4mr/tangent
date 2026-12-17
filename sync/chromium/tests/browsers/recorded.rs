@@ -2535,3 +2535,66 @@ fn a_space_can_be_deleted_before_its_new_profile_sends_the_copy() {
         assert!(!view.contains("in the office") && !view.contains("plain") && view.contains("at home"));
     }
 }
+
+/// A contains B contains C. Move B under P, then A under C. Without a delivery
+/// for C, Chromium sees two roots, and may try to put A inside itself first.
+fn rotate_folders(c: &str, p: &str, edit: bool) {
+    let mut s = Store::new(Type::Bookmarks);
+    let (a, b) = (SPACE, ENGINE);
+    for (id, parent) in [(p, BAR), (a, BAR), (b, a), (c, b)] {
+        s.profile.add(id, parent, 0, None, id);
+    }
+    s.commit(START + 1);
+    s.give();
+    memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+    for (id, parent) in [(b, p), (a, c)] {
+        s.key.name = id.into();
+        let mut value = s.engine.get(&s.key).unwrap().unwrap().value.unwrap();
+        value["parent"] = json!(format!("item:{parent}"));
+        s.arrive(START + 2, Some(value));
+    }
+    let updates = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    let number = updates.number.unwrap();
+    let count = updates.entities.len();
+    if edit {
+        // C stays inside A while B leaves it, so the attempted move of A is skipped too.
+        s.profile.change(c, |mut m| { m.set(14, a); m });
+    }
+    s.part().number = Some(number);
+    s.profile.update_marks(updates.entities);
+    let parent = |s: &Store, id| field(s.profile.mark(id).unwrap(), 14);
+    assert_eq!(parent(&s, b), p);
+    if edit {
+        assert_eq!(parent(&s, c), a);
+        assert_eq!(parent(&s, a), BAR);
+        s.commit(START + 3);
+        s.give();
+        // The account now has a cycle. Compare the repaired tree to a fresh read.
+        let actual = (parent(&s, a), parent(&s, c));
+        s.profile.parts.insert(Type::Bookmarks, Part::default());
+        s.join(START + 4);
+        assert_eq!(actual, (parent(&s, a), parent(&s, c)));
+    } else {
+        assert_eq!(parent(&s, a), c);
+        assert_eq!(parent(&s, c), b);
+        s.turn_to(Type::Bookmarks, c);
+        assert_eq!(s.version(), number);
+        assert!(s.bases().contains(&number));
+    }
+    assert_eq!(count, 3, "include only C between the two moves");
+}
+
+#[test]
+fn a_folder_moves_below_a_former_descendant() {
+    rotate_folders(ADDRESS, OTHERS, false);
+}
+
+#[test]
+fn the_connecting_folder_also_has_a_base_in_the_other_root_order() {
+    rotate_folders(OTHERS, ADDRESS, false);
+}
+
+#[test]
+fn changing_the_connecting_folder_during_delivery_repairs_the_skipped_move() {
+    rotate_folders(ADDRESS, OTHERS, true);
+}
