@@ -736,3 +736,55 @@ fn deleting_from_an_older_file_after_a_remote_rename_stays_deleted() {
     });
     assert!(bookmarks(&two.settle()).is_empty());
 }
+
+/// An offline bookmark of a deleted profile follows the first profile, even when it still needs its Favorites folder.
+#[test]
+fn moving_a_profile_first_brings_the_favorites_of_missing_profiles() {
+    let mut two = Two::new();
+    two.act(0, |b| { b.new_profile("Work"); });
+    two.settle();
+    let work = two.id(0, Type::Profiles, "Work");
+    two.act(0, |b| {
+        b.engine.as_mut().unwrap().edit(Key::new("item", "", &new_id()), json!({
+            "type":"link", "title":"Reading", "url":"https://a.example/", "profile":new_id(), "parent":"favorites", "order":"8"
+        }), CLOCK.get()).unwrap();
+    });
+    assert_eq!(two.settle()["profiles"][0]["favorites"][0][0], "Reading");
+    two.act(0, |b| b.insert(Type::Profiles, &work, 0));
+    let now = two.now();
+    let local = two.browsers[0].after_edit(&mut two.dice, now);
+    assert_eq!(local["profiles"][0]["title"], "Work");
+    assert_eq!(local["profiles"][0]["favorites"][0][0], "Reading");
+    assert_eq!(local, two.settle());
+}
+
+#[test]
+fn a_busy_browser_never_crashes_even_on_a_zero_roll() {
+    let mut two = Two::new();
+    let now = two.now();
+    let mut dice = Dice(0u64.wrapping_sub(0x9e37_79b9_7f4a_7c15));
+    assert_eq!(Dice(dice.0).roll(100_000), 0);
+    assert!(two.browsers[0].pump(&mut dice, BUSY, now).is_ok());
+}
+
+#[test]
+fn an_unreadable_deletion_does_not_make_a_search_engine_the_default() {
+    let mut two = Two::new();
+    let now = two.now();
+    let b = &mut two.browsers[0];
+    let of = b.names()[0].0.clone();
+    let profile = b.profiles.get_mut(&of).unwrap();
+    let mut dice = Dice(1);
+    while profile.default_search().is_none() {
+        profile.edit_engine(&mut dice, "here");
+    }
+    let engine = b.engine.as_mut().unwrap();
+    let shared = b.bridge.shared(engine, "profile", &of).unwrap().unwrap();
+    let deleted = Key::new("search", &shared, &new_id());
+    engine.edit(Key::new("setting", &shared, "default-search"), json!(deleted.name), now).unwrap();
+    engine.delete(deleted.clone(), now).unwrap();
+    let before = b.view();
+    let db = b.engine.as_ref().unwrap().db();
+    assert_eq!(db.execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ? AND gone", [deleted.id(&b.session.master).0]).unwrap(), 1);
+    assert_eq!(before, b.view());
+}

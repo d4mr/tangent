@@ -709,6 +709,11 @@ impl Browser {
         some.into_iter().map(|s| s.1.clone()).collect()
     }
 
+    fn after_edit(&mut self, dice: &mut Dice, now: i64) -> Value {
+        self.pump(dice, 0.0, now).ok();
+        self.view()
+    }
+
     /// What the browser does whenever something changed, for all stores. It can end at any point.
     fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
         CLOCK.set(now);
@@ -1463,8 +1468,7 @@ fn history(seed: u64) -> Result<(), String> {
         let i = dice.roll(browsers.len());
         net.0.borrow_mut().now += 1000;
         browsers[i].edit(&mut dice, &mut n, now());
-        browsers[i].pump(&mut dice, 0.0, now()).ok();
-        let wanted = browsers[i].view();
+        let wanted = browsers[i].after_edit(&mut dice, now());
         settle(&mut browsers, &net, &mut dice)?;
         // Of two equal addresses one goes as soon as another browser gets them.
         let once = |mut view: Value| {
