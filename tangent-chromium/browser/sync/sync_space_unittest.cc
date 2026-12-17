@@ -5,6 +5,8 @@
 #include "base/files/important_file_writer.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/test/test_future.h"
+#include "components/sync/model/data_type_activation_request.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 
 namespace tangent::sync_test {
@@ -494,6 +496,55 @@ TEST_F(SpaceSync, QueuedInstallAfterAnchorRemoval) {
   ASSERT_EQ(trace->commits.size(), 1u);
   EXPECT_TRUE(trace->commits.front().deleted());
   EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Family"}));
+}
+
+TEST_F(SpaceSync, MatchingFirstRowReleasesBookmarksAtSequenceZero) {
+  Put(kOne, "Home");
+  ASSERT_TRUE(recorder->IsMoving());
+  bool resumed = false;
+  auto subscription = recorder->OnMovesFinished(
+      base::BindLambdaForTesting([&] { resumed = !recorder->IsMoving(); }));
+
+  // Drive Chromium's full update directly. The normal Rust First for spaces
+  // is empty, so it cannot exercise Put of an already tracked equal row.
+  struct Queue : syncer::CommitQueue {
+    void NudgeForCommit() override {}
+  };
+  auto delegate = recorder->change_processor()->GetControllerDelegate();
+  syncer::DataTypeActivationRequest request;
+  request.cache_guid = "device";
+  request.error_handler =
+      base::BindRepeating([](const syncer::ModelError&) { ADD_FAILURE(); });
+  base::test::TestFuture<std::unique_ptr<syncer::DataTypeActivationResponse>>
+      started;
+  delegate->OnSyncStarting(request, started.GetCallback());
+  auto active = started.Take();
+  active->type_processor->ConnectSync(std::make_unique<Queue>());
+  auto& initial = active->data_type_state;
+  initial.set_initial_sync_state(sync_pb::DataTypeState::INITIAL_SYNC_DONE);
+  initial.mutable_progress_marker()->set_data_type_id(
+      sync_pb::EntitySpecifics::kPreferenceFieldNumber);
+  initial.mutable_progress_marker()->set_token("1");
+  syncer::DataTypeSyncBridge& bridge = *recorder;
+  auto [key, row] = bridge.GetAllDataForDebugging()->Next();
+  syncer::UpdateResponseDataList updates(1);
+  auto& update = updates.front();
+  update.response_version = 1;
+  update.entity = std::move(*row);
+  update.entity.client_tag_hash =
+      syncer::ClientTagHash::FromUnhashed(syncer::PREFERENCES, key);
+  update.entity.id = update.entity.client_tag_hash.value();
+  update.entity.creation_time = update.entity.modification_time =
+      base::Time::Now();
+  active->type_processor->OnUpdateReceived(initial, std::move(updates),
+                                           std::nullopt);
+  tasks.RunUntilIdle();
+  EXPECT_EQ(Entry(kOne).sequence_number(), 0);
+  EXPECT_FALSE(recorder->IsMoving());
+  EXPECT_TRUE(resumed);
+  active->type_processor->DisconnectSync();
+  tasks.RunUntilIdle();
+  delegate->OnSyncStopping(syncer::KEEP_METADATA);
 }
 
 TEST_F(SpaceSync, OnlyLastMoveWakesEverySubscriber) {
