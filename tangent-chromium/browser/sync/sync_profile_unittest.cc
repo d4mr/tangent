@@ -1,0 +1,469 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/profile_recorder.h"
+
+#include "base/path_service.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/thread_pool.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_init_params.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/common/pref_names.h"
+#include "chrome/grit/branded_strings.h"
+#include "chrome/grit/generated_resources.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/pref_service_factory.h"
+#include "tangent/browser/sync/sync_catalog_test.h"
+#include "ui/base/resource/resource_bundle.h"
+
+namespace tangent::sync_test {
+namespace {
+using Gate = ProfileDeletionGate;
+class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
+ public:
+  ProfileSync() : CatalogTest("profile", ProfileRecorder::kStore) {}
+
+ protected:
+  void SetUp() override {
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+        base::PathService::CheckedGet(base::DIR_EXE)
+            .AppendASCII("components_tests_resources.pak"));
+    auto& bundle = ui::ResourceBundle::GetSharedInstance();
+    bundle.OverrideLocaleStringResource(
+        IDS_PROFILE_MENU_PLACEHOLDER_PROFILE_NAME, u"Your browser");
+    bundle.OverrideLocaleStringResource(IDS_NEW_NUMBERED_PROFILE_NAME,
+                                        u"Person $1");
+    CatalogTest::SetUp();
+  }
+  void TearDown() override {
+    CatalogTest::TearDown();
+    ui::ResourceBundle::CleanupSharedInstance();
+  }
+  void Open() override {
+    auto registry = base::MakeRefCounted<PrefRegistrySimple>();
+    ProfileAttributesStorage::RegisterPrefs(registry.get());
+    ProfileRecorder::RegisterPrefs(*registry);
+    PrefServiceFactory factory;
+    factory.SetUserPrefsFile(
+        File(),
+        base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}).get());
+    prefs = factory.Create(registry);
+    ASSERT_FALSE(prefs->ReadOnly());
+    prefs->SetTime("profile.profile_counts_reported", base::Time::Now());
+    storage = std::make_unique<ProfileAttributesStorage>(prefs.get(), root);
+    storage->set_disable_avatar_download_for_testing(true);
+    Gate::Checks checks;
+    for (size_t i = 0; i < checks.size(); ++i)
+      checks[i] = base::BindLambdaForTesting([this, i](const std::string& id) {
+        return id == blocked_id ? states[i] == State::kSettled : true;
+      });
+    gate = std::make_unique<Gate>(std::move(checks));
+    recorder =
+        std::make_unique<ProfileRecorder>(*prefs, *storage, *this, *gate);
+    ASSERT_FALSE(recorder->change_processor()->GetError());
+    if (resume)
+      recorder->Resume();
+  }
+  void Flush() {
+    base::RunLoop loop;
+    prefs->CommitPendingWrite(loop.QuitClosure());
+    loop.Run();
+  }
+  void Close() override {
+    recorder.reset();
+    gate.reset();
+    storage.reset();
+    if (prefs)
+      Flush();
+    prefs.reset();
+    complete.Reset();
+    authorize.Reset();
+    cancelled.Reset();
+  }
+  base::FilePath File() override { return root.AppendASCII("Local State"); }
+  base::DictValue Disk() override {
+    Flush();
+    auto file = ReadFile();
+    auto* meta = file.FindDictByDottedPath(ProfileRecorder::kMetadata);
+    EXPECT_TRUE(meta);
+    return meta ? meta->Clone() : base::DictValue();
+  }
+  CatalogRecorder& Recorder() override { return *recorder; }
+  void Put(std::string id, std::string name) override {
+    auto path = root.AppendASCII(id);
+    if (auto* entry = storage->GetProfileAttributesWithPath(path)) {
+      entry->SetLocalProfileName(base::UTF8ToUTF16(name), false);
+    } else {
+      ProfileAttributesInitParams params;
+      params.profile_name = base::UTF8ToUTF16(name);
+      params.profile_path = path;
+      storage->AddProfile(std::move(params));
+    }
+  }
+  void Erase(std::string id) override {
+    storage->RemoveProfile(root.AppendASCII(id));
+  }
+  std::vector<std::string> Titles() override {
+    std::vector<std::string> result;
+    for (auto* entry : storage->GetAllProfilesAttributesSortedForDisplay())
+      result.push_back(base::UTF16ToUTF8(entry->GetName()));
+    return result;
+  }
+  std::string LocalId(std::string title) override {
+    for (auto* entry : storage->GetAllProfilesAttributes())
+      if (entry->GetName() == base::UTF8ToUTF16(title))
+        return entry->GetPath().BaseName().value();
+    return {};
+  }
+  std::string RemoteValue(std::string name) override {
+    return "{\"title\":\"" + name + "\",\"order\":\"e\"}";
+  }
+  bool Allowed(const std::string&) const override { return allowed; }
+  bool CanCreate() const override { return can_create; }
+  void Create(const std::string& id,
+              std::u16string name,
+              base::OnceCallback<void(bool)> done) override {
+    ++attempts;
+    if (name == u"Fails")
+      return std::move(done).Run(false);
+    if (stage == Stage::kCreating) {
+      creating_id = id;
+      complete = std::move(done);
+      return;
+    }
+    Put(id, base::UTF16ToUTF8(name));
+    ++created;
+    if (stage == Stage::kRegistered)
+      complete = std::move(done);
+    else
+      std::move(done).Run(true);
+  }
+  void Remove(const std::string& id,
+              base::RepeatingCallback<bool()> check,
+              base::OnceClosure cancel) override {
+    ++scheduled;
+    if (stage == Stage::kClosing) {
+      authorize = check;
+      cancelled = std::move(cancel);
+      return;
+    }
+    if (check.Run())
+      Erase(id);
+    else
+      std::move(cancel).Run();
+  }
+  enum class Stage { kNormal, kCreating, kRegistered, kClosing };
+  enum class State { kSettled, kLoading, kFailed, kUnsent };
+  Stage stage = Stage::kNormal;
+  std::array<State, Gate::kCount> states = {};
+  std::string creating_id;
+  std::string blocked_id = kTwo;
+  bool allowed = true, can_create = true, resume = true;
+  int created = 0, attempts = 0, scheduled = 0;
+  base::OnceCallback<void(bool)> complete;
+  base::RepeatingCallback<bool()> authorize;
+  base::OnceClosure cancelled;
+  std::unique_ptr<PrefService> prefs;
+  std::unique_ptr<ProfileAttributesStorage> storage;
+  std::unique_ptr<Gate> gate;
+  std::unique_ptr<ProfileRecorder> recorder;
+};
+
+TEST_F(ProfileSync, SameFile) {
+  Put(kOne, "Home");
+  Sync();
+  Stop();
+  Put(kOne, "Edited");
+  Flush();
+  auto file = ReadFile();
+  auto* cache = file.FindDictByDottedPath(prefs::kProfileAttributes);
+  ASSERT_TRUE(cache && cache->FindDict(kOne));
+  ASSERT_TRUE(cache->FindDict(kOne)->FindString("name"));
+  EXPECT_EQ(*cache->FindDict(kOne)->FindString("name"), "Edited");
+  EXPECT_TRUE(file.FindDictByDottedPath(ProfileRecorder::kMetadata));
+  auto entry = Entry(kOne);
+  EXPECT_EQ(entry.sequence_number(), entry.acked_sequence_number() + 1);
+}
+
+TEST_F(ProfileSync, MissingCheckNeverPermitsRemoval) {
+  Gate::Checks checks;
+  for (auto& check : checks)
+    check = base::BindRepeating([](const std::string&) { return true; });
+  EXPECT_TRUE(Gate(checks).Ready(kOne));
+  for (size_t i = 0; i < checks.size(); ++i) {
+    auto missing = checks;
+    missing[i].Reset();
+    EXPECT_FALSE(Gate(std::move(missing)).Ready(kOne)) << i;
+  }
+}
+
+class ProfileStore : public ProfileSync,
+                     public testing::WithParamInterface<int> {};
+TEST_P(ProfileStore, LateFailedAndUnsent) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  auto& state = states[GetParam()];
+  state = State::kLoading;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(recorder->PendingDeletion(kTwo));
+  EXPECT_EQ(scheduled, 0);
+  state = State::kFailed;
+  Restart();
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  EXPECT_EQ(scheduled, 0);
+  state = State::kUnsent;
+  recorder->Resume();
+  EXPECT_EQ(scheduled, 0);
+  ASSERT_TRUE(recorder->PendingDeletion(kTwo));
+  state = State::kSettled;
+  stage = Stage::kClosing;
+  recorder->Resume();
+  ASSERT_TRUE(authorize);
+  EXPECT_TRUE(authorize.Run());
+  state = State::kUnsent;
+  EXPECT_FALSE(authorize.Run());
+  std::move(cancelled).Run();
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  state = State::kSettled;
+  stage = Stage::kNormal;
+  recorder->Resume();
+  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_FALSE(recorder->PendingDeletion(kTwo));
+  Restart();
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+  EXPECT_EQ(scheduled, 2);
+}
+INSTANTIATE_TEST_SUITE_P(All,
+                         ProfileStore,
+                         testing::Range(0, static_cast<int>(Gate::kCount)));
+
+class ProfileCreation : public ProfileSync,
+                        public testing::WithParamInterface<int> {};
+TEST_P(ProfileCreation, Restart) {
+  Put(kOne, "Home");
+  Sync();
+  stage = GetParam() == 1 ? Stage::kCreating : Stage::kRegistered;
+  can_create = GetParam() != 0;
+  Remote(kThree, "Work");
+  Wait();
+  auto disk = Disk();
+  ASSERT_TRUE(disk.FindDict("pending"));
+  ASSERT_EQ(disk.FindDict("pending")->size(), 1u);
+  EXPECT_EQ(attempts, GetParam() != 0);
+  EXPECT_EQ(created, GetParam() == 2);
+  auto token = Token();
+  can_create = true;
+  stage = Stage::kNormal;
+  Restart();
+  Sync();
+  EXPECT_EQ(created, 1);
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Work"}));
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_FALSE(token.empty());
+  auto finished = Disk();
+  ASSERT_TRUE(finished.FindDict("pending"));
+  EXPECT_TRUE(finished.FindDict("pending")->empty());
+}
+INSTANTIATE_TEST_SUITE_P(Crash, ProfileCreation, testing::Range(0, 3));
+
+TEST_F(ProfileSync, FailedCreationDoesNotBlockOtherProfiles) {
+  Put(kOne, "Home");
+  Sync();
+  Remote(kTwo, "Fails");
+  Wait();
+  EXPECT_TRUE(LocalId("Fails").empty());
+  Remote(kThree, "Other");
+  Wait();
+  EXPECT_FALSE(LocalId("Other").empty());
+  Remote(kTwo, "Retry");
+  Wait();
+  EXPECT_TRUE(LocalId("Fails").empty());
+  EXPECT_FALSE(LocalId("Retry").empty());
+  EXPECT_EQ(created, 2);
+}
+
+TEST_F(ProfileSync, ManualAndRemoteDeleteOnlyOnce) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  trace->commits.clear();
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  recorder->Resume();
+  EXPECT_EQ(scheduled, 1);
+  Erase(kTwo);
+  EXPECT_FALSE(authorize.Run());
+  EXPECT_FALSE(recorder->PendingDeletion(kTwo));
+  Restart();
+  Sync();
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_EQ(scheduled, 1);
+}
+
+TEST_F(ProfileSync, SignOutWithdrawsInFlightRemoval) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  ASSERT_TRUE(authorize.Run());
+  Stop();
+  recorder->SignOut();
+  EXPECT_FALSE(authorize.Run());
+  EXPECT_FALSE(recorder->PendingDeletion(kTwo));
+  Restart();
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  EXPECT_EQ(scheduled, 1);
+}
+
+TEST_F(ProfileSync, ReorderOnlyOne) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Put(kThree, "Family");
+  Sync();
+  trace->commits.clear();
+  storage->UpdateProfilesOrderPref(2, 0, ProfileOrderUpdateType::kDragAndDrop);
+  Wait();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_EQ(trace->commits.front().specifics().preference().name(),
+            Key(kThree));
+  Switch();
+  Sync();
+  EXPECT_EQ(Titles(), (std::vector<std::string>{"Family", "Home", "Work"}));
+  EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(ProfileSync, DeleteWhileCreating) {
+  Put(kOne, "Home");
+  Sync();
+  trace->commits.clear();
+  stage = Stage::kCreating;
+  Remote(kThree, "Work");
+  Wait();
+  ASSERT_TRUE(complete);
+  ASSERT_FALSE(creating_id.empty());
+  Remote(kThree, "Updated");
+  Wait();
+  EXPECT_EQ(attempts, 1);
+  Remote(kThree, "");
+  Wait();
+  ASSERT_TRUE(recorder->PendingDeletion(creating_id));
+  EXPECT_EQ(scheduled, 0);
+  Put(creating_id, "Work");
+  std::move(complete).Run(true);
+  tasks.RunUntilIdle();
+  EXPECT_EQ(scheduled, 1);
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+  Restart();
+  Sync();
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
+}
+
+TEST_F(ProfileSync, RestartBeforeMarking) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  EXPECT_TRUE(authorize.Run());
+  allowed = false;
+  EXPECT_FALSE(authorize.Run());
+  Restart();
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  ASSERT_TRUE(recorder->PendingDeletion(kTwo));
+  stage = Stage::kNormal;
+  allowed = true;
+  recorder->Resume();
+  EXPECT_FALSE(recorder->PendingDeletion(kTwo));
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+  Restart();
+  Sync();
+  EXPECT_EQ(scheduled, 2);
+  EXPECT_TRUE(trace->commits.empty());
+}
+
+// Delivery through the real processor, Rust bridge and two devices.
+class ProfileCut : public ProfileSync,
+                   public testing::WithParamInterface<Cut> {};
+TEST_P(ProfileCut, Join) {
+  Interrupt(Op::kJoin, GetParam());
+}
+TEST_P(ProfileCut, Add) {
+  Interrupt(Op::kAdd, GetParam());
+}
+TEST_P(ProfileCut, Change) {
+  Interrupt(Op::kChange, GetParam());
+}
+TEST_P(ProfileCut, Erase) {
+  Interrupt(Op::kErase, GetParam());
+}
+INSTANTIATE_TEST_SUITE_P(Crash, ProfileCut, testing::ValuesIn(kCuts));
+TEST_F(ProfileSync, Offline) {
+  Offline();
+}
+TEST_F(ProfileSync, EditConflict) {
+  Conflict(false);
+}
+TEST_F(ProfileSync, DeleteConflict) {
+  Conflict(true);
+}
+TEST_F(ProfileSync, LostCreation) {
+  LostCreation();
+}
+TEST_F(ProfileSync, Late) {
+  Late();
+}
+TEST_F(ProfileSync, Retry) {
+  Retry();
+}
+TEST_F(ProfileSync, LostFile) {
+  Loss(false);
+}
+TEST_F(ProfileSync, DamagedFile) {
+  Loss(true);
+}
+TEST_F(ProfileSync, EmptyAccount) {
+  EmptyAccount();
+}
+TEST_F(ProfileSync, Incoming) {
+  Incoming();
+}
+TEST_F(ProfileSync, LastSurvives) {
+  Put(kOne, "Home");
+  Sync();
+  const auto old = Shared("Home");
+  trace->commits.clear();
+  Remote(old, "");
+  Wait();
+  EXPECT_EQ(LocalId("Home"), kOne);
+  EXPECT_FALSE(Recorder().PendingDeletion(kOne));
+  Restart();
+  Sync();
+  EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
+  EXPECT_NE(Shared("Home"), old);
+  EXPECT_TRUE(sync_test_entry(account.get(), kind, old.c_str(), nullptr));
+  EXPECT_EQ(LocalId("Home"), kOne);
+}
+TEST_F(ProfileSync, FailedController) {
+  Put(kOne, "Home");
+  Sync();
+  control->ReportBridgeErrorForTest();
+  Wait(Result::kFailed);
+  EXPECT_FALSE(connection->IsSettled());
+  Restart();
+  Sync();
+  EXPECT_EQ(LocalId("Home"), kOne);
+}
+}  // namespace
+}  // namespace tangent::sync_test
