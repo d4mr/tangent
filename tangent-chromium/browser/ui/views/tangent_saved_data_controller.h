@@ -15,12 +15,34 @@
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h"
 
 class Profile;
+namespace content {
+class WebContents;
+}
 namespace device_reauth {
 class DeviceAuthenticator;
 }
 
 namespace tangent {
 class TangentBrowserView;
+
+// Only exact carrier URLs can own a manager session. The display spelling
+// never grants access to a profile or selects a password store.
+struct SavedDataPage {
+  std::string_view category;
+  std::string_view url;
+  std::string_view alias;
+  std::string_view title;
+  static const SavedDataPage* Find(std::string_view url);
+};
+
+inline constexpr SavedDataPage kSavedDataPages[] = {
+    {"passwords", "about:blank#tangent-passwords", "tangent://passwords",
+     "Saved Passwords"},
+    {"addresses", "about:blank#tangent-addresses", "tangent://addresses",
+     "Saved Addresses"},
+    {"payments", "about:blank#tangent-payments", "tangent://payments",
+     "Payment Methods"},
+};
 
 // Per viewport. The platform adapter only delivers the presentation to Secant.
 class TangentSavedDataController {
@@ -29,15 +51,21 @@ class TangentSavedDataController {
                                             const std::vector<uint8_t>&)>;
   TangentSavedDataController(TangentBrowserView* view, Push push);
   ~TangentSavedDataController();
-  void Open(std::string_view category);
+  void Navigate(std::string_view category);
+  void Sync(content::WebContents* active);
+  void ActivationChanged(bool active);
   void Action(std::string_view request);
-  void ProfileChanged(Profile* profile);
   void Deactivate();
   std::string_view status_for_testing() const { return status_; }
   const std::string& token_for_testing() const { return token_; }
 
  private:
+  friend class SavedDataControllerTestPeer;
+  void Open(content::WebContents* page, const SavedDataPage& route);
+  void Reload();
   void Reset();
+  bool SamePage() const;
+  void DeferUntilActive(base::OnceClosure completion);
   void Publish(std::string_view status);
   bool Current() const;
   void Authenticate();
@@ -56,6 +84,9 @@ class TangentSavedDataController {
   const raw_ptr<TangentBrowserView> view_;
   Push push_;
   base::WeakPtr<Profile> profile_;
+  base::WeakPtr<content::WebContents> page_;
+  base::OnceClosure on_return_;
+  base::OneShotTimer return_timeout_;
   std::string category_;
   std::string token_;
   std::string status_;

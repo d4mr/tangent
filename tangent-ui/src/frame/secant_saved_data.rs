@@ -2,18 +2,18 @@
 //! issue an unlock or resolve an entry. This window receives display metadata
 //! and, briefly, a rendered password. No password enters Secant's text tree.
 use super::secant_about::{
-    Craft, Mark, PANEL_RADIUS, Weight, button_label, card, emblem, ico, mark, push_button, raised,
-    recessed, rule,
+    Craft, Mark, Weight, button_label, card, ico, mark, push_button, raised, recessed, rule,
 };
+use super::secant_settings::{page_craft, page_radii, page_rim};
 use super::secant_sidebar::{Host, RootRequest};
 use secant::prelude::*;
-use secant_kit::{Kit, Material};
 use serde::Deserialize;
 use std::rc::Rc;
 
 pub(crate) const PANEL: &str = "saved-data-page";
-pub(crate) const BACKDROP: &str = "saved-data-backdrop";
-const SEARCH: &str = "saved-data-query";
+pub(super) const DRAG: &str = "saved-data-drag";
+pub(super) const FIELD_PREFIX: &str = "saved-data-field-";
+const SEARCH: &str = "saved-data-field-query";
 const SECTIONS: [(&str, &str, &str); 3] = [
     ("passwords", "Passwords", "key"),
     ("addresses", "Addresses", "map-pin"),
@@ -63,14 +63,6 @@ impl Model {
                 key: "saved_data_action".into(),
                 value: value.clone(),
             })
-        }
-    }
-
-    pub(super) fn dismiss(&self, host: &Rc<Host>) -> impl Fn(&mut Act) + 'static {
-        let close = self.send(host, "close");
-        move |act| {
-            act.blur();
-            close(act);
         }
     }
 }
@@ -129,9 +121,9 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
 fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
     let (symbol, title, hint, action) = match m.status.as_str() {
         "locked" => (
-            "lock-key",
+            "fingerprint",
             "Passwords are locked",
-            "Verify your identity with your fingerprint or device screen lock.",
+            "Use Touch ID or your Mac password to view saved logins.",
             Some(("Unlock Passwords", "unlock")),
         ),
         "denied" => (
@@ -148,8 +140,8 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
         ),
         "checking" => (
             "fingerprint",
-            "Waiting for device unlock",
-            "Continue in the system prompt.",
+            "Waiting for Touch ID",
+            "Follow the prompt on your Mac.",
             None,
         ),
         "saving" => (
@@ -208,17 +200,23 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
         .child(
             raised(
                 row()
-                    .size(48., 48.)
-                    .radius(15.)
+                    .size(64., 64.)
+                    .radius(19.)
                     .squircle()
                     .justify(Justify::Center)
                     .align(Align::Center),
                 c,
             )
-            .child(ico(symbol, 24., Ink::Primary)),
+            .child(ico(symbol, 34., Ink::Accent)),
         )
-        .child(text(title).font_size(17.).weight(600.).ink(Ink::Primary))
-        .child(text(hint).wrap().font_size(12.5).ink(Ink::Quiet));
+        .child(
+            text(title)
+                .font_size(21.)
+                .weight(620.)
+                .letter_spacing(-0.35)
+                .ink(Ink::Primary),
+        )
+        .child(text(hint).wrap().font_size(13.5).ink(Ink::Quiet));
     if let Some((label, command)) = action {
         content = content.child(
             push_button(
@@ -228,7 +226,15 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
                 row()
                     .gap(7.)
                     .align(Align::Center)
-                    .child(ico("fingerprint", 16., Ink::Primary))
+                    .child(ico(
+                        if command == "unlock" {
+                            "lock-key-open"
+                        } else {
+                            "arrow-clockwise"
+                        },
+                        16.,
+                        Ink::Primary,
+                    ))
                     .child(button_label(label)),
             )
             .margin_sides([0., 5., 0., 0.])
@@ -243,61 +249,6 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
         .scroll()
         .justify(Justify::Center)
         .child(content)
-}
-
-fn navigation(cx: &Cx, c: &Craft, m: &Model, host: &Rc<Host>) -> El {
-    let mut rail = column()
-        .width(202.)
-        .fill_height()
-        .padding_xy(14., 24.)
-        .gap(5.)
-        .fill(super::secant_settings::rail_tint(c.dark))
-        .hairline_sides([false, true, false, false], c.rule())
-        .role(Role::TabList)
-        .label("Autofill sections")
-        .child(
-            row()
-                .fill_width()
-                .height(40.)
-                .padding_xy(10., 0.)
-                .gap(10.)
-                .align(Align::Center)
-                .child(emblem(cx, 23.))
-                .child(
-                    text("Autofill")
-                        .font_size(16.)
-                        .weight(650.)
-                        .ink(Ink::Primary),
-                ),
-        )
-        .child(el().height(10.));
-    for (key, title, symbol) in SECTIONS {
-        let active = key == m.category;
-        let ink = if active { Ink::Primary } else { Ink::Quiet };
-        let tab = row()
-            .fill_width()
-            .height(38.)
-            .gap(11.)
-            .padding_xy(11., 0.)
-            .radius(9.)
-            .squircle()
-            .align(Align::Center)
-            .role(Role::Tab)
-            .selected(active)
-            .label(title)
-            .child(ico(symbol, 17., ink))
-            .child(text(title).font_size(13.5).weight(550.).ink(ink));
-        let wash = c.wash;
-        rail = rail.child(if active {
-            raised(tab, c)
-        } else {
-            tab.cursor(Cursor::Pointer)
-                .hover(move |s| s.fill(wash.hover))
-                .animate_look(motion::SNAPPY)
-                .on_press(m.send(host, key))
-        });
-    }
-    rail
 }
 
 fn symbol(m: &Model, item: &Entry) -> &'static str {
@@ -375,7 +326,7 @@ fn address_editor(
                         )
                         .child(
                             field(fields[i])
-                                .key(format!("address-{key}"))
+                                .key(format!("{FIELD_PREFIX}{key}"))
                                 .label(label)
                                 .grow()
                                 .min_width(0.)
@@ -412,7 +363,7 @@ fn address_editor(
                     value.make_ascii_uppercase();
                     if value.len() != 2 || !value.bytes().all(|b| b.is_ascii_uppercase()) {
                         error.set(act, "Enter the two-letter country code.".into());
-                        act.focus_key("address-country");
+                        act.focus_key("saved-data-field-country");
                         return;
                     }
                 }
@@ -602,7 +553,7 @@ fn details(
         );
     if login || m.category == "payments" {
         let hint = if login {
-            "Revealed passwords hide after 15 seconds."
+            "Passwords hide after 15 seconds. The list locks after one minute."
         } else {
             "Only the last digits are shown."
         };
@@ -859,70 +810,121 @@ fn entries(
     body
 }
 
-pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32) -> El {
-    manager(cx, m, host, w, h, false)
+pub(super) fn element(
+    cx: &mut Cx,
+    model: Option<&Model>,
+    host: &Rc<Host>,
+    rect: [f32; 4],
+    bar: bool,
+) -> El {
+    let [x, y, w, h] = rect;
+    let page = if let Some(m) = model {
+        manager(cx, m, host, w, h, !bar)
+    } else {
+        column()
+            .size(w, h)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .child(
+                text("Select this tab in a regular profile to view saved data.")
+                    .wrap()
+                    .ink(Ink::Quiet),
+            )
+    };
+    stack().fill_width().fill_height().child(
+        page.key(PANEL)
+            .left(x)
+            .top(y)
+            .radii(page_radii(bar))
+            .squircle()
+            .clip()
+            .hairline(page_rim(cx.theme().dark))
+            .children((!bar).then(|| {
+                el().key(DRAG)
+                    .left(0.)
+                    .top(0.)
+                    .right(0.)
+                    .height(14.)
+                    .window_drag()
+            })),
+    )
 }
 
-fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, preview: bool) -> El {
-    let c = super::secant_settings::page_craft(cx.theme());
-    let rail = w >= 970.;
-    let gutter = if w < 620. { 16. } else { 28. };
-    let width = (w - 16. - if rail { 202. } else { 0. } - 2. * gutter).clamp(1., 1160.);
+fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: bool) -> El {
+    let c = page_craft(cx.theme());
+    let gutter = if w < 620. { 16. } else { 32. };
+    let width = (w - 2. * gutter).clamp(1., 960.);
     let ready = m.status == "ready";
     let passwords = m.category == "passwords";
-    let (title, edit) = match m.category.as_str() {
-        "passwords" => ("Saved Passwords", "Manage Passwords"),
-        "addresses" => ("Saved Addresses", "Edit Addresses"),
-        _ => ("Payment Methods", "Edit Payment Methods"),
+    let title = text("Autofill")
+        .font_size(if width < 540. { 22. } else { 27. })
+        .weight(660.)
+        .letter_spacing(-0.4)
+        .ink(Ink::Primary);
+    let tabs = segments(&c, m, host, width < 390.);
+    let mut header = if width >= 620. {
+        row()
+            .fill_width()
+            .align(Align::Center)
+            .child(title)
+            .child(el().grow())
+            .child(row().width(430.).child(tabs))
+    } else {
+        column().fill_width().gap(14.).child(title).child(tabs)
     };
-    let mut header = row().fill_width().align(Align::Center).gap(10.).child(
-        text(title)
-            .grow()
-            .min_width(0.)
-            .font_size(if width < 420. { 21. } else { 27. })
-            .weight(660.)
-            .letter_spacing(-0.4)
-            .ink(Ink::Primary)
-            .wrap(),
-    );
-    if !preview {
+    if draggable {
         header = header.window_drag();
     }
-    if ready && passwords {
-        header = header.child(
-            push_button(
-                &c,
-                Weight::Raised,
-                34.,
-                row()
-                    .align(Align::Center)
-                    .gap(6.)
-                    .child(ico("lock-simple", 16., Ink::Primary))
-                    .child(button_label("Lock")),
-            )
-            .label("Lock passwords")
-            .on_press(m.send(host, "lock")),
-        );
-    }
-    header = header.child(
-        push_button(&c, Weight::Quiet, 32., mark(Mark::Close, 14., Ink::Quiet))
-            .label("Close saved data")
-            .on_press(m.dismiss(host)),
-    );
     let mut page = column()
         .width(width)
         .fill_height()
-        .gap(if width < 420. { 12. } else { 20. })
+        .gap(if width < 420. { 14. } else { 24. })
         .child(header);
-    if !rail {
-        page = page.child(segments(&c, m, host, width < 412.));
-    }
     let editor = cx.component(&format!("edit-{}", m.token), |cx| {
         cx.state("address-editor", || None::<usize>)
     });
     let editing = editor
         .get(cx)
         .filter(|_| m.category == "addresses" && ready);
+    if ready && editing.is_none() {
+        let count = m.rows.len();
+        let mut actions = row().fill_width().align(Align::Center).gap(8.).child(
+            text(format!("{count} saved"))
+                .font_size(13.)
+                .ink(Ink::Quiet)
+                .grow(),
+        );
+        if passwords {
+            actions = actions.child(
+                push_button(
+                    &c,
+                    Weight::Quiet,
+                    34.,
+                    row()
+                        .align(Align::Center)
+                        .gap(6.)
+                        .child(ico("lock-simple", 16., Ink::Primary))
+                        .child(button_label("Lock")),
+                )
+                .label("Lock passwords")
+                .on_press(m.send(host, "lock")),
+            );
+        }
+        page = page.child(actions.child(if m.category == "addresses" {
+            push_button(&c, Weight::Raised, 34., button_label("Add Address"))
+                .label("Add Address")
+                .on_press(move |act| editor.set(act, Some(count)))
+        } else {
+            let edit = if passwords {
+                "Manage Passwords"
+            } else {
+                "Edit Payment Methods"
+            };
+            push_button(&c, Weight::Raised, 34., button_label(edit))
+                .label(edit)
+                .on_press(m.send(host, "manage"))
+        }));
+    }
     if let Some(index) = editing {
         page = page.child(cx.component(&format!("{}-editor-{index}", m.token), |cx| {
             address_editor(cx, &c, m, host, editor, index, width)
@@ -932,74 +934,13 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, preview: boo
     } else {
         page = page.child(message(&c, m, host, false));
     }
-    if ready && editing.is_none() {
-        let count = m.rows.len();
-        let manage = if m.category == "addresses" {
-            push_button(&c, Weight::Raised, 34., button_label("Add Address"))
-                .label("Add Address")
-                .on_press(move |act| editor.set(act, Some(count)))
-        } else {
-            push_button(&c, Weight::Raised, 34., button_label(edit))
-                .label(edit)
-                .on_press(m.send(host, "manage"))
-        };
-        let caption = if passwords && width > 540. {
-            "Locks after one minute or when you leave this window.".to_string()
-        } else {
-            format!("{} saved", m.rows.len())
-        };
-        page = page.child(
-            row()
-                .fill_width()
-                .align(Align::Center)
-                .gap(8.)
-                .hairline_sides([true, false, false, false], c.rule())
-                .padding_sides([0., 12., 0., 0.])
-                .child(
-                    text(caption)
-                        .grow()
-                        .min_width(0.)
-                        .font_size(12.5)
-                        .ink(Ink::Quiet)
-                        .wrap(),
-                )
-                .child(manage),
-        );
-    }
-    let mut frame = row()
-        .size((w - 16.).max(1.), (h - 40.).max(1.))
-        .radius(PANEL_RADIUS)
-        .squircle()
-        .clip()
-        .material(cx, Material::Thick)
-        .hairline(super::secant_settings::page_rim(c.dark))
+    column()
+        .size(w, h)
+        .align(Align::Center)
+        .padding_xy(0., if h < 480. { 14. } else { 28. })
         .role(Role::Group)
-        .label("Autofill");
-    if rail {
-        frame = frame.child(navigation(cx, &c, m, host));
-    }
-    frame = frame.child(
-        column()
-            .grow()
-            .min_width(0.)
-            .fill_height()
-            .align(Align::Center)
-            .padding_xy(0., if h < 480. { 12. } else { 22. })
-            .child(page),
-    );
-    if preview {
-        return frame.key(m.token.clone());
-    }
-    stack()
-        .fill_width()
-        .fill_height()
-        .child(
-            el().key(BACKDROP)
-                .inset(0.)
-                .fill(Paint::black(if c.dark { 0.36 } else { 0.18 }))
-                .window_drag(),
-        )
-        .child(frame.key(PANEL).left(8.).top(32.))
+        .label("Autofill")
+        .child(page)
 }
 
 fn sample(category: &str, status: &str) -> Model {
@@ -1051,7 +992,7 @@ pub(super) fn preview(
 ) -> El {
     let model = sample(category, status);
     cx.component(&model.token, |cx| {
-        manager(cx, &model, host, width + 16., height + 40., true)
+        manager(cx, &model, host, width, height, false).key(model.token.clone())
     })
 }
 #[cfg(test)]
@@ -1064,10 +1005,58 @@ mod tests {
         let sink = host.clone();
         let dark = spec.appearance == Appearance::Dark;
         let mut ui = super::super::brand::ui(spec, move |cx| {
-            over_wallpaper(dark, element(cx, &model, &sink, size.0, size.1))
+            let rect = [8., 8., size.0 - 16., size.1 - 16.];
+            let frame = el().inset(0.).fill(secant_kit::chrome::frame_gradient(
+                cx,
+                if dark { 0.82 } else { 0.72 },
+            ));
+            let plate = el()
+                .left(8.)
+                .top(8.)
+                .size(rect[2], rect[3])
+                .radii(page_radii(false))
+                .squircle()
+                .fill(secant_kit::chrome::page_plate(cx));
+            over_wallpaper(
+                dark,
+                stack()
+                    .fill_width()
+                    .fill_height()
+                    .child(frame)
+                    .child(plate)
+                    .child(element(cx, Some(&model), &sink, rect, false)),
+            )
         });
         ui.frame_at(size.0, size.1, 1.);
         (ui, host)
+    }
+
+    #[test]
+    fn saved_data_is_a_page_and_leaves_the_sidebar_alone() {
+        use crate::state::is_secant_native_page_url;
+        for url in [
+            "tangent://passwords",
+            "tangent://addresses",
+            "tangent://payments",
+        ] {
+            assert!(is_secant_native_page_url(url));
+            assert!(!is_secant_native_page_url(&format!("{url}/other")));
+        }
+        let host = host();
+        for bar in [false, true] {
+            let sink = host.clone();
+            let rect = [220., if bar { 52. } else { 8. }, 800., 600.];
+            let model = sample("passwords", "locked");
+            let mut ui = super::super::brand::ui(themes().next().unwrap().1, move |cx| {
+                element(cx, Some(&model), &sink, rect, bar)
+            });
+            ui.frame_at(1040., 680., 1.);
+            assert_eq!(ui.rect_of_key(PANEL), Some(rect));
+            assert_eq!(ui.rect_of_key(DRAG).is_some(), !bar);
+            assert!(ui.find_label("Close saved data").is_none());
+            assert!(ui.rect_of_key("saved-data-backdrop").is_none());
+            assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        }
     }
 
     #[test]
@@ -1103,7 +1092,6 @@ mod tests {
             ("passwords", "ready", "Lock passwords", "lock"),
             ("payments", "ready", "Edit Payment Methods", "manage"),
             ("payments", "ready", "Passwords", "passwords"),
-            ("payments", "ready", "Close saved data", "close"),
         ] {
             let (mut ui, host) = build(
                 themes().next().unwrap().1,
@@ -1234,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes synthetic Secant panel previews"]
+    #[ignore = "writes synthetic Secant page previews"]
     fn saved_data_pngs() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for (name, spec) in themes().take(2) {

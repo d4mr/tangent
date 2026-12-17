@@ -43,6 +43,18 @@
 - (void)signOut;
 @end
 
+namespace tangent {
+// Supply the system result without requesting a real fingerprint in CI.
+class SavedDataControllerTestPeer {
+ public:
+  static base::OnceCallback<void(bool)> Prompt(TangentSavedDataController* c) {
+    c->Publish("checking");
+    return base::BindOnce(&TangentSavedDataController::Unlocked,
+                          c->weak_.GetWeakPtr());
+  }
+};
+}  // namespace tangent
+
 namespace tangent::presentation_test {
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -85,8 +97,14 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SavedDataManagersOpenLockedInTheirOwnWindow) {
   const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  ASSERT_TRUE(AddBoundSpace(space));
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto original =
+      AddTab(host, true, GURL("about:blank#tangent-settings"));
   SelectSpace(space);
+  SelectTab(original);
+  auto* settings = view_->EffectiveActiveWebContents();
+  ASSERT_TRUE(settings);
   auto* controller = view_->SavedDataForTesting();
   ASSERT_TRUE(controller);
   auto open = [&](const std::string& category) {
@@ -96,23 +114,70 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   };
   open("unknown");
   EXPECT_TRUE(controller->status_for_testing().empty());
+  EXPECT_EQ(settings, view_->EffectiveActiveWebContents());
   open("passwords");
-  EXPECT_EQ(controller->status_for_testing(), "locked");
-  auto token = controller->token_for_testing();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return controller->status_for_testing() == "locked"; }));
+  auto* passwords = view_->EffectiveActiveWebContents();
+  ASSERT_NE(passwords, settings);
+  ASSERT_TRUE(passwords);
+  EXPECT_EQ(settings->GetVisibleURL(), GURL("about:blank#tangent-settings"));
+  const auto first = TangentTabId::GetOrCreate(passwords).AsLowercaseString();
+  const auto token = controller->token_for_testing();
   controller->Action("stale/unlock");
   EXPECT_EQ(controller->status_for_testing(), "locked");
-  open("addresses");
-  EXPECT_NE(controller->token_for_testing(), token);
-  controller->Action(token + "/close");
-  EXPECT_FALSE(controller->status_for_testing().empty());
-  open("payments");
-  EXPECT_FALSE(controller->status_for_testing().empty());
-  controller->ProfileChanged(nullptr);
-  EXPECT_TRUE(controller->status_for_testing().empty());
+
+  // A system sheet can take key focus and finish before it restores focus.
+  auto result = SavedDataControllerTestPeer::Prompt(controller);
+  auto* other = BrowserForInterface(CreateBrowser(browser()->GetProfile()));
+  other->GetWindow()->Activate();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !view_->GetWidget()->IsActive(); }));
+  EXPECT_EQ(controller->status_for_testing(), "checking");
+  std::move(result).Run(false);
+  EXPECT_EQ(controller->status_for_testing(), "checking");
+  BrowserForInterface(browser())->GetWindow()->Activate();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return view_->GetWidget()->IsActive(); }));
+  EXPECT_EQ(controller->status_for_testing(), "denied");
+  EXPECT_EQ(controller->token_for_testing(), token);
+
+  auto late = SavedDataControllerTestPeer::Prompt(controller);
   open("passwords");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return controller->status_for_testing() == "locked" &&
+           controller->token_for_testing() != token;
+  }));
+  EXPECT_NE(passwords, view_->EffectiveActiveWebContents());
+  std::move(late).Run(true);
   EXPECT_EQ(controller->status_for_testing(), "locked");
-  controller->Deactivate();
-  EXPECT_TRUE(controller->status_for_testing().empty());
+  controller->Action(token + "/addresses");
+  EXPECT_EQ(controller->status_for_testing(), "locked");
+
+  SelectTab(first);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->EffectiveActiveWebContents() == passwords &&
+           controller->status_for_testing() == "locked";
+  }));
+  controller->Action(controller->token_for_testing() + "/addresses");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return passwords->GetLastCommittedURL() ==
+               GURL("about:blank#tangent-addresses") &&
+           !controller->status_for_testing().empty() &&
+           controller->status_for_testing() != "locked";
+  }));
+  EXPECT_EQ(passwords, view_->EffectiveActiveWebContents());
+  open("payments");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* page = view_->EffectiveActiveWebContents();
+    return page &&
+           page->GetLastCommittedURL() ==
+               GURL("about:blank#tangent-payments") &&
+           !controller->status_for_testing().empty();
+  }));
+  SelectTab(original);
+  ASSERT_TRUE(base::test::RunUntil([&] { return controller->status_for_testing().empty(); }));
+  EXPECT_EQ(settings, view_->EffectiveActiveWebContents());
 }
 
 namespace {
@@ -941,8 +1006,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return stored() != nullptr; }));
   auto* controller = view_->SavedDataForTesting();
   ASSERT_TRUE(controller);
-  controller->Open("addresses");
-  ASSERT_EQ(controller->status_for_testing(), "ready");
+  controller->Navigate("addresses");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return controller->status_for_testing() == "ready";
+  }));
   constexpr char kEdit[] =
       R"(/save-address/{"index":0,"contact":{"name":"Sample Person","street":"123 Test Street","line2":"","city":"","state":"","country":"US","postal":"10003","email":"","company":"","phone":""}})";
   controller->Action(controller->token_for_testing() + kEdit);

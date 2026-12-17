@@ -986,8 +986,8 @@ void TangentBrowserView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
 void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
                                                    bool active) {
   BrowserView::OnWidgetActivationChanged(widget, active);
-  if (!active && saved_data_controller_)
-    saved_data_controller_->Deactivate();
+  if (widget == GetWidget() && saved_data_controller_)
+    saved_data_controller_->ActivationChanged(active);
   if (!viewport_id_.empty() && !headless_home_browser_) {
     if (active) {
       TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);

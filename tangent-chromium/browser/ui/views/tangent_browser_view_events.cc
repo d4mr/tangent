@@ -1944,7 +1944,7 @@ void TangentBrowserView::OnEventBrowserSettingAction(
     if (!value || !saved_data_controller_)
       return;
     if (*key == "saved_data")
-      saved_data_controller_->Open(*value);
+      saved_data_controller_->Navigate(*value);
     else
       saved_data_controller_->Action(*value);
     return;

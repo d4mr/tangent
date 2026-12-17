@@ -19,6 +19,7 @@
 #include "tangent/browser/tabs/fullscreen_routing.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/ui/views/tangent_frame_monitor.h"
@@ -48,7 +49,8 @@ bool IsTangentSettingsContents(content::WebContents* contents) {
     return false;
   }
   const GURL& url = contents->GetVisibleURL();
-  if (url.spec() == "about:blank#tangent-settings" ||
+  if (SavedDataPage::Find(url.spec()) ||
+      url.spec() == "about:blank#tangent-settings" ||
       url.spec() == "about:blank#tangent-extensions" ||
       url.spec() == "about:blank#tangent-surfaces" ||
       url.spec() == "about:blank#tangent-dev") {

@@ -120,7 +120,7 @@ pub(crate) struct OverlayPaint {
     /// True while a live WebKit tab is shown (no captured page texture can
     /// back glass panels, so they render the frosted acrylic fallback).
     pub webkit_active: bool,
-    pub saved_data: Option<Rc<super::secant_saved_data::Model>>,
+    pub saved_data: Option<([f32; 4], bool, Option<Rc<super::secant_saved_data::Model>>)>,
     /// The floating About Tangent popup, while open.
     pub about: Option<super::secant_about::AboutModel>,
     /// The full-window Tangent Settings modal, while open.
@@ -200,7 +200,7 @@ impl OverlayPaint {
     fn allows_sidebar_hover(&self) -> bool {
         self.sidebar.is_some() && self.can_clear_tab_selection()
             && self.onboarding.is_none() && self.overview.is_none() && self.rebind.is_none()
-            && self.extension_popup.is_none() && self.about.is_none() && self.saved_data.is_none() && !self.sidebar_resizing
+            && self.extension_popup.is_none() && self.about.is_none() && !self.sidebar_resizing
             && !self.sidebar_extras.sheet.as_ref().is_some_and(|sheet| sheet.swiping)
     }
 
@@ -242,6 +242,8 @@ impl OverlayPaint {
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state));
         let overview = if state.fullscreen { None } else { facts.overview.clone() };
         let hide_native_pages = state.fullscreen || overview.is_some() || state.space_draft_layout_active() || facts.onboarding.is_some();
+        let saved_data = (!hide_native_pages).then(|| state.tangent_saved_data_pane()).flatten()
+            .map(|(rect, bar)| (rect, bar, state.saved_data.clone()));
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
         let extensions_pane = (!hide_native_pages).then(|| state.tangent_extensions_pane()).flatten();
         let dev_pane = (!hide_native_pages).then(|| state.tangent_dev_pane()).flatten();
@@ -249,7 +251,8 @@ impl OverlayPaint {
             .then(|| state.tangent_surfaces_pane())
             .flatten()
             .map(|(rect, has_top_bar)| (rect, has_top_bar, super::secant_catalog::CatalogFacts::capture(theme)));
-        let hide_top_bar_for_native = settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
+        let hide_top_bar_for_native = saved_data.as_ref().is_some_and(|(_, bar, _)| !bar)
+            || settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || extensions_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || dev_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || surfaces_gallery.as_ref().is_some_and(|(_, has_top_bar, _)| !has_top_bar);
@@ -347,7 +350,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data: state.saved_data.clone(), settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -578,6 +581,9 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // occupy the page island at page z-order: beside the live sidebar and
         // UNDER the sidebar resize handle, Peek, Spaces Overview, page-drop
         // targets, prompt cards, and every floating chrome overlay.
+        if let Some((rect, bar, model)) = &overlay.saved_data {
+            root = root.child(super::secant_saved_data::element(cx, model.as_deref(), host, *rect, *bar));
+        }
         if let Some(settings) = &overlay.settings {
             let facts = (Through(host.clone()), settings.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(SETTINGS_VIEW, facts, |cx, (host, settings, width, height)| {
@@ -679,10 +685,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(about), Some(host)) = (&overlay.about, &host) {
         root = root.child(super::secant_about::element(cx, about, host));
     }
-    if let (Some(saved), Some(host)) = (&overlay.saved_data, &host) {
-        root = root.child(super::secant_saved_data::element(cx, saved, host, overlay.width, overlay.height));
-        root = root.shortcut_through("escape", saved.dismiss(host));
-    } else if let (Some(_), Some(host)) = (&overlay.about, &host) {
+    if let (Some(_), Some(host)) = (&overlay.about, &host) {
         let host = host.clone();
         root = root.shortcut_through("escape", move |_| host.request(secant_sidebar::RootRequest::CloseAbout));
     } else if let (Some(draft), Some(host)) = (&overlay.draft, &host)
@@ -977,6 +980,7 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     // skips the URL bar, its top drag strip becomes the window's top drag band.
     let native_page_drag = ui
         .rect_of_key("settings-drag")
+        .or_else(|| ui.rect_of_key(super::secant_saved_data::DRAG))
         .or_else(|| ui.rect_of_key(super::secant_extensions::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_dev::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
@@ -1077,7 +1081,6 @@ impl OverlayRoot {
                 super::secant_back_history::PANEL,
                 super::secant_history::PANEL,
                 super::secant_translation::PANEL,
-                super::secant_saved_data::BACKDROP,
                 super::secant_saved_data::PANEL,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
@@ -1101,11 +1104,7 @@ impl OverlayRoot {
     /// The frontmost glass shown, and its radius: the command bar over the
     /// bar's notice.
     fn frontmost_glass(&self) -> Option<([f32; 4], f32)> {
-        self.ui
-            .rect_of_key(super::secant_saved_data::PANEL)
-            .map(|rect| (rect, super::secant_about::PANEL_RADIUS))
-            .or_else(|| self.ui.rect_of_key(super::secant_feedback::PANEL).map(|rect| (rect, super::secant_feedback::PANEL_RADIUS)))
-            .or_else(|| self.ui.rect_of_key(super::secant_about::PANEL).map(|rect| (rect, super::secant_about::PANEL_RADIUS)))
+        self.ui.rect_of_key(super::secant_about::PANEL).map(|rect| (rect, super::secant_about::PANEL_RADIUS))
             .or_else(|| self.ui.rect_of_key(PALETTE_PANEL).map(|rect| (rect, PALETTE_RADIUS)))
             .or_else(|| self.ui.rect_of_key(super::secant_extension_popup::PANEL).map(|rect| (rect, self.popup_panel_radius)))
             .or_else(|| self.ui.rect_of_key(secant_kit::chrome::SITE_MENU_GLASS).map(|rect| (rect, secant_kit::chrome::POINTED_PANEL_RADIUS)))
@@ -1325,10 +1324,10 @@ impl OverlayRoot {
             .map(|[x, _, w, _]| x + w / 2.0);
         // A card's field (or the About sheet)
         // holds the keyboard so Chromium yields focus from the page while open.
-        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some()
-            || self.ui.rect_of_key(super::secant_saved_data::PANEL).is_some();
+        let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
         let on_field = self.ui.focused_key().is_some_and(|key| {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
+                || key.starts_with(super::secant_saved_data::FIELD_PREFIX)
                 || key == super::secant_extensions::SEARCH_FIELD
                 || key.starts_with(super::secant_settings::PROFILE_FIELD_PREFIX)
         }) || modal_open;

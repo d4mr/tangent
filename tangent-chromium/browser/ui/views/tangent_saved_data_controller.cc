@@ -26,6 +26,7 @@
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/device_reauth/device_authenticator.h"
+#include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -70,10 +71,6 @@ base::DictValue ContactFields(const autofill::AutofillProfile& entry) {
   return fields;
 }
 
-bool Category(std::string_view value) {
-  return value == "passwords" || value == "addresses" || value == "payments";
-}
-
 base::DictValue Presentation(const std::string& category,
                              const std::string& token,
                              const std::string& status,
@@ -86,6 +83,14 @@ base::DictValue Presentation(const std::string& category,
 }
 }  // namespace
 
+const SavedDataPage* SavedDataPage::Find(std::string_view url) {
+  for (const auto& page : kSavedDataPages) {
+    if (page.url == url)
+      return &page;
+  }
+  return nullptr;
+}
+
 TangentSavedDataController::TangentSavedDataController(TangentBrowserView* view,
                                                        Push push)
     : view_(view), push_(std::move(push)) {}
@@ -96,6 +101,9 @@ TangentSavedDataController::~TangentSavedDataController() {
 
 void TangentSavedDataController::Reset() {
   weak_.InvalidateWeakPtrs();
+  on_return_.Reset();
+  return_timeout_.Stop();
+  page_.reset();
   lock_.Stop();
   hide_.Stop();
   if (auth_)
@@ -118,23 +126,54 @@ void TangentSavedDataController::Publish(std::string_view status) {
             {});
 }
 
-bool TangentSavedDataController::Current() const {
-  return profile_ && profile_.get() == view_->DisplayedProfile() &&
-         view_->GetWidget() && view_->GetWidget()->IsActive();
+void TangentSavedDataController::Navigate(std::string_view category) {
+  Profile* profile = view_->DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
+    return;
+  for (const auto& route : kSavedDataPages) {
+    if (route.category == category)
+      return view_->OpenGpuiUrl("new_tab", GURL(route.url));
+  }
 }
 
-void TangentSavedDataController::Open(std::string_view category) {
-  if (!Category(category))
+bool TangentSavedDataController::SamePage() const {
+  if (!page_ || page_->IsBeingDestroyed() || !profile_ ||
+      page_.get() != view_->EffectivePageWebContents() ||
+      profile_.get() != view_->DisplayedProfile() ||
+      page_->GetBrowserContext() != profile_.get() ||
+      page_->GetVisibleURL() != page_->GetLastCommittedURL())
+    return false;
+  const auto* route = SavedDataPage::Find(page_->GetLastCommittedURL().spec());
+  return route && route->category == category_;
+}
+
+bool TangentSavedDataController::Current() const {
+  return SamePage() && view_->GetWidget() && view_->GetWidget()->IsActive();
+}
+
+// Only a verified, committed tab can start a session. A second tab in the
+// same profile at the same URL has a different WebContents and starts fresh.
+void TangentSavedDataController::Sync(content::WebContents* active) {
+  const auto* route =
+      active ? SavedDataPage::Find(active->GetVisibleURL().spec()) : nullptr;
+  if (!route || active->GetVisibleURL() != active->GetLastCommittedURL() ||
+      active != view_->EffectivePageWebContents())
+    return Deactivate();
+  if (active == page_.get() && SamePage())
     return;
+  Open(active, *route);
+}
+
+void TangentSavedDataController::Open(content::WebContents* page,
+                                      const SavedDataPage& route) {
   Profile* profile = view_->DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord()) {
-    Deactivate();
-    return;
-  }
-  std::string next(category);
+  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
+      page->GetBrowserContext() != profile)
+    return Deactivate();
   Reset();
+  page_ = page->GetWeakPtr();
   profile_ = profile->GetWeakPtr();
-  category_ = std::move(next);
+  category_ = route.category;
   token_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
   if (category_ == "passwords")
     Publish("locked");
@@ -142,9 +181,38 @@ void TangentSavedDataController::Open(std::string_view category) {
     LoadAutofill();
 }
 
-void TangentSavedDataController::ProfileChanged(Profile* profile) {
-  if (!token_.empty() && (!profile_ || profile_.get() != profile))
-    Deactivate();
+void TangentSavedDataController::Reload() {
+  if (!SamePage())
+    return Deactivate();
+  Open(page_.get(), *SavedDataPage::Find(page_->GetLastCommittedURL().spec()));
+}
+
+void TangentSavedDataController::ActivationChanged(bool active) {
+  if (token_.empty())
+    return;
+  if (!SamePage())
+    return Deactivate();
+  if (active && on_return_ && Current()) {
+    return_timeout_.Stop();
+    std::move(on_return_).Run();
+    return;
+  }
+  // The system prompt takes focus from the window that requested it.
+  // Checking displays no entries. Keep the request, never an exposed list.
+  if (!active && category_ == "passwords" &&
+      (status_ == "ready" || status_ == "loading"))
+    Lock();
+}
+
+// macOS can deliver the result before the requesting widget becomes key.
+// Never publish credentials in the background or keep a late result around.
+void TangentSavedDataController::DeferUntilActive(
+    base::OnceClosure completion) {
+  if (!SamePage())
+    return Deactivate();
+  on_return_ = std::move(completion);
+  return_timeout_.Start(FROM_HERE, base::Seconds(2), this,
+                        &TangentSavedDataController::Lock);
 }
 
 void TangentSavedDataController::Deactivate() {
@@ -158,13 +226,15 @@ void TangentSavedDataController::Action(std::string_view request) {
   if (token_.empty() || !request.starts_with(token_ + "/"))
     return;
   request.remove_prefix(token_.size() + 1);
-  if (request == "close" || !Current()) {
-    Deactivate();
-  } else if (Category(request)) {
-    Open(request);
-  } else if (request == "retry" &&
-             (status_ == "unavailable" || status_ == "conflict")) {
-    Open(category_);
+  if (!Current())
+    return;
+  for (const auto& route : kSavedDataPages) {
+    if (request == route.category)
+      return view_->OpenGpuiUrl("current_tab", GURL(route.url));
+  }
+  if (request == "retry" &&
+      (status_ == "unavailable" || status_ == "conflict")) {
+    Reload();
   } else if (request == "lock" && category_ == "passwords") {
     Lock();
   } else if (request == "unlock" && category_ == "passwords" &&
@@ -178,10 +248,7 @@ void TangentSavedDataController::Action(std::string_view request) {
           category_ == "passwords"   ? "chrome://password-manager/passwords"
           : category_ == "addresses" ? "chrome://settings/contactInfo"
                                      : "chrome://settings/payments");
-      auto profile = profile_;
-      Deactivate();
-      if (profile && profile.get() == view_->DisplayedProfile())
-        view_->OpenGpuiUrl("new_tab", page);
+      view_->OpenGpuiUrl("new_tab", page);
     } else if (category_ == "passwords" && request == "hide") {
       Hide();
     } else if (category_ == "passwords" && request.starts_with("show/")) {
@@ -213,8 +280,10 @@ void TangentSavedDataController::Authenticate() {
 }
 
 void TangentSavedDataController::Unlocked(bool ok) {
-  if (!Current())
-    return Deactivate();
+  if (!Current()) {
+    return DeferUntilActive(base::BindOnce(
+        &TangentSavedDataController::Unlocked, weak_.GetWeakPtr(), ok));
+  }
   if (!ok)
     return Publish("denied");
   logins_ = extensions::PasswordsPrivateDelegateFactory::GetForBrowserContext(
@@ -231,7 +300,7 @@ void TangentSavedDataController::Unlocked(bool ok) {
 void TangentSavedDataController::Logins(
     const extensions::PasswordsPrivateDelegate::UiEntries& entries) {
   if (!Current())
-    return Deactivate();
+    return Lock();
   for (const auto& entry : entries) {
     if (entry.is_passkey || entry.federation_text ||
         entry.affiliated_domains.empty())
@@ -259,8 +328,11 @@ void TangentSavedDataController::Show(size_t index) {
 
 void TangentSavedDataController::Revealed(size_t index,
                                           std::optional<std::u16string> value) {
-  if (!Current())
-    return Deactivate();
+  if (!Current()) {
+    return DeferUntilActive(
+        base::BindOnce(&TangentSavedDataController::Revealed,
+                       weak_.GetWeakPtr(), index, std::move(value)));
+  }
   if (!value || !lock_.IsRunning() || index >= ids_.size())
     return Lock();
   // Render here so the value never becomes UI text, a search term, an
@@ -291,7 +363,7 @@ void TangentSavedDataController::Hide() {
 }
 
 void TangentSavedDataController::Lock() {
-  Open("passwords");
+  Reload();
 }
 
 void TangentSavedDataController::SaveAddress(std::string_view payload) {
@@ -362,7 +434,7 @@ void TangentSavedDataController::SaveAddress(std::string_view payload) {
   // allowed. Only the owner's readback confirms an edit.
   next.FinalizeAfterImport();
   if (current && *current == next)
-    return Open("addresses");
+    return Reload();
   Publish("saving");
   if (adding)
     book.AddProfile(next);
@@ -375,7 +447,7 @@ void TangentSavedDataController::SaveAddress(std::string_view payload) {
 void TangentSavedDataController::CheckAddressSaved(std::string guid,
                                                    base::DictValue expected,
                                                    base::TimeTicks deadline) {
-  if (!Current())
+  if (!SamePage())
     return Deactivate();
   auto* data = autofill::PersonalDataManagerFactory::GetForBrowserContext(
       profile_.get());
@@ -385,7 +457,7 @@ void TangentSavedDataController::CheckAddressSaved(std::string guid,
   if (!book.IsAwaitingPendingAddressChanges()) {
     const auto* saved = book.GetProfileByGUID(guid);
     if (saved && ContactFields(*saved) == expected)
-      return Open("addresses");
+      return Reload();
     return Publish("conflict");
   }
   if (base::TimeTicks::Now() >= deadline)

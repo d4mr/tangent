@@ -3,6 +3,7 @@
 
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -451,6 +452,8 @@ SavedProjectionSources& GlobalSavedProjectionSources() {
 // WebUI security checks; translate only at Tangent's chrome boundary instead.
 std::string TangentDisplayUrl(const GURL& url) {
   const std::string spec = url.spec();
+  if (const auto* page = SavedDataPage::Find(spec))
+    return std::string(page->alias);
   if (spec == "about:blank#tangent-settings") {
     return "tangent://settings";
   }
@@ -484,6 +487,12 @@ uint8_t VisibleSecurityLevel(content::WebContents* contents) {
 }
 
 GURL TangentNavigationUrl(const std::string& input) {
+  for (const auto& page : kSavedDataPages) {
+    if (base::EqualsCaseInsensitiveASCII(input, page.url) ||
+        base::EqualsCaseInsensitiveASCII(input, page.alias) ||
+        base::EqualsCaseInsensitiveASCII(input, std::string(page.alias) + "/"))
+      return GURL(page.url);
+  }
   if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-settings")) {
     return GURL("about:blank#tangent-settings");
   }

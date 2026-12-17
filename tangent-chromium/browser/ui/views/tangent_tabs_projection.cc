@@ -8,6 +8,7 @@
 #include "tangent/browser/surfaces/tangent_tab_capture.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
 
 namespace tangent {
@@ -117,14 +118,17 @@ void TangentTabsProjection::SyncTabs() {
     if (tab.url == "about:blank") {
       tab.url.clear();
     }
-    const bool secant_native_page =
+    const auto* saved_page = SavedDataPage::Find(contents->GetVisibleURL().spec());
+    const bool secant_native_page = saved_page ||
         tab.url == "tangent://settings" || tab.url == "tangent://settings/" ||
         tab.url == "tangent://extensions" ||
         tab.url == "tangent://extensions/" ||
         tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/" ||
         tab.url == "tangent://dev" || tab.url == "tangent://dev/";
     if (custom_title.empty()) {
-      if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
+      if (saved_page) {
+        tab.title = saved_page->title;
+      } else if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
         tab.title = "Settings";
       } else if (tab.url == "tangent://extensions" ||
                  tab.url == "tangent://extensions/") {
@@ -283,6 +287,8 @@ void TangentTabsProjection::SyncTabs() {
   if (active && active->IsBeingDestroyed()) {
     active = nullptr;
   }
+  if (view_->saved_data_controller_)
+    view_->saved_data_controller_->Sync(active);
   if (view_->window_page_security_observer_) {
     view_->window_page_security_observer_->Watch(active);
   }
