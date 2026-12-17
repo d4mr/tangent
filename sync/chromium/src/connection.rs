@@ -364,8 +364,7 @@ mod tests {
         fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { panic!("offline") }
     }
 
-    #[test]
-    fn forget_only_retires_the_deleted_profiles_stores() {
+    fn joined_profiles() -> (Engine, Bridge, String, String) {
         let session = Session { account: tangent_sync::wire::Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
         let choice = Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() };
         let mut engine = Engine::open(rusqlite::Connection::open_in_memory().unwrap(), session, choice).unwrap();
@@ -383,6 +382,39 @@ mod tests {
             bridge.updates(&mut engine, profile, kind).unwrap();
             assert!(bridge.joined(&engine, profile, kind.part()).unwrap());
         }
+        (engine, bridge, home, work)
+    }
+
+    #[test]
+    fn profile_updates_retire_only_local_stores_even_when_the_list_is_older() {
+        extern "C" fn ignore(_: *mut c_void, _: Reply, _: i64, _: *const Bytes, _: usize) {}
+        extern "C" fn release(_: *mut c_void) {}
+        let (engine, bridge, home, work) = joined_profiles();
+        let live = Live::paused(engine, Arc::new(Offline), Pace::default());
+        let mut worker = Worker {
+            port: live.port(), profile: String::new(), kind: Type::Profiles, bridge: Some(bridge),
+            sink: Sink { context: std::ptr::null_mut(), send: ignore, release },
+            owed: false, awaiting_profile: false, failures: 0,
+        };
+        let (send, answer) = std::sync::mpsc::channel();
+        live.with(When::AtOnce, move |engine| {
+            let profiles = engine.list_with_deletions("profile", "").unwrap();
+            let joined = |engine: &Engine, id: &str| engine.db().query_row(
+                "SELECT count(*) FROM app_joined WHERE profile = ?", [id], |r| r.get::<_, i64>(0)).unwrap();
+            let mut counts = Vec::new();
+            for ids in [vec![], vec![home.clone(), work.clone()], vec![home.clone()], vec![home.clone()]] {
+                worker.run(engine, Request::Updates(ids.into_iter().map(String::into_bytes).collect())).unwrap();
+                counts.push((joined(engine, &home), joined(engine, &work)));
+            }
+            send.send((counts, engine.list_with_deletions("profile", "").unwrap() == profiles, engine.waiting().unwrap())).unwrap();
+        });
+        assert_eq!(answer.recv_timeout(Duration::from_secs(5)).unwrap(), (vec![(1,1), (1,1), (1,0), (1,0)], true, 0));
+        live.stop(Duration::ZERO);
+    }
+
+    #[test]
+    fn forget_only_retires_the_deleted_profiles_stores() {
+        let (mut engine, mut bridge, home, work) = joined_profiles();
         engine.delete(Key::new("profile", "", &work), START + 1).unwrap();
         engine.arrive_again("profile", "").unwrap();
         assert!(bridge.updates(&mut engine, "", Type::Profiles).unwrap().entities.iter().any(|e| e.deleted));
