@@ -225,6 +225,8 @@ class CookieRecorder::Listener final
     kFailed
   };
   void Fail(std::string why) {
+    // An asynchronous journal failure can arrive during any pipe operation.
+    pipe_.InvalidateWeakPtrs();
     phase_ = Phase::kFailed;
     Dict status;
     status.Set("error", std::move(why));
