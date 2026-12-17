@@ -625,7 +625,7 @@ impl Engine {
 
     /// Changes whenever there's something new to send.
     pub(crate) fn waiting_mark(&self) -> Result<(i64, Option<i64>), Error> {
-        let new: i64 = self.db.query_row("SELECT count(*) FROM items WHERE time <= 0", [], |r| r.get(0))?;
+        let new: i64 = self.db.query_row("SELECT count(*) FROM items INDEXED BY is_new WHERE time <= 0", [], |r| r.get(0))?;
         Ok(self.db.query_row("SELECT count(*), max(time) FROM items WHERE waiting", [], |r| Ok((new + r.get::<_, i64>(0)?, r.get(1)?)))?)
     }
 
