@@ -16,6 +16,7 @@
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/sync/history_sync_bridge.h"
 #include "components/sync/model/client_tag_based_data_type_processor.h"
+#include "components/sync/model/data_type_controller_delegate.h"
 #include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/mutable_data_batch.h"
 #include "components/sync/model/sync_metadata_store_change_list.h"
@@ -28,10 +29,16 @@ namespace history {
 namespace {
 
 constexpr std::string_view kPrefix = "visits-deleted\n";
+constexpr char kMembership[] = "tangent_history_membership";
 constexpr char kState[] = "tangent_history_deletions_state";
 
 syncer::ModelError DatabaseError() {
   return {FROM_HERE, syncer::ModelError::Type::kHistoryDatabaseError};
+}
+
+bool ValidName(std::string_view name) {
+  return name.starts_with(kPrefix) &&
+         base::Uuid::ParseLowercase(name.substr(kPrefix.size())).is_valid();
 }
 
 std::unique_ptr<syncer::EntityData> Directive(const std::string& name,
@@ -46,13 +53,10 @@ std::unique_ptr<syncer::EntityData> Directive(const std::string& name,
   return data;
 }
 
-struct Scope {
-  std::set<GURL> urls;
-  base::Time begin;
-  base::Time end;
-};
+}  // namespace
 
-std::optional<Scope> Parse(const syncer::EntityData& entity) {
+std::optional<HistoryRecorder::Scope> HistoryRecorder::Parse(
+    const syncer::EntityData& entity) {
   auto value = base::JSONReader::ReadDict(entity.specifics.preference().value(),
                                           base::JSON_PARSE_RFC);
   if (!value) {
@@ -81,12 +85,33 @@ std::optional<Scope> Parse(const syncer::EntityData& entity) {
     if (scope.urls.empty() || entity.modification_time.is_null()) {
       return std::nullopt;
     }
-    scope.end = entity.modification_time + base::Milliseconds(1);
+    scope.end = base::Time::FromMillisecondsSinceUnixEpoch(
+        entity.modification_time.InMillisecondsSinceUnixEpoch() + 1);
   }
   return scope;
 }
 
-}  // namespace
+bool HistoryRecorder::WasDeleted(const sync_pb::HistorySpecifics& visit) const {
+  if (pending_.empty()) {
+    return false;
+  }
+  // Rust uses the last URL of the chain and inclusive milliseconds. It
+  // filters later deliveries. Only a batch sent before confirmation can
+  // still arrive here, ahead of the ack on the same history sequence.
+  const auto at = base::Time::FromDeltaSinceWindowsEpoch(
+      base::Microseconds(visit.visit_time_windows_epoch_micros()));
+  const GURL page(
+      visit.redirect_entries(visit.redirect_entries_size() - 1).url());
+  return std::ranges::any_of(pending_, [&](const auto& entry) {
+    const auto& scope = entry.second;
+    return scope.begin <= at && at < scope.end &&
+           (scope.urls.empty() || scope.urls.contains(page));
+  });
+}
+
+HistoryRecorder* HistoryRecorder::From(HistoryBackend& backend) {
+  return backend.history_recorder_.get();
+}
 
 HistoryRecorder::HistoryRecorder(HistoryBackend& backend)
     : DataTypeSyncBridge(
@@ -94,17 +119,53 @@ HistoryRecorder::HistoryRecorder(HistoryBackend& backend)
               syncer::PREFERENCES,
               base::DoNothing())),
       backend_(backend) {
-  CHECK(!backend.record_deletion_);
+  backend.SetSyncTransportState(syncer::SyncService::TransportState::ACTIVE);
   if (!backend.db_ || !Load()) {
     Fail();
     return;
   }
-  backend.record_deletion_ =
-      base::BindRepeating(&HistoryRecorder::Record, base::Unretained(this));
+  backend.history_sync_bridge_->was_deleted_ =
+      base::BindRepeating(&HistoryRecorder::WasDeleted, base::Unretained(this));
 }
 
 HistoryRecorder::~HistoryRecorder() {
-  backend_->record_deletion_.Reset();
+  backend_->history_sync_bridge_->was_deleted_.Reset();
+}
+
+bool HistoryRecorder::Prepare(const std::string& membership) {
+  if (membership.empty() || !backend_->db_ || change_processor()->GetError()) {
+    return false;
+  }
+  auto& meta = backend_->db_->meta_table_;
+  {
+    sql::Statement row(
+        db().GetUniqueStatement("SELECT value FROM meta WHERE key=?"));
+    row.BindString(0, kMembership);
+    if (row.Step() && row.ColumnString(0) == membership) {
+      return true;
+    }
+    if (!row.Succeeded()) {
+      return false;
+    }
+  }
+  // This runs behind any old controller's stop, before the next start.
+  // Key replacement and an expired session retain the membership.
+  sql::Transaction transaction(&db());
+  if (!transaction.Begin()) {
+    return false;
+  }
+  change_processor()->GetControllerDelegate()->ClearMetadataIfStopped();
+  if (change_processor()->GetError() ||
+      change_processor()->IsTrackingMetadata() ||
+      !db().Execute("DELETE FROM tangent_history_deletions") ||
+      !meta.DeleteKey(kState) || !meta.SetValue(kMembership, membership) ||
+      !transaction.Commit()) {
+    return false;
+  }
+  joined_ = false;
+  pending_.clear();
+  backend_->Commit();
+  return true;
 }
 
 sql::Database& HistoryRecorder::db() const {
@@ -138,9 +199,11 @@ bool HistoryRecorder::Load() {
   while (rows.Step()) {
     auto data = Directive(rows.ColumnString(0), rows.ColumnString(1),
                           rows.ColumnTime(2));
-    if (!IsEntityDataValid(*data)) {
+    auto scope = Parse(*data);
+    if (!scope || !ValidName(data->name)) {
       return false;
     }
+    pending_.emplace(data->name, std::move(*scope));
     // A deletion recorded after a processor failure has no sequence yet.
     // Reoffer the pending rows with their original IDs in a fresh merge.
     if (rows.ColumnInt(4)) {
@@ -163,8 +226,7 @@ bool HistoryRecorder::Load() {
   return true;
 }
 
-void HistoryRecorder::List(int64_t before,
-                           tangent::SyncConnection::Page reply) {
+void HistoryRecorder::List(int64_t before, Page reply) {
   if (!backend_->db_ || !backend_->history_sync_bridge_ ||
       !backend_->history_sync_bridge_->change_processor()
            ->IsTrackingMetadata()) {
@@ -176,7 +238,7 @@ void HistoryRecorder::List(int64_t before,
       "SELECT id,visit_time FROM visits WHERE id<? ORDER BY id DESC LIMIT 64"));
   ids.BindInt64(0, before);
   const base::Time since = base::Time::Now() - base::Days(90);
-  tangent::SyncChannel::Batch page;
+  std::vector<std::string> page;
   int64_t next = 0;
   while (ids.Step()) {
     next = ids.ColumnInt64(0);
@@ -241,12 +303,9 @@ void HistoryRecorder::Record(const std::set<GURL>& urls,
     if (!save(GURL())) {
       return Fail();
     }
-    if (range.IsAllTime()) {
-      backend_->history_sync_bridge_->cleared_through_ = now;
-    }
   } else {
     for (const auto& url : urls) {
-      if (!url.is_valid() || !save(url)) {
+      if (url.is_valid() && !save(url)) {
         return Fail();
       }
     }
@@ -268,13 +327,19 @@ bool HistoryRecorder::Store(std::string value, base::Time cutoff) {
   if (!insert.Run()) {
     return false;
   }
+  auto data = Directive(name, value, cutoff);
+  auto scope = Parse(*data);
+  if (!scope) {
+    return false;
+  }
+  pending_.emplace(name, std::move(*scope));
   if (change_processor()->IsTrackingMetadata() &&
       !change_processor()->GetError()) {
     syncer::SyncMetadataStoreChangeList changes(
         this, syncer::PREFERENCES,
         base::BindRepeating(&syncer::DataTypeLocalChangeProcessor::ReportError,
                             change_processor()->GetWeakPtr()));
-    change_processor()->Put(name, Directive(name, value, cutoff), &changes);
+    change_processor()->Put(name, std::move(data), &changes);
     return !change_processor()->GetError();
   }
   return true;
@@ -399,10 +464,7 @@ std::string HistoryRecorder::GetClientTag(
 }
 
 bool HistoryRecorder::IsEntityDataValid(const syncer::EntityData& data) const {
-  const auto name = GetStorageKey(data);
-  return name.starts_with(kPrefix) &&
-         base::Uuid::ParseLowercase(name.substr(kPrefix.size())).is_valid() &&
-         Parse(data).has_value();
+  return ValidName(GetStorageKey(data)) && Parse(data).has_value();
 }
 
 sync_pb::EntitySpecifics
@@ -421,7 +483,11 @@ bool HistoryRecorder::UpdateEntityMetadata(
     sql::Statement remove(db().GetUniqueStatement(
         "DELETE FROM tangent_history_deletions WHERE name=?"));
     remove.BindString(0, key);
-    return remove.Run();
+    if (!remove.Run()) {
+      return false;
+    }
+    pending_.erase(key);
+    return true;
   }
   sql::Statement save(db().GetUniqueStatement(
       "UPDATE tangent_history_deletions SET metadata=? WHERE name=?"));

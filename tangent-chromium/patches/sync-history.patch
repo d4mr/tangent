@@ -1,61 +1,123 @@
+diff --git a/components/history/core/browser/BUILD.gn b/components/history/core/browser/BUILD.gn
+--- a/components/history/core/browser/BUILD.gn
++++ b/components/history/core/browser/BUILD.gn
+@@ -32,6 +32,8 @@
+     "download_types.h",
+     "expire_history_backend.cc",
+     "expire_history_backend.h",
++    "//tangent/browser/sync/history_recorder.cc",
++    "//tangent/browser/sync/history_recorder.h",
+     "history_backend.cc",
+     "history_backend.h",
+     "history_backend_client.h",
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h
-@@ -881,6 +881,9 @@
+@@ -78,6 +78,7 @@
+ class HistoryDatabase;
+ struct HistoryDatabaseParams;
+ class HistoryDBTask;
++class HistoryRecorder;
+ class HistorySyncBridge;
+ class InMemoryHistoryBackend;
+ class URLDatabase;
+@@ -881,6 +882,7 @@
    friend class base::RefCountedThreadSafe<HistoryBackend>;
    friend class TestHistoryBackend;
    friend class HistoryBackendTest;
 +  friend class HistoryRecorder;
-+  base::RepeatingCallback<void(const std::set<GURL>&, const DeletionTimeRange&)>
-+      record_deletion_;
    friend class HistoryBackendDBBaseTest;
    FRIEND_TEST_ALL_PREFIXES(OrderingHistoryServiceTest, EnsureCorrectOrder);
  
+@@ -1195,6 +1197,7 @@
+   // HistoryBackend::Init() is called. Defined after `observers_` because
+   // it unregisters itself as observer during destruction.
+   std::unique_ptr<HistorySyncBridge> history_sync_bridge_;
++  std::unique_ptr<HistoryRecorder> history_recorder_;
+ 
+   // Used to manage syncing of the journeys datatype. It will be null before
+   // HistoryBackend::Init() is called.
 diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -3638,6 +3638,10 @@
+@@ -78,6 +78,7 @@
+ #include "sql/sqlite_result_code.h"
+ #include "sql/sqlite_result_code_values.h"
+ #include "sql/transaction.h"
++#include "tangent/browser/sync/history_recorder.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+@@ -449,6 +450,8 @@
+           syncer::HISTORY,
+           base::BindRepeating(&syncer::ReportUnrecoverableError,
+                               history_database_params_->channel)));
++
++  history_recorder_ = std::make_unique<HistoryRecorder>(*this);
+ 
+   // Forward the sync transport state if SetSyncTransportState() was called
+   // before backend initialization.
+@@ -1377,6 +1380,7 @@
+ 
+ void HistoryBackend::CloseAllDatabases() {
+   // Reset to avoid dangling pointers to the database.
++  history_recorder_.reset();
+   history_sync_bridge_.reset();
+   journeys_sync_bridge_.reset();
+   expirer_.SetDatabases(/*main_db=*/nullptr, /*favicon_db=*/nullptr);
+@@ -3638,6 +3642,10 @@
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURLs");
  
-+  if (record_deletion_) {
-+    record_deletion_.Run(std::set<GURL>(urls.begin(), urls.end()),
-+                         DeletionTimeRange::Invalid());
++  if (history_recorder_) {
++    history_recorder_->Record(std::set<GURL>(urls.begin(), urls.end()),
++                              DeletionTimeRange::Invalid());
 +  }
    expirer_.DeleteURLs(urls, base::Time::Max());
  
    // Force a commit, if the user is deleting something for privacy reasons, we
-@@ -3651,6 +3655,9 @@
+@@ -3651,6 +3659,9 @@
    }
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURL");
-+  if (record_deletion_) {
-+    record_deletion_.Run({url}, DeletionTimeRange::Invalid());
++  if (history_recorder_) {
++    history_recorder_->Record({url}, DeletionTimeRange::Invalid());
 +  }
  
    expirer_.DeleteURL(url, base::Time::Max());
  
-@@ -3689,6 +3696,10 @@
+@@ -3689,6 +3700,10 @@
        restrict_urls.empty() && !restrict_app_id) {
      // Special case deleting all history so it can be faster and to reduce the
      // possibility of an information leak.
-+    if (record_deletion_ && user_initiated) {
-+      record_deletion_.Run({}, DeletionTimeRange::AllTime());
++    if (history_recorder_ && user_initiated) {
++      history_recorder_->Record({}, DeletionTimeRange::AllTime());
 +      Commit();
 +    }
      DeleteAllHistory();
    } else {
      // Clearing parts of history, have the expirer do the dependency following.
-@@ -3768,6 +3779,9 @@
+@@ -3768,6 +3783,10 @@
      Time begin_time,
      Time end_time,
      bool user_initiated) {
-+  if (record_deletion_ && user_initiated && !restrict_app_id) {
-+    record_deletion_.Run(restrict_urls, DeletionTimeRange(begin_time, end_time));
++  if (history_recorder_ && user_initiated && !restrict_app_id) {
++    history_recorder_->Record(restrict_urls,
++                              DeletionTimeRange(begin_time, end_time));
 +  }
    std::optional<base::Time> next_begin_time = begin_time;
    while (true) {
      next_begin_time = expirer_.ExpireSomeHistoryBetween(
+@@ -3844,6 +3863,9 @@
+ 
+   // Notify the sync bridges about storage error. It'll report failures to the
+   // sync engine and stop accepting remote updates.
++  if (history_recorder_) {
++    history_recorder_->Fail();
++  }
+   if (history_sync_bridge_) {
+     history_sync_bridge_->OnDatabaseError();
+   }
 diff --git a/components/history/core/browser/history_database.h b/components/history/core/browser/history_database.h
 --- a/components/history/core/browser/history_database.h
 +++ b/components/history/core/browser/history_database.h
@@ -75,7 +137,7 @@ diff --git a/components/history/core/browser/sync/history_sync_bridge.h b/compon
  
   private:
 +  friend class HistoryRecorder;
-+  base::Time cleared_through_;
++  base::RepeatingCallback<bool(const sync_pb::HistorySpecifics&)> was_deleted_;
 +
    // Synchronously loads sync metadata from the HistorySyncMetadataDatabase and
    // passes it to the processor so that it can start tracking changes.
@@ -88,7 +150,7 @@ diff --git a/components/history/core/browser/sync/history_sync_bridge.cc b/compo
      }
  
 +    // A clear may race a batch already on its way from Tangent.
-+    if (GetVisitTime(specifics) <= cleared_through_) {
++    if (was_deleted_ && was_deleted_.Run(specifics)) {
 +      continue;
 +    }
      if (specifics.originator_cache_guid() == GetLocalCacheGuid()) {

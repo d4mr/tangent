@@ -257,6 +257,7 @@ tangent_ui_deps = [
   "//tangent/browser/ui/views:history_pager",
   "//tangent/browser/import:onboarding",
   "//tangent/browser/import",
+  "//components/history/core/browser",
   "//components/password_manager/core/browser/import:importer",
   "//components/privacy_sandbox:privacy_sandbox_prefs",
   "//components/universal_optout",

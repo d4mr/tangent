@@ -84,7 +84,9 @@ class HistoryConnection : public testing::Test {
         base::SequencedTaskRunner::GetCurrentDefault());
     backend->Init(false, history::HistoryDatabaseParams(
                              path, 0, 1, version_info::Channel::UNKNOWN));
-    recorder = std::make_unique<HistoryRecorder>(*backend);
+    recorder = HistoryRecorder::From(*backend);
+    ASSERT_TRUE(recorder);
+    ASSERT_TRUE(recorder->Prepare("one"));
     ASSERT_FALSE(recorder->change_processor()->GetError());
   }
 
@@ -96,7 +98,7 @@ class HistoryConnection : public testing::Test {
   }
   void Close() {
     Stop();
-    recorder.reset();
+    recorder = nullptr;
     if (backend) {
       backend->Closing();
       backend.reset();
@@ -222,7 +224,7 @@ class HistoryConnection : public testing::Test {
   AccountPtr peer{nullptr, sync_test_drop};
   std::string device;
   scoped_refptr<HistoryBackend> backend;
-  std::unique_ptr<HistoryRecorder> recorder;
+  raw_ptr<HistoryRecorder> recorder = nullptr;
   std::unique_ptr<SyncConnection> connection;
   raw_ptr<Observed> observed = nullptr;
   bool delivered = false;
@@ -235,6 +237,7 @@ class HistoryConnection : public testing::Test {
 };
 
 TEST_F(HistoryConnection, OnlyActiveTransportRecordsNewVisits) {
+  backend->SetSyncTransportState(syncer::SyncService::TransportState::DISABLED);
   Start(HISTORY, false);
   Wait();
   Visit(at);
@@ -414,16 +417,36 @@ TEST_F(HistoryConnection, MissingPagesCannotReconstructDeletionScope) {
   Sync(PREFERENCES);
   Stop();
   Visit(at);
-  recorder.reset();
+  ASSERT_TRUE(recorder->Prepare("two"));
   backend->DeleteURL(GURL(kPage));
   Restart();
   EXPECT_TRUE(Read().visits.empty());
   EXPECT_EQ(Pending(), 0);
+  Sync(PREFERENCES);
+  Stop();
   Visit(at);
   backend->DeleteURL(GURL(kPage));
   Restart();
   EXPECT_TRUE(Read().visits.empty());
   EXPECT_EQ(Pending(), 1);
+}
+
+TEST_F(HistoryConnection, PermanentSignOutRetiresOnlyThatMembership) {
+  Sync(PREFERENCES);
+  Stop();
+  backend->DeleteURL(GURL(kPage));
+  ASSERT_EQ(Pending(), 1);
+  Restart();
+  ASSERT_EQ(Pending(), 1);
+  ASSERT_TRUE(recorder->Prepare("two"));
+  EXPECT_EQ(Pending(), 0);
+  backend->DeleteURL(GURL(kOther));
+  Sync(PREFERENCES);
+  EXPECT_TRUE(observed->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 0u);
+  backend->DeleteURL(GURL(kOther));
+  Wait();
+  EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 1u);
 }
 
 TEST_F(HistoryConnection, DisconnectedRecorderRetiresOnlyAfterConfirmation) {

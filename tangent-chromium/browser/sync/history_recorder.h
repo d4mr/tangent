@@ -3,17 +3,22 @@
 #ifndef TANGENT_BROWSER_SYNC_HISTORY_RECORDER_H_
 #define TANGENT_BROWSER_SYNC_HISTORY_RECORDER_H_
 
+#include <map>
 #include <set>
+#include <string>
+#include <vector>
 
 #include "base/memory/raw_ref.h"
 #include "components/sync/model/data_type_sync_bridge.h"
 #include "components/sync/model/sync_metadata_store.h"
-#include "tangent/browser/sync/sync_connection.h"
-
-class GURL;
+#include "url/gurl.h"
 
 namespace sql {
 class Database;
+}
+
+namespace sync_pb {
+class HistorySpecifics;
 }
 
 namespace history {
@@ -29,9 +34,21 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
   static constexpr uint32_t kDeletionStore = 150251;
   explicit HistoryRecorder(HistoryBackend& backend);
   ~HistoryRecorder() override;
-  void List(int64_t before, tangent::SyncConnection::Page reply);
+  static HistoryRecorder* From(HistoryBackend& backend);
+  // A departure ends this membership even if the profile was unloaded.
+  bool Prepare(const std::string& membership);
+  using Page = base::OnceCallback<void(int64_t, std::vector<std::string>)>;
+  void List(int64_t before, Page reply);
 
  private:
+  friend class HistoryBackend;
+  struct Scope {
+    std::set<GURL> urls;
+    base::Time begin;
+    base::Time end;
+  };
+  static std::optional<Scope> Parse(const syncer::EntityData& entity);
+  bool WasDeleted(const sync_pb::HistorySpecifics& visit) const;
   using Changes = std::unique_ptr<syncer::MetadataChangeList>;
   using Error = std::optional<syncer::ModelError>;
   sql::Database& db() const;
@@ -60,6 +77,7 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
   bool ClearDataTypeState(syncer::DataType) override;
 
   const raw_ref<HistoryBackend> backend_;
+  std::map<std::string, Scope> pending_;
   bool joined_ = false;
 };
 
