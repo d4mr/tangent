@@ -174,6 +174,12 @@ fn history(seed: u64) -> Result<(), String> {
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
     let trace = std::env::var("SEED").is_ok();
     let (mut ids, mut n, mut last) = (0, 0, None);
+    // Only logins already shared when a new login replaces them are
+    // covered by its sign-out. A later offline join can have a lower ID.
+    let mut shared = BTreeSet::new();
+    let mut replaced = BTreeSet::new();
+    let mut latest = None;
+    let mut ended = false;
     let mut macs: Vec<Mac> = (0..3)
         .map(|_| {
             let engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
@@ -190,6 +196,7 @@ fn history(seed: u64) -> Result<(), String> {
         net.0.borrow_mut().now += HOUR;
         let now = net.0.borrow().now + mac.skew;
         mac.join(&net, now)?;
+        if mac.engine.as_ref().unwrap().waiting().unwrap() > 0 { shared.extend(mac.sign_ins()); }
     }
     let mut next = None;
     for _ in 0..3 + dice.roll(40) {
@@ -201,6 +208,7 @@ fn history(seed: u64) -> Result<(), String> {
             _ if !mac.joined => {
                 if roll < 30 {
                     mac.join(&net, now)?;
+                    if mac.engine.as_ref().unwrap().waiting().unwrap() > 0 { shared.extend(mac.sign_ins()); }
                     // If nobody is signed in, it's followed by those that have no cookies.
                     macs.iter_mut().filter(|m| m.expect.as_deref() == Some("")).for_each(|m| m.expect = None);
                 }
@@ -218,6 +226,10 @@ fn history(seed: u64) -> Result<(), String> {
                     // Keep this login here and the other browsers on the previous one.
                     mac.expect = Some(ids.to_string());
                 } else {
+                    replaced = shared.clone();
+                    shared.insert(ids.to_string());
+                    latest = Some(ids.to_string());
+                    ended = false;
                     last = Some(("in", ids.to_string()));
                     for mac in macs.iter_mut().filter(|m| m.joined) {
                         mac.expect = Some(ids.to_string());
@@ -230,6 +242,7 @@ fn history(seed: u64) -> Result<(), String> {
                 // Whoever has another sign-in by then, or is about to get it, keeps it.
                 macs.iter_mut().filter(|m| m.expect.as_ref() == Some(&id)).for_each(|m| m.expect = None);
                 macs[i].expect = Some(String::new());
+                if latest.as_ref() == Some(&id) { ended = true; }
                 last = Some(("out", id));
             }
             14..17 if !mac.browser.is_empty() && !mac.halfway => {
@@ -323,6 +336,9 @@ fn history(seed: u64) -> Result<(), String> {
         let now = mac.sign_ins().pop_first().unwrap_or_default();
         if mac.expect.as_ref().is_some_and(|id| *id != now) {
             return Err(format!("signed in as {now:?} instead of {:?}", mac.expect));
+        }
+        if ended && replaced.contains(&now) {
+            return Err(format!("still using shared login {now} after its replacement {latest:?} ended"));
         }
         if last.as_ref().is_some_and(|(what, id)| *what == "out" && *id == now) {
             return Err(format!("still signed in as {now} after signing out"));
@@ -607,6 +623,44 @@ fn joining_later_shares_nothing() {
         assert_eq!(changes.len(), 1, "{kind}");
         assert!(changes[0].set.len() == 3 && changes[0].set.iter().all(|c| c.value.starts_with("1:")), "{kind}: {changes:?}");
     }
+}
+
+// B follows an earlier sign-in and is asleep while A signs in again and then out.
+fn asleep(kind: &str) -> usize {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let [mut a, mut b] = [(); 2].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    let clock = || net.0.borrow().now;
+    let none = BTreeSet::new();
+    a.sync(&net, &clock).unwrap();
+    let first = cookie("session", 1, 0);
+    if kind == "joined" {
+        Jar::new(&mut a, "p").reconcile(&BTreeMap::from([(SITE.to_string(), vec![first.clone()])]), &none, clock()).unwrap();
+    } else {
+        sign_in(&mut a, std::slice::from_ref(&first), clock());
+    }
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let change = Jar::new(&mut b, "p").changes_except(&|_| false, &none, clock()).unwrap().remove(0);
+    assert_eq!(change.set, [first]);
+    Jar::new(&mut b, "p").confirm(&change, clock()).unwrap();
+    // B sleeps. A signs in again and out, one sync each.
+    net.0.borrow_mut().now += HOUR;
+    let second = cookie("session", 2, 0);
+    sign_in(&mut a, std::slice::from_ref(&second), clock());
+    a.sync(&net, &clock).unwrap();
+    net.0.borrow_mut().now += HOUR;
+    event(&mut a, Cause::ExpiredOverwrite, &second, clock());
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let changes = Jar::new(&mut b, "p").changes_except(&|_| true, &none, clock()).unwrap();
+    matches!(&changes[..], [c] if c.clear && c.set.is_empty())
+}
+
+#[test]
+fn a_sleeping_mac_also_removes_the_replaced_login() {
+    assert_eq!([asleep("joined"), asleep("sign-in")], [true, true]);
 }
 
 // A barrier can reach the worker after the listener has already stamped
