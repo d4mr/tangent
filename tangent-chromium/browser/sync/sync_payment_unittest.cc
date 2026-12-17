@@ -480,6 +480,9 @@ TEST_P(RecordedPayment, UseStaysLocal) {
     EXPECT_EQ(copy.usage_history().use_count(), old_count + 1);
   }
   tasks.RunUntilIdle();
+  EXPECT_EQ(Entry().sequence_number(), before.sequence_number());
+  ASSERT_TRUE(stream.trace);
+  EXPECT_EQ(stream.trace->commits.size(), 1u);
   CloseManager();
   Restart();
   ASSERT_TRUE(Join());
@@ -1095,6 +1098,7 @@ TEST_F(Payments, WalletChangesNeverCommit) {
       }));
   tasks.RunUntilIdle();
   EXPECT_TRUE(Read()->metadata.GetAllMetadata().empty());
+  ASSERT_TRUE(stream.trace);
   EXPECT_TRUE(stream.trace->commits.empty());
   EXPECT_EQ(sync_test_count(account.get(), "card"), 0u);
   EXPECT_EQ(sync_test_count(account.get(), "iban"), 0u);
@@ -1168,8 +1172,13 @@ TEST_F(Payments, FilesContainNeitherNumbersNorHashes) {
       *pending->metadata.GetAllMetadata().at(std::string("card\n") + kGuid);
   ASSERT_GT(entry.sequence_number(), entry.acked_sequence_number());
   ASSERT_FALSE(entry.base_specifics_hash().empty());
-  needles.push_back(entry.specifics_hash());
-  needles.push_back(entry.base_specifics_hash());
+  for (const auto& digest :
+       {entry.specifics_hash(), entry.base_specifics_hash()}) {
+    std::string raw;
+    ASSERT_TRUE(base::Base64Decode(digest, &raw));
+    ASSERT_FALSE(raw.empty());
+    include(raw);
+  }
   // Force both pages into a real rollback journal. After a normal commit
   // SQLite may have already truncated or unlinked it.
   store->service->GetAutofillBackend(
