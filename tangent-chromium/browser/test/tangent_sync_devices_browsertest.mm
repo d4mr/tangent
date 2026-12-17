@@ -11,6 +11,7 @@
 
 #import <Security/Security.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <set>
@@ -64,12 +65,17 @@
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/uninstall_reason.h"
+#include "extensions/common/extension_urls.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/protected_stores_mac.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/sync_web_store.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
@@ -1078,11 +1084,13 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     return entry ? Narrow(entry->GetName()) : "";
   }
 
-  // Both devices have the extension. Sync never installs its code.
+  // A local install stands in for an approved Web Store download.
   void InstallExtension() {
     auto extension =
         extensions::ExtensionBuilder("Synced")
             .SetID(kExtension)
+            .SetManifestKey("update_url",
+                            extension_urls::GetWebstoreUpdateUrl().spec())
             .AddAPIPermission("storage")
             .SetAction(extensions::ActionInfo::Type::kAction)
             .SetLocation(extensions::mojom::ManifestLocation::kInternal)
@@ -2646,6 +2654,134 @@ IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_PaymentFailure) {
     ASSERT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }));
   }
   Meet("profile released");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Services) {
+  auto* words =
+      SpellcheckServiceFactory::GetForContext(home_)->GetCustomDictionary();
+  auto* search = TemplateURLServiceFactory::GetForProfile(home_);
+  auto* toolbar = ToolbarActionsModel::Get(home_);
+  auto* pending = extensions::PendingExtensionManager::Get(home_);
+  auto* registry = extensions::ExtensionRegistry::Get(home_);
+  const auto kinds = Kinds(home_, "Home", kSchool);
+  auto find = [&](const char* name) -> const Kind& {
+    auto it = std::ranges::find(kinds, std::string("Home ") + name, &Kind::name);
+    CHECK(it != kinds.end());
+    return *it;
+  };
+  const auto& data = find("what an extension saved");
+  const auto& shortcut = find("search shortcut");
+  auto engine = [&] { return search->GetTemplateURLForKeyword(u"synced"); };
+  if (a()) {
+    ASSERT_NO_FATAL_FAILURE(InstallExtension());
+    data.put("one");
+    EXPECT_EQ(data.get(), "one");
+    toolbar->SetActionVisibility(kExtension, true);
+    words->AddWord("tangentone");
+    shortcut.put("one");
+    ASSERT_TRUE(engine());
+    search->SetUserSelectedDefaultSearchProvider(engine());
+  }
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  NSDictionary* snapshot = account::SnapshotForTesting();
+  ASSERT_TRUE(snapshot);
+  EXPECT_FALSE(snapshot[@"extras"]);
+  ASSERT_TRUE(Until([&] {
+    return words->HasWord("tangentone") && engine() &&
+           search->GetDefaultSearchProvider() == engine();
+  }));
+  if (!a()) {
+    ASSERT_TRUE(Until([&] { return pending->GetById(kExtension); }));
+    ASSERT_FALSE(registry->GetInstalledExtension(kExtension));
+    ASSERT_TRUE(pending->Remove(kExtension));
+    ASSERT_NO_FATAL_FAILURE(InstallExtension());
+    ASSERT_TRUE(Until([&] { return data.get() == "one"; }));
+    ASSERT_TRUE(Until([&] { return toolbar->IsActionPinned(kExtension); }));
+  }
+  Meet("installed after data");
+  if (a()) {
+    ASSERT_EQ(Ask("offline"), "done");
+  }
+  Meet("services offline");
+  if (a()) {
+    words->RemoveWord("tangentone");
+    words->AddWord("tangenttwo");
+    ASSERT_TRUE(words->HasWord("tangenttwo"));
+  } else {
+    data.put("two");
+    shortcut.put("two");
+    ASSERT_EQ(data.get(), "two");
+    ASSERT_EQ(shortcut.get(), "two");
+  }
+  Meet("local service edits");
+  if (a()) {
+    ASSERT_EQ(Ask("online"), "done");
+  }
+  ASSERT_TRUE(Until([&] {
+    return words->HasWord("tangenttwo") && !words->HasWord("tangentone") &&
+           shortcut.get() == "two" && data.get() == "two";
+  }, 60));
+  Meet("services caught up");
+  Measure("extension value removal", a(), data.remove, [&] {
+    ASSERT_TRUE(Until([&] { return data.get().empty(); }));
+  });
+  Measure("extension uninstall", !a(), [&] {
+    extensions::ExtensionRegistrar::Get(home_)->UninstallExtension(
+        kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
+  }, [&] {
+    ASSERT_TRUE(Until([&] { return !registry->GetInstalledExtension(kExtension); }));
+  });
+  EXPECT_FALSE(pending->GetById(kExtension));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncPolicyTest, DISABLED_ServiceReplacement) {
+  ASSERT_NO_FATAL_FAILURE(InstallExtension());
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  auto* prefs = home_->GetPrefs();
+  if (a()) {
+    prefs->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+    ASSERT_TRUE(Until([&] {
+      return [Says() isEqual:@"Waiting for eligible profiles."];
+    }));
+    extensions::ExtensionRegistrar::Get(home_)->UninstallExtension(
+        kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
+    EXPECT_EQ(prefs->GetDict("tangent.extension_removals").FindBool(kExtension),
+              true);
+  }
+  Meet("unsent uninstall");
+  Open();
+  Click(@"Sign out of this Mac");
+  Click(@"Keep data on this Mac");
+  ASSERT_TRUE(Until([&] {
+    return SheetText().find("Signed out.") != std::string::npos;
+  }));
+  Close();
+  prefs->ClearPref(syncer::prefs::internal::kSyncManaged);
+  // Model a copied profile without the original Mac's account record.
+  // With the record, the app refuses a different account in this directory.
+  [account_ setValue:nil forKey:@"record"];
+  Meet("both left");
+  if (!a()) {
+    email_ = base::SysUTF8ToNSString(Ask("new account"));
+    SignUp();
+  }
+  Meet("new owner", base::SysNSStringToUTF8(email_));
+  if (a()) {
+    email_ = base::SysUTF8ToNSString(Theirs("new owner").value());
+    SignIn(kPassword);
+    auto* pending = extensions::PendingExtensionManager::Get(home_);
+    ASSERT_TRUE(Until([&] { return pending->GetById(kExtension); }));
+    EXPECT_FALSE(prefs->GetDict("tangent.extension_removals").Find(kExtension));
+  }
+  Meet("new install requested");
+  AddLink(home_, "https://" + role_ + ".test/", "Here");
+  ASSERT_TRUE(Until([&] {
+    return Link(home_, a() ? "https://b.test/" : "https://a.test/");
+  }));
+  if (!a()) {
+    EXPECT_TRUE(extensions::ExtensionRegistry::Get(home_)->GetInstalledExtension(
+        kExtension));
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {

@@ -708,6 +708,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ServiceDataStaysOutOfAccountSnapshots) {
+  auto* profile = browser()->GetProfile();
+  NSString* key = base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return account::SnapshotForTesting() != nil; }));
+  NSDictionary* snapshot = account::SnapshotForTesting();
+  EXPECT_TRUE([snapshot[@"loaded"][key] boolValue]);
+  EXPECT_FALSE(snapshot[@"extras"]);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncSearchAndWordsStayInTheOwningRegularProfile) {
   auto* home = browser()->GetProfile();
   NSString* key = base::SysUTF8ToNSString(home->GetPath().BaseName().value());
