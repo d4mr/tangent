@@ -5,31 +5,61 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::crypto::Master;
-use crate::record::{Contents, Key, id_text, new_id};
-use crate::tree::Place;
+use crate::record::{Contents, Key, id_text};
+use crate::tree::{Place, arrange};
 use crate::wire::Bytes;
 
 type Own = (Key, Value, i64);
 
-/// The device's own records, under the account's IDs where both have the same thing. `account` also has deleted profiles and spaces.
-pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
+/// What isn't in the account yet. Another device can be joining right now, and neither sees what the other is about to upload. So the ID comes from
+/// what the thing is matched by, and both choose the same one.
+struct Fresh<'a> {
+    master: &'a Master,
+    used: HashSet<Key>,
+    /// What the device calls its own things until then.
+    own: HashSet<Key>,
+}
+
+impl Fresh<'_> {
+    fn id(&mut self, own: &Key, by: &[&str]) -> String {
+        let (kind, profile) = (&*own.kind, &*own.profile);
+        let mut next = (1..).map(|n: u32| {
+            let name = [&[kind], by, &[&n.to_string()]].concat().join("\n");
+            Key::new(kind, profile, &id_text(Key::new("joined", profile, &name).id(self.master)))
+        });
+        let free = |key: &Key| !self.used.contains(key) && (key == own || !self.own.contains(key));
+        let key = next.find(free).expect("an ID that's free");
+        self.used.insert(key.clone());
+        key.name
+    }
+}
+
+/// The kinds whose IDs are random. A password is the same one on every device already.
+pub const KINDS: [&str; 7] = ["profile", "space", "item", "card", "iban", "search", "address"];
+
+/// The device's own records, under the account's IDs where both have the same thing. `account` has everything of these kinds, also what was deleted.
+pub fn rename(mut own: Vec<Own>, account: &[Contents], master: &Master) -> Vec<Own> {
+    let mut fresh = Fresh { master, used: account.iter().map(|c| c.key.clone()).collect(), own: own.iter().map(|o| o.0.clone()).collect() };
     // What already has the account's ID, for example because this device joined before, is never anything else.
     let ids: HashSet<&Key> = account.iter().filter(|c| !c.deleted).map(|c| &c.key).collect();
-    // The ID of a deleted profile or space is never used again.
-    let deleted: HashSet<&Key> = account.iter().filter(|c| c.deleted).map(|c| &c.key).collect();
     let mut taken: HashSet<Key> = own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned().collect();
     let theirs = |kind: &'static str| account.iter().filter(move |c| c.key.kind == kind && !c.deleted);
     let same = |a: &Value, b: &Contents, fields: &[&str]| b.value.as_ref().is_some_and(|b| fields.iter().all(|f| a[f] == b[f]));
+    // The device has everything where a person sees it, and a record can name a place that doesn't exist any more (8.1).
+    let all = |kind: &str| account.iter().filter(|c| c.key.kind == kind).cloned().collect::<Vec<_>>();
+    let tree = arrange(&all("profile"), &all("space"), &all("item"));
 
     let mut profiles: HashMap<String, String> = HashMap::new();
-    let only = own.iter().filter(|o| o.0.kind == "profile").count() == 1 && theirs("profile").count() == 1;
+    let one = own.iter().filter(|o| o.0.kind == "profile").count() == 1;
+    let only = one && theirs("profile").count() == 1;
     for (key, value, _) in own.iter().filter(|o| o.0.kind == "profile" && !ids.contains(&o.0)) {
         let found = theirs("profile").find(|c| (only || same(value, c, &["title"])) && !taken.contains(&c.key));
         if let Some(c) = found {
             taken.insert(c.key.clone());
             profiles.insert(key.name.clone(), c.key.name.clone());
-        } else if deleted.contains(key) {
-            profiles.insert(key.name.clone(), new_id());
+        } else {
+            let title = if one { "" } else { text(value, "title") };
+            profiles.insert(key.name.clone(), fresh.id(key, &[title]));
         }
     }
     for (key, value, _) in &mut own {
@@ -42,12 +72,19 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
     taken.extend(own.iter().map(|o| &o.0).filter(|k| ids.contains(k)).cloned()); // now in the account's profiles
 
     let mut spaces: HashMap<String, String> = HashMap::new();
-    for (key, value, _) in own.iter().filter(|o| o.0.kind == "space" && !ids.contains(&o.0)) {
-        if let Some(c) = theirs("space").find(|c| same(value, c, &["title", "profile"]) && !taken.contains(&c.key)) {
+    for (key, value, _) in own.iter_mut().filter(|o| o.0.kind == "space") {
+        let here = tree.spaces.get(text(value, "profile"));
+        let mut there = theirs("space").filter(|c| here.is_some_and(|names| names.contains(&c.key.name)));
+        if ids.contains(&*key) {
+            if let Some(c) = there.find(|c| c.key == *key) {
+                value["profile"] = c.value.as_ref().expect("not deleted")["profile"].clone();
+            }
+        } else if let Some(c) = there.find(|c| same(value, c, &["title"]) && !taken.contains(&c.key)) {
             taken.insert(c.key.clone());
             spaces.insert(key.name.clone(), c.key.name.clone());
-        } else if deleted.contains(key) {
-            spaces.insert(key.name.clone(), new_id());
+            value["profile"] = c.value.as_ref().expect("not deleted")["profile"].clone();
+        } else {
+            spaces.insert(key.name.clone(), fresh.id(key, &[text(value, "profile"), text(value, "title")]));
         }
     }
 
@@ -57,10 +94,8 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
     let mut open: Vec<usize> = (0..own.len()).filter(|i| own[*i].0.kind == "item").collect();
     let mut placed: HashSet<String> = HashSet::new();
     let place = |value: &Value| Place::read(value["parent"].as_str().unwrap_or(""), value["profile"].as_str().unwrap_or(""));
-    let mut account_items: HashMap<Place, Vec<&Contents>> = HashMap::new();
-    for c in theirs("item") {
-        account_items.entry(place(c.value.as_ref().expect("not deleted"))).or_default().push(c);
-    }
+    let named: HashMap<&str, &Contents> = theirs("item").map(|c| (c.key.name.as_str(), c)).collect();
+    let account_items: HashMap<Place, Vec<&Contents>> = tree.items.iter().map(|(at, names)| (at.clone(), names.iter().map(|n| named[n.as_str()]).collect())).collect();
     // Split Views have no name, so only their pages say which one it is.
     let pages = |mut all: Vec<(&Value, &str)>| -> Vec<Value> {
         all.sort_by_key(|(v, name)| (v["order"].as_str().unwrap_or("").to_string(), *name));
@@ -85,18 +120,27 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
                 other => other,
             };
             value["parent"] = json!(parent.text());
-            let there = account_items.get(&parent).filter(|_| !ids.contains(&*key));
+            let there = || account_items.get(&parent).into_iter().flatten();
             let same_pages = |c: &Contents| {
                 let inside = account_items.get(&Place::Folder(c.key.name.clone())).into_iter().flatten();
                 let theirs = inside.filter_map(|c| Some((c.value.as_ref()?, c.key.name.as_str()))).collect();
                 panes.get(&key.name).is_none_or(|mine| *mine == pages(theirs))
             };
-            let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c);
-            let found = there.into_iter().flatten().find(|c| is_same(c) && !taken.contains(&c.key));
+            let is_same = |c: &Contents| same(value, c, &["type", "title", "url", "split"]) && same_pages(c) && !taken.contains(&c.key);
+            let known = ids.contains(&*key);
+            let found = there().find(|c| if known { c.key == *key } else { is_same(c) });
             placed.insert(key.name.clone());
             if let Some(c) = found {
                 taken.insert(c.key.clone());
                 items.insert(key.name.clone(), c.key.name.clone());
+                let theirs = c.value.as_ref().expect("not deleted");
+                (value["parent"], value["profile"]) = (theirs["parent"].clone(), theirs["profile"].clone());
+            } else if !known {
+                let place = parent.text();
+                let profile = if place.contains(':') { "" } else { text(value, "profile") };
+                let mut by = vec![profile, &place, text(value, "type"), text(value, "title"), text(value, "url"), text(value, "split")];
+                by.extend(panes.get(&key.name).into_iter().flatten().filter_map(Value::as_str));
+                items.insert(key.name.clone(), fresh.id(key, &by));
             }
             false
         });
@@ -121,6 +165,13 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
         if let Some(c) = account.iter().find(matches) {
             taken.insert(c.key.clone());
             others.insert(key.name.clone(), c.key.name.clone());
+        } else {
+            let shown = shown(&key.kind, value);
+            let mut all: Vec<_> = shown.as_object().filter(|_| fields.is_empty()).into_iter().flatten().collect();
+            all.sort_by_key(|(name, _)| *name);
+            let all = all.into_iter().flat_map(|(name, v)| [name.as_str(), v.as_str().unwrap_or("")]);
+            let by: Vec<&str> = fields.iter().map(|f| text(value, f)).chain(all).collect();
+            others.insert(key.name.clone(), fresh.id(key, &by));
         }
     }
 
@@ -143,6 +194,10 @@ pub fn rename(mut own: Vec<Own>, account: &[Contents]) -> Vec<Own> {
         }
     }
     own
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field].as_str().unwrap_or("")
 }
 
 fn replace(text: &mut String, with: &HashMap<String, String>) {
@@ -231,6 +286,15 @@ mod tests {
         all
     }
 
+    fn key() -> Master {
+        Master::from_bytes(1, [1; 32])
+    }
+
+    fn sorted(mut own: Vec<Own>) -> Vec<Own> {
+        own.sort_by(|a, b| a.0.cmp(&b.0));
+        own
+    }
+
     fn contents(own: &[Own]) -> Vec<Contents> {
         own.iter().map(|(k, v, _)| Contents::new(k.clone(), 1, v.clone())).collect()
     }
@@ -238,21 +302,33 @@ mod tests {
     #[test]
     fn a_second_device_with_the_same_setup_adds_nothing() {
         let first = setup("a", "Personal", &[]);
-        let second = rename(setup("b", "Home", &[]), &contents(&first));
-        let sorted = |mut v: Vec<Own>| {
-            v.sort_by(|a, b| a.0.cmp(&b.0));
-            v
-        };
+        let second = rename(setup("b", "Home", &[]), &contents(&first), &key());
         let (first, mut second) = (sorted(first), sorted(second));
         let profile = second.iter_mut().find(|o| o.0.kind == "profile").unwrap();
         profile.1 = json!({"title": "Personal"}); // only its name was different
         assert_eq!(first, second);
     }
 
+    /// Neither sees what the other is about to upload.
+    #[test]
+    fn two_devices_that_join_an_empty_account_at_once_choose_the_same_ids() {
+        let joined = |id: &str, title: &str| sorted(rename(setup(id, title, &["x"]), &[], &key()));
+        assert_eq!(joined("a", "Personal"), joined("b", "Personal"));
+        let names = |own: Vec<Own>| own.into_iter().map(|o| o.0).collect::<Vec<_>>();
+        assert_eq!(names(joined("a", "Personal")), names(joined("b", "Home")), "each has only one profile");
+        assert!(joined("a", "Personal").iter().all(|o| !o.0.name.ends_with("-a") && !o.0.profile.ends_with("-a")));
+        let two = |id: &str| {
+            let second = setup(&format!("{id}2"), "Work", &[]);
+            sorted(rename([setup(id, "Personal", &["x"]), second].concat(), &[], &key()))
+        };
+        assert_eq!(two("a"), two("b"));
+        assert_eq!(two("a").iter().map(|o| &o.0).collect::<HashSet<_>>().len(), two("a").len(), "each has an ID of its own");
+    }
+
     #[test]
     fn what_only_one_device_has_is_added_in_the_right_place() {
         let first = setup("a", "Personal", &["x"]);
-        let second = rename(setup("b", "Personal", &["x", "y"]), &contents(&first));
+        let second = rename(setup("b", "Personal", &["x", "y"]), &contents(&first), &key());
         let known: HashSet<&Key> = first.iter().map(|o| &o.0).collect();
         let new: Vec<&Own> = second.iter().filter(|o| !known.contains(&o.0)).collect();
         assert_eq!(new.len(), 1);
@@ -264,8 +340,8 @@ mod tests {
     fn split_views_are_the_same_only_with_the_same_pages() {
         let split = |id: &str, pages: &[&str]| {
             let n = |s: &str| format!("{s}-{id}");
-            let mut all = vec![item("p", &n("split"), "folder", "", "favorites")];
-            all[0].1["split"] = json!("stacked");
+            let mut all = vec![(Key::new("profile", "", "p"), json!({"title": "Personal"}), 0), item("p", &n("split"), "folder", "", "favorites")];
+            all[1].1["split"] = json!("stacked");
             all.extend(pages.iter().enumerate().map(|(i, page)| {
                 let mut pane = item("p", &n(page), "link", page, &format!("item:{}", n("split")));
                 pane.1["order"] = json!(i.to_string());
@@ -274,10 +350,10 @@ mod tests {
             all
         };
         let first = split("a", &["x", "y"]);
-        assert_eq!(rename(split("b", &["x", "y"]), &contents(&first)), first);
+        assert_eq!(rename(split("b", &["x", "y"]), &contents(&first), &key()), first);
         for other in [&["y", "x"][..], &["x"], &["x", "y", "z"], &["v", "w"]] {
-            let second = split("b", other);
-            assert_eq!(rename(second.clone(), &contents(&first)), second, "{other:?}");
+            let second = rename(split("b", other), &contents(&first), &key());
+            assert!(second[1..].iter().all(|o| first.iter().all(|f| f.0 != o.0)), "{other:?}");
         }
     }
 
@@ -289,24 +365,51 @@ mod tests {
         again.retain(|o| o.0.name != "twin2-a");
         again.insert(0, item("profile-a", "mine", "link", "twin", "favorites"));
         again.push((Key::new("search", "profile-a", "mine"), json!({"keyword": "w", "url": "https://w.example/%s"}), 0));
-        let names: Vec<String> = rename(again.clone(), &account).into_iter().map(|o| o.0.name).collect();
-        let mut wanted: Vec<String> = again.into_iter().map(|o| o.0.name).collect();
+        let names = |own: &[Own]| own.iter().map(|o| o.0.name.clone()).collect::<Vec<_>>();
+        let joined = rename(again.clone(), &account, &key());
+        let mut wanted = names(&again);
         wanted[0] = "twin2-a".into(); // the one that's still free
-        assert_eq!(names, wanted);
+        *wanted.last_mut().unwrap() = names(&joined).pop().unwrap(); // only this device has it
+        assert_eq!(names(&joined), wanted);
+        assert_ne!(names(&joined).last(), names(&again).last());
+
+        // Nor when the account has lost everything since, in whatever order the twins come now.
+        let mut alone = rename(joined, &[], &key());
+        assert_eq!(rename(alone.clone(), &[], &key()), alone);
+        alone.reverse();
+        assert_eq!(rename(alone.clone(), &[], &key()), alone);
     }
 
     #[test]
     fn other_profiles_stay_apart() {
         let mut first = setup("a", "Personal", &[]);
         first.extend(setup("c", "Work", &[]));
-        let second = rename(setup("b", "Client", &[]), &contents(&first));
-        assert!(second.iter().all(|o| o.0.name.ends_with("-b") || o.0.kind == "setting"));
+        let second = rename(setup("b", "Client", &[]), &contents(&first), &key());
+        assert!(second.iter().all(|o| first.iter().all(|f| f.0 != o.0)));
+    }
+
+    /// A space was deleted while another device put a folder in it. People see that folder in the other bookmarks, and so it joins from there.
+    #[test]
+    fn what_is_shown_in_another_place_is_still_the_same() {
+        let folder = |name: &str, parent: &str| item("p", name, "folder", "f", parent);
+        let page = |name: &str, folder: &str| item("p", name, "link", "x", &format!("item:{folder}"));
+        let profile = || (Key::new("profile", "", "p"), json!({"title": "Personal"}), 0);
+        let space = |name: &str, profile: &str| (Key::new("space", "", name), json!({"title": "S", "profile": profile}), 0);
+        let mut account = contents(&[profile(), space("s", "gone"), folder("f", "space:gone"), page("x", "f")]);
+        account.push(Contents::deletion(Key::new("space", "", "gone"), 1, None));
+        let wanted = vec![profile(), space("s", "gone"), folder("f", "space:gone"), page("x", "f")];
+        let again = vec![profile(), space("s", "p"), folder("f", "bookmarks"), page("x", "f")];
+        let other = vec![profile(), space("mine", "p"), folder("f2", "bookmarks"), page("x2", "f2")];
+        assert_eq!(rename(other, &account, &key()), wanted);
+        assert_eq!(rename(again, &account, &key()), wanted, "nothing is different, so nothing is lost");
+        let moved = rename(vec![profile(), folder("f", "bar")], &account, &key());
+        assert_eq!(moved[1], folder("f", "bar"), "this one is in another place");
     }
 
     #[test]
     fn folders_in_a_circle_do_not_hang() {
         let circle = vec![item("p", "1", "folder", "a", "item:2"), item("p", "2", "folder", "b", "item:1")];
-        assert_eq!(rename(circle.clone(), &[]), circle);
+        assert_eq!(rename(circle.clone(), &[], &key()), circle);
     }
 
     #[test]

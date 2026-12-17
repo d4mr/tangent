@@ -246,7 +246,7 @@ impl Files {
     fn view(&self) -> Value {
         fn tree(marks: &Marks, parent: &str) -> Value {
             let all = marks.children(parent).into_iter().filter(|id| !marks.container(id));
-            json!(all.map(|id| json!([id, marks.get(&id).unwrap()["title"], marks.get(&id).unwrap()["url"], marks.get(&id).unwrap()["meta"], tree(marks, &id)])).collect::<Vec<_>>())
+            json!(all.map(|id| json!([marks.get(&id).unwrap()["title"], marks.get(&id).unwrap()["url"], marks.get(&id).unwrap()["meta"], tree(marks, &id)])).collect::<Vec<_>>())
         }
         let name = |id: &Value| self.profiles.iter().find(|p| id == &p.0).map(|p| p.1["title"].clone());
         let spaces: Vec<Value> = self.spaces.iter().map(|(id, s)| {
@@ -537,6 +537,17 @@ impl Browser {
     }
 }
 
+/// What records call them. A bookmark that was here before its browser joined keeps the ID that it had.
+fn named<'b>(browsers: impl IntoIterator<Item = &'b Browser>, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut names = BTreeMap::new();
+    for b in browsers {
+        let db = b.engine.as_ref().unwrap().db();
+        let mut rows = db.prepare("SELECT local, name FROM app_renamed").unwrap();
+        names.extend(rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().map(Result::unwrap));
+    }
+    ids.iter().map(|id| names.get(id).unwrap_or(id).clone()).collect()
+}
+
 fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), String> {
     net.0.borrow_mut().faults = false;
     for b in browsers.iter_mut() {
@@ -627,7 +638,7 @@ fn history(seed: u64, print: bool) -> Result<(), String> {
                 };
                 let sent = |kind: &str, profile: &str| engine.list(kind, profile).unwrap().into_iter().filter(|r| compared(&r.key)).map(|r| r.key.name);
                 let sure: BTreeSet<String> = sent("item", "").collect();
-                known.retain(|i| !before.contains(i) || after.contains(i) || sure.contains(i));
+                known.retain(|i| !before.contains(i) || after.contains(i) || !named([&*b], &[i.clone()].into()).is_disjoint(&sure));
                 b.restart();
                 format!("crash {what}")
             }
@@ -665,7 +676,7 @@ fn check(browsers: &[Browser], known: &BTreeSet<String>, deleted: &BTreeSet<Stri
             return Err(format!("0 and {i} differ: {}", difference(&first, &view)));
         }
     }
-    let items = browsers[0].files.items();
+    let [items, known, deleted] = [&browsers[0].files.items(), known, deleted].map(|ids| named(browsers, ids));
     // A deleted profile or space takes along what other devices had added by then.
     let gone = |kind| browsers[0].engine.as_ref().unwrap().list_with_deletions(kind, "").unwrap().into_iter().filter(|r| r.deleted);
     let when: BTreeSet<i64> = gone("profile").chain(gone("space")).map(|r| r.time).collect();
@@ -770,6 +781,7 @@ fn what_the_account_replaced_at_the_first_sign_in_can_be_brought_back() {
 fn what_is_deleted_right_after_a_crash_stays_deleted() {
     let (mut dice, net) = (Dice(7), Net::new(1, 7));
     let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
+    settle(&mut all, &net, &mut dice).unwrap();
     let link = new_id(&mut dice);
     all[0].files.marks.values_mut().next().unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Link","url":"https://example.org/","meta":{}})));
     settle(&mut all, &net, &mut dice).unwrap();
@@ -789,6 +801,7 @@ fn what_moved_to_a_new_space_is_never_missing() {
     let (mut dice, net) = (Dice(5), Net::new(1, 5));
     let mut all: Vec<Browser> = (0..2).map(|n| Browser::new(&mut dice, n)).collect();
     let (link, space) = (new_id(&mut dice), new_id(&mut dice));
+    settle(&mut all, &net, &mut dice).unwrap();
     all[0].files.marks.values_mut().next().unwrap().nodes.push((link.clone(), json!({"parent":BAR,"title":"Link","url":"https://example.org/","meta":{}})));
     settle(&mut all, &net, &mut dice).unwrap();
     let home = all[0].files.marks.iter().find(|(_, m)| m.get(&link).is_some()).unwrap().0.clone();

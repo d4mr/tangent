@@ -359,7 +359,8 @@ fn a_setting_can_be_changed_back_to_what_sync_once_gave() {
     bridge.offer(&mut engine, "", "profile", vec![(HOME.into(), json!({"title":"Home"}))], now).unwrap();
     bridge.join(&mut engine, &[""], now).unwrap();
     sync(&mut engine, &net, &|| now).unwrap();
-    let key = tangent_sync::Key::new(SETTING, HOME, "zoom");
+    let home = bridge.shared(&engine, "profile", HOME).unwrap().unwrap();
+    let key = tangent_sync::Key::new(SETTING, &home, "zoom");
     let zoom = |value| vec![("zoom".into(), json!(value))];
     bridge.offer(&mut engine, HOME, SETTING, zoom(100), now).unwrap();
     bridge.join(&mut engine, &[HOME], now).unwrap();

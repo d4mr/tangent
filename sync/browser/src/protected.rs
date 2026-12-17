@@ -295,8 +295,9 @@ pub(crate) mod tests {
     use tangent_sync::{Device, Session, crypto::Master, wire::Bytes};
 
     pub(super) const SHARED: &str = "aa881122-3333-4444-8bbb-ff2300000001";
-    const CARD: &str = "aa881122-3333-4444-8bbb-ff2300000002";
-    const IBAN: &str = "aa881122-3333-4444-8bbb-ff2300000003";
+    // What joining calls these, so they keep it.
+    const CARD: &str = "d39b487d-d181-0bbe-9ccf-09d19b4d6876";
+    const IBAN: &str = "05e3f5c0-d5dd-b930-7d2c-e0925f870a71";
 
     pub(super) fn all_kinds() -> Grants {
         Grants {
@@ -446,7 +447,7 @@ pub(crate) mod tests {
         let mut engine = device(&net, all_kinds());
         let _catalog = crate::catalog::Catalog::open(&mut engine, "test").unwrap();
         let names = profile(&mut engine).join(records().into()).unwrap();
-        assert_eq!(names.len(), 2);
+        assert_eq!(names, [CARD, IBAN]);
         sync(&net, &mut engine);
         for record in records() {
             let key = Key::new(record.kind.wire(), SHARED, &record.name);

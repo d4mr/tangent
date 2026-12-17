@@ -197,12 +197,17 @@ fn every_moment_can_be_brought_back() {
 }
 
 /// Two devices with the same account, and the time.
-fn two() -> ([Engine; 2], Net) {
+/// On an account with nothing in it.
+fn new() -> ([Engine; 2], Net) {
     let (session, net) = (session(1), Net::new(1, 0));
     net.0.borrow_mut().faults = false;
     let kinds = || KINDS.into_iter().chain(["address", "card", "search"]).map(String::from).collect();
     let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), Choice { kinds: kinds(), ..Default::default() }).unwrap();
-    let mut macs = [open(), open()];
+    ([open(), open()], net)
+}
+
+fn two() -> ([Engine; 2], Net) {
+    let (mut macs, net) = new();
     let now = net.0.borrow().now;
     macs[0].edit(Key::new("profile", "", "first"), json!({"title": "First"}), now).unwrap();
     macs[0].edit(Key::new("profile", "", "gone"), json!({"title": "Gone"}), now).unwrap();
@@ -249,27 +254,35 @@ fn what_joining_replaced_can_be_kept() {
     for first in [true, false] {
         let ([mut a, mut b], net) = two();
         let now = net.0.borrow().now;
-        let (space, item) = (Key::new("space", "", "s"), |name: &str| Key::new("item", "", name));
         let icon = |icon: &str| json!({"title": "S", "profile": "first", "icon": icon});
         let bookmark = |title: &str, order: &str| json!({"type": "bookmark", "title": title, "url": "u", "parent": "bar", "profile": "first", "order": order});
-        a.edit(space.clone(), icon("x"), now).unwrap();
-        a.edit(item("moved"), bookmark("moved", "a"), now).unwrap();
-        a.edit(item("named"), bookmark("theirs", "a"), now).unwrap();
+        let own = |icon: Value, order: &str| {
+            let item = |name: &str, order: &str| (Key::new("item", "", name), bookmark(name, order), 0);
+            vec![(Key::new("space", "", "s"), icon, 0), item("moved", order), item("named", "a")]
+        };
         sync(&mut a, &net);
+        sync(&mut b, &net);
+        let names = a.join(own(icon("x"), "a"), now).unwrap();
+        let [space, _, named] = &names[..] else { panic!() };
+        sync(&mut a, &net);
+        a.edit(named.clone(), bookmark("theirs", "a"), now + 1).unwrap();
+        sync(&mut a, &net);
+        let mut mine = own(icon("y"), "b");
         if first {
             sync(&mut b, &net);
+            mine[2].0 = named.clone(); // it has been in this account before
         }
-        b.join(vec![(space.clone(), icon("y"), 0), (item("moved"), bookmark("moved", "b"), 0), (item("named"), bookmark("mine", "a"), 0)], now).unwrap();
+        assert_eq!(b.join(mine, now).unwrap(), names);
         sync(&mut b, &net);
-        assert_eq!(b.get(&space).unwrap().unwrap().value, Some(icon("x")));
+        assert_eq!(b.get(space).unwrap().unwrap().value, Some(icon("x")));
         let mut b = reopened(b);
         let mut lost: Vec<_> = b.lost_edits().unwrap().into_iter().map(|c| (c.key, c.value)).collect();
-        lost.sort_by_key(|(key, _)| key.name.clone());
-        assert_eq!(lost, [(item("named"), Some(bookmark("mine", "a"))), (space.clone(), Some(icon("y")))], "{first}");
-        b.put_back(lost, now + 1).unwrap();
+        lost.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(lost, [(named.clone(), Some(bookmark("named", "a"))), (space.clone(), Some(icon("y")))], "{first}");
+        b.put_back(lost, now + 2).unwrap();
         [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
-        assert_eq!(a.get(&space).unwrap().unwrap().value, Some(icon("y")));
-        assert_eq!(a.get(&item("named")).unwrap().unwrap().value, Some(bookmark("mine", "a")));
+        assert_eq!(a.get(space).unwrap().unwrap().value, Some(icon("y")));
+        assert_eq!(a.get(named).unwrap().unwrap().value, Some(bookmark("named", "a")));
     }
 }
 
@@ -282,20 +295,73 @@ fn a_device_that_still_has_a_deleted_profile_joins_with_a_new_one() {
     a.delete(Key::new("space", "", "space"), now + 1).unwrap();
     a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
     [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
-    let own = vec![
-        (Key::new("profile", "", "gone"), json!({"title": "Mine"}), 0),
-        (Key::new("space", "", "space"), json!({"title": "Space", "profile": "gone"}), 0),
-        (Key::new("item", "", "link"), json!({"type": "link", "title": "a", "parent": "space:space", "profile": "gone"}), 0),
-        (Key::new("password", "gone", "site"), json!({"password": "x"}), 0),
-    ];
-    let names = b.join(own, now).unwrap();
-    [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
-    let (profile, space) = (&names[0].name, &names[1].name);
-    assert!(profile != "gone" && space != "space");
-    assert_eq!(a.list("profile", "").unwrap().len(), 3);
-    assert_eq!(a.get(&names[1]).unwrap().unwrap().value.unwrap()["profile"], *profile);
-    assert_eq!(a.get(&names[2]).unwrap().unwrap().value.unwrap()["parent"], format!("space:{space}"));
-    assert_eq!(a.list("password", profile).unwrap().len(), 1);
+    let own = |profile: &str, space: &str, link: &str| {
+        vec![
+            (Key::new("profile", "", profile), json!({"title": "Mine"}), 0),
+            (Key::new("space", "", space), json!({"title": "Space", "profile": profile}), 0),
+            (Key::new("item", "", link), json!({"type": "link", "title": "a", "parent": format!("space:{space}"), "profile": profile}), 0),
+            (Key::new("password", profile, "site"), json!({"password": "x"}), 0),
+        ]
+    };
+    let mut last = ["gone", "space", "link"].map(String::from);
+    // The second time they have IDs that joining gave them.
+    for _ in 0..2 {
+        let names = b.join(own(&last[0], &last[1], &last[2]), now).unwrap();
+        [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
+        let (profile, space) = (&names[0].name, &names[1].name);
+        assert!(*profile != last[0] && *space != last[1]);
+        assert_eq!(a.list("profile", "").unwrap().len(), 3);
+        assert_eq!(a.get(&names[1]).unwrap().unwrap().value.unwrap()["profile"], *profile);
+        assert_eq!(a.get(&names[2]).unwrap().unwrap().value.unwrap()["parent"], format!("space:{space}"));
+        assert_eq!(a.list("password", profile).unwrap().len(), 1);
+        last = [0, 1, 2].map(|i| names[i].name.clone());
+        for key in names[..3].iter().rev() {
+            a.delete(key.clone(), now + 2).unwrap();
+        }
+        [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+    }
+}
+
+/// Both have read an account with nothing in it, and neither has uploaded anything.
+#[test]
+fn two_devices_that_join_at_once_make_one_of_everything() {
+    for (title, apart) in [("Home", false), ("Work", false), ("Home", true)] {
+        let ([mut a, mut b], net) = new();
+        let now = net.0.borrow().now;
+        [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+        let own = |id: &str, title: &str| {
+            let n = |s: &str| format!("{s}-{id}");
+            let item = |name: &str, parent: String| {
+                (Key::new("item", "", &n(name)), json!({"type": "link", "title": name, "url": "u", "parent": parent, "profile": n("p")}), 0)
+            };
+            vec![
+                (Key::new("profile", "", &n("p")), json!({"title": title}), 0),
+                (Key::new("space", "", &n("s")), json!({"title": "S", "profile": n("p")}), 0),
+                item("x", format!("space:{}", n("s"))),
+                item("y", "bar".into()),
+                (Key::new("card", &n("p"), &n("c")), json!({"number": "4242"}), 0),
+                (Key::new("password", &n("p"), "site"), json!({"password": "x"}), 0),
+            ]
+        };
+        let one = a.join(own("a", "Home"), now).unwrap();
+        let other = b.join(own("b", title), now).unwrap();
+        assert_eq!(one, other);
+        if apart {
+            // The first one changes some of it before the other is heard of again.
+            sync(&mut a, &net);
+            a.edit(one[2].clone(), json!({"title": "new"}), now + 5).unwrap();
+        }
+        for _ in 0..2 {
+            [&mut a, &mut b].into_iter().for_each(|e| sync(e, &net));
+        }
+        let profile = one[0].name.as_str();
+        for e in [&a, &b] {
+            let count = |kind: &str, profile: &str| e.list(kind, profile).unwrap().len();
+            let all = [count("profile", ""), count("space", ""), count("item", ""), count("card", profile), count("password", profile)];
+            assert_eq!(all, [1, 1, 2, 1, 1], "{title} {apart}");
+            assert_eq!(e.get(&one[2]).unwrap().unwrap().value.unwrap()["title"], if apart { "new" } else { "x" });
+        }
+    }
 }
 
 #[test]
@@ -378,23 +444,25 @@ fn the_same_thing_used_on_two_devices_is_still_the_same() {
         if early {
             sync(&mut b, &net);
         }
-        for (kind, name, value) in &things {
-            a.edit(key(kind, name.to_string()), used(value, 1), now).unwrap();
-        }
+        let own = |n: i64| {
+            let own = things.iter().map(|(kind, name, value)| {
+                let name = if *kind == "password" { name.to_string() } else { format!("{name} {n}") };
+                (key(kind, name), used(value, n), 0)
+            });
+            own.collect::<Vec<_>>()
+        };
+        sync(&mut a, &net);
+        let names = a.join(own(1), now).unwrap();
         sync(&mut a, &net);
         if !early {
             sync(&mut b, &net);
         }
-        let own = things.iter().map(|(kind, name, value)| {
-            let name = if *kind == "password" || early { name.to_string() } else { format!("my {name}") };
-            (key(kind, name), used(value, 2), 0)
-        });
-        b.join(own.collect(), now).unwrap();
+        assert_eq!(b.join(own(2), now).unwrap(), names);
         [&mut b, &mut a].into_iter().for_each(|e| sync(e, &net));
-        for (kind, name, value) in &things {
+        for ((kind, _, value), key) in things.iter().zip(&names) {
             for e in [&a, &b] {
                 let all: Vec<_> = e.list(kind, if *kind == "item" { "" } else { "first" }).unwrap().into_iter().map(|c| (c.key.name, c.value.unwrap())).collect();
-                assert_eq!(all, [(name.to_string(), used(value, 1))], "{early}");
+                assert_eq!(all, [(key.name.clone(), used(value, 1))], "{early}");
             }
         }
         assert!(b.lost_edits().unwrap().is_empty());

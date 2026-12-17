@@ -14,6 +14,8 @@ struct Store {
     net: Net,
     other: Engine,
     profile: Profile,
+    /// What the account calls it.
+    shared: String,
     t: Type,
     key: Key,
     hash: String,
@@ -47,9 +49,10 @@ impl Store {
             Type::ProtectedPreferences => "permission\nx-chromium.file-system-write-guard\nhttps://a.example\n*",
             Type::VisitDeletions => unreachable!(),
         };
-        let key = t.key(if t == Type::Bookmarks { "" } else { PROFILE }, name);
+        let shared = bridge.shared(&engine, "profile", PROFILE).unwrap().unwrap();
+        let key = t.key(if t == Type::Bookmarks { "" } else { &shared }, name);
         let hash = t.hash(&types::tag(t, name, &Message::default()));
-        let mut store = Store { engine, bridge, net, other, profile: Profile::default(), t, key, hash };
+        let mut store = Store { engine, bridge, net, other, profile: Profile::default(), shared, t, key, hash };
         store.give();
         store
     }
@@ -326,6 +329,7 @@ fn what_was_just_joined_can_be_changed_at_once() {
             s.edit(START + 1, Some(&json!({field:"first"})));
             s.commit(START + 2);
             s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+            s.key = s.engine.list(t.part(), &s.shared).unwrap().remove(0).key;
             s.give();
             s.edit(edited, Some(&json!({field:"mine"})));
             s.net.0.borrow_mut().now = synced;
@@ -606,7 +610,7 @@ fn a_change_in_a_restored_browser_file_replaces_nothing() {
             m
         });
         s.commit(START + 6);
-        let names: BTreeSet<String> = s.engine.list("address", PROFILE).unwrap().iter().map(|c| c.value.as_ref().unwrap()["name"].as_str().unwrap().into()).collect();
+        let names: BTreeSet<String> = s.engine.list("address", &s.shared).unwrap().iter().map(|c| c.value.as_ref().unwrap()["name"].as_str().unwrap().into()).collect();
         if deleted {
             assert_eq!(names, ["mine", "other"].map(String::from).into(), "there's nothing it could replace");
         } else {
@@ -666,7 +670,8 @@ fn what_is_too_large_holds_nothing_else_up() {
         }
         let was = shared.then(|| [SMALL, "first"].map(String::from));
         assert_eq!((account(&s), here(&s), lost(&s)), (was.clone(), [large.clone(), "first".into()], vec![large.clone()]));
-        assert!(s.engine.get(&Key::new("item", "", OTHERS)).unwrap().is_some(), "the others must not wait for it");
+        let other = |c: &tangent_sync::Contents| c.value.as_ref().unwrap()["title"] == "other";
+        assert!(s.engine.list("item", "").unwrap().iter().any(other), "the others must not wait for it");
         if restarts {
             s.restart();
             s.give();
@@ -839,7 +844,7 @@ fn an_interrupted_join_makes_no_other_copy() {
             s.commit(START + 5);
             s.finish_joining(START + 5);
             memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
-            let mut there: Vec<String> = s.other.list("password", PROFILE).unwrap().iter().map(|c| c.value.as_ref().unwrap()["password"].as_str().unwrap().into()).collect();
+            let mut there: Vec<String> = s.other.list("password", &s.shared).unwrap().iter().map(|c| c.value.as_ref().unwrap()["password"].as_str().unwrap().into()).collect();
             let mut here: Vec<String> = s.part().live().map(|(_, m)| field(m, 8)).collect();
             there.sort();
             here.sort();
@@ -874,7 +879,7 @@ fn the_same_password_or_address_on_two_devices_is_joined() {
                 s.give();
                 memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
             }
-            assert_eq!((s.engine.list(t.part(), PROFILE).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
+            assert_eq!((s.engine.list(t.part(), &s.shared).unwrap().len(), s.part().live().count()), (1, 1), "{t:?} {field}");
             assert!(s.engine.lost_edits().unwrap().is_empty());
         }
     }
@@ -890,7 +895,7 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
     for (account, arrives) in [(LOWER, HIGHER), (HIGHER, LOWER)] {
         for ours in ["00000000-0000-4000-8000-000000000000", "ffffffff-0000-4000-8000-000000000000"] {
             let mut s = Store::new(Type::Addresses);
-            s.key = Key::new("address", PROFILE, account);
+            s.key = Key::new("address", &s.shared, account);
             s.arrive(START + 1, Some(ada.clone()));
             s.part().number = None;
             assert!(!s.start().unwrap());
@@ -901,7 +906,7 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
             s.bridge.join(&mut s.engine, &[PROFILE], START + 2).unwrap();
             s.give();
 
-            s.key = Key::new("address", PROFILE, arrives);
+            s.key = Key::new("address", &s.shared, arrives);
             s.arrive(START + 3, Some(ada.clone()));
             CLOCK.set(START + 4);
             for _ in 0..3 {
@@ -911,7 +916,7 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
             s.net.0.borrow_mut().now = START + 5;
             memory::sync(&mut s.engine, &s.net, &|| START + 5).unwrap();
             memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
-            let left: Vec<String> = s.other.list("address", PROFILE).unwrap().into_iter().map(|c| c.key.name).collect();
+            let left: Vec<String> = s.other.list("address", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect();
             assert_eq!(left, [HIGHER], "account {account}, here {ours}");
             assert_eq!(s.part().live().count(), 1);
 
@@ -921,7 +926,7 @@ fn two_browsers_keep_the_same_one_of_two_equal_addresses() {
             CLOCK.set(START + 6);
             s.part().put(here, types::write(Type::Addresses, &name, &json!({"name":"Ada","tel":"1"})).unwrap());
             s.commit(START + 6);
-            let record = s.engine.get(&Key::new("address", PROFILE, HIGHER)).unwrap().unwrap();
+            let record = s.engine.get(&Key::new("address", &s.shared, HIGHER)).unwrap().unwrap();
             assert_eq!(record.value.unwrap()["tel"], "1");
         }
     }
@@ -933,17 +938,17 @@ fn an_equal_address_takes_the_place_of_one_that_goes() {
     const HIGHER: &str = "f0000000-0000-4000-8000-000000000000";
     const LOWER: &str = "10000000-0000-4000-8000-000000000000";
     let mut s = Store::new(Type::Addresses);
-    s.key = Key::new("address", PROFILE, HIGHER);
+    s.key = Key::new("address", &s.shared, HIGHER);
     s.arrive(START + 1, Some(json!({"name":"Ada"})));
     s.give();
     s.net.0.borrow_mut().now = START + 2;
     s.other.delete(s.key.clone(), START + 2).unwrap();
-    s.other.replace(Key::new("address", PROFILE, LOWER), json!({"name":"Ada"}), START + 2).unwrap();
+    s.other.replace(Key::new("address", &s.shared, LOWER), json!({"name":"Ada"}), START + 2).unwrap();
     memory::sync(&mut s.other, &s.net, &|| START + 2).unwrap();
     memory::sync(&mut s.engine, &s.net, &|| START + 2).unwrap();
     s.give();
     s.commit(START + 3);
-    assert_eq!(s.engine.list("address", PROFILE).unwrap().into_iter().map(|c| c.key.name).collect::<Vec<_>>(), [LOWER]);
+    assert_eq!(s.engine.list("address", &s.shared).unwrap().into_iter().map(|c| c.key.name).collect::<Vec<_>>(), [LOWER]);
     assert_eq!(s.part().live().map(|(_, m)| field(m, 15)).collect::<Vec<_>>(), [LOWER]);
 }
 
@@ -1070,7 +1075,7 @@ fn bookmarks_that_arrived_are_not_given_again() {
 fn visits() -> (Store, impl Fn(&Store) -> Vec<Value>) {
     let mut store = Store::new(Type::Visits);
     store.bridge.add_visits(&mut store.engine, PROFILE, vec![], START).unwrap();
-    (store, |store| store.engine.list("visit", PROFILE).unwrap().into_iter().filter_map(|c| c.value).collect())
+    (store, |store| store.engine.list("visit", &store.shared).unwrap().into_iter().filter_map(|c| c.value).collect())
 }
 
 /// A visit at that microsecond after `START`.
@@ -1091,13 +1096,13 @@ fn visit_hash(m: &Message) -> String {
 #[test]
 fn two_devices_can_visit_at_the_same_microsecond() {
     let (theirs, ours) = (visit("other", 7, "https://theirs.example/"), visit("test", 7, "https://ours.example/"));
-    let name = |m: &Message| Key::new("visit", PROFILE, &types::name(Type::Visits, m, "other").unwrap());
     let record = { let mut v = types::read(Type::Visits, &theirs); v["device"] = json!("other"); v };
     for ours_first in [true, false] {
         let (mut store, account) = visits();
         let arrive = |store: &mut Store| {
             memory::sync(&mut store.other, &store.net, &|| START).unwrap();
-            store.other.edit(name(&theirs), record.clone(), START).unwrap();
+            let name = types::name(Type::Visits, &theirs, "other").unwrap();
+            store.other.edit(Key::new("visit", &store.shared, &name), record.clone(), START).unwrap();
             memory::sync(&mut store.other, &store.net, &|| START).unwrap();
             memory::sync(&mut store.engine, &store.net, &|| START).unwrap();
             store.bridge.updates(&mut store.engine, PROFILE, Type::Visits).unwrap().entities
@@ -1136,7 +1141,7 @@ fn two_devices_can_visit_at_the_same_microsecond() {
 fn earlier_history_changes_no_record_of_another_device() {
     let mut store = Store::new(Type::Visits);
     let mut theirs = visit("other", 7, "https://theirs.example/");
-    let key = Key::new("visit", PROFILE, &types::name(Type::Visits, &theirs, "other").unwrap());
+    let key = Key::new("visit", &store.shared, &types::name(Type::Visits, &theirs, "other").unwrap());
     let mut record = types::read(Type::Visits, &theirs);
     (record["device"], record["title"]) = (json!("other"), json!("The last title"));
     memory::sync(&mut store.other, &store.net, &|| START).unwrap();

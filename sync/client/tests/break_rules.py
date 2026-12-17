@@ -104,7 +104,10 @@ HISTORY = [
     ("what was unsent in a deleted profile is dropped", "engine.rs", "                    lose(tx, &self.session, &mine, self.now)?;\n                }\n            }\n            self.deleted", "                    let _ = mine;\n                }\n            }\n            self.deleted"),
     ("a deleted profile comes back under its old ID", "engine.rs", "new.insert(key.clone(), new_id());", ""),
     ("what's in a space doesn't follow it when it comes back", "engine.rs", 'value["parent"] = json!(format!("space:{id}"));', "let _ = id;"),
-    ("joining brings a deleted profile back", "join.rs", "profiles.insert(key.name.clone(), new_id());", ""),
+    ("joining brings a deleted profile back", "join.rs", "used: account.iter().map(", "used: account.iter().filter(|c| !c.deleted).map("),
+    ("two devices that join at once make two of everything", "join.rs", 'Key::new("joined", profile, &name)', 'Key::new("joined", profile, &format!("{name}{}", own.name))'),
+    ("joining again makes another one", "join.rs", "(key == own || !self.own.contains(key))", "!self.own.contains(key)"),
+    ("joining loses something over a place that nobody sees", "join.rs", '(value["parent"], value["profile"]) = (theirs["parent"].clone(), theirs["profile"].clone());', "let _ = theirs;"),
     ("what goes with a profile needs another question", "engine.rs", "json!(self.deleted_profiles()?).to_string()", 'String::from("[]")'),
     ("what is brought back isn't sent", "engine.rs", "put(&tx, &self.session, &version, true, true)?;", "put(&tx, &self.session, &version, false, true)?;"),
 ]
@@ -269,6 +272,8 @@ def verdict(test, file, code, broken):
     place.write_text(source.replace(code, broken))
     if test == "decisions":
         command += ["--test", "choices"]
+    if test == "history":
+        command += ["--lib"]
     # Each rule of the recorder has a direct test, next to the histories.
     env = {**os.environ, "RUNS": "300" if test == "recorded" else "3000", "CARGO_TARGET_DIR": str(copy / "target")}
     if test == "live":

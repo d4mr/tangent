@@ -404,8 +404,8 @@ impl Engine {
         if self.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
-        let account = self.select("NOT gone OR kind IN ('profile', 'space')", [])?;
-        let own = join::rename(own, &account);
+        let account = self.select("kind IN (SELECT value FROM json_each(?))", [json!(join::KINDS).to_string()])?;
+        let own = join::rename(own, &account, &self.session.master);
         let now = self.corrected(now)?;
         let (mut new, mut lost, mut names) = (Vec::new(), Vec::new(), Vec::new());
         for (key, value, time) in own {
