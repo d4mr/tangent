@@ -297,11 +297,12 @@ impl Profile {
     }
 
     fn below(&self, id: &str) -> Vec<String> {
-        let mut all = vec![id.to_string()];
-        let mut i = 0;
-        while i < all.len() {
-            all.extend(self.children(&all[i]).iter().map(|m| field(m, 10)));
-            i += 1;
+        // TreeNodeIterator visits descendants depth first, in sibling order.
+        let mut pending = vec![id.to_string()];
+        let mut all = Vec::new();
+        while let Some(id) = pending.pop() {
+            pending.extend(self.children(&id).into_iter().rev().map(|m| field(m, 10)));
+            all.push(id);
         }
         all
     }
@@ -353,7 +354,9 @@ impl Profile {
             let Some(m) = self.parts[&Type::Bookmarks].entries.get(&e.hash).and_then(|e| e.contents.clone()) else { continue };
             // Tangent leaves a folder if there's something in it that was never sent.
             let all = self.below(&field(&m, 10));
-            if all.iter().any(|id| self.unsent(id)) {
+            if let Some(child) = all.iter().skip(1).find(|id| self.unsent(id)) {
+                // ProcessDelete must still hear from this child if it goes before the first fetch.
+                self.marks().entries.get_mut(&Type::Bookmarks.hash(child)).unwrap().bookmark_started = true;
                 continue;
             }
             for id in all {

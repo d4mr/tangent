@@ -37,7 +37,7 @@ diff --git a/components/sync_bookmarks/bookmark_remote_updates_handler.cc b/comp
      if (tracked_entity && tracked_entity->IsUnsynced()) {
        tracked_entity = ProcessConflict(*update, tracked_entity);
        if (!tracked_entity) {
-@@ -594,6 +605,15 @@
+@@ -594,6 +605,18 @@
    DCHECK(node);
    // Changes to permanent nodes have been filtered out earlier.
    DCHECK(!node->is_permanent_node());
@@ -45,15 +45,18 @@ diff --git a/components/sync_bookmarks/bookmark_remote_updates_handler.cc b/comp
 +  // its whole path until the edit has been sent and the batch reconsidered.
 +  ui::TreeNodeIterator<const bookmarks::BookmarkNode> descendants(node);
 +  while (descendants.has_next()) {
-+    const auto* child = descendants.Next();
-+    if (bookmark_tracker_->GetEntityForBookmarkNode(child)->IsUnsynced()) {
++    auto* child =
++        bookmark_tracker_->GetEntityForBookmarkNode(descendants.Next());
++    if (child->IsUnsynced()) {
++      // Its removal before the first fetch must still prompt another delivery.
++      child->MarkCommitMayHaveStarted();
 +      return;
 +    }
 +  }
    // Remove the entities of |node| and its children.
    RemoveEntityAndChildrenFromTracker(node);
    // Remove the node and its children from the model.
-@@ -616,6 +636,11 @@
+@@ -616,6 +639,11 @@
           !tracked_entity->bookmark_node()->is_permanent_node());
    DCHECK(!IsPermanentNodeUpdate(update_entity));
  
