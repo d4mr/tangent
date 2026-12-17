@@ -9,6 +9,7 @@
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/signin/signin_util.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
@@ -198,6 +199,9 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   base::OnceCallback<void(bool)> complete;
   base::RepeatingCallback<bool()> authorize;
   base::OnceClosure cancelled;
+  // ProfileAttributesEntry reads this process policy during initialization.
+  // The catalog fixture has Local State but no global browser process.
+  signin_util::ScopedForceSigninSetterForTesting force_signin{false};
   std::unique_ptr<PrefService> prefs;
   std::unique_ptr<ProfileAttributesStorage> storage;
   std::unique_ptr<Gate> gate;
