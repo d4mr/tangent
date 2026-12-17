@@ -81,14 +81,6 @@ impl Jar<'_> {
         Ok(rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
     }
 
-    pub fn share_again(&mut self, site: &str) -> Result<(), Error> {
-        let tx = self.engine.db().unchecked_transaction()?;
-        if tx.execute("DELETE FROM cookie_observations WHERE profile = ? AND site = ? AND paused", [self.profile, site])? != 0 {
-            tx.execute("DELETE FROM sites WHERE profile = ? AND site = ?", [self.profile, site])?;
-        }
-        Ok(tx.commit()?)
-    }
-
     fn observation(&self, site: &str) -> Result<Observation, Error> {
         let data: Option<Vec<u8>> = self.engine.db().query_row(
             "SELECT sealed FROM cookie_observations WHERE profile = ? AND site = ?", [self.profile, site], |r| r.get(0),
@@ -163,7 +155,7 @@ impl Jar<'_> {
             // from either account. Keep this local login, never publish the
             // mixed inventory or finish replacing it underneath the person.
             if state.switching { return self.staged(site, &next).leave(Vec::new(), site, now); }
-            return self.staged(site, &next).signed_in(site, &next.here, now);
+            return self.staged(site, &next).begin(site, &next.here, "sign-in", now);
         }
         if state.switching {
             obs.removed.clear();
@@ -249,7 +241,7 @@ impl Jar<'_> {
             let mut obs = self.observation(&site)?;
             if obs.paused { continue; }
             let here = sites.get(&site).cloned().unwrap_or_default();
-            self.compare(&site, &here, &[], now, &mut read)?;
+            self.compare_listing(&site, &here, now, &mut read)?;
             obs.here = here.clone();
             obs.complete = true;
             obs.set.clear();

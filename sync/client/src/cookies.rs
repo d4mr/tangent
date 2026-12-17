@@ -112,7 +112,7 @@ impl<'e> Jar<'e> {
 
     /// Rule 1. These sites have cookies here. Only those that sync hasn't had to do with yet join: when cookie sync was just turned on, or when
     /// the site is new here. So call it with everything whenever the browser starts. Needs a finished full read.
-    pub fn join(&mut self, sites: &BTreeMap<String, Vec<Cookie>>, now: i64) -> Result<(), Error> {
+    fn join(&mut self, sites: &BTreeMap<String, Vec<Cookie>>, now: i64) -> Result<(), Error> {
         if self.engine.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
@@ -130,13 +130,8 @@ impl<'e> Jar<'e> {
         Ok(())
     }
 
-    /// Rule 3. The person signed in to a site on this device. `cookies` is everything the site has here now.
-    pub fn signed_in(&mut self, site: &str, cookies: &[Cookie], now: i64) -> Result<(), Error> {
-        if self.is_shared(site) { self.begin(site, cookies, "sign-in", now) } else { Ok(()) }
-    }
-
     /// Rule 5. While the browser is about to replace the cookies, this ends the sign-in that it still has, not the one that's coming.
-    pub fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
+    fn signed_out(&mut self, site: &str, now: i64) -> Result<(), Error> {
         if !self.is_shared(site) {
             return Ok(());
         }
@@ -146,23 +141,9 @@ impl<'e> Jar<'e> {
         self.leave(ended.into_iter().collect(), site, now)
     }
 
-    /// Rule 4. The site changed cookies by itself. `cookies` is everything the site has here now, read after the last
-    /// change was [`Jar::applied`]. So what sync set itself is no difference, nothing can arrive late, and a cookie that the site renewed
-    /// right after sync set it isn't set back. `removed` are those that the site, the person or the browser deleted since the last call of this,
-    /// [`Jar::signed_in`] or [`Jar::signed_out`], without what sync itself removed. One that's just missing was lost, for example because an
-    /// update couldn't read it. It's given again, and nobody else loses it. So call this for all [`Jar::sites`] when the browser starts.
-    pub fn changed(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64) -> Result<(), Error> {
-        self.compare(site, cookies, removed, now, &mut None)
-    }
-
-    fn compare(&mut self, site: &str, cookies: &[Cookie], removed: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<(), Error> {
-        if !self.is_shared(site) {
-            return Ok(());
-        }
-        if cookies.is_empty() && !removed.is_empty() {
-            // Clearing cookies isn't signing out. This device just stops following, and what was about to replace them doesn't come any more.
-            return self.leave(Vec::new(), site, now);
-        }
+    // Startup and reconnect can follow a gap in the listener. Compare the
+    // complete listing to recover missing values. Only events prove a deletion.
+    fn compare_listing(&mut self, site: &str, cookies: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<(), Error> {
         let state = self.site(site)?;
         if state.switching {
             return Ok(());
@@ -178,26 +159,17 @@ impl<'e> Jar<'e> {
                 edits.push((key, new));
             }
         }
-        let removed: BTreeSet<Key> = removed.iter().map(|c| self.cookie_key(site, &id, c)).collect();
         let corrected = self.engine.corrected(now)?;
         for (key, old) in shared {
             let Ok(old) = serde_json::from_value::<Cookie>(old) else { continue };
-            if removed.contains(&key) {
-                if old.expires != Some(0) {
-                    edits.push((key, json!(Cookie { value: String::new(), expires: Some(0), ..old })));
-                }
-            } else if !old.removed(corrected) {
+            if !old.removed(corrected) {
                 self.engine.arrive_again_one(&key)?;
             }
         }
         if edits.is_empty() { Ok(()) } else { self.save(edits, site, &state, now) }
     }
 
-    /// What other devices changed. Do it, then call [`Jar::applied`]. If the app quits in between, it comes again.
-    pub fn changes(&mut self, has_cookies: &dyn Fn(&str) -> bool, now: i64) -> Result<Vec<Change>, Error> {
-        self.changes_except(has_cookies, &BTreeSet::new(), now)
-    }
-
+    /// Confirm only after the browser has applied the changes. Until then they can arrive again.
     /// Policy and device-bound sessions forbid even starting a replacement.
     pub fn changes_except(&mut self, has_cookies: &dyn Fn(&str) -> bool, blocked: &BTreeSet<String>, now: i64) -> Result<Vec<Change>, Error> {
         let ended = self.ended()?;
@@ -257,8 +229,8 @@ impl<'e> Jar<'e> {
         Ok(out)
     }
 
-    /// The browser has done it. That may be reported late or twice, when something newer is waiting already.
-    pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
+    // Save the confirmed inventory and its exact receipts together.
+    fn applied(&mut self, change: &Change) -> Result<(), Error> {
         let inventory = self.inventory.take();
         self.engine.applied_with(&change.seen, |tx| {
             Self::store_staged(tx, self.profile, &change.site, inventory)?;
@@ -312,7 +284,7 @@ impl<'e> Jar<'e> {
     }
 
     /// All that sync has had to do with here.
-    pub fn sites(&self) -> Result<Vec<String>, Error> {
+    fn sites(&self) -> Result<Vec<String>, Error> {
         let mut rows = self.engine.db().prepare("SELECT site FROM sites WHERE profile = ?")?;
         Ok(rows.query_map([self.profile], |r| r.get(0))?.collect::<Result<_, _>>()?)
     }
