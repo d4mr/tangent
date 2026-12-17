@@ -2114,6 +2114,20 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
           return std::holds_alternative<surfaces::FedCmFacts>(row.facts);
         }));
 
+    // Simulate a late native show after the manager hid the old widget.
+    // Its parent still exists, but no longer presents the requesting tab.
+    {
+      const std::string violation = base::StrCat(
+          {"wrong-viewport:", dialog->widget_delegate()->GetContentsView()->GetClassName()});
+      surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(violation);
+      const int before = count_of(violation);
+      dialog->ShowInactive();
+      ASSERT_TRUE(dialog->IsVisible());
+      surfaces::SurfaceAudit::CheckPageWidgets();
+      EXPECT_GT(count_of(violation), before);
+      dialog->Hide();
+    }
+
     // Repeat initial creation while A is still host-active but unattached.
     dialog->CloseNow();
     dialog.reset();

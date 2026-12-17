@@ -59,6 +59,7 @@ source_set("unit_tests") {
     "//chrome/browser/ui/passwords:test_support_ui",
     "//chrome/common",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
     "//components/blocked_content",
     "//components/blocked_content:test_support",
     "//components/content_settings/browser",
@@ -100,6 +101,7 @@ if (is_mac) {
       "//chrome/browser/ui:core",
       "//chrome/browser/ui/webid",
       "//chrome/test:test_support_unit",
+      "//chrome/test/base:chrome_render_view_host_test_harness",
       "//components/tabs:test_support",
       "//testing/gmock",
     ]
