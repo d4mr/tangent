@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::{DAY, Dice, HOUR, Net};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use tangent_sync::crypto::{Master, random};
 use tangent_sync::history::{History, together};
@@ -375,6 +375,129 @@ fn deleting_a_profile_asks_nothing_more() {
     a.delete(Key::new("profile", "", "gone"), now + 1).unwrap();
     assert_eq!(a.sync(&net, &|| net.0.borrow().now).unwrap(), Progress::Idle);
     assert_eq!(a.waiting().unwrap(), 0);
+}
+
+fn deleted_link(sent: bool) -> ([Engine; 2], Net, Key, Value, i64) {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    let link = Key::new("item", "", "reading");
+    let mut value = json!({"type":"link", "title":"Reading", "url":"https://a.example/", "parent":"bar", "profile":"first", "order":"4"});
+    a.edit(link.clone(), value.clone(), now).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    a.delete(link.clone(), now + 1).unwrap();
+    if sent {
+        sync(&mut a, &net);
+    }
+    value["parent"] = json!("favorites");
+    ([a, b], net, link, value, now + 2)
+}
+
+#[test]
+fn unjoin_then_join_after_a_crash_leaves_one_link_on_both_macs() {
+    let ([mut a, mut b], net, link, value, now) = deleted_link(false);
+    let own = || vec![(link.clone(), value.clone(), 0)];
+    let names = a.join(own(), now).unwrap();
+    // The browser still has the link, but didn't save the result of joining it.
+    let mut a = reopened(a);
+    a.unjoin(&names).unwrap();
+    a.join(own(), now + 1).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    for mac in [b, a] {
+        let items = mac.list("item", "").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, link);
+        assert_eq!(items[0].value.as_ref(), Some(&value));
+    }
+}
+
+fn check_unjoin(sent: bool) {
+    let ([mut a, _], _net, link, value, now) = deleted_link(sent);
+    a.arrive_again_one(&link).unwrap();
+    let row = |e: &Engine| -> Option<(i64, bool, bool, bool, String, Vec<u8>)> {
+        let sql = "SELECT time, gone, waiting, fresh, home, sealed FROM items WHERE id = ?";
+        e.db().query_row(sql, [link.id(&e.session().master).0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        }).optional().unwrap()
+    };
+    let before = row(&a).unwrap();
+    assert_eq!((before.1, before.2, before.3), (true, !sent, true));
+    let own = || vec![(link.clone(), value.clone(), 0)];
+    let names = a.join(own(), now).unwrap();
+    assert_eq!(names, [link.clone()]);
+    assert!(!a.get(&link).unwrap().unwrap().deleted);
+    a.join(own(), now + 1).unwrap();
+    a.unjoin(&names).unwrap();
+    assert_eq!(row(&a), Some(before));
+}
+
+#[test]
+fn unjoin_restores_a_sent_deletion() {
+    check_unjoin(true);
+}
+
+#[test]
+fn unjoin_restores_an_unsent_deletion() {
+    check_unjoin(false);
+}
+
+#[test]
+fn unjoin_keeps_a_password_deletion_from_a_fast_clock() {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    let key = Key::new("password", "first", "site");
+    a.delete(key.clone(), now + HOUR).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    let deletion = b.get(&key).unwrap().unwrap().time;
+    assert!(deletion > now + 1);
+    let own = || vec![(key.clone(), json!({"password":"mine"}), 0)];
+    let names = b.join(own(), now).unwrap();
+    b.unjoin(&names).unwrap();
+    b.join(own(), now + 1).unwrap();
+    sync(&mut b, &net);
+    sync(&mut a, &net);
+    for mac in [a, b] {
+        let saved = mac.get(&key).unwrap().unwrap();
+        assert!(saved.time > deletion);
+        assert_eq!(saved.value, Some(json!({"password":"mine"})));
+    }
+}
+
+#[test]
+fn unjoin_after_a_new_master_key_restores_the_deletion_under_the_new_key() {
+    let ([mut a, _], _net, link, value, now) = deleted_link(false);
+    let deletion = a.get(&link).unwrap();
+    let names = a.join(vec![(link.clone(), value, 0)], now).unwrap();
+    let (mut session, choice) = (a.session().clone(), a.choice().clone());
+    session.old.push(std::mem::replace(&mut session.master, Master::new(2)));
+    let mut a = Engine::open(a.close(), session, choice).unwrap();
+    a.unjoin(&names).unwrap();
+    assert_eq!(a.get(&link).unwrap(), deletion);
+}
+
+#[test]
+fn unjoin_has_nothing_left_after_comparison_or_discard() {
+    for how in ["compared", "edited", "excluded", "start over"] {
+        let ([mut a, _], net, link, value, now) = deleted_link(false);
+        let names = a.join(vec![(link.clone(), value, 0)], now).unwrap();
+        let saved = |a: &Engine| a.db().query_row("SELECT count(*) FROM before_join", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(saved(&a), 1);
+        match how {
+            "compared" => sync(&mut a, &net),
+            "edited" => a.edit(link.clone(), json!({"title":"New"}), now + 1).unwrap(),
+            "excluded" => a.choose(Choice::default()).unwrap(),
+            _ => {
+                a.db().execute_batch("PRAGMA user_version = 9999").unwrap();
+                a = reopened(a);
+            }
+        }
+        assert_eq!(saved(&a), 0, "{how}");
+        let current = a.get(&link).unwrap();
+        a.unjoin(&names).unwrap();
+        assert_eq!(a.get(&link).unwrap(), current, "{how}");
+    }
 }
 
 /// A joining Mac still has X. The other Mac restored it or made the same thing again as Y.
