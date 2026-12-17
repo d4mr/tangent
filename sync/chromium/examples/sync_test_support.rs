@@ -270,6 +270,20 @@ unsafe extern "C" fn sync_test_profile_password(test: &Fixture, profile: *const 
     })
 }
 
+// A deleted catalog row and the recoverable local edit have the same account ID.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_lost_title(test: &Fixture, kind: *const c_char, name: *const c_char, title: *const c_char) -> bool {
+    let kind = unsafe { CStr::from_ptr(kind) }.to_str().unwrap().to_owned();
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned();
+    let title = unsafe { CStr::from_ptr(title) }.to_str().unwrap().to_owned();
+    test.inspect(move |engine| {
+        let key = Key::new(&kind, "", &name);
+        engine.get(&key).unwrap().is_some_and(|c| c.deleted)
+            && matches!(engine.lost_edits().unwrap().as_slice(), [edit] if edit.key == key
+                && edit.value.as_ref().is_some_and(|v| v["title"] == title))
+    })
+}
+
 // A later edit belongs in recoverable local history, never in a deleted
 // account profile. Check the exact login and its original shared profile.
 #[unsafe(no_mangle)]
