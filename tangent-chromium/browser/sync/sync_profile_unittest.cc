@@ -393,6 +393,25 @@ TEST_F(ProfileSync, ManualAndRemoteDeleteOnlyOnce) {
   EXPECT_EQ(scheduled, 1);
 }
 
+TEST_F(ProfileSync, CancelledBrowserCloseLeavesDeletionRetryable) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  stage = Stage::kClosing;
+  Remote(Shared("Work"), "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  // Beforeunload can discard the entire success continuation.
+  authorize.Reset();
+  cancelled.Reset();
+  EXPECT_EQ(LocalId("Work"), kTwo);
+  EXPECT_TRUE(recorder->PendingDeletion(kTwo));
+  stage = Stage::kNormal;
+  recorder->Resume();
+  EXPECT_EQ(scheduled, 2);
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+}
+
 TEST_F(ProfileSync, SignOutWithdrawsInFlightRemoval) {
   Put(kOne, "Home");
   Put(kTwo, "Work");
