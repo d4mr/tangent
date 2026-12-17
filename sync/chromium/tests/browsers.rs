@@ -1083,6 +1083,9 @@ impl Browser {
                 let hash = Type::Passwords.hash(&format!("https%3A//a.example/login||{user}||https%3A//a.example/"));
                 let part = profile.parts.entry(Type::Passwords).or_default();
                 if dice.chance(20.0) && part.entries.get(&hash).is_some_and(|e| e.contents.is_some()) { part.delete(Type::Passwords, &hash) } else { part.put(hash, m) }
+                // LoginDatabaseAsyncHelper commits the login and its metadata
+                // before the processor can send that change.
+                self.stored.get_mut(&of).unwrap().parts.insert(Type::Passwords, part.clone());
             }
             9 => {
                 let mut m = Message::default();
