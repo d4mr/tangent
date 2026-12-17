@@ -454,7 +454,6 @@ TEST_P(RecordedPayment, EqualNumbersShareOneAccountRecordAfterRestart) {
   stream.Wait();
   sync_test_flush(account.get());
   sync_test_flush(peer.get());
-  second.trace->Signal();
   second.Wait();
   ASSERT_TRUE(second.trace);
   Check(other, u"Local", kOther);
@@ -892,11 +891,13 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   EXPECT_TRUE(rows->cards.front()->cvc().empty());
   EXPECT_NE(rows->cards.front()->usage_history().use_count(), 9u);
   EXPECT_NE(rows->cards.front()->usage_history().use_date(), first);
+  const int signals = second.trace->signals;
   peer_addresses.Start(other, peer.get(), AUTOFILL_PROFILE);
   peer_addresses.Wait();
-  second.trace->Signal();
+  // Only the address connection ran. Its mapping must wake payments.
   second.Wait();
   ASSERT_TRUE(second.trace);
+  EXPECT_GT(second.trace->signals, signals);
   rows = other.Read(type);
   ASSERT_EQ(rows->cards.size(), 1u);
   ASSERT_EQ(rows->ibans.size(), 1u);
@@ -923,15 +924,13 @@ TEST_F(Payments, BothDirectionsWithDifferentBillingAddressGuids) {
   iban.set_value(u"GB82WEST12345698765432");
   iban.set_nickname(u"Work");
   other.service->UpdateCreditCard(received);
-  other.service->UpdateLocalIban(iban);
   second.Wait();
   ASSERT_TRUE(second.trace);
-  second.trace->Signal();
+  other.service->UpdateLocalIban(iban);
   second.Wait();
   ASSERT_TRUE(second.trace);
   sync_test_flush(peer.get());
   sync_test_flush(account.get());
-  stream.trace->Signal();
   stream.Wait();
   rows = Read();
   ASSERT_EQ(rows->cards.size(), 1u);
