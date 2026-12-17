@@ -164,7 +164,6 @@ fn a_shifted_foreign_visit_keeps_its_name_after_rejoining() {
 }
 
 #[test]
-#[ignore = "an older local listing gets a new edit time"]
 fn listing_an_old_local_title_does_not_overwrite_a_newer_one() {
     let mut s = Store::new();
     let own = visit("here", 1, 7, PAGE);
@@ -176,9 +175,19 @@ fn listing_an_old_local_title_does_not_overwrite_a_newer_one() {
     }
     let newer = s.get(&record(&s.home, &own).0);
     let untouched = s.get(&record(&s.home, &other).0);
-    s.list(vec![own, other], START + 1);
+    s.list(vec![own.clone(), other], START + 1);
     assert_eq!(s.get(&untouched.key), untouched);
     assert_eq!(s.get(&newer.key), newer);
+    assert!(s.engine.lost_edits().unwrap().is_empty());
+
+    let mut end = own.messages(3).pop().unwrap();
+    end.set(3, "Live title");
+    let mut live = offer(own);
+    live.contents.set(3, end);
+    live.time = START + 2;
+    s.commit(Type::Visits, live, START + 2);
+    assert_eq!(s.get(&newer.key).value.unwrap()["title"], "Live title");
+    assert_eq!(s.get(&untouched.key), untouched);
 }
 
 fn offer(contents: Message) -> Entity {

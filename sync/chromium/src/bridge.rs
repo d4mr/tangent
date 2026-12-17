@@ -720,9 +720,10 @@ impl Bridge {
         }
         let old = old.and_then(|c| c.value).map(|v| t.wrap(v, &key));
         let listed = t == Type::Visits && entity.version == 0; // from add_visit_page, including visits already here
-        let unchanged = listed && old.as_ref().is_some_and(|v| types::core(t, &over(v, &edit)) == types::core(t, v));
-        let theirs = t == Type::Visits && device != self.device && old.is_some(); // only that device knows more about it
-        if !theirs && !unchanged && edit != json!({}) {
+        // A listing can recover a missing visit. Only a live update from
+        // its origin can change an existing one.
+        let existing_visit = t == Type::Visits && old.is_some() && (listed || device != self.device);
+        if !existing_visit && edit != json!({}) {
             types::send_along(t, old.as_ref(), &value, &mut edit);
             let fields = if old.is_some() { edit } else { record };
             let edited = value["used"].as_i64().filter(|_| t == Type::Forms).unwrap_or(entity.time);
