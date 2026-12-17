@@ -218,6 +218,9 @@ bool CatalogRecorder::Record(Fields& dict,
     return false;
   auto* pending = dict.FindDict(kPending);
   const bool already_removed = pending && pending->FindBool(id) == false;
+  // A rename while dismissal is deferred is local to the closing entry.
+  if (fields && already_removed)
+    return true;
   if (pending && pending->Remove(id))
     Cancel(id);
   if (!change_processor()->IsTrackingMetadata() || (!fields && already_removed))

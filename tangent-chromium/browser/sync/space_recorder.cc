@@ -437,6 +437,9 @@ void SpaceRecorder::Apply(const std::string& id, const Fields* fields) {
       return Finish(id);
     if (rows.size() == 1) {
       auto dict = Metadata().Clone();
+      // Only the last space is deliberately offered again.
+      dict.FindDict("pending")->Remove(id);
+      Cancel(id);
       auto keep = Encode(*row, *dict.FindDict("orders")->FindString(id));
       if (!Record(dict, id, &keep) || !Save(std::move(dict)))
         Fail();
