@@ -12,23 +12,15 @@
 #include <utility>
 #include <vector>
 
-#include "base/auto_reset.h"
-#include "base/barrier_callback.h"
 #include "base/callback_list.h"
-#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
-#include "base/supports_user_data.h"
 #include "base/task/bind_post_task.h"
-#include "base/task/cancelable_task_tracker.h"
 #include "base/task/thread_pool.h"
-#include "base/uuid.h"
-#include "chrome/browser/autofill/personal_data_manager_factory.h"
-#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/first_run/upgrade_util.h"
@@ -38,6 +30,8 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/sessions/session_restore.h"
@@ -45,11 +39,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "chrome/common/chrome_switches.h"
-#include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
-#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
-#include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -65,6 +56,8 @@
 #include "tangent/browser/sync/history_recorder.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
+#include "tangent/browser/sync/profile_recorder.h"
+#include "tangent/browser/sync/space_recorder.h"
 #include "tangent/browser/sync/store_sync.h"
 #include "tangent/browser/sync/tab_reporter.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -74,8 +67,6 @@
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "tangent/browser/sync/cookie_recorder.h"
 #include "tangent/browser/sync/observed_channel.h"
-#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
-#include "tangent/browser/surfaces/tangent_window_confirm.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -97,17 +88,8 @@ namespace {
 using base::SysNSStringToUTF8;
 using base::SysUTF8ToNSString;
 
-NSArray* Copy(NSOrderedSet* set) {
-  return [set.array copy] ?: @[];
-}
-
 bool Text(id value) {
   return [value isKindOfClass:NSString.class] && [value length] > 0;
-}
-
-bool UUID(id value) {
-  return Text(value) &&
-         base::Uuid::ParseLowercase(base::SysNSStringToUTF8(value)).is_valid();
 }
 
 // Run Security.framework operations off the UI thread, including verification.
@@ -275,13 +257,18 @@ NSDictionary* ReadAccount(NSDictionary* key) {
   }
   return record;
 }
-}  // namespace
 
-#include "tangent/browser/sync/bookmarks_mac.inc"
+using tangent::ProfileRecorder;
+using tangent::SpaceRecorder;
+using tangent::TangentWorkspaceService;
+using tangent::browser_view_internal::VisibleProfiles;
 
-#include "tangent/browser/sync/browser_models_mac.inc"
+ProfileManager* Manager() {
+  return g_browser_process && !g_browser_process->IsShuttingDown()
+             ? g_browser_process->profile_manager()
+             : nullptr;
+}
 
-namespace {
 struct ProfileStores : content_settings::Observer {
   PrefChangeRegistrar policy;
   using Key = std::pair<syncer::DataType, uint32_t>;
@@ -355,20 +342,47 @@ class SyncProfiles : public ProfileManagerObserver {
 
   Port port() const { return port_; }
 
+  void Initialize(base::RepeatingClosure ready) {
+    ready_ = std::move(ready);
+    auto* manager = Manager();
+    observation_.Observe(manager);
+    profile_host_ = ProfileRecorder::BrowserHost(
+        *manager, base::BindRepeating([](const std::string& id,
+                                        base::RepeatingCallback<bool()> authorize) {
+          auto* manager = Manager();
+          if (manager && authorize.Run())
+            manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+                manager->user_data_dir().AppendASCII(id), base::DoNothing(),
+                ProfileMetrics::DELETE_PROFILE_USER_MANAGER, std::move(authorize));
+        }));
+    profiles_ = std::make_unique<ProfileRecorder>(
+        *g_browser_process->local_state(), manager->GetProfileAttributesStorage(),
+        *profile_host_, base::BindRepeating(&SyncProfiles::Settled, base::Unretained(this)),
+        base::BindRepeating([](SyncProfiles* self) -> const tangent::SyncPort* {
+          return self->port_.get();
+        }, base::Unretained(this)));
+    HostsChanged();
+  }
+
   void Activate(Port port,
                 NSDictionary* choices,
                 NSString* cache_guid,
                 NSString* membership,
-                base::RepeatingClosure pause,
                 tangent::StoreSync::Report report) {
     excluded_ = [choices[@"cookies"] boolValue]
                     ? [NSSet setWithArray:choices[@"except"]]
                     : nil;
     port_ = std::move(port);
-    pause_ = std::move(pause);
     report_ = std::move(report);
     cache_guid_ = SysNSStringToUTF8(cache_guid);
     membership_ = SysNSStringToUTF8(membership);
+    auto start = [&](auto& recorder, const char* name) {
+      const auto store = recorder->kStore;
+      catalogs_.try_emplace(store, syncer::PREFERENCES, name, report_)
+          .first->second.StartCatalog(*recorder, port_, cache_guid_, store);
+    };
+    start(profiles_, "Profiles");
+    start(spaces_, "Spaces");
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
     HostsChanged();
@@ -398,9 +412,17 @@ class SyncProfiles : public ProfileManagerObserver {
 
   // Observer lifetimes follow committed host bindings, including hidden spaces.
   void HostsChanged(const std::string& restored = {}) {
+    auto* workspace = TangentWorkspaceService::GetInstance();
+    if (!spaces_ && profiles_ && workspace->catalog_initialized()) {
+      space_host_ = SpaceRecorder::BrowserHost(
+          base::BindRepeating(&SyncProfiles::LoadedForSync, base::Unretained(this)),
+          *profiles_);
+      spaces_ = std::make_unique<SpaceRecorder>(*tangent::SpaceRegistry::GetInstance(),
+                                                *space_host_);
+      ready_.Run();
+    }
     if (!port_)
       return;
-    auto* workspace = TangentWorkspaceService::GetInstance();
     decltype(tabs_) live;
     for (const auto& [id, host] : workspace->LiveSpaceHosts()) {
       auto space = workspace->FindSpace(id);
@@ -425,6 +447,7 @@ class SyncProfiles : public ProfileManagerObserver {
     }
     tabs_ = std::move(live);
     ++catalog_revision_;
+    report_.Run();
   }
 
   void TabsChanged(const std::string& id) {
@@ -432,12 +455,21 @@ class SyncProfiles : public ProfileManagerObserver {
       it->second->Changed();
   }
 
-  uint64_t CatalogRevision() const { return catalog_revision_; }
+  void StoresChanged() {
+    if (!port_)
+      return;
+    if (catalogs_.at(ProfileRecorder::kStore).Seen())
+      profiles_->Resume();
+    if (!catalogs_.at(SpaceRecorder::kStore).Seen())
+      return;
+    spaces_->Resume();
+    if (!spaces_->IsMoving())
+      CatalogCommitted();
+  }
 
-  void CatalogCommitted(uint64_t revision) {
-    // A catalog receipt covers only the changes admitted before this request.
-    if (revision != committed_revision_) {
-      committed_revision_ = revision;
+  void CatalogCommitted() {
+    if (catalog_revision_ != committed_revision_) {
+      committed_revision_ = catalog_revision_;
       PublishTabs({}, base::DictValue().Set("catalog", true));
     }
     for (const auto& space : std::exchange(waiting_, {}))
@@ -449,6 +481,12 @@ class SyncProfiles : public ProfileManagerObserver {
       return @"Open tabs couldn’t sync.";
     using Result = tangent::StoreSync::Result;
     NSString* retry = nil;
+    for (const auto& [store, model] : catalogs_) {
+      if (model.result() == Result::kFailed)
+        return [NSString stringWithFormat:@"%@ stopped syncing.", SysUTF8ToNSString(model.name())];
+      if (model.result() == Result::kRetry)
+        retry = SysUTF8ToNSString(model.name());
+    }
     for (const auto& [path, owner] : stores_) {
       if (owner.cookie_error)
         return @"Cookies stopped syncing in one profile.";
@@ -466,11 +504,13 @@ class SyncProfiles : public ProfileManagerObserver {
 
   bool Ready() {
     auto* manager = Manager();
-    if (!manager || loading_)
+    if (!manager || loading_ || !spaces_ ||
+        g_browser_process->local_state()->ReadOnly())
       return false;
-    if (!observation_.IsObserving())
-      observation_.Observe(manager);
-    for (auto* entry : VisibleProfiles(manager)) {
+    auto visible = VisibleProfiles(manager);
+    if (visible.empty())
+      return false;
+    for (auto* entry : visible) {
       const auto path = entry->GetPath();
       auto* profile = manager->GetProfileByPath(path);
       if (!profile) {
@@ -482,22 +522,37 @@ class SyncProfiles : public ProfileManagerObserver {
         return false;
       }
       Pin(profile);
-      if (!pins_.contains(path))
+      if (!pins_.contains(path) ||
+          !profile_host_->Allowed(path.BaseName().value()))
         return false;
     }
     return true;
   }
-  // A settled catalog alone cannot authorize removing a profile.
-  NSSet* Unseen() {
-    NSMutableSet* profiles = [NSMutableSet set];
-    for (const auto& [path, owner] : stores_) {
-      if (std::ranges::any_of(owner.models, [](const auto& entry) {
-            return !entry.second.Seen();
-          }))
-        [profiles addObject:SysUTF8ToNSString(path.BaseName().value())];
-    }
-    return profiles;
+  bool LoadedForSync(const std::string& id) const {
+    if (!port_ || !Manager())
+      return false;
+    const auto path = Manager()->user_data_dir().AppendASCII(id);
+    return stores_.contains(path) && profile_host_->Allowed(id) &&
+           !SessionRestore::IsRestoring(pins_.at(path)->profile());
   }
+
+  bool Settled(const std::string& id) const {
+    if (!LoadedForSync(id) || !catalogs_.at(SpaceRecorder::kStore).Seen() ||
+        spaces_->IsMoving() || spaces_->References(id))
+      return false;
+    const auto& owner = stores_.at(Manager()->user_data_dir().AppendASCII(id));
+    return std::ranges::all_of(owner.models, [](const auto& entry) {
+      return entry.second.Seen();
+    });
+  }
+
+  void SignOut() {
+    if (spaces_)
+      spaces_->SignOut();
+    if (profiles_)
+      profiles_->SignOut();
+  }
+
   void SignedIn(Profile* profile, const GURL& url) {
     auto it = stores_.find(profile->GetPath());
     if (it != stores_.end() && it->second.cookies)
@@ -516,17 +571,21 @@ class SyncProfiles : public ProfileManagerObserver {
     if (port_)
       tangent::tangent_sync_stop(port_.get());
     stores_.clear();
+    catalogs_.clear();
+    if (spaces_)
+      spaces_->Pause();
+    if (profiles_)
+      profiles_->Pause();
     port_.reset();
     cache_guid_.clear();
     membership_.clear();
-    pause_.Reset();
     report_.Reset();
   }
   void Clear() {
     ClearStores();
     weak_factory_.InvalidateWeakPtrs();
     loading_ = false;
-    observation_.Reset();
+    policies_.clear();
     pins_.clear();
   }
   void OnProfileAdded(Profile* profile) override {
@@ -540,14 +599,20 @@ class SyncProfiles : public ProfileManagerObserver {
     }
   }
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override {
-    if (profile->IsRegularProfile() && !profile->IsOffTheRecord())
-      [removedProfiles
-          addObject:SysUTF8ToNSString(profile->GetPath().BaseName().value())];
+    profiles_->OnProfileMarkedForPermanentDeletion(profile);
+    policies_.erase(profile->GetPath());
     stores_.erase(profile->GetPath());
     HostsChanged();
     pins_.erase(profile->GetPath());
   }
-  void OnProfileManagerDestroying() override { Clear(); }
+  void OnProfileManagerDestroying() override {
+    Clear();
+    spaces_.reset();
+    space_host_.reset();
+    profiles_.reset();
+    profile_host_.reset();
+    observation_.Reset();
+  }
 
  private:
   void Attach(Profile* profile) {
@@ -555,13 +620,14 @@ class SyncProfiles : public ProfileManagerObserver {
     if (excluded_)
       stores.ObserveCookies(profile, *port_, excluded_, report_);
     stores.policy.Init(profile->GetPrefs());
-    stores.policy.Add(syncer::prefs::internal::kSyncManaged, pause_);
     stores.policy.Add(autofill::prefs::kAutofillProfileEnabled,
                       base::BindRepeating(&SyncProfiles::Autofill,
                                           weak_factory_.GetWeakPtr(), profile));
     stores.policy.Add(autofill::prefs::kAutofillCreditCardEnabled,
                       base::BindRepeating(&SyncProfiles::Payments,
                                           weak_factory_.GetWeakPtr(), profile));
+    stores.Add(syncer::BOOKMARKS, "Bookmarks and saved tabs", report_)
+        .StartBookmarks(profile, port_, cache_guid_, *spaces_);
     stores.Add(syncer::PASSWORDS, "Passwords", report_)
         .StartPasswords(profile, *port_, cache_guid_);
     Payments(profile);
@@ -633,9 +699,12 @@ class SyncProfiles : public ProfileManagerObserver {
       if (auto pin = ScopedProfileKeepAlive::TryAcquire(
               profile, ProfileKeepAliveOrigin::kAppWindow)) {
         pins_[profile->GetPath()] = std::move(pin);
+        auto& policy = policies_[profile->GetPath()];
+        policy.Init(profile->GetPrefs());
+        policy.Add(syncer::prefs::internal::kSyncManaged, ready_);
         if (port_) {
           if (syncer::SyncPrefs(profile->GetPrefs()).IsSyncClientDisabledByPolicy())
-            pause_.Run();
+            ready_.Run();
           else {
             Attach(profile);
             HostsChanged();
@@ -646,10 +715,14 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   void Loaded(base::FilePath path, Profile* profile) {
     loading_ = false;
-    if (Manager() && profile && profile->GetPath() == path)
+    if (Manager() && profile && profile->GetPath() == path) {
       Pin(profile);
+      ready_.Run();
+    }
   }
   void PublishTabs(const std::string& space, base::DictValue report) {
+    if (!space.empty() && spaces_->PendingDeletion(space))
+      report_.Run();
     auto result = base::BindRepeating(&SyncProfiles::TabsPublished,
                                       tab_callbacks_.GetWeakPtr(), space);
     if (!tangent::TabReporter::Submit(*port_, std::move(report), result))
@@ -674,7 +747,13 @@ class SyncProfiles : public ProfileManagerObserver {
   Port port_;
   std::string cache_guid_;
   std::string membership_;
-  base::RepeatingClosure pause_;
+  base::RepeatingClosure ready_;
+  std::unique_ptr<ProfileRecorder::Host> profile_host_;
+  std::unique_ptr<ProfileRecorder> profiles_;
+  std::unique_ptr<SpaceRecorder::Host> space_host_;
+  std::unique_ptr<SpaceRecorder> spaces_;
+  std::map<uint32_t, tangent::StoreSync> catalogs_;
+  std::map<base::FilePath, PrefChangeRegistrar> policies_;
   tangent::StoreSync::Report report_;
   bool loading_ = false;
   std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>> pins_;
@@ -716,6 +795,7 @@ enum class Leaving { kSignedOutElsewhere, kKeepData, kRemoveData };
 @interface TangentAccount : NSObject <TangentAccountActions>
 @property(nonatomic, strong) TangentAccountSheet* sheet;
 @property(nonatomic) BOOL lab;
+- (void)refreshStatus;
 - (void)restore:(NSString*)directory;
 - (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
 - (void)wake:(NSNotification*)event;
@@ -723,6 +803,14 @@ enum class Leaving { kSignedOutElsewhere, kKeepData, kRemoveData };
 @end
 
 namespace {
+TangentAccount* coordinator;
+
+void StatusChanged() {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [coordinator refreshStatus];
+  });
+}
+
 class AccountNetworkObserver final
     : public net::NetworkChangeNotifier::NetworkChangeObserver {
  public:
@@ -751,7 +839,7 @@ class AccountNetworkObserver final
   NSString* _recovery;
   Phase _phase;
   BOOL _started;
-  NSTimer* _timer;
+  BOOL _connecting;
   NSUInteger _generation;
   SyncProfiles _profiles;
   base::CallbackListSubscription _termination;
@@ -851,6 +939,10 @@ class AccountNetworkObserver final
 
 - (void)restore:(NSString*)directory {
   _directory = directory;
+  __weak TangentAccount* account = self;
+  _profiles.Initialize(base::BindPostTaskToCurrentDefault(base::BindRepeating(^{
+    [account eligibilityChanged];
+  })));
   _queue = dispatch_queue_create("place.tangent.sync", DISPATCH_QUEUE_SERIAL);
   if (!self.lab) {
     _key = @{
@@ -966,7 +1058,7 @@ class AccountNetworkObserver final
         if (replaced) {
           [self disconnect];
           if (saved) {
-            [self tick];
+            [self connect];
           } else {
             self->_phase = Phase::kPaused;
             self->_status = @"Couldn’t save the session in Keychain. Unlock it, "
@@ -1089,7 +1181,7 @@ class AccountNetworkObserver final
   ++_generation;
   _started = NO;
   _deletions = nil;
-  [_timer invalidate];
+  _connecting = NO;
 }
 
 - (void)pause {
@@ -1110,12 +1202,10 @@ class AccountNetworkObserver final
          selector:@selector(wake:)
              name:NSWorkspaceDidWakeNotification
            object:nil];
-  removedSpaces = [NSMutableOrderedSet orderedSet];
-  removedProfiles = [NSMutableOrderedSet orderedSet];
   _phase = Phase::kRunning;
   _status = @"Connecting…";
   [self showStatus];
-  [self tick];
+  [self connect];
 }
 
 - (void)quit {
@@ -1127,6 +1217,13 @@ class AccountNetworkObserver final
 // Don't start the Live thread (including its persisted outbox) until
 // every participating profile has loaded and passed the policy check.
 - (void)connect {
+  if (_phase != Phase::kRunning || _connecting || _started)
+    return;
+  if (!_profiles.Ready()) {
+    [self updateStatus:@"Waiting for eligible profiles."];
+    return;
+  }
+  _connecting = YES;
   NSDictionary* request = @{
     @"op" : @"start",
     @"paused" : @YES,
@@ -1145,19 +1242,20 @@ class AccountNetworkObserver final
     SyncProfiles::Port port;
     if (!result[@"error"] && [result[@"cacheGuid"] length]) {
       port.reset(static_cast<tangent::SyncPort*>(
-                     tangent::gpui_bridge_internal::g_api.sync_port()),
+                     tangent::gpui_bridge_internal::g_api.sync_port(StatusChanged)),
                  tangent::DropSyncPort);
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
-      if (!port || !self->_profiles.Ready() || !Snapshot()) {
+      self->_connecting = NO;
+      if (!port || !self->_profiles.Ready()) {
         [self pause];
         if (!port) {
           self->_phase = Phase::kPaused;
           [self updateStatus:result[@"error"] ?: @"Couldn’t start sync."];
         } else {
-          [self schedule];
+          [self updateStatus:@"Waiting for eligible profiles."];
         }
         return;
       }
@@ -1165,12 +1263,9 @@ class AccountNetworkObserver final
       self->_profiles.Activate(
           port, owner, result[@"cacheGuid"],
           self->_record[@"historyMembership"] ?: self->_record[@"account"],
-          base::BindRepeating(^{
-            [account policyChanged];
-          }),
-          base::BindRepeating(^{
+          base::BindPostTaskToCurrentDefault(base::BindRepeating(^{
             [account storeStatusChanged];
-          }));
+          })));
       if (!tangent::WakeSyncPort(port.get())) {
         [self pause];
         self->_phase = Phase::kPaused;
@@ -1178,15 +1273,17 @@ class AccountNetworkObserver final
         return;
       }
       self->_started = YES;
-      [self tick];
+      [self refreshStatus];
     });
   });
 }
 
-- (void)policyChanged {
-  [self pause];
-  [self updateStatus:@"Waiting for eligible profiles."];
-  [self schedule];
+- (void)eligibilityChanged {
+  if (_phase != Phase::kRunning)
+    return;
+  if (_started && !_profiles.Ready())
+    [self pause];
+  [self connect];
 }
 
 - (void)hostsChanged:(const std::string&)profile {
@@ -1198,6 +1295,7 @@ class AccountNetworkObserver final
 }
 
 - (void)storeStatusChanged {
+  _profiles.StoresChanged();
   if (self.sheet.showingStatus)
     [self showStatus];
 }
@@ -1211,38 +1309,12 @@ class AccountNetworkObserver final
     [self showStatus];
 }
 
-- (void)schedule {
-  if (_phase == Phase::kRunning)
-    _timer = [NSTimer scheduledTimerWithTimeInterval:1
-                                              target:self
-                                            selector:@selector(timerFired:)
-                                            userInfo:nil
-                                             repeats:NO];
-}
-- (void)timerFired:(NSTimer*)timer {
-  if (_timer == timer)
-    [self tick];
-}
-- (void)tick {
-  if (_phase != Phase::kRunning)
+- (void)refreshStatus {
+  if (!_started)
     return;
-  NSDictionary* facts = _profiles.Ready() ? Snapshot() : nil;
-  if (!facts) {
-    if (_started)
-      [self pause];
-    _deletions = nil;
-    [self updateStatus:@"Waiting for eligible profiles."];
-    [self schedule];
-    return;
-  }
-  if (!_started) {
-    [self connect];
-    return;
-  }
   NSUInteger generation = _generation;
-  const auto revision = _profiles.CatalogRevision();
   dispatch_async(_queue, ^{
-    NSDictionary* result = Request(facts);
+    NSDictionary* result = Request(@{@"op" : @"status"});
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != self->_generation)
         return;
@@ -1251,18 +1323,12 @@ class AccountNetworkObserver final
         return;
       }
       NSString* message = result[@"error"] ?: result[@"status"];
-      if ([result[@"deferred"] boolValue])
-        message = @"Some changes couldn’t be applied. Local data was kept.";
       NSDictionary* pending = result[@"deletions"];
       if (pending != self->_deletions && ![pending isEqual:self->_deletions]) {
         self->_deletions = pending;
         self->_status = nil;
       }
       [self updateStatus:message];
-      if ([result[@"observedRemovals"] boolValue])
-        self->_profiles.CatalogCommitted(revision);
-      Apply(facts, result, self->_profiles.Unseen());
-      [self schedule];
     });
   });
 }
@@ -1302,14 +1368,15 @@ class AccountNetworkObserver final
       self->_phase = Phase::kRunning;
       self->_status = @"Connecting…";
       [self showStatus];
-      [self tick];
+      [self connect];
     });
   });
 }
 
 - (void)resolveDeletions:(NSString*)token undo:(BOOL)undo {
   TangentAccountSheet* sheet = self.sheet;
-  if (!_started || ![_deletions[@"token"] isEqual:token] || !Snapshot()) {
+  if (!_started || ![_deletions[@"token"] isEqual:token] ||
+      !_profiles.Ready()) {
     [sheet showMessage:@"Review needed"
                 detail:@"Sync changed while you were reviewing. Open Tangent "
                        @"Account again to see the latest changes."
@@ -1364,7 +1431,6 @@ class AccountNetworkObserver final
                 name:NSWorkspaceDidWakeNotification
               object:nil];
   _profiles.Clear();
-  removedSpaces = removedProfiles = nil;
   NSDictionary* record = _record;
   dispatch_async(_queue, ^{
     Request(@{@"op" : @"stop", @"immediate" : @YES});
@@ -1430,8 +1496,10 @@ class AccountNetworkObserver final
               : @"This Mac was signed out. Your local data stays here.";
       self->_phase = error ? Phase::kPaused : Phase::kIdle;
       self->_status = error ?: status;
-      if (!error)
+      if (!error) {
+        self->_profiles.SignOut();
         self->_record = remaining;
+      }
       if (!error && how == Leaving::kKeepData && Manager()) {
         for (auto* entry : VisibleProfiles(Manager())) {
           auto* profile = Manager()->GetProfileByPath(entry->GetPath());
@@ -1456,20 +1524,6 @@ class AccountNetworkObserver final
 @end
 
 namespace tangent::account {
-namespace {
-TangentAccount* coordinator;
-}
-
-NSDictionary* SnapshotForTesting() {
-  CHECK_IS_TEST();
-  return Snapshot();
-}
-
-void ApplyForTesting(NSDictionary* before, NSDictionary* result) {
-  CHECK_IS_TEST();
-  Apply(before, result, nil);
-}
-
 void Start(uint8_t service) {
   const auto* cmd = base::CommandLine::ForCurrentProcess();
   if (coordinator || !Manager())
@@ -1505,10 +1559,6 @@ void SpaceHostsChanged(const std::string& restored_profile) {
 
 void TabRenamed(const std::string& space) {
   [coordinator tabRenamed:space];
-}
-
-void SpaceRemoved(const std::string& id) {
-  [removedSpaces addObject:SysUTF8ToNSString(id)];
 }
 
 void SignedInTo(content::WebContents* page, const GURL& form) {

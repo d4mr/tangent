@@ -1,7 +1,7 @@
 //! One pinned origin. HTTP and socket handshakes never follow redirects.
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tangent_sync::live::{Line, News, Socket, State};
@@ -31,6 +31,7 @@ pub struct Network {
     origin: String,
     agent: ureq::Agent,
     pub state: Mutex<State>,
+    pub changed: OnceLock<extern "C" fn()>,
 }
 
 /// What `Sync-App` says. It's also the user agent, because a host's firewall
@@ -61,6 +62,7 @@ impl Network {
             origin: origin.into(),
             agent,
             state: Mutex::new(State::Syncing),
+            changed: OnceLock::new(),
         }
     }
 }
@@ -197,6 +199,9 @@ impl Host for Network {
     fn tell(&self, news: News) {
         if let News::State(state) = news {
             *self.state.lock().unwrap() = state;
+            if let Some(changed) = self.changed.get() {
+                changed();
+            }
         }
     }
 }

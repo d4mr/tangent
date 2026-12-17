@@ -1,18 +1,15 @@
 //! One account per browser process. The native coordinator calls this on a
 //! serial background queue. Only the Live thread touches the engine and bridge.
 mod account;
-mod bookmarks;
-mod catalog;
 mod devices;
 mod network;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use catalog::Catalog;
-use network::{Network, VERSION};
+use network::Network;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::account::{Who, check_new_password};
@@ -35,7 +32,6 @@ pub struct Browser {
 struct Running {
     network: Arc<Network>,
     live: Live,
-    catalog: Arc<Mutex<Catalog>>,
     review: Option<(String, Question)>,
     past: account::Past,
 }
@@ -56,9 +52,16 @@ impl Browser {
     }
 
     /// Hand this incarnation to the native coordinator at activation. Closing
-    /// it never needs to borrow the account, even during a blocked tick.
+    /// it never needs to borrow the account, even during a blocked request.
     pub fn port(&self) -> Option<tangent_sync::live::Port> {
         self.running.as_ref().map(|running| running.live.port())
+    }
+
+    pub fn observe(&self, changed: Option<extern "C" fn()>) -> Option<tangent_sync::live::Port> {
+        if let Some(changed) = changed {
+            self.running.as_ref()?.network.changed.set(changed).ok()?;
+        }
+        self.port()
     }
 
     pub fn request(&mut self, input: Value) -> Value {
@@ -108,9 +111,9 @@ impl Browser {
 
     fn handle(&mut self, input: Value, cookies: Option<BTreeSet<String>>) -> Result<Value, Error> {
         let op = field(&input, "op")?;
-        if op == "tick" {
+        if op == "status" {
             let running = self.running.as_mut().ok_or(Error::SignedOut)?;
-            return running.tick(input);
+            return running.status();
         }
         // The computer woke up, or the network changed. Otherwise the next try
         // can be 15 minutes away, and timers don't run while a Mac sleeps.
@@ -286,7 +289,7 @@ impl Browser {
                 }
                 let mut engine = Engine::open(db, session, choice)?;
                 let cache_guid = tangent_sync_chromium::cache_guid(&engine);
-                let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
+                devices::publish(&mut engine, network::now())?;
                 let live = if input["paused"] == true {
                     Live::paused(engine, network.clone(), Pace::default())
                 } else {
@@ -295,7 +298,6 @@ impl Browser {
                 self.running = Some(Running {
                     network,
                     live,
-                    catalog,
                     review: None,
                     past: account::Past::default(),
                 });
@@ -307,8 +309,9 @@ impl Browser {
 }
 
 impl Running {
-    fn tick(&mut self, input: Value) -> Result<Value, Error> {
-        if let State::AskAboutDeletes(question) = &*self.network.state.lock().unwrap() {
+    fn status(&mut self) -> Result<Value, Error> {
+        let state = self.network.state.lock().unwrap().clone();
+        if let State::AskAboutDeletes(question) = &state {
             if self
                 .review
                 .as_ref()
@@ -327,38 +330,16 @@ impl Running {
             }));
         }
         self.review = None;
-        let (send, receive) = mpsc::sync_channel(1);
-        let network = self.network.clone();
-        let catalog = self.catalog.clone();
-        self.live.with(When::AtOnce, move |engine| {
-            let state = network.state.lock().unwrap().clone();
-            let status = match state {
-                State::UpToDate => "Connected",
-                State::Syncing => "Connecting…",
-                State::Offline => "Offline. Sync will retry automatically.",
-                State::SignedOut => "Signed out remotely. Sign in again.",
-                State::Stopped | State::UpdateNeeded => "Update Tangent to resume syncing.",
-                State::Full => "The account is full.",
-                _ => "Sync needs attention.",
-            };
-            let result = if matches!(state, State::UpToDate | State::Syncing | State::Offline) {
-                catalog
-                    .lock()
-                    .unwrap()
-                    .exchange(engine, &input, network::now())
-            } else {
-                Ok(json!({}))
-            };
-            let out = matches!(state, State::SignedOut);
-            let _ = send.send(result.map(|mut value| {
-                value["status"] = json!(status);
-                value["signedOut"] = json!(out);
-                value
-            }));
-        });
-        receive
-            .recv_timeout(Duration::from_secs(25))
-            .map_err(|_| Error::Later(None))?
+        let status = match state {
+            State::UpToDate => "Connected",
+            State::Syncing => "Connecting…",
+            State::Offline => "Offline. Sync will retry automatically.",
+            State::SignedOut => "Signed out remotely. Sign in again.",
+            State::Stopped | State::UpdateNeeded => "Update Tangent to resume syncing.",
+            State::Full => "The account is full.",
+            _ => "Sync needs attention.",
+        };
+        Ok(json!({"status":status, "signedOut":matches!(state, State::SignedOut)}))
     }
 }
 
@@ -366,10 +347,6 @@ impl Running {
 #[rustfmt::skip]
 #[path = "../../client/tests/common/mod.rs"]
 mod common;
-
-#[cfg(test)]
-#[rustfmt::skip]
-mod simulation;
 
 #[cfg(test)]
 mod tests {
@@ -429,13 +406,13 @@ mod tests {
     fn password_cache_belongs_to_the_database_across_sign_ins() {
         let root = std::env::temp_dir().join(tangent_sync::new_id());
         let mut browser = Browser::new(LABS[0]).unwrap();
+        let session = Session {
+            account: tangent_sync::wire::Bytes([1; 16]),
+            device: Device::new("test"),
+            master: tangent_sync::crypto::Master::from_bytes(1, [2; 32]),
+            old: vec![],
+        };
         let mut start = |folder: &str| {
-            let session = Session {
-                account: tangent_sync::wire::Bytes([1; 16]),
-                device: Device::new("test"),
-                master: tangent_sync::crypto::Master::from_bytes(1, [2; 32]),
-                old: vec![],
-            };
             let start = call(
                 &mut browser,
                 json!({"op":"start", "paused":true,
@@ -444,7 +421,7 @@ mod tests {
             browser.port().unwrap().close();
             assert_eq!(
                 call(&mut browser, json!({"op":"unsent"})),
-                json!({"count":0})
+                json!({"count":1}) // the device itself
             );
             call(&mut browser, json!({"op":"stop","immediate":true}));
             start["cacheGuid"].clone()
@@ -462,297 +439,6 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(18), "sync timed out");
             std::thread::sleep(Duration::from_millis(80));
         }
-    }
-
-    #[test]
-    #[ignore = "starts the local sync Worker"]
-    fn two_devices() {
-        let server = Server::start();
-        let email = &server.new_email();
-        let browser = || Browser {
-            origin: server.url.clone(),
-            running: None,
-        };
-        let mut a = browser();
-        let mut b = browser();
-        let device = call(&mut a, json!({"op":"device"}));
-        call(&mut a, json!({"op":"code","for":"sign-up","email":email}));
-        let created = call(
-            &mut a,
-            json!({"op":"create","email":email,"password":PASSWORD,"code":server.code(email),"device":device["device"]}),
-        );
-        assert!(
-            tangent_sync::crypto::RecoveryKey::read(created["recovery"].as_str().unwrap())
-                .is_some()
-        );
-        let root = std::env::temp_dir().join(tangent_sync::new_id());
-        let start_a = json!({"op":"start","session":created["session"],"directory":root.join("a")});
-        call(&mut a, start_a.clone());
-        let (home, work, space) = (
-            tangent_sync::new_id(),
-            tangent_sync::new_id(),
-            tangent_sync::new_id(),
-        );
-        let mut first = json!({"op":"tick","profile":[[home,{"title":"Home"}],[work,{"title":"Work"}]],
-            "space":[[space,{"profile":home,"title":"School","icon":"📚"}]]});
-        let folder = tangent_sync::new_id();
-        let saved = tangent_sync::new_id();
-        first["loaded"] = json!({&home:true,&work:true});
-        first["space"][0][1]["theme"] =
-            json!({"colors":["#123456"],"grain":25,"translucency":0,"appearance":"light"});
-        first["bookmarks"] = json!({&home:{"rows":[
-            [folder,{"title":"Class","parent":"0bc5d13f-2cba-5d74-951f-3f233fe6c908","meta":{}}],
-            [saved,{"title":"Reference","url":"https://example.org/","parent":folder,"meta":{"tangent.icon":"📗"}}]
-        ]}});
-        // The browser keeps the number together with the rows it belongs to.
-        let settled = |browser: &mut Browser, facts: &mut Value| {
-            let r = call(browser, facts.clone());
-            for action in r["actions"].as_array().into_iter().flatten() {
-                if action["part"] == "item" && action["rows"] == json!({}) {
-                    facts["bookmarks"][action["id"].as_str().unwrap()]["number"] =
-                        action["number"].clone();
-                }
-            }
-            r["status"] == "Connected"
-                && r["actions"] == json!([])
-                && r["order"] == json!([facts["space"][0][0]])
-        };
-        until(|| settled(&mut a, &mut first));
-        call(&mut a, json!({"op":"stop"}));
-        call(&mut a, start_a);
-        until(|| settled(&mut a, &mut first));
-        let device = call(&mut b, json!({"op":"device"}));
-        let mut login =
-            json!({"op":"login","email":email,"password":PASSWORD,"device":device["device"]});
-        assert_eq!(call(&mut b, login.clone())["needsCode"], true);
-        // The computer got another name. It's still the same device.
-        let named = json!({"op":"device","name":"Ada’s laptop","device":device["device"]});
-        login["device"] = call(&mut b, named)["device"].clone();
-        for same in ["id", "token"] {
-            assert_eq!(login["device"][same], device["device"][same]);
-        }
-        login["code"] = json!(server.code(email));
-        let signed = call(&mut b, login);
-        call(
-            &mut b,
-            json!({"op":"start","session":signed["session"],"directory":root.join("b")}),
-        );
-        let local = tangent_sync::new_id();
-        let mut second = json!({"op":"tick","profile":[[local,{"title":"Home"}]],"space":[]});
-        second["loaded"] = json!({&local:true});
-        second["bookmarks"] = json!({&local:{"rows":[]}});
-        // On first join the account assigns its own IDs. The second browser
-        // uses the names in the actions, including when retrying a failed write.
-        let mut offered = None;
-        for _ in 0..2 {
-            until(|| {
-                let reply = call(&mut b, second.clone());
-                let Some(action) = reply["actions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|v| v["part"] == "profile" && v["value"]["title"] == "Work")
-                else {
-                    return false;
-                };
-                let id = action["id"].as_str().unwrap();
-                assert_eq!(offered.get_or_insert_with(|| id.to_owned()), id);
-                true
-            });
-        }
-        let other_work = offered.unwrap();
-        second["profile"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!([other_work, {"title":"Work"}]));
-        second["loaded"][&other_work] = json!(true);
-        until(|| {
-            let reply = call(&mut b, second.clone());
-            for action in reply["actions"].as_array().into_iter().flatten() {
-                match action["part"].as_str().unwrap() {
-                    "item" => {
-                        assert_eq!(action["id"], local);
-                        second["bookmarks"][&local]["number"] = action["number"].clone();
-                        if action["rows"] == json!({}) {
-                            continue;
-                        }
-                        let rows = action["rows"].as_object().unwrap();
-                        assert_eq!(rows.len(), 2);
-                        let (id, item) = rows
-                            .iter()
-                            .find(|(_, v)| v["title"] == "Reference")
-                            .unwrap();
-                        let parent = item["parent"].as_str().unwrap();
-                        assert_eq!(rows[parent]["title"], "Class");
-                        second["bookmarks"][&local]["rows"] =
-                            json!([[parent, rows[parent]], [id, item]]);
-                    }
-                    "space" => {
-                        assert_eq!(action["value"]["profile"], local);
-                        second["space"] = json!([[action["id"], action["value"]]]);
-                    }
-                    _ => panic!("unexpected action"),
-                }
-            }
-            second["bookmarks"][&local]["rows"][1][1]["title"] == "Reference"
-                && second["space"][0][1]["title"] == "School"
-        });
-        let other_saved = second["bookmarks"][&local]["rows"][1][0]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        // The native model read the change back synchronously, then a user
-        // renamed it before the next timer fired.
-        second["bookmarks"][&local]["receipt"] = second["bookmarks"][&local]["rows"].clone();
-        second["bookmarks"][&local]["rows"][1][1]["title"] = json!("Documentation");
-        call(&mut b, second.clone());
-        second["bookmarks"][&local]
-            .as_object_mut()
-            .unwrap()
-            .remove("receipt");
-        until(|| settled(&mut b, &mut second));
-        second["space"][0][1]["title"] = json!("Books");
-        call(&mut b, second.clone());
-        until(|| {
-            let reply = call(&mut a, first.clone());
-            for action in reply["actions"].as_array().into_iter().flatten() {
-                if action["part"] == "item" {
-                    assert_eq!(action["id"], home);
-                    first["bookmarks"][&home]["number"] = action["number"].clone();
-                    if action["rows"][&saved].is_object() {
-                        first["bookmarks"][&home]["rows"][1][1] = action["rows"][&saved].clone();
-                    }
-                }
-                if action["part"] == "space" {
-                    first["space"][0][1] = action["value"].clone();
-                }
-            }
-            first["bookmarks"][&home]["rows"][1][1]["title"] == "Documentation"
-                && first["space"][0][1]["title"] == "Books"
-        });
-        assert_eq!(second["space"][0][1]["theme"]["grain"], 25);
-        let devices = call(&mut b, json!({"op":"devices","session":signed["session"]}));
-        assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
-        for device in devices["devices"].as_array().unwrap() {
-            let here = device["current"] == true;
-            assert_eq!(device["name"], if here { "Ada’s laptop" } else { "Tangent on Mac" });
-            let since = device["since"].as_i64().unwrap();
-            assert!((0..600_000).contains(&(network::now() - since)), "{since}");
-        }
-        until(|| settled(&mut a, &mut first));
-        // A stored row that disappears was lost. It's given again, and that is
-        // never permission to delete the other device's copy.
-        let spaces = std::mem::replace(&mut first["space"], json!([]));
-        for _ in 0..2 {
-            let reply = call(&mut a, first.clone());
-            assert_eq!(reply["actions"][0]["id"], space);
-            assert_eq!(reply["actions"][0]["value"], spaces[0][1]);
-        }
-        first["space"] = spaces;
-        until(|| settled(&mut a, &mut first));
-        until(|| settled(&mut b, &mut second));
-        first["profile"].as_array_mut().unwrap().pop();
-        first["removed"] = json!({"profile":[work]});
-        call(&mut a, first.clone());
-        // The other device follows. What else it's told doesn't wait for that.
-        let delete = json!({"part":"profile","id":other_work,"value":null});
-        until(|| {
-            let reply = call(&mut b, second.clone());
-            reply["order"].is_array() && reply["actions"].as_array().unwrap().last() == Some(&delete)
-        });
-        second["profile"].as_array_mut().unwrap().pop();
-        second["removed"] = json!({"profile":[other_work]});
-        assert!(!call(&mut b, second.clone())["actions"].as_array().unwrap().contains(&delete));
-        // Removing the last two saved items must pause uploads. A stale
-        // response must neither dismiss the question nor authorize deletion.
-        let before = first["bookmarks"][&home]["rows"].clone();
-        first["bookmarks"][&home]["rows"] = json!([]);
-        first["bookmarks"][&home]["removed"] = json!([folder, saved]);
-        until(|| call(&mut a, first.clone())["deletions"].is_object());
-        let pending = call(&mut a, first.clone())["deletions"].clone();
-        assert_eq!(
-            pending["counts"],
-            json!([{"kind":"item","deleting":2,"left":0}])
-        );
-        assert_eq!(
-            call(&mut a, json!({"op":"confirm-deletes","token":"old"}))["accepted"],
-            false
-        );
-        assert_eq!(call(&mut a, first.clone())["deletions"], pending);
-        // "Bring them back" offers the browser both items again. Nothing
-        // reached the other device, and a second answer does nothing.
-        let no = json!({"op":"undo-deletes","token":pending["token"]});
-        assert_eq!(call(&mut a, no.clone())["accepted"], true);
-        assert_eq!(call(&mut a, no)["accepted"], false);
-        first["bookmarks"][&home]["removed"] = json!([]);
-        let back = |reply: Value| {
-            let mut actions = reply["actions"].as_array().into_iter().flatten();
-            actions
-                .find(|v| {
-                    v["part"] == "item"
-                        && [&folder, &saved]
-                            .iter()
-                            .all(|&id| v["rows"][id].is_object())
-                })
-                .map(|v| v["number"].clone())
-        };
-        until(|| {
-            let number = back(call(&mut a, first.clone()));
-            if let Some(number) = &number {
-                first["bookmarks"][&home]["number"] = number.clone();
-            }
-            number.is_some()
-        });
-        // The browser shows them again, then the person deletes them again.
-        first["bookmarks"][&home]["rows"] = before;
-        until(|| {
-            let reply = call(&mut a, first.clone());
-            reply["deletions"].is_null() && back(reply).is_none()
-        });
-        first["bookmarks"][&home]["rows"] = json!([]);
-        first["bookmarks"][&home]["removed"] = json!([folder, saved]);
-        until(|| call(&mut a, first.clone())["deletions"].is_object());
-        let pending = call(&mut a, first.clone())["deletions"].clone();
-        let yes = json!({"op":"confirm-deletes","token":pending["token"]});
-        assert_eq!(call(&mut a, yes.clone())["accepted"], true);
-        assert_eq!(call(&mut a, yes)["accepted"], false);
-        until(|| {
-            call(&mut b, second.clone())["actions"]
-                .as_array()
-                .is_some_and(|a| {
-                    a.iter()
-                        .any(|v| v["part"] == "item" && v["rows"].get(&other_saved) == Some(&Value::Null))
-                })
-        });
-        call(
-            &mut a,
-            json!({"op":"sign-out","devices":"others","session":created["session"],"email":email,"password":PASSWORD}),
-        );
-        let remaining = call(&mut a, json!({"op":"devices","session":created["session"]}));
-        assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
-        assert_eq!(remaining["devices"][0]["current"], true);
-        b.port().unwrap().close();
-        call(
-            &mut b,
-            json!({"op":"revoke","session":signed["session"],"email":email}),
-        );
-        let session = serde_json::from_value(signed["session"].clone()).unwrap();
-        assert!(matches!(
-            Account::new(&server).info(&session),
-            Err(Error::SignedOut)
-        ));
-        call(&mut a, json!({"op":"stop"}));
-        call(&mut b, json!({"op":"code","for":"recover","email":email}));
-        let recovered = call(
-            &mut b,
-            json!({"op":"recover","email":email,"key":created["recovery"],
-            "device":device["device"],"new":"a different long synthetic password","code":server.code(email)}),
-        );
-        assert_eq!(
-            recovered["session"]["account"],
-            created["session"]["account"]
-        );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Everything that a person can do in "Password and account".
@@ -853,10 +539,16 @@ mod tests {
         assert_eq!(call(&mut a, ask("account", json!({})))["eraseAt"], none);
 
         // Back to before a space was deleted
-        let [home, school, travel] = [(); 3].map(|()| tangent_sync::new_id());
-        let space = |title: &str| json!({"profile":home,"title":title,"icon":"x"});
-        let mut model = json!({"op":"tick","profile":[[home,{"title":"Home"}]],
-            "space":[[school,space("School")],[travel,space("Travel")]]});
+        use tangent_sync::Key;
+        let home = tangent_sync::new_id();
+        let travel = Key::new("space", "", &tangent_sync::new_id());
+        let port = a.port().unwrap();
+        let key = travel.clone();
+        assert!(port.with(When::AtOnce, move |engine| {
+            let now = network::now();
+            engine.edit(Key::new("profile", "", &home), json!({"title":"Home"}), now).unwrap();
+            engine.edit(key, json!({"profile":home,"title":"Travel","icon":"x"}), now).unwrap();
+        }));
         let since = |a: &mut Browser| {
             assert!(call(a, ask("history", json!({})))["since"].is_i64());
         };
@@ -864,27 +556,28 @@ mod tests {
             since(a);
             call(a, ask("compare", json!({"moment":moment})))["kinds"].clone()
         };
-        until(|| {
-            call(&mut a, model.clone());
-            let kinds = found(&mut a, 0);
-            kinds == json!([]) && call(&mut a, model.clone())["status"] == "Connected"
-        });
+        until(|| call(&mut a, ask("unsent", json!({})))["count"] == 0);
+        assert_eq!(found(&mut a, 0), json!([]));
         std::thread::sleep(Duration::from_secs(2));
         let before = network::now();
-        model["space"].as_array_mut().unwrap().pop();
-        model["removed"] = json!({"space":[travel]});
-        call(&mut a, model.clone());
+        let key = travel.clone();
+        assert!(port.with(When::AtOnce, move |engine| {
+            engine.delete(key, network::now()).unwrap();
+        }));
         until(|| found(&mut a, before) == json!([{"kind":"space","count":1,"names":["Travel"]}]));
         call(&mut a, ask("put-back", json!({"kinds":["password"]})));
-        model["removed"] = json!({});
-        assert_eq!(call(&mut a, model.clone())["actions"], json!([]));
+        let restored = || {
+            let key = travel.clone();
+            let (send, receive) = mpsc::channel();
+            assert!(port.with(When::AtOnce, move |engine| {
+                send.send(engine.get(&key).unwrap().and_then(|row| row.value)).unwrap();
+            }));
+            receive.recv().unwrap().is_some_and(|v| v["title"] == "Travel")
+        };
+        assert!(!restored());
         found(&mut a, before);
         call(&mut a, ask("put-back", json!({"kinds":["space"]})));
-        until(|| {
-            let reply = call(&mut a, model.clone());
-            let actions = reply["actions"].as_array().unwrap();
-            actions.iter().any(|v| v["part"] == "space" && v["value"]["title"] == "Travel")
-        });
+        until(restored);
         assert_eq!(call(&mut a, ask("replaced", json!({})))["kinds"], json!([]));
         until(|| call(&mut a, ask("unsent", json!({})))["count"] == 0);
 
@@ -912,8 +605,7 @@ mod tests {
         let mine = &answer["session"];
         call(&mut a, json!({"op":"stop"}));
         call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
-        model["removed"] = json!({});
-        until(|| call(&mut a, model.clone())["status"] == "Connected");
+        until(|| call(&mut a, json!({"op":"status"}))["status"] == "Connected");
         let theirs = sign_in(&mut b, NEW);
 
         // With nothing but an emailed code

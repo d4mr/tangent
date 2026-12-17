@@ -325,7 +325,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           CHECK(!result[@"error"]);
           return Start{std::shared_ptr<SyncPort>(
                            static_cast<SyncPort*>(
-                               gpui_bridge_internal::g_api.sync_port()),
+                               gpui_bridge_internal::g_api.sync_port(nullptr)),
                            DropSyncPort),
                        base::SysNSStringToUTF8(result[@"cacheGuid"])};
         }),
@@ -536,178 +536,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Peer("done");
 }
 
-// The account coordinator keeps cookies out of the general snapshot.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       CookieChoiceStaysOutOfAccountSnapshots) {
+                       CookieExceptionsAcceptOnlyDomains) {
   EXPECT_TRUE([account::ParseExceptions(@"www.excluded.test, excluded.test")
       isEqual:@[ @"excluded.test" ]]);
   EXPECT_FALSE(account::ParseExceptions(@"https://invalid.test/path"));
-  NSDictionary* ordinary = account::SnapshotForTesting();
-  EXPECT_FALSE(ordinary[@"tabs"]);
-  EXPECT_FALSE(ordinary[@"password"] || ordinary[@"card"] ||
-               ordinary[@"iban"] || ordinary[@"sites"] || ordinary[@"cookies"]);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncAppliesOnlyCurrentRegularProfileFacts) {
-  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  base::test::TestFuture<ProfileResult> created;
-  CreateProfileWithId(u"Work", id, created.GetCallback());
-  ASSERT_TRUE(created.Get().has_value());
-  auto* work = created.Get().value()->GetPrefs();
-  browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
-  NSString* key = base::SysUTF8ToNSString(id);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return [account::SnapshotForTesting()[@"loaded"][key] boolValue]; }));
-  NSDictionary* before = account::SnapshotForTesting();
-  EXPECT_EQ([before[@"profile"] count], 2u);
-  // A second regular profile blocked by policy must stop the entire device.
-  // A private window above never creates another sync participant.
-  work->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
-  EXPECT_EQ(account::SnapshotForTesting(), nil);
-  work->ClearPref(syncer::prefs::internal::kSyncManaged);
-  before = account::SnapshotForTesting();
-  ASSERT_EQ([before[@"profile"] count], 2u);
-  EXPECT_EQ(before[@"prefs"], nil);
-  NSString* space = base::SysUTF8ToNSString(
-      base::Uuid::GenerateRandomV4().AsLowercaseString());
-  NSDictionary* result = @{
-    @"actions" : @[ @{
-      @"part" : @"space",
-      @"id" : space,
-      @"value" : @{@"profile" : key, @"title" : @"School", @"icon" : @"📚"}
-    } ]
-  };
-  account::ApplyForTesting(before, result);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    for (NSArray* row in account::SnapshotForTesting()[@"space"]) {
-      if ([row[0] isEqual:space]) {
-        return [row[1][@"profile"] isEqual:key] &&
-               [row[1][@"title"] isEqual:@"School"] &&
-               [row[1][@"icon"] isEqual:@"📚"];
-      }
-    }
-    return false;
-  }));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncSeesAProfileBeforeItIsRemoved) {
-  const auto id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  base::test::TestFuture<ProfileResult> created;
-  CreateProfileWithId(u"Work", id, created.GetCallback());
-  ASSERT_TRUE(created.Get().has_value());
-  auto* work = created.Get().value();
-  const auto path = work->GetPath();
-  NSString* key = base::SysUTF8ToNSString(id);
-  auto snapshot = [&] { return account::SnapshotForTesting(); };
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    NSDictionary* now = snapshot();
-    return now[@"bookmarks"][key] &&
-           autofill::PersonalDataManagerFactory::GetForBrowserContext(work)
-               ->IsDataLoaded();
-  }));
-  NSDictionary* remove = @{
-    @"actions" :
-        @[ @{@"part" : @"profile", @"id" : key, @"value" : NSNull.null} ]
-  };
-  // Another device deleted it, and this one just got an address in it.
-  NSDictionary* before = snapshot();
-  autofill::AutofillProfile person(autofill::AddressCountryCode("US"));
-  person.SetRawInfo(autofill::NAME_FULL, u"Offline Person");
-  person.FinalizeAfterImport();
-  auto& book = autofill::PersonalDataManagerFactory::GetForBrowserContext(work)
-                   ->address_data_manager();
-  book.AddProfile(person);
-  account::ApplyForTesting(before, remove);
-  EXPECT_FALSE(ProfileDeletionPending(path)) << "It's still being stored";
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return !book.IsAwaitingPendingAddressChanges() &&
-           book.GetProfileByGUID(person.guid());
-  }));
-  // The real coordinator also waits for the store to deliver. This fixture
-  // passes an empty set of pending stores to exercise the readback guard.
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    account::ApplyForTesting(snapshot(), remove);
-    return ProfileDeletionPending(path);
-  }));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       ServiceDataStaysOutOfAccountSnapshots) {
-  auto* profile = browser()->GetProfile();
-  NSString* key = base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return account::SnapshotForTesting() != nil; }));
-  NSDictionary* snapshot = account::SnapshotForTesting();
-  EXPECT_TRUE([snapshot[@"loaded"][key] boolValue]);
-  EXPECT_FALSE(snapshot[@"extras"]);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       SyncKeepsBookmarksThatChangedMeanwhile) {
-  constexpr auto kOther = bookmarks::metrics::BookmarkEditSource::kOther;
-  auto* profile = browser()->GetProfile();
-  auto* marks = BookmarkModelFactory::GetForBrowserContext(profile);
-  NSString* key =
-      base::SysUTF8ToNSString(profile->GetPath().BaseName().value());
-  auto model = [&] {
-    return account::SnapshotForTesting()[@"bookmarks"][key];
-  };
-  ASSERT_TRUE(base::test::RunUntil([&] { return model() != nil; }));
-  EXPECT_EQ(model()[@"number"], nil);
-  auto* bar = marks->bookmark_bar_node();
-  auto add = [&](const char16_t* title) {
-    return marks->AddURL(bar, 0, title, GURL("https://example.org/"));
-  };
-  auto name = [](const bookmarks::BookmarkNode* node) {
-    return base::SysUTF8ToNSString(node->uuid().AsLowercaseString());
-  };
-  const auto* two = add(u"Two");
-  const auto* one = add(u"One");
-  NSDictionary* before = account::SnapshotForTesting();
-  auto named = [&](const bookmarks::BookmarkNode* node, NSString* title) {
-    NSMutableDictionary* row = nil;
-    for (NSArray* pair in before[@"bookmarks"][key][@"rows"]) {
-      if ([pair[0] isEqual:name(node)])
-        row = [pair[1] mutableCopy];
-    }
-    row[@"title"] = title;
-    return row;
-  };
-  auto apply = [&](NSDictionary* snapshot, NSNumber* number, NSDictionary* rows,
-                   NSDictionary* order) {
-    account::ApplyForTesting(snapshot, @{
-      @"actions" : @[ @{
-        @"part" : @"item",
-        @"id" : key,
-        @"number" : number,
-        @"rows" : rows,
-        @"order" : order
-      } ]
-    });
-  };
-  // Renamed and added here, while the answer was on its way.
-  marks->SetTitle(one, u"Mine", kOther);
-  const auto* three = add(u"Three");
-  NSString* parent = named(one, @"")[@"parent"];
-  ASSERT_TRUE(parent);
-  apply(before, @7,
-        @{name(one) : named(one, @"Theirs"), name(two) : named(two, @"Theirs")},
-        @{parent : @[ name(two), name(one) ]});
-  EXPECT_EQ(one->GetTitle(), u"Mine");
-  EXPECT_EQ(two->GetTitle(), u"Theirs");
-  EXPECT_EQ(*bar->GetIndexOf(three), 0u);
-  EXPECT_LT(*bar->GetIndexOf(two), *bar->GetIndexOf(one));
-  EXPECT_TRUE([model()[@"number"] isEqual:@7]);
-  // Only the person's own removals are reported.
-  NSString* gone = name(two);
-  apply(account::SnapshotForTesting(), @8, @{gone : NSNull.null}, @{});
-  EXPECT_EQ(bar->children().size(), 2u);
-  EXPECT_EQ([model()[@"removed"] count], 0u);
-  NSString* mine = name(one);
-  marks->Remove(one, kOther, FROM_HERE);
-  EXPECT_TRUE([model()[@"removed"] isEqual:@[ mine ]]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
@@ -774,20 +607,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(StoreSync::AutofillAllowed(prefs));
   prefs.RemoveManagedPref(cards);
   EXPECT_TRUE(StoreSync::PaymentsAllowed(prefs));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       WebDataStaysOutOfAccountSnapshots) {
-  WebRows forms(browser()->GetProfile(), WebRows::Kind::kForms);
-  WebRows book(browser()->GetProfile(), WebRows::Kind::kAddresses);
-  forms.Add("local");
-  book.Add("local");
-  ASSERT_TRUE(forms.Read().contains("local"));
-  ASSERT_TRUE(book.Read().contains("local"));
-  auto* facts = account::SnapshotForTesting();
-  ASSERT_TRUE(facts);
-  EXPECT_FALSE(facts[@"forms"]);
-  EXPECT_FALSE(facts[@"addresses"]);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

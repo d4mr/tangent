@@ -8,6 +8,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/task/bind_post_task.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -51,6 +52,7 @@
 #include "tangent/browser/sync/history_recorder.h"
 #include "tangent/browser/sync/payment_recorder.h"
 #include "tangent/browser/sync/preference_recorder.h"
+#include "tangent/browser/sync/profile_recorder.h"
 #include "tangent/browser/sync/service_recorder.h"
 #include "tangent/browser/sync/space_recorder.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -211,6 +213,16 @@ class Recorders final : public base::SupportsUserData::Data {
   std::map<uint32_t, StoreQueue> queues_;
 };
 
+StoreSync::Delegate UIDelegate(syncer::DataTypeLocalChangeProcessor& processor) {
+  return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+      base::SequencedTaskRunner::GetCurrentDefault(),
+      base::BindRepeating(
+          [](base::WeakPtr<syncer::DataTypeControllerDelegate> delegate) {
+            return delegate;
+          },
+          processor.GetControllerDelegate()));
+}
+
 }  // namespace
 
 void StoreSync::Initialize(Profile* profile) {
@@ -244,6 +256,28 @@ void StoreSync::LeavePreferences(Profile* profile,
   }
 }
 
+void StoreSync::StartCatalog(CatalogRecorder& recorder,
+                             std::shared_ptr<SyncPort> port,
+                             const std::string& cache_guid,
+                             uint32_t store) {
+  CHECK_EQ(type_, syncer::PREFERENCES);
+  CHECK(store == ProfileRecorder::kStore || store == SpaceRecorder::kStore);
+  static base::NoDestructor<std::map<uint32_t, StoreQueue>> queues;
+  (*queues)[store].Run(base::BindOnce(
+      [](base::WeakPtr<StoreSync> owner, CatalogRecorder& recorder,
+         std::shared_ptr<SyncPort> port, const std::string& cache_guid,
+         uint32_t store, base::ScopedClosureRunner stopped) {
+        if (!owner)
+          return;
+        auto& processor = *recorder.change_processor();
+        if (processor.GetError())
+          return owner->Finish(Result::kFailed);
+        owner->Start(nullptr, *port, cache_guid, UIDelegate(processor),
+                     UIDelegate(processor), store, {}, std::move(stopped));
+      },
+      weak_.GetWeakPtr(), std::ref(recorder), port, cache_guid, store));
+}
+
 void StoreSync::StartPreferences(Profile* profile,
                                  std::shared_ptr<SyncPort> port,
                                  const std::string& cache_guid,
@@ -264,15 +298,7 @@ void StoreSync::StartPreferences(Profile* profile,
         auto* processor = Recorders::Get(profile)->Prepare(store, membership);
         if (!processor || processor->GetError())
           return owner->Finish(Result::kFailed);
-        auto delegate = [&] {
-          return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
-              base::SequencedTaskRunner::GetCurrentDefault(),
-              base::BindRepeating(
-                  [](base::WeakPtr<syncer::DataTypeControllerDelegate> delegate) {
-                    return delegate;
-                  },
-                  processor->GetControllerDelegate()));
-        };
+        auto delegate = [&] { return UIDelegate(*processor); };
         owner->Start(profile, *port, cache_guid, delegate(), delegate(), store,
                      {}, std::move(stopped));
       },
@@ -575,7 +601,7 @@ void StoreSync::Start(Profile* profile,
                       base::ScopedClosureRunner stopped,
                       Delegate transport,
                       SyncConnection::BookmarkFolders folders) {
-  CHECK(profile->IsRegularProfile() && !profile->IsOffTheRecord());
+  CHECK(!profile || (profile->IsRegularProfile() && !profile->IsOffTheRecord()));
   if (!delegate || !counts) {
     return Finish(Result::kFailed);
   }
@@ -584,8 +610,8 @@ void StoreSync::Start(Profile* profile,
       type_, std::move(delegate), std::move(transport));
   connection_ = std::make_unique<SyncConnection>(
       std::move(controller),
-      SyncChannel::Create(port, profile->GetPath().BaseName().value(), type_,
-                          store),
+      SyncChannel::Create(port, profile ? profile->GetPath().BaseName().value() : "",
+                          type_, store),
       cache_guid, base::BindRepeating(&StoreSync::Round, weak_.GetWeakPtr()),
       std::move(list), std::move(folders));
   connection_->Start(std::move(stopped));

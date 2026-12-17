@@ -3479,9 +3479,9 @@ pub extern "C" fn tangent_gpui_sync_api() -> *const c_void {
 /// Called by the account queue after a paused start. The coordinator owns
 /// this incarnation until it closes and releases the port through sync_api.
 #[unsafe(no_mangle)]
-pub extern "C" fn tangent_gpui_sync_port() -> *mut c_void {
+pub extern "C" fn tangent_gpui_sync_port(changed: Option<extern "C" fn()>) -> *mut c_void {
     ffi_guard("sync_port", std::ptr::null_mut, || {
-        ACCOUNT.lock().ok().and_then(|a| a.as_ref()?.port())
+        ACCOUNT.lock().ok().and_then(|a| a.as_ref()?.observe(changed))
             .map_or(std::ptr::null_mut(), |port| Box::into_raw(Box::new(port)).cast())
     })
 }
@@ -4218,8 +4218,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3312_d39b_6a6f_cd37,
     0xaa60_48eb_a93d_27f2,
-    0xa079_60e2_d3e8_bf30,
-    0xeb88_c75d_e35c_a68f,
+    0x553e_852a_c877_e384,
+    0xef23_b1c9_221c_f59c,
 ];
 
 #[cfg(test)]

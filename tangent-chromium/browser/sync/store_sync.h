@@ -22,6 +22,7 @@ class DataTypeControllerDelegate;
 
 namespace tangent {
 
+class CatalogRecorder;
 class SpaceRecorder;
 
 // One kind in one regular profile, on the browser UI sequence. Each delegate
@@ -40,6 +41,10 @@ class StoreSync {
   static void Initialize(Profile* profile);
   static void Shutdown(Profile* profile);
   static void LeavePreferences(Profile* profile, const std::string& membership);
+  void StartCatalog(CatalogRecorder& recorder,
+                    std::shared_ptr<SyncPort> port,
+                    const std::string& cache_guid,
+                    uint32_t store);
   void StartPreferences(Profile* profile,
                         std::shared_ptr<SyncPort> port,
                         const std::string& cache_guid,

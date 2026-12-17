@@ -1317,7 +1317,8 @@ uint8_t tangent_gpui_account_service(void);
 /* One library owns the function table and the engine. Transfer the port
  * on the serial account queue after a paused start. */
 const void* tangent_gpui_sync_api(void);
-void* tangent_gpui_sync_port(void);
+// Status changes arrive on the Live thread. The callback posts to the UI.
+void* tangent_gpui_sync_port(void (*changed)(void));
 /* Serial account queue only. Both buffers are borrowed through the call.
  * No reply means an invalid request or unavailable service. */
 void tangent_gpui_sync_request(const uint8_t* input, size_t length,

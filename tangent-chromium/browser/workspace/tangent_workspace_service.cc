@@ -441,6 +441,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
             CHECK_EQ(status, Status::kOk);
             service->catalog_initialization_state_ =
                 CatalogInitializationState::kInitialized;
+            account::SpaceHostsChanged();
           },
           base::Unretained(this)));
 }
@@ -856,19 +857,7 @@ void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
                                           StatusCallback callback,
                                           uint64_t delivery) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RemoveSpace(SpaceId(space_id),
-                            base::BindOnce(
-                                [](const std::string& removed,
-                                   StatusCallback callback, Status status) {
-                                  if (status == Status::kOk) {
-                                    account::SpaceRemoved(removed);
-                                  }
-                                  if (callback) {
-                                    std::move(callback).Run(status);
-                                  }
-                                },
-                                space_id, std::move(callback)),
-                            delivery);
+  coordinator_->RemoveSpace(SpaceId(space_id), std::move(callback), delivery);
 }
 
 void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,

@@ -160,6 +160,9 @@ public:
   // Catalog transactions. Rebinding is one checked multi-viewport transition;
   // committed degradation is explicit when any native receipt is unverified.
   void EnsureCatalogInitialized(const std::string &default_profile_key);
+  bool catalog_initialized() const {
+    return catalog_initialization_state_ == CatalogInitializationState::kInitialized;
+  }
   bool catalog_authority_unestablished() const {
     return catalog_initialization_state_ ==
            CatalogInitializationState::kAuthorityUnestablished;

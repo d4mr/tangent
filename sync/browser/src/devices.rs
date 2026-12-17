@@ -43,7 +43,7 @@ pub fn name(computer: &str) -> String {
     }
 }
 
-// Read the current account records on demand, not on every browser tick.
+// Read the current account records when the person opens Devices.
 pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error> {
     for profile in engine.list("profile", "")? {
         let home = &profile.key.name;

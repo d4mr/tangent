@@ -20,6 +20,7 @@ class CatalogRecorder : public syncer::DataTypeSyncBridge {
   ~CatalogRecorder() override;
   // Call after the account and policy are known, and on dependency changes.
   void Resume();
+  void Pause() { active_ = false; }
   // Stop the connection first. A mere disconnect must *not* discard work.
   void SignOut();
   bool PendingDeletion(const std::string& id) const;
