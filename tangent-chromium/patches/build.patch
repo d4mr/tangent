@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,200 @@ if (is_android) {
+@@ -1228,6 +1228,192 @@ if (is_android) {
    }
  }
  
@@ -93,13 +93,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_service_unittest.cc",
 +      ]
 +      outputs = [ "$target_gen_dir/service_mutant.cc" ]
-+      args = rebase_path(inputs + outputs, root_build_dir)
-+    }
-+    action("catalog_mutation") {
-+      testonly = true
-+      script = "//tangent/browser/sync/catalog_mutation.py"
-+      inputs = [ "//tangent/browser/sync/catalog_recorder.cc", "//tangent/browser/sync/profile_recorder.cc", "//tangent/browser/sync/space_recorder.cc" ]
-+      outputs = [ "$target_gen_dir/catalog_mutant.cc", "$target_gen_dir/profile_mutant.cc", "$target_gen_dir/space_mutant.cc" ]
 +      args = rebase_path(inputs + outputs, root_build_dir)
 +    }
 +    action("rejected_page_control") {
@@ -158,11 +151,11 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/tab_reporter.h",
 +        "//tangent/browser/sync/tangent_sync_tabs.cc",
 +        "//tangent/browser/sync/sync_test_api_mac.mm",
-+        "$target_gen_dir/catalog_mutant.cc",
++        "//tangent/browser/sync/catalog_recorder.cc",
 +        "//tangent/browser/sync/catalog_recorder.h",
-+        "$target_gen_dir/profile_mutant.cc",
++        "//tangent/browser/sync/profile_recorder.cc",
 +        "//tangent/browser/sync/profile_recorder.h",
-+        "$target_gen_dir/space_mutant.cc",
++        "//tangent/browser/sync/space_recorder.cc",
 +        "//tangent/browser/sync/space_recorder.h",
 +        "//tangent/browser/sync/sync_catalog_test.h",
 +        "//tangent/browser/sync/sync_profile_unittest.cc",
@@ -203,7 +196,6 @@ index 6f6d03b..4001121 100644
 +        "//net:test_support",
 +        ":listener_mutation",
 +        ":service_mutation",
-+        ":catalog_mutation",
 +        ":rejected_page_control",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
