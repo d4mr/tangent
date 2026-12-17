@@ -85,6 +85,7 @@ impl Host for Server {
 }
 
 struct Fixture {
+    seed_profiles: bool,
     session: Session,
     server: Arc<Server>,
     path: PathBuf,
@@ -102,7 +103,7 @@ impl Fixture {
         let mut engine = Engine::open(db, self.session.clone(), choice()).unwrap();
         let mut bridge = Bridge::open(&mut engine, &self.session.device.id.text(), include_str!("../../../TANGENT_VERSION").trim()).unwrap();
         memory::sync(&mut engine, &*self.server, &now).unwrap();
-        if !bridge.joined(&engine, "", "profile").unwrap() {
+        if self.seed_profiles && !bridge.joined(&engine, "", "profile").unwrap() {
             join(&mut engine, &mut bridge, &*self.server, &[(PROFILE, "Home"), (SECOND, "Work")], &now);
         }
         let pace = Pace { retry: Duration::from_millis(30), at_once: Duration::from_millis(10), ..Pace::default() };
@@ -128,11 +129,22 @@ impl Fixture {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sync_test_new(path: *const c_char) -> *mut Fixture {
+    unsafe { new_fixture(path, true) }
+}
+
+// Let the native profile processor perform the first join. Reopening the
+// account must never seed a profile that was removed before the interruption.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_catalog(path: *const c_char) -> *mut Fixture {
+    unsafe { new_fixture(path, false) }
+}
+
+unsafe fn new_fixture(path: *const c_char, seed_profiles: bool) -> *mut Fixture {
     let path = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::from_bytes(1, [2; 32]), old: Vec::new() };
     let net = Net::new(1, 1);
     net.0.borrow_mut().faults = false;
-    let mut fixture = Box::new(Fixture { session, server: Arc::new(Server(Mutex::new(net))), path, live: None, port: None });
+    let mut fixture = Box::new(Fixture { seed_profiles, session, server: Arc::new(Server(Mutex::new(net))), path, live: None, port: None });
     fixture.start();
     Box::into_raw(fixture)
 }
@@ -213,7 +225,7 @@ fn remote(test: &Fixture, key: Key, value: Option<serde_json::Value>) {
 unsafe extern "C" fn sync_test_peer(test: &Fixture, path: *const c_char) -> *mut Fixture {
     let path = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
     let session = Session { device: Device::new("peer"), ..test.session.clone() };
-    let mut peer = Box::new(Fixture { session, server: test.server.clone(), path, live: None, port: None });
+    let mut peer = Box::new(Fixture { seed_profiles: test.seed_profiles, session, server: test.server.clone(), path, live: None, port: None });
     peer.start();
     Box::into_raw(peer)
 }
@@ -300,6 +312,11 @@ unsafe extern "C" fn sync_test_record(test: &Fixture, second: bool, kind: *const
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sync_test_api() -> *const tangent_sync_chromium::connection::Api {
+    &tangent_sync_chromium::connection::API
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn tangent_sync_api() -> *const tangent_sync_chromium::connection::Api {
     &tangent_sync_chromium::connection::API
 }
@@ -331,7 +348,7 @@ unsafe extern "C" fn sync_test_pref_store(name: *const c_char, value: *const c_c
 }
 
 fn scope(kind: &str) -> &'static str {
-    if matches!(kind, "item" | "space") { "" } else { PROFILE }
+    if matches!(kind, "item" | "space" | "profile") { "" } else { PROFILE }
 }
 
 // Join the parent before starting a bookmark processor. Each device can
