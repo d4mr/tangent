@@ -33,6 +33,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/search_engines/choice_made_location.h"
@@ -46,7 +47,6 @@
 #include "components/sync/model/data_type_store_service_impl.h"
 #include "components/sync/model/string_ordinal.h"
 #include "components/translate/core/browser/translate_prefs.h"
-#include "components/pref_registry/pref_registry_syncable.h"
 #include "components/value_store/leveldb_value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
 #include "components/webdata/common/web_database_service.h"
@@ -144,15 +144,43 @@ struct ServiceStream {
   }
 
   void CutAt(Cut cut) {
+    Interrupt(cut, [] {});
+  }
+
+  template <typename Operation>
+  void Interrupt(Cut cut, Operation edit) {
     if (cut == Cut::kAfterGive) {
+      edit();
       Wait();
       return;
     }
     base::RunLoop loop;
     trace->reached = loop.QuitClosure();
     PauseAt(*trace, cut);
+    edit();
     loop.Run();
     ASSERT_TRUE(trace->paused);
+  }
+
+  template <typename Operation>
+  void Retry(Account* account, Operation edit) {
+    const int before = trace->updates;
+    const int signals = trace->signals;
+    trace->commits.clear();
+    sync_test_fault(account, true);
+    edit();
+    Wait(Result::kRetry);
+    sync_test_fault(account, false);
+    ASSERT_EQ(trace->updates, before);
+    Wait();
+    ASSERT_EQ(trace->commits.size(), 2u);
+    EXPECT_GT(trace->signals, signals);
+    const auto& first = trace->commits.front();
+    const auto& again = trace->commits.back();
+    EXPECT_EQ(first.client_tag_hash(), again.client_tag_hash());
+    EXPECT_EQ(first.version(), again.version());
+    EXPECT_EQ(first.specifics().SerializeAsString(),
+              again.specifics().SerializeAsString());
   }
 
   void Stop() {
@@ -517,6 +545,134 @@ TEST_P(ServiceCut, RecoverJoin) {
   }
 }
 
+TEST_P(ServiceCut, RecoverEdit) {
+  const auto [type, cut] = GetParam();
+  Open(type);
+  Connect();
+  stream.Interrupt(cut, [&] {
+    if (type == EXTENSION_SETTINGS)
+      Write("second", 2);
+    else
+      ASSERT_TRUE(dictionary->AddWord("second"));
+  });
+  ASSERT_FALSE(stream.trace->commits.empty());
+  Restart();
+  Connect();
+  if (type == EXTENSION_SETTINGS) {
+    EXPECT_TRUE(Entry(kData, DataName("second"), R"({"data":2})"));
+    EXPECT_EQ(Read().FindInt("second"), 2);
+  } else {
+    EXPECT_TRUE(Entry(kWord, "second", "true"));
+    EXPECT_TRUE(dictionary->HasWord("second"));
+  }
+}
+
+class ServiceRecovery : public ServiceSync,
+                        public testing::WithParamInterface<Type> {
+ protected:
+  void Add() {
+    if (current == EXTENSION_SETTINGS)
+      Write("value", 7);
+    else
+      ASSERT_TRUE(dictionary->AddWord("value"));
+  }
+  void Remove() {
+    if (current == EXTENSION_SETTINGS) {
+      OnBackend([&] {
+        EXPECT_TRUE(
+            storage->GetStorage(kExtension)->Remove("value").status().ok());
+      });
+    } else {
+      ASSERT_TRUE(dictionary->RemoveWord("value"));
+    }
+  }
+  void Verify(bool exists) {
+    if (current == EXTENSION_SETTINGS) {
+      EXPECT_TRUE(
+          Entry(kData, DataName("value"), exists ? R"({"data":7})" : nullptr));
+      EXPECT_EQ(Read().contains("value"), exists);
+    } else {
+      EXPECT_TRUE(Entry(kWord, "value", exists ? "true" : nullptr));
+      EXPECT_EQ(dictionary->HasWord("value"), exists);
+    }
+  }
+};
+
+TEST_P(ServiceRecovery, DeletionAfterLostCreationAnswer) {
+  Open(GetParam());
+  Connect();
+  stream.Interrupt(Cut::kBeforeConfirmation, [&] { Add(); });
+  Restart();
+  Verify(true);
+  Remove();
+  Connect();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  EXPECT_TRUE(stream.trace->commits.front().deleted());
+  Verify(false);
+}
+
+TEST_P(ServiceRecovery, StopWhileLoadingThenRetryWithoutEdit) {
+  Open(GetParam());
+  stream.Start(*recorder, account.get(), current);
+  stream.Stop();
+  tasks.RunUntilIdle();
+  Connect();
+  stream.Retry(account.get(), [&] { Add(); });
+  Verify(true);
+}
+
+TEST_P(ServiceRecovery, EmptyOwnerIsNotDeletion) {
+  Open(GetParam());
+  Add();
+  Connect();
+  Verify(true);
+  Close();
+  if (current == EXTENSION_SETTINGS) {
+    ASSERT_TRUE(base::DeletePathRecursively(
+        profile.Append(extensions::kSyncExtensionSettingsDirectoryName)));
+  } else {
+    ASSERT_TRUE(
+        base::WriteFile(profile.Append(chrome::kCustomDictionaryFileName), ""));
+  }
+  Open(current, false);
+  if (current == EXTENSION_SETTINGS) {
+    EXPECT_TRUE(Read().empty());
+  } else {
+    EXPECT_TRUE(dictionary->GetWords().empty());
+  }
+  Record();
+  Connect();
+  Verify(true);
+}
+
+TEST_P(ServiceRecovery, EmptyAccountRejoins) {
+  Open(GetParam());
+  Add();
+  Connect();
+  Verify(true);
+  Restart(true);
+  Connect();
+  EXPECT_FALSE(stream.trace->commits.empty());
+  Verify(true);
+}
+
+TEST_P(ServiceRecovery, LateAnswerLeavesEditUnconfirmed) {
+  Open(GetParam());
+  Connect();
+  stream.Interrupt(Cut::kBeforeConfirmation, [&] { Add(); });
+  auto late = std::move(stream.trace->paused);
+  tangent_sync_stop(sync_test_port(account.get()));
+  std::move(late).Run();
+  Restart();
+  Connect();
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  Verify(true);
+}
+
+INSTANTIATE_TEST_SUITE_P(Services,
+                         ServiceRecovery,
+                         testing::Values(EXTENSION_SETTINGS, DICTIONARY));
+
 INSTANTIATE_TEST_SUITE_P(
     Services,
     ServiceCut,
@@ -846,6 +1002,43 @@ TEST_P(SearchCut, RecoverJoin) {
   ASSERT_FALSE(Find("site").empty());
   EXPECT_TRUE(engines().GetTemplateURLForKeyword(u"site"));
 }
+TEST_P(SearchCut, RecoverEdit) {
+  auto* local = Add();
+  ASSERT_TRUE(local);
+  Sync();
+  const auto id = Find("site");
+  ASSERT_FALSE(id.empty());
+  stream.trace->commits.clear();
+  stream.Interrupt(GetParam(), [&] {
+    engines().ResetTemplateURL(local, u"Edited", u"edited", kUrl);
+  });
+  ASSERT_EQ(stream.trace->commits.size(), 1u);
+  Restart();
+  Sync();
+  EXPECT_EQ(Find("edited"), id);
+  EXPECT_TRUE(engines().GetTemplateURLForKeyword(u"edited"));
+}
+
+TEST_F(ServiceSearch, RetryAndDeleteAfterLostCreationAnswer) {
+  Start();
+  stream.Stop();
+  task_environment.RunUntilIdle();
+  Sync();
+  stream.Retry(account.get(), [&] { ASSERT_TRUE(Add()); });
+  ASSERT_FALSE(Find("site").empty());
+  stream.Interrupt(Cut::kBeforeConfirmation,
+                   [&] { ASSERT_TRUE(Add(u"second")); });
+  Restart();
+  auto id = Find("second");
+  ASSERT_FALSE(id.empty());
+  auto* engine = engines().GetTemplateURLForKeyword(u"second");
+  ASSERT_TRUE(engine);
+  engines().Remove(engine);
+  Sync();
+  EXPECT_TRUE(sync_test_entry(account.get(), kSearch, id.c_str(), nullptr));
+  EXPECT_FALSE(Find("site").empty());
+}
+
 INSTANTIATE_TEST_SUITE_P(Services,
                          SearchCut,
                          testing::Values(Cut::kBeforeCommit,
@@ -1266,6 +1459,42 @@ TEST_P(ExtensionCut, RecoverJoin) {
   Sync();
   EXPECT_TRUE(Has(kExtension, R"({"version":"1.0","enabled":true})"));
   EXPECT_TRUE(registry()->GetInstalledExtension(kExtension));
+}
+
+TEST_P(ExtensionCut, RecoverEdit) {
+  Install(*Make(kExtension, "1.0"));
+  Sync();
+  stream.trace->commits.clear();
+  stream.Interrupt(GetParam(), [&] {
+    registrar()->DisableExtension(
+        kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
+  });
+  ASSERT_FALSE(stream.trace->commits.empty());
+  Close();
+  sync_test_restart(account.get(), false);
+  Sync();
+  EXPECT_TRUE(Has(kExtension, R"({"enabled":false})"));
+  EXPECT_TRUE(registry()->disabled_extensions().Contains(kExtension));
+}
+
+TEST_F(ServiceExtensions, RetryAndDeleteAfterLostCreationAnswer) {
+  Start();
+  stream.Stop();
+  Drain();
+  Sync();
+  stream.Retry(account.get(), [&] { Install(*Make(kOther, "1.0")); });
+  ASSERT_TRUE(Has(kOther, R"({"version":"1.0"})"));
+  stream.Interrupt(Cut::kBeforeConfirmation,
+                   [&] { Install(*Make(kExtension, "1.0")); });
+  Close();
+  sync_test_restart(account.get(), false);
+  ASSERT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+  std::u16string error;
+  ASSERT_TRUE(registrar()->UninstallExtension(
+      kExtension, extensions::UNINSTALL_REASON_USER_INITIATED, &error));
+  Sync();
+  EXPECT_TRUE(Has(kExtension, nullptr));
+  EXPECT_TRUE(Has(kOther, R"({"version":"1.0"})"));
 }
 
 INSTANTIATE_TEST_SUITE_P(Services,
