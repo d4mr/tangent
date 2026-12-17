@@ -10,19 +10,28 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/thread_pool.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/common/chrome_constants.h"
+#include "components/os_crypt/async/browser/test_utils.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/search_engines/choice_made_location.h"
+#include "components/search_engines/keyword_table.h"
+#include "components/search_engines/search_engines_pref_names.h"
+#include "components/search_engines/search_terms_data.h"
+#include "components/search_engines/template_url_service_client.h"
+#include "components/search_engines/template_url_service_test_util.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/data_type_store_service_impl.h"
 #include "components/value_store/leveldb_value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
+#include "components/webdata/common/web_database_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
@@ -477,6 +486,326 @@ INSTANTIATE_TEST_SUITE_P(
                                      Cut::kAfterConfirmation,
                                      Cut::kBeforeGive,
                                      Cut::kAfterGive)));
+
+extern "C" bool sync_test_search_name(const Account*,
+                                      const char*,
+                                      const char*,
+                                      char*,
+                                      size_t);
+constexpr char kSearch[] = "search";
+constexpr char kUrl[] = "http://engine.example/find?q={searchTerms}";
+constexpr char kGuid[] = "20000000-0000-4000-8000-000000000002";
+constexpr char kRemoteEngine[] =
+    R"({"title":"Remote","keyword":"site","url":"http://engine.example/find?q={searchTerms}","suggest_url":"https://engine.example/s?q={searchTerms}"})";
+
+// Chromium's loaded fixture uses :memory:. Keep the same collaborators but
+// actually close the keyword database between browser sessions.
+class ServiceSearch : public TemplateURLServiceUnitTestBase {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(dir.CreateUniqueTempDir());
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+        base::PathService::CheckedGet(base::DIR_EXE)
+            .AppendASCII("components_tests_resources.pak"));
+    prefs.registry()->RegisterBooleanPref(
+        syncer::prefs::internal::kMigrateReadingListFromLocalToAccount, false);
+    prefs.registry()->RegisterBooleanPref(
+        syncer::prefs::internal::kWipedAppsAndAppSettingsData, true);
+    account.reset(
+        sync_test_new(dir.GetPath().AppendASCII("sync").value().c_str()));
+    TemplateURLServiceUnitTestBase::SetUp();
+    Load();
+  }
+  std::unique_ptr<TemplateURLService> CreateService() override {
+    auto ui = task_environment.GetMainThreadTaskRunner();
+    database = base::MakeRefCounted<WebDatabaseService>(
+        dir.GetPath().AppendASCII("Web Data"), ui,
+        base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}));
+    database->AddTable(std::make_unique<KeywordTable>());
+    database->LoadDatabase(crypt.get());
+    keywords = base::MakeRefCounted<KeywordWebDataService>(database, ui);
+    keywords->Init(base::DoNothing());
+    return std::make_unique<TemplateURLService>(
+        pref_service(), search_engine_choice_service(),
+        prepopulate_data_resolver(), regional_capabilities_service(),
+        profile_metrics_service(), std::make_unique<SearchTermsData>(),
+        keywords, nullptr, base::RepeatingClosure());
+  }
+  TemplateURLService& engines() { return template_url_service(); }
+  void Load() {
+    engines().Load();
+    TemplateURLServiceLoadWaiter().WaitForLoadComplete(engines());
+    ASSERT_TRUE(engines().loaded());
+  }
+  void Close() {
+    stream.Stop();
+    task_environment.RunUntilIdle();
+    recorder.reset();
+    copy.reset();
+    engines().Shutdown();
+    keywords->ShutdownOnUISequence();
+    keywords.reset();
+    database->ShutdownDatabase();
+    database.reset();
+    task_environment.RunUntilIdle();
+  }
+  void Restart() {
+    Close();
+    sync_test_restart(account.get(), false);
+    ResetTemplateURLService();
+    Load();
+  }
+  void TearDown() override {
+    Close();
+    ui::ResourceBundle::CleanupSharedInstance();
+  }
+  TemplateURL* Add(std::u16string keyword = u"site",
+                   const char* address = kUrl) {
+    TemplateURLData data;
+    data.SetShortName(u"Local");
+    data.SetKeyword(keyword);
+    data.SetURL(address);
+    data.safe_for_autoreplace = false;
+    data.is_active = TemplateURLData::ActiveStatus::kTrue;
+    data.suggestions_url = "https://engine.example/s?q={searchTerms}";
+    return engines().Add(std::make_unique<TemplateURL>(data));
+  }
+  void Start() {
+    if (!recorder) {
+      copy = std::make_unique<syncer::DataTypeStoreServiceImpl>(dir.GetPath(),
+                                                                &prefs);
+      recorder = std::make_unique<ServiceRecorder>(
+          syncer::SEARCH_ENGINES, copy->GetStoreFactory(),
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          base::BindOnce(&TemplateURLService::AsWeakPtr,
+                         base::Unretained(&engines())));
+    }
+    stream.Start(*recorder, account.get(), syncer::SEARCH_ENGINES);
+  }
+  void Sync() {
+    Start();
+    stream.Wait();
+    task_environment.RunUntilIdle();
+  }
+  void Remote(const char* id, const char* json) {
+    sync_test_change(account.get(), kSearch, id, json);
+    sync_test_flush(account.get());
+  }
+  std::string Find(const char* keyword, const char* url = kUrl) {
+    std::string id(36, '\0');
+    return sync_test_search_name(account.get(), keyword, url, id.data(),
+                                 id.size())
+               ? id
+               : std::string();
+  }
+  base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(20)};
+  base::ScopedTempDir dir;
+  TestingPrefServiceSimple prefs;
+  std::unique_ptr<os_crypt_async::OSCryptAsync> crypt =
+      os_crypt_async::GetTestOSCryptAsyncForTesting();
+  scoped_refptr<WebDatabaseService> database;
+  scoped_refptr<KeywordWebDataService> keywords;
+  AccountPtr account{nullptr, sync_test_drop};
+  std::unique_ptr<syncer::DataTypeStoreServiceImpl> copy;
+  std::unique_ptr<ServiceRecorder> recorder;
+  ServiceStream stream;
+};
+
+TEST_F(ServiceSearch, JoinLocalEditAndDeletionBeforeStart) {
+  auto* engine = Add();
+  ASSERT_TRUE(engine);
+  const auto guid = engine->sync_guid();
+  Sync();
+  auto id = Find("site");
+  ASSERT_FALSE(id.empty());
+  EXPECT_NE(id, guid);
+  ASSERT_TRUE(sync_test_entry(
+      account.get(), kSearch, id.c_str(),
+      R"({"title":"Local","suggest_url":"https://engine.example/s?q={searchTerms}"})"));
+  ASSERT_TRUE(engine->GetAccountData());
+  stream.Stop();
+  task_environment.RunUntilIdle();
+  engines().ResetTemplateURL(engine, u"Edited", u"newkey", kUrl);
+  Restart();
+  Sync();
+  EXPECT_EQ(Find("newkey"), id);
+  Restart();
+  auto* local = engines().GetTemplateURLForGUID(guid);
+  ASSERT_TRUE(local);
+  engines().Remove(local);
+  Sync();
+  EXPECT_TRUE(sync_test_entry(account.get(), kSearch, id.c_str(), nullptr));
+  EXPECT_FALSE(engines().GetTemplateURLForGUID(guid));
+}
+
+TEST_F(ServiceSearch, IncomingEnginePersistsAndWaitingDefaultResolves) {
+  Sync();
+  pref_service().SetString(prefs::kDefaultSearchProviderGUID, kGuid);
+  ASSERT_FALSE(engines().GetTemplateURLForGUID(kGuid));
+  stream.Stop();
+  task_environment.RunUntilIdle();
+  Remote(kGuid, kRemoteEngine);
+  Sync();
+  auto* received = engines().GetTemplateURLForGUID(kGuid);
+  ASSERT_TRUE(received);
+  EXPECT_EQ(engines().GetDefaultSearchProvider(), received);
+  EXPECT_EQ(received->suggestions_url(),
+            "https://engine.example/s?q={searchTerms}");
+  stream.Stop();
+  task_environment.RunUntilIdle();
+  recorder->Delegate()->ClearMetadataIfStopped();
+  task_environment.RunUntilIdle();
+  EXPECT_FALSE(received->GetAccountData());
+  Restart();
+  ASSERT_TRUE(engines().GetTemplateURLForGUID(kGuid));
+  EXPECT_EQ(engines().GetTemplateURLForGUID(kGuid)->url(), kUrl);
+}
+
+TEST_F(ServiceSearch, SameKeywordAndUrlJoinOnlyOnce) {
+  auto* existing = Add();
+  ASSERT_TRUE(existing);
+  auto guid = existing->sync_guid();
+  Remote(kGuid, kRemoteEngine);
+  Sync();
+  EXPECT_EQ(Find("site"), kGuid);
+  EXPECT_EQ(engines().GetTemplateURLForGUID(guid), existing);
+  EXPECT_EQ(existing->short_name(), u"Remote");
+  EXPECT_EQ(std::ranges::count_if(
+                engines().GetTemplateURLs(),
+                [](const TemplateURL* t) { return t->url() == kUrl; }),
+            1);
+}
+
+TEST_F(ServiceSearch, DifferentKeywordOrUrlIsDistinct) {
+  ASSERT_TRUE(Add(u"other"));
+  constexpr char other_url[] = "https://different.example/?q={searchTerms}";
+  ASSERT_TRUE(Add(u"site", other_url));
+  Remote(kGuid, kRemoteEngine);
+  Sync();
+  EXPECT_EQ(Find("site"), kGuid);
+  EXPECT_FALSE(Find("other").empty());
+  EXPECT_FALSE(Find("site", other_url).empty());
+  Restart();
+  EXPECT_EQ(std::ranges::count_if(
+                engines().GetTemplateURLs(),
+                [](const TemplateURL* t) { return t->url() == kUrl; }),
+            2);
+}
+
+TEST_F(ServiceSearch, OwnerFirstNewerEditBeatsOldCopy) {
+  auto* engine = Add();
+  ASSERT_TRUE(engine);
+  const auto guid = engine->sync_guid();
+  Sync();
+  auto id = Find("site");
+  ASSERT_FALSE(id.empty());
+  Restart();
+  engine = engines().GetTemplateURLForGUID(guid);
+  ASSERT_TRUE(engine);
+  engines().ResetTemplateURL(engine, u"Changed", u"changed", kUrl);
+  Restart();
+  Sync();
+  EXPECT_EQ(Find("changed"), id);
+  ASSERT_TRUE(engines().GetTemplateURLForGUID(guid));
+  EXPECT_EQ(engines().GetTemplateURLForGUID(guid)->keyword(), u"changed");
+}
+
+TEST_F(ServiceSearch, BuiltInKeywordAndTombstoneOnJoin) {
+  TemplateURL* chosen = nullptr;
+  TemplateURL* removed = nullptr;
+  for (TemplateURL* engine : engines().GetTemplateURLs()) {
+    if (engine->prepopulate_id() &&
+        engine != engines().GetDefaultSearchProvider()) {
+      if (!chosen)
+        chosen = engine;
+      else {
+        removed = engine;
+        break;
+      }
+    }
+  }
+  ASSERT_TRUE(chosen);
+  ASSERT_TRUE(removed);
+  const auto guid = chosen->sync_guid();
+  const auto gone = removed->sync_guid();
+  engines().ResetTemplateURL(chosen, chosen->short_name(), u"customkeyword",
+                             chosen->url());
+  Remote(gone.c_str(), kRemoteEngine);
+  Remote(gone.c_str(), nullptr);
+  Sync();
+  EXPECT_TRUE(sync_test_entry(account.get(), kSearch, guid.c_str(),
+                              R"({"keyword":"customkeyword"})"));
+  EXPECT_FALSE(engines().GetTemplateURLForGUID(gone));
+  EXPECT_TRUE(sync_test_entry(account.get(), kSearch, gone.c_str(), nullptr));
+}
+
+TEST_F(ServiceSearch, DefaultDeletionWaitsForReplacement) {
+  auto* previous = engines().GetDefaultSearchProvider();
+  ASSERT_TRUE(previous);
+  auto old_id = previous->sync_guid();
+  auto* replacement = Add();
+  ASSERT_TRUE(replacement);
+  Remote(old_id.c_str(), kRemoteEngine);
+  Remote(old_id.c_str(), nullptr);
+  Sync();
+  EXPECT_EQ(engines().GetDefaultSearchProvider(), previous);
+  engines().SetUserSelectedDefaultSearchProvider(
+      replacement, search_engines::ChoiceMadeLocation::kOther);
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(engines().GetDefaultSearchProvider(), replacement);
+  EXPECT_FALSE(engines().GetTemplateURLForGUID(old_id));
+  EXPECT_TRUE(sync_test_entry(account.get(), kSearch, old_id.c_str(), nullptr));
+}
+
+TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
+  Remote(kGuid, kRemoteEngine);
+  sync_test_change(account.get(), "setting", "default-search",
+                   R"("20000000-0000-4000-8000-000000000002")");
+  sync_test_flush(account.get());
+  using Reply = SyncChannel::Reply;
+  using Request = SyncChannel::Request;
+  auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
+                                     syncer::PREFERENCES, 1);
+  base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
+  ASSERT_TRUE(channel->Listen(future.GetRepeatingCallback()));
+  ASSERT_TRUE(channel->Send(Request::kStart, -1, {}));
+  EXPECT_EQ(std::get<0>(future.Take()), Reply::kFirst);
+  ASSERT_TRUE(channel->Send(Request::kUpdates, 0, {}));
+  auto [reply, marker, batch] = future.Take();
+  ASSERT_EQ(reply, Reply::kUpdates);
+  ASSERT_TRUE(batch.empty());
+  Sync();
+  ASSERT_EQ(std::get<0>(future.Take()), Reply::kReady);
+  ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
+  auto [next, number, updates] = future.Take();
+  ASSERT_EQ(next, Reply::kUpdates);
+  ASSERT_EQ(updates.size(), 1u);
+  sync_pb::SyncEntity entity;
+  ASSERT_TRUE(entity.ParseFromString(updates[0]));
+  EXPECT_EQ(entity.specifics().preference().name(),
+            "setting\ndefault_search_provider.guid");
+  EXPECT_EQ(entity.specifics().preference().value(),
+            R"("20000000-0000-4000-8000-000000000002")");
+}
+
+class SearchCut : public ServiceSearch,
+                  public testing::WithParamInterface<Cut> {};
+TEST_P(SearchCut, RecoverJoin) {
+  ASSERT_TRUE(Add());
+  Start();
+  stream.CutAt(GetParam());
+  Restart();
+  Sync();
+  ASSERT_FALSE(Find("site").empty());
+  EXPECT_TRUE(engines().GetTemplateURLForKeyword(u"site"));
+}
+INSTANTIATE_TEST_SUITE_P(Services,
+                         SearchCut,
+                         testing::Values(Cut::kBeforeCommit,
+                                         Cut::kBeforeConfirmation,
+                                         Cut::kAfterConfirmation,
+                                         Cut::kBeforeGive,
+                                         Cut::kAfterGive));
 
 }  // namespace
 }  // namespace tangent::sync_test

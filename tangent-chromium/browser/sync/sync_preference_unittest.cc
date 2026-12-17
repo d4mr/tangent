@@ -54,6 +54,12 @@ extern "C" size_t sync_test_device(const Account*, char*, size_t);
 
 constexpr char kHost[] = "one.example";
 constexpr char kSite[] = "https://one.example:443";
+extern "C" bool sync_test_entry(const Account*,
+                                const char*,
+                                const char*,
+                                const char*);
+constexpr char kDefaultSearch[] = "default_search_provider.guid";
+constexpr char kPins[] = "extensions.pinned_extensions";
 constexpr char kSpell[] = "spellcheck.dictionaries";
 
 const char* Path(Store store) {
@@ -109,7 +115,8 @@ class ProfileFiles {
     registry->RegisterListPref(kSpell);
     registry->RegisterIntegerPref(prefs::kUserColor, 0);
     registry->RegisterDictionaryPref(prefs::kExtensionCommands);
-    registry->RegisterListPref("extensions.pinned_extensions");
+    registry->RegisterListPref(kPins);
+    registry->RegisterStringPref(kDefaultSearch, "");
     registry->RegisterStringPref("unrelated", "");
     if (future)
       registry->RegisterBooleanPref(prefs::kExtensionsUIDeveloperMode, false);
@@ -464,7 +471,8 @@ class PreferenceCut
       auto data = disk.Entry(Name(store));
       EXPECT_EQ(data.is_deleted(), erase);
       EXPECT_EQ(data.sequence_number(), sequence + 1);
-      EXPECT_EQ(data.acked_sequence_number(), pending ? sequence : sequence + 1);
+      EXPECT_EQ(data.acked_sequence_number(),
+                pending ? sequence : sequence + 1);
       if (pending)
         EXPECT_EQ(data.server_version(), version);
       else
@@ -837,11 +845,53 @@ TEST_F(PreferenceSync, TwoDevicesAllForms) {
   EXPECT_TRUE(stream.trace->commits.empty());
 }
 
+TEST_F(PreferenceSync, PinsPreserveOrderIncludingUninstalledExtensions) {
+  constexpr char a[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  constexpr char b[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  files->service->SetList(kPins, base::ListValue().Append(b).Append(a));
+  Sync(kPreferences);
+  ASSERT_TRUE(sync_test_entry(
+      account.get(), "setting", "pinned-extensions",
+      R"(["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])"));
+  ASSERT_EQ(files->Read(kPreferences)
+                .Entry("setting\\nextensions.pinned_extensions")
+                .acked_sequence_number(),
+            1);
+  stream.Stop();
+  sync_test_change(
+      account.get(), "setting", "pinned-extensions",
+      R"(["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])");
+  sync_test_flush(account.get());
+  Sync(kPreferences);
+  EXPECT_EQ(files->service->GetList(kPins),
+            base::ListValue().Append(a).Append(b));
+  EXPECT_TRUE(stream.trace->commits.empty());
+}
+
+TEST_F(PreferenceSync, OnlyUserDefaultAndEmptySelectionDeletes) {
+  constexpr char guid[] = "485bf7d3-0215-45af-87dc-538868000001";
+  files->policy->SetValue(kDefaultSearch, base::Value("policy"), 0);
+  files->extension->SetValue(kDefaultSearch, base::Value("extension"), 0);
+  Sync(kPreferences);
+  ASSERT_TRUE(stream.trace->commits.empty());
+  files->extension->RemoveValue(kDefaultSearch, 0);
+  files->policy->RemoveValue(kDefaultSearch, 0);
+  files->service->SetString(kDefaultSearch, guid);
+  stream.Wait();
+  ASSERT_TRUE(sync_test_entry(account.get(), "setting", "default-search",
+                              R"("485bf7d3-0215-45af-87dc-538868000001")"));
+  files->service->SetString(kDefaultSearch, "");
+  stream.Wait();
+  ASSERT_EQ(stream.trace->commits.size(), 2u);
+  EXPECT_TRUE(stream.trace->commits.back().deleted());
+  EXPECT_TRUE(
+      sync_test_entry(account.get(), "setting", "default-search", nullptr));
+}
+
 TEST_F(PreferenceSync, OnlyDurableUserChoices) {
   auto wildcard = Pattern::Wildcard();
   const auto site = Pattern::FromString(kSite);
-  files->service->SetList("extensions.pinned_extensions",
-                          base::ListValue().Append("abc"));
+  files->service->SetString(kDefaultSearch, "");
   files->service->SetString("unrelated", "private");
   ChromeZoomLevelPrefs isolated(files->service.get(), files->dir,
                                 files->dir.AppendASCII("isolated"), nullptr);
@@ -921,7 +971,7 @@ TEST_F(PreferenceSync, RegisteredChoicesAgreeWithRust) {
                              ? "1"
                          : name == "intl.selected_languages" ? "\"en\""
                                                              : "true";
-    check(path, "setting\n" + path, sample);
+    check(path, "setting\n" + path, name == kPins ? "[]" : sample);
   }
   ASSERT_GT(total, 30u);
   for (auto path :
