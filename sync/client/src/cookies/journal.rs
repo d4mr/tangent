@@ -18,7 +18,7 @@ pub struct Writer {
 }
 
 impl Journal {
-    pub(crate) fn forget_profile(tx: &rusqlite::Transaction, profile: &str) -> Result<(), Error> {
+    pub(crate) fn forget_profile(tx: &rusqlite::Connection, profile: &str) -> Result<(), Error> {
         tx.execute("DELETE FROM cookie_events WHERE local IN (SELECT local FROM cookie_profiles WHERE profile = ?)", [profile])?;
         tx.execute("DELETE FROM cookie_profiles WHERE profile = ?", [profile])?;
         tx.execute("DELETE FROM cookie_observations WHERE profile = ?", [profile])?;

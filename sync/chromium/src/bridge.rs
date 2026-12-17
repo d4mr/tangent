@@ -1106,9 +1106,8 @@ impl Bridge {
         arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let recent = visits.into_iter().filter(|m| m.number(1).is_some_and(|at| types::to_ms(at) > now - 90 * 86_400_000));
         let entities = recent.map(|contents| Entity { hash: t.hash(&types::tag(t, "", &contents)), contents, ..Entity::default() }).collect();
-        for entity in self.without_deleted(engine, &shared, entities)? {
-            self.commit_one(engine, profile, &shared, t, entity, 0, now)?;
-        }
+        let entities = self.without_deleted(engine, &shared, entities)?;
+        engine.together(|engine| entities.into_iter().try_for_each(|e| self.commit_one(engine, profile, &shared, t, e, 0, now)))?;
         if last { self.history(engine, profile, LISTED)?; }
         Ok(())
     }

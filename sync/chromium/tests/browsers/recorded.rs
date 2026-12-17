@@ -1180,6 +1180,20 @@ fn earlier_history_changes_no_record_of_another_device() {
     assert_eq!(given.iter().map(|e| field(&e.contents.messages(3)[0], 3)).collect::<Vec<_>>(), ["The last title"]);
 }
 
+/// The browser lists its earlier history in pages, and gives an interrupted one again. Each page is one write to the disk, so none is there in part.
+#[test]
+fn a_page_of_earlier_history_is_stored_whole_or_not_at_all() {
+    let (mut store, account) = visits();
+    let page: Vec<_> = (0..3).map(|at| visit("", at, "https://a.example/")).collect();
+    let full = format!("CREATE TEMP TRIGGER full BEFORE INSERT ON app_shown WHEN NEW.local = '{}' BEGIN SELECT RAISE(ABORT, 'full'); END", visit_hash(&page[2]));
+    store.engine.db().execute_batch(&full).unwrap();
+    assert!(store.bridge.add_visits(&mut store.engine, PROFILE, page.clone(), START).is_err());
+    assert!(account(&store).is_empty());
+    store.engine.db().execute_batch("DROP TRIGGER full").unwrap();
+    store.bridge.add_visits(&mut store.engine, PROFILE, page, START).unwrap();
+    assert_eq!(account(&store).len(), 3);
+}
+
 /// In a record, a visit here names the device of the account. Chromium has another name for it, which stays the same when that one changes.
 #[test]
 fn a_visit_here_is_from_this_device() {

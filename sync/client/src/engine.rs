@@ -268,7 +268,7 @@ impl Engine {
             // The browser hasn't learned yet that another device deleted this.
             let now = self.corrected(now)?;
             let new = self.version(key, now, how)?;
-            let tx = self.db.transaction()?;
+            let tx = self.db.savepoint()?;
             lose(&tx, &self.session, &new, now)?;
             return Ok(tx.commit()?);
         }
@@ -283,7 +283,7 @@ impl Engine {
         let home = if new.deleted { self.home(&around)? } else { None };
         let in_itself = around.len() > 1 && around.last().is_some_and(|last| last.key == new.key);
         let id = new.key.id(&self.session.master);
-        let tx = self.db.transaction()?;
+        let tx = self.db.savepoint()?;
         // What the browser hasn't applied yet is still in the new version, next to this edit. If others had deleted this folder, what they had in it is in
         // it again. And if they had put folders into each other, they aren't any more.
         let arrived = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND (fresh OR gone))", [id.0], |r| r.get::<_, bool>(0))?;
@@ -331,6 +331,17 @@ impl Engine {
 
     fn deleted_profiles(&self) -> Result<HashSet<String>, Error> {
         Ok(self.select("kind = 'profile' AND gone", [])?.into_iter().map(|c| c.key.name).collect())
+    }
+
+    /// Makes one write to the disk out of many edits, which would each wait for it. After an error, none of them is stored. `edits` can only call what
+    /// an edit by itself needs.
+    pub fn together(&mut self, edits: impl FnOnce(&mut Engine) -> Result<(), Error>) -> Result<(), Error> {
+        self.db.execute_batch("BEGIN")?;
+        let done = edits(self).and_then(|()| Ok(self.db.execute_batch("COMMIT")?));
+        if done.is_err() && !self.db.is_autocommit() {
+            self.db.execute_batch("ROLLBACK")?;
+        }
+        done
     }
 
     /// Several edits and `also` in one transaction. They're sent in this order, so nobody sees a later one without the earlier ones.
@@ -1262,7 +1273,7 @@ fn differs(mine: &Contents, theirs: &Contents) -> bool {
 }
 
 /// Keeps what would be lost otherwise (5.4), the latest of each item. Never what ends by itself, like what can't come back from the account either.
-fn lose(tx: &Transaction, session: &Session, c: &Contents, now: i64) -> Result<(), Error> {
+fn lose(tx: &Connection, session: &Session, c: &Contents, now: i64) -> Result<(), Error> {
     if c.deleted || !lasts(&c.key.kind) {
         return Ok(());
     }
@@ -1321,7 +1332,7 @@ fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
 }
 
 /// What a record can't hold becomes a lost edit, so that it holds nothing else up. Returns whether it could.
-fn put_or_lose(tx: &Transaction, session: &Session, c: &Contents, now: i64, waiting: bool, fresh: bool) -> Result<bool, Error> {
+fn put_or_lose(tx: &Connection, session: &Session, c: &Contents, now: i64, waiting: bool, fresh: bool) -> Result<bool, Error> {
     match put(tx, session, c, waiting, fresh) {
         Err(Error::TooLarge) => lose(tx, session, c, now).map(|()| false),
         done => done.map(|()| true),
@@ -1329,7 +1340,7 @@ fn put_or_lose(tx: &Transaction, session: &Session, c: &Contents, now: i64, wait
 }
 
 /// Every change to an item, from here or elsewhere, ends up in `put_sealed`.
-fn put(tx: &Transaction, session: &Session, c: &Contents, waiting: bool, fresh: bool) -> Result<(), Error> {
+fn put(tx: &Connection, session: &Session, c: &Contents, waiting: bool, fresh: bool) -> Result<(), Error> {
     let record = c.seal(&session.account.0, &session.master);
     if record.sealed.0.len() > MAX_SEALED {
         return Err(Error::TooLarge);
@@ -1337,7 +1348,7 @@ fn put(tx: &Transaction, session: &Session, c: &Contents, waiting: bool, fresh: 
     put_sealed(tx, session, c, &record, waiting, fresh)
 }
 
-fn put_sealed(tx: &Transaction, session: &Session, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
+fn put_sealed(tx: &Connection, session: &Session, c: &Contents, record: &Record, waiting: bool, fresh: bool) -> Result<(), Error> {
     if c.deleted && c.key.kind == "profile" {
         empty(tx, session, &c.key.name)?;
     }
@@ -1349,7 +1360,7 @@ fn put_sealed(tx: &Transaction, session: &Session, c: &Contents, record: &Record
 }
 
 /// A deleted profile takes along what's in it (5.3). Nobody shows that any more.
-fn empty(tx: &Transaction, session: &Session, profile: &str) -> Result<(), Error> {
+fn empty(tx: &Connection, session: &Session, profile: &str) -> Result<(), Error> {
     tx.execute("DELETE FROM items WHERE profile = ? AND time <= 0", [profile])?; // the account may not even have it
     tx.execute("UPDATE items SET fresh = 0 WHERE profile = ? AND fresh", [profile])?;
     let mut rows = tx.prepare("SELECT id, kind, sealed FROM items WHERE profile = ? AND NOT gone")?;
