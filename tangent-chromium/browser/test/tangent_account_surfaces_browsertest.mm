@@ -10,6 +10,7 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
@@ -220,6 +221,23 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   std::shared_ptr<SyncPort> port;
   WebRows forms(home, WebRows::Kind::kForms);
   WebRows addresses(home, WebRows::Kind::kAddresses);
+  auto service = [](Profile* profile) {
+    return HistoryServiceFactory::GetForProfile(
+        profile, ServiceAccessType::EXPLICIT_ACCESS);
+  };
+  auto* visits = service(home);
+  HistoryEvents changes(visits);
+  auto visit = [&](const std::string& name) {
+    visits->AddPage(GURL("https://history.test/" + name), base::Time::Now(),
+                    history::SOURCE_BROWSED);
+  };
+  auto has = [&](const GURL& url) {
+    base::CancelableTaskTracker tracker;
+    base::test::TestFuture<history::QueryURLResult> result;
+    visits->QueryURL(url, result.GetCallback(), &tracker);
+    return result.Get().success && result.Get().row.visit_count() == 1;
+  };
+  visit("local");
   forms.Seed("local");
   addresses.Seed("local");
   ASSERT_EQ(forms.Read().size(), 1u);
@@ -333,6 +351,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(incoming.Wait());
   ASSERT_NO_FATAL_FAILURE(stop());
 
+  visit("offline");
   forms.Add("offline");
   addresses.Add("offline");
   EXPECT_TRUE(forms.Read().contains("offline"));
@@ -356,6 +375,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Peer("hold");
   store->UpdateLogin(TestLogin(u"same", u"blocked"));
   Peer("reading");
+  visit("held");
   forms.Add("held");
   addresses.Add("held");
   ASSERT_TRUE(forms.Read().contains("held"));
@@ -365,6 +385,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NO_FATAL_FAILURE(start());
   Peer("expect same blocked");
   Peer("web held");
+  Peer("history local");
+  visit("live");
+  Peer("history live");
+  visits->DeleteURL(GURL("https://history.test/live"));
+  Peer("history removed");
+  const GURL remote("https://history.test/incoming");
+  Peer("history incoming");
+  ASSERT_TRUE(changes.Wait([&] { return has(remote); }));
+  Peer("history clear");
+  ASSERT_TRUE(changes.Wait([&] { return !has(remote); }));
   ASSERT_NO_FATAL_FAILURE(stop());
 
   // Now hand that same session to the app. Exercise the profile manager and
@@ -400,6 +430,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ProfilePasswordStoreFactory::GetForProfile(added.Get().value(),
                                              ServiceAccessType::EXPLICIT_ACCESS)
       ->AddLogin(TestLogin(u"same", u"late"));
+  service(added.Get().value())->AddPage(GURL("https://history.test/late"),
+                                       base::Time::Now(), history::SOURCE_BROWSED);
+  WebRows(added.Get().value(), WebRows::Kind::kForms).Add("late");
+  WebRows(added.Get().value(), WebRows::Kind::kAddresses).Add("late");
   Peer("local " + late + " added");
   manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
       manager->user_data_dir().AppendASCII(late), base::DoNothing(),

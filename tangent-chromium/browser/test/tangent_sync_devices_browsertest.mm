@@ -211,29 +211,6 @@ class LoginChanges final
   base::RepeatingClosure wake_;
 };
 
-class HistoryEvents final : public history::HistoryServiceObserver,
-                            public StoreEvents {
- public:
-  explicit HistoryEvents(history::HistoryService* service) {
-    observation_.Observe(service);
-  }
-
- private:
-  void OnURLVisited(history::HistoryService*,
-                    const history::VisitedURLInfo&) override {
-    Changed();
-  }
-  void OnURLsModified(history::HistoryService*, const history::URLRows&) override {
-    Changed();
-  }
-  void OnHistoryDeletions(history::HistoryService*,
-                          const history::DeletionInfo&) override {
-    Changed();
-  }
-  base::ScopedObservation<history::HistoryService, history::HistoryServiceObserver>
-      observation_{this};
-};
-
 }  // namespace
 
 class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {

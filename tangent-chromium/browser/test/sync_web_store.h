@@ -23,6 +23,8 @@
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/webdata/common/web_data_results.h"
 
@@ -62,6 +64,29 @@ class StoreEvents {
  private:
   bool changed_ = false;
   base::RepeatingClosure wake_;
+};
+
+class HistoryEvents final : public history::HistoryServiceObserver,
+                            public StoreEvents {
+ public:
+  explicit HistoryEvents(history::HistoryService* service) {
+    observation_.Observe(service);
+  }
+
+ private:
+  void OnURLVisited(history::HistoryService*,
+                    const history::VisitedURLInfo&) override {
+    Changed();
+  }
+  void OnURLsModified(history::HistoryService*, const history::URLRows&) override {
+    Changed();
+  }
+  void OnHistoryDeletions(history::HistoryService*,
+                          const history::DeletionInfo&) override {
+    Changed();
+  }
+  base::ScopedObservation<history::HistoryService, history::HistoryServiceObserver>
+      observation_{this};
 };
 
 // AutocompleteSyncBridge deliberately doesn't notify UI observers. Wake on

@@ -18,7 +18,7 @@ fn sync(engine: &mut Engine, server: &Server) {
 }
 
 fn choice() -> Choice {
-    Choice { kinds: ["profile", "space", "setting", "password", "form", "address"].map(String::from).into(), ..Default::default() }
+    Choice { kinds: ["profile", "space", "setting", "password", "form", "address", "visit", "visits-deleted"].map(String::from).into(), ..Default::default() }
 }
 
 // An existing account database that knows both profiles, and login stores
@@ -71,6 +71,7 @@ fn main() {
     assert_eq!(account.sign_in(&email, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
     let other = account.sign_in(&email, &Proofs { code: Some(&server.code(&email)), ..proofs }, device).unwrap();
     let mut socket = server.try_socket(&other.credential(), std::time::Duration::from_secs(30)).unwrap();
+    let origin = other.device.id.text();
     let mut peer = Engine::open(Connection::open_in_memory().unwrap(), other, choice()).unwrap();
     let root = std::env::temp_dir().join(tangent_sync::new_id());
     std::fs::create_dir(&root).unwrap();
@@ -118,6 +119,35 @@ fn main() {
                 }
                 // Wait for a server push. No timer reads the database.
                 socket.read().expect("missing password upload");
+            },
+            ["history", stage @ ("incoming" | "clear")] => {
+                let url = "https://history.test/incoming";
+                let now = server.now();
+                let (kind, value) = if *stage == "incoming" {
+                    ("visit", json!({"device":origin,"url":url,"at":now-5000,"title":"Imported","via":"typed"}))
+                } else {
+                    ("visits-deleted", json!({"url":url}))
+                };
+                peer.edit(Key::new(kind, &home, &tangent_sync::new_id()), value, now).unwrap();
+                sync(&mut peer, &server);
+                json!({})
+            }
+            ["history", stage] => loop {
+                sync(&mut peer, &server);
+                let pages = peer.list("visit", &home).unwrap();
+                let has = |name: &str| pages.iter().any(|p| p.value.as_ref().unwrap()["url"] == format!("https://history.test/{name}"));
+                let ready = match *stage {
+                    "local" => has("local") && has("offline") && has("held"),
+                    "live" => has("live"),
+                    "removed" => !has("live") && peer.list("visits-deleted", &home).unwrap().iter()
+                        .any(|d| d.value.as_ref().unwrap()["url"] == "https://history.test/live"),
+                    _ => panic!("{stage}"),
+                };
+                if ready {
+                    assert!(peer.list("visit", &work).unwrap().is_empty());
+                    break json!({});
+                }
+                socket.read().expect("missing history upload");
             },
             ["web", change @ ("incoming" | "update" | "delete")] => {
                 let form = Key::of("form", &home, &["project|code", "remote"]);
@@ -204,7 +234,8 @@ fn main() {
                 sync(&mut peer, &server);
                 let profile = peer.get(&Key::new("profile", "", id)).unwrap();
                 let rows = peer.list("password", id).unwrap();
-                if *state == "added" && rows.len() == 1 {
+                if *state == "added" && rows.len() == 1 &&
+                    ["visit", "form", "address"].iter().all(|kind| peer.list(kind, id).unwrap().len() == 1) {
                     assert_eq!(rows[0].value.as_ref().unwrap()["password"], "late");
                     break json!({});
                 }
