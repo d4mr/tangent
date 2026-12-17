@@ -19,14 +19,17 @@ namespace {
 // Owned by the model sequence, which can outlive the connection.
 class QueueProxy final : public syncer::CommitQueue {
  public:
-  explicit QueueProxy(base::RepeatingClosure nudge)
-      : nudge_(base::BindPostTaskToCurrentDefault(base::BindRepeating(
+  QueueProxy(std::shared_ptr<std::atomic_bool> posted,
+             base::RepeatingClosure nudge)
+      : posted_(std::move(posted)),
+        nudge_(base::BindPostTaskToCurrentDefault(base::BindRepeating(
             [](std::shared_ptr<std::atomic_bool> posted,
                base::RepeatingClosure notify) {
               posted->store(false);
               notify.Run();
             },
-            posted_, std::move(nudge)))) {}
+            posted_,
+            std::move(nudge)))) {}
 
   // Cold bookmarks can finish thousands of favicon reads in one turn.
   // One outstanding notification covers them all. Clear it on the receiving
@@ -38,8 +41,7 @@ class QueueProxy final : public syncer::CommitQueue {
   }
 
  private:
-  const std::shared_ptr<std::atomic_bool> posted_ =
-      std::make_shared<std::atomic_bool>(false);
+  const std::shared_ptr<std::atomic_bool> posted_;
   base::RepeatingClosure nudge_;
 };
 
@@ -118,9 +120,10 @@ void SyncConnection::Loaded(const std::optional<syncer::ModelError>& error) {
 }
 
 void SyncConnection::Connect(bool fresh) {
-  active_->type_processor->ConnectSync(
-      std::make_unique<QueueProxy>(base::BindRepeating(
-          &SyncConnection::NudgeForCommit, weak_.GetWeakPtr())));
+  posted_ = std::make_shared<std::atomic_bool>(false);
+  active_->type_processor->ConnectSync(std::make_unique<QueueProxy>(
+      posted_, base::BindRepeating(&SyncConnection::NudgeForCommit,
+                                   weak_.GetWeakPtr())));
   auto& state = active_->data_type_state;
   state.clear_encryption_key_name();
   if (fresh) {
@@ -251,7 +254,7 @@ void SyncConnection::Listed(int64_t next, Batch page) {
 }
 
 void SyncConnection::NudgeForCommit() {
-  if (phase_ == Phase::kIdle || IsSettled()) {
+  if (phase_ == Phase::kIdle || phase_ == Phase::kSettled) {
     Fetch();
   } else if (phase_ == Phase::kUpdating || phase_ == Phase::kFetching) {
     nudged_ = true;

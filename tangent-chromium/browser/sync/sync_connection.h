@@ -3,6 +3,7 @@
 #ifndef TANGENT_BROWSER_SYNC_SYNC_CONNECTION_H_
 #define TANGENT_BROWSER_SYNC_SYNC_CONNECTION_H_
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -107,7 +108,9 @@ class SyncConnection final : public syncer::CommitQueue {
   void Start(base::ScopedClosureRunner stopped = {});
   void Stop();
   void NudgeForCommit() override;
-  bool IsSettled() const { return phase_ == Phase::kSettled; }
+  bool IsSettled() const {
+    return phase_ == Phase::kSettled && !posted_->load();
+  }
 
  private:
   using Request = SyncChannel::Request;
@@ -153,6 +156,8 @@ class SyncConnection final : public syncer::CommitQueue {
   Batch first_;
   syncer::CommitResponseDataList pending_;
   std::map<std::string, int64_t> deferred_;
+  // A model edit invalidates settlement before its UI task can run.
+  std::shared_ptr<std::atomic_bool> posted_;
   bool nudged_ = false;
   base::WeakPtrFactory<SyncConnection> weak_{this};
 };
