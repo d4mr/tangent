@@ -1012,6 +1012,26 @@ TEST_F(Bookmarks, MoveStartsDuringPostedFetch) {
             "after");
 }
 
+TEST_F(Bookmarks, MoveFinishesBeforePostedPageArrives) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* row = s.model->AddFolder(s.bar(), 0, u"before");
+  s.observed->Signal();
+  // Queue between GetLocalChanges and delivery of its result.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        spaces.phase = Spaces::kMoving;
+        s.model->SetTitle(row, u"after", kEdit);
+        spaces.phase = Spaces::kIdle;
+        spaces.finished.Notify();
+      }));
+  s.Wait(s.delivered);
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().full_title(),
+            "after");
+}
+
 TEST_F(Bookmarks, FolderRequestOutlivesBinding) {
   auto& s = *first;
   s.model->AddFolder(s.Ensure(false), 0, u"saved");
