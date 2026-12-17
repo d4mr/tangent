@@ -40,6 +40,7 @@ enum Reply {
     Fatal,
     List,
     Listed,
+    Folders,
 }
 
 #[repr(C)]
@@ -73,7 +74,7 @@ enum Request {
     Start(Option<i64>),
     Commit(Vec<Vec<u8>>),
     Page(i64, Vec<Vec<u8>>),
-    Updates,
+    Updates(Vec<Vec<u8>>),
 }
 
 impl Worker {
@@ -143,7 +144,7 @@ impl Worker {
                 bridge.add_visit_page(engine, profile, page, now, next == 0)?;
                 self.send(if next == 0 { Reply::Listed } else { Reply::List }, next, vec![]);
             }
-            Request::Updates => {
+            Request::Updates(folders) => {
                 // Even stores with no join marker need the account profile
                 // before their first fetch can finish.
                 if bridge.shared(engine, "profile", profile)?.is_none() {
@@ -165,7 +166,16 @@ impl Worker {
                     // Each connection stages only its own type.
                     bridge.join(engine, &[profile], now)?;
                 }
+                if kind == Type::Bookmarks {
+                    let folders = folders.iter().map(|data| Message::read(data).ok_or(Error::Broken("invalid bookmark folder"))).collect::<Result<_, _>>()?;
+                    bridge.folders(engine, profile, folders)?;
+                }
                 let batch = bridge.updates(engine, profile, kind)?;
+                // The IDs here are local. Folder creation is a normal model edit.
+                // Deliver independent updates even if no folder can be made.
+                if batch.needs_favorites || !batch.needs_spaces.is_empty() {
+                    self.send(Reply::Folders, i64::from(batch.needs_favorites), batch.needs_spaces.into_iter().map(String::into_bytes).collect());
+                }
                 self.send(Reply::Updates, batch.number.unwrap_or(0), encode(batch.entities));
                 self.failures = 0;
             }
@@ -203,7 +213,7 @@ unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, 
 }
 
 /// # Safety
-/// Borrow the active handle and count slices of serialized SyncEntity for this call.
+/// Borrow the active handle and count slices for this call. Updates carry BookmarkSpecifics for local folders.
 unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marker: i64, data: *const Bytes, count: usize) -> bool {
     let request = match op {
         0 => Request::Start((marker >= 0).then_some(marker)),
@@ -211,7 +221,11 @@ unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marke
             let slices = unsafe { std::slice::from_raw_parts(data, count) };
             Request::Commit(slices.iter().map(|v| unsafe { v.copy() }).collect())
         }
-        2 => Request::Updates,
+        2 if count == 0 => Request::Updates(vec![]),
+        2 => {
+            let slices = unsafe { std::slice::from_raw_parts(data, count) };
+            Request::Updates(slices.iter().map(|v| unsafe { v.copy() }).collect())
+        }
         3 if count == 0 => Request::Page(marker, vec![]),
         3 => {
             let slices = unsafe { std::slice::from_raw_parts(data, count) };
