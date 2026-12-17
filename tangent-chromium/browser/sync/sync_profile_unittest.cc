@@ -26,6 +26,7 @@
 
 namespace tangent::sync_test {
 namespace {
+extern "C" bool sync_test_profile_joined(const Account*, const char*);
 extern "C" bool sync_test_profile_password(const Account*,
                                            const char*,
                                            const char*);
@@ -527,12 +528,19 @@ TEST_F(ProfileSync, UnsentPassword) {
   recorder->Resume();
   EXPECT_EQ(scheduled, 1);
   EXPECT_TRUE(LocalId("Work").empty());
-  EXPECT_FALSE(recorder->PendingDeletion(kSecond));
+  EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
   password_check.Reset();
   writer.Stop();
   tasks.RunUntilIdle();
   Restart();
   EXPECT_TRUE(LocalId("Work").empty());
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
+  ASSERT_TRUE(base::DeletePathRecursively(folder));
+  Restart();
+  tasks.RunUntilIdle();
+  EXPECT_FALSE(sync_test_profile_joined(account.get(), kSecond));
+  EXPECT_FALSE(recorder->PendingDeletion(kSecond));
   EXPECT_TRUE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
   EXPECT_FALSE(
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
