@@ -488,7 +488,13 @@ fn the_person_wins_over_a_sign_in_that_is_arriving() {
         if starts_again {
             b = Engine::open(b.close(), session.clone(), choice()).unwrap();
         }
-        Jar::new(&mut b, "p").confirm(&arriving[0], clock()).unwrap(); // too late
+        let waiting = b.waiting().unwrap();
+        let mut jar = Jar::new(&mut b, "p");
+        jar.confirm(&arriving[0], clock()).unwrap(); // too late
+        assert!(!jar.occupied(SITE).unwrap(), "the late report repopulated the cleared site");
+        jar.reconcile(&BTreeMap::new(), &BTreeSet::new(), clock()).unwrap();
+        assert_eq!(b.waiting().unwrap(), waiting, "the empty listing sent an edit");
+        assert!(b.has_arrived_for("cookie", "p").unwrap(), "the late report acknowledged an unapplied cookie");
         assert_eq!(Jar::new(&mut b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()), Ok(Vec::new()), "it's signed in again");
         b.sync(&net, &clock).unwrap();
         assert_eq!(Jar::new(&mut b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()), Ok(Vec::new()), "it's signed in again");

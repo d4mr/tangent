@@ -52,7 +52,7 @@ COOKIES = [
     ('an older sign-in wins', 'cookies.rs', ' && c.time > next.moved)', ')'),
     ('own snapshot overrides arrived cookies', 'cookies.rs', '!= Some(&new) && !waiting.contains(&key) {', '!= Some(&new) {'),
     ('cookies keep one shared ID', 'cookies.rs', 'let id = new_id();', 'let id = String::from("1");'),
-    ('a late report ends a newer switch', 'cookies.rs', ' AND site = ? AND sign_in IS ?"', ' AND site = ? AND (sign_in IS ? OR 1)"'),
+    ("a late report restores cleared cookies", EVENTS, "if state.sign_in != change.sign_in || state.switching != change.clear { return Ok(()); }", ""),
     ('cookies of a site that is not shared any more are sent', 'engine.rs', 'unwanted.push(id);', 'if false { unwanted.push(id); }'),
     ('the sign-in of a site that was not shared for a while is kept', 'engine.rs', 'for site in sites.iter().filter(|s| !self.choice.wants(s)) {', 'for site in sites.iter().filter(|_| false) {'),
     ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
