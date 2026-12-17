@@ -137,7 +137,7 @@ class Device {
             base::Unretained(this)),
         base::BindRepeating(
             [](Device* owner, base::DictValue answer) {
-              EXPECT_FALSE(answer.contains("error")) << answer;
+              EXPECT_EQ(owner->expect_error, answer.contains("error")) << answer;
               owner->last = std::move(answer);
               ++owner->reports;
             },
@@ -208,6 +208,7 @@ class Device {
   AccountPtr account{nullptr, sync_test_drop};
   mojo::Remote<network::mojom::CookieManager> jar;
   int reports = 0;
+  bool expect_error = false;
   std::string exclude;
   base::RepeatingClosure on_cookie;
   base::DictValue last;
@@ -248,6 +249,24 @@ class TangentSyncCookies : public testing::Test {
 };
 
 extern "C" void sync_test_hold_cookie_write_lock(const Account*);
+extern "C" void sync_test_reject_cookie_append(const Account*);
+
+TEST_F(TangentSyncCookies, FailedJournalWriteStopsTheListener) {
+  sync_test_reject_cookie_append(a.account.get());
+  a.expect_error = true;
+  const int before = a.reports;
+  a.Set("visitor=first");
+  a.Wait(before);
+  ASSERT_TRUE(a.last.contains("error"));
+  int delivered = 0;
+  a.on_cookie = base::BindLambdaForTesting([&] { ++delivered; });
+  a.recorder->Used(GURL("https://example.test/login"));
+  a.Set("visitor=second");
+  tasks.RunUntilIdle();
+  a.on_cookie.Reset();
+  EXPECT_EQ(a.reports, before + 1);
+  EXPECT_EQ(delivered, 1);  // Only the synchronous policy check from Used.
+}
 
 // The policy callback runs inside OnCookieChange. Charge only the tasks
 // delivering the notifications, excluding idle time and the account worker.
@@ -455,6 +474,7 @@ TEST_F(TangentSyncCookies, QuitAfterListenerBeforeExchange) {
           stopped.SetValue();
         }));
   });
+  sync_test_hold_cookie_write_lock(b.account.get());
   b.Clear();
   ASSERT_TRUE(stopped.Wait());
   b.on_cookie.Reset();
