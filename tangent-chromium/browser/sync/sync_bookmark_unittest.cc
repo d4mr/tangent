@@ -6,11 +6,13 @@
 #include <utility>
 
 #include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
@@ -26,9 +28,11 @@
 #include "components/favicon/core/test/mock_favicon_service.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/sync/model/forwarding_data_type_controller_delegate.h"
+#include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/sync/space_recorder.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -200,21 +204,6 @@ class Store {
   }
 
   void Start(std::optional<Cut> cut = std::nullopt) {
-    delivered = 0;
-    failed = false;
-    auto delegate = client().local.GetBookmarkSyncControllerDelegate(&icons);
-    auto controller = std::make_unique<syncer::DataTypeController>(
-        syncer::BOOKMARKS,
-        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
-            delegate.get()),
-        nullptr);
-    auto channel = std::make_unique<Observed>(SyncChannel::Create(
-        *sync_test_port(engine), profile_id, syncer::BOOKMARKS));
-    observed = channel.get();
-    if (cut) {
-      PauseAt(*observed, *cut);
-      observed->reached = base::DoNothing();
-    }
     SyncConnection::BookmarkFolders folders{
         base::BindLambdaForTesting(
             [this] { return ReadBookmarkFolders(*other()); }),
@@ -247,6 +236,26 @@ class Store {
         base::BindLambdaForTesting([this](base::RepeatingClosure resume) {
           return spaces->finished.Add(std::move(resume));
         })};
+    StartWith(std::move(folders), cut);
+  }
+
+  void StartWith(SyncConnection::BookmarkFolders folders,
+                 std::optional<Cut> cut = std::nullopt) {
+    delivered = 0;
+    failed = false;
+    auto delegate = client().local.GetBookmarkSyncControllerDelegate(&icons);
+    auto controller = std::make_unique<syncer::DataTypeController>(
+        syncer::BOOKMARKS,
+        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+            delegate.get()),
+        nullptr);
+    auto channel = std::make_unique<Observed>(SyncChannel::Create(
+        *sync_test_port(engine), profile_id, syncer::BOOKMARKS));
+    observed = channel.get();
+    if (cut) {
+      PauseAt(*observed, *cut);
+      observed->reached = base::DoNothing();
+    }
     connection = std::make_unique<SyncConnection>(
         std::move(controller), std::move(channel), "bookmark-test",
         base::BindLambdaForTesting([this](Result result, std::string error) {
@@ -1173,6 +1182,383 @@ TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
   EXPECT_FALSE(s.Find(id));
   EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
 }
+
+using workspace::SpaceId;
+using workspace::ProfileKey;
+using workspace::Status;
+using workspace::WorkspaceState;
+using Edit = workspace::CatalogEdit;
+using Done = SpaceRecorder::Done;
+constexpr char kRight[] = "https://right.example/";
+extern "C" size_t sync_test_device(const Account*, char*, size_t);
+
+// One workspace and two independent, encrypted bookmark files per device.
+class MoveDevice : public SpaceRecorder::Host {
+ public:
+  MoveDevice(base::FilePath dir, Account* engine)
+      : root(std::move(dir)),
+        account(engine),
+        home(root.AppendASCII("home"), account, kProfile, space),
+        work(root.AppendASCII("work"), account, kSecond, space) {}
+  ~MoveDevice() override { Close(); }
+
+  void Start() {
+    registry = SpaceRegistry::CreateForTesting(
+        root.AppendASCII("TangentSpaces.json"),
+        base::BindLambdaForTesting([](const base::FilePath& path,
+                                      std::string_view bytes) {
+          return base::ImportantFileWriter::WriteFileAtomically(path, bytes);
+        }));
+    auto loaded = registry->TakeLoadedCatalogForHydration();
+    ASSERT_NE(loaded.outcome, SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+    std::vector<workspace::SpaceSeed> seeds;
+    for (const auto& s : loaded.spaces) {
+      seeds.push_back({SpaceId(SpaceRegistry::IdToString(s.id)),
+                       s.profile_key.runtime_key(), s.name, s.icon,
+                       s.theme_colors, s.theme_grain, s.theme_appearance,
+                       s.theme_translucency});
+    }
+    state = std::make_unique<WorkspaceState>();
+    ASSERT_EQ(state->InitializeCatalog(std::move(seeds)), Status::kOk);
+    recorder = std::make_unique<SpaceRecorder>(*registry, *this);
+    ASSERT_FALSE(recorder->change_processor()->GetError());
+    if (loaded.spaces.empty()) {
+      auto next = Candidate();
+      ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kSpace), ProfileKey(kProfile),
+                                           "Reading", "phosphor:star",
+                                           {"#123456"}, .25, 1, .5}, true),
+                Status::kOk);
+      ASSERT_TRUE(Commit(std::move(next), {Edit::kCreate, SpaceId(kSpace)}));
+    }
+    recorder->Resume();
+    auto controller = std::make_unique<syncer::DataTypeController>(
+        syncer::PREFERENCES,
+        std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+            base::SequencedTaskRunner::GetCurrentDefault(),
+            base::BindRepeating(
+                &syncer::DataTypeLocalChangeProcessor::GetControllerDelegate,
+                base::Unretained(recorder->change_processor()))),
+        nullptr);
+    std::string device(128, '\0');
+    device.resize(sync_test_device(account, device.data(), device.size()));
+    catalog = std::make_unique<SyncConnection>(
+        std::move(controller),
+        SyncChannel::Create(*sync_test_port(account), "", syncer::PREFERENCES,
+                            SpaceRecorder::kStore),
+        device, base::BindLambdaForTesting([](Result result, std::string error) {
+          EXPECT_EQ(result, Result::kDelivered) << error;
+        }));
+    catalog->Start();
+    home_bridge = home.Bridge();
+    work_bridge = work.Bridge();
+    Connect(home, *home_bridge);
+    Connect(work, *work_bridge);
+  }
+
+  void Connect(MoveStore& store, TangentSavedTabBridge& bridge) {
+    store.StartWith({
+        base::BindLambdaForTesting(
+            [&store] { return ReadBookmarkFolders(*store.other()); }),
+        store.profile_id,
+        base::BindLambdaForTesting([this](const std::string& id)
+                                       -> std::optional<workspace::SpaceRecord> {
+          if (const auto* row = state->FindSpace(SpaceId(id)))
+            return *row;
+          return std::nullopt;
+        }),
+        base::BindRepeating(&TangentSavedTabBridge::EnsureSyncFolder,
+                            base::Unretained(&bridge)),
+        base::BindRepeating(&SpaceRecorder::IsMoving,
+                            base::Unretained(recorder.get())),
+        base::BindOnce(&SpaceRecorder::OnMovesFinished,
+                       base::Unretained(recorder.get()))});
+  }
+
+  void Close() {
+    home.Stop();
+    work.Stop();
+    catalog.reset();
+    base::RunLoop().RunUntilIdle();
+    recorder.reset();
+    registry.reset();
+    home_bridge.reset();
+    work_bridge.reset();
+    home.model.reset();
+    work.model.reset();
+  }
+
+  std::unique_ptr<WorkspaceState> Candidate() const {
+    auto next = std::make_unique<WorkspaceState>();
+    auto snapshot = workspace::ProjectDurableCatalogSnapshot(Current());
+    EXPECT_EQ(next->InitializeCatalog(std::move(snapshot.contents.spaces)),
+              Status::kOk);
+    return next;
+  }
+
+  bool Commit(std::unique_ptr<WorkspaceState> next, Edit edit) {
+    auto snapshot = workspace::ProjectDurableCatalogSnapshot(next->Snapshot());
+    std::string error;
+    if (!registry->PersistSnapshotNow(snapshot, &error, &edit)) {
+      ADD_FAILURE() << error;
+      return false;
+    }
+    state = std::move(next);
+    registry->ProjectSnapshot(snapshot);
+    return true;
+  }
+
+  workspace::WorkspaceSnapshot Current() const override {
+    return state->Snapshot();
+  }
+  bool Ready(const std::string& id) const override {
+    return id == kProfile || id == kSecond;
+  }
+  std::optional<std::string> ReplacementFor(
+      const std::string&) const override {
+    return std::nullopt;
+  }
+  std::optional<uint32_t> Tabs(const std::string&) const override { return 0; }
+  bool Ask(std::string, uint32_t, Done) override { return false; }
+  void Remove(std::string, uint64_t, Done) override { ADD_FAILURE(); }
+  void Select(std::string, std::string) override { ADD_FAILURE(); }
+
+  void Install(workspace::SpaceSeed seed,
+               std::optional<SpaceId> before,
+               uint64_t request,
+               Done done) override {
+    auto next = Candidate();
+    auto id = seed.id;
+    ASSERT_EQ(next->InstallSpace(std::move(seed), before), Status::kOk);
+    std::move(done).Run(Commit(std::move(next), {Edit::kInstall, id, request}));
+  }
+
+  void Rebind(std::string id, std::string profile, uint64_t request,
+              Done done) override {
+    auto hold = registry->BeginSpaceMove();
+    const auto uuid = base::Uuid::ParseLowercase(id);
+    auto& from = profile == kSecond ? *home_bridge : *work_bridge;
+    auto& to = profile == kSecond ? *work_bridge : *home_bridge;
+    auto next = Candidate();
+    ASSERT_EQ(next->CommitRebindSpaceProfile(SpaceId(id), ProfileKey(profile),
+                                             std::nullopt, {}, {}),
+              Status::kOk);
+    ASSERT_TRUE(from.CanCopySpaceFolderTo(to, uuid, *state));
+    auto copy = from.CopySpaceFolderTo(to, uuid, *state);
+    ASSERT_TRUE(copy);
+    ASSERT_EQ(copy->copied_nodes, copy->source_nodes);
+    ASSERT_TRUE(Commit(std::move(next), {Edit::kRebind, SpaceId(id), request}));
+    ASSERT_TRUE(from.RemoveSpaceFolder(uuid));
+    std::move(done).Run(true);
+  }
+
+  void Move(const char* profile) {
+    Rebind(kSpace, profile, 0, base::BindOnce([](bool ok) { EXPECT_TRUE(ok); }));
+  }
+
+  bool Settled() {
+    for (auto* store : {&home, &work}) {
+      for (const char* page : {kPage, kRight})
+        store->client().SimulateEmptyFaviconLoaded(GURL(page));
+    }
+    return catalog->IsSettled() && !recorder->IsMoving() &&
+           home.connection->IsSettled() && work.connection->IsSettled();
+  }
+
+  const base::FilePath root;
+  const raw_ptr<Account> account;
+  Spaces space{kSpace};
+  MoveStore home;
+  MoveStore work;
+  std::unique_ptr<TangentSavedTabBridge> home_bridge, work_bridge;
+  std::unique_ptr<WorkspaceState> state;
+  std::unique_ptr<SpaceRegistry> registry;
+  std::unique_ptr<SpaceRecorder> recorder;
+  std::unique_ptr<SyncConnection> catalog;
+};
+
+enum class StopAt { kCatalog, kHomeFile, kWorkFile, kBothFiles,
+                    kHomeSent, kWorkSent, kBothSent };
+
+class BookmarkMove : public testing::TestWithParam<StopAt> {
+ protected:
+  void SetUp() override {
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+        base::PathService::CheckedGet(base::DIR_EXE)
+            .AppendASCII("components_tests_resources.pak"));
+    ASSERT_TRUE(dir.CreateUniqueTempDir());
+  }
+
+  void TearDown() override {
+    tasks.RunUntilIdle();
+    ui::ResourceBundle::CleanupSharedInstance();
+  }
+
+  void Check(MoveDevice& device, bool in_work, const std::u16string& title) {
+    auto& owner = in_work ? device.work : device.home;
+    auto& other = in_work ? device.home : device.work;
+    ASSERT_TRUE(device.state->FindSpace(SpaceId(kSpace)));
+    EXPECT_EQ(device.state->FindSpace(SpaceId(kSpace))->profile_key.value(),
+              owner.profile_id);
+    ASSERT_TRUE(owner.space());
+    ASSERT_EQ(owner.space()->children().size(), 1u);
+    const auto* folder = owner.space()->children().front().get();
+    EXPECT_EQ(folder->uuid(), folder_id);
+    EXPECT_EQ(folder->GetTitle(), u"Projects");
+    ASSERT_EQ(folder->children().size(), 1u);
+    const auto* pair = folder->children().front().get();
+    EXPECT_EQ(pair->uuid(), split_id);
+    std::string value;
+    ASSERT_TRUE(pair->GetMetaInfo(kSavedSplitLayoutKey, &value));
+    EXPECT_EQ(value, "side_by_side");
+    ASSERT_TRUE(pair->GetMetaInfo(kSavedSplitRatioKey, &value));
+    EXPECT_EQ(value, "0.33");
+    ASSERT_EQ(pair->children().size(), 2u);
+    EXPECT_EQ(pair->children()[0]->uuid(), left);
+    EXPECT_EQ(pair->children()[0]->GetTitle(), title);
+    EXPECT_EQ(pair->children()[0]->url(), GURL(kPage));
+    EXPECT_EQ(pair->children()[1]->uuid(), right);
+    EXPECT_EQ(pair->children()[1]->GetTitle(), u"right");
+    EXPECT_EQ(pair->children()[1]->url(), GURL(kRight));
+    for (const auto& id : {folder_id, split_id, left, right})
+      EXPECT_FALSE(other.Find(id));
+    EXPECT_EQ(sync_test_count(device.account, "item"), 4u);
+  }
+
+  void RunMove(bool rename) {
+    auto root = dir.GetPath();
+    AccountPtr account(sync_test_new(root.AppendASCII("db").value().c_str()),
+                       sync_test_drop);
+    MoveDevice a(root.AppendASCII("a"), account.get());
+    ASSERT_NO_FATAL_FAILURE(a.Start());
+    ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+    a.home_bridge->EnsureSyncFolder(base::Uuid::ParseLowercase(kSpace),
+                                    "Reading");
+    ASSERT_TRUE(a.home.space());
+    auto* folder = a.home.model->AddFolder(a.home.space(), 0, u"Projects");
+    folder_id = folder->uuid();
+    Node::MetaInfoMap layout{{kSavedSplitLayoutKey, "side_by_side"},
+                             {kSavedSplitRatioKey, "0.33"}};
+    auto* pair = a.home.model->AddFolder(folder, 0, u"pair", &layout);
+    split_id = pair->uuid();
+    left = a.home.model->AddURL(pair, 0, u"left", GURL(kPage))->uuid();
+    right = a.home.model->AddURL(pair, 1, u"right", GURL(kRight))->uuid();
+    int before = a.home.delivered;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return a.Settled() && a.home.delivered > before;
+    }));
+    // Destruction flushes scheduled writes. Preserve each pre-move file
+    // independently so a crash can lose either write or both.
+    a.Close();
+    tasks.RunUntilIdle();
+    for (auto* store : {&a.home, &a.work}) {
+      ASSERT_TRUE(base::CopyDirectory(store->path,
+                                      store->path.AddExtension("old"), true));
+      store->Open();
+    }
+    ASSERT_NO_FATAL_FAILURE(a.Start());
+    ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+    sync_test_flush(account.get());
+    AccountPtr peer(sync_test_peer(account.get(),
+                                   root.AppendASCII("peer").value().c_str()),
+                    sync_test_drop);
+    MoveDevice b(root.AppendASCII("b"), peer.get());
+    ASSERT_NO_FATAL_FAILURE(b.Start());
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return b.Settled() && b.home.Find(right);
+    }));
+    ASSERT_NO_FATAL_FAILURE(Check(b, false, u"left"));
+
+    const auto cut = GetParam();
+    if (cut == StopAt::kHomeSent || cut == StopAt::kWorkSent) {
+      auto& held = cut == StopAt::kHomeSent ? a.work : a.home;
+      PauseAt(*held.observed, Cut::kBeforeCommit);
+      held.observed->reached = base::DoNothing();
+    }
+    if (rename) {
+      PauseAt(*b.home.observed, Cut::kBeforeCommit);
+      b.home.observed->reached = base::DoNothing();
+      b.home.model->SetTitle(b.home.Find(left), u"renamed", kEdit);
+      ASSERT_TRUE(b.home.client().SimulateEmptyFaviconLoaded(GURL(kPage)));
+      b.home.Paused();
+      ASSERT_TRUE(b.home.observed->paused);
+    }
+    ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+    if (cut == StopAt::kHomeSent || cut == StopAt::kWorkSent ||
+        cut == StopAt::kBothSent) {
+      ASSERT_TRUE(base::test::RunUntil([&] {
+        const bool settled = a.Settled();
+        if (cut == StopAt::kBothSent)
+          return settled && !a.home.observed->commits.empty() &&
+                 !a.work.observed->commits.empty();
+        auto& sent = cut == StopAt::kHomeSent ? a.home : a.work;
+        auto& held = cut == StopAt::kHomeSent ? a.work : a.home;
+        return held.observed->paused && !sent.observed->commits.empty() &&
+               sent.connection->IsSettled();
+      }));
+    }
+    a.Close();
+    tasks.RunUntilIdle();
+    for (auto* store : {&a.home, &a.work}) {
+      if (cut != StopAt::kBothFiles &&
+          cut != (store == &a.home ? StopAt::kHomeFile : StopAt::kWorkFile)) {
+        ASSERT_TRUE(base::DeletePathRecursively(store->path));
+        ASSERT_TRUE(base::Move(store->path.AddExtension("old"), store->path));
+      }
+      store->Open();
+    }
+    sync_test_restart(account.get(), false);
+    ASSERT_NO_FATAL_FAILURE(a.Start());
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return a.Settled() && a.work.Find(right) && !a.home.Find(right);
+    }));
+    ASSERT_NO_FATAL_FAILURE(Check(a, true, u"left"));
+    sync_test_flush(account.get());
+    if (rename) {
+      const int prior = b.home.delivered;
+      std::move(b.home.observed->paused).Run();
+      b.home.Wait(prior);
+      sync_test_flush(peer.get());
+      ASSERT_TRUE(WakeSyncPort(sync_test_port(account.get())));
+    }
+    ASSERT_TRUE(WakeSyncPort(sync_test_port(peer.get())));
+    const std::u16string title = rename ? u"renamed" : u"left";
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return a.Settled() && b.Settled() && b.work.Find(right) &&
+             a.work.Find(left) && a.work.Find(left)->GetTitle() == title;
+    }));
+    ASSERT_NO_FATAL_FAILURE(Check(a, true, title));
+    ASSERT_NO_FATAL_FAILURE(Check(b, true, title));
+
+    ASSERT_NO_FATAL_FAILURE(a.Move(kProfile));
+    ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+    sync_test_flush(account.get());
+    ASSERT_TRUE(WakeSyncPort(sync_test_port(peer.get())));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return b.Settled() && b.home.Find(right);
+    }));
+    Check(a, false, title);
+    Check(b, false, title);
+  }
+
+  base::test::TaskEnvironment tasks;
+  base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(15)};
+  base::ScopedTempDir dir;
+  base::Uuid folder_id, split_id, left, right;
+};
+
+TEST_P(BookmarkMove, Restart) {
+  RunMove(false);
+}
+
+TEST_P(BookmarkMove, RestartWhilePeerRenames) {
+  RunMove(true);
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery, BookmarkMove,
+                         testing::Values(StopAt::kCatalog, StopAt::kHomeFile,
+                                         StopAt::kWorkFile, StopAt::kBothFiles,
+                                         StopAt::kHomeSent, StopAt::kWorkSent,
+                                         StopAt::kBothSent));
 
 GURL Address(int index) {
   return GURL("https://reading.example/" + base::NumberToString(index));
