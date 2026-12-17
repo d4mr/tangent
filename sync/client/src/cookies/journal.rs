@@ -4,7 +4,7 @@
 use super::*;
 use crate::crypto::{Secret, open, seal};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::btree_map::Entry;
+use std::collections::btree_map::Entry as MapEntry;
 use std::sync::mpsc::{Sender, channel};
 
 type Job = Box<dyn FnOnce(Result<&Writer, Error>) + Send>;
@@ -20,8 +20,8 @@ impl Queue {
             let mut writers = BTreeMap::new();
             while let Ok(Some((local, job))) = receive.recv() {
                 let writer = match writers.entry(local) {
-                    Entry::Occupied(e) => Ok(e.into_mut()),
-                    Entry::Vacant(e) => journal.writer(e.key()).map(|w| e.insert(w)),
+                    MapEntry::Occupied(e) => Ok(e.into_mut()),
+                    MapEntry::Vacant(e) => journal.writer(e.key()).map(|w| e.insert(w)),
                 };
                 job(writer.map(|w| &*w));
             }
