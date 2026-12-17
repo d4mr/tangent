@@ -380,8 +380,13 @@ class SyncProfiles : public ProfileManagerObserver {
     membership_ = SysNSStringToUTF8(membership);
     auto start = [&](auto& recorder, const char* name) {
       const auto store = recorder->kStore;
+      tangent::SyncChannel::Profiles present;
+      if (store == ProfileRecorder::kStore)
+        present = base::BindRepeating(&SyncProfiles::StoreProfiles,
+                                      base::Unretained(this));
       catalogs_.try_emplace(store, syncer::PREFERENCES, name, report_)
-          .first->second.StartCatalog(*recorder, port_, cache_guid_, store);
+          .first->second.StartCatalog(*recorder, port_, cache_guid_, store,
+                                      std::move(present));
     };
     start(profiles_, "Profiles");
     start(spaces_, "Spaces");
@@ -618,6 +623,17 @@ class SyncProfiles : public ProfileManagerObserver {
   }
 
  private:
+  tangent::SyncChannel::Batch StoreProfiles() const {
+    if (!Manager())
+      return {};
+    auto& storage = Manager()->GetProfileAttributesStorage();
+    for (const auto& [path, stores] : stores_) {
+      if (!storage.GetProfileAttributesWithPath(path))
+        return {};
+    }
+    return profiles_->StoreProfiles();
+  }
+
   void Attach(Profile* profile) {
     auto& stores = stores_[profile->GetPath()];
     if (excluded_)

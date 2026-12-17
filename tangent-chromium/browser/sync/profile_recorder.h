@@ -62,6 +62,7 @@ class ProfileRecorder final : public CatalogRecorder,
                   Settled settled,
                   base::RepeatingCallback<const SyncPort*()> port);
   ~ProfileRecorder() override;
+  std::vector<std::string> StoreProfiles() const;
   std::optional<std::string> ReplacementFor(const std::string& id) const;
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
 

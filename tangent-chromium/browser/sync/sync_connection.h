@@ -55,12 +55,14 @@ class SyncChannel {
     kFolders
   };
   using Batch = std::vector<std::string>;
+  using Profiles = base::RepeatingCallback<Batch()>;
   using Receive = base::RepeatingCallback<void(Reply, int64_t, Batch)>;
 
   static std::unique_ptr<SyncChannel> Create(const SyncPort& port,
                                              std::string profile,
                                              syncer::DataType type,
-                                             uint32_t store = 0);
+                                             uint32_t store = 0,
+                                             Profiles profiles = {});
   virtual ~SyncChannel() = default;
   virtual bool Listen(Receive receive) = 0;
   virtual bool Active() const = 0;

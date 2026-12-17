@@ -259,7 +259,9 @@ void StoreSync::LeavePreferences(Profile* profile,
 void StoreSync::StartCatalog(CatalogRecorder& recorder,
                              std::shared_ptr<SyncPort> port,
                              const std::string& cache_guid,
-                             uint32_t store) {
+                             uint32_t store,
+                             SyncChannel::Profiles profiles) {
+  profiles_ = std::move(profiles);
   CHECK_EQ(type_, syncer::PREFERENCES);
   CHECK(store == ProfileRecorder::kStore || store == SpaceRecorder::kStore);
   static base::NoDestructor<std::map<uint32_t, StoreQueue>> queues;
@@ -612,7 +614,7 @@ void StoreSync::Start(Profile* profile,
   connection_ = std::make_unique<SyncConnection>(
       std::move(controller),
       SyncChannel::Create(port, profile ? profile->GetPath().BaseName().value() : "",
-                          type_, store),
+                          type_, store, std::move(profiles_)),
       cache_guid, base::BindRepeating(&StoreSync::Round, weak_.GetWeakPtr()),
       std::move(list), std::move(folders));
   connection_->Start(std::move(stopped));

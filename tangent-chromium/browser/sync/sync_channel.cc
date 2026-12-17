@@ -46,10 +46,12 @@ const Api& Functions() {
 
 class RustChannel final : public SyncChannel {
  public:
-  RustChannel(const SyncPort& port, std::string profile, uint32_t store)
+  RustChannel(const SyncPort& port, std::string profile, uint32_t store,
+              Profiles profiles)
       : port_(std::in_place, port),
         profile_(std::move(profile)),
-        store_(store) {}
+        store_(store),
+        profiles_(std::move(profiles)) {}
 
   bool Listen(Receive receive) override {
     Sink sink{
@@ -75,8 +77,11 @@ class RustChannel final : public SyncChannel {
   }
 
   bool Send(Request request, int64_t marker, const Batch& data) override {
+    // Snapshot storage on the UI sequence immediately before queueing the request.
+    const bool read = request == Request::kUpdates && profiles_;
+    Batch profiles = read ? profiles_.Run() : Batch{};
     std::vector<Bytes> slices;
-    for (const auto& item : data) {
+    for (const auto& item : read ? profiles : data) {
       slices.push_back({item.data(), item.size()});
     }
     return Functions().submit(handle_.get(), request, marker, slices.data(),
@@ -87,6 +92,7 @@ class RustChannel final : public SyncChannel {
   std::optional<raw_ref<const SyncPort>> port_;
   const std::string profile_;
   const uint32_t store_;
+  Profiles profiles_;
   std::unique_ptr<Handle, void (*)(Handle*)> handle_{nullptr,
                                                      Functions().release};
 };
@@ -131,12 +137,14 @@ void DropSyncPort(SyncPort* port) {
 std::unique_ptr<SyncChannel> SyncChannel::Create(const SyncPort& port,
                                                  std::string profile,
                                                  syncer::DataType type,
-                                                 uint32_t store) {
+                                                 uint32_t store,
+                                                 Profiles profiles) {
   // Several independent stores can use the same Chromium processor type.
   if (!store) {
     store = syncer::GetSpecificsFieldNumberFromDataType(type);
   }
-  return std::make_unique<RustChannel>(port, std::move(profile), store);
+  return std::make_unique<RustChannel>(port, std::move(profile), store,
+                                       std::move(profiles));
 }
 
 }  // namespace tangent

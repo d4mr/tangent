@@ -44,7 +44,8 @@ class StoreSync {
   void StartCatalog(CatalogRecorder& recorder,
                     std::shared_ptr<SyncPort> port,
                     const std::string& cache_guid,
-                    uint32_t store);
+                    uint32_t store,
+                    SyncChannel::Profiles profiles = {});
   void StartPreferences(Profile* profile,
                         std::shared_ptr<SyncPort> port,
                         const std::string& cache_guid,
@@ -119,6 +120,7 @@ class StoreSync {
   bool settled_ = false;
   scoped_refptr<password_manager::PasswordStoreInterface> passwords_;
   base::OnceClosure after_first_round_;
+  SyncChannel::Profiles profiles_;
   Delegate counts_;
   std::unique_ptr<SyncConnection> connection_;
   base::WeakPtrFactory<StoreSync> weak_{this};

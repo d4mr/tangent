@@ -200,6 +200,31 @@ bool ProfileRecorder::Save(Fields metadata) {
   return true;
 }
 
+std::vector<std::string> ProfileRecorder::StoreProfiles() const {
+  // A hidden or locked profile still owns its stores. An empty catalog
+  // gives no evidence of removal.
+  std::vector<std::string> ids;
+  for (auto* entry : storage_->GetAllProfilesAttributes()) {
+    auto id = entry->GetPath().BaseName().value();
+    if (base::Uuid::ParseLowercase(id).is_valid())
+      ids.push_back(std::move(id));
+  }
+  if (ids.empty())
+    return {};
+  // Remote removals wait for FilesChecked. A local removal can happen
+  // between fetching the last batch of changes and asking for updates.
+  if (const auto* pending = Pending()) {
+    for (auto [id, value] : *pending)
+      if (PendingDeletion(id))
+        ids.push_back(id);
+  }
+  for (const auto& key : change_processor()->GetAllTrackedStorageKeys()) {
+    if (change_processor()->IsEntityUnsynced(key))
+      ids.push_back(key.substr(sizeof("profile\n") - 1));
+  }
+  return ids;
+}
+
 std::vector<std::string> ProfileRecorder::Visible() const {
   std::vector<std::string> ids;
   for (auto* entry : storage_->GetAllProfilesAttributesSortedForDisplay())
