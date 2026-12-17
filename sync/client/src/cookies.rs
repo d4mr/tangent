@@ -181,7 +181,8 @@ impl<'e> Jar<'e> {
                 cookies.entry((c.key.part(0).into(), c.key.part(1).into())).or_default().push((c, cookie));
             }
         }
-        let fresh: BTreeSet<Key> = self.engine.arrived(KINDS, self.profile)?.into_iter().map(|c| c.key).collect();
+        let (markers, arrivals): (Vec<_>, Vec<_>) = self.engine.arrived(KINDS, self.profile)?.into_iter().partition(|c| c.key.kind != "cookie");
+        let fresh: BTreeSet<Key> = arrivals.into_iter().map(|c| c.key).collect();
         let mut sites: BTreeSet<String> = self.sites()?.into_iter().collect();
         for kind in ["sign-in", "sign-in-joined"] {
             sites.extend(self.engine.list(kind, self.profile)?.into_iter().map(|c| c.key.name));
@@ -222,6 +223,10 @@ impl<'e> Jar<'e> {
             let (remove, set): (Vec<Cookie>, Vec<Cookie>) = wanted.iter().map(|(_, c)| c.clone()).partition(|c| c.removed(corrected));
             out.push(Change { site, clear: next.switching, set, remove: if next.switching { Vec::new() } else { remove }, sign_in: next.sign_in, seen });
         }
+        // Sign-in markers are inputs to the decisions saved above. They
+        // never go to the network service. A pending switch is durable even
+        // if the browser quits here. Cookie receipts still require confirm.
+        if !markers.is_empty() { self.engine.applied(&markers)?; }
         Ok(out)
     }
 

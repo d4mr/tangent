@@ -18,6 +18,7 @@ import tempfile
 # What breaks, the file, the code, and the broken code.
 EVENTS = "cookies/events.rs"
 COOKIES = [
+    ("a sign-in wakes every exchange", "cookies.rs", "if !markers.is_empty() { self.engine.applied(&markers)?; }", "drop(markers);"),
     ("re-enabling cookies revives a queued event", "engine.rs", "cookies::Journal::discard_excluded(&tx, &key, &self.choice)?;", "let _ = key;"),
     ("policy only hides an already started replacement", "cookies.rs", "blocked.contains(&site) || paused.contains(&site)", "paused.contains(&site)"),
     ("a new login publishes a partial replacement", EVENTS, "if state.switching { return self.staged(site, &next).leave", "if false { return self.staged(site, &next).leave"),

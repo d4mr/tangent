@@ -946,3 +946,14 @@ fn stopping_or_excluding_drops_pending_listener_events_before_sharing_again() {
     drop(e);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_handled_sign_in_does_not_wake_the_listener_on_every_exchange() {
+    let (net, _, mut b, _) = pair();
+    let now = net.0.borrow().now;
+    for _ in 0..2 {
+        assert!(b.arrived(tangent_sync::cookies::KINDS, "p").unwrap().is_empty());
+        b.sync(&net, &|| now).unwrap();
+    }
+    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+}
