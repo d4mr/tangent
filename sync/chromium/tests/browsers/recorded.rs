@@ -1214,6 +1214,37 @@ fn two_devices_can_visit_at_the_same_microsecond() {
     }
 }
 
+/// A visit can be recorded after activation but before earlier history is
+/// listed. It comes through both paths before History commits to disk.
+#[test]
+fn listing_a_recent_visit_preserves_its_crash_recovery() {
+    for listed_first in [true, false] {
+        for persisted in [true, false] {
+            let mut s = Store::new(Type::Visits);
+            let page = visit("test", 7, "https://recent.example/");
+            let list = |s: &mut Store| s.bridge.add_visits(&mut s.engine, PROFILE, vec![page.clone()], START).unwrap();
+            if listed_first {
+                list(&mut s);
+            }
+            let entry = Entity { hash: visit_hash(&page), version: -1, time: START, contents: page.clone(), ..Entity::default() };
+            let done = s.bridge.commit(&mut s.engine, PROFILE, Type::Visits, vec![entry], START).unwrap();
+            if !listed_first {
+                list(&mut s);
+            }
+            assert!(s.bridge.updates(&mut s.engine, PROFILE, Type::Visits).unwrap().entities.is_empty());
+            s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
+            let stored = if persisted { done.number } else { 0 };
+            assert!(s.bridge.start(&mut s.engine, PROFILE, Type::Visits, Some(stored)).unwrap());
+            let again = s.bridge.updates(&mut s.engine, PROFILE, Type::Visits).unwrap().entities;
+            assert_eq!(again.len(), usize::from(!persisted), "listed first {listed_first}, stored {stored}");
+            if !persisted {
+                assert_eq!(again[0].hash, visit_hash(&page));
+            }
+            assert_eq!(s.engine.list("visit", &s.shared).unwrap().len(), 1);
+        }
+    }
+}
+
 /// The history that was here before says nothing new about a visit that the account has from another device.
 #[test]
 fn earlier_history_changes_no_record_of_another_device() {
