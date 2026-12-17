@@ -3,6 +3,9 @@
 
     scripts/test-sync-devices.py <tangent_browser_tests> <UI library of a lab build>
 
+Use --only passwords for the short local password suite. It uses the test
+Worker's upload receipts and suspends the local server during offline edits.
+
 Starts a server on this computer. With SYNC_SERVER, SYNC_HOOKS, SYNC_HOOKS_KEY
 and SYNC_EMAILS it uses the one that's deployed there, like the tests in
 sync/server. The library must be built for the same server. See
@@ -10,6 +13,8 @@ tangent-chromium/browser/test/tangent_sync_devices_browsertest.mm.
 """
 
 import argparse
+import base64
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -17,6 +22,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,6 +37,10 @@ LOCAL = "http://127.0.0.1:53613"
 # for each round, with what they had. An upper case one ends by itself, and
 # leaves this request to remove its data.
 PARTS = {
+    "passwords": (("Passwords", "ab", None), ("PasswordForms", "ab", None),
+                  ("PasswordQuit", "ab", None), ("PasswordReturn", "ab", None),
+                  ("PasswordSeed", "ab", None), ("PasswordRestart", "ab", None),
+                  ("PasswordEmpty", "ab", None), ("PasswordBulk", "ab", None)),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
     "removal": (("Remove", "Ab", "signed out\n"), ("New", "Ab", "confirmed\n"),
                 ("Resume", "A", "signed out\n"), ("Clean", "Ab", "signed out\n")),
@@ -75,7 +85,24 @@ class Server:
         return [code for mail in mails
                 for code in re.findall(r"(?m)^([0-9]{6})$", mail["text"])]
 
-    def answer(self, what):
+    def hook(self, name):
+        with urllib.request.urlopen(f"{self.hooks}/{name}", b"{}", timeout=10) as reply:
+            return json.load(reply)
+
+    def password_uploads(self, root):
+        # Only the client knows which of the opaque record IDs are passwords.
+        # Read just those IDs, never the sealed records or the session.
+        ids = set()
+        for device in ("device-a", "device-b"):
+            database, = (root / device / "Tangent Sync").glob("*.sqlite")
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                for record, in db.execute("SELECT id FROM items WHERE kind = 'password'"):
+                    ids.add(base64.urlsafe_b64encode(record).decode().rstrip("="))
+        if not ids:
+            raise RuntimeError("No password record IDs to check")
+        return [post for post in self.hook("upload-attempts") if ids.intersection(post["ids"])]
+
+    def answer(self, what, root, browsers):
         """None: not yet."""
         if what == "code":
             codes = self.codes()
@@ -85,6 +112,32 @@ class Server:
             return codes[-1]
         if not self.process:
             return "This server can't be taken away"
+        if what.startswith("uploaded "):
+            database, = (root / "device-a" / "Tangent Sync").glob("*.sqlite")
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                sent, = db.execute("SELECT count(*) FROM items WHERE kind = 'password' "
+                                   "AND time > 0 AND NOT waiting AND NOT gone").fetchone()
+            return "done" if sent == int(what.split()[1]) else None
+        if what == "watch":
+            if self.hook("watch-uploads") is not True:
+                raise RuntimeError("The test server cannot observe uploads")
+            return "done"
+        if what == "quiet":
+            return "sent passwords" if self.password_uploads(root) else "quiet"
+        if what.startswith("silent "):
+            device = what.split()[1]
+            return ("sent records" if any(p["device"] == device
+                                         for p in self.hook("upload-attempts")) else "quiet")
+        if what == "hold a":
+            # Keep the older edit unsent until B's later one is on the server.
+            browsers["a"].send_signal(signal.SIGSTOP)
+            return "held"
+        if what.startswith("release after "):
+            posts = self.password_uploads(root)
+            if not any(p["accepted"] and p["device"] == what.split()[2] for p in posts):
+                return None
+            browsers["a"].send_signal(signal.SIGCONT)
+            return "done" if all(p["device"] == what.split()[2] for p in posts) else "A sent first"
         # Nothing answers, as on a train: connections stay open and hang.
         group = os.getpgid(self.process.pid)
         os.killpg(group, {"offline": signal.SIGSTOP, "online": signal.SIGCONT}[what])
@@ -97,11 +150,11 @@ class Server:
             os.killpg(group, signal.SIGTERM)
 
 
-def answer_questions(root, server):
+def answer_questions(root, server, browsers):
     for path in root.glob("ask.*.[ab]"):
         done = root / f"{path.name}.answer"
         if not done.exists():
-            answer = server.answer(path.read_text())
+            answer = server.answer(path.read_text(), root, browsers)
             if answer is not None:
                 part = root / f"{path.name}.writing"
                 part.write_text(answer)
@@ -143,24 +196,29 @@ def run(name, roles, request, root, args, server, display):
             threads.append(threading.Thread(target=follow, args=(role, browsers[role])))
             threads[-1].start()
         while any(b.poll() is None for b in browsers.values()):
-            if time.monotonic() - start > 45 * 60:
+            if time.monotonic() - start > (240 if name.startswith("Password") else 45 * 60):
                 raise RuntimeError(f"{name} takes too long")
             if any(b.poll() for b in browsers.values()):
-                time.sleep(5)  # the other one may have something to say about it
+                if not name.startswith("Password"):
+                    time.sleep(5)  # the other one may have something to say about it
                 break
-            answer_questions(root, server)
-            time.sleep(0.2)
+            answer_questions(root, server, browsers)
+            time.sleep(0.05 if name.startswith("Password") else 0.2)
     finally:
         for browser in browsers.values():
             if browser.poll() is None:
                 browser.kill()
+                browser.wait()
         for thread in threads:
             thread.join()
     good = True
     for role, browser in browsers.items():
         log = (root / f"{name}-{role}.log").read_text()
         left = root / f"device-{role}/Tangent Removal"
-        if role.upper() in roles:
+        if name == "PasswordQuit" and role == "a":
+            right = (": Failure\n" not in log and (root / "quitting.a").is_file()
+                     and "[  PASSED  ]" not in log and not left.exists())
+        elif role.upper() in roles:
             right = (": Failure\n" not in log and "[  PASSED  ]" not in log
                      and left.exists() and left.read_text() == request)
         else:
@@ -173,6 +231,19 @@ def run(name, roles, request, root, args, server, display):
     return good
 
 
+def empty_login_file(root):
+    # The browser told us its actual regular profile. Both processes have exited.
+    device = root / "device-a"
+    profile = device / (root / "login-profile").read_text()
+    path = profile / "Login Data"
+    if profile.resolve().parent != device or path.is_symlink() or not path.stat().st_size:
+        raise RuntimeError("Expected a populated login file in the temporary device")
+    for suffix in ("-wal", "-shm", "-journal"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    path.unlink()
+    path.touch()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -181,6 +252,8 @@ def main():
     parser.add_argument("--keep", type=Path, help="keep both browsers' data and logs here")
     parser.add_argument("--only", choices=PARTS, help="run one part")
     args = parser.parse_args()
+    if args.only == "passwords" and "SYNC_SERVER" in os.environ:
+        parser.error("--only passwords needs the local test server")
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
     ).strip()
@@ -192,14 +265,39 @@ def main():
     awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
     server = Server()
     try:
+        passed = True
         for part in [args.only] if args.only else PARTS:
-            folder = root / part
-            folder.mkdir()
-            server.new_account()
+            if part == "passwords" and not server.process:
+                print("Skipping local password checks for a deployed server.")
+                continue
             for name, roles, request in PARTS[part]:
+                if name in ("First", "Remove", "Passwords", "PasswordForms",
+                            "PasswordQuit", "PasswordSeed", "PasswordBulk"):
+                    folder = root / (name if part == "passwords" else part)
+                    folder.mkdir()
+                    server.new_account()
+                    ready = True
+                if not ready:
+                    print(f"== {name} skipped after failed prerequisite", flush=True)
+                    continue
+                if name == "PasswordEmpty":
+                    empty_login_file(folder)
+                if name in ("PasswordRestart", "PasswordEmpty"):
+                    server.hook("watch-uploads")
                 print(f"== {name}", flush=True)
-                if not run(name, roles, request, folder, args, server, display):
-                    return 1
+                ready = run(name, roles, request, folder, args, server, display)
+                if part == "passwords":
+                    server.answer("online", folder, {})
+                    if ready and name in ("PasswordQuit", "PasswordRestart", "PasswordEmpty"):
+                        if server.password_uploads(folder):
+                            print(f"{name} unexpectedly uploaded passwords")
+                            ready = False
+                if not ready:
+                    if part != "passwords":
+                        return 1
+                    passed = False
+        if not passed:
+            return 1
         print("All rounds passed.")
         return 0
     finally:

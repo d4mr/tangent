@@ -20,11 +20,14 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/bind.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/first_run/upgrade_util.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
@@ -36,6 +39,9 @@
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/webdata/common/web_data_results.h"
@@ -137,6 +143,8 @@ class Logins final : public password_manager::PasswordStoreConsumer {
       base::expected<std::vector<password_manager::StoredCredential>,
                      password_manager::PasswordStoreBackendError> result)
       override {
+    EXPECT_TRUE(result.has_value())
+        << "Could not read the profile password store";
     rows_ = result.has_value()
                 ? std::move(*result)
                 : std::vector<password_manager::StoredCredential>();
@@ -145,6 +153,56 @@ class Logins final : public password_manager::PasswordStoreConsumer {
   std::vector<password_manager::StoredCredential> rows_;
   base::OnceClosure done_;
   base::WeakPtrFactory<Logins> weak_{this};
+};
+
+// A notification wakes the reader. Only the store's reply proves a change.
+// Observe before the first read and also catch changes during that read.
+class LoginChanges final
+    : public password_manager::PasswordStoreInterface::Observer {
+ public:
+  explicit LoginChanges(Profile* profile) : store_(Logins::Store(profile)) {
+    store_->AddObserver(this);
+  }
+  ~LoginChanges() override { store_->RemoveObserver(this); }
+
+  bool Wait(const std::function<bool()>& matches, base::TimeDelta limit) {
+    const auto end = base::TimeTicks::Now() + limit;
+    do {
+      changed_ = false;
+      if (matches())
+        return true;
+      if (!changed_ && base::TimeTicks::Now() < end) {
+        base::RunLoop loop;
+        base::OneShotTimer timeout;
+        wake_ = loop.QuitClosure();
+        timeout.Start(FROM_HERE, end - base::TimeTicks::Now(), wake_);
+        loop.Run();
+        wake_.Reset();
+      }
+    } while (base::TimeTicks::Now() < end);
+    return false;
+  }
+
+ private:
+  void Changed() {
+    changed_ = true;
+    if (wake_)
+      wake_.Run();
+  }
+  void OnLoginsChanged(
+      password_manager::PasswordStoreInterface*,
+      const password_manager::PasswordStoreChangeList&) override {
+    Changed();
+  }
+  void OnLoginsRetained(
+      password_manager::PasswordStoreInterface*,
+      const std::vector<password_manager::StoredCredential>&) override {
+    Changed();
+  }
+
+  scoped_refptr<password_manager::PasswordStoreInterface> store_;
+  bool changed_ = false;
+  base::RepeatingClosure wake_;
 };
 
 }  // namespace
@@ -335,10 +393,19 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     Shows(@"Sign in");
     Fill(@"first", password);
     Next();
-    Shows(@"Check your email", 90);
-    Fill(@"first", Ask("code"));
-    Next();
-    Shows(@"Tangent Sync", 90);
+    // Signing back in on a known device can go straight to the account.
+    ASSERT_TRUE(Until(
+        [&] {
+          return [Sheet().title isEqual:@"Check your email"] ||
+                 [Sheet().title isEqual:@"Tangent Sync"];
+        },
+        90))
+        << SheetText();
+    if ([Sheet().title isEqual:@"Check your email"]) {
+      Fill(@"first", Ask("code"));
+      Next();
+      Shows(@"Tangent Sync", 90);
+    }
     Close();
     Connected(90);
   }
@@ -532,6 +599,93 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
       if (Narrow(login.username_value) == user)
         Logins::Store(profile)->RemoveLogin(FROM_HERE, login);
     }
+  }
+
+  // ---- Passwords on two devices ----
+
+  using Secrets = std::map<std::string, std::string>;
+
+  void ExpectLogins(Profile* profile,
+                    const Secrets& expected,
+                    int seconds = 30) {
+    LoginChanges changes(profile);
+    Secrets actual;
+    if (!changes.Wait(
+            [&] {
+              actual = Passwords(profile);
+              return actual == expected;
+            },
+            base::Seconds(seconds))) {
+      EXPECT_EQ(actual, expected)
+          << role_ << " " << base::SysNSStringToUTF8(Says());
+    }
+  }
+
+  std::string DeviceId() {
+    NSDictionary* record = [account_ valueForKey:@"record"];
+    return base::SysNSStringToUTF8(record[@"device"][@"id"]);
+  }
+
+  void JoinPasswords(bool first) {
+    if (a()) {
+      if (first)
+        SignUp();
+      else
+        SignIn(kPassword);
+    }
+    Meet("a connected");
+    if (!a())
+      SignIn(kPassword);
+    Meet("b connected");
+    ASSERT_FALSE(DeviceId().empty());
+  }
+
+  // On macOS TimeTicks has one origin across both processes. Include the
+  // original store write, not the wait for the other process at the barrier.
+  void Transfer(bool from_a, const std::string& operation, Secrets& expected) {
+    const std::string name = (from_a ? "a " : "b ") + operation;
+    if (operation == "delete")
+      expected.erase("timed");
+    else
+      expected["timed"] = operation;
+    Meet("ready " + name);
+    if (a() == from_a) {
+      const auto start = base::TimeTicks::Now().since_origin().InMicroseconds();
+      if (operation == "delete")
+        RemovePassword(home_, "timed");
+      else
+        SetPassword(home_, "timed", operation);
+      Write("start " + name + "." + role_, base::NumberToString(start));
+      ExpectLogins(home_, expected);
+    } else {
+      ExpectLogins(home_, expected, 10);
+      const auto end = base::TimeTicks::Now().since_origin();
+      int64_t start;
+      ASSERT_TRUE(
+          base::StringToInt64(Theirs("start " + name).value_or(""), &start));
+      const auto elapsed = end - base::Microseconds(start);
+      printf("SYNC %s received %s in %.3f s\n", role_.c_str(), name.c_str(),
+             elapsed.InSecondsF());
+      // Live batches AtOnce writes for one second and wakes on socket data.
+      EXPECT_GT(elapsed, base::TimeDelta());
+      EXPECT_LE(elapsed, base::Seconds(5));
+    }
+    Meet("received " + name);
+  }
+
+  void VerifyRestart(const Secrets& expected) {
+    // A real, unrelated round trip both ways. A connected label alone might
+    // precede the first upload. The runner checks through shutdown too.
+    AddLink(home_, "https://restart-" + role_ + ".test/", "here");
+    ASSERT_TRUE(Until([&] {
+      return Link(home_,
+                  a() ? "https://restart-b.test/" : "https://restart-a.test/");
+    }));
+    Meet("both sent bookmarks");
+    EXPECT_EQ(Passwords(home_), expected);
+    Connected();
+    EXPECT_EQ(Sheet(), nil);
+    EXPECT_EQ(Ask("quiet"), "quiet");
   }
 
   static network::mojom::CookieManager* Jar(Profile* profile) {
@@ -1350,6 +1504,335 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
   scoped_refptr<const extensions::Extension> extension_;
   int asked_ = 0;
 };
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Passwords) {
+  SetPassword(home_, "only " + role_, role_);
+  SetPassword(home_, "same", "common");
+  SetPassword(home_, "shared", "from " + role_);
+  Meet("before joining");
+  if (a()) {
+    SignUp();
+    ASSERT_EQ(Ask("uploaded 3"), "done");
+  }
+  Meet("first three on server");
+  if (!a())
+    SignIn(kPassword);
+
+  // Section 5.5 keeps the account's value and gives the local copy a
+  // deterministic suffix. Compare the actual suffix on the two devices.
+  Secrets expected{{"only a", "a"},
+                   {"only b", "b"},
+                   {"same", "common"},
+                   {"shared", "from a"}};
+  LoginChanges joined(home_);
+  std::string copy;
+  ASSERT_TRUE(joined.Wait(
+      [&] {
+        const auto rows = Passwords(home_);
+        for (const auto& [user, secret] : rows) {
+          if (user.starts_with("shared (copy ") && user.size() == 18 &&
+              user.back() == ')' &&
+              user.find_first_not_of("0123456789abcdef", 13) == 17 &&
+              secret == "from b") {
+            copy = user;
+            auto all = expected;
+            all[copy] = "from b";
+            return all == rows;
+          }
+        }
+        return false;
+      },
+      base::Seconds(30)))
+      << testing::PrintToString(Passwords(home_));
+  expected[copy] = "from b";
+  Meet("joined without duplicates", copy);
+  EXPECT_EQ(Theirs("joined without duplicates"), copy);
+
+  for (bool from_a : {true, false}) {
+    for (const auto* operation : {"save", "change", "delete"})
+      Transfer(from_a, operation, expected);
+  }
+
+  // While A's older change is still local, B edits the very same version.
+  // Don't let A send until the server has accepted B's change (5.4).
+  if (a())
+    ASSERT_EQ(Ask("watch"), "done");
+  Meet("race ready");
+  if (a()) {
+    SetPassword(home_, "same", "earlier");
+    EXPECT_EQ(Passwords(home_)["same"], "earlier");
+    Write("edited.a", "");
+    EXPECT_EQ(Ask("hold a"), "held");
+  } else {
+    ASSERT_TRUE(Until([&] { return Theirs("edited").has_value(); }));
+    EXPECT_EQ(Passwords(home_)["same"], "common");
+    SetPassword(home_, "same", "later");
+    ASSERT_EQ(Ask("release after " + DeviceId()), "done");
+  }
+  expected["same"] = "later";
+  ExpectLogins(home_, expected);
+  Meet("later edit won");
+  if (a()) {
+    Open();
+    Click(@"Bring back earlier data…");
+    Click(@"Changes replaced by another device");
+    Shows(@"What to bring back");
+    EXPECT_NE(SheetText().find("https://login.test/"), std::string::npos)
+        << SheetText();
+    Close();
+  }
+  Meet("lost edit listed");
+
+  // Deletion is an ordinary timed edit (5.3). Exercise both orders, plus
+  // changes to different logins and a second conflict without the network.
+  if (a())
+    ASSERT_EQ(Ask("offline"), "done");
+  Meet("server stopped");
+  if (a()) {
+    SetPassword(home_, "only a", "offline a");
+    SetPassword(home_, "same", "offline earlier");
+    RemovePassword(home_, "shared");
+    SetPassword(home_, copy, "before deletion");
+    auto local = expected;
+    local["only a"] = "offline a";
+    local["same"] = "offline earlier";
+    local.erase("shared");
+    local[copy] = "before deletion";
+    EXPECT_EQ(Passwords(home_), local);
+  }
+  Meet("first offline edits");
+  if (!a()) {
+    EXPECT_EQ(Passwords(home_), expected);
+    SetPassword(home_, "only b", "offline b");
+    SetPassword(home_, "same", "offline later");
+    SetPassword(home_, "shared", "after deletion");
+    RemovePassword(home_, copy);
+  }
+  expected["only b"] = "offline b";
+  expected["same"] = "offline later";
+  expected["shared"] = "after deletion";
+  expected.erase(copy);
+  if (!a())
+    EXPECT_EQ(Passwords(home_), expected);
+  Meet("second offline edits");
+  if (a())
+    ASSERT_EQ(Ask("online"), "done");
+  expected["only a"] = "offline a";
+  ExpectLogins(home_, expected, 60);
+  Meet("offline edits merged");
+  EXPECT_EQ(Passwords(home_), expected);
+
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    base::test::TestFuture<Status> added;
+    service_->CreateDetachedSpace(kOffice, kWork, "Office", "📚",
+                                  added.GetCallback());
+    ASSERT_EQ(added.Get(), Status::kOk);
+  }
+  ASSERT_TRUE(Until(
+      [&] { return ProfileWithId(kWork) && Loaded(ProfileWithId(kWork)); }));
+  auto* work = ProfileWithId(kWork);
+  if (a())
+    SetPassword(work, "same", "office");
+  else
+    SetPassword(home_, "same", "personal");
+  expected["same"] = "personal";
+  ExpectLogins(work, {{"same", "office"}});
+  ExpectLogins(home_, expected);
+  Meet("profiles separate");
+  EXPECT_EQ(Passwords(work), (Secrets{{"same", "office"}}));
+  EXPECT_EQ(Passwords(home_), expected);
+
+  if (a()) {
+    const auto device = DeviceId();
+    ASSERT_FALSE(device.empty());
+    Open();
+    Click(@"Sign out of this Mac");
+    ASSERT_EQ(Ask("watch"), "done");
+    ASSERT_EQ(Ask("offline"), "done");
+    SetPassword(home_, "same", "pending");
+    ASSERT_EQ(Passwords(home_)["same"], "pending");
+    Click(@"Keep data on this Mac");
+    ASSERT_EQ(Ask("online"), "done");
+    ASSERT_TRUE(Until([&] {
+      return SheetText().find("Signed out.") != std::string::npos;
+    })) << SheetText();
+    Close();
+    EXPECT_EQ(Ask("silent " + device), "quiet");
+  }
+  Meet("signed out with a pending edit");
+  if (!a())
+    EXPECT_EQ(Passwords(home_), expected);
+  Meet("unsent");
+  if (a())
+    SignIn(kPassword);
+  expected["same"] = "pending";
+  ExpectLogins(home_, expected);
+  ExpectLogins(work, {{"same", "office"}});
+  Meet("sent on return");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordForms) {
+  JoinPasswords(true);
+  using Scheme = password_manager::PasswordForm::Scheme;
+  if (a()) {
+    auto http = Login("http", "plain");
+    http.url = GURL("http://plain.test/in");
+    http.signon_realm = "http://plain.test/";
+    auto auth = Login("dialog", "basic");
+    auth.url = GURL("https://dialog.test/");
+    auth.signon_realm = "https://dialog.test/Restricted";
+    auth.scheme = Scheme::kBasic;
+    auto note = Login("noted", "with note");
+    note.SetPasswordNote(u"test note 🗝");
+    auto never = Login("", "");
+    never.url = GURL("https://never.test/");
+    never.signon_realm = never.url.spec();
+    never.blocked_by_user = true;
+    auto store = Logins::Store(home_);
+    store->AddLogin(std::move(http));
+    store->AddLogin(std::move(auth));
+    store->AddLogin(std::move(note));
+    store->AddLogin(std::move(never));
+  }
+  LoginChanges changes(home_);
+  std::set<std::string> found;
+  EXPECT_TRUE(changes.Wait(
+      [&] {
+        found.clear();
+        Logins logins;
+        auto rows = logins.Read(home_);
+        for (const auto& row : rows) {
+          if (row.url == GURL("http://plain.test/in") &&
+              row.signon_realm == "http://plain.test/" &&
+              row.scheme == Scheme::kHtml && row.username_value == u"http" &&
+              row.password_value.value() == u"plain")
+            found.insert("HTTP");
+          if (row.url == GURL("https://dialog.test/") &&
+              row.signon_realm == "https://dialog.test/Restricted" &&
+              row.scheme == Scheme::kBasic && row.username_value == u"dialog" &&
+              row.password_value.value() == u"basic")
+            found.insert("Basic");
+          if (row.url == GURL("https://login.test/in") &&
+              row.username_value == u"noted" &&
+              row.GetPasswordNote() == u"test note 🗝" &&
+              row.password_value.value() == u"with note")
+            found.insert("note");
+          if (row.url == GURL("https://never.test/") && row.blocked_by_user &&
+              row.signon_realm == row.url.spec() &&
+              row.username_value.empty() && row.password_value.value().empty())
+            found.insert("never");
+        }
+        return rows.size() == 4 && found.size() == 4;
+      },
+      base::Seconds(15)))
+      << "Received " << testing::PrintToString(found);
+  Meet("login forms");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordQuit) {
+  if (a())
+    SetPassword(home_, "kept", "original");
+  JoinPasswords(true);
+  ExpectLogins(home_, {{"kept", "original"}});
+  Meet("ready to quit");
+  if (a()) {
+    ASSERT_EQ(Ask("watch"), "done");
+    ASSERT_EQ(Ask("offline"), "done");
+    SetPassword(home_, "kept", "just before quitting");
+    ASSERT_EQ(Passwords(home_)["kept"], "just before quitting");
+    ASSERT_FALSE(HasFailure());
+    Write("quitting.a", "");
+    base::Process::TerminateCurrentProcessImmediately(0);
+  }
+  ASSERT_TRUE(Until([&] { return Theirs("quitting").has_value(); }));
+  EXPECT_EQ(Passwords(home_)["kept"], "original");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordReturn) {
+  EXPECT_EQ(Passwords(home_)["kept"],
+            a() ? "just before quitting" : "original");
+  JoinPasswords(false);
+  ExpectLogins(home_, {{"kept", "just before quitting"}});
+  Meet("quit edit arrived");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordSeed) {
+  SetPassword(home_, role_, "kept");
+  JoinPasswords(true);
+  ExpectLogins(home_, {{"a", "kept"}, {"b", "kept"}});
+  Meet("ready for restart");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordRestart) {
+  const Secrets expected{{"a", "kept"}, {"b", "kept"}};
+  EXPECT_EQ(Passwords(home_), expected);
+  JoinPasswords(false);
+  VerifyRestart(expected);
+  if (a())
+    Write("login-profile", home_->GetPath().BaseName().value());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordEmpty) {
+  const Secrets expected{{"a", "kept"}, {"b", "kept"}};
+  ASSERT_EQ(Passwords(home_), a() ? Secrets() : expected);
+  JoinPasswords(false);
+  ExpectLogins(home_, expected);
+  Meet("empty login file restored");
+  EXPECT_EQ(Passwords(home_), expected);
+  EXPECT_EQ(Sheet(), nil);
+  Connected();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordBulk) {
+  Secrets expected;
+  std::vector<password_manager::StoredCredential> rows;
+  for (int i = 0; i < 1000; ++i) {
+    const auto user = "user" + base::NumberToString(i);
+    expected[user] = "secret" + base::NumberToString(i);
+    if (a())
+      rows.push_back(Login(user, expected[user]));
+  }
+  if (a()) {
+    base::test::TestFuture<void> done;
+    Logins::Store(home_)->AddLogins(std::move(rows), done.GetCallback());
+    ASSERT_TRUE(done.Wait());
+  }
+  ASSERT_EQ(Passwords(home_), a() ? expected : Secrets());
+  Meet("prepared 1000");
+
+  // Exercise the real window on the UI sequence during sign-in and transfer.
+  // The timer samples responsiveness, it never advances the test.
+  const auto start = base::TimeTicks::Now();
+  auto last = start;
+  base::TimeDelta longest;
+  int samples = 0;
+  auto probe = [&] {
+    NSWindow* window = Owner();
+    EXPECT_TRUE(window.visible);
+    [window displayIfNeeded];
+    const auto now = base::TimeTicks::Now();
+    longest = std::max(longest, now - last);
+    last = now;
+    ++samples;
+  };
+  base::RepeatingTimer timer;
+  timer.Start(FROM_HERE, base::Milliseconds(100),
+              base::BindLambdaForTesting(probe));
+  JoinPasswords(true);
+  ExpectLogins(home_, expected, 120);
+  Meet("received 1000");
+  timer.Stop();
+  probe();
+  printf("SYNC %s 1000 logins in %.3f s, longest UI gap %.3f s (%d samples)\n",
+         role_.c_str(), (last - start).InSecondsF(), longest.InSecondsF(),
+         samples);
+  EXPECT_GT(samples, 1);
+  EXPECT_LT(longest, base::Seconds(1));
+  EXPECT_EQ(Passwords(home_), expected);
+}
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_First) {
   InstallExtension();
