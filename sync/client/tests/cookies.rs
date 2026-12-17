@@ -957,3 +957,30 @@ fn a_handled_sign_in_does_not_wake_the_listener_on_every_exchange() {
     }
     assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
 }
+
+#[test]
+fn a_removal_after_a_gap_cannot_end_a_different_sign_in() {
+    for cause in [Cause::ExpiredOverwrite, Cause::Explicit] {
+        let (net, mut a, mut b, all) = pair();
+        let now = net.0.borrow().now + HOUR;
+        // The network process replaced these before reconnect. Only the
+        // deletions of the other sign-in arrived before the first full read.
+        for mut c in all.clone() {
+            c.value = "another account".into();
+            event(&mut b, cause, &c, now);
+        }
+        b = reopen(b);
+        let mut jar = Jar::new(&mut b, "p");
+        jar.reconcile(&BTreeMap::new(), &BTreeSet::new(), now).unwrap();
+        assert!(b.list("sign-in-ended", "p").unwrap().is_empty());
+        b.sync(&net, &|| now).unwrap();
+        a.sync(&net, &|| now).unwrap();
+        assert!(Jar::new(&mut a, "p").changes(&|_| true, now).unwrap().is_empty());
+        let restore = Jar::new(&mut b, "p").changes(&|_| false, now).unwrap();
+        if cause == Cause::Explicit {
+            assert!(restore.is_empty());
+        } else {
+            assert_eq!(restore[0].set.len(), all.len());
+        }
+    }
+}

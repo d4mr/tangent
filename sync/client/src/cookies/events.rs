@@ -123,7 +123,18 @@ impl Jar<'_> {
             Event::Used => obs.used = Some(now),
             Event::Cookie { cause, cookie } => {
                 let inserted = cause == Cause::Inserted;
-                let known = obs.here.iter().any(|c| c.same(&cookie));
+                // A gap in the listener can hide a replacement. A removal
+                // for another value says nothing about the shared sign-in.
+                // Keep the last known value until a complete read, unless
+                // the person cleared it here and must not get it back.
+                let previous = obs.here.iter().find(|c| c.same(&cookie));
+                if !inserted && previous.is_some_and(|c| c.value != cookie.value) {
+                    if cause == Cause::Explicit {
+                        return self.staged(site, &Observation { complete: true, ..Default::default() }).leave(Vec::new(), site, now);
+                    }
+                    return Ok(());
+                }
+                let known = previous.is_some();
                 obs.update(&cookie, inserted);
                 if inserted {
                     if cookie.protected() { obs.fresh = Some(now); }
