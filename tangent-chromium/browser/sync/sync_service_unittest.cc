@@ -1337,6 +1337,7 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   ASSERT_TRUE(batch.empty());
   // Barrier on the Rust worker, then drain initial notifications. Measure
   // only signals after the settings stream has run out of eligible rows.
+  const size_t initial = sync_test_arrivals(arrivals.get());
   ASSERT_EQ(sync_test_count(account.get(), kSearch), 1u);
   task_environment.RunUntilIdle();
   const size_t before = signals;
@@ -1345,7 +1346,7 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   task_environment.RunUntilIdle();
   // A network step can also produce one Ready per Arrived. Even counting
   // every such event, search must wake settings independently of the server.
-  ASSERT_GT(signals, before + sync_test_arrivals(arrivals.get()));
+  ASSERT_GT(signals - before, sync_test_arrivals(arrivals.get()) - initial);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
   auto [next, number, updates] = future.Take();
   ASSERT_EQ(next, Reply::kUpdates);
