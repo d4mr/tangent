@@ -1514,6 +1514,45 @@ TEST_P(OfflineBookmarkMove, ReopenAfterEachWrite) {
 INSTANTIATE_TEST_SUITE_P(Recovery, OfflineBookmarkMove,
                          testing::Combine(testing::Range(0, 3), testing::Bool()));
 
+TEST_F(Bookmarks, BookmarkMoveKeepsSourceWhenDestinationRestoresOlderFile) {
+  MoveDevice a(File("offline"), account.get());
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  const auto tab = a.home.model->AddURL(a.home.Ensure(false), 0, u"Book",
+                                        GURL(kPage))->uuid();
+  const auto other = a.work.model->AddFolder(a.work.bar(), 0, u"Other")->uuid();
+  for (auto* store : {&a.home, &a.work})
+    store->model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  for (auto* store : {&a.home, &a.work})
+    ASSERT_TRUE(base::CopyDirectory(store->path, store->path.AddExtension("old"),
+                                    true));
+  ASSERT_NO_FATAL_FAILURE(a.Move(kSecond));
+  a.Close();
+  tasks.RunUntilIdle();
+  // Home never saved its removal. Work was restored from a pre-move backup.
+  for (auto* store : {&a.home, &a.work}) {
+    ASSERT_TRUE(base::DeletePathRecursively(store->path));
+    ASSERT_TRUE(base::Move(store->path.AddExtension("old"), store->path));
+    store->Open();
+  }
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  ASSERT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(), kSecond);
+  ASSERT_FALSE(a.work.space());
+  ASSERT_TRUE(a.home.Find(tab));
+  a.registry->RecoverFolderMoves(*a.state, kProfile,
+      [&](const std::string& id) {
+        return id == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+      });
+  EXPECT_TRUE(a.home.Find(tab));
+  EXPECT_TRUE(a.work.Find(other));
+  EXPECT_FALSE(a.work.space());
+  EXPECT_TRUE(a.registry->recording().contains("folder_moves"));
+}
+
 TEST_F(Bookmarks, BookmarkMoveRecoveryAfterLoadPreservesObserverWrite) {
   AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
   MoveDevice a(File("a"), engine.get());
