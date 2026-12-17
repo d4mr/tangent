@@ -1121,6 +1121,44 @@ fn bookmarks_that_chromium_left_out_are_given_again() {
     }
 }
 
+/// A new link keeps its folder alive while a deletion arrives. Its favicon delays it until the second commit.
+#[test]
+fn a_later_bookmark_batch_can_explain_why_a_folder_was_kept() {
+    for restart in [true, false] {
+        let mut s = Store::new(Type::Bookmarks);
+        CLOCK.set(START + 1);
+        s.profile.add(ADDRESS, BAR, 0, None, "folder");
+        s.commit(START + 1);
+        s.give();
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        s.arrive(START + 2, None);
+        s.key.name = OTHERS.into();
+        s.arrive(START + 2, Some(json!({"type":"folder", "title":"other", "parent":"bar", "profile":s.shared, "order":"8"})));
+        let link = new_id();
+        s.give_during(|profile| {
+            CLOCK.set(START + 3);
+            profile.add(&link, ADDRESS, 0, Some("https://a.example/"), "new");
+        });
+        assert!(s.profile.mark(ADDRESS).is_some());
+        s.profile.change(OTHERS, |mut m| { m.set(11, "renamed"); m });
+        s.restart();
+        let (changes, more) = s.part().fetch(Type::Bookmarks);
+        assert!(more);
+        assert_eq!(changes.len(), 1);
+        let entities = changes.iter().map(|(h, _)| s.part().entity(h)).collect();
+        let done = s.bridge.commit(&mut s.engine, PROFILE, Type::Bookmarks, entities, START + 4).unwrap();
+        s.part().confirm(Type::Bookmarks, changes, done);
+        if restart {
+            s.restart();
+        }
+        s.commit(START + 4);
+        s.give();
+        assert!(s.profile.mark(ADDRESS).is_none(), "restart between batches = {restart}");
+        assert_eq!(field(s.profile.mark(&link).unwrap(), 14), BAR);
+        assert_eq!(field(s.profile.mark(OTHERS).unwrap(), 11), "renamed");
+    }
+}
+
 /// What was left out can only be among the last ones, and only if the person did something before they were there.
 #[test]
 fn bookmarks_that_arrived_are_not_given_again() {
