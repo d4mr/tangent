@@ -130,18 +130,33 @@ bool HistoryRecorder::Load() {
     }
     batch->SetDataTypeState(state);
   }
-  sql::Statement rows(db().GetUniqueStatement(
-      "SELECT name,metadata FROM tangent_history_deletions WHERE metadata IS "
-      "NOT NULL"));
+  sql::Statement rows(
+      db().GetUniqueStatement("SELECT name,value,cutoff,metadata,metadata IS "
+                              "NULL FROM tangent_history_deletions"));
+  bool needs_merge = false;
   while (rows.Step()) {
+    auto data = Directive(rows.ColumnString(0), rows.ColumnString(1),
+                          rows.ColumnTime(2));
+    if (!IsEntityDataValid(*data)) {
+      return false;
+    }
+    // A deletion recorded after a processor failure has no sequence yet.
+    // Reoffer the pending rows with their original IDs in a fresh merge.
+    if (rows.ColumnInt(4)) {
+      needs_merge = true;
+      continue;
+    }
     auto metadata = std::make_unique<sync_pb::EntityMetadata>();
-    if (!metadata->ParseFromString(rows.ColumnString(1))) {
+    if (!metadata->ParseFromString(rows.ColumnString(3))) {
       return false;
     }
     batch->AddMetadata(rows.ColumnString(0), std::move(metadata));
   }
   if (!rows.Succeeded()) {
     return false;
+  }
+  if (needs_merge) {
+    batch = std::make_unique<syncer::MetadataBatch>();
   }
   change_processor()->ModelReadyToSync(std::move(batch));
   return true;
@@ -256,10 +271,12 @@ bool HistoryRecorder::Store(std::string value, base::Time cutoff) {
   }
   if (change_processor()->IsTrackingMetadata() &&
       !change_processor()->GetError()) {
-    auto changes = CreateMetadataChangeList();
-    change_processor()->Put(name, Directive(name, value, cutoff),
-                            changes.get());
-    return !ApplyIncrementalSyncChanges(std::move(changes), {}).has_value();
+    syncer::SyncMetadataStoreChangeList changes(
+        this, syncer::PREFERENCES,
+        base::BindRepeating(&syncer::DataTypeLocalChangeProcessor::ReportError,
+                            change_processor()->GetWeakPtr()));
+    change_processor()->Put(name, Directive(name, value, cutoff), &changes);
+    return !change_processor()->GetError();
   }
   return true;
 }

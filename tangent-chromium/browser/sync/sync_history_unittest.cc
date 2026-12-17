@@ -353,6 +353,43 @@ TEST_F(HistoryConnection, SimultaneousVisitsHaveSeparateOrigins) {
   EXPECT_EQ(Read().visits.size(), 2u);
 }
 
+TEST_F(HistoryConnection, MissingPagesCannotReconstructDeletionScope) {
+  Visit(at);
+  recorder.reset();
+  backend->DeleteURL(GURL(kPage));
+  Restart();
+  EXPECT_TRUE(Read().visits.empty());
+  EXPECT_EQ(Pending(), 0);
+  Visit(at);
+  backend->DeleteURL(GURL(kPage));
+  Restart();
+  EXPECT_TRUE(Read().visits.empty());
+  EXPECT_EQ(Pending(), 1);
+}
+
+TEST_F(HistoryConnection, DisconnectedRecorderRetiresOnlyAfterConfirmation) {
+  Sync(PREFERENCES);
+  Stop();
+  Visit(at);
+  Visit(at + base::Minutes(1), kOther);
+  backend->DeleteURLs({GURL(kPage), GURL(kOther)});
+  ASSERT_EQ(Pending(), 2);
+  Restart();
+  Start(PREFERENCES);
+  base::RunLoop loop;
+  observed->pause_reply = SyncChannel::Reply::kCommitted;
+  observed->reached = loop.QuitClosure();
+  loop.Run();
+  EXPECT_EQ(Pending(), 2);
+  EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 2u);
+  std::move(observed->paused).Run();
+  Wait();
+  EXPECT_EQ(Pending(), 0);
+  Restart();
+  Sync(PREFERENCES);
+  EXPECT_TRUE(observed->commits.empty());
+}
+
 TEST_F(HistoryConnection, ExpirationAndForeignCleanupAreNotDirectives) {
   Visit(at);
   Visit(at + base::Hours(1));
