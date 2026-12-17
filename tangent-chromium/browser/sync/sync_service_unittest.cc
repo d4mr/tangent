@@ -8,9 +8,11 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
+#include "base/memory/ref_counted.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_run_loop_timeout.h"
@@ -1306,10 +1308,12 @@ TEST_F(ServiceSearch, DefaultDeletionWaitsForReplacement) {
   EXPECT_TRUE(sync_test_entry(account.get(), kSearch, old_id.c_str(), nullptr));
 }
 
-struct Arrivals;
-extern "C" Arrivals* sync_test_watch_arrivals(const Account*);
-extern "C" size_t sync_test_arrivals(const Arrivals*);
-extern "C" void sync_test_drop_watch(Arrivals*);
+struct WorkWatch;
+extern "C" WorkWatch* sync_test_watch_work(const Account*,
+                                          uintptr_t,
+                                          void (*)(uintptr_t, bool),
+                                          void (*)(uintptr_t));
+extern "C" void sync_test_drop_watch(WorkWatch*);
 
 TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   Remote(kGuid, kRemoteEngine);
@@ -1318,8 +1322,23 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   sync_test_flush(account.get());
   using Reply = SyncChannel::Reply;
   using Request = SyncChannel::Request;
-  std::unique_ptr<Arrivals, decltype(&sync_test_drop_watch)> arrivals(
-      sync_test_watch_arrivals(account.get()), sync_test_drop_watch);
+  // Rust invokes listeners in registration order. This observer posts the
+  // event first, followed by any Ready reply on the same task runner. Count
+  // only WorkFinished, never an unrelated Arrived from a network step.
+  using Event = base::RepeatingCallback<void(bool)>;
+  auto work = base::MakeRefCounted<base::RefCountedData<bool>>(false);
+  auto* observer = new Event(base::BindPostTaskToCurrentDefault(
+      base::BindLambdaForTesting([work](bool finished) {
+        work->data = finished;
+      })));
+  std::unique_ptr<WorkWatch, decltype(&sync_test_drop_watch)> watch(
+      sync_test_watch_work(
+          account.get(), reinterpret_cast<uintptr_t>(observer),
+          [](uintptr_t address, bool finished) {
+            reinterpret_cast<Event*>(address)->Run(finished);
+          },
+          [](uintptr_t address) { delete reinterpret_cast<Event*>(address); }),
+      sync_test_drop_watch);
   size_t signals = 0;
   base::test::TestFuture<Reply, int64_t, SyncChannel::Batch> future;
   auto channel = SyncChannel::Create(*sync_test_port(account.get()), kProfile,
@@ -1327,7 +1346,8 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   ASSERT_TRUE(channel->Listen(base::BindLambdaForTesting(
       [&](Reply reply, int64_t marker, SyncChannel::Batch batch) {
         if (reply == Reply::kReady) {
-          ++signals;
+          if (work->data)
+            ++signals;
           return;
         }
         future.SetValue(reply, marker, std::move(batch));
@@ -1340,16 +1360,13 @@ TEST_F(ServiceSearch, SearchArrivalWakesWaitingSettings) {
   ASSERT_TRUE(batch.empty());
   // Barrier on the Rust worker, then drain initial notifications. Measure
   // only signals after the settings stream has run out of eligible rows.
-  const size_t initial = sync_test_arrivals(arrivals.get());
   ASSERT_EQ(sync_test_count(account.get(), kSearch), 1u);
   task_environment.RunUntilIdle();
   const size_t before = signals;
   Sync();
   ASSERT_FALSE(Find("site").empty());
   task_environment.RunUntilIdle();
-  // A network step can also produce one Ready per Arrived. Even counting
-  // every such event, search must wake settings independently of the server.
-  ASSERT_GT(signals - before, sync_test_arrivals(arrivals.get()) - initial);
+  ASSERT_GT(signals, before);
   ASSERT_TRUE(channel->Send(Request::kUpdates, marker, {}));
   auto [next, number, updates] = future.Take();
   ASSERT_EQ(next, Reply::kUpdates);

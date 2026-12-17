@@ -50,7 +50,7 @@ unsafe extern "C" fn sync_test_join(data: *const u8, size: usize) -> bool {
 
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::channel};
+use std::sync::{Arc, Mutex, mpsc::channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tangent_sync::live::{Event, Line, Listener, News, Pace, Port, Socket, When};
@@ -149,34 +149,33 @@ unsafe fn new_fixture(path: *const c_char, seed_profiles: bool) -> *mut Fixture 
     Box::into_raw(fixture)
 }
 
-// Each network arrival can independently wake a native processor. Count
-// those events before registering the processor, so a test can distinguish
-// them from the extra notification due to another processor finishing work.
-struct Arrivals {
-    count: Arc<AtomicUsize>,
-    _listener: Arc<Listener>,
+// Send the reason for each potential notification to the same native queue
+// as the channel. Registration order lets the test attribute a Ready even
+// if network and processor work interleave on the worker.
+struct Observer {
+    context: usize,
+    send: extern "C" fn(usize, bool),
+    release: extern "C" fn(usize),
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        (self.release)(self.context);
+    }
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sync_test_watch_arrivals(test: &Fixture) -> *mut Arrivals {
-    let count = Arc::new(AtomicUsize::new(0));
-    let seen = count.clone();
+extern "C" fn sync_test_watch_work(test: &Fixture, context: usize, send: extern "C" fn(usize, bool), release: extern "C" fn(usize)) -> *mut Arc<Listener> {
+    let observer = Observer { context, send, release };
     let listener: Arc<Listener> = Arc::new(move |event, _| {
-        if matches!(event, Event::Arrived) {
-            seen.fetch_add(1, Ordering::Relaxed);
-        }
+        (observer.send)(observer.context, matches!(event, Event::WorkFinished));
     });
     assert!(test.port.as_ref().unwrap().watch(Arc::downgrade(&listener)));
-    Box::into_raw(Box::new(Arrivals { count, _listener: listener }))
+    Box::into_raw(Box::new(listener))
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sync_test_arrivals(watch: &Arrivals) -> usize {
-    watch.count.load(Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn sync_test_drop_watch(watch: *mut Arrivals) {
+unsafe extern "C" fn sync_test_drop_watch(watch: *mut Arc<Listener>) {
     drop(unsafe { Box::from_raw(watch) });
 }
 
