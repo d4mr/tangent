@@ -148,6 +148,10 @@ impl Jar<'_> {
         if obs.complete && obs.used.zip(obs.fresh).is_some_and(|(used, fresh)| used.abs_diff(fresh) < MINUTE)
             && obs.here.iter().any(Cookie::protected) {
             let next = Observation { here: obs.here, complete: true, ..Default::default() };
+            // A replacement interrupted by a crash can contain credentials
+            // from either account. Keep this local login, never publish the
+            // mixed inventory or finish replacing it underneath the person.
+            if state.switching { return self.staged(site, &next).leave(Vec::new(), site, now); }
             return self.staged(site, &next).signed_in(site, &next.here, now);
         }
         if state.switching {

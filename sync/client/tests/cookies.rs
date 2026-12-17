@@ -874,3 +874,27 @@ fn a_listener_event_outlives_the_engine_queue_and_stays_in_its_profile() {
     drop(e);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_partial_replacement_cannot_be_published_as_a_new_sign_in() {
+    let (net, mut a, mut b, old) = pair();
+    let now = net.0.borrow().now + HOUR;
+    net.0.borrow_mut().now = now;
+    let incoming = fresh(2).into_values().collect::<Vec<_>>();
+    Jar::new(&mut a, "p").signed_in(SITE, &incoming, now).unwrap();
+    a.sync(&net, &|| now).unwrap();
+    b.sync(&net, &|| now).unwrap();
+    let before = b.list("sign-in", "p").unwrap();
+    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap()[0].clear);
+    // The network process wrote only part of the incoming set before quit.
+    b = reopen(b);
+    let mixed = vec![old[0].clone(), incoming[1].clone()];
+    Jar::new(&mut b, "p").reconcile(&BTreeMap::from([(SITE.into(), mixed)]), &BTreeSet::new(), now).unwrap();
+    Jar::new(&mut b, "p").record(SITE, Event::Used, now).unwrap();
+    let mut token = old[0].clone();
+    token.value = "third".into();
+    event(&mut b, Cause::Inserted, &token, now);
+    assert_eq!(b.list("sign-in", "p").unwrap(), before);
+    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+    assert_eq!(b.waiting().unwrap(), 0);
+}
