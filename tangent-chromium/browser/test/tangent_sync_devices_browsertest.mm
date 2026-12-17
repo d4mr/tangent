@@ -2086,6 +2086,31 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordProfiles) {
   EXPECT_EQ(Passwords(work), (Secrets{{"same", "office"}}));
 }
 
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest,
+                       DISABLED_PasswordAfterProfileRemoval) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    auto* work = ProfileWithId(kWork);
+    ASSERT_TRUE(work);
+    work->GetPrefs()->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+    ASSERT_TRUE(Until([&] {
+      return [Says() isEqual:@"Waiting for eligible profiles."];
+    }));
+    SetPassword(home_, "waiting", "personal");
+    auto* manager = g_browser_process->profile_manager();
+    manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
+        manager->user_data_dir().AppendASCII(kWork), base::DoNothing(),
+        ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+    ASSERT_TRUE(Until([&] { return ProfileTitle(kWork).empty(); }));
+    Connected();
+  }
+  Meet("managed profile removed");
+  ExpectLogins(home_, {{"waiting", "personal"}});
+}
+
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_PasswordForms) {
   JoinDevices(true);
   using Scheme = password_manager::PasswordForm::Scheme;
