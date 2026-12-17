@@ -111,6 +111,7 @@ impl Engine {
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cookie_observations(profile TEXT, site TEXT, paused INTEGER NOT NULL, sealed BLOB NOT NULL,
                PRIMARY KEY(profile, site)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS cookie_profiles(local TEXT PRIMARY KEY, profile TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cookie_events(number INTEGER PRIMARY KEY AUTOINCREMENT, local TEXT NOT NULL, sealed BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, value) WITHOUT ROWID;",
         )?;
@@ -1004,7 +1005,9 @@ impl Engine {
                 unwanted.push(id);
             }
         }
+        let key = self.cookie_key();
         let tx = self.db.transaction()?;
+        cookies::Journal::discard_excluded(&tx, &key, &self.choice)?;
         for id in unwanted {
             tx.execute("DELETE FROM items WHERE id = ?", [id.0])?;
         }
@@ -1316,7 +1319,7 @@ fn empty(tx: &Transaction, session: &Session, profile: &str) -> Result<(), Error
             put(tx, session, &gone_with_profile(&c), true, false)?;
         }
     }
-    Ok(())
+    cookies::Journal::forget_profile(tx, profile)
 }
 
 /// Opens this device's own copy.

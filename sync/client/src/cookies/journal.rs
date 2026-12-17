@@ -18,6 +18,38 @@ pub struct Writer {
 }
 
 impl Journal {
+    pub(crate) fn forget_profile(tx: &rusqlite::Transaction, profile: &str) -> Result<(), Error> {
+        tx.execute("DELETE FROM cookie_events WHERE local IN (SELECT local FROM cookie_profiles WHERE profile = ?)", [profile])?;
+        tx.execute("DELETE FROM cookie_profiles WHERE profile = ?", [profile])?;
+        tx.execute("DELETE FROM cookie_observations WHERE profile = ?", [profile])?;
+        tx.execute("DELETE FROM sites WHERE profile = ?", [profile])?;
+        Ok(())
+    }
+
+    // An opt-out may be followed by another opt-in without ever opening
+    // a listener. Discard old events in the same transaction as the choice.
+    pub(crate) fn discard_excluded(tx: &rusqlite::Transaction, key: &Secret, choice: &crate::Choice) -> Result<(), Error> {
+        if !choice.kinds.contains("cookie") {
+            tx.execute("DELETE FROM cookie_events", [])?;
+        } else if !choice.without_sites.is_empty() {
+            let mut rows = tx.prepare("SELECT number, local, coalesce(profile, local), sealed FROM cookie_events LEFT JOIN cookie_profiles USING(local)")?;
+            let mut rows = rows.query([])?;
+            let mut discard = Vec::new();
+            while let Some(row) = rows.next()? {
+                let local: String = row.get(1)?;
+                let profile: String = row.get(2)?;
+                let event = read(key, &local, &row.get::<_, Vec<u8>>(3)?)?;
+                if !choice.wants(&Key::new("cookie", &profile, &event.site)) {
+                    discard.push(row.get::<_, i64>(0)?);
+                }
+            }
+            for number in discard {
+                tx.execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(engine: &Engine) -> Self {
         Self { path: engine.db().path().filter(|s| !s.is_empty()).map(String::from), key: engine.cookie_key() }
     }
@@ -41,6 +73,12 @@ fn context(local: &str) -> Vec<u8> {
     json!(["listener", local]).to_string().into_bytes()
 }
 
+fn read(key: &Secret, local: &str, data: &[u8]) -> Result<Entry, Error> {
+    let invalid = || Error::Broken("unreadable cookie event");
+    let text = open(key, &context(local), data).map_err(|_| invalid())?;
+    serde_json::from_slice(&text).map_err(|_| invalid())
+}
+
 impl Writer {
     pub fn append(&self, site: String, event: Event, at: i64) -> Result<i64, Error> {
         let text = serde_json::to_vec(&Entry { site, event, at }).map_err(|_| Error::Broken("cookie event"))?;
@@ -57,6 +95,14 @@ impl Jar<'_> {
     /// Consume exactly the prefix covered by the browser's barrier. Entries
     /// arriving during a read or a write belong to the next barrier.
     pub fn replay(&mut self, local: &str, through: i64, blocked: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
+        let known: Option<String> = self.engine.db().query_row("SELECT profile FROM cookie_profiles WHERE local = ?", [local], |r| r.get(0)).optional()?;
+        match known {
+            Some(profile) if profile != self.profile => return Err(Error::Broken("cookie profile changed")),
+            None => {
+                self.engine.db().execute("INSERT INTO cookie_profiles VALUES (?, ?)", [local, self.profile])?;
+            }
+            _ => {}
+        }
         let mut touched = BTreeSet::new();
         let key = self.engine.cookie_key();
         loop {
@@ -65,9 +111,7 @@ impl Jar<'_> {
                 params![local, through], |r| Ok((r.get(0)?, r.get(1)?)),
             ).optional()?;
             let Some((number, data)) = row else { return Ok(touched) };
-            let invalid = || Error::Broken("unreadable cookie event");
-            let text = open(&key, &context(local), &data).map_err(|_| invalid())?;
-            let Entry { site, event, at } = serde_json::from_slice(&text).map_err(|_| invalid())?;
+            let Entry { site, event, at } = read(&key, local, &data)?;
             if !blocked.contains(&site) && self.is_shared(&site) {
                 let mut jar = Jar::new(self.engine, self.profile);
                 jar.event = Some(number);

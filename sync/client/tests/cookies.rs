@@ -915,3 +915,34 @@ fn a_blocked_site_does_not_start_switching() {
     assert!(!switching);
     assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap()[0].clear);
 }
+
+#[test]
+fn stopping_or_excluding_drops_pending_listener_events_before_sharing_again() {
+    use tangent_sync::cookies::Journal;
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: vec![] };
+    let mut e = Engine::open(Connection::open(dir.join("db")).unwrap(), session, choice()).unwrap();
+    let journal = Journal::new(&e);
+    let writer = journal.writer("local").unwrap();
+    let empty = BTreeSet::new();
+    Jar::new(&mut e, "p").replay("local", 0, &empty).unwrap();
+    for scope in ["p", "*", "off"] {
+        let mut next = choice();
+        if scope == "off" {
+            next.kinds.clear();
+        } else {
+            next.without_sites.insert(scope.into(), [SITE.to_owned()].into());
+        }
+        writer.append(SITE.into(), Event::Used, 10).unwrap();
+        writer.append("elsewhere.test".into(), Event::Used, 10).unwrap();
+        e.choose(next).unwrap();
+        e.choose(choice()).unwrap();
+        let touched = Jar::new(&mut e, "p").replay("local", writer.through().unwrap(), &empty).unwrap();
+        assert!(!touched.contains(SITE), "{scope}");
+        assert_eq!(touched.contains("elsewhere.test"), scope != "off");
+    }
+    drop(writer);
+    drop(e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
