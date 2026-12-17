@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use tangent_sync::record::visit_deleted;
 use tangent_sync::tree::{Place, Shown, arrange, between};
+use tangent_sync::wire::Bytes;
 use tangent_sync::{Contents, Engine, Error, Key, new_id, shown as seen};
 
 use crate::items::{self, Found, Item, Own};
@@ -156,6 +157,12 @@ const ANNOUNCED: &[u8] = &[3];
 /// This version of the browser can't use what the account has. What the browser has itself follows.
 const PASSED: u8 = 4;
 
+/// What Chromium calls this device. It drops what it knows about syncing a store when that changes, so it belongs to this database and not to a
+/// sign-in.
+pub fn cache_guid(engine: &Engine) -> String {
+    Bytes(engine.digest(&["chromium-cache-guid"])).text()
+}
+
 impl Bridge {
     /// `version` is the browser's. After an update it's given what the one before had no use for.
     pub fn open(engine: &mut Engine, device: &str, version: &str) -> Result<Bridge, Error> {
@@ -254,7 +261,7 @@ impl Bridge {
                     for (hash, found) in found {
                         let Found::Item(item) = found else { continue };
                         let Some(parent) = self.parent(engine, of, &item.parent)?.filter(|_| !waits.contains(&item.id)) else { continue };
-                        let digest = types::marks(&items::shown(&item.value, &item.parent, &item.position));
+                        let digest = types::marks(engine, &items::shown(&item.value, &item.parent, &item.position));
                         let mut value = item.value;
                         (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(position::to_order(&item.position)), json!(shared));
                         own.push((Key::new("item", "", &self.item_name(engine, &item.id)?), without_nulls(value), now));
@@ -264,7 +271,7 @@ impl Bridge {
                     for (hash, (m, version)) in entities {
                         let Some(name) = types::name(*t, m, &self.device) else { continue };
                         let value = without_nulls(types::read(*t, m));
-                        let digest = types::marks(&types::core(*t, &value));
+                        let digest = types::marks(engine, &types::core(*t, &value));
                         let time = value["used"].as_i64().unwrap_or(now);
                         let key = t.key(&shared, &name);
                         let value = t.unwrap(value, &key);
@@ -549,7 +556,8 @@ impl Bridge {
             return self.show(engine, profile, part, &entity.hash, &known.name, Some(GONE), number, &known.called, None);
         }
         // Only history that was uploaded later can be from another device.
-        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !d.is_empty() && *d != self.before()).unwrap_or(&self.device);
+        let here = ["".into(), self.before(), cache_guid(engine)];
+        let device = entity.contents.text(2).filter(|d| t == Type::Visits && !here.iter().any(|h| h == d)).unwrap_or(&self.device);
         let Some(called) = types::name(t, &entity.contents, device) else { return Ok(()) };
         // Two devices can each have a visit at the same microsecond, which is all that Chromium tells them apart by.
         if let Some(row) = known.as_ref().filter(|_| t == Type::Visits)
@@ -568,7 +576,7 @@ impl Bridge {
         }
         let key = t.key(shared, &name);
         let old = engine.get(&key)?;
-        let mut edit = types::changed(&before, &types::core(t, &value), &value);
+        let mut edit = types::changed(engine, &before, &types::core(t, &value), &value);
         if t == Type::Forms && entity.version != 0 && let Some(old) = old.as_ref().filter(|c| !c.deleted) && !only_news(engine, old, &value, &mut edit, now)? {
             replaces = Some(old.time); // the last use is no later than the account's, so it can't say when this was
         }
@@ -591,7 +599,7 @@ impl Bridge {
         if shown != types::core(t, &stored) {
             engine.arrive_again_one(&key)?; // others changed something else in it
         }
-        let marks = types::marks(&shown);
+        let marks = types::marks(engine, &shown);
         if entity.version != 0 && t != Type::Visits {
             remember(engine.db(), profile, part, &entity.hash, number, &marks, time)?;
         }
@@ -607,7 +615,7 @@ impl Bridge {
         let Some((value, record)) = live(&known.name)? else { return Ok(None) };
         for twin in self.all(engine, profile, part, false)?.into_iter().filter(|k| k.name < known.name) {
             let Some((other, lower)) = live(&twin.name)? else { continue };
-            let digest = types::marks(&types::core(Type::Addresses, &other));
+            let digest = types::marks(engine, &types::core(Type::Addresses, &other));
             if seen(part, &other) != seen(part, &value) || twin.digest.as_ref() != Some(&digest) {
                 continue;
             }
@@ -740,7 +748,7 @@ impl Bridge {
                 // It was lost in a crash. Chromium only takes visits from other devices.
                 value["device"] = json!(self.before());
             }
-            let digest = types::marks(&types::core(t, &value));
+            let digest = types::marks(engine, &types::core(t, &value));
             if known.as_ref().is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
                 continue;
             }
@@ -942,7 +950,7 @@ impl Bridge {
             (value["parent"], value["order"], value["profile"]) = (json!(parent), json!(order), json!(shared));
             let (before, replaces) = base(engine.db(), profile, part, &entity, known.as_ref())?;
             let mut time = replaces.unwrap_or(0);
-            let mut edit = types::changed(&before, &here, &value);
+            let mut edit = types::changed(engine, &before, &here, &value);
             // For an item in a space or folder the profile only says where it belongs if that folder is gone.
             if edit.get("parent").is_some() && !parent.contains(':') {
                 edit["profile"] = json!(shared);
@@ -958,7 +966,7 @@ impl Bridge {
                 time = saved;
             }
             let stored = engine.get(&key)?.and_then(|c| c.value).unwrap_or(json!({}));
-            let marks = types::marks(&items::shown(&over(&stored, &value), &item.parent, &item.position));
+            let marks = types::marks(engine, &items::shown(&over(&stored, &value), &item.parent, &item.position));
             if entity.version != 0 {
                 remember(engine.db(), profile, part, &hash, number, &marks, time)?;
             }
@@ -1053,7 +1061,7 @@ impl Bridge {
                 open.push((Place::Folder(name.clone()), id.to_string()));
                 let order = value["order"].as_str().unwrap_or("");
                 let position = position::from_order(order, name);
-                let digest = types::marks(&items::shown(value, &parent, &position));
+                let digest = types::marks(engine, &items::shown(value, &parent, &position));
                 if row.is_some_and(|k| k.digest.as_deref() == Some(&digest)) {
                     continue;
                 }

@@ -7,7 +7,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use tangent_sync::Key;
+use tangent_sync::{Engine, Key};
 use url::Url;
 
 use crate::own;
@@ -430,27 +430,28 @@ pub fn id_from(parts: &[&str]) -> String {
 const NAME: usize = 4;
 const MARK: usize = 12;
 
-/// A few bytes for each field of [`core`] and what it says. They're enough to see later which fields have changed.
-pub fn marks(core: &Value) -> Vec<u8> {
+/// A few bytes for each field of [`core`] and what it says. They're enough to see later which fields have changed. They're on disk, so without this
+/// device's key nobody can try out with them what a password was.
+pub fn marks(engine: &Engine, core: &Value) -> Vec<u8> {
     let Value::Object(fields) = core else { return Vec::new() };
-    let mut marks: Vec<[u8; MARK]> = fields.iter().map(|(name, value)| mark(name, value)).collect();
+    let mut marks: Vec<[u8; MARK]> = fields.iter().map(|(name, value)| mark(engine, name, value)).collect();
     marks.sort();
     marks.concat()
 }
 
-fn mark(name: &str, value: &Value) -> [u8; MARK] {
+fn mark(engine: &Engine, name: &str, value: &Value) -> [u8; MARK] {
     let mut mark = [0; MARK];
     mark[..NAME].copy_from_slice(&digest(&json!(name))[..NAME]);
-    mark[NAME..].copy_from_slice(&digest(value)[..MARK - NAME]);
+    mark[NAME..].copy_from_slice(&engine.digest(&["mark", &STANDARD_NO_PAD.encode(digest(value))])[..MARK - NAME]);
     mark
 }
 
 /// The fields of `new` that say something else in its `core` than in the marks from before. The others may be outdated here.
-pub fn changed(before: &[u8], core: &Value, new: &Value) -> Value {
+pub fn changed(engine: &Engine, before: &[u8], core: &Value, new: &Value) -> Value {
     let before = before.as_chunks::<MARK>().0;
     let differs = |name: &str| match core.get(name) {
-        Some(value) => !before.contains(&mark(name, value)),
-        None => before.iter().any(|b| b[..NAME] == mark(name, &Value::Null)[..NAME]),
+        Some(value) => !before.contains(&mark(engine, name, value)),
+        None => before.iter().any(|b| b[..NAME] == digest(&json!(name))[..NAME]),
     };
     let names = new.as_object().into_iter().flat_map(|f| f.keys().map(String::as_str)).filter(|n| *n != REST).chain([REST]);
     names.filter(|n| differs(n)).map(|n| (n.to_string(), new[n].clone())).collect::<Map<_, _>>().into()

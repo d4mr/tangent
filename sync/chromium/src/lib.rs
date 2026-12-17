@@ -9,6 +9,6 @@ mod proto;
 pub mod settings;
 pub mod types;
 
-pub use bridge::{Bridge, Committed, Entity, Given, Updates};
+pub use bridge::{Bridge, Committed, Entity, Given, Updates, cache_guid};
 pub use proto::{Field, Message};
 pub use types::Type;

@@ -1,7 +1,7 @@
 //! One recorder and an account that can change independently of it.
 use super::*;
 use memory::START;
-use tangent_sync_chromium::{Committed, types};
+use tangent_sync_chromium::{Committed, cache_guid, types};
 
 const PROFILE: &str = "10000000-0000-4000-8000-000000000001";
 const ADDRESS: &str = "20000000-0000-4000-8000-000000000002";
@@ -1155,6 +1155,20 @@ fn earlier_history_changes_no_record_of_another_device() {
     assert_eq!(given.iter().map(|e| field(&e.contents.messages(3)[0], 3)).collect::<Vec<_>>(), ["The last title"]);
 }
 
+/// In a record, a visit here names the device of the account. Chromium has another name for it, which stays the same when that one changes.
+#[test]
+fn a_visit_here_is_from_this_device() {
+    let (mut store, account) = visits();
+    let own = visit(&cache_guid(&store.engine), 7, "https://a.example/");
+    for m in [&own, &visit("test", 7, "https://a.example/")] {
+        let entity = Entity { hash: visit_hash(m), version: -1, time: START, contents: m.clone(), ..Entity::default() };
+        store.bridge.commit(&mut store.engine, PROFILE, Type::Visits, vec![entity], START).unwrap();
+    }
+    store.bridge.add_visits(&mut store.engine, PROFILE, vec![own], START).unwrap();
+    assert_eq!(account(&store).iter().map(|v| v["device"].clone()).collect::<Vec<_>>(), ["test"]);
+    assert!(store.bridge.updates(&mut store.engine, PROFILE, Type::Visits).unwrap().entities.is_empty());
+}
+
 /// A visit that was read just before its page was deleted isn't sent any more.
 #[test]
 fn a_deleted_visit_is_not_sent_afterwards() {
@@ -1178,6 +1192,21 @@ fn a_deleted_visit_is_not_sent_afterwards() {
         let stays: Vec<&str> = ["https://a.example/", "https://b.example/"].into_iter().filter(|u| !gone.contains(u)).collect();
         assert_eq!(left, stays, "after {what}");
     }
+}
+
+/// The contents of a record are sealed on disk. What the bridge remembers of them must not let anyone try out passwords either.
+#[test]
+fn nobody_can_try_passwords_on_the_file() {
+    let marks = || {
+        let mut s = Store::new(Type::Passwords);
+        s.edit(START + 1, Some(&json!({"password":"hunter2"})));
+        s.commit(START + 2);
+        let mut rows = s.engine.db().prepare("SELECT digest FROM app_shown WHERE part = 'password' UNION ALL SELECT digest FROM app_bases WHERE part = 'password'").unwrap();
+        let all: Vec<Vec<u8>> = rows.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(all.len() > 1 && all.iter().all(|m| *m == all[0] && m.len() >= 12));
+        all[0].clone()
+    };
+    assert_ne!(marks(), marks());
 }
 
 /// Every one of these is one value, even if it has fields itself (8.4).

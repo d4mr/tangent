@@ -271,10 +271,7 @@ impl Browser {
                         .apply(&mut choice);
                 }
                 let mut engine = Engine::open(db, session, choice)?;
-                // Chromium discards a store's sync metadata when its cache GUID
-                // changes. A new sign-in can replace the device on the same DB.
-                let cache_guid =
-                    tangent_sync::wire::Bytes(engine.digest(&["chromium-cache-guid"])).text();
+                let cache_guid = tangent_sync_chromium::cache_guid(&engine);
                 let catalog = Arc::new(Mutex::new(Catalog::open(&mut engine, VERSION.trim())?));
                 let live = if input["paused"] == true {
                     Live::paused(engine, network.clone(), Pace::default())

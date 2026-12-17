@@ -227,6 +227,8 @@ RECORDED = [
     ("a setting goes into the file of protected ones too", "chromium/src/types.rs", "Type::ProtectedPreferences => own::is_protected(key),", "Type::ProtectedPreferences => true,"),
     ("a protected setting goes into both files", "chromium/src/types.rs", "Type::Preferences => !own::is_protected(key),", "Type::Preferences => true,"),
     ("what the version before couldn't use never arrives", BRIDGE, "engine.arrive_again(kind, &profile.name)?;", "let _ = (kind, &profile);"),
+    ("anyone with the file can try out passwords", "chromium/src/types.rs", '&engine.digest(&["mark", &STANDARD_NO_PAD.encode(digest(value))])', "&(engine, digest(value)).1"),
+    ("a visit here is from the device that Chromium calls it", BRIDGE, "self.before(), cache_guid(engine)];", "self.before()];"),
 ]
 
 GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "browsers": BROWSERS}
