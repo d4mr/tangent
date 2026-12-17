@@ -1,0 +1,968 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/sync/bookmark_folders.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
+#include "base/logging.h"
+#include "base/memory/raw_ref.h"
+#include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/task/current_thread.h"
+#include "base/task/task_observer.h"
+#include "base/test/bind.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_run_loop_timeout.h"
+#include "base/test/task_environment.h"
+#include "components/bookmarks/browser/base_bookmark_model_observer.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/bookmarks/test/bookmark_test_helpers.h"
+#include "components/bookmarks/test/test_bookmark_client.h"
+#include "components/favicon/core/test/mock_favicon_service.h"
+#include "components/sync/model/forwarding_data_type_controller_delegate.h"
+#include "components/sync/protocol/bookmark_model_metadata.pb.h"
+#include "components/sync_bookmarks/bookmark_sync_service.h"
+#include "tangent/browser/sync/sync_test_support.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/gfx/image/image_unittest_util.h"
+
+namespace tangent::sync_test {
+namespace {
+
+using Node = bookmarks::BookmarkNode;
+using Model = bookmarks::BookmarkModel;
+using Service = sync_bookmarks::BookmarkSyncService;
+using Wipe = syncer::WipeModelUponSyncDisabledBehavior;
+using Result = SyncConnection::Result;
+constexpr auto kEdit = bookmarks::metrics::BookmarkEditSource::kOther;
+constexpr char kSpace[] = "20000000-0000-4000-8000-000000000001";
+constexpr char kPeerSpace[] = "20000000-0000-4000-8000-000000000002";
+constexpr char kPage[] = "https://reading.example/";
+
+extern "C" void sync_test_space(const Account*, const char*, bool);
+extern "C" bool sync_test_entry(const Account*,
+                                const char*,
+                                const char*,
+                                const char*);
+
+// The same two views and wipe policies as ChromeBookmarkClient. Only the
+// local-or-syncable tree belongs to Tangent. Never attach its connection to
+// Google's account store, which clears its nodes on CLEAR_METADATA.
+class Client final : public bookmarks::TestBookmarkClient {
+ public:
+  void Init(Model* model) override {
+    bookmarks::TestBookmarkClient::Init(model);
+    owner = model;
+  }
+
+  std::string EncodeLocalOrSyncableBookmarkSyncMetadata() override {
+    return local.EncodeBookmarkSyncMetadata();
+  }
+
+  std::string EncodeAccountBookmarkSyncMetadata() override {
+    return account.EncodeBookmarkSyncMetadata();
+  }
+
+  void DecodeLocalOrSyncableBookmarkSyncMetadata(
+      const std::string& data,
+      const base::RepeatingClosure& save) override {
+    local.DecodeBookmarkSyncMetadata(
+        data, save,
+        std::make_unique<
+            sync_bookmarks::BookmarkModelViewUsingLocalOrSyncableNodes>(
+            owner.get()));
+  }
+
+  DecodeAccountBookmarkSyncMetadataResult DecodeAccountBookmarkSyncMetadata(
+      const std::string& data,
+      const base::RepeatingClosure& save) override {
+    account.DecodeBookmarkSyncMetadata(
+        data, save,
+        std::make_unique<sync_bookmarks::BookmarkModelViewUsingAccountNodes>(
+            owner.get()));
+    return account.IsTrackingMetadata()
+               ? DecodeAccountBookmarkSyncMetadataResult::kSuccess
+               : DecodeAccountBookmarkSyncMetadataResult::
+                     kMustRemoveAccountPermanentFolders;
+  }
+
+  raw_ptr<Model> owner = nullptr;
+  Service local{Wipe::kNever};
+  Service account{Wipe::kAlways};
+};
+
+const Node* Tagged(const Node* parent,
+                   const std::string& key,
+                   const std::string& value) {
+  if (parent) {
+    for (const auto& child : parent->children()) {
+      std::string text;
+      if (child->GetMetaInfo(key, &text) && text == value) {
+        return child.get();
+      }
+    }
+  }
+  return nullptr;
+}
+
+class Store {
+ public:
+  Store(base::FilePath directory,
+        Account* account,
+        std::string profile,
+        std::string space)
+      : path(std::move(directory)),
+        engine(account),
+        profile_id(std::move(profile)),
+        space_id(std::move(space)) {
+    Open();
+  }
+
+  void Open() {
+    ASSERT_TRUE(base::CreateDirectory(path));
+    model = std::make_unique<Model>(std::make_unique<Client>());
+    model->Load(path);
+    bookmarks::test::WaitForBookmarkModelToLoad(model.get());
+  }
+
+  Client& client() { return *static_cast<Client*>(model->client()); }
+  const Node* bar() const { return model->bookmark_bar_node(); }
+  const Node* other() const { return model->other_node(); }
+  const Node* root() const { return Tagged(other(), "tangent.root", "1"); }
+  const Node* favorites() const {
+    return Tagged(root(), "tangent.favorites", "1");
+  }
+  const Node* space() const {
+    return Tagged(root(), "tangent.space_uuid", space_id);
+  }
+  const Node* Find(const base::Uuid& id) const {
+    return model->GetNodeByUuid(
+        id, Model::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  }
+
+  const Node* Ensure(bool favorite) {
+    if (auto* existing = favorite ? favorites() : space()) {
+      return existing;
+    }
+    if (!root()) {
+      Node::MetaInfoMap tag{{"tangent.root", "1"}};
+      model->AddFolder(other(), 0, u"Tangent", &tag);
+    }
+    Node::MetaInfoMap tag;
+    tag[favorite ? "tangent.favorites" : "tangent.space_uuid"] =
+        favorite ? "1" : space_id;
+    return model->AddFolder(root(), 0, favorite ? u"Favorites" : u"Reading",
+                            &tag);
+  }
+
+  sync_pb::BookmarkModelMetadata Metadata() {
+    sync_pb::BookmarkModelMetadata data;
+    EXPECT_TRUE(
+        data.ParseFromString(client().local.EncodeBookmarkSyncMetadata()));
+    return data;
+  }
+
+  sync_pb::EntityMetadata Row(const Node* node) {
+    auto data = Metadata();
+    for (const auto& row : data.bookmarks_metadata()) {
+      if (row.id() == node->id()) {
+        return row.metadata();
+      }
+    }
+    ADD_FAILURE() << "No tracker row for " << node->uuid();
+    return {};
+  }
+
+  void Start(std::optional<Cut> cut = std::nullopt) {
+    delivered = 0;
+    failed = false;
+    auto delegate = client().local.GetBookmarkSyncControllerDelegate(&icons);
+    auto controller = std::make_unique<syncer::DataTypeController>(
+        syncer::BOOKMARKS,
+        std::make_unique<syncer::ForwardingDataTypeControllerDelegate>(
+            delegate.get()),
+        nullptr);
+    auto channel = std::make_unique<Observed>(SyncChannel::Create(
+        *sync_test_port(engine), profile_id, syncer::BOOKMARKS));
+    observed = channel.get();
+    if (cut) {
+      PauseAt(*observed, *cut);
+      observed->reached = base::DoNothing();
+    }
+    SyncConnection::BookmarkFolders folders{
+        base::BindLambdaForTesting(
+            [this] { return ReadBookmarkFolders(*other()); }),
+        base::BindLambdaForTesting(
+            [this](bool favorite, const SyncChannel::Batch& ids) {
+              if (favorite && allow_favorites) {
+                Ensure(true);
+              }
+              for (const auto& id : ids) {
+                EXPECT_EQ(id, space_id);
+                if (id == space_id) {
+                  Ensure(false);
+                }
+              }
+            })};
+    connection = std::make_unique<SyncConnection>(
+        std::move(controller), std::move(channel), "bookmark-test",
+        base::BindLambdaForTesting([this](Result result, std::string error) {
+          if (result == Result::kDelivered) {
+            ++delivered;
+          } else if (result == Result::kRetry) {
+            ++retries;
+            if (retry) {
+              std::move(retry).Run();
+            } else {
+              ADD_FAILURE() << error;
+            }
+          } else {
+            failure = std::move(error);
+            failed = true;
+          }
+        }),
+        SyncConnection::List(), std::move(folders));
+    connection->Start();
+  }
+
+  void Wait(int previous = 0) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return failed || (delivered > previous && connection->IsSettled());
+    }));
+    ASSERT_FALSE(failed) << failure;
+  }
+
+  void Paused() {
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return failed || !!observed->paused; }));
+    ASSERT_FALSE(failed) << failure;
+  }
+
+  void Stop() {
+    observed = nullptr;
+    connection.reset();
+  }
+
+  const base::FilePath path;
+  const raw_ptr<Account> engine;
+  const std::string profile_id;
+  const std::string space_id;
+  testing::NiceMock<favicon::MockFaviconService> icons;
+  std::unique_ptr<Model> model;
+  int delivered = 0;
+  int retries = 0;
+  bool failed = false;
+  bool allow_favorites = true;
+  std::string failure;
+  base::OnceClosure retry;
+  std::unique_ptr<SyncConnection> connection;
+  raw_ptr<Observed> observed = nullptr;
+};
+
+class Bookmarks : public testing::Test {
+ protected:
+  void SetUp() override {
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+        base::PathService::CheckedGet(base::DIR_EXE)
+            .AppendASCII("components_tests_resources.pak"));
+    ASSERT_TRUE(dir.CreateUniqueTempDir());
+    account.reset(sync_test_new(File("engine").value().c_str()));
+    sync_test_space(account.get(), kSpace, false);
+    first =
+        std::make_unique<Store>(File("one"), account.get(), kProfile, kSpace);
+  }
+
+  void TearDown() override {
+    second.reset();
+    first.reset();
+    tasks.RunUntilIdle();
+    peer.reset();
+    account.reset();
+    ui::ResourceBundle::CleanupSharedInstance();
+  }
+
+  base::FilePath File(const char* name) const {
+    return dir.GetPath().AppendASCII(name);
+  }
+
+  void Reopen(bool empty_engine = false, bool empty_model = false) {
+    first->Stop();
+    first->model.reset();
+    tasks.RunUntilIdle();
+    sync_test_restart(account.get(), empty_engine);
+    if (empty_engine) {
+      sync_test_space(account.get(), kSpace, false);
+    }
+    if (empty_model) {
+      ASSERT_TRUE(base::DeletePathRecursively(first->path));
+    }
+    first->Open();
+  }
+
+  void Peer() {
+    sync_test_flush(account.get());
+    peer.reset(sync_test_peer(account.get(), File("peer").value().c_str()));
+    sync_test_space(peer.get(), kPeerSpace, false);
+    second =
+        std::make_unique<Store>(File("two"), peer.get(), kProfile, kPeerSpace);
+  }
+
+  void Exchange(Store& from, Store& to) {
+    sync_test_flush(from.engine);
+    sync_test_flush(to.engine);
+    int before = to.delivered;
+    to.observed->Signal();
+    to.Wait(before);
+  }
+
+  base::test::TaskEnvironment tasks;
+  base::test::ScopedRunLoopTimeout timeout{FROM_HERE, base::Seconds(30)};
+  base::ScopedTempDir dir;
+  AccountPtr account{nullptr, sync_test_drop};
+  AccountPtr peer{nullptr, sync_test_drop};
+  std::unique_ptr<Store> first;
+  std::unique_ptr<Store> second;
+};
+
+TEST_F(Bookmarks, LocalTreeOnly) {
+  auto& s = *first;
+  ASSERT_TRUE(s.client().account.bookmark_model_view());
+  s.model->CreateAccountPermanentFolders();
+  auto* private_bar = s.model->account_bookmark_bar_node();
+  s.model->AddFolder(private_bar, 0, u"account only");
+  auto* folder = s.model->AddFolder(s.bar(), 0, u"read");
+  s.Start();
+  s.Wait();
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+  EXPECT_EQ(private_bar->children().size(), 1u);
+  EXPECT_FALSE(s.client().account.IsTrackingMetadata());
+  EXPECT_EQ(s.Row(folder).sequence_number(),
+            s.Row(folder).acked_sequence_number());
+  Peer();
+  second->Start();
+  second->Wait();
+  ASSERT_EQ(second->bar()->children().size(), 1u);
+  EXPECT_EQ(second->bar()->children()[0]->GetTitle(), u"read");
+  EXPECT_TRUE(second->observed->commits.empty());
+}
+
+class BookmarkCut : public Bookmarks,
+                    public testing::WithParamInterface<Cut> {};
+
+TEST_P(BookmarkCut, Join) {
+  auto& s = *first;
+  const auto id = s.model->AddFolder(s.bar(), 0, u"first")->uuid();
+  s.Start(GetParam());
+  if (GetParam() == Cut::kAfterGive) {
+    s.Wait();
+  } else {
+    s.Paused();
+  }
+  Reopen();
+  ASSERT_TRUE(s.Find(id));
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.bar()->children().size(), 1u);
+  EXPECT_EQ(s.bar()->children().front()->uuid(), id);
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+  EXPECT_EQ(s.Row(s.Find(id)).sequence_number(),
+            s.Row(s.Find(id)).acked_sequence_number());
+  Reopen();
+  s.Start();
+  s.Wait();
+  EXPECT_TRUE(s.observed->commits.empty());
+}
+
+TEST_P(BookmarkCut, RenameAndDelete) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  const auto id = s.model->AddFolder(s.bar(), 0, u"old")->uuid();
+  auto* gone = s.model->AddFolder(s.bar(), 1, u"gone");
+  s.Wait(s.delivered);
+  s.Stop();
+  s.model->SetTitle(s.Find(id), u"new", kEdit);
+  s.model->Remove(gone, kEdit, FROM_HERE);
+  s.Start(GetParam());
+  if (GetParam() == Cut::kAfterGive) {
+    s.Wait();
+  } else {
+    s.Paused();
+  }
+  Reopen();
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.bar()->children().size(), 1u);
+  ASSERT_TRUE(s.Find(id));
+  EXPECT_EQ(s.Find(id)->GetTitle(), u"new");
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+  EXPECT_TRUE(sync_test_entry(account.get(), "item",
+                              id.AsLowercaseString().c_str(),
+                              R"({"title":"new","parent":"bar"})"));
+}
+
+INSTANTIATE_TEST_SUITE_P(Recovery,
+                         BookmarkCut,
+                         testing::Values(Cut::kBeforeCommit,
+                                         Cut::kBeforeConfirmation,
+                                         Cut::kAfterConfirmation,
+                                         Cut::kBeforeGive,
+                                         Cut::kAfterGive));
+
+TEST_F(Bookmarks, DeleteAfterLostCreationResponse) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  PauseAt(*s.observed, Cut::kBeforeConfirmation);
+  s.observed->reached = base::DoNothing();
+  auto id = s.model->AddFolder(s.bar(), 0, u"lost")->uuid();
+  s.Paused();
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+  Reopen();
+  ASSERT_TRUE(s.Find(id));
+  s.model->Remove(s.Find(id), kEdit, FROM_HERE);
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_TRUE(s.observed->commits.front().deleted());
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 0u);
+  EXPECT_TRUE(s.bar()->children().empty());
+}
+
+TEST_F(Bookmarks, EmptyFilesRejoin) {
+  auto& s = *first;
+  s.model->AddFolder(s.bar(), 0, u"keep");
+  s.Start();
+  s.Wait();
+  sync_test_flush(account.get());
+  Reopen(false, true);
+  ASSERT_TRUE(s.bar()->children().empty());
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.bar()->children().size(), 1u);
+  EXPECT_EQ(s.bar()->children().front()->GetTitle(), u"keep");
+  EXPECT_TRUE(s.observed->commits.empty());
+  Reopen(true);
+  s.Start();
+  s.Wait();
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().version(), -1);
+  EXPECT_EQ(s.bar()->children().size(), 1u);
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+}
+
+TEST_F(Bookmarks, RetryPreservesBaseAndSequence) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* node = s.model->AddFolder(s.bar(), 0, u"old");
+  s.Wait(s.delivered);
+  const auto before = s.Row(node);
+  const int updates = s.observed->updates;
+  sync_test_fault(account.get(), true);
+  s.retry = base::BindLambdaForTesting([&] {
+    EXPECT_EQ(s.observed->updates, updates);
+    EXPECT_EQ(s.Row(node).acked_sequence_number(),
+              before.acked_sequence_number());
+    sync_test_fault(account.get(), false);
+  });
+  s.model->SetTitle(node, u"new", kEdit);
+  s.Wait(s.delivered);
+  EXPECT_EQ(s.retries, 1);
+  ASSERT_EQ(s.observed->commits.size(), 3u);
+  EXPECT_EQ(s.observed->commits[1].SerializeAsString(),
+            s.observed->commits[2].SerializeAsString());
+  EXPECT_EQ(s.observed->commits[2].version(), before.server_version());
+  EXPECT_EQ(s.Row(node).acked_sequence_number(), before.sequence_number() + 1);
+  EXPECT_GT(s.observed->signals, 0);
+}
+
+TEST_F(Bookmarks, AnswerAfterStopIsNotAConfirmation) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  PauseAt(*s.observed, Cut::kBeforeConfirmation);
+  s.observed->reached = base::DoNothing();
+  auto id = s.model->AddFolder(s.bar(), 0, u"pending")->uuid();
+  s.Paused();
+  const auto before = s.Row(s.Find(id));
+  tangent_sync_stop(sync_test_port(account.get()));
+  auto reply = std::move(s.observed->paused);
+  s.observed = nullptr;
+  std::move(reply).Run();
+  Reopen();
+  ASSERT_TRUE(s.Find(id));
+  EXPECT_EQ(s.Row(s.Find(id)).acked_sequence_number(),
+            before.acked_sequence_number());
+  EXPECT_GT(before.sequence_number(), before.acked_sequence_number());
+}
+
+TEST_F(Bookmarks, LimitErrorIsIsolatedToOneProfile) {
+  auto& s = *first;
+  s.client().local.SetLocalBookmarksLimitForTesting(1);
+  s.model->AddFolder(s.bar(), 0, u"a");
+  s.model->AddFolder(s.bar(), 1, u"b");
+  second =
+      std::make_unique<Store>(File("work"), account.get(), kSecond, kSpace);
+  second->model->AddFolder(second->bar(), 0, u"work");
+  s.Start();
+  second->Start();
+  ASSERT_TRUE(base::test::RunUntil([&] { return s.failed; }));
+  EXPECT_FALSE(s.failure.empty());
+  EXPECT_EQ(s.bar()->children().size(), 2u);
+  second->Wait();
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+  EXPECT_EQ(second->bar()->children().size(), 1u);
+}
+
+TEST_F(Bookmarks, ColdRenameWaitsForIconAndRecoversAfterStop) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* link = s.model->AddURL(s.bar(), 0, u"before", GURL(kPage));
+  const auto id = link->uuid();
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(link->url()));
+  s.Wait(s.delivered);
+  const auto original_version = s.Row(link).server_version();
+  s.Stop();
+  s.model->SetTitle(link, u"unsent", kEdit);
+  Reopen();
+  s.Start();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return s.client().HasFaviconLoadTasks(); }));
+  tasks.RunUntilIdle();
+  EXPECT_EQ(s.observed->updates, 0);
+  EXPECT_TRUE(s.observed->commits.empty());
+  EXPECT_FALSE(s.connection->IsSettled());
+  Reopen();
+  ASSERT_TRUE(s.Find(id));
+  EXPECT_EQ(s.Find(id)->GetTitle(), u"unsent");
+  s.Start();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return s.client().HasFaviconLoadTasks(); }));
+  ASSERT_TRUE(s.client().SimulateFaviconLoaded(
+      GURL(kPage), GURL("https://reading.example/i"),
+      gfx::test::CreateImage(16, SK_ColorBLUE)));
+  s.Wait();
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().version(), original_version);
+  EXPECT_FALSE(
+      s.observed->commits.front().specifics().bookmark().favicon().empty());
+  EXPECT_TRUE(sync_test_entry(account.get(), "item",
+                              id.AsLowercaseString().c_str(),
+                              R"({"title":"unsent"})"));
+}
+
+enum class Race { kRename, kDelete, kNewChild, kMissingParent, kCycle };
+class BookmarkRace
+    : public Bookmarks,
+      public testing::WithParamInterface<std::tuple<Race, bool>> {};
+
+TEST_P(BookmarkRace, EditBetweenFetchAndGive) {
+  const auto [race, restart] = GetParam();
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  const auto a = s.model->AddFolder(s.bar(), 0, u"A")->uuid();
+  const auto b = s.model->AddFolder(s.bar(), 1, u"B")->uuid();
+  s.Wait(s.delivered);
+  const auto older = s.Row(s.Find(a)).server_version();
+  Peer();
+  auto& remote = *second;
+  remote.Start();
+  remote.Wait();
+  ASSERT_TRUE(remote.Find(a));
+  ASSERT_TRUE(remote.Find(b));
+  switch (race) {
+    case Race::kRename:
+    case Race::kDelete:
+      remote.model->SetTitle(remote.Find(a), u"elsewhere", kEdit);
+      break;
+    case Race::kNewChild:
+      remote.model->Remove(remote.Find(a), kEdit, FROM_HERE);
+      break;
+    case Race::kMissingParent:
+    case Race::kCycle:
+      remote.model->Move(remote.Find(a), remote.Find(b), 0);
+      break;
+  }
+  remote.Wait(remote.delivered);
+  base::Uuid child;
+  s.observed->incoming = base::BindLambdaForTesting([&] {
+    PauseAt(*s.observed, Cut::kBeforeCommit);
+    s.observed->reached = base::DoNothing();
+    switch (race) {
+      case Race::kRename:
+        s.model->SetTitle(s.Find(a), u"here", kEdit);
+        break;
+      case Race::kDelete:
+        s.model->Remove(s.Find(a), kEdit, FROM_HERE);
+        break;
+      case Race::kNewChild:
+        child = s.model->AddFolder(s.Find(a), 0, u"new")->uuid();
+        break;
+      case Race::kMissingParent:
+        s.model->Remove(s.Find(b), kEdit, FROM_HERE);
+        break;
+      case Race::kCycle:
+        s.model->Move(s.Find(b), s.Find(a), 0);
+        break;
+    }
+  });
+  sync_test_flush(peer.get());
+  sync_test_flush(account.get());
+  s.observed->Signal();
+  s.Paused();
+  if (restart) {
+    Reopen();
+  }
+  if (race != Race::kDelete) {
+    ASSERT_TRUE(s.Find(a));
+    EXPECT_EQ(s.Row(s.Find(a)).server_version(), older);
+    EXPECT_EQ(s.Find(a)->parent(), s.bar());
+  }
+  if (race == Race::kNewChild) {
+    ASSERT_TRUE(s.Find(child));
+    EXPECT_EQ(s.Find(child)->parent(), s.Find(a));
+  }
+  if (restart) {
+    s.Start();
+    s.Wait();
+  } else {
+    int before = s.delivered;
+    std::move(s.observed->paused).Run();
+    s.Wait(before);
+  }
+  ASSERT_FALSE(s.observed->commits.empty());
+  if (race == Race::kRename || race == Race::kDelete) {
+    EXPECT_EQ(s.observed->commits.back().version(), older);
+  }
+  Exchange(s, remote);
+  for (auto* device : {&s, &remote}) {
+    switch (race) {
+      case Race::kRename:
+        ASSERT_TRUE(device->Find(a));
+        EXPECT_EQ(device->Find(a)->GetTitle(), u"here");
+        break;
+      case Race::kDelete:
+        EXPECT_FALSE(device->Find(a));
+        ASSERT_TRUE(device->Find(b));
+        break;
+      case Race::kNewChild:
+        EXPECT_FALSE(device->Find(a));
+        ASSERT_TRUE(device->Find(child));
+        EXPECT_EQ(device->Find(child)->parent(), device->bar());
+        break;
+      case Race::kMissingParent:
+        EXPECT_FALSE(device->Find(b));
+        ASSERT_TRUE(device->Find(a));
+        EXPECT_EQ(device->Find(a)->parent(), device->bar());
+        break;
+      case Race::kCycle:
+        ASSERT_TRUE(device->Find(a));
+        ASSERT_TRUE(device->Find(b));
+        EXPECT_EQ(device->Find(std::max(a, b))->parent(), device->other());
+        EXPECT_EQ(device->Find(std::min(a, b))->parent(),
+                  device->Find(std::max(a, b)));
+        break;
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Replay,
+                         BookmarkRace,
+                         testing::Combine(testing::Values(Race::kRename,
+                                                          Race::kDelete,
+                                                          Race::kNewChild,
+                                                          Race::kMissingParent,
+                                                          Race::kCycle),
+                                          testing::Bool()));
+
+TEST_F(Bookmarks, MissingContainersDoNotBlockOtherUpdates) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto a = s.model->AddFolder(s.Ensure(true), 0, u"fav")->uuid();
+  auto b = s.model->AddFolder(s.Ensure(false), 0, u"saved")->uuid();
+  auto c = s.model->AddFolder(s.bar(), 0, u"ordinary")->uuid();
+  s.Wait(s.delivered);
+  Peer();
+  auto& other = *second;
+  other.allow_favorites = false;
+  other.Start();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return other.failed || (other.Find(b) && other.connection->IsSettled());
+  }));
+  ASSERT_FALSE(other.failed);
+  ASSERT_TRUE(other.space());
+  EXPECT_EQ(other.Find(b)->parent(), other.space());
+  ASSERT_TRUE(other.Find(c));
+  EXPECT_EQ(other.Find(c)->parent(), other.bar());
+  EXPECT_FALSE(other.Find(a));
+  EXPECT_FALSE(other.favorites());
+  other.allow_favorites = true;
+  other.Ensure(true);
+  other.Wait(other.delivered);
+  ASSERT_TRUE(other.Find(a));
+  EXPECT_EQ(other.Find(a)->parent(), other.favorites());
+  EXPECT_EQ(sync_test_count(peer.get(), "item"), 3u);
+  for (const Node* destination : {s.space(), s.bar(), s.favorites()}) {
+    s.model->Move(s.Find(a), destination, 0);
+    s.Wait(s.delivered);
+    Exchange(s, other);
+    ASSERT_TRUE(other.Find(a));
+    EXPECT_EQ(other.Find(a)->parent(), destination == s.space() ? other.space()
+                                       : destination == s.bar()
+                                           ? other.bar()
+                                           : other.favorites());
+  }
+}
+
+TEST_F(Bookmarks, SplitAndLiveBinding) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  Node::MetaInfoMap layout{{"tangent.split.layout", "side_by_side"},
+                           {"tangent.split.ratio", "0.33"}};
+  auto* split = s.model->AddFolder(s.Ensure(false), 0, u"pair", &layout);
+  auto split_id = split->uuid();
+  Node::MetaInfoMap binding{
+      {"tangent.tab_uuid", base::Uuid::GenerateRandomV4().AsLowercaseString()}};
+  auto* left = s.model->AddURL(split, 0, u"left", GURL(kPage), &binding);
+  auto* right =
+      s.model->AddURL(split, 1, u"right", GURL("https://other.example/"));
+  const auto left_id = left->uuid();
+  const auto right_id = right->uuid();
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(left->url()));
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(right->url()));
+  s.Wait(s.delivered);
+  Peer();
+  auto& r = *second;
+  r.Start();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return r.Find(right_id) && r.connection->IsSettled(); }));
+  auto* pair = r.Find(split_id);
+  ASSERT_TRUE(pair);
+  ASSERT_EQ(pair->children().size(), 2u);
+  EXPECT_EQ(pair->children()[0]->uuid(), left_id);
+  std::string value;
+  EXPECT_TRUE(pair->GetMetaInfo("tangent.split.ratio", &value));
+  EXPECT_EQ(value, "0.33");
+  EXPECT_FALSE(r.Find(left_id)->GetMetaInfo("tangent.tab_uuid", &value));
+  r.model->Move(r.Find(right_id), pair, 0);
+  r.model->SetNodeMetaInfo(pair, "tangent.split.layout", "stacked");
+  ASSERT_TRUE(r.client().SimulateEmptyFaviconLoaded(right->url()));
+  r.Wait(r.delivered);
+  Exchange(r, s);
+  ASSERT_EQ(split->children()[1]->uuid(), left_id);
+  EXPECT_TRUE(left->GetMetaInfo("tangent.tab_uuid", &value));
+  EXPECT_EQ(value, binding["tangent.tab_uuid"]);
+  EXPECT_TRUE(split->GetMetaInfo("tangent.split.layout", &value));
+  EXPECT_EQ(value, "stacked");
+  s.model->Move(left, s.space(), 0);
+  s.model->DeleteNodeMetaInfo(split, "tangent.split.layout");
+  s.Wait(s.delivered);
+  Exchange(s, r);
+  ASSERT_TRUE(r.Find(left_id));
+  EXPECT_EQ(r.Find(left_id)->parent(), r.space());
+  EXPECT_FALSE(pair->GetMetaInfo("tangent.split.layout", &value));
+  r.model->Move(r.Find(right_id), r.space(), 1);
+  r.model->Remove(pair, kEdit, FROM_HERE);
+  r.Wait(r.delivered);
+  Exchange(r, s);
+  EXPECT_FALSE(s.Find(split_id));
+  ASSERT_EQ(s.space()->children().size(), 2u);
+  EXPECT_EQ(s.space()->children()[0]->uuid(), left_id);
+  EXPECT_EQ(s.space()->children()[1]->uuid(), right_id);
+}
+
+TEST_F(Bookmarks, NumberOnlyUpdateSurvivesACompletedFileWrite) {
+  auto& s = *first;
+  s.Start(Cut::kBeforeGive);
+  s.Paused();
+  s.model->CommitPendingWriteForTest();
+  tasks.RunUntilIdle();
+  EXPECT_FALSE(s.model->LocalOrSyncableStorageHasPendingWriteForTest());
+  std::move(s.observed->paused).Run();
+  s.Wait();
+  auto token = s.Metadata().data_type_state().progress_marker().token();
+  ASSERT_FALSE(token.empty());
+  EXPECT_NE(token, "0");
+  Reopen();
+  EXPECT_EQ(s.Metadata().data_type_state().progress_marker().token(), token);
+}
+
+TEST_F(Bookmarks, LocallyBoundIncomingTabSurvivesRename) {
+  class BindOnAdd final : public bookmarks::BaseBookmarkModelObserver {
+   public:
+    explicit BindOnAdd(Model& owner) : model(owner) {
+      model->AddObserver(this);
+    }
+    ~BindOnAdd() override { model->RemoveObserver(this); }
+    void BookmarkModelChanged() override {}
+    void BookmarkNodeAdded(const Node* parent, size_t index, bool) override {
+      auto* node = parent->children()[index].get();
+      if (node->is_url()) {
+        model->SetNodeMetaInfo(node, "tangent.tab_uuid", id);
+      }
+    }
+    const raw_ref<Model> model;
+    const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  };
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* link = s.model->AddURL(s.Ensure(true), 0, u"first", GURL(kPage));
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(link->url()));
+  s.Wait(s.delivered);
+  Peer();
+  auto& r = *second;
+  BindOnAdd bind(*r.model);
+  r.Start();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return r.Find(link->uuid()) && r.connection->IsSettled(); }));
+  auto* local = r.Find(link->uuid());
+  std::string tab;
+  ASSERT_TRUE(local->GetMetaInfo("tangent.tab_uuid", &tab));
+  EXPECT_EQ(tab, bind.id);
+  s.model->SetTitle(link, u"second", kEdit);
+  s.Wait(s.delivered);
+  Exchange(s, r);
+  ASSERT_EQ(r.Find(link->uuid()), local);
+  EXPECT_EQ(local->GetTitle(), u"second");
+  EXPECT_TRUE(local->GetMetaInfo("tangent.tab_uuid", &tab));
+  EXPECT_EQ(tab, bind.id);
+  EXPECT_EQ(local->parent(), r.favorites());
+  EXPECT_EQ(r.Row(local).sequence_number(), 0);
+}
+
+TEST_F(Bookmarks, SpaceMovesWhilePeerRenamesSavedTab) {
+  auto& s = *first;
+  s.Start();
+  s.Wait();
+  auto* link = s.model->AddURL(s.Ensure(false), 0, u"before", GURL(kPage));
+  const auto id = link->uuid();
+  ASSERT_TRUE(s.client().SimulateEmptyFaviconLoaded(link->url()));
+  s.Wait(s.delivered);
+  Peer();
+  auto& r = *second;
+  r.Start();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return r.Find(id) && r.connection->IsSettled(); }));
+  sync_test_space(account.get(), kSpace, true);
+  r.model->SetTitle(r.Find(id), u"after", kEdit);
+  ASSERT_TRUE(r.client().SimulateEmptyFaviconLoaded(GURL(kPage)));
+  r.Wait(r.delivered);
+  Exchange(r, s);
+  Store work(File("work"), account.get(), kSecond, kSpace);
+  work.Start();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return work.Find(id) && work.connection->IsSettled(); }));
+  ASSERT_TRUE(work.space());
+  EXPECT_EQ(work.Find(id)->parent(), work.space());
+  EXPECT_EQ(work.Find(id)->GetTitle(), u"after");
+  EXPECT_FALSE(s.Find(id));
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+}
+
+GURL Address(int index) {
+  return GURL("https://reading.example/" + base::NumberToString(index));
+}
+
+void Populate(Store& store, int count) {
+  auto* folder = store.model->AddFolder(store.bar(), 0, u"saved");
+  for (int i = 0; i < count; ++i) {
+    store.model->AddURL(folder, i, base::NumberToString16(i), Address(i));
+  }
+}
+
+void LoadIcons(Store& store, int count) {
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return store.client().HasFaviconLoadTasks(); }));
+  for (int i = 0; i < count; ++i) {
+    ASSERT_TRUE(store.client().SimulateEmptyFaviconLoaded(Address(i))) << i;
+  }
+}
+
+TEST_F(Bookmarks, IndependentlyNamedCopiesJoinOnceInOrder) {
+  Populate(*first, 1000);
+  first->Start();
+  LoadIcons(*first, 1000);
+  first->Wait();
+  Peer();
+  Populate(*second, 1000);
+  second->Start();
+  LoadIcons(*second, 1000);
+  second->Wait();
+  Exchange(*second, *first);
+  for (auto* s : {first.get(), second.get()}) {
+    EXPECT_EQ(sync_test_count(s->engine, "item"), 1001u);
+    ASSERT_EQ(s->bar()->children().size(), 1u);
+    const auto& links = s->bar()->children().front()->children();
+    ASSERT_EQ(links.size(), 1000u);
+    for (int i = 0; i < 1000; ++i) {
+      ASSERT_EQ(links[i]->url(), Address(i));
+    }
+  }
+}
+
+class LongestTask final : public base::TaskObserver {
+ public:
+  LongestTask() { base::CurrentThread::Get()->AddTaskObserver(this); }
+  ~LongestTask() override {
+    base::CurrentThread::Get()->RemoveTaskObserver(this);
+  }
+  void WillProcessTask(const base::PendingTask&, bool) override {
+    start = base::TimeTicks::Now();
+  }
+  void DidProcessTask(const base::PendingTask&) override {
+    longest = std::max(longest, base::TimeTicks::Now() - start);
+  }
+  base::TimeTicks start;
+  base::TimeDelta longest;
+};
+
+class BookmarkScale : public Bookmarks,
+                      public testing::WithParamInterface<int> {};
+
+TEST_P(BookmarkScale, ColdJoinAndOneRename) {
+  const int count = GetParam();
+  auto& s = *first;
+  Populate(s, count);
+  Reopen();
+  LongestTask busy;
+  const auto start = base::TimeTicks::Now();
+  s.Start();
+  LoadIcons(s, count);
+  s.Wait();
+  auto joined = base::TimeTicks::Now();
+  LOG(INFO) << count << " links joined in " << joined - start
+            << ", longest controller task " << busy.longest;
+  EXPECT_EQ(sync_test_count(account.get(), "item"),
+            static_cast<size_t>(count + 1));
+  ASSERT_EQ(s.observed->commits.size(), static_cast<size_t>(count + 1));
+  ASSERT_EQ(s.bar()->children().size(), 1u);
+  auto* folder = s.bar()->children()[0].get();
+  ASSERT_EQ(folder->children().size(), static_cast<size_t>(count));
+  busy.longest = {};
+  s.observed->commits.clear();
+  auto* link = folder->children().back().get();
+  const auto rename = base::TimeTicks::Now();
+  s.model->SetTitle(link, u"only one", kEdit);
+  s.Wait(s.delivered);
+  LOG(INFO) << count << " links, rename in " << base::TimeTicks::Now() - rename
+            << ", longest controller task " << busy.longest;
+  ASSERT_EQ(s.observed->commits.size(), 1u);
+  EXPECT_EQ(s.observed->commits.front().specifics().bookmark().guid(),
+            link->uuid().AsLowercaseString());
+}
+
+INSTANTIATE_TEST_SUITE_P(Measure, BookmarkScale, testing::Values(5000, 10000));
+
+}  // namespace
+}  // namespace tangent::sync_test
