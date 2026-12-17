@@ -144,6 +144,9 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     return snapshot;
   }
   bool Ready(const std::string& id) const override { return id != blocked; }
+  std::optional<std::string> ReplacementFor(const std::string& id) const {
+    return id == blocked ? survivor : std::nullopt;
+  }
   std::optional<uint32_t> Tabs(const std::string&) const override {
     return tabs;
   }
@@ -281,6 +284,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   bool hold_install = false;
   bool fail = false, hold = false, private_space = false;
   std::string blocked, remote_profile = kProfile;
+  std::optional<std::string> survivor;
   std::optional<uint32_t> tabs = 0;
   std::map<std::string, std::string> windows;
   int questions = 0, removed = 0, installed = 0, rebound = 0;
@@ -420,6 +424,32 @@ TEST_F(SpaceSync, DisappearedBeforeCreation) {
   EXPECT_FALSE(recorder->References(kSecond));
   EXPECT_EQ(installed, 0);
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+}
+
+TEST_F(SpaceSync, LocalProfileDeletionRedirectsAnArrivalAndRecordsIt) {
+  Put(kOne, "Home");
+  Sync();
+  trace->commits.clear();
+  blocked = remote_profile = kSecond;
+  Remote(kThree, "Work");
+  Wait();
+  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_TRUE(trace->commits.empty());
+  Stop();
+  survivor = kProfile;
+  recorder->Resume();
+  ASSERT_EQ(installed, 1);
+  auto work = LocalId("Work");
+  EXPECT_EQ(state->FindSpace(SpaceId(work))->profile_key, ProfileKey(kProfile));
+  EXPECT_TRUE(recorder->change_processor()->IsEntityUnsynced(Key(work)));
+  Restart();
+  Sync();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_EQ(trace->commits.front().specifics().preference().name(), Key(work));
+  EXPECT_TRUE(sync_test_entry(
+      account.get(), kind, kThree,
+      R"({"title":"Work","profile":"10000000-0000-4000-8000-000000000001"})"));
+  EXPECT_EQ(LocalId("Home"), kOne);
 }
 
 TEST_F(SpaceSync, ProfileDeletedWhileWaiting) {

@@ -21,6 +21,7 @@
 #include "components/prefs/pref_service_factory.h"
 #include "components/sync/model/metadata_batch.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
+#include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
 
 namespace tangent::sync_test {
@@ -173,9 +174,33 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     else
       std::move(done).Run(true);
   }
+  bool MoveOneSpace(const std::string& from,
+                    const std::string& to,
+                    base::OnceCallback<void(bool)> done) {
+    if (!spaces)
+      return false;
+    const auto* row = spaces->FindSpace(workspace::SpaceId(kThree));
+    if (row->profile_key.value() != from)
+      return false;
+    EXPECT_TRUE(storage->GetProfileAttributesWithPath(root.AppendASCII(to)));
+    EXPECT_FALSE(complete);
+    EXPECT_FALSE(move);
+    move = base::BindLambdaForTesting([this, to,
+                                       done = std::move(done)]() mutable {
+      auto status = spaces->CommitRebindSpaceProfile(workspace::SpaceId(kThree),
+                                                     workspace::ProfileKey(to),
+                                                     std::nullopt, {}, {});
+      std::move(done).Run(status == workspace::Status::kOk);
+    });
+    return true;
+  }
   void Remove(const std::string& id,
               base::RepeatingCallback<bool()> check,
               base::OnceClosure cancel) override {
+    if (spaces)
+      EXPECT_NE(
+          spaces->FindSpace(workspace::SpaceId(kThree))->profile_key.value(),
+          id);
     ++scheduled;
     if (stage == Stage::kClosing) {
       authorize = check;
@@ -198,7 +223,8 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   int created = 0, attempts = 0, scheduled = 0;
   base::OnceCallback<void(bool)> complete;
   base::RepeatingCallback<bool()> authorize;
-  base::OnceClosure cancelled;
+  base::OnceClosure cancelled, move;
+  std::unique_ptr<workspace::WorkspaceState> spaces;
   // ProfileAttributesEntry reads this process policy during initialization.
   // The catalog fixture has Local State but no global browser process.
   signin_util::ScopedForceSigninSetterForTesting force_signin{false};
@@ -637,21 +663,75 @@ TEST_F(ProfileSync, FirstDropsUnsentDeletion) {
 TEST_F(ProfileSync, RejectPartialBatch) {
   RejectPartialBatch();
 }
-TEST_F(ProfileSync, LastSurvives) {
+TEST_F(ProfileSync, ReplacementAndMovePrecedeLastRemoval) {
   Put(kOne, "Home");
   Sync();
   const auto old = Shared("Home");
-  trace->commits.clear();
-  Remote(old, "");
-  Wait();
+  Switch();
+  Sync();
+  Stop();
+  Put(kTwo, "Other");
+  Erase(LocalId("Home"));
+  Sync();
+  const auto replacement = Shared("Other");
+  Switch();
+  spaces = std::make_unique<workspace::WorkspaceState>();
+  ASSERT_EQ(
+      spaces->InitializeCatalog({{workspace::SpaceId(kThree),
+                                  workspace::ProfileKey(kOne), "Office"}}),
+      workspace::Status::kOk);
+  stage = Stage::kCreating;
+  Sync();
+  ASSERT_TRUE(complete);
+  EXPECT_TRUE(recorder->PendingDeletion(kOne));
   EXPECT_EQ(LocalId("Home"), kOne);
-  EXPECT_FALSE(Recorder().PendingDeletion(kOne));
+  EXPECT_NE(creating_id, kOne);
+  Put(creating_id, "Other");
+  tasks.RunUntilIdle();
+  EXPECT_FALSE(move);
+  EXPECT_EQ(scheduled, 0);
+  std::move(complete).Run(true);
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(move);
+  EXPECT_EQ(scheduled, 0);
+  EXPECT_EQ(LocalId("Home"), kOne);
+  std::move(move).Run();
+  tasks.RunUntilIdle();
+  EXPECT_EQ(scheduled, 1);
+  EXPECT_EQ(spaces->FindSpace(workspace::SpaceId(kThree))->profile_key.value(),
+            creating_id);
+  EXPECT_EQ(Titles(), std::vector<std::string>{"Other"});
   Restart();
   Sync();
-  EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
-  EXPECT_NE(Shared("Home"), old);
+  EXPECT_EQ(LocalId("Other"), creating_id);
+  EXPECT_EQ(Shared("Other"), replacement);
   EXPECT_TRUE(sync_test_entry(account.get(), kind, old.c_str(), nullptr));
-  EXPECT_EQ(LocalId("Home"), kOne);
+  EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(ProfileSync, OppositeDeletionsCreateAFreshProfile) {
+  Put(kOne, "Home");
+  Put(kTwo, "Work");
+  Sync();
+  Switch();
+  Sync();
+  Stop();
+  Erase(LocalId("Home"));
+  Sync();
+  Switch();
+  Erase(kTwo);
+  Sync();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(created, 1);
+  ASSERT_EQ(Titles(), std::vector<std::string>{"Personal"});
+  auto fresh = LocalId("Personal");
+  EXPECT_NE(fresh, kOne);
+  EXPECT_NE(fresh, kTwo);
+  EXPECT_EQ(scheduled, 1);
+  Restart();
+  Sync();
+  EXPECT_EQ(LocalId("Personal"), fresh);
+  EXPECT_EQ(sync_test_count(account.get(), kind), 1u);
 }
 TEST_F(ProfileSync, StopDuringLoad) {
   StopWhileLoading();
