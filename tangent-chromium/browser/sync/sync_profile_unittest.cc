@@ -502,7 +502,7 @@ TEST_F(ProfileSync, UnsentPassword) {
   login.date_created = base::Time::FromSecondsSinceUnixEpoch(1500000000);
   ASSERT_TRUE(passwords.AddLogin(std::move(login)).has_value());
   // The proxy nudge hasn't run. The file already says this is unsent.
-  EXPECT_TRUE(writer.IsSettled());
+  EXPECT_FALSE(writer.IsSettled());
   EXPECT_FALSE(gate->Ready(kSecond));
   held.Run();
   ASSERT_TRUE(stream->paused);
