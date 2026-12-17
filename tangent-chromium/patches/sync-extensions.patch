@@ -177,7 +177,6 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
 @@ -70,6 +76,20 @@
  
  namespace {
- // Returns true if the sync type of |extension| matches |type|.
 +constexpr char kRemovals[] = "tangent.extension_removals";
 +
 +bool CanSyncExtension(content::BrowserContext* context,
@@ -192,6 +191,7 @@ diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/b
 +         extensions::sync_util::ShouldSync(context, &extension);
 +}
 +
+ // Returns true if the sync type of |extension| matches |type|.
  bool IsCorrectSyncType(const Extension& extension, syncer::DataType type) {
    return (type == syncer::EXTENSIONS && extension.is_extension()) ||
           (type == syncer::APPS && extension.is_app());
