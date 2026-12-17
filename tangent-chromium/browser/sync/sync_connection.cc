@@ -284,7 +284,8 @@ void SyncConnection::Fetch() {
   nudged_ = false;
   // Deferred rows may head every page, even after a successful commit.
   active_->type_processor->GetLocalChanges(
-      128 + deferred_.size(), std::numeric_limits<size_t>::max(),
+      128 + deferred_.size() + absent_space_changes_,
+      std::numeric_limits<size_t>::max(),
       base::BindOnce(
           [](scoped_refptr<base::SequencedTaskRunner> runner,
              base::WeakPtr<SyncConnection> connection,
@@ -313,23 +314,24 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     return;
   }
   Batch batch;
-  absent_space_changes_ = 0;
+  const size_t previous = std::exchange(absent_space_changes_, 0);
   for (auto& change : changes) {
     auto& entity = *change->entity;
+    // The account may still know a deleted space's old mapping. Only the
+    // loaded workspace can say whether the local folder has a home. Fetch
+    // waits for catalog load, pending installs and moves before getting here.
+    if (folders_.space_for_bookmark && !entity.is_deleted()) {
+      auto space = folders_.space_for_bookmark.Run(
+          entity.specifics.bookmark().guid());
+      if (space && !folders_.find_space.Run(*space)) {
+        ++absent_space_changes_;
+        continue;
+      }
+    }
     const auto& hash = entity.client_tag_hash.value();
     auto it = deferred_.find(hash);
-    if (it != deferred_.end() && it->second == change->sequence_number) {
-      // Count only the exact sequences the bridge withheld. IsMoving above
-      // also guards catalog load, incoming installs and uncommitted spaces.
-      // The processor keeps these changes for the next catalog wake.
-      if (folders_.space_for_bookmark && !entity.is_deleted()) {
-        auto space = folders_.space_for_bookmark.Run(
-            entity.specifics.bookmark().guid());
-        if (space && !folders_.find_space.Run(*space))
-          ++absent_space_changes_;
-      }
+    if (it != deferred_.end() && it->second == change->sequence_number)
       continue;
-    }
     sync_pb::SyncEntity wire;
     wire.set_client_tag_hash(hash);
     wire.set_version(change->base_version);
@@ -351,6 +353,8 @@ void SyncConnection::Fetched(syncer::CommitRequestDataList changes, bool more) {
     active_->type_processor->OnCommitCompleted(active_->data_type_state, {},
                                                {});
   }
+  if (more && absent_space_changes_ > previous)
+    return Fetch();  // Extend the page past the withheld rows.
   if (more) {
     // Nothing new was ready. The processor will nudge when it can make
     // progress. A nudge may already have arrived during this fetch.
