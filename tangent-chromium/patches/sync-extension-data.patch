@@ -1,7 +1,7 @@
 diff --git a/components/value_store/quota_enforcer.h b/components/value_store/quota_enforcer.h
 --- a/components/value_store/quota_enforcer.h
 +++ b/components/value_store/quota_enforcer.h
-@@ -38,6 +38,15 @@
+@@ -38,6 +38,13 @@
    ~QuotaEnforcer() override;
  
    void SetQuotaLimits(const Limits& limits);
@@ -10,14 +10,12 @@ diff --git a/components/value_store/quota_enforcer.h b/components/value_store/qu
 +  // independent disk state to recover after a restart.
 +  enum class SyncWrite { kNone, kLocal, kRemote };
 +  void SetSyncWrite(SyncWrite mode) { sync_write_ = mode; }
-+  virtual Status ReadPendingKeys(std::vector<std::string>* keys) {
-+    return Status();
-+  }
-+  virtual Status ClearPendingKeys() { return Status(); }
++  virtual Status ReadPendingKeys(std::vector<std::string>* keys);
++  virtual Status ClearPendingKeys();
  
    // ValueStore:
    size_t GetBytesInUse(const std::string& key) override;
-@@ -86,6 +95,7 @@
+@@ -86,6 +93,7 @@
    };
  
    QuotaEnforcer();
@@ -473,7 +471,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.h b/chro
    void DeleteStorage(const ExtensionId& extension_id);
  
    // syncer::SyncableService implementation.
-+  void WillStartInitialSync() override { initial_ = true; }
++  void WillStartInitialSync() override;
    void WaitUntilReadyToSync(base::OnceClosure done) override;
    syncer::SyncDataList GetAllSyncDataForTesting(syncer::DataType type) const;
    std::optional<syncer::ModelError> MergeDataAndStartSyncing(
@@ -535,7 +533,18 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
    CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
    CHECK(sync_type_ == syncer::EXTENSION_SETTINGS ||
              sync_type_ == syncer::APP_SETTINGS,
-@@ -167,7 +172,27 @@
+@@ -127,6 +132,10 @@
+   storage_objs_.erase(extension_id);
+ }
+ 
++void SyncStorageBackend::WillStartInitialSync() {
++  initial_ = true;
++}
++
+ void SyncStorageBackend::WaitUntilReadyToSync(base::OnceClosure done) {
+   CHECK(IsOnBackendSequence(), base::NotFatalUntil::M161);
+   // This class is ready to sync immediately upon construction.
+@@ -167,7 +176,27 @@
    CHECK(!sync_processor_.get(), base::NotFatalUntil::M161);
    CHECK(sync_processor.get(), base::NotFatalUntil::M161);
  
@@ -564,7 +573,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
  
    // Group the initial sync data by extension id.
    std::map<ExtensionId, base::DictValue> grouped_sync_data;
-@@ -186,33 +211,18 @@
+@@ -186,33 +215,18 @@
      settings.Set(data.key(), data.ExtractValue());
    }
  
@@ -610,7 +619,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
    }
  
    return std::nullopt;
-@@ -225,9 +235,7 @@
+@@ -225,9 +239,7 @@
    CHECK(sync_processor_.get(), base::NotFatalUntil::M161);
  
    // Group changes by extension, to pass all changes in a single method call.
@@ -621,7 +630,7 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
  
    for (const syncer::SyncChange& change : sync_changes) {
      auto data = std::make_unique<SettingSyncData>(change);
-@@ -236,21 +244,22 @@
+@@ -236,21 +248,22 @@
                 << data->extension_id();
        continue;
      }
@@ -648,3 +657,22 @@ diff --git a/chrome/browser/extensions/api/storage/sync_storage_backend.cc b/chr
      }
    }
  
+diff --git a/components/value_store/quota_enforcer.cc b/components/value_store/quota_enforcer.cc
+--- a/components/value_store/quota_enforcer.cc
++++ b/components/value_store/quota_enforcer.cc
+@@ -133,6 +133,15 @@
+ 
+ QuotaEnforcer::QuotaEnforcer() = default;
+ QuotaEnforcer::~QuotaEnforcer() = default;
++
++ValueStore::Status QuotaEnforcer::ReadPendingKeys(
++    std::vector<std::string>* keys) {
++  return Status();
++}
++
++ValueStore::Status QuotaEnforcer::ClearPendingKeys() {
++  return Status();
++}
+ 
+ void QuotaEnforcer::SetQuotaLimits(const Limits& limits) {
+   limits_ = limits;

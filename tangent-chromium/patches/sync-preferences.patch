@@ -1,17 +1,19 @@
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
-@@ -228,6 +228,9 @@
+@@ -228,6 +228,11 @@
       EnforcementLevel::ENFORCE_ON_LOAD, PrefTrackingStrategy::ATOMIC,
       ValueType::IMPERSONAL},
  
 +    {46, "tangent.secure_preference_sync", EnforcementLevel::ENFORCE_ON_LOAD,
 +     PrefTrackingStrategy::ATOMIC, ValueType::PERSONAL},
++    {47, "tangent.extension_removals", EnforcementLevel::ENFORCE_ON_LOAD,
++     PrefTrackingStrategy::ATOMIC, ValueType::PERSONAL},
 +
      // See note at top, new items added here also need to be added to
      // histograms.xml's TrackedPreference enum.
  });
-@@ -418,6 +421,11 @@
+@@ -418,6 +423,11 @@
  }  // namespace
  
  namespace chrome_prefs {
@@ -55,11 +57,12 @@ diff --git a/chrome/browser/prefs/chrome_pref_service_factory.h b/chrome/browser
 diff --git a/tools/metrics/histograms/metadata/settings/enums.xml b/tools/metrics/histograms/metadata/settings/enums.xml
 --- a/tools/metrics/histograms/metadata/settings/enums.xml
 +++ b/tools/metrics/histograms/metadata/settings/enums.xml
-@@ -647,6 +647,7 @@
+@@ -647,6 +647,8 @@
    <int value="43" label="kFileSystemWriteGuard"/>
    <int value="44" label="kDefaultFileSystemReadGuard"/>
    <int value="45" label="kDefaultFileSystemWriteGuard"/>
 +  <int value="46" label="kTangentSecurePreferenceSync"/>
++  <int value="47" label="kTangentExtensionRemovals"/>
  </enum>
  
  </enums>

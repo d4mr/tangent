@@ -7,16 +7,28 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_path_override.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/test_future.h"
+#include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/extensions/api/storage/sync_storage_backend.h"
+#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/extensions/extension_service_test_base.h"
+#include "chrome/browser/extensions/sync/extension_sync_service.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/spellchecker/spellcheck_custom_dictionary.h"
 #include "chrome/common/chrome_constants.h"
+#include "chrome/common/chrome_content_client.h"
+#include "chrome/common/chrome_paths.h"
+#include "chrome/common/scoped_chrome_extensions_client.h"
+#include "chrome/test/base/chrome_unit_test_suite.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
@@ -29,14 +41,25 @@
 #include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/data_type_store_service_impl.h"
+#include "components/sync/model/string_ordinal.h"
 #include "components/value_store/leveldb_value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
 #include "components/webdata/common/web_database_service.h"
+#include "content/public/common/content_client.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
 #include "extensions/browser/api/storage/value_store_util.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/pending_extension_manager.h"
+#include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/constants.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/extension_builder.h"
+#include "extensions/common/extension_urls.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -73,7 +96,7 @@ struct ServiceStream {
              const char* profile = kProfile) {
     Stop();
     auto controller = std::make_unique<syncer::DataTypeController>(
-        type, recorder.Delegate(), nullptr);
+        type, recorder.Delegate(), recorder.Delegate());
     control = controller.get();
     auto channel = std::make_unique<Observed>(
         SyncChannel::Create(*sync_test_port(account), profile, type));
@@ -801,6 +824,296 @@ TEST_P(SearchCut, RecoverJoin) {
 }
 INSTANTIATE_TEST_SUITE_P(Services,
                          SearchCut,
+                         testing::Values(Cut::kBeforeCommit,
+                                         Cut::kBeforeConfirmation,
+                                         Cut::kAfterConfirmation,
+                                         Cut::kBeforeGive,
+                                         Cut::kAfterGive));
+
+// Match Chrome's unit-test bootstrap just for the tests which build a Profile.
+// The other sync fixtures supply their own resources and content clients.
+class ExtensionTestProcess {
+ public:
+  class Client final : public ChromeContentBrowserClient {
+    void OnNetworkServiceCreated(network::mojom::NetworkService*) override {}
+  };
+
+  ExtensionTestProcess() {
+    static const bool registered = [] {
+      ChromeUnitTestSuite::InitializeProviders();
+      return true;
+    }();
+    CHECK(registered);
+    CHECK(dir_.CreateUniqueTempDir());
+    data_.emplace(chrome::DIR_TEST_DATA, dir_.GetPath());
+    user_.emplace(chrome::DIR_USER_DATA, dir_.GetPath());
+    ui::ResourceBundle::InitSharedInstanceWithPakPath(
+        base::PathService::CheckedGet(base::DIR_EXE)
+            .AppendASCII("components_tests_resources.pak"));
+    content::SetContentClient(&client_);
+    extensions_.emplace();
+    browser_.emplace();
+    previous_ = content::SetBrowserClientForTesting(&*browser_);
+    TestingBrowserProcess::CreateInstance();
+  }
+  ~ExtensionTestProcess() {
+    TestingBrowserProcess::TearDownAndDeleteInstance();
+    content::SetBrowserClientForTesting(previous_);
+    browser_.reset();
+    extensions_.reset();
+    content::SetContentClient(nullptr);
+    ui::ResourceBundle::CleanupSharedInstance();
+  }
+
+ private:
+  base::ScopedTempDir dir_;
+  std::optional<base::ScopedPathOverride> data_;
+  std::optional<base::ScopedPathOverride> user_;
+  ChromeContentClient client_;
+  std::optional<extensions::ScopedChromeExtensionsClient> extensions_;
+  std::optional<Client> browser_;
+  raw_ptr<content::ContentBrowserClient> previous_ = nullptr;
+};
+
+constexpr char kOther[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+constexpr char kInstalled[] = "extension";
+constexpr char kRemovals[] = "tangent.extension_removals";
+constexpr char kInstall[] =
+    R"({"store":"chrome","version":"2.0","enabled":true,"sites":"click"})";
+
+class ServiceExtensions : private ExtensionTestProcess,
+                          public extensions::ExtensionServiceTestBase {
+ protected:
+  using Extension = extensions::Extension;
+  void SetUp() override {
+    ExtensionServiceTestBase::SetUp();
+    ASSERT_TRUE(sync_dir.CreateUniqueTempDir());
+    account.reset(
+        sync_test_new(sync_dir.GetPath().AppendASCII("sync").value().c_str()));
+    ExtensionServiceInitParams params;
+    params.autoupdate_enabled = false;
+    params.prefs_content = "{}";
+    params.use_test_sync_service = true;
+    InitializeExtensionService(std::move(params));
+    service()->Init();
+    Drain();
+    ASSERT_TRUE(owner());
+    owner()->SetSyncStartFlareForTesting({});
+  }
+
+  ExtensionSyncService* owner() { return ExtensionSyncService::Get(profile()); }
+  extensions::ExtensionPrefs* prefs() {
+    return extensions::ExtensionPrefs::Get(profile());
+  }
+  extensions::PendingExtensionManager* pending() {
+    return extensions::PendingExtensionManager::Get(profile());
+  }
+  void Drain() { task_environment()->RunUntilIdle(); }
+  void Start() {
+    if (!recorder) {
+      copy = std::make_unique<syncer::DataTypeStoreServiceImpl>(
+          sync_dir.GetPath(), profile()->GetPrefs());
+      recorder = std::make_unique<ServiceRecorder>(
+          syncer::EXTENSIONS, copy->GetStoreFactory(),
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          base::BindOnce(&ExtensionSyncService::AsWeakPtr,
+                         base::Unretained(owner())));
+    }
+    stream.Start(*recorder, account.get(), syncer::EXTENSIONS);
+  }
+  void Sync() {
+    Start();
+    stream.Wait();
+    Drain();
+  }
+  void Close() {
+    stream.Stop();
+    Drain();
+    recorder.reset();
+    Drain();
+    copy.reset();
+    Drain();
+  }
+  void TearDown() override {
+    Close();
+    ExtensionServiceTestBase::TearDown();
+  }
+  void Remote(const char* id, const char* value = kInstall) {
+    sync_test_change(account.get(), kInstalled, id, value);
+    sync_test_flush(account.get());
+  }
+  bool Has(const char* id, const char* json) {
+    return sync_test_entry(account.get(), kInstalled, id, json);
+  }
+  scoped_refptr<const Extension> Make(const char* id,
+                                      const char* version,
+                                      bool store = true) {
+    extensions::ExtensionBuilder builder("Test");
+    builder.SetID(id)
+        .SetVersion(version)
+        .SetLocation(extensions::mojom::ManifestLocation::kInternal)
+        .SetPath(profile()
+                     ->GetPath()
+                     .AppendASCII("Extensions")
+                     .AppendASCII(id)
+                     .AppendASCII(version))
+        .AddHostPermission("https://*/*");
+    if (store) {
+      builder.AddFlags(Extension::FROM_WEBSTORE)
+          .SetManifestKey("update_url",
+                          extension_urls::GetWebstoreUpdateUrl().spec());
+    }
+    return builder.Build();
+  }
+  void Install(const Extension& extension) {
+    ASSERT_TRUE(base::CreateDirectory(extension.path()));
+    registrar()->OnExtensionInstalled(&extension, syncer::StringOrdinal());
+    ASSERT_TRUE(registry()->GetInstalledExtension(extension.id()));
+  }
+  void Answer(const char* id) {
+    auto* request = pending()->GetById(id);
+    ASSERT_TRUE(request);
+    ASSERT_TRUE(request->is_from_sync());
+    EXPECT_EQ(request->version().GetString(), "2.0");
+    EXPECT_EQ(request->update_url(), extension_urls::GetWebstoreUpdateUrl());
+    auto response = Make(id, "2.0");
+    ASSERT_TRUE(request->ShouldAllowInstall(response.get(), profile()));
+    EXPECT_FALSE(
+        request->ShouldAllowInstall(Make(id, "2.0", false).get(), profile()));
+    ASSERT_TRUE(pending()->Remove(id));
+    Install(*response);
+  }
+  base::ScopedTempDir sync_dir;
+  AccountPtr account{nullptr, sync_test_drop};
+  std::unique_ptr<syncer::DataTypeStoreServiceImpl> copy;
+  std::unique_ptr<ServiceRecorder> recorder;
+  ServiceStream stream;
+};
+
+TEST_F(ServiceExtensions, JoinBeforeInstallAndKeepAfterStop) {
+  auto local = Make(kOther, "1.0");
+  Install(*local);
+  Remote(kExtension);
+  Sync();
+  ASSERT_TRUE(Has(kOther, R"({"version":"1.0","enabled":true})"));
+  ASSERT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  Answer(kExtension);
+  Drain();
+  ASSERT_TRUE(registry()->enabled_extensions().Contains(kExtension));
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  EXPECT_TRUE(Has(kExtension, kInstall));
+  Close();
+  EXPECT_TRUE(registry()->enabled_extensions().Contains(kOther));
+  EXPECT_TRUE(registry()->enabled_extensions().Contains(kExtension));
+  registrar()->DisableExtension(
+      kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
+  Sync();
+  EXPECT_TRUE(Has(kExtension, R"({"enabled":false,"sites":"click"})"));
+}
+
+TEST_F(ServiceExtensions, PermissionsAndVersionMismatch) {
+  Install(*Make(kExtension, "1.0"));
+  Install(*Make(kOther, "3.0"));
+  Sync();
+  stream.Stop();
+  Drain();
+  registrar()->DisableExtension(
+      kExtension, {extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE});
+  Drain();
+  Sync();
+  Close();
+  Remote(kExtension);
+  Remote(kOther);
+  Sync();
+  EXPECT_TRUE(registry()->disabled_extensions().Contains(kExtension));
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kOther));
+  EXPECT_EQ(registry()->GetInstalledExtension(kOther)->VersionString(), "3.0");
+  EXPECT_FALSE(pending()->GetById(kOther));
+  Install(*Make(kExtension, "2.0"));
+  Drain();
+  EXPECT_EQ(registry()->GetInstalledExtension(kExtension)->VersionString(),
+            "2.0");
+  EXPECT_TRUE(prefs()->GetWithholdingPermissions(kExtension));
+}
+
+TEST_F(ServiceExtensions, UninstallBeforeStartAndReinstall) {
+  for (auto reason : {extensions::UNINSTALL_REASON_USER_INITIATED,
+                      extensions::UNINSTALL_REASON_CHROME_WEBSTORE,
+                      extensions::UNINSTALL_REASON_MANAGEMENT_API}) {
+    Install(*Make(kExtension, "1.0"));
+    Sync();
+    ASSERT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+    Close();
+    std::u16string error;
+    ASSERT_TRUE(registrar()->UninstallExtension(kExtension, reason, &error));
+    Drain();
+    auto* service_prefs = profile()->GetPrefs();
+    ASSERT_TRUE(service_prefs->GetDict(kRemovals).contains(kExtension));
+    base::test::TestFuture<void> written;
+    service_prefs->CommitPendingWrite(written.GetCallback());
+    ASSERT_TRUE(written.Wait());
+    std::string bytes;
+    ASSERT_TRUE(base::ReadFileToString(
+        profile()->GetPath().Append(chrome::kPreferencesFilename), &bytes));
+    auto file = base::JSONReader::ReadDict(bytes, base::JSON_PARSE_RFC);
+    ASSERT_TRUE(file);
+    ASSERT_TRUE(
+        file->FindBoolByDottedPath(std::string(kRemovals) + "." + kExtension)
+            .value_or(false));
+    EXPECT_FALSE(file->FindByDottedPath(std::string("extensions.settings.") +
+                                        kExtension));
+    Sync();
+    EXPECT_TRUE(Has(kExtension, nullptr));
+    EXPECT_FALSE(pending()->GetById(kExtension));
+    EXPECT_FALSE(service_prefs->GetDict(kRemovals).contains(kExtension));
+    Close();
+  }
+}
+
+TEST_F(ServiceExtensions, ExcludeOffStoreAndPolicyRemoval) {
+  Install(*Make(kOther, "1.0", false));
+  Install(*Make(kExtension, "1.0"));
+  Sync();
+  EXPECT_TRUE(Has(kOther, nullptr));
+  ASSERT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+  std::u16string error;
+  ASSERT_TRUE(registrar()->UninstallExtension(
+      kExtension, extensions::UNINSTALL_REASON_INTERNAL_MANAGEMENT, &error));
+  Drain();
+  EXPECT_FALSE(profile()->GetPrefs()->GetDict(kRemovals).contains(kExtension));
+  EXPECT_TRUE(Has(kExtension, R"({"version":"1.0"})"));
+}
+
+TEST_F(ServiceExtensions, WithdrawPendingInstall) {
+  Remote(kExtension);
+  Sync();
+  ASSERT_TRUE(pending()->GetById(kExtension));
+  stream.Stop();
+  Drain();
+  Remote(kExtension, nullptr);
+  Sync();
+  EXPECT_FALSE(pending()->GetById(kExtension));
+  EXPECT_FALSE(registry()->GetInstalledExtension(kExtension));
+}
+
+class ExtensionCut : public ServiceExtensions,
+                     public testing::WithParamInterface<Cut> {};
+
+TEST_P(ExtensionCut, RecoverJoin) {
+  Install(*Make(kExtension, "1.0"));
+  Start();
+  stream.CutAt(GetParam());
+  ASSERT_FALSE(stream.trace->commits.empty());
+  Close();
+  sync_test_restart(account.get(), false);
+  Sync();
+  EXPECT_TRUE(Has(kExtension, R"({"version":"1.0","enabled":true})"));
+  EXPECT_TRUE(registry()->GetInstalledExtension(kExtension));
+}
+
+INSTANTIATE_TEST_SUITE_P(Services,
+                         ExtensionCut,
                          testing::Values(Cut::kBeforeCommit,
                                          Cut::kBeforeConfirmation,
                                          Cut::kAfterConfirmation,

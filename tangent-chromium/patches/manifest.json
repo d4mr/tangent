@@ -19,6 +19,7 @@
   "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",
   "sync-service-copy.patch": "Commit initial service merges with their progress marker and confirm durable local writes.",
   "sync-extension-data.patch": "Keep pending storage.sync keys in the same LevelDB batch as the values.",
+  "sync-extensions.patch": "Keep uninstalls until the copy confirms them and apply Web Store extensions and individual site grants.",
   "sync-search.patch": "Associate existing search engines, keep received edits in Web Data and retry a waiting default.",
   "sync-dictionary.patch": "Keep the whole personal dictionary on this device and record explicit removals.",
   "sync-preferences.patch": "Keep protected preference metadata in the tracked store and expose its effective file assignments.",

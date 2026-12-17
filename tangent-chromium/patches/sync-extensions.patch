@@ -1,0 +1,648 @@
+diff --git a/extensions/browser/extension_prefs.cc b/extensions/browser/extension_prefs.cc
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -2314,6 +2314,7 @@
+ void ExtensionPrefs::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterDictionaryPref(pref_names::kExtensions);
++  registry->RegisterDictionaryPref("tangent.extension_removals");
+   registry->RegisterListPref(pref_names::kPinnedExtensions,
+                              user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterListPref(pref_names::kDeletedComponentExtensions);
+diff --git a/chrome/browser/extensions/sync/extension_sync_service.h b/chrome/browser/extensions/sync/extension_sync_service.h
+--- a/chrome/browser/extensions/sync/extension_sync_service.h
++++ b/chrome/browser/extensions/sync/extension_sync_service.h
+@@ -11,11 +11,13 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/callback_list.h"
+ #include "base/containers/flat_set.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "base/values.h"
+ #include "base/version.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/sync/sync_bundle.h"
+@@ -94,7 +96,18 @@
+   // not.
+   void DeleteThemeDoNotUse(const extensions::Extension& theme);
+ 
++  // Only individual runtime host grants are part of the secure store.
++  base::DictValue GetExtensionSites() const;
++  void SetExtensionSites(const std::string& id, const base::ListValue& sites);
++  base::CallbackListSubscription OnSitesReady(
++      base::RepeatingCallback<void(const std::string&)> callback);
++
+  private:
++  syncer::SyncChangeProcessor::Confirmation ConfirmWrite(const std::string& id);
++  uint64_t next_write_ = 0;
++  std::map<std::string, uint64_t> writes_;
++  base::RepeatingCallbackList<void(const std::string&)> sites_ready_;
++
+   FRIEND_TEST_ALL_PREFIXES(ExtensionSyncServiceTest,
+                            DisableByExtensionDataNotSynced);
+   FRIEND_TEST_ALL_PREFIXES(TwoClientExtensionAppsSyncTest,
+diff --git a/chrome/browser/extensions/sync/sync_bundle.cc b/chrome/browser/extensions/sync/sync_bundle.cc
+--- a/chrome/browser/extensions/sync/sync_bundle.cc
++++ b/chrome/browser/extensions/sync/sync_bundle.cc
+@@ -49,22 +49,31 @@
+   PushSyncChanges(sync_change_list);
+ }
+ 
+-void SyncBundle::PushSyncDeletion(const ExtensionId& extension_id,
+-                                  const syncer::SyncData& sync_data) {
++void SyncBundle::PushSyncDeletion(
++    const ExtensionId& extension_id,
++    const syncer::SyncData& sync_data,
++    syncer::SyncChangeProcessor::Confirmation confirm) {
+   if (!HasSyncedExtension(extension_id)) {
+     return;
+   }
+ 
+   RemoveSyncedExtension(extension_id);
+-  PushSyncChanges(syncer::SyncChangeList(
+-      1, syncer::SyncChange(FROM_HERE, syncer::SyncChange::ACTION_DELETE,
+-                            sync_data)));
++  sync_processor_->ProcessAndConfirm(
++      FROM_HERE,
++      syncer::SyncChangeList(
++          1, syncer::SyncChange(FROM_HERE, syncer::SyncChange::ACTION_DELETE,
++                                sync_data)),
++      std::move(confirm));
+ }
+ 
+-void SyncBundle::PushSyncAddOrUpdate(const ExtensionId& extension_id,
+-                                     const syncer::SyncData& sync_data) {
+-  PushSyncChanges(
+-      syncer::SyncChangeList(1, CreateSyncChange(extension_id, sync_data)));
++void SyncBundle::PushSyncAddOrUpdate(
++    const ExtensionId& extension_id,
++    const syncer::SyncData& sync_data,
++    syncer::SyncChangeProcessor::Confirmation confirm) {
++  sync_processor_->ProcessAndConfirm(
++      FROM_HERE,
++      syncer::SyncChangeList(1, CreateSyncChange(extension_id, sync_data)),
++      std::move(confirm));
+   AddSyncedExtension(sync_data);
+   // Now sync and local state agree. If we had a pending install from sync,
+   // clear it now.
+@@ -74,6 +83,7 @@
+ void SyncBundle::ApplySyncData(const ExtensionSyncData& extension_sync_data) {
+   if (extension_sync_data.uninstalled()) {
+     RemoveSyncedExtension(extension_sync_data.id());
++    pending_sync_data_.erase(extension_sync_data.id());
+   } else {
+     AddSyncedExtension(extension_sync_data);
+   }
+diff --git a/chrome/browser/extensions/sync/sync_bundle.h b/chrome/browser/extensions/sync/sync_bundle.h
+--- a/chrome/browser/extensions/sync/sync_bundle.h
++++ b/chrome/browser/extensions/sync/sync_bundle.h
+@@ -50,13 +50,16 @@
+   // Updates the set of synced extensions as appropriate, and then pushes a
+   // SyncChange to the server.
+   void PushSyncDeletion(const ExtensionId& extension_id,
+-                        const syncer::SyncData& sync_data);
++                        const syncer::SyncData& sync_data,
++                        syncer::SyncChangeProcessor::Confirmation confirm = {});
+ 
+   // Pushes any sync changes to an extension to the server and, if necessary,
+   // updates the set of synced extension. This also clears any pending data for
+   // the extension.
+-  void PushSyncAddOrUpdate(const ExtensionId& extension_id,
+-                           const syncer::SyncData& sync_data);
++  void PushSyncAddOrUpdate(
++      const ExtensionId& extension_id,
++      const syncer::SyncData& sync_data,
++      syncer::SyncChangeProcessor::Confirmation confirm = {});
+ 
+   // Applies the given sync change coming in from the server. This just updates
+   // the list of synced extensions.
+diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/browser/extensions/sync/extension_sync_service.cc
+--- a/chrome/browser/extensions/sync/extension_sync_service.cc
++++ b/chrome/browser/extensions/sync/extension_sync_service.cc
+@@ -28,6 +28,8 @@
+ #include "chrome/browser/sync/glue/sync_start_util.h"
+ #include "chrome/common/extensions/extension_constants.h"
+ #include "chrome/common/extensions/sync_helper.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
+ #include "components/sync/model/sync_change.h"
+ #include "components/sync/protocol/entity_data.h"
+ #include "extensions/browser/app_sorting.h"
+@@ -37,6 +39,8 @@
+ #include "extensions/browser/extension_system.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/launch_util.h"
++#include "extensions/browser/managed_installation_mode.h"
++#include "extensions/browser/management_policy.h"
+ #include "extensions/browser/pending_extension_manager.h"
+ #include "extensions/browser/permissions/permissions_updater.h"
+ #include "extensions/browser/permissions/scripting_permissions_modifier.h"
+@@ -46,6 +50,8 @@
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/extension_set.h"
++#include "extensions/common/extension_urls.h"
++#include "extensions/common/manifest_handlers/permissions_parser.h"
+ #include "extensions/common/permissions/permission_message_provider.h"
+ #include "extensions/common/permissions/permission_set.h"
+ #include "extensions/common/permissions/permissions_data.h"
+@@ -70,6 +76,20 @@
+ 
+ namespace {
+ // Returns true if the sync type of |extension| matches |type|.
++constexpr char kRemovals[] = "tangent.extension_removals";
++
++bool CanSyncExtension(content::BrowserContext* context,
++                      const Extension& extension) {
++  auto* policy = ExtensionSystem::Get(context)->management_policy();
++  return extension.is_extension() && extension.from_webstore() &&
++         extension.location() ==
++             extensions::mojom::ManifestLocation::kInternal &&
++         policy && policy->UserMayModifySettings(&extension, nullptr) &&
++         !policy->MustRemainEnabled(&extension, nullptr) &&
++         !policy->MustRemainDisabled(&extension, nullptr) &&
++         extensions::sync_util::ShouldSync(context, &extension);
++}
++
+ bool IsCorrectSyncType(const Extension& extension, syncer::DataType type) {
+   return (type == syncer::EXTENSIONS && extension.is_extension()) ||
+          (type == syncer::APPS && extension.is_app());
+@@ -80,28 +100,7 @@
+ // the bad data from crbug.com/40445445 has been cleaned up.
+ bool ShouldAllowInstall(const Extension* extension,
+                         content::BrowserContext* context) {
+-  return !extension->is_theme() &&
+-         extensions::sync_util::ShouldSync(context, extension);
+-}
+-
+-// Returns if the given extension with `id` was installed while a user was
+-// signed in and is thus part of their account data.
+-bool IsAccountExtension(Profile* profile, const extensions::ExtensionId& id) {
+-  AccountExtensionTracker::AccountExtensionType type =
+-      AccountExtensionTracker::Get(profile)->GetAccountExtensionType(id);
+-  return type == AccountExtensionTracker::AccountExtensionType::
+-                     kAccountInstalledLocally ||
+-         type == AccountExtensionTracker::AccountExtensionType::
+-                     kAccountInstalledSignedIn;
+-}
+-
+-std::map<std::string, syncer::SyncData> ToSyncerSyncDataMap(
+-    const std::vector<ExtensionSyncData>& data) {
+-  std::map<std::string, syncer::SyncData> result;
+-  for (const ExtensionSyncData& item : data) {
+-    result[item.id()] = item.GetSyncData();
+-  }
+-  return result;
++  return CanSyncExtension(context, *extension);
+ }
+ 
+ syncer::SyncDataList ToSyncerSyncDataList(
+@@ -200,6 +199,33 @@
+   return ExtensionSyncServiceFactory::GetForBrowserContext(context);
+ }
+ 
++// Confirm only this edit. A later install, uninstall or change may have
++// already reused the same ID before the store replies.
++syncer::SyncChangeProcessor::Confirmation ExtensionSyncService::ConfirmWrite(
++    const std::string& id) {
++  writes_[id] = ++next_write_;
++  return base::BindOnce(
++      [](base::WeakPtr<ExtensionSyncService> self, const std::string& id,
++         uint64_t serial) -> std::optional<syncer::ModelError> {
++        if (!self) {
++          return std::nullopt;
++        }
++        auto it = self->writes_.find(id);
++        if (it == self->writes_.end() || it->second != serial) {
++          return std::nullopt;
++        }
++        self->writes_.erase(it);
++        if (ExtensionRegistry::Get(self->profile_)->GetInstalledExtension(id)) {
++          ExtensionPrefs::Get(self->profile_)->SetNeedsSync(id, false);
++        } else {
++          ScopedDictPrefUpdate(self->profile_->GetPrefs(), kRemovals)
++              ->Remove(id);
++        }
++        return std::nullopt;
++      },
++      weak_ptr_factory_.GetWeakPtr(), id, next_write_);
++}
++
+ void ExtensionSyncService::SyncExtensionChangeIfNeeded(
+     const Extension& extension) {
+   if (ignore_updates_ || !ShouldSync(extension)) {
+@@ -209,12 +235,12 @@
+   syncer::DataType type =
+       extension.is_app() ? syncer::APPS : syncer::EXTENSIONS;
+   SyncBundle* bundle = GetSyncBundle(type);
++  ExtensionPrefs::Get(profile_)->SetNeedsSync(extension.id(), true);
+   if (bundle->IsSyncing()) {
+     bundle->PushSyncAddOrUpdate(extension.id(),
+-                                CreateSyncData(extension).GetSyncData());
+-    ExtensionPrefs::Get(profile_)->SetNeedsSync(extension.id(), false);
++                                CreateSyncData(extension).GetSyncData(),
++                                ConfirmWrite(extension.id()));
+   } else {
+-    ExtensionPrefs::Get(profile_)->SetNeedsSync(extension.id(), true);
+     if (system_->is_ready() && !flare_.is_null()) {
+       flare_.Run(type);  // Tell sync to start ASAP.
+     }
+@@ -240,21 +266,33 @@
+ 
+   std::vector<ExtensionSyncData> sync_data_list =
+       ToExtensionSyncDataList(initial_sync_data);
++  if (type == syncer::EXTENSIONS) {
++    // The registrar erases the extension's own preference during uninstall.
++    // A sibling dictionary in that same file survives the erase.
++    ScopedDictPrefUpdate removals(profile_->GetPrefs(), kRemovals);
++    auto remaining = removals->Clone();
++    std::erase_if(sync_data_list, [&](const ExtensionSyncData& data) {
++      if (!remaining.Remove(data.id())) {
++        return false;
++      }
++      bundle->ApplySyncData(data);
++      bundle->PushSyncDeletion(data.id(), data.GetSyncData(),
++                               ConfirmWrite(data.id()));
++      return true;
++    });
++    // Already absent in the copy. Never apply an old deletion to a
++    // subsequent install of this ID.
++    for (const auto item : remaining) {
++      removals->Remove(item.first);
++    }
++  }
+   ApplySyncDataList(sync_data_list);
+ 
+   AccountExtensionTracker::Get(profile_)->OnInitialExtensionsSyncDataReceived();
+ 
+-  // Now push the local state to sync.
+-  // Note: We'd like to only send out changes for extensions which have
+-  // NeedsSync set. However, we can't tell if our changes ever made it to the
+-  // sync server (they might not e.g. when there's a temporary auth error), so
+-  // we couldn't safely clear the flag. So just send out everything and let the
+-  // sync client handle no-op changes.
+-  std::vector<ExtensionSyncData> data_list = GetLocalSyncDataList(type);
+-  bundle->PushSyncDataMap(ToSyncerSyncDataMap(data_list));
+-
+-  for (const ExtensionSyncData& data : data_list) {
+-    ExtensionPrefs::Get(profile_)->SetNeedsSync(data.id(), false);
++  for (const auto& data : GetLocalSyncDataList(type)) {
++    bundle->PushSyncAddOrUpdate(data.id(), data.GetSyncData(),
++                                ConfirmWrite(data.id()));
+   }
+ 
+   if (type == syncer::APPS) {
+@@ -265,6 +303,9 @@
+ }
+ 
+ void ExtensionSyncService::StopSyncing(syncer::DataType type) {
++  if (type == syncer::EXTENSIONS) {
++    writes_.clear();
++  }
+   GetSyncBundle(type)->Reset();
+ }
+ 
+@@ -347,8 +388,7 @@
+   bool remote_install = extension_prefs->HasDisableReason(
+       id, extensions::disable_reason::DISABLE_REMOTE_INSTALL);
+   std::optional<bool> withhold_permissions;
+-  if (base::FeatureList::IsEnabled(
+-          extensions_features::kExtensionInstallSiteAccessOptions)) {
++  {
+     auto* permissions_manager = extensions::PermissionsManager::Get(profile_);
+     if (permissions_manager->CanAffectExtension(extension)) {
+       withhold_permissions =
+@@ -390,9 +430,7 @@
+     if (it->second.grant_permissions_and_reenable) {
+       result.set_enabled(true);
+     }
+-    if (base::FeatureList::IsEnabled(
+-            extensions_features::kExtensionInstallSiteAccessOptions) &&
+-        it->second.withhold_permissions.has_value()) {
++    if (it->second.withhold_permissions.has_value()) {
+       result.set_withhold_permissions(*it->second.withhold_permissions);
+     }
+   }
+@@ -454,6 +492,17 @@
+   // (non-default-installed) installation. We can't apply the sync data because
+   // it would always override the local state (which would never get sync'd).
+   // See crbug.com/40525123.
++  if (!extension_sync_data.is_app()) {
++    const GURL& url = extension_sync_data.update_url();
++    auto* management =
++        ExtensionManagementFactory::GetForBrowserContext(profile_);
++    if ((!url.is_empty() && !extension_urls::IsWebstoreUpdateUrl(url)) ||
++        management->GetInstallationMode(
++            id, extension_urls::GetWebstoreUpdateUrl().spec()) !=
++            extensions::ManagedInstallationMode::kAllowed) {
++      return;
++    }
++  }
+   if (extension && !ShouldReceiveSyncData(*extension)) {
+     return;
+   }
+@@ -485,8 +534,12 @@
+     std::u16string error;
+     bool uninstalled = true;
+     if (!extension) {
+-      error = u"Unknown extension";
+-      uninstalled = false;
++      auto* manager = extensions::PendingExtensionManager::Get(profile_);
++      const auto* pending = manager->GetById(id);
++      if (pending && pending->is_from_sync()) {
++        manager->Remove(id);
++      }
++      return;
+     } else {
+       uninstalled =
+           extensions::ExtensionRegistrar::Get(profile_)->UninstallExtension(
+@@ -576,17 +629,8 @@
+         disable_reasons, cleaned_incoming_disable_reasons_set);
+   }
+ 
+-  // Update the withheld permissions state if kExtensionInstallSiteAccessOptions
+-  // is enabled, `withhold_permissions` is present in the incoming sync data,
+-  // and the incoming sync data is not from an older version of the extension
+-  // than the locally installed one.
+-  // If `withhold_permissions` is not set (e.g. from an older client or when the
+-  // feature flag was disabled on the committing device), preserve the local
+-  // state (which defaults to false for newly installed extensions).
+   std::optional<bool> pending_withhold_permissions;
+-  if (base::FeatureList::IsEnabled(
+-          extensions_features::kExtensionInstallSiteAccessOptions) &&
+-      extension_sync_data.withhold_permissions().has_value()) {
++  if (extension_sync_data.withhold_permissions().has_value()) {
+     const bool should_withhold = *extension_sync_data.withhold_permissions();
+     // Only allow granting host permissions if the synced version's permissions
+     // are approved.
+@@ -631,6 +675,12 @@
+         }
+         break;
+       case INSTALLED_NEWER:
++        if (should_withhold &&
++            extensions::PermissionsManager::Get(profile_)->CanAffectExtension(
++                *extension)) {
++          extensions::ScriptingPermissionsModifier(profile_, extension)
++              .SetWithholdHostPermissions(true);
++        }
+         break;
+     }
+   }
+@@ -743,9 +793,7 @@
+     // If the extension is installed but outdated, store the new version.
+     // Preserve any previously queued `withhold_permissions` value if the
+     // incoming sync data omitted `withhold_permissions`.
+-    if (base::FeatureList::IsEnabled(
+-            extensions_features::kExtensionInstallSiteAccessOptions) &&
+-        !pending_withhold_permissions.has_value() &&
++    if (!pending_withhold_permissions.has_value() &&
+         !extension_sync_data.withhold_permissions().has_value()) {
+       if (auto it = pending_updates_.find(id); it != pending_updates_.end()) {
+         pending_withhold_permissions = it->second.withhold_permissions;
+@@ -762,7 +810,7 @@
+       base::UmaHistogramBoolean(
+           "Extensions.SyncBlockedByDefaultWebAppMigration", true);
+     } else if (!extensions::PendingExtensionManager::Get(profile_)->AddFromSync(
+-                   id, extension_sync_data.update_url(),
++                   id, extension_urls::GetWebstoreUpdateUrl(),
+                    extension_sync_data.version(), ShouldAllowInstall,
+                    extension_sync_data.remote_install())) {
+       LOG(WARNING) << "Could not add pending extension for " << id;
+@@ -777,6 +825,9 @@
+     check_for_updates = true;
+   }
+ 
++  if (state != NOT_INSTALLED) {
++    sites_ready_.Notify(id);
++  }
+   if (check_for_updates) {
+     system_->extension_service()->CheckForUpdatesSoon();
+   }
+@@ -806,6 +857,10 @@
+     bool is_update) {
+   CHECK_EQ(profile_, browser_context, base::NotFatalUntil::M161);
+ 
++  if (extension->is_extension()) {
++    ScopedDictPrefUpdate(profile_->GetPrefs(), kRemovals)
++        ->Remove(extension->id());
++  }
+   if (!is_update && IsPendingSyncInstall(extension->id())) {
+     sync_installs_in_progress_.insert(extension->id());
+     // Defer removal to a posted task so that it runs after all
+@@ -833,9 +888,7 @@
+       // Apply `withhold_permissions` before
+       // `GrantPermissionsAndEnableExtension` so `GrantActivePermissions` only
+       // grants non-withheld active permissions.
+-      if (base::FeatureList::IsEnabled(
+-              extensions_features::kExtensionInstallSiteAccessOptions) &&
+-          it->second.withhold_permissions.has_value()) {
++      if (it->second.withhold_permissions.has_value()) {
+         const bool should_withhold = *it->second.withhold_permissions;
+         const bool can_grant_permissions =
+             !ExtensionPrefs::Get(profile_)->HasDisableReason(
+@@ -873,6 +926,7 @@
+   }
+ 
+   SyncExtensionChangeIfNeeded(*extension);
++  sites_ready_.Notify(extension->id());
+ }
+ 
+ void ExtensionSyncService::OnExtensionLoaded(
+@@ -891,32 +945,19 @@
+     const Extension* extension,
+     extensions::UninstallReason reason) {
+   CHECK_EQ(profile_, browser_context, base::NotFatalUntil::M161);
+-  // Don't bother syncing if the extension will be re-installed momentarily.
+-  // Don't sync extension removals enforced by policy.
+-  if (reason == extensions::UNINSTALL_REASON_REINSTALL ||
+-      reason == extensions::UNINSTALL_REASON_INTERNAL_MANAGEMENT ||
+-      !ShouldSync(*extension)) {
++  if (ignore_updates_ || !ShouldSync(*extension) ||
++      (reason != extensions::UNINSTALL_REASON_USER_INITIATED &&
++       reason != extensions::UNINSTALL_REASON_MANAGEMENT_API &&
++       reason != extensions::UNINSTALL_REASON_CHROME_WEBSTORE)) {
+     return;
+   }
+-
+-  // TODO(tim): If we get here and IsSyncing is false, this will cause
+-  // "back from the dead" style bugs, because sync will add-back the extension
+-  // that was uninstalled here when MergeDataAndStartSyncing is called.
+-  // See crbug.com/40323998.
+-  // Possible fix: Set NeedsSync here, then in MergeDataAndStartSyncing, if
+-  // NeedsSync is set but the extension isn't installed, send a sync deletion.
+-  if (!ignore_updates_) {
+-    syncer::DataType type =
+-        extension->is_app() ? syncer::APPS : syncer::EXTENSIONS;
+-    SyncBundle* bundle = GetSyncBundle(type);
+-    if (bundle->IsSyncing()) {
+-      bundle->PushSyncDeletion(extension->id(),
+-                               CreateSyncData(*extension).GetSyncData());
+-    } else if (system_->is_ready() && !flare_.is_null()) {
+-      flare_.Run(type);  // Tell sync to start ASAP.
+-    }
+-  }
+-
++  const auto& id = extension->id();
++  ScopedDictPrefUpdate(profile_->GetPrefs(), kRemovals)->Set(id, true);
++  auto* bundle = GetSyncBundle(syncer::EXTENSIONS);
++  if (bundle->IsSyncing()) {
++    bundle->PushSyncDeletion(id, CreateSyncData(*extension).GetSyncData(),
++                             ConfirmWrite(id));
++  }
+   pending_updates_.erase(extension->id());
+ }
+ 
+@@ -944,10 +985,6 @@
+ 
+ void ExtensionSyncService::OnExtensionWithholdingPermissionsChanged(
+     const extensions::ExtensionId& extension_id) {
+-  if (!base::FeatureList::IsEnabled(
+-          extensions_features::kExtensionInstallSiteAccessOptions)) {
+-    return;
+-  }
+   if (!ignore_updates_) {
+     // A local change to the withholding preference overrides any pending
+     // synced `withhold_permissions` value.
+@@ -966,6 +1003,108 @@
+     // OnExtensionDisableReasonsChanged).
+     ExtensionPrefs::Get(profile_)->SetNeedsSync(extension_id, true);
+   }
++}
++
++namespace {
++
++bool SingleSite(const URLPattern& pattern) {
++  return !pattern.match_subdomains() && !pattern.host().empty() &&
++         (pattern.scheme() == "https" || pattern.scheme() == "http" ||
++          pattern.scheme() == "*") &&
++         pattern.path() == "/*";
++}
++
++std::set<URLPattern> SingleSites(extensions::PermissionsManager* manager,
++                                 const Extension& extension) {
++  std::set<URLPattern> result;
++  auto runtime = manager->GetRuntimePermissionsFromPrefs(extension);
++  for (const auto& pattern : runtime->effective_hosts()) {
++    if (SingleSite(pattern)) {
++      result.insert(pattern);
++    }
++  }
++  return result;
++}
++
++}  // namespace
++
++base::DictValue ExtensionSyncService::GetExtensionSites() const {
++  base::DictValue rows;
++  auto* manager = extensions::PermissionsManager::Get(profile_);
++  for (const auto& extension :
++       ExtensionRegistry::Get(profile_)->GenerateInstalledExtensionsSet()) {
++    if (!ShouldSync(*extension) || !manager->CanAffectExtension(*extension) ||
++        !manager->HasWithheldHostPermissions(*extension)) {
++      continue;
++    }
++    base::ListValue sites;
++    for (const auto& pattern : SingleSites(manager, *extension)) {
++      sites.Append(pattern.GetAsString());
++    }
++    if (!sites.empty()) {
++      rows.Set(extension->id(), std::move(sites));
++    }
++  }
++  return rows;
++}
++
++void ExtensionSyncService::SetExtensionSites(const std::string& id,
++                                             const base::ListValue& sites) {
++  scoped_refptr<const Extension> extension =
++      ExtensionRegistry::Get(profile_)->GetInstalledExtension(id);
++  auto* manager = extensions::PermissionsManager::Get(profile_);
++  if (!extension || !ShouldSync(*extension) ||
++      !manager->CanAffectExtension(*extension) ||
++      !manager->HasWithheldHostPermissions(*extension)) {
++    return;
++  }
++
++  const auto& requested =
++      extensions::PermissionsParser::GetRequiredPermissions(extension.get());
++  std::set<URLPattern> wanted;
++  for (const auto& value : sites) {
++    URLPattern pattern(URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS);
++    if (!value.is_string() ||
++        pattern.Parse(value.GetString()) != URLPattern::ParseResult::kSuccess ||
++        !SingleSite(pattern) || pattern.GetAsString() != value.GetString() ||
++        !requested.effective_hosts().ContainsPattern(pattern)) {
++      return;
++    }
++    wanted.insert(pattern);
++  }
++
++  // RemoveHostPermissions() removes all overlapping patterns, including
++  // broader optional grants. Revoke just the individual runtime patterns.
++  auto existing = SingleSites(manager, *extension);
++  extensions::URLPatternSet remove;
++  for (const auto& pattern : existing) {
++    if (!wanted.contains(pattern)) {
++      remove.AddPattern(pattern);
++    }
++  }
++  if (!remove.is_empty()) {
++    extensions::PermissionSet revoked(extensions::APIPermissionSet(),
++                                      extensions::ManifestPermissionSet(),
++                                      remove.Clone(), remove.Clone());
++    auto allowed = extensions::PermissionSet::CreateIntersection(
++        revoked, *manager->GetRevokablePermissions(*extension),
++        extensions::URLPatternSet::IntersectionBehavior::kDetailed);
++    if (!allowed->IsEmpty()) {
++      extensions::PermissionsUpdater(profile_).RevokeRuntimePermissions(
++          *extension, *allowed, base::DoNothing());
++    }
++  }
++  extensions::ScriptingPermissionsModifier modifier(profile_, extension.get());
++  for (const auto& pattern : wanted) {
++    if (!existing.contains(pattern)) {
++      modifier.GrantHostPermission(pattern, base::DoNothing());
++    }
++  }
++}
++
++base::CallbackListSubscription ExtensionSyncService::OnSitesReady(
++    base::RepeatingCallback<void(const std::string&)> callback) {
++  return sites_ready_.Add(std::move(callback));
+ }
+ 
+ void ExtensionSyncService::OnExtensionPrefsWillBeDestroyed(
+@@ -1033,28 +1172,10 @@
+ 
+ bool ExtensionSyncService::ShouldReceiveSyncData(
+     const extensions::Extension& extension) const {
+-  if (extension.is_theme()) {
+-    // Themes are handled by the ThemeSyncableService.
+-    return false;
+-  }
+-
+-  // Otherwise, defer to the general extension sync calculation.
+-  return extensions::sync_util::ShouldSync(profile_, &extension);
++  return CanSyncExtension(profile_, extension);
+ }
+ 
+ bool ExtensionSyncService::ShouldSync(const Extension& extension) const {
+-  // Only extensions associated with the signed in user's account should be
+-  // synced for transport mode. Note that syncable component extensions are an
+-  // exception to this, and may be synced even if they are not account
+-  // extensions.
+-  if (extensions::sync_util::IsSyncingExtensionsInTransportMode(profile_) &&
+-      !IsAccountExtension(profile_, extension.id()) &&
+-      !extensions::sync_helper::IsSyncableComponentExtension(&extension)) {
+-    return false;
+-  }
+-
+-  // Any otherwise syncable extension that can receive sync data can be synced
+-  // or uploaded.
+   return ShouldReceiveSyncData(extension);
+ }
+ 

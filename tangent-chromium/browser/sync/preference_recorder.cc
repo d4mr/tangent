@@ -14,6 +14,7 @@
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_split.h"
+#include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/prefs/chrome_pref_service_factory.h"
 #include "chrome/browser/sync/prefs/chrome_syncable_prefs_database.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
@@ -52,6 +53,8 @@ constexpr char kDefaultSearch[] = "default_search_provider.guid";
 constexpr char kZoom[] = "setting\nzoom";
 constexpr char kState[] = "state";
 constexpr char kEntities[] = "entities";
+constexpr char kExtensions[] = "extensions.settings";
+constexpr char kSites[] = "extension-sites\n";
 constexpr char kKept[] = "kept";
 
 bool Protected(std::string_view path) {
@@ -216,7 +219,8 @@ PreferenceRecorder::PreferenceRecorder(Store store,
                                        HostContentSettingsMap& permissions,
                                        ChromeZoomLevelPrefs& defaults,
                                        content::HostZoomMap& zoom,
-                                       translate::TranslatePrefs& translate)
+                                       translate::TranslatePrefs& translate,
+                                       ExtensionSyncService* extensions)
     : DataTypeSyncBridge(
           std::make_unique<syncer::ClientTagBasedDataTypeProcessor>(
               syncer::PREFERENCES,
@@ -226,7 +230,8 @@ PreferenceRecorder::PreferenceRecorder(Store store,
       permissions_(permissions),
       defaults_(defaults),
       zoom_(zoom),
-      translate_(translate) {
+      translate_(translate),
+      extensions_(extensions) {
   if (permissions.IsOffTheRecord() || service.ReadOnly()) {
     change_processor()->ReportError(
         {FROM_HERE, syncer::ModelError::Type::kPrefModelsNotAssociated});
@@ -244,6 +249,11 @@ PreferenceRecorder::PreferenceRecorder(Store store,
   Watch(prefs::kPartitionPerHostZoomLevels);
   Watch(kPrefNeverPromptSitesWithTime);
   Watch(kWebKitOriginsPref);
+  if (store == kSecure && extensions_) {
+    Watch(kExtensions);
+    sites_ready_ = extensions_->OnSitesReady(base::BindRepeating(
+        &PreferenceRecorder::SitesReady, base::Unretained(this)));
+  }
   for (auto* permission : *PermissionSettingsRegistry::GetInstance()) {
     const auto* info = permission->website_settings_info();
     for (const auto& path :
@@ -283,6 +293,11 @@ void PreferenceRecorder::Watch(const std::string& path) {
 PreferenceRecorder::Entries PreferenceRecorder::Read(
     const std::string& path) const {
   Entries rows;
+  if (path == kExtensions) {
+    for (auto [id, sites] : extensions_->GetExtensionSites())
+      rows.emplace(kSites + std::string(id), std::move(sites));
+    return rows;
+  }
   const auto* user = prefs_->GetUserPrefValue(path);
   if (!user)
     return rows;
@@ -371,6 +386,8 @@ std::string PreferenceRecorder::Path(const std::string& name) const {
     return prefs::kPartitionDefaultZoomLevel;
   auto parts = base::SplitString(name, "\n", base::KEEP_WHITESPACE,
                                  base::SPLIT_WANT_ALL);
+  if (parts.size() == 2 && parts[0] == "extension-sites")
+    return kExtensions;
   if (parts.size() == 2 && parts[0] == "setting" && IsSetting(parts[1]))
     return parts[1];
   if (parts.size() == 3 && parts[0] == "site-setting") {
@@ -409,6 +426,14 @@ void PreferenceRecorder::Set(const std::string& name,
     return;
   auto parts = base::SplitString(name, "\n", base::KEEP_WHITESPACE,
                                  base::SPLIT_WANT_ALL);
+  if (path == kExtensions) {
+    if (value && !value->is_list())
+      return;
+    base::ListValue empty;
+    extensions_->SetExtensionSites(parts[1], value ? value->GetList() : empty);
+    rows_[path] = Read(path);
+    return;
+  }
   if (name == kZoom || path == prefs::kPartitionPerHostZoomLevels) {
     if (value &&
         (!value->is_int() || value->GetInt() < 25 || value->GetInt() > 500))
@@ -496,6 +521,17 @@ void PreferenceRecorder::Set(const std::string& name,
   }
 }
 
+void PreferenceRecorder::SitesReady(const std::string& id) {
+  const std::string name = kSites + id;
+  const auto* kept = prefs_->GetDict(MetadataPath(store_)).FindDict(kKept);
+  if (const auto* json = kept ? kept->FindString(name) : nullptr) {
+    auto retry = *json;
+    ScopedDictPrefUpdate metadata(*prefs_, MetadataPath(store_));
+    Apply(name, &retry, metadata.Get());
+  }
+  Changed(kExtensions);
+}
+
 void PreferenceRecorder::Changed(const std::string& path) {
   auto& current = rows_.at(path);
   auto old = std::exchange(current, Read(path));
@@ -504,6 +540,10 @@ void PreferenceRecorder::Changed(const std::string& path) {
   auto record = [&](const std::string& name, const base::Value* value) {
     // Compare the actual postcondition, not the lifetime of a batch. A
     // reentrant setter for a different value is still a local change.
+    // Replacing a list can revoke and then grant several permissions.
+    // Each intermediate notification still reports edits to other IDs.
+    if (path == kExtensions && name == applying_)
+      return;
     if (name == applying_ && ((!value && !expected_) ||
                               (value && expected_ && *value == *expected_)))
       return;

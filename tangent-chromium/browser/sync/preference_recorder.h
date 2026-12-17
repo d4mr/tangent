@@ -7,6 +7,8 @@
 #include <set>
 #include <string>
 
+#include "base/callback_list.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/values.h"
 #include "components/content_settings/core/common/content_settings_types.h"
@@ -14,6 +16,7 @@
 #include "components/sync/model/data_type_sync_bridge.h"
 
 class ChromeZoomLevelPrefs;
+class ExtensionSyncService;
 class HostContentSettingsMap;
 class PrefRegistrySimple;
 class PrefService;
@@ -43,7 +46,8 @@ class PreferenceRecorder final : public syncer::DataTypeSyncBridge {
                      HostContentSettingsMap& permissions,
                      ChromeZoomLevelPrefs& defaults,
                      content::HostZoomMap& zoom,
-                     translate::TranslatePrefs& translate);
+                     translate::TranslatePrefs& translate,
+                     ExtensionSyncService* extensions = nullptr);
   ~PreferenceRecorder() override;
 
  private:
@@ -52,6 +56,7 @@ class PreferenceRecorder final : public syncer::DataTypeSyncBridge {
   using Entries = std::map<std::string, base::Value>;
   void Watch(const std::string& path);
   Entries Read(const std::string& path) const;
+  void SitesReady(const std::string& id);
   void Changed(const std::string& path);
   std::string Path(const std::string& name) const;
   const base::Value* Find(const std::string& name) const;
@@ -83,6 +88,8 @@ class PreferenceRecorder final : public syncer::DataTypeSyncBridge {
   std::map<std::string, ContentSettingsType> permissions_by_path_;
   std::string applying_;
   std::optional<base::Value> expected_;
+  const raw_ptr<ExtensionSyncService> extensions_;
+  base::CallbackListSubscription sites_ready_;
   PrefChangeRegistrar registrar_;
 };
 

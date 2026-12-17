@@ -5,7 +5,7 @@ diff --git a/components/search_engines/template_url_service.h b/components/searc
    // syncer::SyncableService implementation.
  
    // Waits until keywords have been loaded.
-+  void WillStartInitialSync() override { initial_merge_ = true; }
++  void WillStartInitialSync() override;
    void WaitUntilReadyToSync(base::OnceClosure done) override;
  
    // Returns all syncable TemplateURLs from this model as SyncData. This should
@@ -29,7 +29,18 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
      ++counts.at(change.change_type());
    }
    for (const auto& [type, count] : counts) {
-@@ -2099,9 +2097,7 @@
+@@ -1985,6 +1983,10 @@
+   web_data_service_ = nullptr;
+ }
+ 
++void TemplateURLService::WillStartInitialSync() {
++  initial_merge_ = true;
++}
++
+ void TemplateURLService::WaitUntilReadyToSync(base::OnceClosure done) {
+   DCHECK(!on_loaded_callback_for_sync_);
+ 
+@@ -2099,9 +2101,7 @@
        //
        // In the past, we tried re-creating the deleted TemplateURL, but it was
        // likely a source of duplicate search engine entries. crbug.com/1022775
@@ -40,7 +51,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
          Remove(existing_turl);
        } else {
          postponed_deleted_default_engine_guid_ = existing_turl->sync_guid();
-@@ -2116,6 +2112,10 @@
+@@ -2116,6 +2116,10 @@
      DCHECK(iter->change_type() == syncer::SyncChange::ACTION_ADD ||
             iter->change_type() == syncer::SyncChange::ACTION_UPDATE);
  
@@ -51,7 +62,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
      if (!existing_turl) {
        base::AutoReset<DefaultSearchChangeOrigin> change_origin_add(
            &dsp_change_origin_, DSP_CHANGE_SYNC_ADD);
-@@ -2140,6 +2140,11 @@
+@@ -2140,6 +2144,11 @@
      return error;
    }
  
@@ -63,7 +74,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
    LogSyncChangesToHistogram(
        new_changes, "Sync.SearchEngine.ChangesCommittedUponIncrementalUpdate");
    return sync_processor_->ProcessSyncChanges(from_here, new_changes);
-@@ -2186,6 +2191,7 @@
+@@ -2186,6 +2195,7 @@
  
    syncer::SyncChangeList new_changes;
  
@@ -71,7 +82,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
    // Build map of our sync GUIDs to syncer::SyncData.
    CHECK(GetAllSyncData(syncer::SEARCH_ENGINES).empty())
        << "No account data should be pre-existing locally.";
-@@ -2215,9 +2221,22 @@
+@@ -2215,9 +2225,22 @@
  
      if (local_turl) {
        DCHECK(IsFromSync(local_turl, sync_data_map));
@@ -97,7 +108,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
        continue;
      } else {
        // The search engine from the cloud has not been synced locally. Merge it
-@@ -2228,10 +2247,30 @@
+@@ -2228,10 +2251,30 @@
      }
    }
  
@@ -128,7 +139,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
    LogSyncChangesToHistogram(new_changes,
                              "Sync.SearchEngine.ChangesCommittedUponSyncStart");
    std::optional<syncer::ModelError> error =
-@@ -2253,46 +2292,17 @@
+@@ -2253,46 +2296,17 @@
    sync_processor_.reset();
  
    base::AutoReset<bool> processing_changes(&processing_syncer_changes_, true);
@@ -181,7 +192,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
  }
  
  void TemplateURLService::ProcessTemplateURLChange(
-@@ -2302,7 +2312,12 @@
+@@ -2302,7 +2316,12 @@
    DCHECK(turl);
  
    if (!models_associated_) {
@@ -195,7 +206,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
    }
  
    if (processing_syncer_changes_) {
-@@ -2812,6 +2827,15 @@
+@@ -2812,6 +2831,15 @@
      existing_turl->CopyFrom(new_values);
    }
    existing_turl->set_id(previous_id);
@@ -211,7 +222,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
  
    AddToMaps(existing_turl);
  
-@@ -3232,6 +3256,10 @@
+@@ -3232,6 +3260,10 @@
    }
  
    template_url->ResetKeywordIfNecessary(search_terms_data(), false);
@@ -222,7 +233,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
  
    // Early exit if the newly added TemplateURL was a replaceable duplicate.
    // No need to inform either Sync or flag on the model-mutated in that case.
-@@ -3420,6 +3448,7 @@
+@@ -3420,6 +3452,7 @@
      // local-only and should not be merged into Synced engines.
      // crbug.com/1414224.
      if (local_turl->type() == TemplateURL::NORMAL &&
@@ -230,7 +241,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
          !local_turl->CreatedByPolicy() &&
          !local_turl->CreatedByRegulatoryProgram()) {
        local_duplicates.push_back(local_turl);
-@@ -3449,6 +3478,8 @@
+@@ -3449,6 +3482,8 @@
      // Skip overriding the default search provider.
      if (is_default_search_provider) {
        ResetTemplateURLGUID(conflicting_turl, sync_turl->sync_guid());
@@ -239,7 +250,7 @@ diff --git a/components/search_engines/template_url_service.cc b/components/sear
      } else {
        Update(conflicting_turl, *UpdateExistingURLWithAccountData(
                                     conflicting_turl, sync_turl->data()));
-@@ -3541,7 +3572,8 @@
+@@ -3541,7 +3576,8 @@
    }
  
    const TemplateURL* turl = GetTemplateURLForGUID(new_guid);

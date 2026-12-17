@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,140 @@ if (is_android) {
+@@ -1228,6 +1228,134 @@ if (is_android) {
    }
  }
  
@@ -102,23 +102,10 @@ index 6f6d03b..4001121 100644
 +    if (is_mac) {
 +      sources += [
 +        "//tangent/browser/sync/data_removal_mac.h",
-+        "//tangent/browser/sync/data_removal_mac.mm",
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
-+        "//chrome/browser/prefs/chrome_pref_service_factory.cc",
-+        "//chrome/browser/prefs/profile_pref_store_manager.cc",
-+        "//chrome/browser/sync/prefs/chrome_syncable_prefs_database.cc",
 +        "//tangent/browser/sync/service_recorder.cc",
 +        "//tangent/browser/sync/service_recorder.h",
 +        "//tangent/browser/sync/sync_service_unittest.cc",
-+        "//chrome/browser/spellchecker/spellcheck_custom_dictionary.cc",
-+        "//extensions/browser/api/storage/backend_task_runner.cc",
-+        "//extensions/browser/extension_file_task_runner.cc",
-+        "//extensions/browser/api/storage/value_store_util.cc",
-+        "//chrome/browser/extensions/api/storage/setting_sync_data.cc",
-+        "//chrome/browser/extensions/api/storage/settings_sync_processor.cc",
-+        "//chrome/browser/extensions/api/storage/settings_sync_util.cc",
-+        "//chrome/browser/extensions/api/storage/sync_storage_backend.cc",
-+        "//chrome/browser/extensions/api/storage/syncable_settings_storage.cc",
 +        "//tangent/browser/sync/preference_recorder.cc",
 +        "//tangent/browser/sync/preference_recorder.h",
 +        "//tangent/browser/sync/sync_preference_unittest.cc",
@@ -131,8 +118,6 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/sync_payment_unittest.cc",
 +        "//tangent/browser/sync/sync_test_support.cc",
 +        "//tangent/browser/sync/sync_test_support.h",
-+        "//tangent/browser/sync/sync_channel.cc",
-+        "//tangent/browser/sync/sync_connection.cc",
 +        "//tangent/browser/sync/sync_connection.h",
 +        "//tangent/browser/sync/sync_connection_unittest.cc",
 +        "//tangent/browser/sync/bookmark_conflict_unittest.cc",
@@ -140,6 +125,15 @@ index 6f6d03b..4001121 100644
 +      ]
 +      deps += [
 +        "//chrome/common:constants",
++        ":test_support",
++        "//chrome:packed_resources",
++        "//chrome:resources",
++        "//chrome:strings",
++        "//chrome/browser",
++        "//chrome/browser:chrome_content_browser_client",
++        "//chrome/browser/extensions:test_support",
++        "//chrome/test/base:chrome_unit_test_suite",
++        "//chrome/test/base:testing_browser_process_impl",
 +        "//components/value_store",
 +        "//components/spellcheck/browser",
 +        "//components/spellcheck/common",
