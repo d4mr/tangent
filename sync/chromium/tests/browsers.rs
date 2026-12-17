@@ -144,6 +144,21 @@ impl Part {
         self.number = Some(done.number);
     }
 
+    // SyncConnection::Fetched and StoreSync::Counted. A leftover under a missing
+    // space stays unsent and will be offered again on the next exchange.
+    fn under_missing_space(&self, hash: &str, spaces: &[(String, String, String)]) -> bool {
+        let mut entry = self.entries.get(hash);
+        while let Some(mark) = entry.and_then(|e| e.contents.as_ref()) {
+            let Some(parent) = mark.text(14) else { break };
+            entry = self.entries.get(&Type::Bookmarks.hash(parent));
+            if let Some(space) = meta(mark, "tangent.space_uuid") {
+                return entry.and_then(|e| e.contents.as_ref()).and_then(|m| meta(m, "tangent.root")).is_some()
+                    && !spaces.iter().any(|s| s.0 == space);
+            }
+        }
+        false
+    }
+
     fn changes(&self) -> Vec<(String, u64)> {
         self.entries.iter().filter(|(_, e)| e.changes > e.requested.max(e.sent)).map(|(h, e)| (h.clone(), e.changes)).collect()
     }
@@ -1357,7 +1372,10 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
             let e = b.engine.as_ref().unwrap();
             let names = b.names();
             let history = names.iter().any(|p| b.bridge.wants_visits(e, &p.0).unwrap());
-            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.values().all(|p| p.changes().is_empty());
+            let spaces = b.spaces();
+            let quiet_store = |(&t, part): (&Type, &Part)| part.changes().iter().all(|(hash, _)|
+                t == Type::Bookmarks && part.under_missing_space(hash, &spaces));
+            let sent = |of: &str| b.profiles[of].leaving.is_empty() && b.profiles[of].parts.iter().all(quiet_store);
             b.joining.is_empty() && !history && e.waiting().unwrap() == 0 && !b.has_arrived() && sent(APP) && names.iter().all(|p| sent(&p.0))
         });
         let after: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();
