@@ -39,8 +39,11 @@ fn new_id() -> String {
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
-/// For [`Browser::pump`]: the person goes on while it's at work, but nothing ends.
-const BUSY: f64 = f64::MIN_POSITIVE;
+enum Activity {
+    Quiet,
+    Editing,
+    EditingWithCrashes,
+}
 
 /// The process ended here, or it has to try again after the next sync.
 struct Crash;
@@ -710,14 +713,23 @@ impl Browser {
     }
 
     fn after_edit(&mut self, dice: &mut Dice, now: i64) -> Value {
-        self.pump(dice, 0.0, now).ok();
+        assert!(self.pump(dice, Activity::Quiet, now).is_ok());
+        // Reordering profiles can move a missing profile's favorites here. The folder request comes before its contents.
+        for (of, _) in self.names() {
+            let profile = &self.profiles[&of];
+            if profile.own("tangent.favorites", None).is_some_and(|id| profile.unsent(&id)) {
+                assert!(self.exchange(&of, Type::Bookmarks, &mut || Ok(()), None, now).is_ok());
+            }
+        }
         self.view()
     }
 
     /// What the browser does whenever something changed, for all stores. It can end at any point.
-    fn pump(&mut self, dice: &mut Dice, crashes: f64, now: i64) -> Result<(), Crash> {
+    fn pump(&mut self, dice: &mut Dice, activity: Activity, now: i64) -> Result<(), Crash> {
         CLOCK.set(now);
         let mut window = Dice(now as u64 ^ 0x5bd1_e995);
+        let busy = !matches!(activity, Activity::Quiet);
+        let crashes = if matches!(activity, Activity::EditingWithCrashes) { 3.0 } else { 0.0 };
         let mut risk = || if dice.chance(crashes) { Err(Crash) } else { Ok(()) };
         self.joining.clear();
         if !self.on {
@@ -727,17 +739,17 @@ impl Browser {
         let mut all: Vec<(String, Type)> = [Type::Profiles, Type::Spaces].map(|t| (APP.into(), t)).into();
         all.extend(self.names().into_iter().flat_map(|(of, _)| per_profile().map(move |t| (of.clone(), t))));
         // None waits for another.
-        if crashes > 0.0 && window.chance(50.0) {
+        if busy && window.chance(50.0) {
             (1..all.len()).for_each(|i| all.swap(i, window.roll(i + 1)));
         }
         for (of, t) in all {
             // Only the list of spaces tells that one was moved, and not deleted with everything in it.
             let spaces_first = t == Type::Bookmarks && self.profiles[APP].parts.get(&Type::Spaces).is_some_and(|p| !p.changes().is_empty());
             if !spaces_first && (of == APP || self.names().iter().any(|p| p.0 == of)) {
-                self.exchange(&of, t, &mut risk, (crashes > 0.0).then_some(&mut window), now)?;
+                self.exchange(&of, t, &mut risk, busy.then_some(&mut window), now)?;
             }
         }
-        self.carry_out((crashes > 0.0).then_some(&mut window));
+        self.carry_out(busy.then_some(&mut window));
         Ok(())
     }
 
@@ -1269,7 +1281,9 @@ impl Browser {
                 // Whose engine was deleted says nothing any more, and each browser keeps the one it had.
                 let named = || {
                     let name = engine.get(&Key::new("setting", &shared("profile", &id), "default-search"))?.and_then(|c| c.value).unwrap_or_default();
-                    Ok(engine.get(&Key::new("search", &shared("profile", &id), name.as_str().unwrap_or_default()))?.is_some_and(|c| !c.deleted))
+                    // Even if the encrypted value was damaged, the deletion flag is still readable.
+                    let key = Key::new("search", &shared("profile", &id), name.as_str().unwrap_or_default());
+                    Ok(engine.db().query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND NOT gone)", [key.id(&self.session.master).0], |r| r.get(0))?)
                 };
                 let default = p.default_search().filter(|_| named().unwrap_or_else(|why: Error| why == Error::Unreadable));
                 json!({
@@ -1316,7 +1330,7 @@ fn settle(browsers: &mut [Browser], net: &Net, dice: &mut Dice) -> Result<(), St
     for round in 0.. {
         let before: Vec<i64> = browsers.iter().map(|b| b.engine.as_ref().unwrap().db().query_row("SELECT total(time) FROM items", [], |r| r.get::<_, f64>(0)).unwrap() as i64).collect();
         for b in browsers.iter_mut().filter(|b| b.on) {
-            b.pump(dice, 0.0, now()).ok();
+            b.pump(dice, Activity::Quiet, now()).ok();
             if round < 12 && std::env::var("TRACE").is_ok() {
                 eprintln!("settle {round} {}", b.trace());
             }
@@ -1384,7 +1398,7 @@ fn history(seed: u64) -> Result<(), String> {
         match dice.roll(20) {
             0..10 => b.edit(&mut dice, &mut n, now()),
             10..14 => {
-                if b.pump(&mut dice, 3.0, now()).is_err() {
+                if b.pump(&mut dice, Activity::EditingWithCrashes, now()).is_err() {
                     b.crash();
                 }
             }
@@ -1439,9 +1453,9 @@ fn history(seed: u64) -> Result<(), String> {
         for b in &mut browsers {
             net.0.borrow_mut().now += 1 + busy.roll(1000) as i64;
             b.edit(&mut busy, &mut n_busy, now());
-            b.pump(&mut busy, BUSY, now()).ok();
+            assert!(b.pump(&mut busy, Activity::Editing, now()).is_ok());
             b.engine.as_mut().unwrap().sync(&net, &now).ok();
-            b.pump(&mut busy, BUSY, now()).ok();
+            assert!(b.pump(&mut busy, Activity::Editing, now()).is_ok());
             if busy.chance(25.0) {
                 b.store();
                 b.crash();
@@ -1554,7 +1568,7 @@ fn history(seed: u64) -> Result<(), String> {
         let i = dice.roll(browsers.len());
         net.0.borrow_mut().now += 1000;
         browsers[i].edit(&mut dice, &mut n, now());
-        browsers[i].pump(&mut dice, 0.0, now()).ok();
+        browsers[i].pump(&mut dice, Activity::Quiet, now()).ok();
         browsers[i].spoil("waiting AND NOT gone AND kind NOT LIKE 'visit%'", &mut dice);
         // If that was the only profile, the deletion of the one before waits until this one is offered again at the next start.
         settle(&mut browsers, &net, &mut dice).ok();
@@ -1619,7 +1633,7 @@ fn new_things_survive_an_unreadable_record() {
         profile.parts.entry(Type::Passwords).or_default().put(Type::Passwords.hash(&format!("https%3A//a.example/login||{title}||https%3A//a.example/")), m);
     }
     for _ in 0..4 {
-        b.pump(&mut dice, 0.0, now()).ok();
+        b.pump(&mut dice, Activity::Quiet, now()).ok();
     }
     b.store();
     let wanted = b.view();

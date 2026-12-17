@@ -764,7 +764,7 @@ fn a_busy_browser_never_crashes_even_on_a_zero_roll() {
     let now = two.now();
     let mut dice = Dice(0u64.wrapping_sub(0x9e37_79b9_7f4a_7c15));
     assert_eq!(Dice(dice.0).roll(100_000), 0);
-    assert!(two.browsers[0].pump(&mut dice, BUSY, now).is_ok());
+    assert!(two.browsers[0].pump(&mut dice, Activity::Editing, now).is_ok());
 }
 
 #[test]
