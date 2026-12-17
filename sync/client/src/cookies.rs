@@ -13,6 +13,9 @@ use crate::engine::Engine;
 use crate::record::{Contents, Key, new_id};
 use crate::wire::Error;
 
+mod events;
+pub use events::{Cause, Event};
+
 /// The records this module is about.
 pub const KINDS: &[&str] = &["cookie", "sign-in", "sign-in-joined", "sign-in-ended"];
 
@@ -69,11 +72,12 @@ struct Site {
 pub struct Jar<'e> {
     engine: &'e mut Engine,
     profile: &'e str,
+    inventory: Option<(bool, Vec<u8>)>,
 }
 
 impl<'e> Jar<'e> {
     pub fn new(engine: &'e mut Engine, profile: &'e str) -> Self {
-        Self { engine, profile }
+        Self { engine, profile, inventory: None }
     }
 
     fn is_shared(&self, site: &str) -> bool {
@@ -175,8 +179,9 @@ impl<'e> Jar<'e> {
             sites.extend(self.engine.list(kind, self.profile)?.into_iter().map(|c| c.key.name));
         }
         let mut out = Vec::new();
+        let paused: BTreeSet<_> = Self::paused(self.engine)?.into_iter().filter(|(p, _)| p == self.profile).map(|(_, s)| s).collect();
         for site in sites {
-            if !self.is_shared(&site) {
+            if paused.contains(&site) || !self.is_shared(&site) {
                 continue;
             }
             let state = self.site(&site)?;
@@ -214,7 +219,9 @@ impl<'e> Jar<'e> {
 
     /// The browser has done it. That may be reported late or twice, when something newer is waiting already.
     pub fn applied(&mut self, change: &Change) -> Result<(), Error> {
+        let inventory = self.inventory.take();
         self.engine.applied_with(&change.seen, |tx| {
+            Self::store_staged(tx, self.profile, &change.site, inventory)?;
             if change.clear {
                 let done = params![self.profile, change.site, change.sign_in];
                 tx.execute("UPDATE sites SET switching = 0, was = NULL WHERE profile = ? AND site = ? AND sign_in IS ?", done)?;
@@ -244,7 +251,9 @@ impl<'e> Jar<'e> {
     /// All of it in one transaction.
     fn save(&mut self, edits: Vec<(Key, Value)>, site: &str, state: &Site, now: i64) -> Result<(), Error> {
         let profile = self.profile;
+        let inventory = self.inventory.take();
         self.engine.edit_together(edits, now, |tx| {
+            Self::store_staged(tx, profile, site, inventory)?;
             tx.execute(
                 "INSERT OR REPLACE INTO sites VALUES (?, ?, ?, ?, ?, ?)",
                 params![profile, site, state.sign_in, state.moved, state.switching, state.was],

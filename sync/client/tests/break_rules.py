@@ -16,7 +16,17 @@ import sys
 import tempfile
 
 # What breaks, the file, the code, and the broken code.
+EVENTS = "cookies/events.rs"
 COOKIES = [
+    ("each removal is forgotten on restart", EVENTS, "obs.removed.push(cookie);", "drop(cookie);"),
+    ("an explicit clear is sent to other devices", EVENTS, "cause == Cause::Explicit && obs.here.is_empty()", "false"),
+    ("the last site removal counts as a local clear", EVENTS, "}).signed_out(site, now);", "}).leave(Vec::new(), site, now);"),
+    ("a copied credential ends a working sign-in", EVENTS, "if obs.copied.is_some_and", "if false && obs.copied.is_some_and"),
+    ("the refusal is hidden after restart", EVENTS, "Observation { paused: true,", "Observation { paused: false,"),
+    ("a password alone starts a new sign-in", EVENTS, "obs.used.zip(obs.fresh).is_some_and(|(used, fresh)| used.abs_diff(fresh) < MINUTE)", "obs.used.is_some()"),
+    ("a new key hides an observed deletion", EVENTS, " && old != json!(cookie)", ""),
+    ("an expired overwrite is a person clearing cookies", EVENTS, "if cause == Cause::Explicit &&", "if matches!(cause, Cause::Explicit | Cause::ExpiredOverwrite) &&"),
+    ("a set is forgotten between events", EVENTS, "obs.set.push(cookie);", "drop(cookie);"),
     ("starting again counts as joining", "cookies.rs", "cookies.is_empty() || known.contains(site) ||", "cookies.is_empty() || self.site(site)?.sign_in.is_some() ||"),
     ('joining replaces cookies', 'cookies.rs', '} else if over || (next.sign_in.is_none() && !has_cookies(&site)) {', '} else {'),
     ('joining ignores the current sign-in', 'cookies.rs', 'match self.current(site, &ended)? {', 'match None::<SignIn> {'),

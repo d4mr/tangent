@@ -648,3 +648,190 @@ fn signing_out_consumes_even_an_unreported_removal() {
     mac.apply(now + 40, 99);
     assert_eq!(mac.browser["token"].value, "5:0");
 }
+
+use tangent_sync::cookies::{Cause, Event};
+
+fn pair() -> (Net, Engine, Engine, Vec<Cookie>) {
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let [mut a, mut b] = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
+    let clock = || net.0.borrow().now;
+    let mut all = fresh(1).into_values().collect::<Vec<_>>();
+    all[0].rest.insert("http_only".into(), true.into());
+    a.sync(&net, &clock).unwrap();
+    Jar::new(&mut a, "p").signed_in(SITE, &all, clock()).unwrap();
+    a.sync(&net, &clock).unwrap();
+    b.sync(&net, &clock).unwrap();
+    let mut jar = Jar::new(&mut b, "p");
+    let change = jar.changes(&|_| false, clock()).unwrap().remove(0);
+    jar.confirm(&change, clock()).unwrap();
+    (net, a, b, all)
+}
+
+fn reopen(e: Engine) -> Engine {
+    let session = e.session().clone();
+    Engine::open(e.close(), session, choice()).unwrap()
+}
+
+fn event(e: &mut Engine, cause: Cause, cookie: &Cookie, now: i64) {
+    Jar::new(e, "p").record(SITE, Event::Cookie { cause, cookie: cookie.clone() }, now).unwrap();
+}
+
+#[test]
+fn clear_then_set_and_site_logout_then_set_are_different() {
+    for cause in [Cause::Explicit, Cause::ExpiredOverwrite] {
+        let (net, mut a, mut b, all) = pair();
+        net.0.borrow_mut().now += HOUR;
+        let now = net.0.borrow().now;
+        for c in &all {
+            event(&mut b, cause, c, now);
+            b = reopen(b);
+            b.sync(&net, &|| now).unwrap();
+        }
+        event(&mut b, Cause::Inserted, &cookie("visitor", 0, 9), now);
+        let mut b = reopen(b);
+        Jar::new(&mut b, "p").settle(SITE, now).unwrap();
+        b.sync(&net, &|| now).unwrap();
+        a.sync(&net, &|| now).unwrap();
+        let remote = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        if cause == Cause::Explicit {
+            assert!(remote.is_empty(), "{remote:?}");
+            assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+        } else {
+            assert!(remote[0].clear && remote[0].set.is_empty());
+            assert_eq!(a.list("sign-in-ended", "p").unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn one_removal_survives_the_network_process_and_a_new_key() {
+    for cause in [Cause::Explicit, Cause::ExpiredOverwrite, Cause::Expired, Cause::Evicted] {
+        let (net, mut a, mut b, all) = pair();
+        net.0.borrow_mut().now += HOUR;
+        let now = net.0.borrow().now;
+        event(&mut b, cause, &all[1], now);
+        let next = new_key(&mut b, &net, &|| now).unwrap();
+        b = with_key(b, &next);
+        a = with_key(a, &next);
+        a.sync(&net, &|| now).unwrap();
+        Jar::new(&mut a, "p").reconcile(&BTreeMap::from([(SITE.into(), all.clone())]), &BTreeSet::new(), now).unwrap();
+        b.sync(&net, &|| now).unwrap();
+        let mut jar = Jar::new(&mut b, "p");
+        jar.reconcile(&BTreeMap::from([(SITE.into(), vec![all[0].clone()])]), &BTreeSet::new(), now).unwrap();
+        assert_eq!(jar.changes(&|_| true, now).unwrap()[0].set, [all[2].clone()]);
+        b.sync(&net, &|| now).unwrap();
+        a.sync(&net, &|| now).unwrap();
+        let remote = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        assert!(!remote[0].clear && remote[0].set.is_empty());
+        assert_eq!(remote[0].remove.len(), 1);
+        assert_eq!(remote[0].remove[0].name, all[1].name);
+    }
+}
+
+#[test]
+fn refusing_copied_credentials_is_local_and_visible() {
+    let (net, mut a, mut b, all) = pair();
+    let now = net.0.borrow().now + 100;
+    for c in all.iter().rev() {
+        event(&mut b, Cause::ExpiredOverwrite, c, now);
+    }
+    b = reopen(b);
+    Jar::new(&mut b, "p").settle(SITE, now).unwrap();
+    assert_eq!(Jar::paused(&b).unwrap(), [("p".to_string(), SITE.to_string())]);
+    assert_eq!(b.waiting().unwrap(), 0);
+    assert!(b.list("sign-in-ended", "p").unwrap().is_empty());
+    b.sync(&net, &|| now).unwrap();
+    a.sync(&net, &|| now).unwrap();
+    assert!(Jar::new(&mut a, "p").changes(&|_| true, now).unwrap().is_empty());
+    Jar::new(&mut b, "p").share_again(SITE).unwrap();
+    assert!(Jar::paused(&b).unwrap().is_empty());
+    assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, now).unwrap()[0].set.len(), all.len());
+}
+
+#[test]
+fn use_and_http_only_cookie_match_in_either_order_across_quit() {
+    for reverse in [true, false] {
+        for delay in [59_999, 60_000] {
+            let (net, _, mut b, all) = pair();
+            let now = net.0.borrow().now + HOUR;
+            let before = b.list("sign-in", "p").unwrap();
+            let mut new = all[0].clone();
+            new.value = "new person".into();
+            let mut events = [Event::Used, Event::Cookie { cause: Cause::Inserted, cookie: new.clone() }];
+            if reverse { events.reverse(); }
+            for (i, fact) in events.into_iter().enumerate() {
+                Jar::new(&mut b, "p").record(SITE, fact, now + i as i64 * delay).unwrap();
+                b = reopen(b);
+            }
+            Jar::new(&mut b, "p").settle(SITE, now + delay).unwrap();
+            assert_eq!(b.list("sign-in", "p").unwrap() != before, delay < 60_000);
+            let sealed: Vec<u8> = b.db().query_row("SELECT sealed FROM cookie_observations", [], |r| r.get(0)).unwrap();
+            assert!(!sealed.windows(new.value.len()).any(|s| s == new.value.as_bytes()));
+        }
+    }
+}
+
+/// A network process can lose its cookie file independently of the
+/// listener. Keep the expected edits independently of both stores.
+#[test]
+fn random_listener_histories() {
+    let runs = std::env::var("RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    for seed in 0..runs {
+        let mut dice = Dice(seed);
+        let (net, mut a, mut b, all) = pair();
+        let refusing = dice.chance(20.);
+        let now = net.0.borrow().now + if refusing { 1 } else { HOUR };
+        let mut expected = all.clone();
+        let mut here = all.clone();
+        let clear = !refusing && dice.chance(30.);
+        if clear || refusing {
+            while !here.is_empty() {
+                let c = here.remove(dice.roll(here.len()));
+                event(&mut b, if clear { Cause::Explicit } else { Cause::ExpiredOverwrite }, &c, now);
+                if dice.chance(50.) { b = reopen(b); }
+                b.sync(&net, &|| now).unwrap();
+            }
+            event(&mut b, Cause::Inserted, &cookie("visitor", 0, 1), now);
+        } else {
+            for n in 1..=1 + dice.roll(8) {
+                let mut c = all[dice.roll(2) + 1].clone();
+                if let Some(i) = here.iter().position(|v| v.name == c.name).filter(|_| dice.chance(50.)) {
+                    let cause = [Cause::Expired, Cause::Evicted, Cause::Explicit, Cause::ExpiredOverwrite][dice.roll(4)];
+                    event(&mut b, cause, &here.remove(i), now);
+                    expected.retain(|v| v.name != c.name);
+                } else {
+                    c.value = format!("1:{n}");
+                    event(&mut b, Cause::Inserted, &c, now);
+                    for list in [&mut expected, &mut here] {
+                        list.retain(|v| v.name != c.name);
+                        list.push(c.clone());
+                    }
+                }
+                if dice.chance(50.) { b = reopen(b); }
+                if dice.chance(50.) { Jar::new(&mut b, "p").settle(SITE, now).unwrap(); }
+            }
+            // The file then loses everything, without a single deletion event.
+            b = reopen(b);
+            let mut jar = Jar::new(&mut b, "p");
+            jar.reconcile(&BTreeMap::new(), &BTreeSet::new(), now).unwrap();
+            let mut restored = jar.changes(&|_| false, now).unwrap().remove(0).set;
+            restored.sort_by_key(|c| c.name.clone());
+            expected.sort_by_key(|c| c.name.clone());
+            assert_eq!(restored, expected, "seed {seed}");
+        }
+        Jar::new(&mut b, "p").settle(SITE, now).unwrap();
+        assert_eq!(!Jar::paused(&b).unwrap().is_empty(), refusing, "seed {seed}");
+        b.sync(&net, &|| now).unwrap();
+        a.sync(&net, &|| now).unwrap();
+        let mut remote = all;
+        for change in Jar::new(&mut a, "p").changes(&|_| true, now).unwrap() {
+            assert!(!change.clear, "seed {seed}");
+            for c in change.set.iter().chain(&change.remove) { remote.retain(|v| v.name != c.name); }
+            remote.extend(change.set);
+        }
+        remote.sort_by_key(|c| c.name.clone());
+        assert_eq!(remote, expected, "seed {seed}");
+    }
+}
