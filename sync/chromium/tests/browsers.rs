@@ -1113,9 +1113,13 @@ impl Browser {
 
     /// Returns where it was.
     fn copy_space(&mut self, space: &str, to: &str) -> String {
+        self.save_space_copy(space, to)
+    }
+
+    fn save_space_copy(&mut self, space: &str, to: &str) -> String {
         let from = self.spaces().into_iter().find(|s| s.0 == space).unwrap().2;
-        self.drop_folder(space, to); // still there after a crash
         let Some(source) = self.profiles.get(&from).cloned() else { return from }; // the list of profiles was lost
+        self.drop_folder(space, to); // still there after a crash
         let target = self.profiles.get_mut(to).unwrap();
         if let Some(folder) = source.own("tangent.space_uuid", Some(space)) {
             // CopySpaceFolderTo preserves the UUID of the space folder itself too.

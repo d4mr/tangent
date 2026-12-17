@@ -1104,3 +1104,119 @@ fn local_commit_facts_stop_at_the_bridge() {
         assert!(!format!("{record:?}").contains("only-on-this-device"));
     }
 }
+
+fn office_link(b: &Browser, of: &str) -> String {
+    let (_, link) = b.profiles[of].parts[&Type::Bookmarks].live().find(|(_, m)| field(m, 11) == "in the office").unwrap();
+    field(link, 10)
+}
+
+fn rename_link(b: &mut Browser, of: &str, id: &str, name: &str) {
+    b.profiles.get_mut(of).unwrap().change(id, |mut m| { m.set(11, name); m });
+}
+
+fn account_link(b: &Browser, of: &str, id: &str) -> Key {
+    let name: String = b.engine.as_ref().unwrap().db().query_row(
+        "SELECT name FROM app_shown WHERE profile=? AND part='item' AND local=?",
+        [of, &Type::Bookmarks.hash(id)], |r| r.get(0)).unwrap();
+    Key::new("item", "", &name)
+}
+
+fn account_title(b: &Browser, key: &Key) -> Value {
+    b.engine.as_ref().unwrap().get(key).unwrap().unwrap().value.unwrap()["title"].clone()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Return { File, Base, Catalog, MissingSource, Favorites, PeerMove }
+
+/// Work revives the old tombstone when copying back. C is already in the account but the local model still has B.
+fn returning(cut: Return) {
+    let mut two = Two::with_work();
+    let t = Type::Bookmarks;
+    let [home, work] = ["Personal", "Work"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    let there = two.id(1, Type::Profiles, "Work");
+    let id = office_link(&two.browsers[0], &work);
+    let peer = office_link(&two.browsers[1], &there);
+    let key = account_link(&two.browsers[0], &work, &id);
+    let version = |b: &Browser| b.profiles[&work].parts[&t].entries[&t.hash(&id)].version;
+    let old = version(&two.browsers[0]);
+    assert!(old > 0);
+    two.act(0, |b| b.move_space(&office, &home));
+    two.round(0, Type::Spaces);
+    two.round_of(0, &home, t);
+    two.act(0, |b| rename_link(b, &home, &id, "B"));
+    two.round_of(0, &home, t);
+    two.sync(0);
+    assert_eq!(account_title(&two.browsers[0], &key), "B");
+    two.browsers[0].store();
+    two.browsers[0].crash();
+    assert!(two.browsers[0].profiles[APP].folder_moves.is_empty());
+    two.round(0, Type::Profiles);
+    two.round(0, Type::Spaces);
+    two.act(1, |b| {
+        rename_link(b, &there, &peer, "C");
+        if matches!(cut, Return::Favorites) {
+            let p = b.profiles.get_mut(&there).unwrap();
+            let parent = p.ensure("tangent.favorites", "1");
+            p.change(&peer, |mut m| { m.set(14, parent.as_str()); m });
+        }
+    });
+    two.round_of(1, &there, t);
+    two.sync(1);
+    two.sync(0);
+    assert_eq!(account_title(&two.browsers[0], &key), "C");
+    two.act(0, |b| match cut {
+        Return::Catalog => b.move_space(&office, &work),
+        Return::Base => { b.copy_space(&office, &work); }
+        _ => { b.save_space_copy(&office, &work); }
+    });
+    two.browsers[0].crash();
+    two.round(0, Type::Profiles);
+    two.round(0, Type::Spaces);
+    let b = &mut two.browsers[0];
+    assert_eq!(version(b), old);
+    assert_eq!(field(b.profiles[&work].mark(&id).unwrap(), 11), "B");
+    if matches!(cut, Return::MissingSource) {
+        // RebindSpaceProfile cannot load the old profile and its directory is gone.
+        b.profiles.remove(&home);
+        b.move_space(&office, &work);
+        two.round(0, Type::Spaces);
+    }
+    if matches!(cut, Return::PeerMove) {
+        two.sync(1);
+        two.round(1, Type::Spaces);
+        let other = two.id(1, Type::Spaces, "Office");
+        two.act(1, |b| b.move_space(&other, &there));
+        two.round(1, Type::Spaces);
+        two.sync(1);
+        two.sync(0);
+        two.round(0, Type::Spaces);
+        assert!(two.browsers[0].spaces().iter().any(|s| s.0 == office && s.2 == work));
+    }
+    for _ in 0..3 {
+        two.round_of(0, &work, t);
+    }
+    let b = &two.browsers[0];
+    assert_eq!(account_title(b, &key), "C", "{cut:?}");
+    if matches!(cut, Return::Favorites) {
+        let p = &b.profiles[&work];
+        let favorites = p.own("tangent.favorites", Some("1")).unwrap();
+        assert_eq!(field(p.mark(&id).unwrap(), 14), favorites);
+        assert_eq!(field(p.mark(&id).unwrap(), 11), "C");
+        assert!(!p.unsent(&id));
+        assert_eq!(b.view().to_string().matches("\"C\"").count(), 1);
+    }
+}
+
+#[test]
+fn return_after_destination_write() { returning(Return::File); }
+#[test]
+fn return_after_base_write() { returning(Return::Base); }
+#[test]
+fn return_after_catalog_write() { returning(Return::Catalog); }
+#[test]
+fn return_without_the_source_profile() { returning(Return::MissingSource); }
+#[test]
+fn return_to_favorites_on_the_peer() { returning(Return::Favorites); }
+#[test]
+fn return_of_the_space_on_the_peer() { returning(Return::PeerMove); }
