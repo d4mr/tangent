@@ -1536,6 +1536,13 @@ class ServiceExtensions : private ProfileTestProcess,
     return builder.Build();
   }
   void Install(const Extension& extension) {
+    // Match CrxInstaller::ReportSuccessFromUIThread for an approved install.
+    extensions::PermissionsUpdater updater(profile());
+    updater.InitializePermissions(&extension);
+    updater.GrantActivePermissions(&extension);
+    Register(extension);
+  }
+  void Register(const Extension& extension) {
     ASSERT_TRUE(base::CreateDirectory(extension.path()));
     registrar()->OnExtensionInstalled(&extension, syncer::StringOrdinal());
     ASSERT_TRUE(registry()->GetInstalledExtension(extension.id()));
@@ -1588,10 +1595,7 @@ TEST_F(ServiceExtensions, JoinBeforeInstallAndKeepAfterStop) {
 }
 
 TEST_F(ServiceExtensions, IncomingEnableReplacesUserDisable) {
-  auto extension = Make(kExtension, "2.0");
-  Install(*extension);
-  extensions::PermissionsUpdater(profile()).GrantActivePermissions(
-      extension.get());
+  Install(*Make(kExtension, "2.0"));
   registrar()->DisableExtension(
       kExtension, {extensions::disable_reason::DISABLE_USER_ACTION});
   Sync();
