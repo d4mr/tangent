@@ -250,13 +250,17 @@ impl Profile {
         self.marks().put(Type::Bookmarks.hash(id), m);
     }
 
-    fn ensure(&mut self, key: &str, text: &str) -> String {
-        let root = self.own("tangent.root", None).unwrap_or_else(|| {
+    fn root(&mut self) -> String {
+        self.own("tangent.root", None).unwrap_or_else(|| {
             let id = new_id();
             self.add(&id, OTHER, 99, None, "Tangent");
             self.change(&id, |m| with_meta(m, "tangent.root", "1"));
             id
-        });
+        })
+    }
+
+    fn ensure(&mut self, key: &str, text: &str) -> String {
+        let root = self.root();
         self.own(key, Some(text)).unwrap_or_else(|| {
             let id = new_id();
             self.add(&id, &root, 99, None, "");
@@ -1005,11 +1009,12 @@ impl Browser {
         let Some(source) = self.profiles.get(&from).cloned() else { return from }; // the list of profiles was lost
         let target = self.profiles.get_mut(to).unwrap();
         if let Some(folder) = source.own("tangent.space_uuid", Some(space)) {
-            let new = target.ensure("tangent.space_uuid", space);
-            for id in &source.below(&folder)[1..] {
+            // CopySpaceFolderTo preserves the UUID of the space folder itself too.
+            let root = target.root();
+            for id in &source.below(&folder) {
                 let mut m = source.mark(id).unwrap().clone();
-                if m.text(14) == Some(&folder) {
-                    m.set(14, new.as_str());
+                if id == &folder {
+                    m.set(14, root.as_str());
                 }
                 target.marks().put(Type::Bookmarks.hash(id), m);
             }
