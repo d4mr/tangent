@@ -1610,7 +1610,7 @@ TEST_F(Bookmarks, BookmarkMoveRecoveryAfterLoadPreservesObserverWrite) {
         a.registry->RecoverFolderMoves(*a.state, key,
             [&](const std::string& id) {
               return id == kProfile ? a.home_bridge.get() : a.work_bridge.get();
-            }, gone);
+            }, [&](const std::string& id) { return id == gone; });
         replayed = true;
       }));
   a.home.model->AddObserver(&observer);

@@ -237,7 +237,8 @@ class SpaceRegistry : public ProfileManagerObserver {
                           const std::string& opened,
                           base::FunctionRef<TangentSavedTabBridge*(
                               const std::string&)> loaded,
-                          const std::string& deleted_profile = {});
+                          base::FunctionRef<bool(const std::string&)> gone =
+                              [](const std::string&) { return false; });
   void BookmarksOpened(const std::string& profile,
                        const std::string& deleted_profile = {});
 

@@ -1620,8 +1620,8 @@ private:
     ProfileKey old_profile_key;
     ProfileKey new_profile_key;
     std::optional<HostHandle> old_host;
-    // False only when the old profile can neither load nor exists on disk.
     int copy_attempts = 0;
+    // False only when the old profile can neither load nor exists on disk.
     bool move_saved_folder = true;
     std::vector<ViewportId> affected_viewports;
     std::vector<SelectionToken> superseded_selections;

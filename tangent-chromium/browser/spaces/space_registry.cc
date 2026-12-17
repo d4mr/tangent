@@ -815,15 +815,24 @@ void SpaceRegistry::BookmarksOpened(const std::string& profile,
   auto* service = TangentWorkspaceService::GetInstance();
   if (!service->catalog_initialized())
     return;
-  RecoverFolderMoves(service->state(), profile, [](const std::string& key) {
-    return TangentSavedTabBridge::IfLoaded(production::LoadedProfileForKey(key));
-  }, deleted_profile);
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  RecoverFolderMoves(
+      service->state(), profile,
+      [](const std::string& key) {
+        return TangentSavedTabBridge::IfLoaded(production::LoadedProfileForKey(key));
+      },
+      [&](const std::string& key) {
+        return key == deleted_profile ||
+               (manager && !manager->GetProfileAttributesStorage()
+                                .GetProfileAttributesWithPath(
+                                    manager->user_data_dir().AppendASCII(key)));
+      });
 }
 
 void SpaceRegistry::RecoverFolderMoves(
     const workspace::WorkspaceState& state, const std::string& opened,
     base::FunctionRef<TangentSavedTabBridge*(const std::string&)> loaded,
-    const std::string& deleted_profile) {
+    base::FunctionRef<bool(const std::string&)> gone) {
   const auto* moves = recording_.FindDict("folder_moves");
   if (!moves || moving() || durable_authority_unestablished())
     return;
@@ -841,7 +850,7 @@ void SpaceRegistry::RecoverFolderMoves(
     for (auto [key, folder] : *sources) {
       if (!folder.is_string() || !workspace::DurableProfileKey::CreateExact(key))
         continue;
-      if (key == deleted_profile) {
+      if (gone(key)) {
         retired.emplace_back(id, key);
         continue;
       }
@@ -856,8 +865,9 @@ void SpaceRegistry::RecoverFolderMoves(
       if (!actual || actual->AsLowercaseString() != folder.GetString())
         continue;
       if (!target_key.empty()) {
-        auto* target = loaded(target_key);
-        if (!target || !target->ready())
+        // A restored or damaged destination file may predate the move.
+        auto* target = gone(target_key) ? nullptr : loaded(target_key);
+        if (!target || !target->ready() || !target->SpaceFolderUuid(uuid))
           continue;
       } else if (!value.GetDict().FindBool("deleted").value_or(false)) {
         continue;
