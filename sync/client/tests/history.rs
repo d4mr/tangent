@@ -184,7 +184,8 @@ fn one(seed: u64) -> Result<(), String> {
 #[test]
 fn every_moment_can_be_brought_back() {
     let number = |name| std::env::var(name).ok().and_then(|r| r.parse::<u64>().ok());
-    let seeds = number("SEED").map_or(0..number("RUNS").unwrap_or(1000), |s| s..s + 1);
+    let first = number("START_SEED").unwrap_or(0);
+    let seeds = number("SEED").map_or(first..first + number("RUNS").unwrap_or(1000), |s| s..s + 1);
     let (mut wrong, count) = (0, seeds.end - seeds.start);
     for seed in seeds {
         if let Err(why) = one(seed) {

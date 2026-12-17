@@ -797,9 +797,13 @@ fn a_yes_for_items_that_outlived_their_profile_still_counts_when_the_profile_ret
 #[test]
 fn decisions_hold() {
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
-    let (first, runs) = (number("SEED").unwrap_or(0), if number("SEED").is_some() { 1 } else { number("RUNS").unwrap_or(400) });
+    let first = number("SEED").or_else(|| number("START_SEED")).unwrap_or(0);
+    let runs = if number("SEED").is_some() { 1 } else { number("RUNS").unwrap_or(400) };
+    let jobs = number("JOBS").unwrap_or(6).clamp(1, 8);
     let failed: Vec<(u64, String)> = std::thread::scope(|all| {
-        let threads: Vec<_> = (0..6).map(|t| all.spawn(move || (first..first + runs).filter(|s| if runs == 1 { t == 0 } else { s % 6 == t }).filter_map(|s| Some((s, history(s).err()?))).collect::<Vec<_>>())).collect();
+        let threads: Vec<_> = (0..jobs).map(|t| all.spawn(move || {
+            (first..first + runs).filter(|s| s % jobs == t).filter_map(|s| Some((s, history(s).err()?))).collect::<Vec<_>>()
+        })).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     failed.iter().take(8).for_each(|(seed, why)| println!("SEED={seed}: {why}"));

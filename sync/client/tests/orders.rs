@@ -145,11 +145,12 @@ fn every_order() {
     let session = Session { account: Bytes(random()), device: Device::new("Mac"), master: Master::new(1), old: Vec::new() };
     let choices = STEPS.len() * 2;
     let (failed, count) = (Mutex::new(Vec::new()), AtomicUsize::new(0));
+    let jobs = std::env::var("JOBS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(6).clamp(1, 8);
     std::thread::scope(|all| {
-        for t in 0..6 {
+        for t in 0..jobs {
             let (failed, count, session) = (&failed, &count, &session);
             all.spawn(move || {
-                for order in (0..choices.pow(length)).filter(|o| o % 6 == t) {
+                for order in (t..choices.pow(length)).step_by(jobs) {
                     let steps: Vec<_> = (0..length).map(|i| order / choices.pow(i) % choices).map(|c| (c / STEPS.len(), c % STEPS.len())).collect();
                     let Some(result) = run(session, &steps) else { continue };
                     count.fetch_add(1, Ordering::Relaxed);

@@ -1,16 +1,20 @@
 #!/bin/bash
 # Checks the sync library and server.
 #
-#   sync/check.sh                    everything once, in about two minutes
-#   sync/check.sh long               far more random histories, and breaks each rule on purpose (about an hour)
+#   sync/check.sh                    daily checks with fresh seeds
+#   sync/check.sh long               far more histories, then break each rule on purpose
+#   sync/check.sh browsers           3,000 browser histories (override with RUNS)
+#   sync/check.sh rules [--since <commit>]   break every rule or just those of changed files
 #   sync/check.sh against <commit>   mixes that version with this one, and updates one to the other
 #   sync/check.sh against            the same for every version listed in sync/versions
 #
-# A failed random test prints a number. SEED=<number> repeats that history and prints each step.
+# JOBS=1..8 sets the worker budget. START_SEED repeats a range.
+# SEED=123 RUNS=1 sync/check.sh browsers replays one browser history.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-root="$(git rev-parse --show-toplevel)"
 export CARGO_TERM_COLOR=never
+export JOBS="${JOBS:-4}"
+case "$JOBS" in [1-8]) ;; *) echo "Set JOBS to a number from 1 to 8" >&2; exit 2 ;; esac
 say() { printf '\n== %s\n' "$*"; }
 # Cargo also succeeds when a filter no longer matches anything.
 checked_tests() {
@@ -22,35 +26,81 @@ checked_tests() {
 }
 cargo_test() { (cd client && checked_tests "$@"); }
 
-[ -d server/node_modules ] || (cd server && npm ci --silent)
-
-quick() {
-  say "Library: its own tests, then ${1} histories of devices, as many of what the person decided, ${2} of cookies and $((${1} / 5)) that go back to every earlier moment"
+histories() {
+  say "Library, $1 device histories, $2 cookie histories and $(($1 / 5)) restores"
   cargo_test --lib --test stop_gate
   RUNS="$1" cargo_test --test random
-  RUNS="$1" cargo_test --test decisions --test choices
   cargo_test --test speed
   RUNS="$2" cargo_test --test cookies
-  RUNS="$((${1} / 5))" cargo_test --test history
-  say "Library: deleted profiles and spaces, in every order of ${5} steps"
-  STEPS="$5" cargo_test --test orders
-  say "Browsers: ${4} histories of Chromium's data, with crashes, lost files and an older version"
-  (cd chromium && RUNS="$4" checked_tests)
+  RUNS="$(($1 / 5))" cargo_test --test history
+}
+
+decisions() {
+  say "$1 decisions and every order of $2 profile and space changes"
+  RUNS="$1" cargo_test --test decisions --test choices
+  STEPS="$2" cargo_test --test orders
+}
+
+browsers() {
+  say "$1 browser histories with crashes, lost files and an older version"
+  local runs=$1
+  shift
+  (cd chromium && RUNS="$runs" checked_tests "$@")
+}
+
+integration() {
   say "Known values, in a second implementation"
   node ../docs/sync-protocol/check_vectors.mjs
-  say "Server"
-  (cd server && npm run --silent typecheck && nice npm test --silent)
   say "Browser account, restart, incoming writes and revocation against the Worker"
   (cd browser && checked_tests --locked -- --include-ignored)
   say "Library and server together"
   (cd client && nice cargo build --release --quiet --example device)
   for suite in server live versions; do
-    RUNS="$3" cargo_test --test "$suite" -- --ignored --test-threads=1
+    RUNS="$1" cargo_test --test "$suite" -- --ignored --test-threads=1
   done
 }
 
+quick() {
+  local workers="$JOBS" pid failed=0
+  local pids=()
+  export START_SEED="${START_SEED:-$((RANDOM * 32768 + RANDOM))}"
+  say "First seed $START_SEED with $workers workers"
+  # The Node suite starts three workers of its own.
+  say "Server"
+  (cd server && npm run --silent typecheck && nice npm test --silent)
+  # Each lane runs one Rust test at a time. Only decisions, orders and browsers
+  # start their own groups of history workers.
+  export RUST_TEST_THREADS=1
+  if (( workers < 4 )); then
+    histories "$1" "$2"
+    decisions "$1" "$5"
+    browsers "$4"
+    integration "$3"
+    return
+  fi
+  local -x CARGO_BUILD_JOBS=1
+  JOBS=$((workers / 2 - 1)) decisions "$1" "$5" &
+  pids+=($!)
+  JOBS=$(((workers + 1) / 2 - 1)) browsers "$4" &
+  pids+=($!)
+  histories "$1" "$2" &
+  pids+=($!)
+  integration "$3" &
+  pids+=($!)
+  for pid in "${pids[@]}"; do
+    wait "$pid" || failed=1
+  done
+  return "$failed"
+}
+
+rules() {
+  # The rule runner reserves at least four slots for nested groups of histories.
+  JOBS=$((JOBS < 4 ? JOBS : 4)) nice python3 client/tests/break_rules.py --jobs "$JOBS" "$@"
+}
+
 against() {
-  local commit old
+  local commit old root
+  root="$(git rev-parse --show-toplevel)"
   commit="$(git rev-parse --short=12 "$1^{commit}")"
   old="$PWD/client/target/versions/$commit"
   say "Version $commit"
@@ -69,13 +119,22 @@ against() {
 }
 
 case "${1:-quick}" in
+  browsers|rules) ;;
+  *) [ -d server/node_modules ] || (cd server && npm ci --silent) ;;
+esac
+
+case "${1:-quick}" in
+  browsers) browsers "${RUNS:-3000}" --test browsers browsers_agree -- --exact ;;
+  rules) shift; rules "$@" ;;
   quick) quick 3000 2000 10 600 4 ;;
   long)
     quick 100000 50000 200 40000 5
+    say "Known values with software AES, POLYVAL and SHA-256"
+    RUSTFLAGS="--cfg aes_force_soft --cfg polyval_force_soft" cargo_test --features sha2/force-soft --lib vectors
     say "The rules as models"
     for rules in account_rules sync_rules; do nice python3 "../docs/sync-protocol/$rules.py"; done
     say "Breaking each rule on purpose"
-    nice python3 client/tests/break_rules.py
+    rules
     ;;
   against)
     if [ -n "${2:-}" ]; then
@@ -85,6 +144,6 @@ case "${1:-quick}" in
       for commit in $listed; do against "$commit"; done
     fi
     ;;
-  *) sed -n '2,10p' check.sh; exit 2 ;;
+  *) sed -n '2,12p' check.sh; exit 2 ;;
 esac
 say "All good"

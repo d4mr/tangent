@@ -252,7 +252,8 @@ fn devices_agree_in_the_end() {
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
     let mut latest: std::collections::HashMap<Key, Value> = Default::default();
     let mut engines: Vec<Engine> = sessions.iter().map(new_engine).collect();
-    for run in 0..number("RUNS").unwrap_or(20) {
+    let first = number("START_SEED").unwrap_or(0);
+    for run in first..first + number("RUNS").unwrap_or(20) {
         let mut dice = Dice(run);
         *server.faults.lock().unwrap() = Some(Dice(run + 1_000_000));
         for step in 0..60 {

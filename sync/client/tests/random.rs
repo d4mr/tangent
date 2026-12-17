@@ -479,7 +479,8 @@ fn random_histories() {
     }
     let runs = number("RUNS").unwrap_or(300);
     let (mut failed, mut shown) = (0, 0);
-    for seed in 0..runs {
+    let first = number("START_SEED").unwrap_or(0);
+    for seed in first..first + runs {
         if let Err(why) = history(seed) {
             failed += 1;
             if shown < 6 {

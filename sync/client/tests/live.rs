@@ -464,7 +464,7 @@ fn a_stopped_version_waits_for_its_update() {
 #[ignore = "needs Node and sync/server"]
 fn devices_left_alone_agree() {
     let runs = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(5);
-    let first = std::env::var("SEED").ok().and_then(|r| r.parse().ok()).unwrap_or(0);
+    let first = std::env::var("SEED").or_else(|_| std::env::var("START_SEED")).ok().and_then(|r| r.parse().ok()).unwrap_or(0);
     for run in first..first + runs {
         let mut dice = Dice(run);
         let server = &Arc::new(Server::start());
