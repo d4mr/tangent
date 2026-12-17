@@ -350,6 +350,29 @@ TEST_F(ProfileSync, SignOutWithdrawsInFlightRemoval) {
   EXPECT_EQ(scheduled, 1);
 }
 
+TEST_F(ProfileSync, RenamePreservesPeerAppearance) {
+  Put(kOne, "Home");
+  Sync();
+  const auto shared = Shared("Home");
+  trace->commits.clear();
+  sync_test_change(
+      account.get(), kind, shared.c_str(),
+      R"({"title":"Work","order":"e","icon":"phosphor:star","color":"#12ab45"})");
+  Wait();
+  ASSERT_EQ(LocalId("Work"), kOne);
+  EXPECT_TRUE(trace->commits.empty());
+  Put(kOne, "Office");
+  Wait();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_TRUE(sync_test_entry(
+      account.get(), kind, shared.c_str(),
+      R"({"title":"Office","order":"e","icon":"phosphor:star","color":"#12ab45"})"));
+  Restart();
+  Sync();
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_EQ(LocalId("Office"), kOne);
+}
+
 TEST_F(ProfileSync, ReorderOnlyOne) {
   Put(kOne, "Home");
   Put(kTwo, "Work");
