@@ -6,7 +6,6 @@ mod catalog;
 mod devices;
 mod extension_storage;
 mod extras;
-mod history;
 mod network;
 pub mod protected;
 mod receipts;
@@ -639,39 +638,6 @@ mod tests {
         first["space"] = spaces;
         until(|| settled(&mut a, &mut first));
         until(|| settled(&mut b, &mut second));
-        let at = network::now() - 5000;
-        let visit = json!({"url":"https://example.org/lesson","at":at,"title":"Reading"});
-        first["history"] = json!({&home:{"rows":[visit]}});
-        second["history"] = json!({&local:{"rows":[]}});
-        call(&mut a, first.clone());
-        let history_action = |reply: Value| {
-            reply["actions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|v| v["part"] == "history")
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        until(|| history_action(call(&mut b, second.clone()))["add"][0] == visit);
-        // A missed write is retried. A readback never creates a duplicate.
-        assert_eq!(
-            history_action(call(&mut b, second.clone()))["add"][0],
-            visit
-        );
-        second["history"][&local]["rows"] = json!([visit]);
-        assert_eq!(
-            history_action(call(&mut b, second.clone()))["add"],
-            json!([])
-        );
-        second["history"][&local] = json!({"rows":[],"removed":[{"id":tangent_sync::new_id(),"time":network::now(),"value":{"url":visit["url"]}}]});
-        call(&mut b, second.clone());
-        until(|| history_action(call(&mut a, first.clone()))["remove"][0]["at"] == at);
-        first["history"][&home]["rows"] = json!([]);
-        assert_eq!(
-            history_action(call(&mut a, first.clone()))["remove"],
-            json!([])
-        );
         first["profile"].as_array_mut().unwrap().pop();
         first["removed"] = json!({"profile":[work]});
         call(&mut a, first.clone());

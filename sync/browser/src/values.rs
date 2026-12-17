@@ -181,7 +181,7 @@ impl Browser {
                     seen.push((DATA, key));
                 }
                 "observedExtra" => seen.push((KINDS.into_iter().find(|k| *k == key).unwrap(), "")),
-                "history" | "device" => {}
+                "device" => {}
                 part => write(KINDS.into_iter().find(|k| *k == part).unwrap_or_else(|| panic!("{action}")), key.into(), Some(&action["value"]).filter(|v| !v.is_null())),
             }
         }

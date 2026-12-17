@@ -283,6 +283,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           profile, ServiceAccessType::IMPLICIT_ACCESS);
       for (auto type : {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE})
         make(type).StartWebData(profile, *port, cache_guid, web);
+      auto& visits = make(syncer::HISTORY);
+      make(syncer::PREFERENCES)
+          .StartHistory(profile, port, cache_guid,
+                        base::SysNSStringToUTF8(session[@"account"]), visits);
     }
     // No reply from either model sequence has reached the UI yet.
     for (const auto& model : models)

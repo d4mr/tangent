@@ -34,7 +34,6 @@
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/first_run/upgrade_util.h"
-#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
@@ -59,8 +58,6 @@
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/device_reauth/device_authenticator.h"
-#include "components/history/core/browser/history_service.h"
-#include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
@@ -242,6 +239,7 @@ NSDictionary* ReadAccount(NSDictionary* key) {
   if (![record isKindOfClass:NSDictionary.class] ||
       ![record[@"device"] isKindOfClass:NSDictionary.class] ||
       !Text(record[@"account"]) ||
+      (record[@"historyMembership"] && !Text(record[@"historyMembership"])) ||
       (record[@"session"] &&
        (![record[@"session"] isKindOfClass:NSDictionary.class] ||
         ![record[@"session"][@"account"] isEqual:record[@"account"]] ||
@@ -263,7 +261,6 @@ NSDictionary* ReadAccount(NSDictionary* key) {
 }  // namespace
 
 #include "tangent/browser/sync/bookmarks_mac.inc"
-#include "tangent/browser/sync/history_mac.inc"
 
 #include "tangent/browser/sync/site_settings_mac.inc"
 
@@ -290,6 +287,7 @@ class SyncProfiles : public ProfileManagerObserver {
 
   void Activate(Port port,
                 NSString* cache_guid,
+                NSString* membership,
                 bool passwords,
                 base::RepeatingClosure pause,
                 tangent::StoreSync::Report report) {
@@ -297,6 +295,7 @@ class SyncProfiles : public ProfileManagerObserver {
     pause_ = std::move(pause);
     report_ = std::move(report);
     cache_guid_ = SysNSStringToUTF8(cache_guid);
+    membership_ = SysNSStringToUTF8(membership);
     passwords_ = passwords;
     for (const auto& [path, pin] : pins_)
       Attach(pin->profile());
@@ -418,6 +417,7 @@ class SyncProfiles : public ProfileManagerObserver {
     stores_.clear();
     port_.reset();
     cache_guid_.clear();
+    membership_.clear();
     pause_.Reset();
     report_.Reset();
   }
@@ -461,6 +461,12 @@ class SyncProfiles : public ProfileManagerObserver {
       model.StartPasswords(profile, *port_, cache_guid_);
     }
     Autofill(profile);
+    auto add = [&](syncer::DataType type, const char* name) -> tangent::StoreSync& {
+      return stores.models.try_emplace(type, type, name, report_).first->second;
+    };
+    auto& visits = add(syncer::HISTORY, "History");
+    add(syncer::PREFERENCES, "History removals")
+        .StartHistory(profile, port_, cache_guid_, membership_, visits);
   }
   void Autofill(Profile* profile) {
     auto& models = stores_.at(profile->GetPath()).models;
@@ -510,6 +516,7 @@ class SyncProfiles : public ProfileManagerObserver {
   }
   Port port_;
   std::string cache_guid_;
+  std::string membership_;
   bool passwords_ = false;
   base::RepeatingClosure pause_;
   tangent::StoreSync::Report report_;
@@ -849,6 +856,7 @@ class AccountNetworkObserver final
           @"protected" : choices,
           @"email" : email,
           @"account" : session[@"account"],
+          @"historyMembership" : previous[@"historyMembership"] ?: session[@"account"],
           @"device" : session[@"device"]
         };
         if (self->_key && !Store(self->_key, next)) {
@@ -994,7 +1002,9 @@ class AccountNetworkObserver final
       }
       __weak TangentAccount* account = self;
       self->_profiles.Activate(
-          port, result[@"cacheGuid"], choices != nil, base::BindRepeating(^{
+          port, result[@"cacheGuid"],
+          self->_record[@"historyMembership"] ?: self->_record[@"account"],
+          choices != nil, base::BindRepeating(^{
             [account policyChanged];
           }),
           base::BindRepeating(^{
@@ -1215,6 +1225,12 @@ class AccountNetworkObserver final
       remaining =
           [@{@"device" : record[@"device"], @"account" : record[@"account"]}
               mutableCopy];
+      // A deliberate departure drops the membership. Every backend, even
+      // one not loaded now, retires its old queue before the next join.
+      remaining[@"historyMembership"] =
+          how == Leaving::kKeepData
+              ? NSUUID.UUID.UUIDString
+              : (record[@"historyMembership"] ?: record[@"account"]);
       if (record[@"protected"])
         remaining[@"protected"] = record[@"protected"];
     }
@@ -1249,6 +1265,14 @@ class AccountNetworkObserver final
       self->_status = error ?: status;
       if (!error)
         self->_record = remaining;
+      if (!error && how == Leaving::kKeepData && Manager()) {
+        for (auto* entry : VisibleProfiles(Manager())) {
+          auto* profile = Manager()->GetProfileByPath(entry->GetPath());
+          if (profile && profile->IsRegularProfile() && !profile->IsOffTheRecord())
+            tangent::StoreSync::LeaveHistory(
+                profile, SysNSStringToUTF8(remaining[@"historyMembership"]));
+        }
+      }
       if (error || !self.sheet) {
         [self showStatus];
         if (remove)

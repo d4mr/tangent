@@ -272,11 +272,6 @@ impl Catalog {
             {
                 crate::extension_storage::exchange(engine, id, &shared, extras, at, &mut actions)?;
             }
-            if let Some(history) = snapshot["history"].get(id)
-                && let Some(shared) = bridge.shared(engine, "profile", id)?
-            {
-                crate::history::exchange(engine, id, &shared, history, at, &mut actions)?;
-            }
             let offered = values
                 .iter()
                 .filter_map(|(key, v)| offer_setting(key, v))

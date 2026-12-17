@@ -70,7 +70,6 @@ NSDictionary* Snapshot() {
     return nil;
   NSMutableArray* profiles = [NSMutableArray array];
   NSMutableDictionary* extras = [NSMutableDictionary dictionary];
-  NSMutableDictionary* history = [NSMutableDictionary dictionary];
   NSMutableDictionary* marks = [NSMutableDictionary dictionary];
   NSMutableDictionary* prefs = [NSMutableDictionary dictionary];
   for (auto* entry : VisibleProfiles(manager)) {
@@ -84,8 +83,6 @@ NSDictionary* Snapshot() {
     ]];
     prefs[key] = ReadSettings(profile);
     extras[key] = ReadExtras(profile);
-    if (auto* visits = SyncHistory::Get(profile))
-      history[key] = visits->Read();
     if (auto* model = SyncBookmarks::Get(profile))
       marks[key] = model->Read();
   }
@@ -151,7 +148,6 @@ NSDictionary* Snapshot() {
     @"space" : spaces,
     @"tabs" : tabs,
     @"bookmarks" : marks,
-    @"history" : history,
     @"extras" : extras,
     @"prefs" : prefs
   };
@@ -299,13 +295,6 @@ void Apply(NSDictionary* before, NSDictionary* result, NSSet* unseen) {
           profile && Same(before[@"extras"][key][part][action[@"key"]],
                           now[@"extras"][key][part][action[@"key"]]))
         ApplyExtra(profile, before[@"extras"][key], action);
-      continue;
-    }
-    if ([part isEqual:@"history"]) {
-      if (auto* profile = participant(key)) {
-        if (auto* visits = SyncHistory::Get(profile))
-          visits->Apply(action);
-      }
       continue;
     }
     if ([part isEqual:@"setting"]) {
