@@ -1778,9 +1778,10 @@ TEST_F(ServiceExtensions, SingleSitesBeforeAndAfterInstall) {
     sites.Open(
         std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
             base::SequencedTaskRunner::GetCurrentDefault(),
-            base::BindRepeating(
-                &syncer::DataTypeLocalChangeProcessor::GetControllerDelegate,
-                base::Unretained(processor))),
+            base::BindLambdaForTesting(
+                [delegate = processor->GetControllerDelegate()] {
+                  return delegate;
+                })),
         nullptr, account.get(), syncer::PREFERENCES, kProfile,
         PreferenceRecorder::kSecure);
     sites.Wait();

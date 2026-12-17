@@ -229,9 +229,10 @@ struct Stream {
         syncer::PREFERENCES,
         std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
             base::SequencedTaskRunner::GetCurrentDefault(),
-            base::BindRepeating(
-                &syncer::DataTypeLocalChangeProcessor::GetControllerDelegate,
-                base::Unretained(processor))),
+            base::BindLambdaForTesting(
+                [delegate = processor->GetControllerDelegate()] {
+                  return delegate;
+                })),
         nullptr);
     control = controller.get();
     auto channel = std::make_unique<Observed>(SyncChannel::Create(
