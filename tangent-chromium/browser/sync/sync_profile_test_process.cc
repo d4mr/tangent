@@ -2,11 +2,13 @@
 #include "tangent/browser/sync/sync_profile_test_process.h"
 
 #include "base/apple/bundle_locations.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/publishers/publisher_host_factory_impl.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/scoped_chrome_extensions_client.h"
 #include "chrome/test/base/chrome_unit_test_suite.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "content/public/common/content_client.h"
@@ -17,6 +19,8 @@ ProfileTestProcess::ProfileTestProcess() {
   static const bool registered = [] {
     ChromeContentClient client;
     ChromeUnitTestSuite::RegisterContentSchemes(&client);
+    // Like ChromeUnitTestSuite, register manifest handlers once per process.
+    static base::NoDestructor<extensions::ScopedChromeExtensionsClient> extensions;
     ChromeUnitTestSuite::InitializeProviders();
     ChromeUnitTestSuite::RegisterInProcessThreads();
     return true;
@@ -30,7 +34,6 @@ ProfileTestProcess::ProfileTestProcess() {
           .Append(chrome::kFrameworkName));
   ChromeUnitTestSuite::InitializeResourceBundle();
   content::SetContentClient(&client_);
-  extensions_.emplace();
   browser_.emplace();
   previous_ = content::SetBrowserClientForTesting(&*browser_);
   TestingBrowserProcess::CreateInstance();
@@ -43,7 +46,6 @@ ProfileTestProcess::~ProfileTestProcess() {
   publishers_.reset();
   content::SetBrowserClientForTesting(previous_);
   browser_.reset();
-  extensions_.reset();
   content::SetContentClient(nullptr);
   ui::ResourceBundle::CleanupSharedInstance();
   base::apple::SetOverrideFrameworkBundlePath({});

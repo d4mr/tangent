@@ -11,7 +11,6 @@
 #include "base/test/scoped_path_override.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/common/chrome_content_client.h"
-#include "chrome/common/scoped_chrome_extensions_client.h"
 
 namespace apps {
 class PublisherHostFactory;
@@ -36,7 +35,6 @@ class ProfileTestProcess {
   std::optional<base::ScopedPathOverride> data_;
   std::optional<base::ScopedPathOverride> user_;
   ChromeContentClient client_;
-  std::optional<extensions::ScopedChromeExtensionsClient> extensions_;
   std::optional<Client> browser_;
   raw_ptr<content::ContentBrowserClient> previous_ = nullptr;
 };
