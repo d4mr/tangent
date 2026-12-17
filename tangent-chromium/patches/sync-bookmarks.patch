@@ -1,0 +1,67 @@
+diff --git a/components/sync_bookmarks/bookmark_local_changes_builder.cc b/components/sync_bookmarks/bookmark_local_changes_builder.cc
+--- a/components/sync_bookmarks/bookmark_local_changes_builder.cc
++++ b/components/sync_bookmarks/bookmark_local_changes_builder.cc
+@@ -85,6 +85,7 @@
+         // Force the favicon to be loaded. The worker will be nudged for commit
+         // in BookmarkModelObserverImpl::BookmarkNodeFaviconChanged() once
+         // favicon is loaded.
++        has_more_changes_ = true;
+         bookmark_model_->GetFavicon(node);
+         continue;
+       }
+diff --git a/components/sync_bookmarks/bookmark_remote_updates_handler.cc b/components/sync_bookmarks/bookmark_remote_updates_handler.cc
+--- a/components/sync_bookmarks/bookmark_remote_updates_handler.cc
++++ b/components/sync_bookmarks/bookmark_remote_updates_handler.cc
+@@ -29,6 +29,7 @@
+ #include "components/sync_bookmarks/switches.h"
+ #include "components/sync_bookmarks/synced_bookmark_tracker_entity.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
++#include "ui/base/models/tree_node_iterator.h"
+ 
+ namespace sync_bookmarks {
+ 
+@@ -300,6 +301,16 @@
+     }
+ 
+ 
++    // A local move can put the requested parent below this node. Reject
++    // the entire update before changing either the data or its version.
++    if (tracked_entity && tracked_entity->bookmark_node() &&
++        !update_entity.is_deleted()) {
++      const auto* parent = GetParentNode(update_entity);
++      if (parent && parent->HasAncestor(tracked_entity->bookmark_node())) {
++        continue;
++      }
++    }
++
+     if (tracked_entity && tracked_entity->IsUnsynced()) {
+       tracked_entity = ProcessConflict(*update, tracked_entity);
+       if (!tracked_entity) {
+@@ -594,6 +605,15 @@
+   DCHECK(node);
+   // Changes to permanent nodes have been filtered out earlier.
+   DCHECK(!node->is_permanent_node());
++  // A local edit can arrive after fetching and before this batch. Keep
++  // its whole path until the edit has been sent and the batch reconsidered.
++  ui::TreeNodeIterator<const bookmarks::BookmarkNode> descendants(node);
++  while (descendants.has_next()) {
++    const auto* child = descendants.Next();
++    if (bookmark_tracker_->GetEntityForBookmarkNode(child)->IsUnsynced()) {
++      return;
++    }
++  }
+   // Remove the entities of |node| and its children.
+   RemoveEntityAndChildrenFromTracker(node);
+   // Remove the node and its children from the model.
+diff --git a/components/sync_bookmarks/constants.h b/components/sync_bookmarks/constants.h
+--- a/components/sync_bookmarks/constants.h
++++ b/components/sync_bookmarks/constants.h
+@@ -13,7 +13,7 @@
+ // of local bookmarks exceeds this limit, sync will enter a "bookmarks limit
+ // exceeded" error state.
+ // LINT.IfChange(SyncBookmarksLimit)
+-inline constexpr size_t kSyncBookmarksLimit = 100000;
++inline constexpr size_t kSyncBookmarksLimit = 1000000;
+ // LINT.ThenChange(//components/sync/android/java/src/org/chromium/components/sync/SyncService.java:SyncBookmarksLimit)
+ 
+ }  // namespace sync_bookmarks

@@ -1,0 +1,35 @@
+diff --git a/components/sync_bookmarks/bookmark_data_type_processor.cc b/components/sync_bookmarks/bookmark_data_type_processor.cc
+--- a/components/sync_bookmarks/bookmark_data_type_processor.cc
++++ b/components/sync_bookmarks/bookmark_data_type_processor.cc
+@@ -887,10 +887,8 @@
+   // There are cases when we receive non-empty updates that don't result in
+   // model changes (e.g. reflections). In that case, issue a write to persist
+   // the progress marker in order to avoid downloading those updates again.
+-  if (!updates.empty()) {
+-    // Schedule save just in case one is needed.
+-    schedule_save_closure_.Run();
+-  }
++  // Tangent can advance the join marker in an empty batch too.
++  schedule_save_closure_.Run();
+ }
+ 
+ void BookmarkDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
+diff --git a/components/sync_bookmarks/bookmark_specifics_conversions.cc b/components/sync_bookmarks/bookmark_specifics_conversions.cc
+--- a/components/sync_bookmarks/bookmark_specifics_conversions.cc
++++ b/components/sync_bookmarks/bookmark_specifics_conversions.cc
+@@ -422,7 +422,14 @@
+   DCHECK(!guid.is_valid() || guid == node->uuid());
+ 
+   model->SetTitle(node, NodeTitleFromSpecifics(specifics));
+-  model->SetNodeMetaInfoMap(node, GetBookmarkMetaInfo(specifics));
++  auto meta = GetBookmarkMetaInfo(specifics);
++  // The local tab can have been bound by an observer during sync creation,
++  // while the processor was detached. It never belongs to another device.
++  std::string tab;
++  if (node->GetMetaInfo("tangent.tab_uuid", &tab)) {
++    meta["tangent.tab_uuid"] = tab;
++  }
++  model->SetNodeMetaInfoMap(node, meta);
+ 
+   if (!node->is_folder()) {
+     model->SetURL(node, GURL(specifics.url()));
