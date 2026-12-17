@@ -27,11 +27,59 @@ UpdateSplitLayout UpdateSplitRatio UpdateTabInSplit
 """.split())
 READS = set("""
 GetActiveWebContents GetActiveTabInterface GetActiveTab active_index
+GetActiveTabModel GetForegroundTabs
 GetBrowserWindowInterface FindBrowserWithTab FindBrowserWithWindow
 GetActiveContentsWebView GetTopLevelNativeWindow GetActiveIndex WindowToAskIn
 IsActivated GetActiveTabIndex GetActiveTabId GetBrowserForTabContents
 IdForTab IdForWindowContainingTab SetAudioMuted GetMuteStatus
+active_tab_changed RegisterWillBecomeHidden RegisterWillDeactivate
+RegisterDidActivate RegisterDidBecomeVisible
 """.split())
+PHYSICAL_FIELDS = {
+    "TabStripSelectionChange::old_contents",
+    "TabStripSelectionChange::new_contents",
+    "TabStripSelectionChange::old_tab",
+    "TabStripSelectionChange::new_tab",
+}
+PHYSICAL_ENUMERATORS = {
+    "GlobalBrowserCollection::ForEach",
+    "ProfileBrowserCollection::ForEach",
+}
+DIALOG_LIFECYCLE = (
+    "chrome/browser/ui/tabs/tab_dialog_manager.cc",
+    "chrome/browser/ui/tabs/tab_model.cc",
+    "components/web_modal/web_contents_modal_dialog_manager.cc",
+)
+DIALOG_LIFECYCLE_READS = set("""
+IsActivated IsVisible GetBrowserWindowInterface GetActiveWebContents
+GetActiveTab GetActiveTabInterface active_index
+RegisterWillBecomeHidden RegisterWillDeactivate WillBecomeHidden
+""".split())
+HOST_BINDING_FILES = (
+    "chrome/browser/ui/views/frame/browser_view.cc",
+)
+HOST_BINDING_CALLS = {
+    "ContentsWebView::SetWebContents",
+    "infobars::InfoBarContainer::ChangeInfoBarManager",
+    "InfoBarContainerView::ChangeInfoBarManager",
+    "MultiContentsView::SetWebContents",
+    "MultiContentsView::EnterSplitView",
+    "MultiContentsView::ExitSplitView",
+}
+HIDDEN_HOST_HIDERS = {
+    "tangent::TangentBrowserView::HideIfUndisplayedInternalContents",
+    "tangent::TangentBrowserView::OnActiveContentsBindSuppressed",
+}
+TAB_DIALOG_CALLS = {
+    "tabs::TabDialogManager::ShowDialog",
+    "tabs::TabDialogManager::CreateAndShowDialog",
+    "tabs::TabDialogManager::CreateTabScopedDialog",
+}
+UNOWNED_PRESENTATION_HOST_GUESS = {
+    "tangent::DisplayContextRegistry::All",
+    "tangent::DisplayContextRegistry::AllByFocusRecency",
+    "tangent::DisplayContextRegistry::ForOwner",
+}
 EXT = ("extensions/browser/", "chrome/browser/extensions/", "chrome/browser/ui/extensions/",
        "chrome/browser/ui/tabs/tab_list_bridge.cc")
 HOST = set("""
@@ -67,6 +115,8 @@ def collect(rows, changed, *, require_menu=False):
     failures = []
     menu_calls = defaultdict(list)
     menu_guards = set()
+    host_bind_guards = set()
+    host_bind_calls = []
     for path, line, caller, kind, name, detail in rows:
         path = path.removeprefix("../../")
         caller = caller.replace("(anonymous namespace)::", "")
@@ -108,6 +158,19 @@ def collect(rows, changed, *, require_menu=False):
             if (caller.startswith("tangent::TangentDownloadsController::") and
                     name == "DownloadCoreService::GetDownloadHistory"):
                 failures.append(f"{location}: use InitializeHistory to load deferred downloads")
+            # PresentUnownedSurface must resolve the surface's own tab, never
+            # infer a tab from whichever viewport currently presents the host.
+            if (caller == "tangent::surfaces::PresentUnownedSurface" and
+                    name in UNOWNED_PRESENTATION_HOST_GUESS):
+                failures.append(
+                    f"{location}: PresentUnownedSurface must resolve the surface's own tab, never guess from a host")
+            # UpdateWebContentsVisibility(HIDDEN) is dropped before
+            # did_first_set_visible_ on freshly created foreground contents;
+            # hidden-host birth/activation hiders must use WasHidden().
+            if (caller in HIDDEN_HOST_HIDERS and
+                    symbol == "UpdateWebContentsVisibility"):
+                failures.append(
+                    f"{location}: use WasHidden() in hidden-host hiders; UpdateWebContentsVisibility(HIDDEN) drops before first show")
             # A capture-lost notification only clears Views bookkeeping.
             # The widget owns the native event monitor. Require the shared
             # handoff even through aliases, macros and added Chromium code.
@@ -122,11 +185,29 @@ def collect(rows, changed, *, require_menu=False):
                 if symbol == "AddToNewSplit" and (
                         caller != "tangent::production::SplitParticipants::Commit" or detail != "2"):
                     failures.append(f"{location}: split requires two explicit participants at Commit")
-            if symbol in READS or symbol.startswith(("FindLastActive", "GetLastActiveBrowser",
-                                                     "GetActiveBrowser")):
+            if (symbol in READS or name in PHYSICAL_ENUMERATORS or
+                    symbol.startswith(("FindLastActive", "GetLastActiveBrowser",
+                                       "GetActiveBrowser"))):
                 record("physical")
+        if kind == "field" and (owned or added) and name in PHYSICAL_FIELDS:
+            record("physical")
         if kind == "null-page":
             record("bubbles")
+        if kind == "untyped-bubble":
+            record("untyped-bubbles", detail.replace("(anonymous namespace)::", "") or name)
+        if kind == "untyped-dialog":
+            record("tab-dialogs", detail.replace("(anonymous namespace)::", "") or name)
+        if kind == "anchor-id":
+            record("tab-dialogs", name)
+        if kind in ("call", "reference") and name in TAB_DIALOG_CALLS:
+            record("tab-dialogs")
+        if path in DIALOG_LIFECYCLE and kind in ("call", "reference") and symbol in DIALOG_LIFECYCLE_READS:
+            record("dialog-lifecycle")
+        if path in HOST_BINDING_FILES and kind in ("call", "reference"):
+            if symbol == "ShouldBindActiveContentsToBrowserView":
+                host_bind_guards.add(caller)
+            elif name in HOST_BINDING_CALLS and not caller.endswith("::~BrowserView"):
+                host_bind_calls.append((caller, name, location))
         if path.endswith("render_widget_host_view_cocoa.mm"):
             if kind == "cursor" and name != "fullscreen":
                 failures.append(f"{location}: unguarded cursor query")
@@ -179,6 +260,9 @@ def collect(rows, changed, *, require_menu=False):
                     "OnSetMute", "IsMuted", "GetMediaPlayerRemote", "player_id",
                     "RespondNow", "ArgumentList", "frame_tree_node_id", "FromFrameTreeNodeId"}:
                 record("hooks")
+    for caller, target, location in host_bind_calls:
+        if caller not in host_bind_guards:
+            edges["host-binding"][f"{caller} -> {target}"] = location
     if require_menu:
         for caller, steps in MENU_STEPS.items():
             if menu_calls[caller] != steps:

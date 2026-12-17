@@ -277,6 +277,305 @@ class CompilerTest(unittest.TestCase):
         self.assertIn("Bypass -> Navigate", edges["extension-hosts"])
         self.assertTrue(edges["bubbles"])
 
+    def test_active_tab_changed_and_tab_hidden_callbacks_are_physical_reads(self):
+        rows = self.compile("tangent/browser/example.cc", """
+            struct TabStripSelectionChange { bool active_tab_changed() const; };
+            namespace tabs {
+            struct TabInterface {
+              void RegisterWillBecomeHidden();
+              void RegisterWillDeactivate();
+            };
+            }
+            void Watch(const TabStripSelectionChange& sel, tabs::TabInterface& tab) {
+              if (sel.active_tab_changed()) {
+                tab.RegisterWillBecomeHidden();
+                tab.RegisterWillDeactivate();
+              }
+            }
+        """)
+        physical = contracts.collect(rows, {})[0]["physical"]
+        self.assertEqual(set(physical), {
+            "Watch -> TabStripSelectionChange::active_tab_changed",
+            "Watch -> tabs::TabInterface::RegisterWillBecomeHidden",
+            "Watch -> tabs::TabInterface::RegisterWillDeactivate",
+        })
+
+    def test_present_unowned_surface_forbids_host_fallback(self):
+        source = """
+            namespace tangent {
+            struct DisplayContextRegistry {
+              static DisplayContextRegistry* GetInstance();
+              void All();
+              void AllByFocusRecency();
+              void ForOwner();
+              void ForContents();
+            };
+            namespace surfaces {
+            void PresentUnownedSurface() {
+              DisplayContextRegistry::GetInstance()->CALL();
+            }
+            }
+            }
+        """
+        for call, invalid in (("All", True), ("AllByFocusRecency", True),
+                              ("ForOwner", True), ("ForContents", False)):
+            with self.subTest(call=call):
+                rows = self.compile("tangent/browser/surfaces/unowned.cc",
+                                    source.replace("CALL", call))
+                failures = contracts.collect(rows, {})[-1]
+                self.assertEqual(bool(failures), invalid, failures)
+
+    def test_dialog_lifecycle_audits_unpatched_chromium_lines(self):
+        path = "chrome/browser/ui/tabs/tab_dialog_manager.cc"
+        rows = self.compile(path, """
+            namespace tabs {
+            struct TabInterface {
+              bool IsActivated() const;
+              void* GetBrowserWindowInterface() const;
+              void RegisterWillBecomeHidden();
+            };
+            struct TabDialogManager {
+              TabInterface* tab_;
+              TabDialogManager() { tab_->RegisterWillBecomeHidden(); }
+              bool GetDialogWidgetVisibility() {
+                return tab_->IsActivated() && tab_->GetBrowserWindowInterface();
+              }
+            };
+            }
+        """)
+        # Even with changed={} (unpatched lines in a dialog-lifecycle file),
+        # every host/activation read must surface for review.
+        edges = contracts.collect(rows, {})[0]["dialog-lifecycle"]
+        self.assertEqual(set(edges), {
+            "tabs::TabDialogManager::TabDialogManager -> tabs::TabInterface::RegisterWillBecomeHidden",
+            "tabs::TabDialogManager::GetDialogWidgetVisibility -> tabs::TabInterface::IsActivated",
+            "tabs::TabDialogManager::GetDialogWidgetVisibility -> tabs::TabInterface::GetBrowserWindowInterface",
+        })
+
+    def test_untyped_bubble_catches_non_location_bar_delegates(self):
+        rows = self.compile("chrome/browser/ui/views/webid/example.cc", """
+            namespace std {
+            template <typename T>
+            struct unique_ptr {
+              unique_ptr() = default;
+              explicit unique_ptr(T* p) : ptr(p) {}
+              template <typename U>
+              unique_ptr(unique_ptr<U>&& other) : ptr(other.ptr) {}
+              T* ptr = nullptr;
+            };
+            template <typename T>
+            unique_ptr<T> make_unique() { return unique_ptr<T>(new T()); }
+            template <typename T>
+            T&& move(T& x) { return static_cast<T&&>(x); }
+            }
+            namespace views {
+            struct BubbleDialogDelegate {
+              static void CreateBubble(BubbleDialogDelegate*);
+              static void CreateBubbleDeprecated(std::unique_ptr<BubbleDialogDelegate>);
+              static void CreateBubbleDeprecated(BubbleDialogDelegate*);
+            };
+            struct BubbleDialogDelegateView : BubbleDialogDelegate {
+              template <typename T>
+              static void CreateBubble(std::unique_ptr<T>);
+              static void CreateBubble(BubbleDialogDelegateView*);
+            };
+            }
+            struct LocationBarBubbleDelegateView : views::BubbleDialogDelegateView {};
+            struct GoodBubble : LocationBarBubbleDelegateView {};
+            struct AccountSelectionBubbleDelegate : views::BubbleDialogDelegate {};
+            struct PlainBubbleView : views::BubbleDialogDelegateView {};
+
+            void ShowGood(GoodBubble* raw, std::unique_ptr<GoodBubble> owned) {
+              views::BubbleDialogDelegate::CreateBubble(raw);
+              views::BubbleDialogDelegate::CreateBubbleDeprecated(
+                  std::make_unique<GoodBubble>());
+              views::BubbleDialogDelegate::CreateBubbleDeprecated(std::move(owned));
+              views::BubbleDialogDelegateView::CreateBubble(new GoodBubble());
+            }
+            void ShowBad(AccountSelectionBubbleDelegate* fedcm,
+                         views::BubbleDialogDelegate* base_ptr,
+                         std::unique_ptr<PlainBubbleView> plain) {
+              views::BubbleDialogDelegate::CreateBubbleDeprecated(fedcm);
+              views::BubbleDialogDelegate::CreateBubbleDeprecated(
+                  std::make_unique<AccountSelectionBubbleDelegate>());
+              views::BubbleDialogDelegate::CreateBubbleDeprecated(base_ptr);
+              views::BubbleDialogDelegateView::CreateBubble(std::move(plain));
+            }
+        """)
+        untyped = contracts.collect(rows, {})[0]["untyped-bubbles"]
+        self.assertEqual(set(untyped), {
+            "ShowBad -> AccountSelectionBubbleDelegate",
+            "ShowBad -> views::BubbleDialogDelegate",
+            "ShowBad -> PlainBubbleView",
+        })
+
+    def test_dialog_widget_creation_tracked(self):
+        rows = self.compile("chrome/browser/ui/views/webid/modal.cc", """
+            namespace std {
+            template <typename T>
+            struct unique_ptr {
+              template <typename U>
+              unique_ptr(unique_ptr<U>&&) {}
+              unique_ptr() = default;
+            };
+            template <typename T>
+            unique_ptr<T> make_unique() { return unique_ptr<T>(); }
+            }
+            namespace views {
+            struct WidgetDelegate {};
+            struct DialogDelegate : WidgetDelegate {
+              static void CreateDialogWidget(std::unique_ptr<WidgetDelegate>);
+              static void CreateDialogWidget(WidgetDelegate*);
+            };
+            }
+            struct AccountSelectionModalDelegate : views::DialogDelegate {};
+            void ShowModal(AccountSelectionModalDelegate* raw) {
+              views::DialogDelegate::CreateDialogWidget(
+                  std::make_unique<AccountSelectionModalDelegate>());
+              views::DialogDelegate::CreateDialogWidget(raw);
+            }
+        """)
+        tab_dialogs = contracts.collect(rows, {})[0]["tab-dialogs"]
+        self.assertEqual(set(tab_dialogs), {
+            "ShowModal -> AccountSelectionModalDelegate",
+        })
+
+    def test_selection_fields_and_browser_enumeration_are_physical_reads(self):
+        rows = self.compile("tangent/browser/example.cc", """
+            struct TabStripSelectionChange {
+              void* old_contents;
+              void* new_contents;
+              void* old_tab;
+              void* new_tab;
+            };
+            struct TabStripModel {
+              void GetActiveTabModel();
+              void GetForegroundTabs();
+            };
+            namespace tabs {
+            struct TabInterface {
+              void RegisterDidActivate();
+              void RegisterDidBecomeVisible();
+            };
+            }
+            struct GlobalBrowserCollection { void ForEach(); };
+            struct ProfileBrowserCollection { void ForEach(); };
+            void Inspect(const TabStripSelectionChange& sel,
+                         TabStripModel& model,
+                         tabs::TabInterface& tab,
+                         GlobalBrowserCollection& global_browsers,
+                         ProfileBrowserCollection& profile_browsers) {
+              (void)sel.old_contents;
+              (void)sel.new_contents;
+              (void)sel.old_tab;
+              (void)sel.new_tab;
+              model.GetActiveTabModel();
+              model.GetForegroundTabs();
+              tab.RegisterDidActivate();
+              tab.RegisterDidBecomeVisible();
+              global_browsers.ForEach();
+              profile_browsers.ForEach();
+            }
+        """)
+        physical = contracts.collect(rows, {})[0]["physical"]
+        self.assertEqual(set(physical), {
+            "Inspect -> TabStripSelectionChange::old_contents",
+            "Inspect -> TabStripSelectionChange::new_contents",
+            "Inspect -> TabStripSelectionChange::old_tab",
+            "Inspect -> TabStripSelectionChange::new_tab",
+            "Inspect -> TabStripModel::GetActiveTabModel",
+            "Inspect -> TabStripModel::GetForegroundTabs",
+            "Inspect -> tabs::TabInterface::RegisterDidActivate",
+            "Inspect -> tabs::TabInterface::RegisterDidBecomeVisible",
+            "Inspect -> GlobalBrowserCollection::ForEach",
+            "Inspect -> ProfileBrowserCollection::ForEach",
+        })
+
+    def test_hidden_host_birth_hider_requires_was_hidden(self):
+        source = """
+            namespace content {
+            struct WebContents {
+              void UpdateWebContentsVisibility();
+              void WasHidden();
+            };
+            }
+            namespace tangent {
+            struct TangentBrowserView {
+              void HideIfUndisplayedInternalContents(content::WebContents* wc) {
+                wc->CALL();
+              }
+            };
+            }
+        """
+        for call, invalid in (("UpdateWebContentsVisibility", True),
+                              ("WasHidden", False)):
+            with self.subTest(call=call):
+                rows = self.compile("tangent/browser/ui/views/bv.cc",
+                                    source.replace("CALL", call))
+                failures = contracts.collect(rows, {})[-1]
+                self.assertEqual(bool(failures), invalid, failures)
+
+    def test_browser_view_host_binding_requires_guard(self):
+        rows = self.compile("chrome/browser/ui/views/frame/browser_view.cc", """
+            struct ContentsWebView { void SetWebContents(); };
+            namespace infobars {
+            struct InfoBarContainer { void ChangeInfoBarManager(); };
+            }
+            struct MultiContentsView { void EnterSplitView(); };
+            struct BrowserView {
+              ContentsWebView contents;
+              infobars::InfoBarContainer infobar;
+              MultiContentsView multi;
+              bool ShouldBindActiveContentsToBrowserView();
+              ~BrowserView() { contents.SetWebContents(); }
+              void SafeBind() {
+                if (!ShouldBindActiveContentsToBrowserView()) return;
+                contents.SetWebContents();
+                infobar.ChangeInfoBarManager();
+                multi.EnterSplitView();
+              }
+              void UnsafeBind() {
+                contents.SetWebContents();
+                infobar.ChangeInfoBarManager();
+                multi.EnterSplitView();
+              }
+            };
+        """)
+        bindings = contracts.collect(rows, {})[0]["host-binding"]
+        self.assertEqual(set(bindings), {
+            "BrowserView::UnsafeBind -> ContentsWebView::SetWebContents",
+            "BrowserView::UnsafeBind -> infobars::InfoBarContainer::ChangeInfoBarManager",
+            "BrowserView::UnsafeBind -> MultiContentsView::EnterSplitView",
+        })
+
+    def test_tab_dialog_clients_and_active_contents_anchor_tracked(self):
+        rows = self.compile("chrome/browser/ui/views/webid/fedcm.cc", """
+            namespace tabs {
+            struct TabDialogManager {
+              void ShowDialog();
+              void CreateAndShowDialog();
+              void CreateTabScopedDialog();
+            };
+            }
+            const int kActiveContentsWebViewRetrievalId = 1;
+            int GetAnchorView() {
+              // kActiveContentsWebViewRetrievalId in comment must be ignored.
+              return kActiveContentsWebViewRetrievalId;
+            }
+            void Open(tabs::TabDialogManager& mgr) {
+              mgr.ShowDialog();
+              mgr.CreateAndShowDialog();
+              mgr.CreateTabScopedDialog();
+            }
+        """)
+        tab_dialogs = contracts.collect(rows, {})[0]["tab-dialogs"]
+        self.assertEqual(set(tab_dialogs), {
+            "GetAnchorView -> kActiveContentsWebViewRetrievalId",
+            "Open -> tabs::TabDialogManager::ShowDialog",
+            "Open -> tabs::TabDialogManager::CreateAndShowDialog",
+            "Open -> tabs::TabDialogManager::CreateTabScopedDialog",
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

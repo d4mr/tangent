@@ -58,15 +58,27 @@ def production(path):
 
 def candidates():
     # This only schedules compiler work. All decisions use resolved AST nodes.
-    files = set(patches.targets(ROOT))
-    dirs = ["tangent/browser", *EXT[:3], "chrome/browser/ui/views"]
+    files = (set(patches.targets(ROOT)) | set(contracts.DIALOG_LIFECYCLE) |
+             set(contracts.HOST_BINDING_FILES))
+    dirs = ["tangent/browser", *EXT[:3], "chrome/browser/ui"]
+    ui_view_markers = (
+        b"LocationBarBubbleDelegateView",
+        b"TabDialogManager",
+        b"kActiveContentsWebViewRetrievalId",
+        b"CreateBubble",
+        b"CreateDialogWidget",
+    )
     for directory in dirs:
         for f in (SRC / directory).rglob("*"):
             if f.suffix not in (".cc", ".mm"):
                 continue
             path = f.relative_to(SRC).as_posix()
-            if path.startswith("chrome/browser/ui/views/"):
-                if b"LocationBarBubbleDelegateView" not in f.read_bytes():
+            if path.startswith("chrome/browser/ui/") and not path.startswith(EXT):
+                content = f.read_bytes()
+                if path.startswith("chrome/browser/ui/views/"):
+                    if not any(marker in content for marker in ui_view_markers):
+                        continue
+                elif b"TabDialogManager" not in content:
                     continue
             files.add(path)
     return {p for p in files if p.endswith((".cc", ".mm")) and production(p)}

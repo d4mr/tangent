@@ -31,7 +31,9 @@ class TangentFedCmTest : public ChromeRenderViewHostTestHarness,
     meta_.config_url = GURL("https://idp.test/config");
     meta_.idp_login_url = GURL("https://idp.test/login");
     provider_ = base::MakeRefCounted<content::IdentityProviderData>(
-        "idp.test", meta_, content::ClientMetadata(), kContext, std::nullopt,
+        "idp.test", meta_,
+        content::ClientMetadata(GURL(), GURL(), GURL(), gfx::Image()), kContext,
+        std::nullopt,
         std::vector<content::IdentityRequestDialogDisclosureField>(), false);
   }
   void TearDown() override {
@@ -83,7 +85,7 @@ class TangentFedCmTest : public ChromeRenderViewHostTestHarness,
   Controller::PassiveDialogVolume GetPassiveDialogVolume() const override {
     return Controller::PassiveDialogVolume::kDefault;
   }
-  testing::NiceMock<tabs::MockTabInterface> tab_;
+  tabs::MockTabInterface tab_;
   std::unique_ptr<AccountSelectionView> view_;
   content::RelyingPartyData rp_{u"rp.test", u""};
   content::IdentityProviderMetadata meta_;

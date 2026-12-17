@@ -159,6 +159,75 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
     return true;
   }
 
+  static bool isDerivedFrom(const CXXRecordDecl* record,
+                            llvm::StringRef base_name) {
+    if (!record)
+      return false;
+    if (record->getNameAsString() == base_name)
+      return true;
+    const CXXRecordDecl* def = record->getDefinition();
+    if (!def)
+      return false;
+    for (const CXXBaseSpecifier& base : def->bases()) {
+      if (auto* parent = base.getType()->getAsCXXRecordDecl()) {
+        if (isDerivedFrom(parent, base_name))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  static const Expr* unwrapArgExpr(const Expr* expr) {
+    while (expr) {
+      expr = expr->IgnoreParenImpCasts();
+      if (auto* clean = dyn_cast<ExprWithCleanups>(expr)) {
+        expr = clean->getSubExpr();
+      } else if (auto* mat = dyn_cast<MaterializeTemporaryExpr>(expr)) {
+        expr = mat->getSubExpr();
+      } else if (auto* bind = dyn_cast<CXXBindTemporaryExpr>(expr)) {
+        expr = bind->getSubExpr();
+      } else if (auto* ctor = dyn_cast<CXXConstructExpr>(expr);
+                 ctor && ctor->getNumArgs() >= 1 &&
+                 (ctor->getNumArgs() == 1 ||
+                  isa<CXXDefaultArgExpr>(ctor->getArg(1)))) {
+        auto owner = ctor->getConstructor()->getParent()->getNameAsString();
+        if (owner == "unique_ptr" || owner == "raw_ptr" ||
+            owner == "scoped_refptr") {
+          expr = ctor->getArg(0);
+        } else {
+          break;
+        }
+      } else if (auto* call = dyn_cast<CallExpr>(expr);
+                 call && call->getDirectCallee() &&
+                 call->getDirectCallee()->getNameAsString() == "move" &&
+                 call->getNumArgs() == 1) {
+        expr = call->getArg(0);
+      } else {
+        break;
+      }
+    }
+    return expr;
+  }
+
+  static const CXXRecordDecl* unwrapPointeeRecord(QualType type) {
+    type = type.getNonReferenceType().getCanonicalType();
+    if (type->isPointerType())
+      return type->getPointeeType()->getAsCXXRecordDecl();
+    if (auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl())) {
+      auto name = spec->getNameAsString();
+      if ((name == "unique_ptr" || name == "raw_ptr" ||
+           name == "scoped_refptr") &&
+          spec->getTemplateArgs().size() > 0 &&
+          spec->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+        return spec->getTemplateArgs()[0]
+            .getAsType()
+            ->getAsCXXRecordDecl();
+      }
+    }
+    return type->getAsCXXRecordDecl();
+  }
+
   bool VisitCallExpr(CallExpr* expr) {
     auto* func = expr->getDirectCallee();
     if (!func) {
@@ -197,7 +266,30 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
     }
     if (func->getNameAsString() == "make_unique")
       detail = expr->getType().getAsString();
-    emit(expr->getExprLoc(), "call", func->getQualifiedNameAsString(), detail);
+    auto qname = func->getQualifiedNameAsString();
+    if ((qname == "views::BubbleDialogDelegate::CreateBubble" ||
+         qname == "views::BubbleDialogDelegate::CreateBubbleDeprecated" ||
+         qname == "views::BubbleDialogDelegateView::CreateBubble") &&
+        expr->getNumArgs() > 0) {
+      const Expr* arg = unwrapArgExpr(expr->getArg(0));
+      QualType arg_type = arg ? arg->getType() : expr->getArg(0)->getType();
+      const CXXRecordDecl* record = unwrapPointeeRecord(arg_type);
+      if (!isDerivedFrom(record, "LocationBarBubbleDelegateView")) {
+        std::string target = record ? record->getQualifiedNameAsString()
+                                    : arg_type.getAsString();
+        emit(expr->getExprLoc(), "untyped-bubble", qname, target);
+      }
+    }
+    if (qname == "views::DialogDelegate::CreateDialogWidget" &&
+        expr->getNumArgs() > 0) {
+      const Expr* arg = unwrapArgExpr(expr->getArg(0));
+      QualType arg_type = arg ? arg->getType() : expr->getArg(0)->getType();
+      const CXXRecordDecl* record = unwrapPointeeRecord(arg_type);
+      std::string target = record ? record->getQualifiedNameAsString()
+                                  : arg_type.getAsString();
+      emit(expr->getExprLoc(), "untyped-dialog", qname, target);
+    }
+    emit(expr->getExprLoc(), "call", qname, detail);
     return true;
   }
 
@@ -252,6 +344,9 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
           func->getQualifiedNameAsString().starts_with("TabStripModel::") ||
           func->getQualifiedNameAsString() == "views::MenuRunner::RunMenuAt")
         emit(expr->getExprLoc(), "reference", func->getQualifiedNameAsString());
+    if (auto* var = dyn_cast<VarDecl>(expr->getDecl()))
+      if (var->getNameAsString() == "kActiveContentsWebViewRetrievalId")
+        emit(expr->getExprLoc(), "anchor-id", var->getQualifiedNameAsString());
     if (auto* constant = dyn_cast<EnumConstantDecl>(expr->getDecl()))
       emit(expr->getExprLoc(), "enum", constant->getQualifiedNameAsString());
     return true;
