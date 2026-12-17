@@ -1470,7 +1470,7 @@ impl Bridge {
 
     /// Whether it's known which profiles or spaces the browser really has. After a crash that's only so once it has said how far it had stored them.
     fn is_current(&self, engine: &Engine, t: Type) -> Result<bool, Error> {
-        let started: bool = engine.db().query_row("SELECT EXISTS(SELECT 1 FROM app_started WHERE part = ?)", [t.part()], |r| r.get(0))?;
+        let started: bool = engine.db().prepare_cached("SELECT EXISTS(SELECT 1 FROM app_started WHERE part = ?)")?.query_row([t.part()], |r| r.get(0))?;
         Ok(started && self.joined(engine, "", t.part())?)
     }
 
@@ -1533,7 +1533,7 @@ impl Bridge {
     // ---- The table ----
 
     fn next(&self, engine: &Engine) -> Result<i64, Error> {
-        Ok(engine.db().query_row("UPDATE app_number SET number = number + 1 RETURNING number", [], |r| r.get(0))?)
+        Ok(engine.db().prepare_cached("UPDATE app_number SET number = number + 1 RETURNING number")?.query_row([], |r| r.get(0))?)
     }
 
     fn told(&self, engine: &Engine, profile: &str, part: &str) -> Result<Option<i64>, Error> {

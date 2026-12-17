@@ -91,6 +91,7 @@ impl Engine {
     pub fn open(mut db: Connection, session: Session, choice: Choice) -> Result<Engine, Error> {
         // Otherwise rebinding a part can recompile every cached lookup because of the partial index on items.
         db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+        db.set_prepared_statement_cache_capacity(32);
         start_over_if_unknown(&mut db, &session)?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON;
@@ -548,7 +549,7 @@ impl Engine {
     }
 
     pub fn has_arrived_for(&self, kind: &str, profile: &str) -> Result<bool, Error> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE fresh AND kind = ? AND profile = ?)", [kind, profile], |r| r.get(0))?)
+        Ok(self.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM items WHERE fresh AND kind = ? AND profile = ?)")?.query_row([kind, profile], |r| r.get(0))?)
     }
 
     pub fn has_arrived(&self) -> Result<bool, Error> {
@@ -1031,7 +1032,7 @@ impl Engine {
                 tx.execute(&format!("UPDATE {table} SET id = ?, sealed = ? WHERE id = ? AND sealed = ?"), params![new.id.0, new.sealed.0, id, sealed])?;
             }
         }
-        let local: Option<Vec<u8>> = tx.query_row("SELECT value FROM state WHERE name = ?", [LOCAL_KEY], |r| r.get(0)).optional()?;
+        let local: Option<Vec<u8>> = tx.prepare_cached("SELECT value FROM state WHERE name = ?")?.query_row([LOCAL_KEY], |r| r.get(0)).optional()?;
         if let Some(local) = local.and_then(|sealed| Local::open(&account, &old, &sealed).ok()) {
             set(&tx, LOCAL_KEY, local.seal(&account, &self.session.master))?;
         }
@@ -1102,7 +1103,7 @@ impl Engine {
     }
 
     fn rows(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<(Bytes<16>, String, Vec<u8>)>, Error> {
-        let mut rows = self.db.prepare(&format!("SELECT id, kind, sealed FROM items WHERE {filter} ORDER BY time, id"))?;
+        let mut rows = self.db.prepare_cached(&format!("SELECT id, kind, sealed FROM items WHERE {filter} ORDER BY time, id"))?;
         Ok(rows.query_map(params, |r| Ok((Bytes(r.get(0)?), r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?)
     }
 
@@ -1117,7 +1118,7 @@ impl Engine {
     }
 
     fn state<T: rusqlite::types::FromSql>(&self, name: &str) -> Result<Option<T>, Error> {
-        Ok(self.db.query_row("SELECT value FROM state WHERE name = ?", [name], |r| r.get(0)).optional()?)
+        Ok(self.db.prepare_cached("SELECT value FROM state WHERE name = ?")?.query_row([name], |r| r.get(0)).optional()?)
     }
 }
 
@@ -1363,7 +1364,7 @@ fn deleted(old: Option<&Contents>) -> Change {
 
 fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
     let row = |r: &rusqlite::Row| Ok(Own { time: r.get(0)?, gone: r.get(1)?, waiting: r.get(2)?, sealed: r.get(3)? });
-    Ok(db.query_row("SELECT time, gone, waiting, sealed FROM items WHERE id = ?", [id.0], row).optional()?)
+    Ok(db.prepare_cached("SELECT time, gone, waiting, sealed FROM items WHERE id = ?")?.query_row([id.0], row).optional()?)
 }
 
 /// What a record can't hold becomes a lost edit, so that it holds nothing else up. Returns whether it could.
