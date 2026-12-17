@@ -188,38 +188,6 @@ diff --git a/chrome/browser/profiles/delete_profile_helper.h b/chrome/browser/pr
    void OnLoadProfileForProfileDeletion(
        const base::FilePath& profile_dir,
        std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
-diff --git a/chrome/browser/profiles/delete_profile_helper.h b/chrome/browser/profiles/delete_profile_helper.h
---- a/chrome/browser/profiles/delete_profile_helper.h
-+++ b/chrome/browser/profiles/delete_profile_helper.h
-@@ -7,7 +7,7 @@
- 
- #include <memory>
- 
--#include "base/functional/callback_forward.h"
-+#include "base/functional/callback.h"
- #include "base/memory/raw_ref.h"
- #include "chrome/browser/profiles/profile_metrics.h"
- 
-@@ -83,7 +83,8 @@
-   void MaybeScheduleProfileForDeletion(
-       const base::FilePath& profile_dir,
-       ProfileLoadedCallback callback,
--      ProfileMetrics::ProfileDelete deletion_source);
-+      ProfileMetrics::ProfileDelete deletion_source,
-+      base::RepeatingCallback<bool()> authorize = {});
- 
-   // Schedules an ephemeral profile at `profile_dir` for deletion. No new
-   // profiles are created.
-@@ -115,7 +116,8 @@
-   void FinishDeletingProfile(
-       const base::FilePath& profile_dir,
-       const base::FilePath& new_active_profile_dir,
--      std::unique_ptr<ScopedProfileKeepAlive> keep_alive);
-+      std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
-+      const base::RepeatingCallback<bool()>& authorize = {});
-   void OnLoadProfileForProfileDeletion(
-       const base::FilePath& profile_dir,
-       std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
 diff --git a/chrome/browser/profiles/profile.cc b/chrome/browser/profiles/profile.cc
 index fdef6f0..7885dec 100644
 --- a/chrome/browser/profiles/profile.cc
