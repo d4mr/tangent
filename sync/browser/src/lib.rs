@@ -346,10 +346,16 @@ impl Running {
                 Ok(json!({}))
             };
             let out = matches!(state, State::SignedOut);
-            let _ = send.send(result.map(|mut value| {
+            let _ = send.send(result.and_then(|mut value| {
                 value["status"] = json!(status);
                 value["signedOut"] = json!(out);
-                value
+                if !out {
+                    let paused = tangent_sync::Jar::paused(engine)?;
+                    if !paused.is_empty() {
+                        value["pausedCookieSites"] = json!(paused);
+                    }
+                }
+                Ok(value)
             }));
         });
         receive
