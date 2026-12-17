@@ -3,6 +3,8 @@
 #include "tangent/browser/sync/bookmark_folders.h"
 
 #include <algorithm>
+#include <optional>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -50,6 +52,21 @@
 #include "ui/gfx/image/image_unittest_util.h"
 
 namespace tangent::sync_test {
+
+// ChromeUnitTestSuite supplies this process in the regular unit_tests binary.
+void InstallBridgeProfiles() {
+  class BridgeProfiles final : public testing::EmptyTestEventListener {
+    void OnTestStart(const testing::TestInfo& test) override {
+      if (std::string_view(test.test_suite_name()).starts_with(
+              "TangentSavedTabBridge"))
+        process_.emplace();
+    }
+    void OnTestEnd(const testing::TestInfo&) override { process_.reset(); }
+    std::optional<ProfileTestProcess> process_;
+  };
+  testing::UnitTest::GetInstance()->listeners().Append(new BridgeProfiles);
+}
+
 namespace {
 
 using Node = bookmarks::BookmarkNode;
