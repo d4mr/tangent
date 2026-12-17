@@ -11,3 +11,52 @@ diff --git a/components/autofill/core/browser/webdata/autofill_sync_metadata_tab
           data_type == syncer::AUTOFILL_PROFILE ||
           data_type == syncer::AUTOFILL_VALUABLE ||
           data_type == syncer::AUTOFILL_VALUABLE_METADATA ||
+@@ -156,7 +157,14 @@
+                            /*or_replace=*/true);
+   s.BindInt(0, GetKeyValueForDataType(data_type));
+   s.BindString(1, storage_key);
+-  s.BindString(2, metadata.SerializeAsString());
++  // Tangent's local payments processor hashes specifics containing the PAN.
++  std::string encrypted;
++  if (data_type == syncer::PREFERENCES &&
++      !encryptor()->EncryptString(metadata.SerializeAsString(), &encrypted)) {
++    return false;
++  }
++  s.BindString(2, data_type == syncer::PREFERENCES ? encrypted
++                                                   : metadata.SerializeAsString());
+ 
+   return s.Run();
+ }
+@@ -226,7 +234,14 @@
+ 
+   while (s.Step()) {
+     std::string storage_key = s.ColumnString(0);
++    std::string decrypted;
+     std::string_view serialized_metadata = s.ColumnStringView(1);
++    if (data_type == syncer::PREFERENCES) {
++      if (!encryptor()->DecryptString(s.ColumnString(1), &decrypted)) {
++        return false;
++      }
++      serialized_metadata = decrypted;
++    }
+     auto entity_metadata = std::make_unique<sync_pb::EntityMetadata>();
+     if (entity_metadata->ParseFromString(serialized_metadata)) {
+       metadata_batch->AddMetadata(storage_key, std::move(entity_metadata));
+@@ -236,7 +251,7 @@
+       return false;
+     }
+   }
+-  return true;
++  return s.Succeeded();
+ }
+ 
+ bool AutofillSyncMetadataTable::GetDataTypeState(
+@@ -251,7 +266,7 @@
+   s.BindInt(0, GetKeyValueForDataType(data_type));
+ 
+   if (!s.Step()) {
+-    return true;
++    return s.Succeeded();
+   }
+ 
+   std::string_view serialized_state = s.ColumnStringView(0);

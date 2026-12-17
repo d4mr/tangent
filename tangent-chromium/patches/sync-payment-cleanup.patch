@@ -1,0 +1,13 @@
+diff --git a/components/autofill/core/browser/data_manager/payments/payments_data_manager.cc b/components/autofill/core/browser/data_manager/payments/payments_data_manager.cc
+--- a/components/autofill/core/browser/data_manager/payments/payments_data_manager.cc
++++ b/components/autofill/core/browser/data_manager/payments/payments_data_manager.cc
+@@ -500,7 +500,8 @@
+   if (!is_payments_data_loaded_) {
+     is_payments_data_loaded_ = true;
+     LogStoredPaymentsDataMetrics();
+-    PaymentsDataCleaner(this).CleanupPaymentsData();
++    // Tangent syncs local cards. Disuse on this device cannot authorize
++    // deleting an expired card from the person's other devices.
+   }
+ 
+   if (autofill_optimization_guide_decider_) {
