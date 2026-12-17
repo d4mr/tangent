@@ -772,6 +772,11 @@ impl Bridge {
 
     /// All visits that Chromium has stored since it stored a number for this type, of at least the last 90 days and also those from other devices.
     pub fn add_visits(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64) -> Result<(), Error> {
+        self.add_visit_page(engine, profile, visits, now, true)
+    }
+
+    // An interrupted listing must be requested again, including after a restart.
+    pub(crate) fn add_visit_page(&self, engine: &mut Engine, profile: &str, visits: Vec<Message>, now: i64, last: bool) -> Result<(), Error> {
         let Some(shared) = self.shared(engine, "profile", profile)? else { return Ok(()) };
         for contents in visits {
             let t = Type::Visits;
@@ -780,7 +785,8 @@ impl Bridge {
                 self.commit_one(engine, profile, &shared, t, Entity { hash, contents, ..Entity::default() }, 0, now)?;
             }
         }
-        self.history(engine, profile, LISTED)
+        if last { self.history(engine, profile, LISTED)?; }
+        Ok(())
     }
 
     fn delete_visits(&self, engine: &mut Engine, shared: &str, name: &str, value: Value, now: i64) -> Result<(), Error> {
