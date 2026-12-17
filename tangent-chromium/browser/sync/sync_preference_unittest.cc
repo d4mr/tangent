@@ -420,7 +420,7 @@ class PreferenceCut
  protected:
   void Interrupt(bool join, bool erase) {
     auto [store, cut] = GetParam();
-    auto path = Path(store);
+    auto* path = Path(store);
     files->service->SetBoolean(path, true);
     if (join)
       stream.Start(*files, account.get(), store);
@@ -549,6 +549,7 @@ TEST_P(PreferenceFile, FailedProfileLeavesOtherRunning) {
             "false");
   EXPECT_TRUE(
       sync_test_record(account.get(), true, "setting", Record(store), "{}"));
+  EXPECT_EQ(second.Read(store).Entry(Name(store)).acked_sequence_number(), 1);
   work.control->ReportBridgeErrorForTest();
   work.Wait(Result::kFailed);
   files->service->ClearPref(Path(store));
@@ -611,6 +612,7 @@ TEST_P(PreferenceFile, EmptyAccountRejoins) {
   files->service->SetBoolean(Path(store), true);
   Sync(store);
   stream.Stop();
+  ASSERT_GT(files->Read(store).Entry(Name(store)).server_version(), 0);
   sync_test_flush(account.get());
   Restart(true);
   Sync(store);
@@ -897,6 +899,38 @@ TEST_F(PreferenceSync, RegisteredChoicesAgreeWithRust) {
     LOG(INFO) << "Permission " << info->name() << " " << info->pref_name()
               << " " << info->default_value_pref_name();
   }
+}
+
+TEST_F(PreferenceSync, NormalizedChoicesNeverEcho) {
+  files->defaults->SetDefaultZoomLevelPref(Level(125));
+  files->permissions->SetDefaultContentSetting(Type::NOTIFICATIONS,
+                                               CONTENT_SETTING_BLOCK);
+  files->service->SetList(webkit::kWebKitOriginsPref,
+                          base::ListValue().Append("https://one.example"));
+  Sync(kPreferences);
+  ASSERT_EQ(stream.trace->commits.size(), 3u);
+  stream.trace->commits.clear();
+  sync_test_change(account.get(), "setting", "zoom", nullptr);
+  stream.Wait();
+  EXPECT_DOUBLE_EQ(files->zoom->GetDefaultZoomLevel(), 0);
+  EXPECT_FALSE(files->Read(kPreferences).entities.contains("setting\nzoom"));
+  sync_test_change(account.get(), "permission", "notifications\n*\n*",
+                   R"({"state":"ask"})");
+  stream.Wait();
+  EXPECT_EQ(files->permissions->GetDefaultContentSetting(Type::NOTIFICATIONS),
+            CONTENT_SETTING_ASK);
+  sync_test_change(account.get(), "site-setting", "engine\none.example",
+                   "\"chromium\"");
+  stream.Wait();
+  EXPECT_FALSE(webkit::IsOriginRemembered(
+      files->service->GetList(webkit::kWebKitOriginsPref), GURL(kSite)));
+  EXPECT_TRUE(stream.trace->commits.empty());
+  Restart();
+  Sync(kPreferences);
+  EXPECT_TRUE(stream.trace->commits.empty());
+  auto disk = files->Read(kPreferences);
+  EXPECT_TRUE(disk.kept.contains("permission\nnotifications\n*\n*"));
+  EXPECT_TRUE(disk.kept.contains("site-setting\nengine\none.example"));
 }
 
 TEST_F(PreferenceSync, ReentrantUserChangeSurvivesApply) {

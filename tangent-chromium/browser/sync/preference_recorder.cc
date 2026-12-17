@@ -2,6 +2,7 @@
 
 #include "tangent/browser/sync/preference_recorder.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -409,17 +410,24 @@ void PreferenceRecorder::Set(const std::string& name,
         (!value->is_int() || value->GetInt() < 25 || value->GetInt() > 500))
       return;
     if (name == kZoom) {
+      // Resetting first drives the live map to 100%, then removes just the
+      // default partition's explicit choice. Both writes notify inline.
+      if (!value)
+        expected_.emplace(100);
       defaults_->SetDefaultZoomLevelPref(
           value ? blink::ZoomFactorToZoomLevel(value->GetInt() / 100.0) : 0.0);
-      if (!value) {
+      if (!value && !change_processor()->IsEntityUnsynced(name)) {
+        expected_.reset();
         ScopedDictPrefUpdate update(*prefs_, path);
         update->Remove(kDefault);
       }
     } else if (Host(parts[2])) {
-      zoom_->SetZoomLevelForHost(
-          parts[2], value
-                        ? blink::ZoomFactorToZoomLevel(value->GetInt() / 100.0)
-                        : zoom_->GetDefaultZoomLevel());
+      const double level =
+          value ? blink::ZoomFactorToZoomLevel(value->GetInt() / 100.0)
+                : zoom_->GetDefaultZoomLevel();
+      if (blink::ZoomValuesEqual(level, zoom_->GetDefaultZoomLevel()))
+        expected_.reset();
+      zoom_->SetZoomLevelForHost(parts[2], level);
     }
   } else if (path == kPrefNeverPromptSitesWithTime) {
     if (!Host(parts[2]))
@@ -434,8 +442,15 @@ void PreferenceRecorder::Set(const std::string& name,
     if (webkit::RememberableOrigin(url) != origin ||
         (value && *value != "webkit" && *value != "chromium"))
       return;
-    ScopedListPrefUpdate update(*prefs_, path);
-    webkit::SetOriginRemembered(update.Get(), url, value && *value == "webkit");
+    const bool remember = value && *value == "webkit";
+    if (!remember)
+      expected_.reset();
+    auto candidate = prefs_->GetUserPrefValue(path)
+                         ? prefs_->GetUserPrefValue(path)->GetList().Clone()
+                         : base::ListValue();
+    if (webkit::SetOriginRemembered(candidate, url, remember) ==
+        webkit::RememberResult::kChanged)
+      prefs_->SetList(path, std::move(candidate));
   } else if (auto it = permissions_by_path_.find(path);
              it != permissions_by_path_.end()) {
     auto a = ContentSettingsPattern::FromString(parts[2]);
@@ -466,6 +481,9 @@ void PreferenceRecorder::Set(const std::string& name,
            !info->delegate().IsDefaultSettingValid(*setting)))
         return;
     }
+    if (parts[2] == "*" && parts[3] == "*" && setting &&
+        *setting == info->GetInitialDefaultSetting())
+      expected_.reset();
     permissions_->SetPermissionSettingCustomScope(a, b, it->second, setting);
   } else if (!value) {
     prefs_->ClearPref(path);
@@ -605,6 +623,11 @@ PreferenceRecorder::Error PreferenceRecorder::ApplyIncrementalSyncChanges(
       base::BindRepeating(&syncer::DataTypeLocalChangeProcessor::ReportError,
                           change_processor()->GetWeakPtr()));
   changes->TransferChangesTo(&store);
+  // A per-host override equal to the current default is removed by
+  // HostZoomMap. Install the batch's new default before evaluating any host.
+  std::stable_partition(
+      incoming.begin(), incoming.end(),
+      [](const auto& change) { return change->storage_key() == kZoom; });
   for (const auto& change : incoming) {
     const auto& key = change->storage_key();
     if (!change_processor()->IsEntityUnsynced(key))
