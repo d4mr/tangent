@@ -20,6 +20,12 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/sync/local_or_syncable_bookmark_sync_service_factory.h"
+#include "chrome/test/base/testing_browser_process.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "components/bookmarks/browser/base_bookmark_model_observer.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
@@ -31,8 +37,11 @@
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
+#include "content/public/test/browser_task_environment.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/sync/space_recorder.h"
+#include "tangent/browser/sync/store_sync.h"
+#include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -1202,7 +1211,7 @@ class MoveDevice : public SpaceRecorder::Host {
         work(root.AppendASCII("work"), account, kSecond, space) {}
   ~MoveDevice() override { Close(); }
 
-  void Start() {
+  void StartCatalog() {
     registry = SpaceRegistry::CreateForTesting(
         root.AppendASCII("TangentSpaces.json"),
         base::BindLambdaForTesting([](const base::FilePath& path,
@@ -1249,6 +1258,10 @@ class MoveDevice : public SpaceRecorder::Host {
           EXPECT_EQ(result, Result::kDelivered) << error;
         }));
     catalog->Start();
+  }
+
+  void Start() {
+    ASSERT_NO_FATAL_FAILURE(StartCatalog());
     home_bridge = home.Bridge();
     work_bridge = work.Bridge();
     Connect(home, *home_bridge);
@@ -1375,6 +1388,40 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SpaceRecorder> recorder;
   std::unique_ptr<SyncConnection> catalog;
 };
+
+TEST(BookmarkProfile, SendsEditsThroughChromiumService) {
+  ProfileTestProcess process;
+  content::BrowserTaskEnvironment tasks;
+  TestingProfileManager profiles(TestingBrowserProcess::GetGlobal());
+  ASSERT_TRUE(profiles.SetUp());
+  TestingProfile::TestingFactories factories;
+  factories.emplace_back(HistoryServiceFactory::GetInstance(),
+                         HistoryServiceFactory::GetDefaultFactory());
+  factories.emplace_back(FaviconServiceFactory::GetInstance(),
+                         FaviconServiceFactory::GetDefaultFactory());
+  factories.emplace_back(BookmarkModelFactory::GetInstance(),
+                         BookmarkModelFactory::GetDefaultFactory());
+  Profile* profile = profiles.CreateTestingProfile(kProfile, std::move(factories));
+  ASSERT_TRUE(profile);
+  auto* model = BookmarkModelFactory::GetForBrowserContext(profile);
+  ASSERT_TRUE(model);
+  auto* service = LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const auto root = dir.GetPath();
+  AccountPtr account(sync_test_new(root.AppendASCII("db").value().c_str()),
+                     sync_test_drop);
+  MoveDevice device(root.AppendASCII("catalog"), account.get());
+  ASSERT_NO_FATAL_FAILURE(device.StartCatalog());
+  StoreSync store(syncer::BOOKMARKS, "Bookmarks", base::DoNothing());
+  bookmarks::test::WaitForBookmarkModelToLoad(model);
+  model->AddFolder(model->bookmark_bar_node(), 0, u"Reading list");
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(service->IsTrackingMetadata());
+  EXPECT_TRUE(store.Seen());
+  EXPECT_EQ(sync_test_count(account.get(), "item"), 1u);
+}
 
 enum class StopAt { kCatalog, kHomeFile, kWorkFile, kBothFiles,
                     kHomeSent, kWorkSent, kBothSent };
