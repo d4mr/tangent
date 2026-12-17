@@ -154,6 +154,9 @@ class HistoryConnection : public testing::Test {
             [this](int64_t before, SyncConnection::Page reply) {
               const auto start = base::TimeTicks::Now();
               recorder->List(before, std::move(reply));
+              if (first_page) {
+                std::move(first_page).Run();
+              }
               ++pages;
               longest = std::max(longest, base::TimeTicks::Now() - start);
             }));
@@ -225,6 +228,7 @@ class HistoryConnection : public testing::Test {
   bool delivered = false;
   base::OnceClosure waiting;
   int nav = 0;
+  base::OnceClosure first_page;
   size_t pages = 0;
   base::TimeDelta longest;
   const base::Time at = base::Time::Now() - base::Hours(6);
@@ -668,9 +672,12 @@ TEST_F(HistoryConnection, InterruptedListingStartsOver) {
   }
   Start();
   base::RunLoop loop;
-  observed->pause_request = SyncChannel::Request::kPage;
-  observed->reached = loop.QuitClosure();
+  first_page = base::BindLambdaForTesting([&] {
+    observed->pause_reply = SyncChannel::Reply::kList;
+    observed->reached = loop.QuitClosure();
+  });
   loop.Run();
+  ASSERT_EQ(sync_test_count(account.get(), "visit"), 64u);
   Restart();
   Sync();
   EXPECT_EQ(sync_test_count(account.get(), "visit"), 130u);
