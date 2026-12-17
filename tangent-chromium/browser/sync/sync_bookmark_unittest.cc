@@ -46,6 +46,11 @@ constexpr char kPeerSpace[] = "20000000-0000-4000-8000-000000000002";
 constexpr char kPage[] = "https://reading.example/";
 
 extern "C" void sync_test_space(const Account*, const char*, bool);
+extern "C" bool sync_test_catalog_id(const Account*,
+                                     const char*,
+                                     const char*,
+                                     char*,
+                                     size_t);
 extern "C" bool sync_test_entry(const Account*,
                                 const char*,
                                 const char*,
@@ -553,8 +558,16 @@ void RejectedPage(Store& s, bool fresh) {
   EXPECT_EQ(s.observed->commits.back().specifics().bookmark().guid(),
             id.AsLowercaseString());
   EXPECT_EQ(sync_test_count(s.engine, "item"), 129u);
-  EXPECT_TRUE(sync_test_entry(s.engine, "item", id.AsLowercaseString().c_str(),
-                              R"({"title":"last"})"));
+  // Join assigns account IDs independently of the local UUIDs on the wire.
+  std::string shared_parent(36, '\0');
+  std::string shared_last(36, '\0');
+  ASSERT_TRUE(sync_test_catalog_id(s.engine, "item", "parent",
+                                   shared_parent.data(), shared_parent.size()));
+  ASSERT_TRUE(sync_test_catalog_id(s.engine, "item", "last", shared_last.data(),
+                                   shared_last.size()));
+  const auto fields = R"({"parent":"item:)" + shared_parent + R"("})";
+  EXPECT_TRUE(sync_test_entry(s.engine, "item", shared_last.c_str(),
+                              fields.c_str()));
 }
 
 TEST_F(Bookmarks, WaitingDoesNotConfirmTheNextPage) {
