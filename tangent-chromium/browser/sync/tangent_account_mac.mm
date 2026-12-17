@@ -604,6 +604,7 @@ class SyncProfiles : public ProfileManagerObserver {
     stores_.erase(profile->GetPath());
     HostsChanged();
     pins_.erase(profile->GetPath());
+    ready_.Run();
   }
   void OnProfileManagerDestroying() override {
     Clear();
