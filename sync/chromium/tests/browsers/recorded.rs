@@ -1750,3 +1750,19 @@ fn an_unreadable_bookmark_interrupts_the_whole_batch() {
     s.bridge.commit(&mut s.engine, PROFILE, s.t, batch, START + 1).unwrap();
     assert_eq!(s.engine.list("item", "").unwrap().len(), 2);
 }
+
+/// The card editor was open while the address went away. It still has the local ID.
+#[test]
+fn a_new_card_cannot_name_a_deleted_address() {
+    let mut s = Store::new(Type::Addresses);
+    s.arrive(START + 1, Some(json!({"name":"Ada"})));
+    s.give();
+    s.arrive(START + 2, None);
+    s.give();
+    assert!(s.part().live().next().is_none());
+    s.turn_to(Type::Payments, CARD);
+    s.join(START + 3);
+    s.edit(START + 4, Some(&json!({"number":NUMBER, "address":ADDRESS})));
+    s.commit(START + 4);
+    assert_eq!(cards(&s), [json!({"number":NUMBER})]);
+}

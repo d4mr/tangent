@@ -331,3 +331,60 @@ pub static API: Api = Api {
     open: tangent_sync_open, submit: tangent_sync_submit, active: tangent_sync_active,
     release: tangent_sync_release, stop: tangent_sync_stop, wake, drop_port, arrange, forget,
 };
+
+#[cfg(test)]
+#[path = "../../client/tests/common/memory.rs"]
+mod memory;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memory::START;
+    use serde_json::json;
+    use std::time::Duration;
+    use tangent_sync::crypto::Master;
+    use tangent_sync::live::{Line, News, Pace, Socket};
+    use tangent_sync::wire::{Answer, NoAnswer};
+    use tangent_sync::{Choice, Device, Host, Key, Live, Session, Transport, new_id};
+
+    struct Offline;
+    impl Transport for Offline {
+        fn call(&self, _: &str, _: &str, _: Option<&str>, _: Option<&[u8]>) -> Result<Answer, NoAnswer> { Err(NoAnswer) }
+    }
+    impl Host for Offline {
+        fn now(&self) -> i64 { START }
+        fn tell(&self, _: News) {}
+        fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { panic!("offline") }
+    }
+
+    #[test]
+    fn forget_only_retires_the_deleted_profiles_stores() {
+        let session = Session { account: tangent_sync::wire::Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let choice = Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() };
+        let mut engine = Engine::open(rusqlite::Connection::open_in_memory().unwrap(), session, choice).unwrap();
+        let mut bridge = Bridge::open(&mut engine, "test", include_str!("../../../TANGENT_VERSION").trim()).unwrap();
+        let (home, work) = (new_id(), new_id());
+        for (id, title) in [(&home, "Home"), (&work, "Work")] {
+            engine.edit(Key::new("profile", "", id), json!({"title": title}), START).unwrap();
+        }
+        let net = memory::Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        memory::sync(&mut engine, &net, &|| START).unwrap();
+        for (profile, kind) in [("", Type::Profiles), (&home, Type::Passwords), (&work, Type::Passwords)] {
+            bridge.start(&mut engine, profile, kind, None).unwrap();
+            bridge.join(&mut engine, &[profile], START).unwrap();
+            bridge.updates(&mut engine, profile, kind).unwrap();
+            assert!(bridge.joined(&engine, profile, kind.part()).unwrap());
+        }
+        engine.delete(Key::new("profile", "", &work), START + 1).unwrap();
+        engine.arrive_again("profile", "").unwrap();
+        assert!(bridge.updates(&mut engine, "", Type::Profiles).unwrap().entities.iter().any(|e| e.deleted));
+        let live = Live::paused(engine, Arc::new(Offline), Pace::default());
+        for id in [&home, &work, &work] {
+            unsafe { (API.forget)(&live.port(), Bytes::from(id.as_bytes())) };
+        }
+        let db = live.stop(Duration::ZERO);
+        let mut rows = db.prepare("SELECT profile FROM app_joined WHERE part = 'password'").unwrap();
+        assert_eq!(rows.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(), [home]);
+    }
+}

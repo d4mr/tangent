@@ -492,3 +492,56 @@ fn an_unreadable_bookmark_cannot_hide_a_profile_deletion() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].deleted && entries[0].hash == entry_hash(Type::Profiles, &work));
 }
+
+#[test]
+fn a_missing_theme_is_not_a_request_to_remove_it() {
+    let mut two = Two::new();
+    let t = Type::Spaces;
+    let home = two.id(0, t, "Home");
+    let theme = json!({"colors":["#123456"],"appearance":"dark","grain":10,"translucency":20});
+    two.act(0, |b| b.put(t, &home, json!({"theme":theme})));
+    two.settle();
+    two.act(0, |b| {
+        let mut m = Message::default();
+        m.add(1, entry_name(t, &home).as_str());
+        m.add(2, json!({"profile":b.names()[0].0,"title":"Renamed"}).to_string().as_str());
+        b.profiles.get_mut(APP).unwrap().parts.get_mut(&t).unwrap().put(entry_hash(t, &home), m);
+    });
+    two.settle();
+    let there = |two: &Two| two.browsers[1].all(t).remove(0).1;
+    assert_eq!((&there(&two)["title"], &there(&two)["theme"]), (&json!("Renamed"), &theme));
+    two.act(0, |b| b.put(t, &home, json!({"theme":null})));
+    two.settle();
+    assert!(there(&two).get("theme").is_none());
+}
+
+/// A profile's first join wasn't stored or uploaded. Its store already joined under the first name.
+#[test]
+fn a_store_follows_a_profile_that_joins_again_under_another_name() {
+    let mut two = Two::apart();
+    two.sync(0);
+    let work = two.browsers[0].new_profile("Work");
+    let shared = |b: &Browser| b.bridge.shared(b.engine.as_ref().unwrap(), "profile", &work).unwrap().unwrap();
+    two.round(0, Type::Profiles);
+    let before = shared(&two.browsers[0]);
+    let t = Type::Words;
+    let mut m = Message::default();
+    m.add(1, "example");
+    two.browsers[0].profiles.get_mut(&work).unwrap().parts.entry(t).or_default().put(t.hash("example"), m);
+    two.round_of(0, &work, t);
+    let b = &mut two.browsers[0];
+    b.stored.insert(work.clone(), b.profiles[&work].clone());
+    b.crash();
+    b.put(Type::Profiles, &work, json!({"title":"Office"}));
+    two.round_of(0, &work, t);
+    two.round(0, Type::Profiles);
+    let b = &two.browsers[0];
+    assert_ne!(shared(b), before);
+    assert!(b.connections[&(work.clone(), t)].moved(b.engine.as_ref().unwrap(), &work, t).unwrap());
+    two.settle();
+    let peer = &two.browsers[1];
+    let office = two.id(1, Type::Profiles, "Office");
+    let personal = two.id(1, Type::Profiles, "Personal");
+    assert_eq!(peer.profiles[&office].parts[&t].live().next().unwrap().1.text(1), Some("example"));
+    assert_eq!(peer.profiles[&personal].parts[&t].live().count(), 0);
+}
