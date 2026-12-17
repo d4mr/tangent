@@ -11,14 +11,21 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/os_crypt/async/browser/test_utils.h"
+#include "components/password_manager/core/browser/password_store/login_database.h"
+#include "components/password_manager/core/browser/password_store/login_database_async_helper.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
+#include "components/sync/model/metadata_batch.h"
 #include "tangent/browser/sync/sync_catalog_test.h"
 #include "ui/base/resource/resource_bundle.h"
 
 namespace tangent::sync_test {
 namespace {
+extern "C" bool sync_test_profile_password(const Account*,
+                                           const char*,
+                                           const char*);
 using Gate = ProfileDeletionGate;
 class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
  public:
@@ -56,6 +63,8 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     Gate::Checks checks;
     for (size_t i = 0; i < checks.size(); ++i)
       checks[i] = base::BindLambdaForTesting([this, i](const std::string& id) {
+        if (i == Gate::kPasswords && password_check)
+          return password_check.Run(id);
         return id == blocked_id ? states[i] == State::kSettled : true;
       });
     gate = std::make_unique<Gate>(std::move(checks));
@@ -157,6 +166,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   enum class State { kSettled, kLoading, kFailed, kUnsent };
   Stage stage = Stage::kNormal;
   std::array<State, Gate::kCount> states = {};
+  Gate::Check password_check;
   std::string creating_id;
   std::string blocked_id = kTwo;
   bool allowed = true, can_create = true, resume = true;
@@ -338,6 +348,97 @@ TEST_F(ProfileSync, ReorderOnlyOne) {
   Sync();
   EXPECT_EQ(Titles(), (std::vector<std::string>{"Family", "Home", "Work"}));
   EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(ProfileSync, UnsentPassword) {
+  namespace pm = password_manager;
+  Put(kOne, "Home");
+  Put(kSecond, "Work");
+  Sync();
+  const auto shared = Shared("Work");
+  const auto folder = root.AppendASCII(kSecond);
+  ASSERT_TRUE(base::CreateDirectory(folder));
+  auto db = std::make_unique<pm::LoginDatabase>(
+      folder.AppendASCII("Login Data"), pm::IsAccountStore(false));
+  auto* database = db.get();
+  pm::LoginDatabaseAsyncHelper passwords(
+      std::move(db), base::SequencedTaskRunner::GetCurrentDefault(),
+      syncer::WipeModelUponSyncDisabledBehavior::kNever);
+  passwords.CreateSyncBackend();
+  ASSERT_TRUE(passwords.Initialize(
+      base::DoNothing(), base::DoNothing(), base::DoNothing(),
+      os_crypt_async::GetTestEncryptorForTesting()));
+  auto controller = std::make_unique<syncer::DataTypeController>(
+      syncer::PASSWORDS,
+      std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          base::BindRepeating(
+              &pm::LoginDatabaseAsyncHelper::GetSyncControllerDelegate,
+              base::Unretained(&passwords))),
+      nullptr);
+  auto channel = std::make_unique<Observed>(SyncChannel::Create(
+      *sync_test_port(account.get()), kSecond, syncer::PASSWORDS));
+  auto* stream = channel.get();
+  base::RunLoop joined, delivered;
+  int reports = 0;
+  SyncConnection writer(
+      std::move(controller), std::move(channel), "device",
+      base::BindLambdaForTesting([&](Result result, std::string error) {
+        EXPECT_EQ(result, Result::kDelivered) << error;
+        if (++reports == 1)
+          joined.Quit();
+        else
+          delivered.Quit();
+      }));
+  writer.Start();
+  joined.Run();
+  tasks.RunUntilIdle();
+  password_check = base::BindLambdaForTesting([&](const std::string& id) {
+    EXPECT_EQ(id, kSecond);
+    auto batch = database->password_sync_metadata_store().GetAllSyncMetadata(
+        syncer::PASSWORDS);
+    if (!batch || batch->GetAllMetadata().size() != 1)
+      return false;
+    const auto& row = *batch->GetAllMetadata().begin()->second;
+    return writer.IsSettled() &&
+           row.sequence_number() == row.acked_sequence_number();
+  });
+  base::RunLoop held;
+  PauseAt(*stream, Cut::kBeforeCommit);
+  stream->reached = held.QuitClosure();
+  pm::StoredCredential login;
+  login.url = GURL("https://a.example/login");
+  login.signon_realm = "https://a.example/";
+  login.username_value = u"user";
+  login.password_value = pm::PasswordString(u"first");
+  login.date_created = base::Time::FromSecondsSinceUnixEpoch(1500000000);
+  ASSERT_TRUE(passwords.AddLogin(std::move(login)).has_value());
+  // The proxy nudge hasn't run. The file already says this is unsent.
+  EXPECT_TRUE(writer.IsSettled());
+  EXPECT_FALSE(gate->Ready(kSecond));
+  held.Run();
+  ASSERT_TRUE(stream->paused);
+  Remote(shared, "");
+  Wait();
+  ASSERT_TRUE(recorder->PendingDeletion(kSecond));
+  EXPECT_EQ(LocalId("Work"), kSecond);
+  EXPECT_EQ(scheduled, 0);
+  ASSERT_EQ(passwords.GetAllLogins()->size(), 1u);
+  EXPECT_FALSE(
+      sync_test_profile_password(account.get(), shared.c_str(), "first"));
+  std::move(stream->paused).Run();
+  delivered.Run();
+  tasks.RunUntilIdle();
+  ASSERT_TRUE(
+      sync_test_profile_password(account.get(), shared.c_str(), "first"));
+  EXPECT_TRUE(gate->Ready(kSecond));
+  recorder->Resume();
+  EXPECT_EQ(scheduled, 1);
+  EXPECT_TRUE(LocalId("Work").empty());
+  EXPECT_FALSE(recorder->PendingDeletion(kSecond));
+  password_check.Reset();
+  writer.Stop();
+  tasks.RunUntilIdle();
 }
 
 TEST_F(ProfileSync, DeleteWhileCreating) {
