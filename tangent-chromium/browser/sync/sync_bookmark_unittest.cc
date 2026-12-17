@@ -995,10 +995,12 @@ TEST_F(Bookmarks, MoveBlocksBothProfilesUntilFinished) {
             home.Row(row).acked_sequence_number());
 
   // A pending deletion question must not keep either profile blocked.
+  const int home_before = home.delivered;
+  const int work_before = work.delivered;
   spaces.phase = Spaces::kAsking;
   spaces.finished.Notify();
-  home.Wait(home.delivered);
-  work.Wait(work.delivered);
+  home.Wait(home_before);
+  work.Wait(work_before);
   EXPECT_EQ(home.Row(row).sequence_number(),
             home.Row(row).acked_sequence_number());
   EXPECT_TRUE(work.bar()->children().empty());
