@@ -6,7 +6,9 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/no_destructor.h"
+#include "base/task/current_thread.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_observer.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
@@ -244,6 +246,71 @@ class TangentSyncCookies : public testing::Test {
       network::NetworkService::CreateForTesting();
   Device a{service.get()}, b{service.get()};
 };
+
+extern "C" void sync_test_hold_cookie_write_lock(const Account*);
+
+// The policy callback runs inside OnCookieChange. Charge only the tasks
+// delivering the notifications, excluding idle time and the account worker.
+class CookieTaskTime final : public base::TaskObserver {
+ public:
+  CookieTaskTime() { base::CurrentThread::Get()->AddTaskObserver(this); }
+  ~CookieTaskTime() override {
+    base::CurrentThread::Get()->RemoveTaskObserver(this);
+  }
+  void WillProcessTask(const base::PendingTask&, bool) override {
+    before = delivered;
+    start = base::TimeTicks::Now();
+  }
+  void DidProcessTask(const base::PendingTask&) override {
+    if (before != delivered)
+      total += base::TimeTicks::Now() - start;
+  }
+
+  int delivered = 0;
+  int before = 0;
+  base::TimeTicks start;
+  base::TimeDelta total;
+};
+
+TEST_F(TangentSyncCookies, CookieWritesLeaveTheMainThreadFree) {
+  ASSERT_NO_FATAL_FAILURE(SignIn());
+  const int before = a.reports;
+  base::test::TestFuture<base::TimeTicks> next;
+  a.on_cookie = base::BindLambdaForTesting([&] {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindLambdaForTesting([&] {
+          next.SetValue(base::TimeTicks::Now());
+        }));
+  });
+  sync_test_hold_cookie_write_lock(a.account.get());
+  const auto start = base::TimeTicks::Now();
+  a.Set("token=changed; HttpOnly; Secure; Max-Age=600");
+  const auto delay = next.Get() - start;
+  a.on_cookie.Reset();
+  RecordProperty("locked_change_us", delay.InMicroseconds());
+  EXPECT_LT(delay, base::Milliseconds(500));
+  a.Wait(before);
+  a.TransferTo(b);
+  auto there = b.All();
+  ASSERT_EQ(there.size(), 1u);
+  EXPECT_EQ(there[0].Value(), "changed");
+
+  CookieTaskTime busy;
+  a.on_cookie = base::BindLambdaForTesting([&] { ++busy.delivered; });
+  for (int i = 0; i < 100; ++i)
+    a.Set("token=" + std::to_string(i) + "; HttpOnly; Secure; Max-Age=600");
+  ASSERT_TRUE(base::test::RunUntil([&] { return busy.delivered >= 100; }));
+  a.on_cookie.Reset();
+  ASSERT_EQ(busy.delivered, 100);
+  RecordProperty("hundred_changes_us", busy.total.InMicroseconds());
+  const int last = a.reports;
+  a.recorder->PolicyChanged();
+  a.Wait(last);
+  a.TransferTo(b);
+  there = b.All();
+  ASSERT_EQ(there.size(), 1u);
+  EXPECT_EQ(there[0].Value(), "99");
+}
 
 TEST_F(TangentSyncCookies, ClearThenVisitorStaysLocal) {
   SignIn();
