@@ -149,9 +149,9 @@ impl Part {
     }
 
     /// Everything here is new to the account, as after `ClearMetadata` and `MergeFullSyncData`.
-    fn start_over(&mut self, now: i64) {
+    fn start_over(&mut self, now: Option<i64>) {
         self.entries.retain(|_, e| e.contents.is_some());
-        self.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, version: -1, time: now, ..Entry::default() });
+        self.entries.values_mut().for_each(|e| *e = Entry { contents: e.contents.take(), changes: 1, version: -1, time: now.unwrap_or(e.time), ..Entry::default() });
         self.number = Some(0);
     }
 
@@ -765,7 +765,8 @@ impl Browser {
                 part.entries.values_mut().for_each(|e| e.sent = e.changes); // it only offers visits from then on
                 part.number = Some(0);
             } else {
-                part.start_over(now); // its data stays, but it's all new to the account
+                // HistoryRecorder::MergeFullSyncData reuses the stored cutoff.
+                part.start_over((t != Type::VisitDeletions).then_some(now));
             }
             assert_eq!(bridge.first(t).len(), if t == Type::Bookmarks { 3 } else { 0 });
         };
@@ -810,13 +811,14 @@ impl Browser {
             }
             let listing = t == Type::Visits && bridge.wants_visits(engine, of)?;
             if listing || !bridge.joined(engine, of, t.part())? {
-                let visits = stored.get(of).and_then(|p| p.parts.get(&t)).filter(|p| p.number.is_some());
-                if engine.must_read_everything(now)? || listing && visits.is_none() {
+                let started = stored.get(of).and_then(|p| p.parts.get(&t)).and_then(|p| p.number);
+                if engine.must_read_everything(now)? || listing && started.is_none() {
                     joining.push((of.into(), t.part()));
                     return Ok(());
                 }
-                if let Some(visits) = visits.filter(|_| listing) {
-                    bridge.add_visits(engine, of, visits.live().map(|(_, m)| m.clone()).collect(), now)?;
+                if listing {
+                    // HistoryRecorder::List reads the current backend transaction.
+                    bridge.add_visits(engine, of, part.live().map(|(_, m)| m.clone()).collect(), now)?;
                     risk()?;
                     continue;
                 }

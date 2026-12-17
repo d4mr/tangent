@@ -94,7 +94,7 @@ impl Store {
     /// Starts this store, with what the browser has in it already.
     fn join(&mut self, at: i64) {
         assert!(!self.start().unwrap());
-        self.part().start_over(at);
+        self.part().start_over(Some(at));
         self.commit(at);
         self.finish_joining(at);
     }
@@ -118,7 +118,7 @@ impl Store {
     /// The sync database can't go on from what the browser has, so its data is new to the account again (5.5).
     fn join_again(&mut self, at: i64) {
         assert!(!self.start().unwrap());
-        self.part().start_over(at);
+        self.part().start_over(Some(at));
         self.commit(at);
         let early = self.bridge.join(&mut self.engine, &[PROFILE], at);
         assert!(early.is_err(), "this database may know an older account, so all of it comes first");
@@ -833,7 +833,7 @@ fn bookmarks_wait_until_the_spaces_have_joined() {
     memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
     s.restore(Connection::open_in_memory().unwrap());
     assert!(!s.start().unwrap());
-    s.part().start_over(START + 2);
+    s.part().start_over(Some(START + 2));
     let changes = s.part().fetch(Type::Bookmarks).0;
     let entities = changes.iter().map(|(h, _)| s.part().entity(h)).collect();
     let early = s.bridge.commit(&mut s.engine, PROFILE, Type::Bookmarks, entities, START + 2);
@@ -891,7 +891,7 @@ fn an_interrupted_join_makes_no_other_copy() {
                 s.edit(START + 4, Some(&login("edited", START - 2 * DAY)));
             }
             assert!(!s.start().unwrap());
-            s.part().start_over(START + 5);
+            s.part().start_over(Some(START + 5));
             s.commit(START + 5);
             s.finish_joining(START + 5);
             memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
@@ -1616,7 +1616,7 @@ fn what_names_a_lost_one_follows_it() {
         s.engine.read_everything().unwrap();
         memory::sync(&mut s.engine, &s.net, &|| at).unwrap();
         assert!(!s.start().unwrap());
-        s.part().start_over(at);
+        s.part().start_over(Some(at));
         s.commit(at);
         s.bridge.join(&mut s.engine, &[PROFILE], at).unwrap();
         s.give();
