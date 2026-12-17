@@ -2,9 +2,13 @@
 #include "tangent/browser/sync/tab_reporter.h"
 
 #include "base/files/scoped_temp_dir.h"
+#include "base/memory/raw_ref.h"
 #include "base/path_service.h"
+#include "base/task/current_thread.h"
+#include "base/task/task_observer.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -125,6 +129,37 @@ TEST_F(TangentSyncTabs, OnlyAJoinedSpaceReachesTheAccount) {
   }
 }
 
+// RunUntilIdle also waits for unrelated work. Count only main-thread tasks
+// that actually delivered a strip to Capture().
+class ReportTime final : public base::TaskObserver {
+ public:
+  explicit ReportTime(const std::vector<base::DictValue>& reports)
+      : reports_(reports) {
+    base::CurrentThread::Get()->AddTaskObserver(this);
+  }
+  ~ReportTime() override {
+    base::CurrentThread::Get()->RemoveTaskObserver(this);
+  }
+  void WillProcessTask(const base::PendingTask&, bool) override {
+    before_ = reports_->size();
+    start_ = base::TimeTicks::Now();
+  }
+  void DidProcessTask(const base::PendingTask&) override {
+    if (reports_->size() != before_) {
+      total += base::TimeTicks::Now() - start_;
+      ++count;
+    }
+  }
+
+  base::TimeDelta total;
+  int count = 0;
+
+ private:
+  const raw_ref<const std::vector<base::DictValue>> reports_;
+  size_t before_ = 0;
+  base::TimeTicks start_;
+};
+
 TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   TabReporter reporter(strip, "study", Capture());
   for (int i = 0; i < 100; ++i) {
@@ -135,14 +170,19 @@ TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   }
   reporter.Loaded();
   tasks.RunUntilIdle();
-  const auto start = base::TimeTicks::Now();
-  for (int i = 0; i < 10; ++i) {
-    reporter.Changed();
-    tasks.RunUntilIdle();
+  constexpr int kReports = 30;
+  reports.reserve(kReports + 2);
+  {
+    ReportTime busy(reports);
+    for (int i = 0; i < kReports; ++i) {
+      reporter.Changed();
+      tasks.RunUntilIdle();
+    }
+    ASSERT_EQ(busy.count, kReports);
+    RecordProperty("microseconds_per_report",
+                   busy.total.InMicroseconds() / kReports);
   }
-  RecordProperty("microseconds_per_report",
-                 (base::TimeTicks::Now() - start).InMicroseconds() / 10);
-  ASSERT_EQ(reports.size(), 11u);
+  ASSERT_EQ(reports.size(), kReports + 1u);
   const auto* pages = reports.back().FindList("tabs");
   ASSERT_EQ(pages->size(), 100u);
   for (const auto& row : *pages)
@@ -154,7 +194,7 @@ TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   reporter.Changed();
   tasks.RunUntilIdle();
   const auto& updated = *reports.back().FindList("tabs");
-  const auto& previous = *reports[10].FindList("tabs");
+  const auto& previous = *reports[kReports].FindList("tabs");
   EXPECT_NE(*updated[0].GetDict().FindString("favicon"),
             *previous[0].GetDict().FindString("favicon"));
   EXPECT_EQ(updated[1], previous[1]);
