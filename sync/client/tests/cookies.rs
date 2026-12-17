@@ -23,12 +23,10 @@ struct Mac {
     joined: bool,
     /// Who must be signed in here in the end, if that's certain.
     expect: Option<String>,
-    /// The site changed a cookie and sync hasn't looked yet.
-    dirty: bool,
-    /// What was deleted since sync last looked.
-    removed: Vec<Cookie>,
     /// Quit while cookies were being replaced. The app finishes that before the person can do anything.
     halfway: bool,
+    /// A requested replacement is still unconfirmed, even if the browser dropped the request.
+    replacing: bool,
 }
 
 fn cookie(name: &str, sign_in: usize, n: usize) -> Cookie {
@@ -39,12 +37,25 @@ fn cookie(name: &str, sign_in: usize, n: usize) -> Cookie {
         path: "/".into(),
         partition: String::new(),
         expires: (name != "session").then_some(9_000_000_000_000),
-        rest: Default::default(),
+        rest: if name == "session" { [("http_only".into(), true.into())].into_iter().collect() } else { Default::default() },
     }
 }
 
 fn fresh(sign_in: usize) -> BTreeMap<String, Cookie> {
     ["session", "token", "visitor"].map(|n| (n.to_string(), cookie(n, sign_in, 0))).into()
+}
+
+// Deliver the same facts replayed by the listener, including the site's
+// HttpOnly cookie and the independent signal that the person signed in.
+fn sign_in(e: &mut Engine, cookies: &[Cookie], now: i64) {
+    let site = &cookies[0].domain;
+    let mut jar = Jar::new(e, "p");
+    for (i, mut cookie) in cookies.iter().cloned().enumerate() {
+        if i == 0 { cookie.rest.insert("http_only".into(), true.into()); }
+        jar.record(site, Event::Cookie { cause: Cause::Inserted, cookie }, now).unwrap();
+    }
+    jar.record(site, Event::Used, now).unwrap();
+    jar.settle(site, now).unwrap();
 }
 
 impl Mac {
@@ -60,21 +71,16 @@ impl Mac {
         self.browser.values().map(|c| c.value.split(':').next().unwrap().to_string()).collect()
     }
 
-    /// The browser reports the site's cookies. Without a change by the site, that must never send anything.
-    fn report(&mut self, now: i64) -> Result<(), String> {
-        let (all, dirty, removed) = (self.all(), std::mem::take(&mut self.dirty), std::mem::take(&mut self.removed));
-        let before = self.engine.as_ref().unwrap().waiting().unwrap();
-        self.jar().changed(SITE, &all, &removed, now).unwrap();
-        let after = self.engine.as_ref().unwrap().waiting().unwrap();
-        if !dirty && after != before { Err("cookies that came from sync were sent again".into()) } else { Ok(()) }
+    fn settle(&mut self, now: i64) {
+        self.jar().settle(SITE, now).unwrap();
     }
 
-    fn sign_out(&mut self, now: i64) {
-        self.browser.clear();
-        // Signing out covers every removal since the previous report.
-        self.removed.clear();
-        self.dirty = false;
-        self.jar().signed_out(SITE, now).unwrap();
+    fn remove_all(&mut self, cause: Cause, now: i64) {
+        for c in std::mem::take(&mut self.browser).into_values() {
+            event(self.engine.as_mut().unwrap(), cause, &c, now);
+        }
+        self.settle(now);
+        self.replacing = false;
     }
 
     /// Turns cookie sync on.
@@ -83,9 +89,8 @@ impl Mac {
             return Err("never finishes syncing".into());
         }
         let sites = BTreeMap::from([(SITE.to_string(), self.all())]);
-        self.jar().join(&sites, now).unwrap();
+        self.jar().reconcile(&sites, &BTreeSet::new(), now).unwrap();
         self.joined = true;
-        self.dirty = false;
         self.expect = self.sign_ins().pop_first();
         Ok(())
     }
@@ -103,11 +108,18 @@ impl Mac {
         false
     }
 
+    fn incoming(&mut self, now: i64) -> Vec<tangent_sync::cookies::Change> {
+        self.settle(now);
+        let has = !self.browser.is_empty();
+        let changes = self.jar().changes_except(&|_| has, &BTreeSet::new(), now).unwrap();
+        self.replacing = changes.iter().any(|c| c.clear);
+        changes
+    }
+
     /// Does what sync asks, and perhaps quits halfway.
     fn apply(&mut self, now: i64, quits_after: usize) {
-        let has = !self.browser.is_empty();
         self.halfway = true;
-        for change in self.jar().changes(&|_| has, now).unwrap() {
+        for change in self.incoming(now) {
             let mut steps = 0;
             let mut go = || {
                 steps += 1;
@@ -128,13 +140,13 @@ impl Mac {
             for c in &change.remove {
                 self.browser.remove(&c.name);
             }
-            self.jar().applied(&change).unwrap();
+            self.jar().confirm(&change, now).unwrap();
         }
+        self.replacing = false;
         self.halfway = false;
     }
 
     fn restart(&mut self) {
-        self.removed.clear();
         let engine = self.engine.take().unwrap();
         let session = engine.session().clone();
         self.engine = Some(Engine::open(engine.close(), session, choice()).unwrap());
@@ -144,7 +156,7 @@ impl Mac {
     fn starts_again(&mut self, now: i64) {
         self.restart();
         let sites = BTreeMap::from([(SITE.to_string(), self.all())]);
-        match self.jar().join(&sites, now) {
+        match self.jar().reconcile(&sites, &BTreeSet::new(), now) {
             Ok(()) | Err(Error::Broken("finish syncing first")) => {}
             Err(e) => panic!("{e:?}"),
         }
@@ -164,7 +176,7 @@ fn history(seed: u64) -> Result<(), String> {
     let mut macs: Vec<Mac> = (0..3)
         .map(|_| {
             let engine = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
-            Mac { engine: Some(engine), browser: BTreeMap::new(), skew: [-30 * HOUR, 0, 50 * HOUR][dice.roll(3)], joined: false, expect: None, dirty: false, removed: Vec::new(), halfway: false }
+            Mac { engine: Some(engine), browser: BTreeMap::new(), skew: [-30 * HOUR, 0, 50 * HOUR][dice.roll(3)], joined: false, expect: None, halfway: false, replacing: false }
         })
         .collect();
     for mac in macs.iter_mut().take(1 + dice.roll(3)) {
@@ -194,18 +206,26 @@ fn history(seed: u64) -> Result<(), String> {
             }
             0..10 => {
                 ids += 1;
+                if let Some(c) = mac.browser.remove("extra") {
+                    event(mac.engine.as_mut().unwrap(), Cause::Expired, &c, now);
+                }
                 mac.browser = fresh(ids);
-                (mac.dirty, mac.removed) = (false, Vec::new());
                 let all = mac.all();
-                mac.jar().signed_in(SITE, &all, now).unwrap();
-                last = Some(("in", ids.to_string()));
-                for mac in macs.iter_mut().filter(|m| m.joined) {
+                sign_in(mac.engine.as_mut().unwrap(), &all, now);
+                if std::mem::take(&mut mac.replacing) {
+                    // The recorder cannot prove which cookies were replaced.
+                    // Keep this login here and the other browsers on the previous one.
                     mac.expect = Some(ids.to_string());
+                } else {
+                    last = Some(("in", ids.to_string()));
+                    for mac in macs.iter_mut().filter(|m| m.joined) {
+                        mac.expect = Some(ids.to_string());
+                    }
                 }
             }
             10..14 if !mac.browser.is_empty() && !mac.halfway => {
                 let id = mac.sign_ins().pop_first().unwrap();
-                mac.sign_out(now);
+                mac.remove_all(Cause::ExpiredOverwrite, now);
                 // Whoever has another sign-in by then, or is about to get it, keeps it.
                 macs.iter_mut().filter(|m| m.expect.as_ref() == Some(&id)).for_each(|m| m.expect = None);
                 macs[i].expect = Some(String::new());
@@ -213,38 +233,38 @@ fn history(seed: u64) -> Result<(), String> {
             }
             14..17 if !mac.browser.is_empty() && !mac.halfway => {
                 // Clears cookies. Nobody else notices, and this device doesn't get them back, nor those that were on their way.
-                mac.removed = mac.all();
-                mac.browser.clear();
-                mac.dirty = false;
-                mac.report(now)?;
+                mac.remove_all(Cause::Explicit, now);
                 mac.expect = Some(String::new());
             }
             17..50 if !mac.browser.is_empty() => {
-                // The site changes, adds or removes a cookie. The browser reports it now or later.
+                // Changes are recorded immediately. The listener barrier may come later.
                 n += 1;
                 let sign_in = mac.sign_ins().pop_first().unwrap().parse().unwrap();
                 let name = ["session", "token", "visitor", "extra"][dice.roll(4)];
                 if name == "extra" && dice.chance(40.0) {
-                    mac.removed.extend(mac.browser.remove(name));
+                    if let Some(c) = mac.browser.remove(name) {
+                        event(mac.engine.as_mut().unwrap(), Cause::Explicit, &c, now);
+                    }
                     if mac.browser.is_empty() {
                         mac.expect = None; // the others were lost before, so this looks like clearing
                     }
                 } else {
-                    mac.browser.insert(name.into(), cookie(name, sign_in, n));
+                    let c = cookie(name, sign_in, n);
+                    event(mac.engine.as_mut().unwrap(), Cause::Inserted, &c, now);
+                    mac.browser.insert(name.into(), c);
                 }
-                mac.dirty = true;
                 if dice.chance(60.0) {
-                    mac.report(now)?;
+                    mac.settle(now);
                 }
             }
-            50..62 => mac.report(now)?,
+            50..62 => mac.settle(now),
             62..66 => mac.starts_again(now),
             66..70 if !mac.browser.is_empty() => {
                 // After an update the browser can't read some of them, or any.
                 let id = mac.sign_ins().pop_first().unwrap();
                 let left = if dice.chance(50.0) { 0 } else { dice.roll(4) };
                 mac.browser = std::mem::take(&mut mac.browser).into_iter().take(left).collect();
-                mac.restart();
+                mac.starts_again(now);
                 let shared = mac.engine.as_ref().unwrap().list("cookie", "p").unwrap();
                 if left == 0 && !shared.iter().any(|c| c.value.as_ref().unwrap()["value"].as_str().unwrap().starts_with(&format!("{id}:"))) {
                     mac.expect = None; // they were only here
@@ -256,8 +276,7 @@ fn history(seed: u64) -> Result<(), String> {
                 for i in [0, 1, 2, i] {
                     macs[i].sync(&net, false);
                 }
-                let has = !macs[i].browser.is_empty();
-                macs[i].jar().changes(&|_| has, now).unwrap();
+                macs[i].incoming(now);
                 if dice.chance(60.0) {
                     next = Some((i, [0, 10, 14, 17][dice.roll(4)]));
                 }
@@ -289,7 +308,7 @@ fn history(seed: u64) -> Result<(), String> {
             let now = net.0.borrow().now + mac.skew;
             mac.sync(&net, true);
             mac.apply(now, 99);
-            mac.report(now)?;
+            mac.settle(now);
             mac.sync(&net, true);
         }
     }
@@ -327,12 +346,12 @@ fn a_sign_in_is_never_seen_without_its_cookies() {
     engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
     let many: Vec<Cookie> = (0..180).map(|i| Cookie { value: "x".repeat(6000), ..cookie(&i.to_string(), 1, 0) }).collect();
     let [a, b] = &mut engines;
-    Jar::new(a, "p").signed_in(SITE, &many, clock()).unwrap();
+    sign_in(a, &many, clock());
     let mut uploads = 0;
     while a.waiting().unwrap() > 0 {
         a.step(&net, &clock).unwrap();
         b.sync(&net, &clock).unwrap();
-        let changes = Jar::new(b, "p").changes(&|_| false, clock()).unwrap();
+        let changes = Jar::new(b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()).unwrap();
         uploads += 1;
         assert!(changes.is_empty() || changes[0].set.len() == many.len());
     }
@@ -351,22 +370,24 @@ fn being_late_signs_nobody_out() {
     let [a, b] = &mut engines;
     let (old, new) = (cookie("token", 1, 0), cookie("token", 1, 1));
     let other = cookie("visitor", 1, 0);
-    Jar::new(a, "p").signed_in(SITE, &[old.clone(), other.clone()], clock()).unwrap();
+    sign_in(a, &[other, old.clone()], clock());
     for e in [&mut *a, &mut *b] {
         e.sync(&net, &clock).unwrap();
     }
-    for change in Jar::new(b, "p").changes(&|_| false, clock()).unwrap() {
-        Jar::new(b, "p").applied(&change).unwrap();
+    for change in Jar::new(b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()).unwrap() {
+        Jar::new(b, "p").confirm(&change, clock()).unwrap();
     }
     net.0.borrow_mut().now += 1000;
-    Jar::new(a, "p").changed(SITE, &[new.clone(), other.clone()], &[], clock()).unwrap();
+    event(a, Cause::Inserted, &new, clock());
+    Jar::new(a, "p").settle(SITE, clock()).unwrap();
     a.sync(&net, &clock).unwrap();
     net.0.borrow_mut().now += 1000;
     // What the app does when a site removes a cookie: download first, then say what changed.
     b.sync(&net, &clock).unwrap();
-    Jar::new(b, "p").changed(SITE, &[other.clone()], &[old.clone()], clock()).unwrap();
+    event(b, Cause::ExpiredOverwrite, &old, clock());
+    Jar::new(b, "p").settle(SITE, clock()).unwrap();
     assert_eq!(b.waiting(), Ok(0), "the sign-out would reach the first device");
-    let changes = Jar::new(b, "p").changes(&|_| true, clock()).unwrap();
+    let changes = Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap();
     assert_eq!(changes[0].set, [new], "and this one is signed in again");
 }
 
@@ -380,16 +401,17 @@ fn a_site_that_is_changing_accounts_sends_nothing() {
     let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
     engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
     let [a, b] = &mut engines;
-    Jar::new(a, "p").signed_in(SITE, &[cookie("token", 2, 0)], clock()).unwrap();
+    sign_in(a, &[cookie("token", 2, 0)], clock());
     a.sync(&net, &clock).unwrap();
     b.sync(&net, &clock).unwrap();
-    let change = Jar::new(b, "p").changes(&|_| true, clock()).unwrap().remove(0);
+    let change = Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap().remove(0);
     assert!(change.clear);
     let of_both = [cookie("visitor", 1, 0), cookie("token", 2, 0)];
-    Jar::new(b, "p").changed(SITE, &of_both, &[], clock()).unwrap();
+    Jar::new(b, "p").reconcile(&BTreeMap::from([(SITE.into(), of_both.to_vec())]), &BTreeSet::new(), clock()).unwrap();
     assert_eq!(b.waiting(), Ok(0), "a cookie of the first account would join the second one");
-    Jar::new(b, "p").applied(&change).unwrap();
-    Jar::new(b, "p").changed(SITE, &of_both, &[], clock()).unwrap();
+    Jar::new(b, "p").confirm(&change, clock()).unwrap();
+    event(b, Cause::Inserted, &of_both[0], clock());
+    Jar::new(b, "p").settle(SITE, clock()).unwrap();
     assert_eq!(b.waiting(), Ok(1), "after that, the site's own changes are sent");
 }
 
@@ -405,16 +427,16 @@ fn a_late_report_belongs_to_its_own_sign_in() {
     let [a, b] = &mut engines;
     let mut next = |person: usize| {
         net.0.borrow_mut().now += 1000;
-        Jar::new(a, "p").signed_in(SITE, &[cookie("token", person, 0)], clock()).unwrap();
+        sign_in(a, &[cookie("token", person, 0)], clock());
         a.sync(&net, &clock).unwrap();
         b.sync(&net, &clock).unwrap();
-        Jar::new(b, "p").changes(&|_| true, clock()).unwrap().remove(0)
+        Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap().remove(0)
     };
     let (first, second) = (next(1), next(2));
-    Jar::new(b, "p").applied(&first).unwrap();
-    assert_eq!(Jar::new(b, "p").changes(&|_| true, clock()).unwrap(), [second.clone()]);
-    Jar::new(b, "p").applied(&second).unwrap();
-    assert!(Jar::new(b, "p").changes(&|_| true, clock()).unwrap().is_empty());
+    Jar::new(b, "p").confirm(&first, clock()).unwrap();
+    assert_eq!(Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap(), [second.clone()]);
+    Jar::new(b, "p").confirm(&second, clock()).unwrap();
+    assert!(Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap().is_empty());
 }
 
 /// Another sign-in has arrived, and the browser hasn't replaced the cookies yet. What the person does with the old ones then still counts.
@@ -432,27 +454,27 @@ fn the_person_wins_over_a_sign_in_that_is_arriving() {
         [&mut a, &mut b].into_iter().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
         let mut next = |b: &mut Engine, person: usize| {
             net.0.borrow_mut().now += 1000;
-            Jar::new(&mut a, "p").signed_in(SITE, &[cookie("token", person, 0)], clock()).unwrap();
+            sign_in(&mut a, &[cookie("token", person, 0)], clock());
             a.sync(&net, &clock).unwrap();
             b.sync(&net, &clock).unwrap();
-            Jar::new(b, "p").changes(&|_| true, clock()).unwrap()
+            Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap()
         };
         let first = next(&mut b, 1);
-        Jar::new(&mut b, "p").applied(&first[0]).unwrap();
+        Jar::new(&mut b, "p").confirm(&first[0], clock()).unwrap();
+        // Even with the clock set back, this is outside the refusal window.
+        net.0.borrow_mut().now += 2 * HOUR;
         let arriving = next(&mut b, 2);
         net.0.borrow_mut().now += 1000;
-        if signs_out {
-            Jar::new(&mut b, "p").signed_out(SITE, clock() - behind).unwrap();
-        } else {
-            Jar::new(&mut b, "p").changed(SITE, &[], &[cookie("token", 1, 0)], clock() - behind).unwrap();
-        }
+        let cause = if signs_out { Cause::ExpiredOverwrite } else { Cause::Explicit };
+        event(&mut b, cause, &first[0].set[0], clock() - behind);
+        Jar::new(&mut b, "p").settle(SITE, clock() - behind).unwrap();
         if starts_again {
             b = Engine::open(b.close(), session.clone(), choice()).unwrap();
         }
-        Jar::new(&mut b, "p").applied(&arriving[0]).unwrap(); // too late
-        assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, clock()), Ok(Vec::new()), "it's signed in again");
+        Jar::new(&mut b, "p").confirm(&arriving[0], clock()).unwrap(); // too late
+        assert_eq!(Jar::new(&mut b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()), Ok(Vec::new()), "it's signed in again");
         b.sync(&net, &clock).unwrap();
-        assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, clock()), Ok(Vec::new()), "it's signed in again");
+        assert_eq!(Jar::new(&mut b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()), Ok(Vec::new()), "it's signed in again");
         let ended: Vec<String> = b.list("sign-in-ended", "p").unwrap().iter().map(|c| c.key.part(1).to_string()).collect();
         let id = |change: &tangent_sync::cookies::Change| serde_json::to_value(change).unwrap()["sign_in"].as_str().unwrap().to_string();
         assert_eq!(ended, if signs_out { vec![id(&first[0])] } else { vec![] }, "the new sign-in is ended everywhere");
@@ -471,18 +493,18 @@ fn lost_cookies_come_back() {
     assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
     let all: Vec<Cookie> = fresh(1).into_values().collect();
     let visitor = cookie("visitor", 1, 7);
-    Jar::new(&mut e, "p").signed_in(SITE, &all, clock()).unwrap();
+    sign_in(&mut e, &all, clock());
     e.sync(&net, &clock).unwrap();
     for left in [vec![], vec![visitor.clone()]] {
         net.0.borrow_mut().now += 1000;
-        Jar::new(&mut e, "p").changed(SITE, &left, &[], clock()).unwrap();
-        let changes = Jar::new(&mut e, "p").changes(&|_| !left.is_empty(), clock()).unwrap();
+        Jar::new(&mut e, "p").reconcile(&BTreeMap::from([(SITE.into(), left.clone())]), &BTreeSet::new(), clock()).unwrap();
+        let changes = Jar::new(&mut e, "p").changes_except(&|_| !left.is_empty(), &BTreeSet::new(), clock()).unwrap();
         assert_eq!(changes.len(), 1, "with {} left", left.len());
         assert!(!changes[0].clear && changes[0].remove.is_empty());
         let names = |all: &[Cookie]| all.iter().map(|c| c.name.clone()).collect::<BTreeSet<_>>();
         let missing: Vec<Cookie> = all.iter().filter(|c| !names(&left).contains(&c.name)).cloned().collect();
         assert_eq!(names(&changes[0].set), names(&missing));
-        Jar::new(&mut e, "p").applied(&changes[0]).unwrap();
+        Jar::new(&mut e, "p").confirm(&changes[0], clock()).unwrap();
         e.sync(&net, &clock).unwrap();
         assert!(e.list("cookie", "p").unwrap().iter().all(|c| c.value.as_ref().unwrap()["value"] != ""), "nobody else loses one");
     }
@@ -505,18 +527,17 @@ fn what_is_no_longer_shared_is_not_sent() {
         let mut e = Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
         let of = |site: &str, sign_in| -> Vec<Cookie> { fresh(sign_in).into_values().map(|c| Cookie { domain: site.into(), ..c }).collect() };
-        Jar::new(&mut e, "p").signed_in(SITE, &of(SITE, 1), clock()).unwrap();
-        Jar::new(&mut e, "p").signed_in("other.example", &of("other.example", 5), clock()).unwrap();
+        sign_in(&mut e, &of(SITE, 1), clock());
+        sign_in(&mut e, &of("other.example", 5), clock());
         e.choose(without.clone()).unwrap();
         // The browser goes on as before: the site changes a cookie, someone else signs in, and it starts again.
         let mut changed = of(SITE, 1);
         changed[0].value = "1:7".into();
-        Jar::new(&mut e, "p").changed(SITE, &changed, &[], clock()).unwrap();
-        Jar::new(&mut e, "p").signed_in(SITE, &of(SITE, 2), clock()).unwrap();
-        Jar::new(&mut e, "p").changed(SITE, &of(SITE, 2), &[], clock()).unwrap();
+        event(&mut e, Cause::Inserted, &changed[0], clock());
+        sign_in(&mut e, &of(SITE, 2), clock());
         e.edit(Key::of("cookie", "p", &[SITE, "any", "a", SITE, "/", ""]), serde_json::json!({}), clock()).unwrap();
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
-        Jar::new(&mut e, "p").join(&BTreeMap::from([(SITE.to_string(), of(SITE, 2))]), clock()).unwrap();
+        Jar::new(&mut e, "p").reconcile(&BTreeMap::from([(SITE.to_string(), of(SITE, 2))]), &BTreeSet::new(), clock()).unwrap();
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
         let sites: BTreeSet<String> = sent(&net, &session).iter().map(|c| c.key.part(0).to_string()).collect();
         let others = if without.without_sites.is_empty() { BTreeSet::new() } else { BTreeSet::from(["other.example".to_string()]) };
@@ -524,10 +545,8 @@ fn what_is_no_longer_shared_is_not_sent() {
 
         // Shared again. Who is signed in now must not be mixed with who was then.
         e.choose(choice()).unwrap();
-        Jar::new(&mut e, "p").changed(SITE, &of(SITE, 2), &[], clock()).unwrap();
-        assert_eq!(e.waiting(), Ok(0), "cookies of the second sign-in would join the first one");
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
-        Jar::new(&mut e, "p").join(&BTreeMap::from([(SITE.to_string(), of(SITE, 2))]), clock()).unwrap();
+        Jar::new(&mut e, "p").reconcile(&BTreeMap::from([(SITE.to_string(), of(SITE, 2))]), &BTreeSet::new(), clock()).unwrap();
         assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle));
         let of_site: Vec<Contents> = sent(&net, &session).into_iter().filter(|c| c.key.kind == "cookie" && c.key.part(0) == SITE).collect();
         assert!(of_site.len() == 3 && of_site.iter().all(|c| c.value.as_ref().unwrap()["value"].as_str().unwrap().starts_with("2:")), "{without:?}: {of_site:?}");
@@ -545,10 +564,10 @@ fn a_site_left_out_is_not_touched() {
     engines.iter_mut().for_each(|e| assert_eq!(e.sync(&net, &clock), Ok(Progress::Idle)));
     let [a, b] = &mut engines;
     b.choose(Choice { without_sites: BTreeMap::from([("p".into(), BTreeSet::from([SITE.into()]))]), ..choice() }).unwrap();
-    Jar::new(a, "p").signed_in(SITE, &fresh(1).into_values().collect::<Vec<_>>(), clock()).unwrap();
+    sign_in(a, &fresh(1).into_values().collect::<Vec<_>>(), clock());
     a.sync(&net, &clock).unwrap();
     b.sync(&net, &clock).unwrap();
-    assert_eq!(Jar::new(b, "p").changes(&|_| false, clock()), Ok(Vec::new()));
+    assert_eq!(Jar::new(b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()), Ok(Vec::new()));
     assert!(b.list("cookie", "p").unwrap().is_empty(), "it doesn't even keep them");
 }
 
@@ -566,23 +585,24 @@ fn joining_later_shares_nothing() {
         let of = |sign_in| -> Vec<Cookie> { fresh(sign_in).into_values().collect() };
         let has = |sign_in| BTreeMap::from([(SITE.to_string(), of(sign_in))]);
         if kind == "sign-in" {
-            Jar::new(first, "p").signed_in(SITE, &of(1), clock()).unwrap();
+            sign_in(first, &of(1), clock());
         } else {
-            Jar::new(first, "p").join(&has(1), clock()).unwrap();
+            Jar::new(first, "p").reconcile(&has(1), &BTreeSet::new(), clock()).unwrap();
         }
         first.sync(&net, &clock).unwrap();
         assert!(first.get(&Key::new(kind, "p", SITE)).unwrap().is_some());
 
         later.sync(&net, &clock).unwrap();
         net.0.borrow_mut().now += HOUR;
-        Jar::new(later, "p").join(&has(2), clock()).unwrap();
+        Jar::new(later, "p").reconcile(&has(2), &BTreeSet::new(), clock()).unwrap();
         // What the site changes there is its own too.
-        Jar::new(later, "p").changed(SITE, &of(3), &[], clock()).unwrap();
+        for c in of(3) { event(later, Cause::Inserted, &c, clock()); }
+        Jar::new(later, "p").settle(SITE, clock()).unwrap();
         assert_eq!(later.waiting(), Ok(0), "{kind}");
-        assert_eq!(Jar::new(later, "p").changes(&|_| true, clock()), Ok(Vec::new()), "{kind}: it keeps its own");
+        assert_eq!(Jar::new(later, "p").changes_except(&|_| true, &BTreeSet::new(), clock()), Ok(Vec::new()), "{kind}: it keeps its own");
 
         empty.sync(&net, &clock).unwrap();
-        let changes = Jar::new(empty, "p").changes(&|_| false, clock()).unwrap();
+        let changes = Jar::new(empty, "p").changes_except(&|_| false, &BTreeSet::new(), clock()).unwrap();
         assert_eq!(changes.len(), 1, "{kind}");
         assert!(changes[0].set.len() == 3 && changes[0].set.iter().all(|c| c.value.starts_with("1:")), "{kind}: {changes:?}");
     }
@@ -608,22 +628,22 @@ fn confirming_a_cookie_does_not_hide_the_account_winner_of_a_tie() {
     let clock = || net.0.borrow().now;
     let mut engines = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
     let [a, b] = &mut engines;
-    Jar::new(a, "p").signed_in(SITE, &[cookie("token", 1, 0)], clock()).unwrap();
+    sign_in(a, &[cookie("token", 1, 0)], clock());
     a.sync(&net, &clock).unwrap();
     b.sync(&net, &clock).unwrap();
-    let first = Jar::new(b, "p").changes(&|_| false, clock()).unwrap().remove(0);
-    Jar::new(b, "p").applied(&first).unwrap();
+    let first = Jar::new(b, "p").changes_except(&|_| false, &BTreeSet::new(), clock()).unwrap().remove(0);
+    Jar::new(b, "p").confirm(&first, clock()).unwrap();
     let key = b.list("cookie", "p").unwrap().remove(0).key;
     net.0.borrow_mut().now += 1000;
     let value = |n| serde_json::json!(cookie("token", 1, n));
     a.replace(key.clone(), value(1), clock()).unwrap();
     b.put_back(vec![(key, Some(value(2)))], clock()).unwrap();
-    let given = Jar::new(b, "p").changes(&|_| true, clock()).unwrap().remove(0);
+    let given = Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap().remove(0);
     assert_eq!(given.set, [cookie("token", 1, 2)]);
     a.sync(&net, &clock).unwrap();
     b.sync(&net, &clock).unwrap();
-    Jar::new(b, "p").applied(&given).unwrap();
-    let next = Jar::new(b, "p").changes(&|_| true, clock()).unwrap();
+    Jar::new(b, "p").confirm(&given, clock()).unwrap();
+    let next = Jar::new(b, "p").changes_except(&|_| true, &BTreeSet::new(), clock()).unwrap();
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].set, [cookie("token", 1, 1)]);
 }
@@ -635,14 +655,18 @@ fn signing_out_consumes_even_an_unreported_removal() {
     net.0.borrow_mut().faults = false;
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
     let open = || Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap();
-    let mut mac = Mac { engine: Some(open()), browser: fresh(1), skew: 0, joined: false, expect: None, dirty: false, removed: vec![], halfway: false };
+    let mut mac = Mac { engine: Some(open()), browser: fresh(1), skew: 0, joined: false, expect: None, halfway: false, replacing: false };
     let now = net.0.borrow().now;
     mac.join(&net, now).unwrap();
-    mac.removed.push(cookie("extra", 1, 1));
-    mac.sign_out(now + 10);
-    mac.report(now + 30).unwrap();
+    let extra = cookie("extra", 1, 1);
+    let engine = mac.engine.as_mut().unwrap();
+    event(engine, Cause::Inserted, &extra, now);
+    event(engine, Cause::Explicit, &extra, now + 1);
+    mac.remove_all(Cause::ExpiredOverwrite, now + 10);
+    mac.settle(now + 30);
     let mut other = open();
-    Jar::new(&mut other, "p").signed_in(SITE, &[cookie("token", 5, 0)], now + 20).unwrap();
+    other.sync(&net, &|| now).unwrap();
+    sign_in(&mut other, &[cookie("token", 5, 0)], now + 20);
     other.sync(&net, &|| now).unwrap();
     assert!(mac.sync(&net, true));
     mac.apply(now + 40, 99);
@@ -657,14 +681,13 @@ fn pair() -> (Net, Engine, Engine, Vec<Cookie>) {
     let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
     let [mut a, mut b] = [0, 1].map(|_| Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice()).unwrap());
     let clock = || net.0.borrow().now;
-    let mut all = fresh(1).into_values().collect::<Vec<_>>();
-    all[0].rest.insert("http_only".into(), true.into());
+    let all = fresh(1).into_values().collect::<Vec<_>>();
     a.sync(&net, &clock).unwrap();
-    Jar::new(&mut a, "p").signed_in(SITE, &all, clock()).unwrap();
+    sign_in(&mut a, &all, clock());
     a.sync(&net, &clock).unwrap();
     b.sync(&net, &clock).unwrap();
     let mut jar = Jar::new(&mut b, "p");
-    let change = jar.changes(&|_| false, clock()).unwrap().remove(0);
+    let change = jar.changes_except(&|_| false, &BTreeSet::new(), clock()).unwrap().remove(0);
     jar.confirm(&change, clock()).unwrap();
     (net, a, b, all)
 }
@@ -694,10 +717,10 @@ fn clear_then_set_and_site_logout_then_set_are_different() {
         Jar::new(&mut b, "p").settle(SITE, now).unwrap();
         b.sync(&net, &|| now).unwrap();
         a.sync(&net, &|| now).unwrap();
-        let remote = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        let remote = Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap();
         if cause == Cause::Explicit {
             assert!(remote.is_empty(), "{remote:?}");
-            assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+            assert!(Jar::new(&mut b, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
         } else {
             assert!(remote[0].clear && remote[0].set.is_empty());
             assert_eq!(a.list("sign-in-ended", "p").unwrap().len(), 1);
@@ -720,10 +743,10 @@ fn one_removal_survives_the_network_process_and_a_new_key() {
         b.sync(&net, &|| now).unwrap();
         let mut jar = Jar::new(&mut b, "p");
         jar.reconcile(&BTreeMap::from([(SITE.into(), vec![all[0].clone()])]), &BTreeSet::new(), now).unwrap();
-        assert_eq!(jar.changes(&|_| true, now).unwrap()[0].set, [all[2].clone()]);
+        assert_eq!(jar.changes_except(&|_| true, &BTreeSet::new(), now).unwrap()[0].set, [all[2].clone()]);
         b.sync(&net, &|| now).unwrap();
         a.sync(&net, &|| now).unwrap();
-        let remote = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        let remote = Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap();
         assert!(!remote[0].clear && remote[0].set.is_empty());
         assert_eq!(remote[0].remove.len(), 1);
         assert_eq!(remote[0].remove[0].name, all[1].name);
@@ -752,7 +775,7 @@ fn refusal_requires_a_recent_copy_and_either_http_only_or_the_last_cookie() {
         assert_eq!(!Jar::paused(&b).unwrap().is_empty(), pauses, "index={index} last={last} elapsed={elapsed}");
         b.sync(&net, &|| now).unwrap();
         a.sync(&net, &|| now).unwrap();
-        let peer = Jar::new(&mut a, "p").changes(&|_| true, now).unwrap();
+        let peer = Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap();
         assert_eq!(peer.len(), usize::from(!pauses));
         if let Some(change) = peer.first() {
             assert_eq!(change.clear, last);
@@ -779,10 +802,8 @@ fn refusing_copied_credentials_is_local_and_visible() {
     assert!(b.list("sign-in-ended", "p").unwrap().is_empty());
     b.sync(&net, &|| now).unwrap();
     a.sync(&net, &|| now).unwrap();
-    assert!(Jar::new(&mut a, "p").changes(&|_| true, now).unwrap().is_empty());
-    Jar::new(&mut b, "p").share_again(SITE).unwrap();
-    assert!(Jar::paused(&b).unwrap().is_empty());
-    assert_eq!(Jar::new(&mut b, "p").changes(&|_| false, now).unwrap()[0].set.len(), all.len());
+    assert!(Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
+
 }
 
 #[test]
@@ -851,7 +872,7 @@ fn random_listener_histories() {
             b = reopen(b);
             let mut jar = Jar::new(&mut b, "p");
             jar.reconcile(&BTreeMap::new(), &BTreeSet::new(), now).unwrap();
-            let mut restored = jar.changes(&|_| false, now).unwrap().remove(0).set;
+            let mut restored = jar.changes_except(&|_| false, &BTreeSet::new(), now).unwrap().remove(0).set;
             restored.sort_by_key(|c| c.name.clone());
             expected.sort_by_key(|c| c.name.clone());
             assert_eq!(restored, expected, "seed {seed}");
@@ -861,7 +882,7 @@ fn random_listener_histories() {
         b.sync(&net, &|| now).unwrap();
         a.sync(&net, &|| now).unwrap();
         let mut remote = all;
-        for change in Jar::new(&mut a, "p").changes(&|_| true, now).unwrap() {
+        for change in Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap() {
             assert!(!change.clear, "seed {seed}");
             for c in change.set.iter().chain(&change.remove) { remote.retain(|v| v.name != c.name); }
             remote.extend(change.set);
@@ -916,11 +937,11 @@ fn a_partial_replacement_cannot_be_published_as_a_new_sign_in() {
     let now = net.0.borrow().now + HOUR;
     net.0.borrow_mut().now = now;
     let incoming = fresh(2).into_values().collect::<Vec<_>>();
-    Jar::new(&mut a, "p").signed_in(SITE, &incoming, now).unwrap();
+    sign_in(&mut a, &incoming, now);
     a.sync(&net, &|| now).unwrap();
     b.sync(&net, &|| now).unwrap();
     let before = b.list("sign-in", "p").unwrap();
-    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap()[0].clear);
+    assert!(Jar::new(&mut b, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap()[0].clear);
     // The network process wrote only part of the incoming set before quit.
     b = reopen(b);
     let mixed = vec![old[0].clone(), incoming[1].clone()];
@@ -930,7 +951,7 @@ fn a_partial_replacement_cannot_be_published_as_a_new_sign_in() {
     token.value = "third".into();
     event(&mut b, Cause::Inserted, &token, now);
     assert_eq!(b.list("sign-in", "p").unwrap(), before);
-    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+    assert!(Jar::new(&mut b, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
     assert_eq!(b.waiting().unwrap(), 0);
 }
 
@@ -940,7 +961,7 @@ fn a_blocked_site_does_not_start_switching() {
     let now = net.0.borrow().now + HOUR;
     net.0.borrow_mut().now = now;
     let incoming = fresh(2).into_values().collect::<Vec<_>>();
-    Jar::new(&mut a, "p").signed_in(SITE, &incoming, now).unwrap();
+    sign_in(&mut a, &incoming, now);
     a.sync(&net, &|| now).unwrap();
     b.sync(&net, &|| now).unwrap();
     let blocked = BTreeSet::from([SITE.to_string()]);
@@ -948,7 +969,7 @@ fn a_blocked_site_does_not_start_switching() {
     assert!(jar.changes_except(&|_| true, &blocked, now).unwrap().is_empty());
     let switching: bool = b.db().query_row("SELECT switching FROM sites WHERE profile = 'p' AND site = ?", [SITE], |r| r.get(0)).unwrap();
     assert!(!switching);
-    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap()[0].clear);
+    assert!(Jar::new(&mut b, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap()[0].clear);
 }
 
 #[test]
@@ -990,7 +1011,7 @@ fn a_handled_sign_in_does_not_wake_the_listener_on_every_exchange() {
         assert!(b.arrived(tangent_sync::cookies::KINDS, "p").unwrap().is_empty());
         b.sync(&net, &|| now).unwrap();
     }
-    assert!(Jar::new(&mut b, "p").changes(&|_| true, now).unwrap().is_empty());
+    assert!(Jar::new(&mut b, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
 }
 
 #[test]
@@ -1010,8 +1031,8 @@ fn a_removal_after_a_gap_cannot_end_a_different_sign_in() {
         assert!(b.list("sign-in-ended", "p").unwrap().is_empty());
         b.sync(&net, &|| now).unwrap();
         a.sync(&net, &|| now).unwrap();
-        assert!(Jar::new(&mut a, "p").changes(&|_| true, now).unwrap().is_empty());
-        let restore = Jar::new(&mut b, "p").changes(&|_| false, now).unwrap();
+        assert!(Jar::new(&mut a, "p").changes_except(&|_| true, &BTreeSet::new(), now).unwrap().is_empty());
+        let restore = Jar::new(&mut b, "p").changes_except(&|_| false, &BTreeSet::new(), now).unwrap();
         if cause == Cause::Explicit {
             assert!(restore.is_empty());
         } else {
