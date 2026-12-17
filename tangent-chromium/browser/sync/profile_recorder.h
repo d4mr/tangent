@@ -7,6 +7,7 @@
 #include "base/memory/raw_ref.h"
 #include "chrome/browser/profiles/profile_attributes_storage_observer.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "tangent/browser/sync/catalog_recorder.h"
 
 class PrefService;
@@ -16,6 +17,8 @@ class ProfileAttributesStorage;
 class ProfileAttributesEntry;
 
 namespace tangent {
+
+struct SyncPort;
 
 class ProfileRecorder final : public CatalogRecorder,
                               public ProfileAttributesStorageObserver,
@@ -32,6 +35,7 @@ class ProfileRecorder final : public CatalogRecorder,
   class Host {
    public:
     virtual ~Host() = default;
+    virtual base::FilePath UserDataDir() const = 0;
     virtual bool Allowed(const std::string& id) const = 0;
     virtual bool CanCreate() const = 0;
     virtual void Create(const std::string& id,
@@ -55,7 +59,8 @@ class ProfileRecorder final : public CatalogRecorder,
   ProfileRecorder(PrefService& prefs,
                   ProfileAttributesStorage& storage,
                   Host& host,
-                  Settled settled);
+                  Settled settled,
+                  base::RepeatingCallback<const SyncPort*()> port);
   ~ProfileRecorder() override;
   std::optional<std::string> ReplacementFor(const std::string& id) const;
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
@@ -78,6 +83,7 @@ class ProfileRecorder final : public CatalogRecorder,
   std::vector<std::string> Visible() const;
   ProfileAttributesEntry* Find(const std::string& id) const;
   void Local(const std::string& id, bool moved);
+  void FilesChecked(std::string id, uint64_t request, bool gone);
   void Removed(const std::string& id);
   bool Authorize(std::string id, uint64_t request) const;
   void Create(const std::string& id, std::u16string name);
@@ -88,6 +94,8 @@ class ProfileRecorder final : public CatalogRecorder,
   const raw_ref<ProfileAttributesStorage> storage_;
   const raw_ref<Host> host_;
   const Settled settled_;
+  const base::RepeatingCallback<const SyncPort*()> port_;
+  PrefChangeRegistrar cleanup_;
   // A newer delivery can revoke a close immediately. An admitted creation
   // still owns that UUID until Chromium reports its result.
   std::set<std::string> creating_;

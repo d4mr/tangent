@@ -2,26 +2,45 @@
 
 #include "tangent/browser/sync/profile_recorder.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cerrno>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/common/chrome_paths_internal.h"
+#include "chrome/common/pref_names.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/service/sync_prefs.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/sync/sync_connection.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 namespace {
+
+// Chromium's cleanup callback runs even after its last attempt fails.
+// Only absence counts. A permissions or I/O error must retain the request.
+bool FilesGone(const base::FilePath& path) {
+  auto missing = [](const base::FilePath& dir) {
+    struct stat info;
+    return lstat(dir.value().c_str(), &info) == -1 && errno == ENOENT;
+  };
+  base::FilePath cache;
+  chrome::GetUserCacheDirectory(path, &cache);
+  return missing(path) && missing(cache);
+}
 
 bool Regular(const ProfileAttributesEntry& entry) {
   return !entry.IsOmitted() && !entry.IsEphemeral() &&
@@ -45,6 +64,9 @@ class Profiles final : public ProfileRecorder::Host {
  public:
   Profiles(ProfileManager& manager, ProfileRecorder::Removal remove)
       : manager_(manager), remove_(std::move(remove)) {}
+  base::FilePath UserDataDir() const override {
+    return manager_->user_data_dir();
+  }
   bool Allowed(const std::string& id) const override {
     const auto path = manager_->user_data_dir().AppendASCII(id);
     if (!manager_->GetProfileAttributesStorage().GetProfileAttributesWithPath(
@@ -113,15 +135,18 @@ void ProfileRecorder::RegisterPrefs(PrefRegistrySimple& registry) {
   registry.RegisterDictionaryPref(kMetadata);
 }
 
-ProfileRecorder::ProfileRecorder(PrefService& prefs,
-                                 ProfileAttributesStorage& storage,
-                                 Host& host,
-                                 Settled settled)
+ProfileRecorder::ProfileRecorder(
+    PrefService& prefs,
+    ProfileAttributesStorage& storage,
+    Host& host,
+    Settled settled,
+    base::RepeatingCallback<const SyncPort*()> port)
     : CatalogRecorder("profile\n"),
       prefs_(prefs),
       storage_(storage),
       host_(host),
-      settled_(std::move(settled)) {
+      settled_(std::move(settled)),
+      port_(std::move(port)) {
   if (prefs.ReadOnly()) {
     Fail();
     return;
@@ -150,6 +175,11 @@ ProfileRecorder::ProfileRecorder(PrefService& prefs,
       return;
     }
   }
+  cleanup_.Init(&prefs);
+  cleanup_.Add(
+      prefs::kProfilesDeleted,
+      base::BindRepeating([](ProfileRecorder* self) { self->Schedule(); },
+                          base::Unretained(this)));
   storage_->AddObserver(this);
   observing_ = true;
   Load();
@@ -280,11 +310,29 @@ void ProfileRecorder::Removed(const std::string& id) {
   if ((!orders || !orders->Remove(id)) &&
       (!Pending() || !Pending()->contains(id)))
     return;
-  if (!Record(dict, id, nullptr))
+  // Keep the remote tombstone until the directory cleanup is witnessed.
+  if (PendingDeletion(id))
+    Cancel(id);
+  else if (!Record(dict, id, nullptr))
     dict.Remove("state");
   if (!Save(std::move(dict)))
     Fail();
   Schedule();
+}
+
+void ProfileRecorder::FilesChecked(std::string id,
+                                   uint64_t request,
+                                   bool gone) {
+  if (!closing_.contains(id) || closing_.at(id) != request)
+    return;
+  Cancel(id);
+  if (!gone || !active() || !PendingDeletion(id) || Find(id) ||
+      change_processor()->GetError())
+    return;
+  if (const auto* port = port_.Run()) {
+    ForgetDeletedProfile(*port, id);
+    Finish(id);
+  }
 }
 
 void ProfileRecorder::Cancel(const std::string& id) {
@@ -351,8 +399,18 @@ void ProfileRecorder::Apply(const std::string& id, const Fields* fields) {
   if (creating_.contains(id) || closing_.contains(id))
     return;
   auto* entry = Find(id);
-  if (!entry && !fields)
-    return Finish(id);
+  if (!entry && !fields) {
+    if (prefs_->GetList(prefs::kProfilesDeleted).contains(id))
+      return;
+    const auto request = ++next_;
+    closing_[id] = request;
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(&FilesGone, host_->UserDataDir().AppendASCII(id)),
+        base::BindOnce(&ProfileRecorder::FilesChecked, weak_.GetWeakPtr(), id,
+                       request));
+    return;
+  }
   if (!host_->Allowed(id) || (entry && !Regular(*entry)))
     return;
   auto ids = Visible();

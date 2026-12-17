@@ -93,6 +93,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     ProfileAttributesStorage::RegisterPrefs(registry.get());
     ProfileRecorder::RegisterPrefs(*registry);
+    registry->RegisterListPref(prefs::kProfilesDeleted);
     PrefServiceFactory factory;
     factory.SetUserPrefsFile(
         File(),
@@ -106,6 +107,9 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
         *prefs, *storage, *this,
         base::BindLambdaForTesting([this](const std::string& id) {
           return password_check ? password_check.Run(id) : ready;
+        }),
+        base::BindLambdaForTesting([this]() -> const SyncPort* {
+          return sync_test_port(account.get());
         }));
     ASSERT_FALSE(recorder->change_processor()->GetError());
     if (resume)
@@ -163,6 +167,7 @@ class ProfileSync : public CatalogTest, public ProfileRecorder::Host {
   std::string RemoteValue(std::string name) override {
     return "{\"title\":\"" + name + "\",\"order\":\"e\"}";
   }
+  base::FilePath UserDataDir() const override { return root; }
   bool Allowed(const std::string&) const override { return allowed; }
   bool CanCreate() const override { return can_create; }
   void Create(const std::string& id,
@@ -352,6 +357,7 @@ TEST_F(ProfileSync, ManualAndRemoteDeleteOnlyOnce) {
   EXPECT_EQ(scheduled, 1);
   Erase(kTwo);
   EXPECT_FALSE(authorize.Run());
+  tasks.RunUntilIdle();
   EXPECT_FALSE(recorder->PendingDeletion(kTwo));
   Restart();
   Sync();
@@ -389,6 +395,7 @@ TEST_F(ProfileSync, SignOutWithdrawsInFlightRemoval) {
   Stop();
   recorder->SignOut();
   EXPECT_FALSE(authorize.Run());
+  tasks.RunUntilIdle();
   EXPECT_FALSE(recorder->PendingDeletion(kTwo));
   Restart();
   EXPECT_EQ(LocalId("Work"), kTwo);
@@ -611,6 +618,7 @@ TEST_F(ProfileSync, RestartBeforeMarking) {
   stage = Stage::kNormal;
   allowed = true;
   recorder->Resume();
+  tasks.RunUntilIdle();
   EXPECT_FALSE(recorder->PendingDeletion(kTwo));
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
   Restart();
