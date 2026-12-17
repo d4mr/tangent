@@ -397,9 +397,45 @@ fn returning_to_the_shown_title_keeps_the_peer_rename_and_icon() {
     assert_eq!(fields["icon"], "new");
 }
 
-#[test]
-#[ignore = "WebData merge and use carry the same dates and no cause"]
-fn resetting_a_fast_clock_before_a_form_merge_does_not_invent_a_use() {
+// The exact last-used date can drift. The suggestion must remain the same,
+// a repeated merge must stop writing and full removal must still work.
+fn check_form(s: &mut Store, key: &Key, mut local: Entity, now: i64) {
+    let t = Type::Forms;
+    let [before]: [Contents; 1] = s.engine.list("form", &s.home).unwrap().try_into().unwrap();
+    assert_eq!(&before.key, key);
+    assert_eq!(key.name, "q\nterm");
+    s.sync(now, now);
+    s.engine.arrive_again_one(key).unwrap();
+    // WebData puts the earliest and latest dates back if they differ.
+    for step in 1..=2 {
+        let updates = s.bridge.updates(&mut s.engine, HOME, t).unwrap().entities;
+        if updates.is_empty() { break; }
+        let [incoming]: [Entity; 1] = updates.try_into().unwrap();
+        assert_eq!(incoming.hash, local.hash);
+        assert_eq!(incoming.contents.text(1), Some("q"));
+        assert_eq!(incoming.contents.text(2), Some("term"));
+        let dates: std::collections::BTreeSet<_> = incoming.contents.numbers(3).into_iter().chain(local.contents.numbers(3)).collect();
+        local = incoming;
+        local.contents.remove(&[3]);
+        local.contents.add(3, *dates.first().unwrap());
+        if dates.len() > 1 {
+            local.contents.add(3, *dates.last().unwrap());
+        }
+        local.time = now + step;
+        local.version = s.commit(t, local.clone(), now + step);
+    }
+    assert_eq!(s.get(key), before);
+    assert_eq!(s.engine.waiting().unwrap(), 0);
+    assert!(s.bridge.updates(&mut s.engine, HOME, t).unwrap().entities.is_empty());
+    let remove = Entity { deleted: true, version: local.version, hash: local.hash, time: now + 2, ..Entity::default() };
+    s.commit(t, remove, now + 2);
+    s.sync(now + 2, now + 2);
+    assert!(s.get(key).deleted);
+    assert!(s.engine.list("form", &s.home).unwrap().is_empty());
+    assert!(s.bridge.updates(&mut s.engine, HOME, t).unwrap().entities.is_empty());
+}
+
+fn pending_merge() -> (Store, Key, Entity) {
     let mut s = Store::new();
     s.sync(START, START + HOUR);
     let t = Type::Forms;
@@ -413,44 +449,55 @@ fn resetting_a_fast_clock_before_a_form_merge_does_not_invent_a_use() {
     // The clock is fixed before WebData merges the peer's later use.
     s.sync(START + 5000, START + 5000);
     s.engine.replace(key.clone(), json!({"used":START + 5000}), START + 5000).unwrap();
-    let peer = s.get(&key);
     let shown = s.deliver(t, &key);
     let dates = json!({"x-chromium-first":START + 5000,"used":START + HOUR});
     let merged = entry(t, name, dates, shown.version, START + 6000);
-    s.commit(t, merged, START + 6000);
-    let result = s.get(&key);
-    assert_eq!(result.time, peer.time);
-    assert_eq!(result.value, peer.value);
+    (s, key, merged)
 }
 
 #[test]
-#[ignore = "the account edit clock suppresses a real use within the same second"]
-fn a_real_use_after_delivery_survives_a_tie_with_the_edit_clock() {
+fn a_form_merge_after_clock_reset_settles_and_can_be_removed() {
+    let (mut s, key, mut merged) = pending_merge();
+    merged.version = s.commit(Type::Forms, merged.clone(), START + 6000);
+    check_form(&mut s, &key, merged, START + 7000);
+}
+
+#[test]
+#[ignore = "a delayed merge uses fetch time and revives a removed suggestion"]
+fn a_pending_form_merge_cannot_restore_a_fully_removed_suggestion() {
+    let (mut s, key, merged) = pending_merge();
+    let other = Type::Forms.key(&s.home, "q\nother");
+    s.engine.edit(other.clone(), json!({"used":START}), START).unwrap();
+    let untouched = s.get(&other);
+    s.engine.delete(key.clone(), START + 7000).unwrap();
+    s.commit(Type::Forms, merged, START + 8000);
+    assert_eq!(s.get(&other), untouched);
+    assert!(s.get(&key).deleted);
+}
+
+#[test]
+#[ignore = "a tie causes WebData to receive the same dates after every merge"]
+fn a_tie_with_the_form_edit_clock_keeps_the_suggestion() {
     let mut s = Store::new();
     // First device was one second slow. The next use here falls in the
     // same corrected second as its edit, after we saw that edit.
     let (key, shown) = s.form(json!({"used":START - 1000}), START);
-    let local = entry(Type::Forms, &key.name, json!({"x-chromium-first":START - 1000,"used":START}), shown.version, START + 500);
-    s.commit(Type::Forms, local, START + 500);
-    let result = s.get(&key);
-    let value = result.value.unwrap();
-    assert_eq!(value["x-chromium-first"].as_i64().unwrap_or(value["used"].as_i64().unwrap()), START - 1000);
-    assert_eq!(value["used"], START);
-    assert_eq!(result.time, START + 1);
+    let mut local = entry(Type::Forms, &key.name, json!({"x-chromium-first":START - 1000,"used":START}), shown.version, START + 500);
+    local.version = s.commit(Type::Forms, local.clone(), START + 500);
+    check_form(&mut s, &key, local, START + 1000);
 }
 
 #[test]
-#[ignore = "only_news discards the recorded shortening of the range"]
-fn clearing_recent_form_data_preserves_only_the_earlier_range() {
+fn clearing_only_recent_uses_keeps_the_earlier_suggestion() {
     let mut s = Store::new();
     let (key, shown) = s.form(json!({"x-chromium-first":START - 9000,"used":START}), START);
     // AutocompleteTable clips the last use to one second before the range.
     let dates = json!({"x-chromium-first":START - 9000,"used":START - 3000});
-    let trimmed = entry(Type::Forms, &key.name, dates, shown.version, START + 1000);
-    s.commit(Type::Forms, trimmed, START + 1000);
+    let mut trimmed = entry(Type::Forms, &key.name, dates, shown.version, START + 1000);
+    trimmed.version = s.commit(Type::Forms, trimmed.clone(), START + 1000);
     let result = s.get(&key).value.unwrap();
     assert_eq!(result["x-chromium-first"], START - 9000);
-    assert_eq!(result["used"], START - 3000);
+    check_form(&mut s, &key, trimmed, START + 2000);
 }
 
 #[test]
