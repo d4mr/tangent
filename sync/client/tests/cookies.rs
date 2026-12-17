@@ -23,7 +23,7 @@ struct Mac {
     joined: bool,
     /// Who must be signed in here in the end, if that's certain.
     expect: Option<String>,
-    /// Quit while cookies were being replaced. The app finishes that before the person can do anything.
+    /// Quit while cookies were being replaced. The next start lists the partial result before more edits.
     halfway: bool,
     /// A requested replacement is still unconfirmed, even if the browser dropped the request.
     replacing: bool,
@@ -126,14 +126,14 @@ impl Mac {
                 steps <= quits_after
             };
             if !go() {
-                return self.restart();
+                return self.starts_again(now);
             }
             if change.clear {
                 self.browser.clear();
             }
             for c in &change.set {
                 if !go() {
-                    return self.restart();
+                    return self.starts_again(now);
                 }
                 self.browser.insert(c.name.clone(), c.clone());
             }
