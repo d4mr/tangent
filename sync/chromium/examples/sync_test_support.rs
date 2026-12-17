@@ -516,3 +516,17 @@ extern "C" fn sync_test_reject_cookie_append(test: &Fixture) {
          BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END;"
     ).unwrap();
 }
+
+// Check the version and position the native target tracker actually holds, before any target commit.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sync_test_copy_base(test: &Fixture, profile: *const c_char, data: *const u8, len: usize, title: *const c_char) -> bool {
+    let profile = unsafe { CStr::from_ptr(profile) }.to_str().unwrap().to_owned();
+    let title = unsafe { CStr::from_ptr(title) }.to_str().unwrap().to_owned();
+    let row = Message::read(unsafe { std::slice::from_raw_parts(data, len) }).unwrap();
+    test.inspect(move |engine| {
+        let position = tangent_sync_chromium::position::read(&row.message(11).unwrap()).unwrap();
+        engine.db().query_row("SELECT digest FROM app_bases WHERE profile=? AND part='item' AND local=? AND version=?",
+            rusqlite::params![profile, row.text(1).unwrap(), row.number(6).unwrap_or(-1)], |r| r.get::<_, Vec<u8>>(0))
+            .is_ok_and(|d| types::says(engine, &d, "title", &json!(title)) && types::says(engine, &d, "order", &json!(position)))
+    })
+}

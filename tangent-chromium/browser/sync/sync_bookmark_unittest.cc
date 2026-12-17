@@ -1592,6 +1592,84 @@ class MoveDevice : public SpaceRecorder::Host {
   std::unique_ptr<SyncConnection> catalog;
 };
 
+extern "C" bool sync_test_copy_base(const Account*, const char*, const char*,
+                                    size_t, const char*);
+
+TEST_F(Bookmarks, BookmarkMoveCarriesTitleAndNewPositionBeforeBinding) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("copy"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  const auto tab = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                           u"Original")->uuid();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 1;
+  }));
+  a.home.Stop();
+  a.work.Stop();
+  auto has_base = [&](MoveStore& store) {
+    const auto bytes = store.Row(store.Find(tab)).SerializeAsString();
+    return sync_test_copy_base(engine.get(), store.profile_id.c_str(),
+                               bytes.data(), bytes.size(), "Original");
+  };
+  const auto old = a.home.Row(a.home.Find(tab)).server_version();
+  ASSERT_GT(old, 0);
+  ASSERT_TRUE(has_base(a.home));
+  a.home.model->SetTitle(a.home.Find(tab), u"Unsent", kEdit);
+  a.hold_write = true;
+  base::test::TestFuture<bool> moved;
+  a.Rebind(kSpace, kSecond, 0, moved.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!a.held_write; }));
+  ASSERT_TRUE(a.work.Find(tab));
+  EXPECT_EQ(a.work.Row(a.work.Find(tab)).server_version(), -1);
+  EXPECT_EQ(a.state->FindSpace(SpaceId(kSpace))->profile_key.value(), kProfile);
+  EXPECT_TRUE(has_base(a.work));
+  std::move(a.held_write).Run();
+  ASSERT_TRUE(moved.Get());
+  a.hold_write = false;
+  ASSERT_NO_FATAL_FAILURE(a.Move(kProfile));
+  ASSERT_TRUE(a.home.Find(tab));
+  EXPECT_EQ(a.home.Find(tab)->GetTitle(), u"Unsent");
+  EXPECT_EQ(a.home.Row(a.home.Find(tab)).server_version(), old);
+  EXPECT_TRUE(has_base(a.home));
+}
+
+TEST_F(Bookmarks, BookmarkMoveCrashWithCopiedBaseBeforeBinding) {
+  AccountPtr engine(sync_test_new(File("db").value().c_str()), sync_test_drop);
+  MoveDevice a(File("copy"), engine.get());
+  ASSERT_NO_FATAL_FAILURE(a.Start());
+  ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
+  const auto tab = a.home.model->AddFolder(a.home.Ensure(false), 0,
+                                           u"Original")->uuid();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return a.Settled() && sync_test_count(engine.get(), "item") == 1;
+  }));
+  a.home.Stop();
+  a.work.Stop();
+  a.hold_write = true;
+  a.Rebind(kSpace, kSecond, 0, base::BindOnce([](bool) { ADD_FAILURE(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!a.held_write; }));
+  const auto bytes = a.work.Row(a.work.Find(tab)).SerializeAsString();
+  ASSERT_TRUE(sync_test_copy_base(engine.get(), kSecond, bytes.data(),
+                                  bytes.size(), "Original"));
+  a.held_write.Reset();
+  a.Close();
+  tasks.RunUntilIdle();
+  sync_test_restart(engine.get(), false);
+  a.home.Open();
+  a.work.Open();
+  ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
+  a.home_bridge = a.home.Bridge();
+  a.work_bridge = a.work.Bridge();
+  ASSERT_TRUE(a.work.Find(tab));
+  a.registry->RecoverFolderMoves(*a.state, kSecond, [&](const std::string& key) {
+    return key == kProfile ? a.home_bridge.get() : a.work_bridge.get();
+  });
+  EXPECT_TRUE(a.home.Find(tab));
+  EXPECT_FALSE(a.work.Find(tab));
+  EXPECT_EQ(sync_test_count(engine.get(), "item"), 1u);
+}
+
 TEST_F(Bookmarks, BookmarkMoveRecordsBeforeReplacingAndGuardsRecovery) {
   MoveDevice a(File("attempt"), account.get());
   ASSERT_NO_FATAL_FAILURE(a.LoadCatalog());
