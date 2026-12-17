@@ -420,6 +420,7 @@ class CatalogTest : public testing::Test {
     EXPECT_EQ(Titles(), (std::vector<std::string>{"Home", "Work"}));
     EXPECT_TRUE(trace->commits.empty());
     EXPECT_EQ(sync_test_count(account.get(), kind), 2u);
+    EXPECT_NE(Shared("Home"), Shared("Work"));
   }
 
   void EmptyAccount() {

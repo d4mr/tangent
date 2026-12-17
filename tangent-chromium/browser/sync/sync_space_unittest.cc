@@ -32,14 +32,14 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     auto loaded = registry->TakeLoadedCatalogForHydration();
     ASSERT_NE(loaded.outcome,
               SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
-    WorkspaceState fresh;
+    auto fresh = std::make_unique<WorkspaceState>();
     std::vector<SpaceSeed> rows;
     for (const auto& space : loaded.spaces)
       rows.push_back({SpaceId(SpaceRegistry::IdToString(space.id)),
                       space.profile_key.runtime_key(), space.name, space.icon,
                       space.theme_colors, space.theme_grain,
                       space.theme_appearance, space.theme_translucency});
-    ASSERT_EQ(fresh.InitializeCatalog(std::move(rows)), Status::kOk);
+    ASSERT_EQ(fresh->InitializeCatalog(std::move(rows)), Status::kOk);
     state = std::move(fresh);
     recorder = std::make_unique<SpaceRecorder>(*registry, *this);
     ASSERT_FALSE(recorder->change_processor()->GetError());
@@ -51,9 +51,16 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     answer.Reset();
     finish.Reset();
   }
-  bool Commit(WorkspaceState candidate, Edit edit) {
+  std::unique_ptr<WorkspaceState> Candidate() {
+    auto next = std::make_unique<WorkspaceState>();
+    auto snapshot = workspace::ProjectDurableCatalogSnapshot(state->Snapshot());
+    EXPECT_EQ(next->InitializeCatalog(std::move(snapshot.contents.spaces)),
+              Status::kOk);
+    return next;
+  }
+  bool Commit(std::unique_ptr<WorkspaceState> candidate, Edit edit) {
     auto snapshot =
-        workspace::ProjectDurableCatalogSnapshot(candidate.Snapshot());
+        workspace::ProjectDurableCatalogSnapshot(candidate->Snapshot());
     std::string error;
     if (!registry->PersistSnapshotNow(snapshot, &error, &edit))
       return false;
@@ -72,42 +79,42 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
   }
   CatalogRecorder& Recorder() override { return *recorder; }
   void Put(std::string id, std::string name) override {
-    WorkspaceState next = state;
+    auto next = Candidate();
     SpaceId key(id);
-    bool add = !state.FindSpace(key);
-    ASSERT_EQ(add ? next.CreateDetachedSpace({key,
-                                              ProfileKey(kProfile),
-                                              name,
-                                              "phosphor:house",
-                                              {"#123456"},
-                                              .25,
-                                              1,
-                                              .5},
-                                             true)
-                  : next.RenameSpace(key, name),
+    bool add = !state->FindSpace(key);
+    ASSERT_EQ(add ? next->CreateDetachedSpace({key,
+                                               ProfileKey(kProfile),
+                                               name,
+                                               "phosphor:house",
+                                               {"#123456"},
+                                               .25,
+                                               1,
+                                               .5},
+                                              true)
+                  : next->RenameSpace(key, name),
               Status::kOk);
     ASSERT_TRUE(
         Commit(std::move(next), {add ? Edit::kCreate : Edit::kUpdate, key}));
   }
   void Erase(std::string id) override {
-    WorkspaceState next = state;
-    ASSERT_EQ(next.RemoveSpace(SpaceId(id)), Status::kOk);
+    auto next = Candidate();
+    ASSERT_EQ(next->RemoveSpace(SpaceId(id)), Status::kOk);
     ASSERT_TRUE(Commit(std::move(next), {Edit::kRemove, SpaceId(id)}));
   }
   void Move(std::string title, size_t to) {
     SpaceId key(LocalId(title));
-    WorkspaceState next = state;
-    ASSERT_EQ(next.ReorderSpace(key, to), Status::kOk);
+    auto next = Candidate();
+    ASSERT_EQ(next->ReorderSpace(key, to), Status::kOk);
     ASSERT_TRUE(Commit(std::move(next), {Edit::kMove, key}));
   }
   std::vector<std::string> Titles() override {
     std::vector<std::string> names;
-    for (const auto& row : state.Snapshot().spaces)
+    for (const auto& row : state->Snapshot().spaces)
       names.push_back(row.name);
     return names;
   }
   std::string LocalId(std::string title) override {
-    for (const auto& row : state.Snapshot().spaces)
+    for (const auto& row : state->Snapshot().spaces)
       if (row.name == title)
         return row.id.value();
     return {};
@@ -118,7 +125,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
            R"(","icon":"phosphor:star","theme":{"colors":["#112233"],"grain":30,"appearance":"dark","translucency":45}})";
   }
   workspace::WorkspaceSnapshot Current() const override {
-    auto snapshot = state.Snapshot();
+    auto snapshot = state->Snapshot();
     for (const auto& [window, key] : windows) {
       workspace::ViewportRecord view;
       view.id = workspace::ViewportId(window);
@@ -150,9 +157,9 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
                std::optional<SpaceId> before,
                uint64_t request,
                Done done) override {
-    WorkspaceState next = state;
+    auto next = Candidate();
     auto id = seed.id;
-    auto status = next.InstallSpace(std::move(seed), before);
+    auto status = next->InstallSpace(std::move(seed), before);
     EXPECT_EQ(status, Status::kOk);
     bool ok = status == Status::kOk &&
               Commit(std::move(next), {Edit::kInstall, id, request});
@@ -164,9 +171,9 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
               std::string profile,
               uint64_t request,
               Done done) override {
-    WorkspaceState next = state;
-    ASSERT_EQ(next.CommitRebindSpaceProfile(SpaceId(id), ProfileKey(profile),
-                                            std::nullopt, {}, {}),
+    auto next = Candidate();
+    ASSERT_EQ(next->CommitRebindSpaceProfile(SpaceId(id), ProfileKey(profile),
+                                             std::nullopt, {}, {}),
               Status::kOk);
     ++rebound;
     std::move(done).Run(
@@ -182,8 +189,8 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
       std::move(remove).Run();
   }
   void FinishRemoval(std::string id, uint64_t request, Done done) {
-    WorkspaceState next = state;
-    bool ok = next.RemoveSpace(SpaceId(id)) == Status::kOk &&
+    auto next = Candidate();
+    bool ok = next->RemoveSpace(SpaceId(id)) == Status::kOk &&
               Commit(std::move(next), {Edit::kRemove, SpaceId(id), request});
     if (ok)
       ++removed;
@@ -211,7 +218,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     Stop();
     Move("Home", 2);
     Switch();
-    auto title = same ? "Home" : "Family";
+    const char* title = same ? "Home" : "Family";
     Move(title, same ? 1 : 0);
     Sync();
     ASSERT_EQ(trace->commits.size(), 1u);
@@ -232,7 +239,7 @@ class SpaceSync : public CatalogTest, public SpaceRecorder::Host {
     EXPECT_EQ(Titles(), result);
   }
 
-  WorkspaceState state;
+  std::unique_ptr<WorkspaceState> state;
   std::unique_ptr<SpaceRegistry> registry;
   std::unique_ptr<SpaceRecorder> recorder;
   Done answer;
@@ -258,8 +265,8 @@ TEST_F(SpaceSync, SameFileOrNeither) {
   ASSERT_TRUE(row.FindString("name") && row.FindString("order"));
   EXPECT_EQ(*row.FindString("name"), "Edited");
   fail = true;
-  WorkspaceState next = state;
-  ASSERT_EQ(next.RenameSpace(SpaceId(kOne), "Lost"), Status::kOk);
+  auto next = Candidate();
+  ASSERT_EQ(next->RenameSpace(SpaceId(kOne), "Lost"), Status::kOk);
   EXPECT_FALSE(Commit(std::move(next), {Edit::kUpdate, SpaceId(kOne)}));
   EXPECT_TRUE(recorder->change_processor()->GetError());
   EXPECT_EQ(ReadFile(), before);
@@ -317,7 +324,7 @@ TEST_F(SpaceSync, WaitForProfileAndUseLatest) {
   recorder->Resume();
   EXPECT_EQ(installed, 1);
   ASSERT_FALSE(LocalId("Update").empty());
-  auto* row = state.FindSpace(SpaceId(LocalId("Update")));
+  auto* row = state->FindSpace(SpaceId(LocalId("Update")));
   ASSERT_TRUE(row);
   EXPECT_EQ(row->profile_key, ProfileKey(kSecond));
   EXPECT_EQ(row->icon, "phosphor:star");
@@ -349,6 +356,66 @@ TEST_F(SpaceSync, DisappearedBeforeCreation) {
   EXPECT_FALSE(recorder->References(kSecond));
   EXPECT_EQ(installed, 0);
   EXPECT_EQ(Titles(), std::vector<std::string>{"Home"});
+}
+
+TEST_F(SpaceSync, ProfileDeletedWhileWaiting) {
+  Put(kOne, "Home");
+  Sync();
+  blocked = remote_profile = kSecond;
+  Remote(kThree, "Work");
+  Wait();
+  ASSERT_TRUE(recorder->References(kSecond));
+  EXPECT_EQ(installed, 0);
+  Stop();
+  sync_test_change(account.get(), "profile", kSecond, nullptr);
+  sync_test_flush(account.get());
+  ASSERT_TRUE(sync_test_entry(account.get(), "profile", kSecond, nullptr));
+  // The next pull resolves the space to the first remaining profile.
+  Sync();
+  EXPECT_FALSE(recorder->References(kSecond));
+  EXPECT_EQ(installed, 1);
+  auto* row = state->FindSpace(SpaceId(LocalId("Work")));
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->profile_key, ProfileKey(kProfile));
+  EXPECT_TRUE(trace->commits.empty());
+}
+
+TEST_F(SpaceSync, LocalThemeIconAndRebind) {
+  Put(kOne, "Home");
+  Sync();
+  auto shared = Shared("Home");
+  trace->commits.clear();
+  auto id = SpaceId(kOne);
+  auto icon = Candidate();
+  ASSERT_EQ(icon->SetSpaceIcon(id, "phosphor:star"), Status::kOk);
+  ASSERT_TRUE(Commit(std::move(icon), {Edit::kUpdate, id}));
+  Wait();
+  EXPECT_TRUE(sync_test_entry(account.get(), kind, shared.c_str(),
+                              R"({"icon":"phosphor:star"})"));
+  auto theme = Candidate();
+  ASSERT_EQ(theme->SetSpaceTheme(id, {"#123abc", "#ffffff"}, .33, 0, .12),
+            Status::kOk);
+  ASSERT_TRUE(Commit(std::move(theme), {Edit::kUpdate, id}));
+  Wait();
+  EXPECT_TRUE(sync_test_entry(
+      account.get(), kind, shared.c_str(),
+      R"({"theme":{"colors":["#123abc","#ffffff"],"grain":33,"appearance":"dark","translucency":12}})"));
+  auto rebound_space = Candidate();
+  ASSERT_EQ(rebound_space->CommitRebindSpaceProfile(id, ProfileKey(kSecond),
+                                                    std::nullopt, {}, {}),
+            Status::kOk);
+  ASSERT_TRUE(Commit(std::move(rebound_space), {Edit::kRebind, id}));
+  Wait();
+  EXPECT_TRUE(
+      sync_test_entry(account.get(), kind, shared.c_str(),
+                      R"({"profile":"10000000-0000-4000-8000-000000000002"})"));
+  EXPECT_EQ(trace->commits.size(), 3u);
+  EXPECT_EQ(Entry(kOne).sequence_number(), 4);
+  Restart();
+  Sync();
+  EXPECT_TRUE(trace->commits.empty());
+  EXPECT_FALSE(recorder->References(kProfile));
+  EXPECT_TRUE(recorder->References(kSecond));
 }
 
 TEST_F(SpaceSync, NotNowUntilTabsClose) {
