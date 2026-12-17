@@ -91,18 +91,7 @@ pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error
                 continue;
             };
             let Some(value) = record.value else { continue };
-            for tab in value["tabs"].as_array().into_iter().flatten() {
-                let Some(url) = tab["url"]
-                    .as_str()
-                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-                else {
-                    continue;
-                };
-                device["tabs"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"space":space["title"],"title":tab["title"],"url":url}));
-            }
+            append_pages(&value, &space["title"], device["tabs"].as_array_mut().unwrap());
         }
         engine.applied(&engine.arrived(&["tabs"], home)?)?;
     }
@@ -110,9 +99,44 @@ pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error
     Ok(json!({"devices":devices}))
 }
 
+// The device list opens one URL at a time. Keep both members of a split in
+// strip order and check each address independently, including older records.
+fn append_pages(value: &Value, space: &Value, pages: &mut Vec<Value>) {
+    for row in value["tabs"].as_array().into_iter().flatten() {
+        let group = row["tabs"].as_array().map_or(std::slice::from_ref(row), Vec::as_slice);
+        for page in group {
+            let Some(url) = page["url"].as_str().filter(|u| tangent_sync_chromium::tabs::shareable(u)) else {
+                continue;
+            };
+            let title = page["label"].as_str().filter(|s| !s.is_empty()).or_else(|| page["title"].as_str());
+            pages.push(json!({"space":space,"title":title,"url":url}));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_opens_as_individual_safe_pages() {
+        let mut pages = Vec::new();
+        append_pages(&json!({"tabs":[
+            {"split":"stacked","tabs":[
+                {"url":"https://one.test/","label":"Read","title":"One"},
+                {"url":"http://two.test/","title":"Two"},
+                {"url":"https://name:password@hidden.test/"}
+            ]},
+            {"url":"https://user@hidden.test/"},
+            {"url":"file:///local"},
+            {"url":"https://three.test/","title":"Three"}
+        ]}), &json!("Work"), &mut pages);
+        assert_eq!(pages, [
+            json!({"url":"https://one.test/","title":"Read","space":"Work"}),
+            json!({"url":"http://two.test/","title":"Two","space":"Work"}),
+            json!({"url":"https://three.test/","title":"Three","space":"Work"}),
+        ]);
+    }
 
     #[test]
     fn a_computer_name_is_one_the_server_takes() {
