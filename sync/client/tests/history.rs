@@ -609,6 +609,77 @@ fn joining_again_makes_no_other_copy() {
     }
 }
 
+/// A conflict already saved the local value. While the joining Mac was stopped,
+/// the other Mac deleted the original, leaving just that copy.
+fn retry_after_deletion(key: Key, local: Value, account: Value, change: &str) {
+    let ([mut a, mut b], net) = two();
+    let now = net.0.borrow().now;
+    a.edit(key.clone(), account, now).unwrap();
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    let own = || vec![(key.clone(), local.clone(), 0)];
+    b.join(own(), now + 1).unwrap();
+    sync(&mut b, &net);
+    sync(&mut a, &net);
+    let live = |e: &Engine| e.list(&key.kind, &key.profile).unwrap();
+    let copy = live(&a).into_iter().find(|c| c.key != key).unwrap();
+    a.delete(key.clone(), now + 2).unwrap();
+    match change {
+        "different" => a.edit(copy.key.clone(), json!({"password":"local","note":"changed"}), now + 3).unwrap(),
+        "deleted" => a.delete(copy.key.clone(), now + 3).unwrap(),
+        "missing" | "damaged" | "same" => {}
+        _ => unreachable!(),
+    }
+    sync(&mut a, &net);
+    sync(&mut b, &net);
+    let deletion = a.get(&key).unwrap().unwrap();
+    assert!(deletion.deleted);
+    let id = copy.key.id(&b.session().master);
+    if change == "damaged" {
+        b.db().execute("UPDATE items SET sealed = X'00' WHERE id = ?", [id.0]).unwrap();
+    } else if change == "missing" {
+        b.db().execute("DELETE FROM items WHERE id = ?", [id.0]).unwrap();
+    }
+    let before = live(&a);
+    let shown = |v: &Value| tangent_sync::shown(&key.kind, v);
+    let mut retry = own();
+    retry[0].1["added"] = json!(now);
+    let last = net.0.borrow().store.last;
+    b.join(retry, now + 4).unwrap();
+    sync(&mut b, &net);
+    sync(&mut a, &net);
+    if change == "damaged" {
+        // Read the copy back from the server before enumerating the whole store.
+        b.read_everything().unwrap();
+        sync(&mut b, &net);
+    }
+    for mac in [&a, &b] {
+        let after = live(mac);
+        for value in before.iter().filter_map(|c| c.value.as_ref()).chain([&local]) {
+            assert!(after.iter().any(|c| shown(c.value.as_ref().unwrap()) == shown(value)), "{change} lost {value}");
+        }
+        if change == "same" {
+            assert_eq!(after, [copy.clone()]);
+            assert_eq!(net.0.borrow().store.last, last);
+            assert_eq!(mac.get(&key).unwrap(), Some(deletion.clone()));
+        } else {
+            assert_eq!(shown(mac.get(&key).unwrap().unwrap().value.as_ref().unwrap()), shown(&local), "{change}");
+        }
+    }
+}
+
+#[test]
+fn a_card_joins_its_live_copy_after_the_original_was_deleted() {
+    retry_after_deletion(Key::new("card", "first", "card"), json!({"number":"4242","year":2026}), json!({"number":"4242","year":2030}), "same");
+}
+
+#[test]
+fn a_password_joins_only_its_live_equal_copy_after_the_original_was_deleted() {
+    for change in ["missing", "damaged", "deleted", "different", "same"] {
+        retry_after_deletion(Key::new("password", "first", "r\nu\nada\n\n"), json!({"user":"ada","password":"local"}), json!({"user":"ada","password":"account"}), change);
+    }
+}
+
 /// A browser has many stores, and each joins by itself. The account can be large, so it's downloaded only once.
 #[test]
 fn joining_one_after_the_other_needs_one_full_read() {

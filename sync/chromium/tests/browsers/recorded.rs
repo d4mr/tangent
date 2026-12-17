@@ -910,30 +910,40 @@ fn an_interrupted_join_makes_no_other_copy() {
 /// that result, it stopped and the other Mac deleted the original login.
 #[test]
 fn retrying_a_password_join_keeps_the_copy_without_restoring_the_original() {
-    let mut s = Store::new(Type::Passwords);
-    s.arrive(START + 1, Some(json!({"user":"user","password":"account"})));
-    s.part().number = None;
-    assert!(!s.start().unwrap());
-    s.edit(START + 2, Some(&json!({"user":"user","password":"local"})));
-    s.commit(START + 2);
-    s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
-    s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
-    memory::sync(&mut s.engine, &s.net, &|| START + 3).unwrap();
-    s.arrive(START + 4, None);
-    let copies = s.other.list("password", &s.shared).unwrap();
-    assert_eq!(copies.len(), 1);
-    let copy = &copies[0];
-    assert!(copy.key.part(2).starts_with("user (copy "));
-    assert_eq!(copy.value.as_ref().unwrap()["password"], "local");
+    for deletion_first in [false, true] {
+        let mut s = Store::new(Type::Passwords);
+        s.arrive(START + 1, Some(json!({"user":"user","password":"account"})));
+        s.part().number = None;
+        assert!(!s.start().unwrap());
+        s.edit(START + 2, Some(&json!({"user":"user","password":"local"})));
+        s.commit(START + 2);
+        s.bridge.join(&mut s.engine, &[PROFILE], START + 3).unwrap();
+        s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+        memory::sync(&mut s.engine, &s.net, &|| START + 3).unwrap();
+        s.arrive(START + 4, None);
+        let copies = s.other.list("password", &s.shared).unwrap();
+        assert_eq!(copies.len(), 1);
+        let copy = &copies[0];
+        assert!(copy.key.part(2).starts_with("user (copy "));
+        assert_eq!(copy.value.as_ref().unwrap()["password"], "local");
 
-    s.part().disconnect(Type::Passwords, true);
-    s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
-    s.join(START + 5);
-    memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
-    let here: Vec<_> = s.part().live().map(|(_, m)| (field(m, 6), field(m, 8))).collect();
-    assert_eq!(here, [(copy.key.part(2).to_string(), "local".to_string())]);
-    assert!(s.other.get(&s.key).unwrap().unwrap().deleted);
-    assert_eq!(s.other.list("password", &s.shared).unwrap(), copies);
+        s.part().disconnect(Type::Passwords, true);
+        s.bridge = Bridge::open(&mut s.engine, "test", "1").unwrap();
+        assert!(!s.start().unwrap());
+        s.part().start_over(Some(START + 5));
+        s.commit(START + 5);
+        s.bridge.join(&mut s.engine, &[PROFILE], START + 5).unwrap();
+        let mut updates = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+        updates.entities.sort_by_key(|e| e.deleted != deletion_first);
+        s.part().number = updates.number;
+        s.profile.update(s.t, updates.entities);
+        memory::sync(&mut s.engine, &s.net, &|| START + 5).unwrap();
+        memory::sync(&mut s.other, &s.net, &|| START + 5).unwrap();
+        let here: Vec<_> = s.part().live().map(|(_, m)| (field(m, 6), field(m, 8))).collect();
+        assert_eq!(here, [(copy.key.part(2).to_string(), "local".to_string())]);
+        assert!(s.other.get(&s.key).unwrap().unwrap().deleted);
+        assert_eq!(s.other.list("password", &s.shared).unwrap(), copies);
+    }
 }
 
 /// Both devices have it, and only Chromium's notes about it are different.
