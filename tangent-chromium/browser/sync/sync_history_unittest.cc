@@ -8,10 +8,9 @@
 #include <algorithm>
 #include <set>
 
-#include "base/logging.h"
-
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/logging.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
@@ -444,6 +443,51 @@ TEST_F(HistoryConnection, DisconnectedRecorderRetiresOnlyAfterConfirmation) {
   EXPECT_TRUE(observed->commits.empty());
 }
 
+TEST_F(HistoryConnection, AfterProcessorErrorAndLostAccountFile) {
+  Sync(PREFERENCES);
+  Stop();
+  Visit(at);
+  Visit(at + base::Seconds(1), kOther);
+  backend->DeleteURL(GURL(kPage));
+  recorder->change_processor()->ReportError(
+      {FROM_HERE, syncer::ModelError::Type::kHistoryDatabaseError});
+  backend->DeleteURL(GURL(kOther));
+  ASSERT_EQ(Pending(), 2);
+  Close();
+  sync_test_restart(account.get(), true);
+  Open();
+  ASSERT_EQ(Pending(), 2);
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 2u);
+  EXPECT_EQ(sync_test_count(account.get(), "visits-deleted"), 2u);
+  EXPECT_EQ(Pending(), 0);
+}
+
+TEST_F(HistoryConnection, OneRequestSpanningMultipleExpirationBatches) {
+  Sync(PREFERENCES);
+  Stop();
+  for (int i = 0; i < 1001; ++i) {
+    Visit(at + base::Milliseconds(i));
+  }
+  backend->ExpireHistoryBetween({GURL(kPage), GURL(kOther)}, std::nullopt, at,
+                                at + base::Seconds(2), true);
+  ASSERT_TRUE(Read().visits.empty());
+  ASSERT_EQ(Pending(), 2);
+  Restart();
+  Sync(PREFERENCES);
+  EXPECT_EQ(observed->commits.size(), 2u);
+  SwitchMac();
+  for (int i = 0; i < 1001; ++i) {
+    Visit(at + base::Milliseconds(i));
+  }
+  Visit(at + base::Seconds(2));
+  Visit(at, kOther);
+  Sync(PREFERENCES);
+  EXPECT_EQ(Times(), std::set<base::Time>{at + base::Seconds(2)});
+  EXPECT_TRUE(Read(kOther).visits.empty());
+  EXPECT_EQ(Pending(), 0);
+}
+
 TEST_F(HistoryConnection, ExpirationAndForeignCleanupAreNotDirectives) {
   Sync(PREFERENCES);
   Stop();
@@ -486,7 +530,11 @@ TEST_F(HistoryConnection, PageCutoffAndNoVisitTombstones) {
   EXPECT_TRUE(observed->commits.empty());
   EXPECT_EQ(Times(), std::set<base::Time>{later});
   EXPECT_EQ(Pending(), 0);
-  Sync();
+  Start();
+  observed->incoming = base::BindLambdaForTesting([] {
+    ADD_FAILURE() << "A removed visit must never reach the history processor";
+  });
+  Wait();
   EXPECT_EQ(Times(), std::set<base::Time>{later});
   for (const auto& commit : observed->commits) {
     EXPECT_FALSE(commit.deleted());
@@ -526,6 +574,8 @@ TEST_F(HistoryConnection, UrlAndRangeIntersectEvenForLateArrivals) {
   sync_test_change(account.get(), "visit",
                    "00000000-0000-4000-8000-000000000044", json.c_str());
   sync_test_flush(account.get());
+  // Three surviving records plus the other device's late arrival.
+  EXPECT_EQ(sync_test_count(account.get(), "visit"), 4u);
   Sync();
   EXPECT_EQ(Times(), (std::set<base::Time>{before, after}));
   EXPECT_EQ(Times(kOther), std::set<base::Time>{other});
