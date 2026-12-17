@@ -17,6 +17,7 @@
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
 #include "content/public/test/browser_task_environment.h"
+#include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
@@ -1455,6 +1456,7 @@ class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
     ASSERT_TRUE(target_bridge());
   }
 
+  workspace::WorkspaceState state_;
   std::unique_ptr<TestingProfile> target_profile_;
 };
 
@@ -1474,9 +1476,9 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest,
   ASSERT_NE(source, nullptr);
   ASSERT_EQ(source->children().size(), 3u);
 
-  ASSERT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  ASSERT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
   const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
-      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_);
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_);
   ASSERT_TRUE(counts);
   EXPECT_EQ(counts->source_nodes, 4u);
   EXPECT_EQ(counts->copied_nodes, 4u);
@@ -1500,10 +1502,10 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest,
   EXPECT_TRUE(bridge()->RowForSavedId(space_id_, *first));
 
   // A second copy would make two folders for one space.
-  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
   // Undo is the target's folder removal.
   ASSERT_TRUE(target_bridge()->RemoveSpaceFolder(space_id_));
-  EXPECT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  EXPECT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
 }
 
 TEST_F(TangentSavedTabBridgeFolderMoveTest,
@@ -1517,8 +1519,8 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest,
                          /*meta_info=*/nullptr, /*creation_time=*/std::nullopt,
                          *saved);
 
-  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
-  EXPECT_FALSE(bridge()->CopySpaceFolderTo(*target_bridge(), space_id_));
+  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_, state_));
+  EXPECT_FALSE(bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_));
   EXPECT_EQ(target_bridge()->SpaceFolderUuid(space_id_), std::nullopt);
 }
 
@@ -1527,7 +1529,7 @@ TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
   const size_t target_nodes = target_model()->other_node()->children().size();
 
   const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
-      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_);
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_, state_);
 
   ASSERT_TRUE(counts);
   EXPECT_EQ(counts->source_nodes, 0u);

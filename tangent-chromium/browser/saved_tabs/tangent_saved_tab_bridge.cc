@@ -253,15 +253,16 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
     return existing;
   }
   auto bridge = std::unique_ptr<TangentSavedTabBridge>(
-      new TangentSavedTabBridge(profile));
+      new TangentSavedTabBridge(BookmarkModelFactory::GetForBrowserContext(profile),
+                                profile->GetBaseName().AsUTF8Unsafe()));
   auto* result = bridge.get();
   profile->SetUserData(kBridgeUserDataKey, std::move(bridge));
   return result;
 }
 
-TangentSavedTabBridge::TangentSavedTabBridge(Profile* profile)
-    : model_(BookmarkModelFactory::GetForBrowserContext(profile)),
-      profile_key_(profile->GetBaseName().AsUTF8Unsafe()) {
+TangentSavedTabBridge::TangentSavedTabBridge(bookmarks::BookmarkModel* model,
+                                             std::string profile_key)
+    : model_(model), profile_key_(std::move(profile_key)) {
   if (!model_) {
     state_ = State::kDestroyed;
     return;
@@ -627,7 +628,8 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
 
 bool TangentSavedTabBridge::CanCopySpaceFolderTo(
     const TangentSavedTabBridge& target,
-    const base::Uuid& space_id) const {
+    const base::Uuid& space_id,
+    const workspace::WorkspaceState& state) const {
   if (&target == this || !CanRemoveSpaceFolder(space_id) || !target.ready() ||
       !target.model_ || target.LookupRoot().state == LookupState::kConflict ||
       target.LookupSpaceFolder(space_id).state != LookupState::kAbsent) {
@@ -650,9 +652,11 @@ bool TangentSavedTabBridge::CanCopySpaceFolderTo(
 }
 
 std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts>
-TangentSavedTabBridge::CopySpaceFolderTo(TangentSavedTabBridge& target,
-                                         const base::Uuid& space_id) const {
-  if (!CanCopySpaceFolderTo(target, space_id)) {
+TangentSavedTabBridge::CopySpaceFolderTo(
+    TangentSavedTabBridge& target,
+    const base::Uuid& space_id,
+    const workspace::WorkspaceState& state) const {
+  if (!CanCopySpaceFolderTo(target, space_id, state)) {
     return std::nullopt;
   }
   const FolderLookup source = LookupSpaceFolder(space_id);

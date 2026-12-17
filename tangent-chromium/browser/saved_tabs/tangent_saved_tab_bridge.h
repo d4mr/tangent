@@ -28,7 +28,12 @@ class Profile;
 
 namespace tangent {
 
+namespace sync_test {
+class MoveStore;
+}
+
 namespace workspace {
+class WorkspaceState;
 struct OutsideFavoriteWrite;
 }  // namespace workspace
 
@@ -271,7 +276,8 @@ class TangentSavedTabBridge final
   // not conflicted, `target` holds no folder for the space, and no node of
   // this folder's subtree has a UUID `target`'s model already holds.
   bool CanCopySpaceFolderTo(const TangentSavedTabBridge& target,
-                            const base::Uuid& space_id) const;
+                            const base::Uuid& space_id,
+                            const workspace::WorkspaceState& state) const;
   // Copies the folder subtree under `target`'s root, keeping titles, URLs,
   // order, creation times, node UUIDs and meta_info (so rows keep their
   // TabIds). Both counts are read back from the two models; an absent folder
@@ -283,7 +289,8 @@ class TangentSavedTabBridge final
   };
   std::optional<SpaceFolderCopyCounts> CopySpaceFolderTo(
       TangentSavedTabBridge& target,
-      const base::Uuid& space_id) const;
+      const base::Uuid& space_id,
+      const workspace::WorkspaceState& state) const;
 
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. The row lands in front of `before` (another favorite), or
@@ -552,7 +559,8 @@ class TangentSavedTabBridge final
     raw_ptr<const bookmarks::BookmarkNode> node = nullptr;
   };
 
-  explicit TangentSavedTabBridge(Profile* profile);
+  friend class sync_test::MoveStore;
+  TangentSavedTabBridge(bookmarks::BookmarkModel* model, std::string profile_key);
 
   // Fail-closed tagged-folder resolution. A duplicate tagged folder is
   // corrupt input: reads return nothing and writes refuse rather than

@@ -333,7 +333,8 @@ public:
         LoadedProfileForKey(target_profile_key.value()));
     return source && target &&
            source->CanCopySpaceFolderTo(
-               *target, base::Uuid::ParseLowercase(space_id.value()));
+               *target, base::Uuid::ParseLowercase(space_id.value()),
+               TangentWorkspaceService::GetInstance()->state());
   }
 
   std::optional<workspace::SpaceFolderCopyReceipt>
@@ -349,7 +350,8 @@ public:
     }
     const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
         source->CopySpaceFolderTo(
-            *target, base::Uuid::ParseLowercase(space_id.value()));
+            *target, base::Uuid::ParseLowercase(space_id.value()),
+            TangentWorkspaceService::GetInstance()->state());
     if (!counts) {
       return std::nullopt;
     }
