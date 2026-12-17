@@ -1220,3 +1220,76 @@ fn return_without_the_source_profile() { returning(Return::MissingSource); }
 fn return_to_favorites_on_the_peer() { returning(Return::Favorites); }
 #[test]
 fn return_of_the_space_on_the_peer() { returning(Return::PeerMove); }
+
+/// The browser accepted B after the last write of its source file. Restart that file before the destination has ever committed.
+fn stale_source(chain: bool, repeat: bool) {
+    let mut two = Two::with_work();
+    two.act(0, |b| { b.new_profile("Third"); });
+    two.settle();
+    let [work, home, third] = ["Work", "Personal", "Third"].map(|p| two.id(0, Type::Profiles, p));
+    let there = two.id(1, Type::Profiles, "Work");
+    let office = two.id(0, Type::Spaces, "Office");
+    let id = office_link(&two.browsers[0], &work);
+    let peer = office_link(&two.browsers[1], &there);
+    let key = account_link(&two.browsers[0], &work, &id);
+    let t = Type::Bookmarks;
+    let to = if chain { &third } else { &home };
+    two.browsers[0].store();
+    let old = two.browsers[0].stored[&work].clone();
+    two.act(0, |b| rename_link(b, &work, &id, "B"));
+    two.round_of(0, &work, t);
+    two.sync(0);
+    assert_eq!(account_title(&two.browsers[0], &key), "B");
+    two.act(1, |b| rename_link(b, &there, &peer, "C"));
+    two.round_of(1, &there, t);
+    two.sync(1);
+    two.sync(0);
+    assert_eq!(account_title(&two.browsers[0], &key), "C");
+    two.act(0, |b| {
+        b.move_space(&office, &home);
+        if chain {
+            b.move_space(&office, &third);
+            b.store_bookmarks(&home);
+        }
+        b.stored.insert(work.clone(), old);
+    });
+    for _ in 0..=usize::from(repeat) {
+        two.browsers[0].crash();
+        two.round(0, Type::Profiles);
+        two.round(0, Type::Spaces);
+        two.round_of(0, &work, t);
+        for _ in 0..3 { two.round_of(0, to, t); }
+        assert_eq!(account_title(&two.browsers[0], &key), "C");
+        assert_eq!(field(two.browsers[0].profiles[to].mark(&id).unwrap(), 11), "C");
+    }
+}
+
+#[test]
+fn older_source_file_cannot_rewrite_a_newer_copy() { stale_source(false, false); }
+#[test]
+fn older_source_file_and_a_second_move_before_sync() { stale_source(true, false); }
+#[test]
+fn older_source_file_and_lost_destination_acknowledgement() { stale_source(false, true); }
+
+#[test]
+fn an_offline_reorder_after_copy_is_an_edit() {
+    let mut two = Two::with_work();
+    let [work, home] = ["Work", "Personal"].map(|p| two.id(0, Type::Profiles, p));
+    let office = two.id(0, Type::Spaces, "Office");
+    two.link(0, &work, Some(&office), "second");
+    two.settle();
+    let id = office_link(&two.browsers[0], &work);
+    two.act(0, |b| {
+        b.move_space(&office, &home);
+        let p = b.profiles.get_mut(&home).unwrap();
+        let folder = p.own("tangent.space_uuid", Some(&office)).unwrap();
+        let last = to_order(&bytes(p.children(&folder)[1]));
+        p.change(&id, |mut m| { m.set(16, write_position(from_order(&between(Some(&last), None), &id))); m });
+    });
+    two.settle();
+    for (i, b) in two.browsers.iter().enumerate() {
+        let p = &b.profiles[&two.id(i, Type::Profiles, "Personal")];
+        let folder = p.own("tangent.space_uuid", Some(&two.id(i, Type::Spaces, "Office"))).unwrap();
+        assert_eq!(field(p.children(&folder)[0], 11), "second");
+    }
+}
