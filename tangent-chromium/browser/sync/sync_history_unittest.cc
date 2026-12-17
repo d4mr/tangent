@@ -283,6 +283,44 @@ TEST_F(HistoryConnection, EarlierVisitsAndRedirectsRoundTrip) {
   EXPECT_EQ(Read().visits.size(), 1u);
 }
 
+TEST_F(HistoryConnection, EmptySyncDatabaseWaitsForAccountDeletions) {
+  Visit(at);
+  Sync();
+  SwitchMac();
+  Visit(at + base::Minutes(1), kOther);
+  Visit(at + base::Minutes(2), kReferrer);
+  Sync();
+  SwitchMac();
+  Sync();
+  ASSERT_EQ(Read().visits.size(), 1u);
+  ASSERT_EQ(Read(kOther).visits.size(), 1u);
+  ASSERT_EQ(Read(kReferrer).visits.size(), 1u);
+
+  SwitchMac();
+  backend->DeleteURL(GURL(kOther));
+  Sync(PREFERENCES);
+  SwitchMac();
+  // The browser still has the stale page. Losing the account database
+  // invalidates the saved marker and requires a complete read before listing.
+  sync_test_restart(account.get(), true);
+  ASSERT_EQ(Read(kOther).visits.size(), 1u);
+  pages = 0;
+  Sync();
+  EXPECT_GT(pages, 0u);
+  EXPECT_TRUE(observed->commits.empty());
+  EXPECT_EQ(sync_test_count(account.get(), "visit"), 2u);
+  Sync(PREFERENCES);
+  EXPECT_TRUE(Read(kOther).visits.empty());
+  EXPECT_EQ(Read().visits.size(), 1u);
+  EXPECT_EQ(Read(kReferrer).visits.size(), 1u);
+  EXPECT_EQ(Pending(), 0);
+  sync_test_flush(account.get());
+  SwitchMac();
+  Sync();
+  EXPECT_EQ(sync_test_count(account.get(), "visit"), 2u);
+  EXPECT_TRUE(Read(kOther).visits.empty());
+}
+
 TEST_F(HistoryConnection, ChangedCacheGuidKeepsForeignVisits) {
   Visit(at);
   Sync();
