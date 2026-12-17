@@ -1435,7 +1435,7 @@ TEST_F(Bookmarks, DeletedSpaceAfterCrashDoesNotHoldHomeOpen) {
   ASSERT_TRUE(base::test::RunUntil([&] { return a.Settled(); }));
   auto next = a.Candidate();
   ASSERT_EQ(next->CreateDetachedSpace({SpaceId(kPeerSpace), ProfileKey(kProfile),
-                                       "Home", "phosphor:star", {}, 0, 0, 0},
+                                       "Home", "phosphor:star", {"#123456"}, .25, 1, .5},
                                       true), Status::kOk);
   ASSERT_TRUE(a.Commit(std::move(next), {Edit::kCreate, SpaceId(kPeerSpace)}));
   a.home.Stop();
