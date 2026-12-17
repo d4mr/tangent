@@ -207,6 +207,11 @@ impl Mac {
             let mut profile = vec![home(&self.here, &key)];
             let says = self.engine().get(&key).unwrap().and_then(|c| c.value); // maybe one that isn't known here at the moment
             profile.extend([account.get(&key), says.as_ref()].into_iter().flatten().map(|v| text(v, "profile").to_string()));
+            // An item can still name a profile that was already gone when we deleted it.
+            // It didn't go with that profile. Its deletion needs a yes of its own.
+            if matches!(key.kind.as_str(), "space" | "item") {
+                profile.retain(|p| !self.engine().get(&Key::new("profile", "", p)).unwrap().is_some_and(|c| c.deleted));
+            }
             if !self.coming.contains(key.kind.as_str()) {
                 show!("   mac {} deletes {} {} in {profile:?}", self.number, key.kind, key.name);
                 self.edits.remove(&key);
@@ -782,6 +787,11 @@ fn history(seed: u64) -> Result<(), String> {
         return Err("the devices differ".into());
     }
     Ok(())
+}
+
+#[test]
+fn a_yes_for_items_that_outlived_their_profile_still_counts_when_the_profile_returns() {
+    history(39225).unwrap();
 }
 
 #[test]
