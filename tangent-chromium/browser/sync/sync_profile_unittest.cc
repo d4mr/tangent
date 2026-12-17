@@ -517,12 +517,19 @@ TEST_F(ProfileSync, UnsentPassword) {
     EXPECT_EQ(id, kSecond);
     auto batch = database->password_sync_metadata_store().GetAllSyncMetadata(
         syncer::PASSWORDS);
+    if (batch && batch->GetAllMetadata().empty())
+      return writer.IsSettled();
     if (!batch || batch->GetAllMetadata().size() != 1)
       return false;
     const auto& row = *batch->GetAllMetadata().begin()->second;
     return writer.IsSettled() &&
            row.sequence_number() == row.acked_sequence_number();
   });
+  stage = Stage::kClosing;
+  Remote(shared, "");
+  Wait();
+  ASSERT_TRUE(authorize);
+  ASSERT_TRUE(authorize.Run());
   base::RunLoop held;
   PauseAt(*stream, Cut::kBeforeCommit);
   stream->reached = held.QuitClosure();
@@ -536,13 +543,14 @@ TEST_F(ProfileSync, UnsentPassword) {
   // The proxy nudge hasn't run. The file already says this is unsent.
   EXPECT_FALSE(writer.IsSettled());
   EXPECT_FALSE(gate->Ready(kSecond));
+  EXPECT_FALSE(authorize.Run());
+  authorize.Reset();
+  std::move(cancelled).Run();
   held.Run();
   ASSERT_TRUE(stream->paused);
-  Remote(shared, "");
-  Wait();
   ASSERT_TRUE(recorder->PendingDeletion(kSecond));
   EXPECT_EQ(LocalId("Work"), kSecond);
-  EXPECT_EQ(scheduled, 0);
+  EXPECT_EQ(scheduled, 1);
   ASSERT_EQ(passwords.GetAllLogins()->size(), 1u);
   EXPECT_FALSE(
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
@@ -556,8 +564,9 @@ TEST_F(ProfileSync, UnsentPassword) {
       sync_test_profile_password(account.get(), shared.c_str(), "first"));
   ASSERT_TRUE(sync_test_lost_password(account.get(), shared.c_str(), "first"));
   EXPECT_TRUE(gate->Ready(kSecond));
+  stage = Stage::kNormal;
   recorder->Resume();
-  EXPECT_EQ(scheduled, 1);
+  EXPECT_EQ(scheduled, 2);
   EXPECT_TRUE(LocalId("Work").empty());
   EXPECT_TRUE(sync_test_profile_joined(account.get(), kSecond));
   password_check.Reset();
