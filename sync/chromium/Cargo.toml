@@ -33,3 +33,6 @@ rusqlite = { version = "0.37", features = ["backup"] }
 [[example]]
 name = "sync_test_support"
 crate-type = ["cdylib"]
+
+[target.aarch64-apple-darwin.dev-dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
