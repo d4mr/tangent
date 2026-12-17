@@ -527,13 +527,30 @@ TEST_P(PreferenceFile, RetryKeepsSequence) {
   const int given = stream.trace->updates;
   const int signals = stream.trace->signals;
   stream.trace->commits.clear();
+  // Hold the retry before it reaches Rust. A file flush pumps this same
+  // sequence, including the next Rust signal and the resulting fetch.
+  base::RunLoop retry;
+  stream.trace->on_commit = base::BindLambdaForTesting([&] {
+    if (stream.trace->commits.size() == 2) {
+      stream.trace->pause_request = SyncChannel::Request::kCommit;
+      stream.trace->reached = retry.QuitClosure();
+    }
+  });
   sync_test_fault(account.get(), true);
   files->service->SetBoolean(Path(store), false);
   stream.Wait(Result::kRetry);
+  sync_test_fault(account.get(), false);
+  retry.Run();
+  ASSERT_TRUE(stream.trace->paused);
+  stream.trace->on_commit.Reset();
   auto failed = files->Read(store);
   EXPECT_EQ(failed.Token(), before.Token());
   EXPECT_EQ(stream.trace->updates, given);
-  sync_test_fault(account.get(), false);
+  EXPECT_EQ(failed.Entry(Name(store)).sequence_number(),
+            before.Entry(Name(store)).sequence_number() + 1);
+  EXPECT_LT(failed.Entry(Name(store)).acked_sequence_number(),
+            failed.Entry(Name(store)).sequence_number());
+  std::move(stream.trace->paused).Run();
   stream.Wait();
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   EXPECT_GT(stream.trace->signals, signals);
@@ -587,7 +604,9 @@ TEST_P(PreferenceFile, IndependentLossDamageAndBackup) {
   sync_test_change(account.get(), "setting", Record(store), "false");
   Sync(store);
   EXPECT_EQ(files->Read(store).file.FindBoolByDottedPath(Path(store)), false);
-  for (int scenario : {0, 1, 2}) {
+  // Restore first within the same membership, then once more after losing
+  // it. Only the second backup predates the account's latest join.
+  for (int scenario : {2, 0, 1, 3}) {
     SCOPED_TRACE(scenario);
     stream.Stop();
     files->Close();
@@ -596,16 +615,23 @@ TEST_P(PreferenceFile, IndependentLossDamageAndBackup) {
       ASSERT_TRUE(base::DeleteFile(file));
     if (scenario == 1)
       ASSERT_TRUE(base::WriteFile(file, "{bad"));
-    if (scenario == 2)
+    if (scenario >= 2)
       ASSERT_TRUE(base::CopyFile(backup, file));
     sync_test_restart(account.get(), false);
     files->Open();
     EXPECT_EQ(files->service->GetUserPrefValue(Path(store)) != nullptr,
-              scenario == 2);
-    if (scenario == 2)
+              scenario >= 2);
+    if (scenario >= 2)
       EXPECT_TRUE(files->service->GetBoolean(Path(store)));
     Sync(store);
-    EXPECT_TRUE(stream.trace->commits.empty());
+    if (scenario == 3) {
+      ASSERT_EQ(stream.trace->commits.size(), 1u);
+      EXPECT_EQ(stream.trace->commits.front().version(), -1);
+      EXPECT_EQ(stream.trace->commits.front().specifics().preference().value(),
+                "true");
+    } else {
+      EXPECT_TRUE(stream.trace->commits.empty());
+    }
     auto recovered = files->Read(store);
     EXPECT_EQ(recovered.file.FindBoolByDottedPath(Path(store)), false);
     EXPECT_NE(recovered.Entry(Name(store)).server_version(), -1);
