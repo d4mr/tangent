@@ -1495,6 +1495,18 @@ fn history(seed: u64) -> Result<(), String> {
         }
     }
     settle(&mut browsers, &net, &mut busy)?;
+
+    // A new bridge reads the whole tree. The changes alone must already have given each profile all of it.
+    for b in &mut browsers {
+        let (device, version, names) = (b.device(), b.version(), b.names());
+        let engine = b.engine.as_mut().unwrap();
+        let mut fresh = Bridge::open(engine, &device, version).unwrap();
+        for (profile, _) in names {
+            let all = fresh.updates(engine, &profile, Type::Bookmarks).unwrap();
+            assert_eq!(all, Default::default(), "a full read still gave bookmarks in {profile}");
+        }
+    }
+
     same(&browsers, "they differ after a busy time")?;
 
     // With everyone up to date, whatever one does is what all get.
