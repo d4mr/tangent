@@ -71,26 +71,15 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,171 @@ if (is_android) {
+@@ -1228,6 +1228,159 @@ if (is_android) {
    }
  }
  
 +if (!is_android) {
 +  if (is_mac) {
-+    action("service_mutation") {
-+      testonly = true
-+      script = "//tangent/browser/sync/service_mutation.py"
-+      inputs = [
-+        "//chrome/browser/extensions/api/storage/sync_storage_backend.cc",
-+        "//chrome/browser/extensions/api/storage/syncable_settings_storage.cc",
-+        "//tangent/browser/sync/sync_service_unittest.cc",
-+      ]
-+      outputs = [ "$target_gen_dir/service_mutant.cc" ]
-+      args = rebase_path(inputs + outputs, root_build_dir)
-+    }
 +    action("sync_test_support") {
 +      testonly = true
-+      script = "//tangent/browser/sync/service_control_support.py"
++      script = "//tangent/browser/sync/build_test_support.py"
 +      outputs = [ "$root_out_dir/libsync_test_support.dylib" ]
 +      depfile = "$target_gen_dir/sync_test_support.d"
 +      args = rebase_path(outputs + [ depfile ], root_build_dir)
@@ -116,7 +105,7 @@ index 6f6d03b..4001121 100644
 +        "//tangent/browser/sync/data_removal_mac_unittest.mm",
 +        "//tangent/browser/sync/service_recorder.cc",
 +        "//tangent/browser/sync/service_recorder.h",
-+        "$target_gen_dir/service_mutant.cc",
++        "//tangent/browser/sync/sync_service_unittest.cc",
 +        "//tangent/browser/sync/sync_preference_unittest.cc",
 +        "//tangent/browser/sync/sync_history_unittest.cc",
 +        "//tangent/browser/sync/sync_autofill_unittest.cc",
@@ -175,7 +164,6 @@ index 6f6d03b..4001121 100644
 +        "//services/network:test_support",
 +        "//components/unexportable_keys:test_support",
 +        "//net:test_support",
-+        ":service_mutation",
 +        ":sync_test_support",
 +        "//components/history/core/browser",
 +        "//crypto",
