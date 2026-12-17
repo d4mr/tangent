@@ -207,6 +207,19 @@ class PaymentCase : public Payments {
     return sync_test_record(account.get(), second, Kind(), id.c_str(), fields);
   }
 
+  std::string UploadedName() {
+    // Delivery to the Rust store precedes upload. Verify that the account
+    // really has the item before destroying the only copy in Web Data.
+    sync_test_flush(account.get());
+    auto name = PaymentName(account.get(), Kind());
+    AccountPtr peer(
+        sync_test_peer(account.get(), Path("witness").value().c_str()),
+        sync_test_drop);
+    EXPECT_TRUE(sync_test_record(peer.get(), false, Kind(), name.c_str(),
+                                 R"({"nickname":"Travel"})"));
+    return name;
+  }
+
   void Check(WebStore& target,
              std::u16string_view nickname = u"Travel",
              const char* guid = kGuid) {
@@ -370,7 +383,7 @@ TEST_P(RecordedPayment, LostCreationAnswerThenDeletion) {
 TEST_P(RecordedPayment, LossOfWebDataRestoresPayment) {
   Add(*store);
   ASSERT_TRUE(Join());
-  const auto name = PaymentName(account.get(), Kind());
+  const auto name = UploadedName();
   stream.Stop();
   store->Reopen(true);
   Empty();
@@ -542,7 +555,7 @@ TEST_P(RecordedPayment, BackupReplaysOnlyTheNewerChanges) {
 TEST_P(RecordedPayment, MissingRowWithoutDeletionRejoins) {
   Add(*store);
   ASSERT_TRUE(Join());
-  const auto name = PaymentName(account.get(), Kind());
+  const auto name = UploadedName();
   stream.Stop();
   store->service->GetAutofillBackend(
       base::BindLambdaForTesting([&](AutofillWebDataBackend* backend) {
@@ -920,6 +933,7 @@ TEST_F(Payments, LossOfSharedDatabaseRestoresAllFourKinds) {
   ASSERT_EQ(stream.trace->commits.size(), 2u);
   ASSERT_EQ(forms.trace->commits.size(), 1u);
   ASSERT_EQ(addresses.trace->commits.size(), 1u);
+  sync_test_flush(account.get());
   const auto card_name = PaymentName(account.get(), "card");
   const auto bank_name = PaymentName(account.get(), "iban");
   stream.Stop();
