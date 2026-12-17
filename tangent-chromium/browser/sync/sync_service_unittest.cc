@@ -397,13 +397,16 @@ class ServiceSync : public testing::Test {
     return values;
   }
 
+  base::FilePath StoragePath() const {
+    return profile.Append(extensions::kSyncExtensionSettingsDirectoryName)
+        .AppendASCII(kExtension);
+  }
+
   std::vector<std::string> Pending() {
     std::vector<std::string> keys;
     OnBackend([&] {
       value_store::LeveldbValueStore db(
-          extensions::kSettingsDatabaseUMAClientName,
-          profile.Append(extensions::kSyncExtensionSettingsDirectoryName)
-              .AppendASCII(kExtension));
+          extensions::kSettingsDatabaseUMAClientName, StoragePath());
       ASSERT_TRUE(db.ReadPendingKeys(&keys).ok());
     });
     return keys;
@@ -540,12 +543,33 @@ TEST_F(ServiceSync, UninstallConfirmsLastKeys) {
   Write("gone", 3);
   Connect();
   ASSERT_TRUE(Entry(kData, DataName("gone"), R"({"data":3})"));
+  ASSERT_TRUE(base::DirectoryExists(StoragePath()));
   OnBackend([&] { storage->DeleteStorage(kExtension); });
   stream.Wait();
   tasks.RunUntilIdle();
   EXPECT_TRUE(Entry(kData, DataName("gone"), nullptr));
-  Close();
-  EXPECT_TRUE(Pending().empty());
+  EXPECT_FALSE(base::PathExists(StoragePath()));
+}
+
+TEST_F(ServiceSync, ImmediateReinstallKeepsNewStorage) {
+  Open(EXTENSION_SETTINGS);
+  Write("gone", 3);
+  Connect();
+  ASSERT_TRUE(Entry(kData, DataName("gone"), R"({"data":3})"));
+  OnBackend([&] {
+    storage->DeleteStorage(kExtension);
+    // Reinstall before the backend can run the uninstall confirmation.
+    auto* db = storage->GetStorage(kExtension);
+    ASSERT_TRUE(db->Set(Storage::DEFAULTS, "new", base::Value(4)).status().ok());
+  });
+  stream.Wait();
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(Entry(kData, DataName("gone"), nullptr));
+  EXPECT_TRUE(Entry(kData, DataName("new"), R"({"data":4})"));
+  Restart();
+  auto values = Read();
+  EXPECT_FALSE(values.contains("gone"));
+  EXPECT_EQ(values.FindInt("new"), 4);
 }
 
 TEST_F(ServiceSync, StorageNeverExposesMarksOrChargesQuota) {
