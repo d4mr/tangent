@@ -15,7 +15,10 @@
 namespace tangent::sync_test {
 ProfileTestProcess::ProfileTestProcess() {
   static const bool registered = [] {
+    ChromeContentClient client;
+    ChromeUnitTestSuite::RegisterContentSchemes(&client);
     ChromeUnitTestSuite::InitializeProviders();
+    ChromeUnitTestSuite::RegisterInProcessThreads();
     return true;
   }();
   CHECK(registered);
