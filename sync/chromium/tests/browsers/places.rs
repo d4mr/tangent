@@ -1513,11 +1513,22 @@ fn waiting_for_folder(space: bool, restore: bool) {
     let engine = two.browsers[0].engine.as_ref().unwrap();
     let gone = engine.get(&Key::new("item", "", &folder)).unwrap().unwrap();
     assert!(gone.deleted);
-    assert_eq!(gone.parent.as_deref(), Some(if space { format!("space:{later}") } else { "favorites".into() }.as_str()));
+    assert_eq!(gone.parent, Some(if space { format!("space:{later}") } else { "favorites".into() }));
     if space {
         assert!(two.browsers[0].bridge.shared(engine, "space", &later).unwrap().is_none());
     }
-    two.round_of(0, &here, t);
+    if !space && !restore {
+        // Accept the delivery, but leave its request for Favorites unanswered.
+        let b = &mut two.browsers[0];
+        let bridge = b.connections.get_mut(&(here.clone(), t)).unwrap();
+        let updates = bridge.updates(b.engine.as_mut().unwrap(), &here, t).unwrap();
+        assert!(updates.needs_favorites);
+        let p = b.profiles.get_mut(&here).unwrap();
+        p.marks().number = updates.number;
+        p.update(t, updates.entities);
+    } else {
+        two.round_of(0, &here, t);
+    }
     let p = &two.browsers[0].profiles[&here];
     assert!(p.mark(&link).is_some(), "recursive removal while waiting for the destination");
     if !restore {
@@ -1528,8 +1539,8 @@ fn waiting_for_folder(space: bool, restore: bool) {
         two.sync(0);
         two.round_of(0, &here, t);
         assert!(two.browsers[0].profiles[&here].mark(&other).is_none());
+        assert!(two.browsers[0].profiles[&here].mark(&link).is_some());
         if space {
-            assert!(two.browsers[0].profiles[&here].mark(&link).is_some());
             two.round(0, Type::Spaces);
         }
         two.settle();
