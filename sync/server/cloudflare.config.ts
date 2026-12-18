@@ -33,6 +33,16 @@ const SERVERS: Record<string, Server> = {
     stopped: [],
     closed: false,
   },
+  production: {
+    name: "tangent-sync-server-production",
+    domain: "sync.tangent.place",
+    from: "sync@sync.tangent.place",
+    secretCheck: "w_clWWArYOmz0SLS",
+    bucket: "tangent-sync-backups-production",
+    limitNumber: "31703",
+    stopped: [],
+    closed: false,
+  },
 };
 
 /**
