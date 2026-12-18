@@ -1130,6 +1130,14 @@ void TangentBrowserView::OnSiteControlsStale(uint64_t generation) {
   EndSiteControlsGpuiMac(gpui_handle_);
 }
 
+void TangentBrowserView::EndSiteControlsSession() {
+  const bool had_session = site_controls_ != nullptr;
+  site_controls_.reset();
+  if (gpui_handle_ && (had_session || gpui_transient_ui_open_)) {
+    EndSiteControlsGpuiMac(gpui_handle_);
+  }
+}
+
 void TangentBrowserView::OnEventSiteControl(const base::DictValue& event) {
   const std::optional<uint64_t> generation =
       FindGeneration(event, "generation");

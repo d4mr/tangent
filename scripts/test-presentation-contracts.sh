@@ -13,6 +13,7 @@ tests=(
     TangentOwnedSurfacesTest.BrowserWindowsRespectDisplayMode
     TangentOwnedSurfacesTest.MenuOutranksStaleDragZones
     TangentOwnedSurfacesTest.DownloadMenuReturnsTheFirstMoveAndClickToThePage
+    TangentWindowConfirmTest.ExtensionContextMenuKeepsSiteControlsOnPinAndEndsOnRemove
     TangentOwnedSurfacesTest.DownloadsLeavesPageInteractiveAndEdgeResizable
     TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
     TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned

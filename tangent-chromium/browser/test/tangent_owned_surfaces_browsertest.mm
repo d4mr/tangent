@@ -156,7 +156,9 @@
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/sheet_test_util.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
+#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
@@ -1614,6 +1616,49 @@ IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
   ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
   dialog.reset();
   EXPECT_TRUE(base::test::RunUntil([] { return !sheet_test::SheetText(); }));
+  EXPECT_TRUE(Installed(extension->id()));
+}
+
+// Right-clicking an extension inside the site menu opens its native context
+// menu without closing the site menu: Pin/Unpin updates in place, while Remove
+// ends the site controls session as the native uninstall sheet opens.
+IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
+                       ExtensionContextMenuKeepsSiteControlsOnPinAndEndsOnRemove) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, browser()->GetProfile()));
+  scoped_refptr<const extensions::Extension> extension = LoadExtension();
+  ASSERT_TRUE(extension);
+
+  view->OnGpuiEvent(R"({"type":"transient_ui_opened"})");
+  view->OnGpuiEvent(R"({"type":"site_controls_opened","generation":1})");
+  ASSERT_TRUE(view->has_site_controls_for_testing());
+
+  TangentContextMenus menus(*view);
+  bool tracked = false;
+  menus.SetMenuTrackingForTesting(base::BindLambdaForTesting([&] {
+    tracked = true;
+    EXPECT_TRUE(view->has_site_controls_for_testing());
+  }));
+  menus.ShowExtensionContextMenu(extension->id());
+  ASSERT_TRUE(tracked);
+  EXPECT_TRUE(view->has_site_controls_for_testing());
+
+  auto* toolbar_model = ToolbarActionsModel::Get(browser()->GetProfile());
+  ASSERT_TRUE(toolbar_model);
+  const bool was_pinned = toolbar_model->IsActionPinned(extension->id());
+  menus.ExecuteCommand(browser_view_internal::kExtensionMenuTogglePin, 0);
+  EXPECT_NE(toolbar_model->IsActionPinned(extension->id()), was_pinned);
+  EXPECT_TRUE(view->has_site_controls_for_testing());
+
+  menus.ExecuteCommand(browser_view_internal::kExtensionMenuRemove, 0);
+  EXPECT_FALSE(view->has_site_controls_for_testing());
+  ASSERT_TRUE(
+      base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  EXPECT_TRUE(sheet_test::HasSheet(Window()));
+  ASSERT_TRUE(sheet_test::PressSheetButton("Cancel"));
+  ASSERT_TRUE(base::test::RunUntil([] { return !sheet_test::SheetText(); }));
   EXPECT_TRUE(Installed(extension->id()));
 }
 

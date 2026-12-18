@@ -1474,6 +1474,89 @@ fn history_menu_takes_the_sidebar_drag_strip_until_dismissed() {
     }
 }
 
+#[test]
+fn site_menu_stays_open_when_right_clicking_an_extension() {
+    for sidebar_url_bar in [false, true] {
+        let mut cx = SecantDriver::mount_product(|state| {
+            let active = tab(1, "Example");
+            state.url_text = active.url.clone();
+            state.tabs = vec![active];
+            state.active_tab_id = Some(key(1));
+            state.sidebar_width = 324.0.into();
+            state.extension_actions = vec![crate::state::ExtensionAction {
+                id: "ublock".into(),
+                title: "uBlock Origin".into(),
+                badge: "5".into(),
+                icon_png: None,
+                pinned: false,
+            }];
+        });
+        cx.state.borrow_mut().sidebar_url_bar = sidebar_url_bar;
+        cx.settle();
+        let zones = |cx: &SecantDriver| cx.frame.drag_regions.borrow().last_sent.clone().unwrap();
+        let before = zones(&cx);
+
+        cx.frame.run_root_requests(vec![super::secant_sidebar::RootRequest::ToggleSiteMenu]);
+        cx.settle();
+        assert!(cx.rect_of_key("site-menu").is_some());
+        assert!(zones(&cx).is_empty());
+        take_events();
+
+        // Right-clicking an extension tile requests its native context menu
+        // while keeping the site menu mounted and open.
+        let [x, y, w, h] = cx.rect_of_key("site-ext-ublock").expect("extension tile");
+        cx.mouse(0, x + w / 2.0, y + h / 2.0, 1, 0, 1);
+        let events = take_events();
+        assert!(
+            events.iter().any(|e| e == r#"{"type":"extension_context_requested","id":"ublock"}"#),
+            "sidebar_url_bar={sidebar_url_bar}: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.contains("transient_ui_closed")),
+            "sidebar_url_bar={sidebar_url_bar}: {events:?}"
+        );
+        assert!(cx.rect_of_key("site-menu").is_some());
+        assert!(zones(&cx).is_empty());
+
+        // Pinning from the native context menu updates in place and leaves the menu open.
+        cx.host(|state| state.extension_actions[0].pinned = true);
+        assert!(cx.rect_of_key("site-menu").is_some());
+        assert!(cx.frame.site_menu_projection().unwrap().extensions[0].1);
+
+        // Dismissing the native context menu (offscreen release + exit) keeps the site menu open.
+        cx.mouse(1, -1.0, -1.0, 0, 0, 1);
+        cx.mouse(3, -1.0, -1.0, u32::MAX, 0, 0);
+        assert!(cx.rect_of_key("site-menu").is_some());
+        assert!(zones(&cx).is_empty());
+
+        // Clicking outside dismisses the site menu cleanly afterwards.
+        take_events();
+        cx.mouse(0, 700.0, 500.0, 0, 0, 1);
+        cx.mouse(1, 700.0, 500.0, 0, 0, 1);
+        assert!(cx.rect_of_key("site-menu").is_none());
+        let after_pin = zones(&cx);
+        assert!(!after_pin.is_empty());
+        if sidebar_url_bar {
+            assert_eq!(after_pin, before);
+        }
+        assert!(take_events().iter().any(|e| e.contains("transient_ui_closed")));
+
+        // Reopen, right-click again, and verify that ending the host's site controls
+        // session (Options / Manage / Remove) closes the site menu.
+        cx.frame.run_root_requests(vec![super::secant_sidebar::RootRequest::ToggleSiteMenu]);
+        cx.settle();
+        take_events();
+        let [x, y, w, h] = cx.rect_of_key("site-ext-ublock").expect("extension tile");
+        cx.mouse(0, x + w / 2.0, y + h / 2.0, 1, 0, 1);
+        assert!(cx.rect_of_key("site-menu").is_some());
+        take_events();
+        cx.host(|state| state.site_controls_ended += 1);
+        assert!(cx.rect_of_key("site-menu").is_none());
+        assert_eq!(zones(&cx), after_pin);
+        assert!(take_events().iter().any(|e| e.contains("transient_ui_closed")));
+    }
+}
+
 const HOME: Uuid = Uuid::from_u128(0x40e);
 
 fn key(n: u128) -> TabKey {

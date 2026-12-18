@@ -391,6 +391,7 @@ class TangentBrowserView : public BrowserView,
     return downloads_controller_.get();
   }
   TangentFrameClock* frame_clock_for_testing() { return frame_clock_.get(); }
+  bool has_site_controls_for_testing() const { return site_controls_ != nullptr; }
   uint64_t core_animation_flushes_for_testing() const {
     return core_animation_flushes_;
   }
@@ -909,6 +910,9 @@ class TangentBrowserView : public BrowserView,
   // Session `generation` no longer describes the page the menu routes to:
   // end it (if it is still the current one) and tell GPUI it ended.
   void OnSiteControlsStale(uint64_t generation);
+  // End any active site menu session (for host-executed context-menu actions
+  // that navigate away or present a modal confirmation sheet).
+  void EndSiteControlsSession();
   void PushSiteControls(const GpuiSiteControls& controls);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
