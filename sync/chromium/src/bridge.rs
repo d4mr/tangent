@@ -133,7 +133,8 @@ impl Known {
 
 /// In place of a part: whether the history that's here was compared with the account's. If there's nothing, [`Bridge::add_visits`] comes first.
 const HISTORY: &str = "history";
-/// Everything that's here is in the table, so what the account has from this device beyond that was lost here.
+const RESTORE: &str = "tangent-restore:";
+/// All pages have been read. History checks any remaining candidates for recovery before applying them.
 const LISTED: i64 = 0;
 const COMPARED: i64 = 1;
 
@@ -1094,8 +1095,9 @@ impl Bridge {
                 if known.as_ref().map_or(!listed, |k| k.digest.is_some()) {
                     continue;
                 }
-                // It was lost in a crash. Chromium only takes visits from other devices.
-                value["device"] = json!(self.before());
+                // History checks whether a visit missing from the listing
+                // still exists before installing this local recovery.
+                value["device"] = json!(format!("{RESTORE}{}", self.before()));
             }
             let mut other = known.as_ref().and_then(|k| k.tab.clone());
             self.local_other(engine, profile, t, &name, &mut value, &mut other)?;
@@ -1202,7 +1204,10 @@ impl Bridge {
 
     fn visit_device<'a>(&'a self, engine: &Engine, contents: &'a Message) -> &'a str {
         let here = ["".into(), self.before(), cache_guid(engine)];
-        contents.text(2).filter(|d| !here.iter().any(|h| h == d)).unwrap_or(&self.device)
+        // Earlier History databases also contain the bare recovery name.
+        contents.text(2).filter(|d| {
+            !here.iter().any(|h| h == d) && d.strip_prefix(RESTORE) != Some(here[1].as_str())
+        }).unwrap_or(&self.device)
     }
 
     // Only this device can use History's original cutoff, and only for

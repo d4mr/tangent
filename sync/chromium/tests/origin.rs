@@ -255,7 +255,6 @@ fn the_history_marker_replays_only_the_unconfirmed_visit() {
 }
 
 #[test]
-#[ignore = "History recovery needs an explicit local origin"]
 fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
     let mut s = Store::new();
     let local = visit("here", 1, 7, PAGE);
@@ -286,7 +285,6 @@ fn a_restored_visit_and_a_stale_foreign_copy_are_not_new_edits() {
 }
 
 #[test]
-#[ignore = "History recovery needs an explicit local origin"]
 fn history_recovery_names_stay_on_this_device() {
     let mut s = Store::new();
     let old = types::id_from(&["here", "before"]);
