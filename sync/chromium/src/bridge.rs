@@ -1544,14 +1544,18 @@ impl Bridge {
                 }
             }
         }
-        // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
-        let unwanted = known.values().filter(|k| !wanted.contains(&k.name));
-        for known in unwanted.chain(&spare) {
-            let name = &known.name;
-            if records.contains_key(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
-                self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, known.tab.as_deref())?;
-                let time = records.get(name).map_or(0, |r| r.time);
-                updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
+        // Chromium removes a folder recursively. Wait for the requested destinations
+        // so surviving children can move out before the deletions in the same batch.
+        if !updates.needs_favorites && updates.needs_spaces.is_empty() {
+            // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
+            let unwanted = known.values().filter(|k| !wanted.contains(&k.name));
+            for known in unwanted.chain(&spare) {
+                let name = &known.name;
+                if records.contains_key(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
+                    self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, known.tab.as_deref())?;
+                    let time = records.get(name).map_or(0, |r| r.time);
+                    updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
+                }
             }
         }
         engine.applied(&arrived)?;
