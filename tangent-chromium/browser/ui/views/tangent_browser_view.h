@@ -411,6 +411,10 @@ class TangentBrowserView : public BrowserView,
     return sidebar_resize_anchor_x_;
   }
   void ClearGhostMode();
+  // Post-commit presentation focus gateway (called by PresentationBackend):
+  // gives focus to the presented page unless chrome owns the keyboard or the
+  // page is Secant-rendered.
+  void FocusPresentedPage();
 
   // The WebContents whose URL bar / nav state this window reflects: the
   // transplanted foreign-profile tab when a cross-profile space is shown, else
@@ -641,10 +645,6 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
-  // Post-commit presentation focus gateway (called by PresentationBackend):
-  // gives focus to the presented page unless chrome owns the keyboard or the
-  // page is Secant-rendered.
-  void FocusPresentedPage();
   // True when `contents` is a Secant-rendered native Tangent page whose
   // underlying WebContents host is hidden.
   static bool IsSecantOwnedPage(content::WebContents* contents);
