@@ -1517,7 +1517,7 @@ fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
     two.round_of(1, &there, t);
     two.sync(1);
     two.sync(0);
-    two.round_of(0, &here, t);
+    two.settle();
     for (b, of) in two.browsers.iter().zip([here, there]) {
         let p = &b.profiles[&of];
         assert_eq!(p.children(&folder).len(), 1);
