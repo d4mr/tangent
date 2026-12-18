@@ -114,14 +114,30 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   auto* space_host = AddBoundSpace(space);
   ASSERT_TRUE(space_host);
   const auto today_tab = AddTab(space_host, true);
+  const auto fav_youtube = AddTab(space_host, false);
+  const auto fav_other = AddTab(space_host, false);
   SelectSpace(space);
 
-  Browser* favorites_host =
-      TangentPresenterManager::GetInstance()->GetOrCreateFavoritesBrowser(
-          browser()->GetProfile());
-  ASSERT_TRUE(favorites_host);
-  const auto fav_youtube = AddTab(favorites_host, false);
-  const auto fav_other = AddTab(favorites_host, false);
+  auto* bridge =
+      TangentSavedTabBridge::GetOrCreateForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge);
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space);
+  const auto promote_favorite = [&](const std::string& tab_id,
+                                    const char* url,
+                                    const std::u16string& title) {
+    const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+    const std::optional<base::Uuid> saved_id = bridge->AddRow(
+        space_uuid, "Test space", GURL(url), title, std::nullopt, tab_uuid);
+    ASSERT_TRUE(saved_id);
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space, saved_id->AsLowercaseString()),
+                          tab_id, /*favorite=*/true, favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+  };
+  ASSERT_NO_FATAL_FAILURE(
+      promote_favorite(fav_youtube, "https://youtube.example/", u"YouTube"));
+  ASSERT_NO_FATAL_FAILURE(
+      promote_favorite(fav_other, "https://other.example/", u"Other"));
 
   const auto install_counter = [](content::WebContents* page) {
     ASSERT_TRUE(page);
