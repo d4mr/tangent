@@ -1010,7 +1010,10 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
     auto* focus = GetFocusManager();
     auto* target = focus ? focus->GetFocusedView() : nullptr;
     if (!target || target == page_pane_.get()) {
-      RestorePageFocusOnActivationMac(widget, EffectivePageWebContents());
+      content::WebContents* page = EffectivePageWebContents();
+      if (page && !IsSecantOwnedPage(page)) {
+        RestorePageFocusOnActivationMac(widget, page);
+      }
     }
   }
 }

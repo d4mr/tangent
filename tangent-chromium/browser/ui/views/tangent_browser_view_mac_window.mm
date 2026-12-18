@@ -329,7 +329,7 @@ void RestorePageFocusOnActivationMac(views::Widget* widget,
   if (!responder || responder == window || responder == window.contentView) {
     // Only the window itself has the keyboard. There is no Views control
     // or native editor to restore, so return it to the attached page.
-    TangentContentEngine::FocusPresentedSurface(page);
+    FocusPresentedPageMac(widget, page);
     return;
   }
   // AppKit can retain the renderer as first responder across deactivation
@@ -337,6 +337,24 @@ void RestorePageFocusOnActivationMac(views::Widget* widget,
   // for an existing first responder. Restore Blink without moving DOM focus.
   if (!TangentContentEngine::IsCarrier(page) &&
       responder == page->GetContentNativeView().GetNativeNSView()) {
+    if (auto* renderer = page->GetRenderWidgetHostView()) {
+      renderer->GetRenderWidgetHost()->Focus();
+    }
+  }
+}
+
+void FocusPresentedPageMac(views::Widget* widget, content::WebContents* page) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  if (!window || window.attachedSheet || !page || page->IsBeingDestroyed()) {
+    return;
+  }
+  TangentContentEngine::FocusPresentedSurface(page);
+  // AppKit makes [window makeFirstResponder:] a no-op when the renderer view
+  // is already first responder, even if Blink lost page focus. Restore Blink
+  // directly without moving DOM focus.
+  if (!TangentContentEngine::IsCarrier(page) &&
+      window.firstResponder ==
+          page->GetContentNativeView().GetNativeNSView()) {
     if (auto* renderer = page->GetRenderWidgetHostView()) {
       renderer->GetRenderWidgetHost()->Focus();
     }

@@ -38,13 +38,8 @@ using browser_view_internal::TabTargetForContents;
 using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::VisibleSecurityLevel;
 
-namespace {
-
-// True when `contents` is displaying a Secant-rendered native Tangent page
-// (`about:blank#tangent-settings`, `about:blank#tangent-surfaces`, or legacy
-// bare `chrome://settings`). Subpaths (e.g. `chrome://settings/privacy`) and
-// `?chromium=1` still render Chromium's stock WebUI.
-bool IsTangentSettingsContents(content::WebContents* contents) {
+// static
+bool TangentBrowserView::IsSecantOwnedPage(content::WebContents* contents) {
   if (!contents) {
     return false;
   }
@@ -61,8 +56,6 @@ bool IsTangentSettingsContents(content::WebContents* contents) {
          (url.path().empty() || url.path() == "/") &&
          !url.has_query() && !url.has_ref();
 }
-
-}  // namespace
 
 void TangentBrowserView::SetGpuiPageLayout(const GpuiPageLayout& layout) {
   if (tangent_layout_) {
@@ -366,6 +359,22 @@ void TangentBrowserView::OnPresentationRefreshed(
     UpdateSpaceEmptyState();
     RebindExtensionActionsToDisplayedProfile();
     tabs_projection_->SyncTabs();
+  } else if (outcome == workspace::RefreshOutcome::kRefreshed &&
+             !headless_home_browser_ && !gpui_wants_keys_) {
+    // A refresh that replaced the displayed tab (e.g. closing the active tab
+    // revealed its neighbor) can leave AppKit's first responder orphaned on
+    // the window. Reconnect only when no other responder or Views control owns
+    // the keyboard, so a refresh never steals focus.
+    views::Widget* widget = GetWidget();
+    auto* focus = GetFocusManager();
+    auto* target = focus ? focus->GetFocusedView() : nullptr;
+    if (widget && widget->IsActive() &&
+        (!target || target == page_pane_.get())) {
+      content::WebContents* page = EffectivePageWebContents();
+      if (page && !IsSecantOwnedPage(page)) {
+        RestorePageFocusOnActivationMac(widget, page);
+      }
+    }
   }
   tabs_projection_->SyncPeeks();
 }
@@ -579,7 +588,7 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
         toolbox->bounds() != host->bounds()) {
       add(devtools->BoundToolboxContents(pane));
     }
-    if (!IsTangentSettingsContents(transplant->pane_contents(pane))) {
+    if (!IsSecantOwnedPage(transplant->pane_contents(pane))) {
       add(transplant->pane_contents(pane));
     }
     if (devtools) {
@@ -587,7 +596,7 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
     }
   }
   if (targets.empty() &&
-      !IsTangentSettingsContents(EffectiveActiveWebContents())) {
+      !IsSecantOwnedPage(EffectiveActiveWebContents())) {
     add(EffectiveActiveWebContents());
   }
   return targets;
@@ -758,7 +767,25 @@ void TangentBrowserView::FocusDisplayedPage() {
   if (extensions_ && extensions_->FocusPopup()) {
     return;
   }
-  TangentContentEngine::FocusPresentedSurface(EffectiveActiveWebContents());
+  content::WebContents* page = EffectivePageWebContents();
+  if (!page || page->IsBeingDestroyed() || IsSecantOwnedPage(page)) {
+    return;
+  }
+  if (views::Widget* widget = GetWidget()) {
+    FocusPresentedPageMac(widget, page);
+  } else {
+    TangentContentEngine::FocusPresentedSurface(page);
+  }
+}
+
+void TangentBrowserView::FocusPresentedPage() {
+  if (headless_home_browser_ || gpui_wants_keys_) {
+    return;
+  }
+  if (chrome_pane_ && chrome_pane_->HasFocus()) {
+    return;
+  }
+  FocusDisplayedPage();
 }
 
 void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
@@ -1010,8 +1037,8 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   if (transplant_controller_) {
     for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
       if (views::View* host = transplant_controller_->pane_host_view(pane)) {
-        const bool secant_owned = IsTangentSettingsContents(
-            transplant_controller_->pane_contents(pane));
+        const bool secant_owned =
+            IsSecantOwnedPage(transplant_controller_->pane_contents(pane));
         const bool want_visible =
             !draft_open && !cross_space_pending && !secant_owned;
         if (want_visible && !host->GetVisible()) {

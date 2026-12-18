@@ -1392,12 +1392,8 @@ public:
   }
 
   void Focus(const ViewportId &viewport_id) override {
-    TangentBrowserView *view = ResolveViewportView(viewport_id.value());
-    TransplantController *transplant =
-        view ? view->transplant_controller() : nullptr;
-    if (transplant && transplant->transplanted_contents()) {
-      TangentContentEngine::FocusPresentedSurface(
-          transplant->transplanted_contents());
+    if (TangentBrowserView *view = ResolveViewportView(viewport_id.value())) {
+      view->FocusPresentedPage();
     }
   }
 

@@ -431,6 +431,11 @@ void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
 void RestorePageFocusOnActivationMac(views::Widget* widget,
                                      content::WebContents* page);
 
+// Give keyboard focus (AppKit first responder and Blink page focus) to the
+// presented page after a user-initiated presentation switch or claim release,
+// without stealing focus from an attached sheet or moving DOM focus.
+void FocusPresentedPageMac(views::Widget* widget, content::WebContents* page);
+
 // System light/dark appearance changed (space themes still own the chrome
 // palette; this keeps gpui's WindowAppearance truthful for anything that
 // consults it).

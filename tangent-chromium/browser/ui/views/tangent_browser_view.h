@@ -641,6 +641,13 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
+  // Post-commit presentation focus gateway (called by PresentationBackend):
+  // gives focus to the presented page unless chrome owns the keyboard or the
+  // page is Secant-rendered.
+  void FocusPresentedPage();
+  // True when `contents` is a Secant-rendered native Tangent page whose
+  // underlying WebContents host is hidden.
+  static bool IsSecantOwnedPage(content::WebContents* contents);
   // Transfer capture to AppKit with Secant's pointer paused. Resume before
   // cancelling the original press and restoring focus on dismissal.
   void PrepareForNativeContextMenu();

@@ -32,6 +32,7 @@ tests=(
     TangentWorkspacePresentationTest.PipMuteTracksOnlyThePresentedPlayer
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio
     TangentWorkspacePresentationTest.ReturningToWindowKeepsSpaceOnTheDisplayedPage
+    TangentWorkspacePresentationTest.SwitchingFavoritesKeepsSpaceOnTheDisplayedPage
     TangentWorkspacePresentationTest.AWindowThatLostItsTabClearsItsUrlBar
     TangentRestoreBrowserTest.RestoresFourPanesWithoutDividingAnotherSplit
     TangentRestoreBrowserTest.SavedSplitsRestoreEveryPaneInOrder

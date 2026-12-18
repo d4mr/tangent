@@ -4373,6 +4373,42 @@ TEST_F(WorkspaceCoordinatorTest, RefreshReattachesCommittedHostWithoutFocus) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, SelectTabAndClaimTransferFocusWinningViewport) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(7)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(7)] = Tab(1);
+  presentation.favorites_tabs[Profile(1)] = {Tab(91), Tab(92)};
+
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(7));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+
+  presentation.focused.clear();
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(1), TabTarget{Profile(1), Tab(91)},
+      base::BindOnce([](std::optional<TabSelectionOutcome> *out,
+                        TabSelectionOutcome o) { *out = o; },
+                     &outcome));
+  ASSERT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(presentation.focused, std::vector{Viewport(1)});
+
+  // Switching to another favorite and back focuses the selecting viewport each
+  // time without touching the other viewport.
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(92)});
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(91)});
+  EXPECT_EQ(presentation.focused,
+            (std::vector{Viewport(1), Viewport(1), Viewport(1)}));
+
+  // Claim transfer focuses only the winning viewport, never the loser.
+  presentation.focused.clear();
+  coordinator.SelectTab(Viewport(2), TabTarget{Profile(1), Tab(91)});
+  EXPECT_EQ(presentation.focused, std::vector{Viewport(2)});
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, RefreshSkipsWhilePendingAndFailsClosed) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
