@@ -119,8 +119,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectSpace(space);
 
   auto* bridge =
-      TangentSavedTabBridge::GetOrCreateForProfile(browser()->GetProfile());
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
   ASSERT_TRUE(bridge);
+  ASSERT_TRUE(bridge->ready());
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space);
   const auto promote_favorite = [&](const std::string& tab_id,
                                     const char* url,
