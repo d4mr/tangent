@@ -30,8 +30,14 @@ fn named(version: &str, number: Option<&str>) -> String {
 mod tests {
     #[test]
     fn two_builds_of_one_version_are_different_builds() {
-        assert_ne!(super::named("0.2.0", Some("1706")), super::named("0.2.0", Some("1707")));
-        assert_ne!(super::named("0.2.0", Some("1706")), super::named("0.3.0", Some("1706")));
+        assert_ne!(
+            super::named("0.2.0", Some("202612181358")),
+            super::named("0.2.0", Some("202612181359"))
+        );
+        assert_ne!(
+            super::named("0.2.0", Some("202612181358")),
+            super::named("0.3.0", Some("202612181358"))
+        );
         // A build that nobody packaged is named as before.
         assert_eq!(super::named("0.2.0", None), "0.2.0");
     }

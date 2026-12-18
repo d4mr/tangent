@@ -18,25 +18,29 @@ facts, and neither is derived from the other:
     on `main` it names the next Stable release. Raise it in the first commit
     after a Stable release. Every Nightly until then shows the same version.
   * The BUILD is what the updater compares. It is `CFBundleVersion`, DERIVED
-    here and never authored: the number of commits in the history of the
-    commit that is packaged. A later commit has a higher build, so a Nightly
+    here and never authored: the minute the packaged commit was made, in UTC,
+    as YYYYMMDDHHMM. A commit made later has a higher build, so a Nightly
     needs no change to any file, and a Stable and a Nightly made from one
-    commit carry the same build.
+    commit carry the same build. It is the commit's date and not the time of
+    packaging, so packaging an old commit again never makes it look newer.
   * Both are ENFORCED per channel, not assumed (`--check`). The release gateway
     supplies the last version and the highest build that the channel record
     names. Stable must raise the version. Nightly may keep it. Both must raise
     the build. Local release tags are an additional consistency receipt, never
     assumed complete.
 
-A history that was shortened (a shallow clone) or rewritten counts fewer
-commits. The first is refused here. The second fails `--check`, because the
-build no longer exceeds the channel's highest.
+Git doesn't promise that a later commit carries a later date: the clock of
+the machine that made it decides. A commit dated too early fails `--check`,
+because its build doesn't exceed the channel's highest. A commit dated ahead
+of the packaging machine's clock is refused here. Once issued, its build
+would stay the channel's highest until the calendar caught up, and every
+commit made in between would be refused.
 
 Usage:
   tangent-version.py                  # 0.1.0
-  tangent-version.py --bundle-version # 1706 (the CFBundleVersion integer)
+  tangent-version.py --bundle-version # 202612181358 (the CFBundleVersion integer)
   tangent-version.py --gn-args        # tangent_version="0.1.0" ...
-  tangent-version.py --check --channel stable --shipped 0.1.0 --shipped-build 1706
+  tangent-version.py --check --channel stable --shipped 0.1.0 --shipped-build 202612181358
                                       # exit 1 unless this may follow that
   tangent-version.py --self-test      # verify the derivation's own properties
 """
@@ -44,10 +48,13 @@ Usage:
 import argparse
 import contextlib
 import io
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 VERSION_FILE = "TANGENT_VERSION"
@@ -59,6 +66,14 @@ VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 # Each has its own record of what it issued, so each has its own rule.
 CHANNELS = ("nightly", "stable")
+
+# The build: the commit's minute in UTC. One zone for every machine, or a
+# commit made further east would outrank a later one made further west.
+BUILD_FORMAT = "%Y%m%d%H%M"
+
+# How far, in seconds, a commit may be dated ahead of this machine's clock.
+# Two machines never agree to the second.
+CLOCK_TOLERANCE = 600
 
 
 def repo_root() -> Path:
@@ -83,28 +98,30 @@ def parse(text: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())
 
 
-def bundle_version(root: Path) -> int:
-    """The CFBundleVersion integer: how many commits lead to the one checked
-    out. It rises with every commit, which is the property the updater
-    depends on. Uncommitted changes don't count, and the release gateway
-    refuses them."""
-    def git(*arguments: str) -> str:
-        try:
-            return subprocess.run(
-                ["git", "-C", str(root), *arguments],
-                capture_output=True, text=True, check=True,
-            ).stdout.strip()
-        except (subprocess.CalledProcessError, FileNotFoundError) as error:
-            raise RuntimeError(
-                f"cannot count the commits in {root}; the build number is unknown"
-            ) from error
-
-    if git("rev-parse", "--is-shallow-repository") != "false":
+def bundle_version(root: Path, now: float | None = None) -> int:
+    """The CFBundleVersion integer: the minute the checked-out commit was
+    made, in UTC. It is the committer date, which a rebase or an amended
+    commit renews, and not the author date, which they keep. Uncommitted
+    changes don't count, and the release gateway refuses them."""
+    try:
+        made = int(subprocess.run(
+            ["git", "-C", str(root), "log", "-1", "--format=%ct"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip())
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as error:
         raise RuntimeError(
-            f"{root} is a shallow clone. It counts fewer commits than the "
-            "full history, so its build number would be too low."
+            f"cannot read the date of the commit in {root}; the build number "
+            "is unknown"
+        ) from error
+
+    if made > (time.time() if now is None else now) + CLOCK_TOLERANCE:
+        raise RuntimeError(
+            f"the commit in {root} is dated ahead of this machine's clock "
+            f"({datetime.fromtimestamp(made, timezone.utc):%Y-%m-%d %H:%M} "
+            "UTC). Its build would stay the channel's highest until then, "
+            "and every commit made before then would be refused."
         )
-    return int(git("rev-list", "--count", "HEAD"))
+    return int(datetime.fromtimestamp(made, timezone.utc).strftime(BUILD_FORMAT))
 
 
 def released_versions(root: Path) -> list[tuple[int, int, int]]:
@@ -199,8 +216,8 @@ def check(
             f"channel's highest build {shipped_build}.\n"
             "       Releasing it would hand the updater a build that does "
             "not increase, and every installed copy would refuse the "
-            "update — silently. A commit after the one last released has a "
-            "higher build."
+            "update — silently. A commit made in a later minute than the "
+            "one last released has a higher build."
         )
     print(f"OK: {channel} {text(triple)} (CFBundleVersion {build}; ahead of "
           f"{text(shipped)}, build {shipped_build})")
@@ -209,13 +226,24 @@ def check(
 
 def self_test() -> int:
     """Prove the derivation and the fail-closed gateway of each channel."""
-    def commit(root: Path, message: str) -> None:
+    def commit(root: Path, message: str, made: str) -> None:
         subprocess.run(
             ["git", "-C", str(root), "-c", "user.name=Tangent Self-Test",
              "-c", "user.email=self-test@invalid", "-c", "commit.gpgsign=false",
              "commit", "-q", "--allow-empty", "-m", message],
             check=True,
+            # The author date is far from every committer date used here, so
+            # a build read from it can't pass.
+            env={**os.environ, "GIT_COMMITTER_DATE": made,
+                 "GIT_AUTHOR_DATE": "2001-02-03T04:05:06+00:00"},
         )
+
+    def refused(root: Path, now: float | None = None) -> bool:
+        try:
+            bundle_version(root, now)
+        except RuntimeError:
+            return True
+        return False
 
     with tempfile.TemporaryDirectory(prefix="tangent-version-self-test.") as raw:
         root = Path(raw) / "source"
@@ -224,41 +252,56 @@ def self_test() -> int:
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         subprocess.run(["git", "-C", str(root), "add", VERSION_FILE], check=True)
 
-        # Every commit raises the build by one, and nothing else does.
-        for expected in (1, 2, 3):
-            commit(root, f"commit {expected}")
+        # The build is the commit's minute in UTC, whatever zone the commit
+        # was made in and whatever zone this machine is in.
+        for made, expected in (
+            ("2026-01-01T05:31:00+05:30", 202601010001),
+            ("2025-12-31T16:02:30-08:00", 202601010002),
+            ("2026-01-01T00:03:59+00:00", 202601010003),
+        ):
+            commit(root, f"commit made {made}", made)
             if bundle_version(root) != expected:
-                print(f"FAIL: commit {expected} is build {bundle_version(root)}",
-                      file=sys.stderr)
+                print(f"FAIL: the commit made {made} is build "
+                      f"{bundle_version(root)}, not {expected}", file=sys.stderr)
                 return 1
+        head = 202601010003
         (root / "uncommitted").write_text("x", encoding="utf-8")
-        if bundle_version(root) != 3:
+        if bundle_version(root) != head:
             print("FAIL: an uncommitted file changed the build", file=sys.stderr)
+            return 1
+
+        # A commit may be a little ahead of this machine's clock, not more.
+        made = datetime(2026, 1, 1, 0, 3, 59, tzinfo=timezone.utc).timestamp()
+        if refused(root, made - CLOCK_TOLERANCE) or not refused(
+                root, made - CLOCK_TOLERANCE - 1):
+            print("FAIL: the limit for a commit dated ahead of the clock is "
+                  f"not {CLOCK_TOLERANCE} seconds", file=sys.stderr)
             return 1
 
         # (name, channel, shipped version, shipped build, expected exit)
         cases = [
-            ("no channel fails closed", None, (0, 1, 0), 2, 1),
-            ("missing release history fails closed", "stable", None, 2, 1),
+            ("no channel fails closed", None, (0, 1, 0), head - 1, 1),
+            ("missing release history fails closed", "stable", None, head - 1, 1),
             ("missing highest build fails closed", "stable", (0, 1, 0), None, 1),
-            ("Stable ahead in version and build passes", "stable", (0, 1, 0), 2, 0),
-            ("Stable with an unchanged version fails", "stable", (0, 2, 0), 2, 1),
-            ("Stable with an unchanged build fails", "stable", (0, 1, 0), 3, 1),
-            ("Nightly with an unchanged version passes", "nightly", (0, 2, 0), 2, 0),
-            ("Nightly with an unchanged build fails", "nightly", (0, 2, 0), 3, 1),
-            ("Nightly with a build behind fails", "nightly", (0, 2, 0), 4, 1),
-            ("Nightly behind its last version fails", "nightly", (0, 3, 0), 2, 1),
+            ("Stable ahead in version and build passes", "stable", (0, 1, 0), head - 1, 0),
+            ("Stable with an unchanged version fails", "stable", (0, 2, 0), head - 1, 1),
+            ("Stable with an unchanged build fails", "stable", (0, 1, 0), head, 1),
+            ("Nightly with an unchanged version passes", "nightly", (0, 2, 0), head - 1, 0),
+            ("Nightly with an unchanged build fails", "nightly", (0, 2, 0), head, 1),
+            ("Nightly with a build behind fails", "nightly", (0, 2, 0), head + 1, 1),
+            ("Nightly behind its last version fails", "nightly", (0, 3, 0), head - 1, 1),
+            ("a first release passes", "nightly", (0, 0, 0), 0, 0),
         ]
-        # Tags name Stable releases. v0.1.0 goes on the first commit.
+        # Tags name Stable releases.
         tag_cases = [
-            ("matching tag and shipped receipt pass", "stable", (0, 1, 0), 2, 0),
-            ("tag and shipped receipt disagreement fails", "stable", (0, 1, 1), 2, 1),
-            ("tags alone never prove complete history", "stable", None, 2, 1),
-            ("Nightly ahead of the released version passes", "nightly", (0, 2, 0), 2, 0),
+            ("matching tag and shipped receipt pass", "stable", (0, 1, 0), head - 1, 0),
+            ("tag and shipped receipt disagreement fails", "stable", (0, 1, 1), head - 1, 1),
+            ("tags alone never prove complete history", "stable", None, head - 1, 1),
+            ("Nightly ahead of the released version passes", "nightly", (0, 2, 0), head - 1, 0),
         ]
         # After v0.2.0 the version file is one release behind.
         late_cases = [
-            ("Nightly that still names a released version fails", "nightly", (0, 2, 0), 2, 1),
+            ("Nightly that still names a released version fails", "nightly", (0, 2, 0), head - 1, 1),
         ]
         for group, tag in ((cases, None), (tag_cases, "v0.1.0"), (late_cases, "v0.2.0")):
             if tag:
@@ -275,27 +318,37 @@ def self_test() -> int:
                     )
                     return 1
 
-        # A shortened history would give a build that is too low.
+        # The build needs the packaged commit only, not the history behind it.
         shallow = Path(raw) / "shallow"
         subprocess.run(
             ["git", "clone", "-q", "--depth", "1", root.as_uri(), str(shallow)],
             check=True,
         )
-        try:
-            print(f"FAIL: a shallow clone is build {bundle_version(shallow)}",
+        if bundle_version(shallow) != head:
+            print(f"FAIL: a shallow clone is build {bundle_version(shallow)}, "
+                  f"not {head}", file=sys.stderr)
+            return 1
+
+        # Two commits of one minute are one build, so only one can be released.
+        commit(root, "same minute", "2026-01-01T00:03:01+00:00")
+        if bundle_version(root) != head:
+            print("FAIL: a second commit of one minute is another build",
                   file=sys.stderr)
             return 1
-        except RuntimeError:
-            pass
+
+        # A commit from a machine whose clock ran ahead never gets a build.
+        commit(root, "from the future", "2099-01-01T00:00:00+00:00")
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            actual = check(shallow, "nightly", (0, 2, 0), 0)
-        if actual != 1 or "shallow" not in output.getvalue():
-            print("FAIL: the gateway accepted a shallow clone", file=sys.stderr)
+            actual = check(root, "nightly", (0, 2, 0), 0)
+        if actual != 1 or "ahead of this machine's clock" not in output.getvalue():
+            print("FAIL: the gateway accepted a commit dated in 2099",
+                  file=sys.stderr)
             return 1
 
     print(
-        "OK: each commit raises the build by one, a shallow clone is refused; "
+        "OK: the build is the commit's minute in UTC, a commit dated ahead of "
+        "the clock is refused; "
         f"{len(cases) + len(tag_cases) + len(late_cases)} channel gateway fixtures fire"
     )
     return 0

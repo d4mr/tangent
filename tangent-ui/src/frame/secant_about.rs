@@ -667,10 +667,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_report_names_the_build_that_tells_two_nightlies_apart() {
-        let (plain, packaged) = (model(false), AboutModel { build: Some("1706"), ..model(false) });
+        let (plain, packaged) = (model(false), AboutModel { build: Some("202612181358"), ..model(false) });
         for (without, with) in [(plain.summary(), packaged.summary()), (plain.diagnostics(), packaged.diagnostics())] {
             assert!(without.starts_with("Tangent 0.1.0") && !without.contains("build"), "{without}");
-            assert!(with.starts_with("Tangent 0.1.0 build 1706"), "{with}");
+            assert!(with.starts_with("Tangent 0.1.0 build 202612181358"), "{with}");
         }
     }
 
