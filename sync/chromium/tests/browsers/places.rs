@@ -1477,14 +1477,17 @@ fn a_revived_link_can_be_deleted_individually() {
 }
 
 /// A peer deletes a folder before hearing about its last child. This Mac needs
-/// Favorites before it can lift the child out. The peer then undoes the deletion.
-#[test]
-fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
+/// a destination for the child, and the peer can undo before it is ready.
+fn waiting_for_folder(space: bool, restore: bool) {
     let mut two = Two::new();
     let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Personal"));
-    let (folder, link) = (new_id(), new_id());
+    let [folder, link, other, later] = [(); 4].map(|_| new_id());
     let t = Type::Bookmarks;
-    two.act(0, |b| b.profiles.get_mut(&here).unwrap().add(&folder, BAR, 0, None, "Books"));
+    two.act(0, |b| {
+        let p = b.profiles.get_mut(&here).unwrap();
+        p.add(&folder, BAR, 0, None, "Books");
+        p.add(&other, BAR, 1, None, "Unrelated");
+    });
     two.settle();
     two.act(0, |b| {
         let p = b.profiles.get_mut(&here).unwrap();
@@ -1492,10 +1495,14 @@ fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
         p.name_tabs();
     });
     two.round_of(0, &here, t);
+    if space {
+        two.act(1, |b| b.new_space(&later, "Later", &there, 1));
+        two.round(1, Type::Spaces);
+    }
     two.act(1, |b| {
         let p = b.profiles.get_mut(&there).unwrap();
-        let favorites = p.ensure("tangent.favorites", "1");
-        p.change(&folder, |mut m| { m.set(14, favorites.as_str()); m });
+        let destination = if space { p.ensure("tangent.space_uuid", &later) } else { p.ensure("tangent.favorites", "1") };
+        p.change(&folder, |mut m| { m.set(14, destination.as_str()); m });
     });
     two.round_of(1, &there, t);
     two.sync(1);
@@ -1505,14 +1512,37 @@ fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
     two.sync(0);
     let engine = two.browsers[0].engine.as_ref().unwrap();
     let gone = engine.get(&Key::new("item", "", &folder)).unwrap().unwrap();
-    assert!(gone.deleted && gone.parent.as_deref() == Some("favorites"));
-    assert!(two.browsers[0].profiles[&here].own("tangent.favorites", None).is_none());
+    assert!(gone.deleted);
+    assert_eq!(gone.parent.as_deref(), Some(if space { format!("space:{later}") } else { "favorites".into() }.as_str()));
+    if space {
+        assert!(two.browsers[0].bridge.shared(engine, "space", &later).unwrap().is_none());
+    }
     two.round_of(0, &here, t);
-    assert!(two.browsers[0].profiles[&here].own("tangent.favorites", None).is_some());
+    let p = &two.browsers[0].profiles[&here];
+    assert!(p.mark(&link).is_some(), "recursive removal while waiting for the destination");
+    if !restore {
+        // The unrelated deletion arrives while the destination is still missing.
+        two.act(1, |b| b.profiles.get_mut(&there).unwrap().remove(&other));
+        two.round_of(1, &there, t);
+        two.sync(1);
+        two.sync(0);
+        two.round_of(0, &here, t);
+        assert!(two.browsers[0].profiles[&here].mark(&other).is_none());
+        if space {
+            assert!(two.browsers[0].profiles[&here].mark(&link).is_some());
+            two.round(0, Type::Spaces);
+        }
+        two.settle();
+        let p = &two.browsers[0].profiles[&here];
+        assert!(p.mark(&folder).is_none());
+        assert!(p.mark(&other).is_none());
+        assert!(p.mark(&link).is_some());
+        return;
+    }
     two.act(1, |b| {
         let p = b.profiles.get_mut(&there).unwrap();
-        let favorites = p.ensure("tangent.favorites", "1");
-        p.add(&folder, &favorites, 0, None, "Books");
+        let destination = if space { p.ensure("tangent.space_uuid", &later) } else { p.ensure("tangent.favorites", "1") };
+        p.add(&folder, &destination, 0, None, "Books");
     });
     two.round_of(1, &there, t);
     two.sync(1);
@@ -1523,4 +1553,14 @@ fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
         assert_eq!(p.children(&folder).len(), 1);
         assert_eq!(field(p.children(&folder)[0], 10), link);
     }
+}
+
+#[test]
+fn a_restored_folder_keeps_the_link_waiting_for_favorites() { waiting_for_folder(false, true); }
+#[test]
+fn a_restored_folder_keeps_the_link_waiting_for_an_unnamed_space() { waiting_for_folder(true, true); }
+#[test]
+fn another_deletion_arrives_while_the_link_waits() {
+    waiting_for_folder(false, false);
+    waiting_for_folder(true, false);
 }
