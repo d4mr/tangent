@@ -2854,6 +2854,97 @@ fn choosing_an_engine_as_its_deletion_arrives_does_not_wait_forever() {
     assert_eq!(s.engine.get(&s.key).unwrap(), s.other.get(&s.key).unwrap());
 }
 
+/// An engine arrives, is chosen nowhere, and another Mac deletes it. Chromium keeps an engine
+/// that is the default, so the browser still has it when the person chooses it.
+fn engine_deleted_elsewhere(s: &mut Store) {
+    s.arrive(START + 1, Some(wiki()));
+    s.give();
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.join(START + 2);
+    s.turn_to(Type::SearchEngines, ENGINE);
+    s.arrive(START + 3, None);
+}
+
+/// Seed 1500015903. Without a choice in the account the setting still gets a record.
+/// Otherwise the next start would join it again as if it had just been chosen.
+#[test]
+fn a_choice_of_a_deleted_engine_gives_way_to_an_older_account_choice() {
+    let mut s = Store::new(Type::SearchEngines);
+    engine_deleted_elsewhere(&mut s);
+    let deletion = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    assert!(deletion.entities.len() == 1 && deletion.entities[0].deleted);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 9, Some(&json!(ENGINE)));
+    s.commit(START + 9);
+    s.give();
+    assert_eq!(default_search(&s), (Value::Null, Some(ENGINE.into())));
+    s.restart();
+    s.give();
+    assert_eq!(default_search(&s), (Value::Null, Some(ENGINE.into())));
+    // Another Mac chose before this one did. Its choice arrives afterwards.
+    s.arrive(START + 6, Some(json!(BUILT_IN)));
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
+    assert_eq!(s.engine.get(&s.key).unwrap(), s.other.get(&s.key).unwrap());
+}
+
+/// Seed 1500009073. The choice is sent only after a restart, which forgets that the
+/// engine was removed here. The account still says so.
+#[test]
+fn a_choice_sent_after_a_restart_still_finds_its_engine_deleted() {
+    let mut s = Store::new(Type::SearchEngines);
+    s.arrive(START + 1, Some(wiki()));
+    s.give();
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.join(START + 2);
+    s.arrive(START + 3, Some(json!(BUILT_IN)));
+    s.give();
+    s.edit(START + 9, Some(&json!(ENGINE)));
+    s.turn_to(Type::SearchEngines, ENGINE);
+    s.arrive(START + 4, None);
+    let deletion = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    assert!(deletion.entities.len() == 1 && deletion.entities[0].deleted);
+    s.part().number = deletion.number;
+    s.restart();
+    s.give();
+    let rows: i64 = s.engine.db().query_row("SELECT count(*) FROM app_shown WHERE profile = ? AND part = ?", [PROFILE, s.t.part()], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0, "the restart forgot the removed engine");
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.commit(START + 9);
+    s.give();
+    assert_eq!(default_search(&s), (json!(BUILT_IN), Some(BUILT_IN.into())));
+    assert_eq!(s.engine.get(&s.key).unwrap(), s.other.get(&s.key).unwrap());
+}
+
+/// Seed 1500024037. Without a choice in the account it waits for the engine, like a choice
+/// of a new one.
+#[test]
+fn a_choice_of_a_deleted_engine_is_sent_once_this_browser_offers_the_engine_again() {
+    let mut s = Store::new(Type::SearchEngines);
+    engine_deleted_elsewhere(&mut s);
+    let deletion = s.bridge.updates(&mut s.engine, PROFILE, s.t).unwrap();
+    assert!(deletion.entities.len() == 1 && deletion.entities[0].deleted);
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.edit(START + 5, Some(&json!(ENGINE)));
+    s.commit(START + 5);
+    s.give();
+    assert_eq!(peer_default(&mut s, START + 6), None);
+    // Chromium still has the engine, and the person edits it.
+    s.turn_to(Type::SearchEngines, ENGINE);
+    let mut edited = wiki();
+    edited["title"] = json!("Wiki again");
+    s.edit(START + 7, Some(&edited));
+    s.commit(START + 7);
+    s.give();
+    s.turn_to(Type::Preferences, DEFAULT);
+    s.give();
+    s.net.0.borrow_mut().now = START + 8;
+    memory::sync(&mut s.engine, &s.net, &|| START + 8).unwrap();
+    memory::sync(&mut s.other, &s.net, &|| START + 8).unwrap();
+    assert_eq!(s.other.get(&s.key).unwrap().and_then(|c| c.value), Some(json!(ENGINE)));
+    assert_eq!(default_search(&s), (json!(ENGINE), Some(ENGINE.into())));
+}
+
 /// Seed 3610000918. A Mac joins while its UUID is deleted, then another Mac restores that UUID.
 #[test]
 #[ignore = "Losing the sync database also loses the account names of renamed bookmarks"]

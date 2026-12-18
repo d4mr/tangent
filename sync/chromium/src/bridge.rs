@@ -874,11 +874,17 @@ impl Bridge {
             if let Some(at) = at && current.as_ref().is_none_or(|c| c.time <= at) {
                 let mut named = json!({"": local});
                 if self.name_other(engine, profile, t, DEFAULT_SEARCH, &mut named)?.is_some() {
-                    // The person can select an engine as its deletion arrives. Chromium
-                    // postpones removal until the valid account choice is given again.
+                    // The person can select an engine as its deletion arrives. Chromium postpones
+                    // removal until the valid account choice is given again. After a restart only
+                    // the account still says that the engine was deleted.
                     let search = Type::SearchEngines;
                     let target = self.known(engine, profile, search.part(), &search.hash(local))?;
-                    if !target.is_some_and(|k| k.digest.as_deref() == Some(GONE)) {
+                    let name = target.as_ref().map_or(local.as_str(), |k| k.name.as_str());
+                    let deleted = target.as_ref().is_some_and(|k| k.digest.as_deref() == Some(GONE))
+                        || engine.get(&search.key(shared, name))?.is_some_and(|c| c.deleted);
+                    // A choice of a deleted engine stands in for no other choice. Without one in the
+                    // account it waits for the engine to come back, like one whose engine is new.
+                    if !deleted || current.is_none() {
                         return Ok(());
                     }
                 } else if let Some(old) = current.filter(|c| c.time == at) {
