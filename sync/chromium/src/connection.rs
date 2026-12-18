@@ -121,7 +121,7 @@ impl Worker {
         let encode = |entities: Vec<Entity>| entities.into_iter().map(|e| e.write(kind).write()).collect();
         if let Request::Start(stored) = request {
             let device = engine.session().device.id.text();
-            let mut bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?;
+            let mut bridge = Bridge::open(engine, &device, &crate::build())?;
             let resume = bridge.start(engine, profile, kind, stored)?;
             let first = if resume { vec![] } else { encode(bridge.first(kind)) };
             self.bridge = Some(bridge);
@@ -315,7 +315,7 @@ unsafe extern "C" fn forget(port: &Port, profile: Bytes) {
     let Ok(profile) = String::from_utf8(unsafe { profile.copy() }) else { return };
     port.with(When::AtOnce, move |engine| {
         let device = engine.session().device.id.text();
-        let done = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim()).and_then(|bridge| bridge.forget_deleted(engine, &profile));
+        let done = Bridge::open(engine, &device, &crate::build()).and_then(|bridge| bridge.forget_deleted(engine, &profile));
         done.ok(); // a broken database fails every connection, too
     });
 }

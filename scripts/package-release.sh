@@ -25,6 +25,7 @@ Usage:
     --arch arm64|x86_64 \
     --channel stable|beta|dev \
     --shipped-version MAJOR.MINOR.PATCH \
+    --shipped-build N \
     --artifact-base-url https://updates.example/releases \
     [--source-root /path/to/tangent]
 
@@ -56,6 +57,7 @@ fail() {
 ARCH=""
 CHANNEL=""
 SHIPPED_VERSION=""
+SHIPPED_BUILD=""
 ARTIFACT_BASE_URL=""
 SOURCE_ROOT="$PIPELINE_ROOT"
 SELF_TEST=0
@@ -75,6 +77,11 @@ while [ "$#" -gt 0 ]; do
         --shipped-version)
             [ "$#" -ge 2 ] || { usage >&2; exit 2; }
             SHIPPED_VERSION="$2"
+            shift 2
+            ;;
+        --shipped-build)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            SHIPPED_BUILD="$2"
             shift 2
             ;;
         --artifact-base-url)
@@ -463,12 +470,24 @@ require_shipped_version() {
     fi
 }
 
+require_shipped_build() {
+    case "$1" in
+        ""|*[!0-9]*)
+            fail "--shipped-build is required. Copy highest_issued_build from the authoritative record served for this channel; the updater compares builds, and a missing comparator cannot prove that this one is higher."
+            return 1
+            ;;
+    esac
+}
+
 run_source_authority_gates() {
     local source_root="$1"
-    local shipped="$2"
+    local channel="$2"
+    local shipped="$3"
+    local shipped_build="$4"
     python3 "$source_root/scripts/check-branding.py" || return
     python3 "$source_root/scripts/tangent-version.py" \
-        --check --shipped "$shipped"
+        --check --channel "$channel" --shipped "$shipped" \
+        --shipped-build "$shipped_build"
 }
 
 validate_candidate_manifest() {
@@ -851,6 +870,17 @@ SH
         "$test_root/shipped-version.err" >/dev/null \
         || fail "self-test: missing shipped-version failure did not explain monotonicity"
     require_shipped_version "1.2.2"
+    local bad_build
+    for bad_build in "" "1.5" "-3" "many"; do
+        if require_shipped_build "$bad_build" 2>"$test_root/shipped-build.err"; then
+            fail "self-test: shipped build '$bad_build' was accepted"
+            return 1
+        fi
+    done
+    grep -F "the updater compares builds" \
+        "$test_root/shipped-build.err" >/dev/null \
+        || fail "self-test: missing shipped-build failure did not explain the comparison"
+    require_shipped_build "41"
 
     cat >"$fake_source/scripts/check-branding.py" <<'PY'
 import sys
@@ -860,11 +890,12 @@ if (Path(__file__).parent / "reject-branding").exists():
 PY
     cat >"$fake_source/scripts/tangent-version.py" <<'PY'
 import sys
-if sys.argv[1:] != ["--check", "--shipped", "1.2.2"]:
+if sys.argv[1:] != ["--check", "--channel", "stable", "--shipped", "1.2.2",
+                    "--shipped-build", "41"]:
     sys.exit(f"wrong source version-gate arguments: {sys.argv[1:]!r}")
 PY
     touch "$fake_source/scripts/reject-branding"
-    if run_source_authority_gates "$fake_source" "1.2.2" \
+    if run_source_authority_gates "$fake_source" "stable" "1.2.2" "41" \
         2>"$test_root/source-branding.err"; then
         fail "self-test: --source-root ignored its failing branding authority"
         return 1
@@ -873,7 +904,7 @@ PY
         "$test_root/source-branding.err" >/dev/null \
         || fail "self-test: source branding failure did not reach the gateway"
     rm "$fake_source/scripts/reject-branding"
-    run_source_authority_gates "$fake_source" "1.2.2"
+    run_source_authority_gates "$fake_source" "stable" "1.2.2" "41"
     cat >"$fake_source/scripts/check-release-manifest.py" <<'PY'
 import sys
 from pathlib import Path
@@ -939,7 +970,7 @@ PY
     local signed_name_version
     signed_name_version="$(
         TANGENT_RELEASE_VERSION=1.2.3 \
-        TANGENT_RELEASE_BUNDLE_VERSION=1002003 \
+        TANGENT_RELEASE_BUNDLE_VERSION=2041 \
         PYTHONPATH="$fake_python" python3 -c \
             'from signing.tangent_config import TangentCodeSignConfig
 config = TangentCodeSignConfig()
@@ -962,13 +993,13 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps({
     "KSVersion": "150.0.0.0",
 }))
 PY
-    stamp_bundle_versions "$app" "1.2.3" "1002003"
+    stamp_bundle_versions "$app" "1.2.3" "2041"
     python3 - "$app/Contents/Info.plist" <<'PY'
 import plistlib
 import sys
 data = plistlib.loads(open(sys.argv[1], "rb").read())
 assert data["CFBundleShortVersionString"] == "1.2.3"
-assert data["CFBundleVersion"] == "1002003"
+assert data["CFBundleVersion"] == "2041"
 assert data["KSVersion"] == "1.2.3"
 PY
 
@@ -1058,6 +1089,7 @@ PY
     echo "  - the production complete-test gateway runs and its failure blocks a candidate"
     echo "  - every source-tree authority is selected from --source-root and fails under mutation"
     echo "  - missing shipped history and an unchanged candidate version fail closed"
+    echo "  - a missing or malformed shipped build fails closed, and the version gate receives it"
     echo "  - signer refuses a missing version and projects the supplied value"
     echo "  - both bundle version fields are stamped from supplied authority values"
     echo "  - stable profile directory, bundle identifier and signing team are checked"
@@ -1075,6 +1107,7 @@ fi
 select_architecture "$ARCH"
 select_channel "$CHANNEL"
 require_shipped_version "$SHIPPED_VERSION"
+require_shipped_build "$SHIPPED_BUILD"
 
 HOST_ARCH="$(uname -m)"
 if [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" != "arm64" ]; then
@@ -1119,7 +1152,8 @@ if [ -n "${TANGENT_SPARKLE_FRAMEWORK:-}${TANGENT_SPARKLE_FRAMEWORK_SHA256:-}${TA
 fi
 
 echo "==> Gate: built-tree branding and version authorities"
-run_source_authority_gates "$SOURCE_ROOT" "$SHIPPED_VERSION"
+run_source_authority_gates "$SOURCE_ROOT" "$CHANNEL" "$SHIPPED_VERSION" \
+    "$SHIPPED_BUILD"
 VERSION="$(python3 "$SOURCE_ROOT/scripts/tangent-version.py")"
 BUNDLE_VERSION="$(
     python3 "$SOURCE_ROOT/scripts/tangent-version.py" --bundle-version
@@ -1150,7 +1184,8 @@ APP_NAME="Tangent.app"
 PACKAGING_NAME="Tangent Packaging"
 UNSIGNED_MARKER="$OUT_DIR/$APP_NAME/Contents/Resources/THIS_IS_NOT_A_RELEASE.txt"
 CANDIDATE_ROOT="${TANGENT_RELEASE_CANDIDATE_ROOT:-$PIPELINE_ROOT/release/out/candidates}"
-CANDIDATE_DIR="$CANDIDATE_ROOT/$CHANNEL/$VERSION/$ARCH"
+# Nightly makes many builds of one version, so the build names the candidate.
+CANDIDATE_DIR="$CANDIDATE_ROOT/$CHANNEL/$VERSION-$BUNDLE_VERSION/$ARCH"
 
 [ ! -e "$CANDIDATE_DIR" ] \
     || { fail "immutable release candidate already exists: $CANDIDATE_DIR"; exit 1; }
@@ -1207,7 +1242,10 @@ echo "==> Build: Rust snapshot then Chromium official bundle (W6 gateway)"
 # W6's build-chromium.sh owns the Rust -> install-name verification -> GN
 # snapshot -> Chromium order. TANGENT_BUILD_DIR only selects the isolated
 # release output directory; it does not create a second Rust build path.
-TANGENT_BUILD_DIR="$OUT_REL" "$SOURCE_ROOT/scripts/build-chromium.sh" \
+# The browser itself knows its build only from this. Sync reads everything
+# again after an update, and two Nightlies of one version differ only here.
+TANGENT_BUILD_DIR="$OUT_REL" TANGENT_BUILD_NUMBER="$BUNDLE_VERSION" \
+    "$SOURCE_ROOT/scripts/build-chromium.sh" \
     chrome chrome/installer/mac
 
 BUILD_LOG="$OUT_DIR/tangent-build.log"
@@ -1338,7 +1376,7 @@ validate_candidate_manifest \
     "$SOURCE_ROOT" "$MANIFEST" "$SHIPPED_VERSION"
 
 python3 - "$SIGNED_DIR/RELEASE_RECEIPT.json" "$VERSION" "$BUNDLE_VERSION" \
-    "$ARCH" "$CHANNEL" "$SHIPPED_VERSION" "$SOURCE_ROOT" \
+    "$ARCH" "$CHANNEL" "$SHIPPED_VERSION" "$SHIPPED_BUILD" "$SOURCE_ROOT" \
     "$PIPELINE_ROOT" "$SPARKLE_ENABLED" <<'PY'
 import json
 import subprocess
@@ -1352,6 +1390,7 @@ path = Path(sys.argv[1])
     arch,
     channel,
     shipped_version,
+    shipped_build,
     source_root,
     pipeline_root,
     sparkle_enabled,
@@ -1367,6 +1406,7 @@ path.write_text(json.dumps({
     "arch": arch,
     "channel": channel,
     "last_shipped_version": shipped_version,
+    "last_shipped_build": int(shipped_build),
     "state": "locally_verified_candidate_not_published",
     "test_receipt": "scripts/test-all.sh passed",
     "source_commit": commit(source_root),

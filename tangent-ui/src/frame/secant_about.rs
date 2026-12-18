@@ -378,6 +378,8 @@ pub(super) fn live_dot(craft: &Craft, live: bool) -> El {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AboutModel {
     pub version: String,
+    /// The number that the updater compares. Only a packaged build has one.
+    pub build: Option<&'static str>,
     pub arch: &'static str,
     pub webkit_active: bool,
     pub space_count: usize,
@@ -392,7 +394,9 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
 impl AboutModel {
     pub(crate) fn capture(state: &WindowState) -> Self {
         Self {
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            // The same file names the version of the package and of sync.
+            version: include_str!("../../../TANGENT_VERSION").trim().to_string(),
+            build: option_env!("TANGENT_BUILD_NUMBER"),
             arch: match std::env::consts::ARCH {
                 "aarch64" => "Apple Silicon",
                 "x86_64" => "Intel",
@@ -416,11 +420,16 @@ impl AboutModel {
         format!("{} · {}", counted(self.space_count, "space", "spaces"), counted(self.tab_count, "tab", "tabs"))
     }
 
+    /// Two Nightly builds have the same version, so a report names the build too.
+    fn release(&self) -> String {
+        self.build.map_or_else(|| self.version.clone(), |build| format!("{} build {build}", self.version))
+    }
+
     /// One line naming the build: what the version pill copies.
     pub(super) fn summary(&self) -> String {
         format!(
             "Tangent {} (Chromium {CHROMIUM_MAJOR} + WebKit FairPlay, macOS {} [{}])",
-            self.version,
+            self.release(),
             self.arch,
             std::env::consts::ARCH,
         )
@@ -431,7 +440,7 @@ impl AboutModel {
     pub(super) fn diagnostics(&self) -> String {
         format!(
             "Tangent {}\nEngines: Chromium {CHROMIUM_MAJOR} + Apple WebKit FairPlay (active tab: {})\nRenderer: Secant (Metal)\nArchitecture: {} ({})\nSession: {}",
-            self.version,
+            self.release(),
             if self.webkit_active { "WebKit FairPlay" } else { "Chromium" },
             self.arch,
             std::env::consts::ARCH,
@@ -636,7 +645,7 @@ pub(super) mod tests {
     }
 
     fn model(webkit_active: bool) -> AboutModel {
-        AboutModel { version: "0.1.0".into(), arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
+        AboutModel { version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
     }
 
     fn sheet(spec: ThemeSpec, webkit_active: bool) -> (Ui, Rc<Host>) {
@@ -654,6 +663,15 @@ pub(super) mod tests {
         ui.input(Input::PointerDown { x, y });
         ui.input(Input::PointerUp { x, y });
         ui.frame_at(900.0, 640.0, now);
+    }
+
+    #[test]
+    fn a_report_names_the_build_that_tells_two_nightlies_apart() {
+        let (plain, packaged) = (model(false), AboutModel { build: Some("1706"), ..model(false) });
+        for (without, with) in [(plain.summary(), packaged.summary()), (plain.diagnostics(), packaged.diagnostics())] {
+            assert!(without.starts_with("Tangent 0.1.0") && !without.contains("build"), "{without}");
+            assert!(with.starts_with("Tangent 0.1.0 build 1706"), "{with}");
+        }
     }
 
     #[test]

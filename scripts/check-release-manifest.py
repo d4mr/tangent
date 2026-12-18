@@ -24,7 +24,7 @@ SCHEMA_VALIDATOR = (
 )
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
-CHANNELS = {"stable", "beta", "dev"}
+CHANNELS = {"nightly", "stable", "beta", "dev"}
 ARCHES = {"arm64", "x86_64", "universal"}
 
 
@@ -73,11 +73,15 @@ def validate(manifest, shipped):
 
     require(shipped is not None,
             "last shipped version is required; monotonicity cannot be inferred")
-    if shipped is not None and current is not None and current <= shipped:
+    # Nightly makes many builds of one version. Its build number, which this
+    # receipt doesn't carry, is checked by tangent-version.py and the publisher.
+    keeps = manifest.get("channel") == "nightly" and current == shipped
+    if (shipped is not None and current is not None and current <= shipped
+            and not keeps):
         problems.append(
             f"current {manifest['current']} is not ahead of the last shipped "
-            f"version {'.'.join(str(p) for p in shipped)}: the updater would "
-            f"refuse this on every installed copy, silently")
+            f"version {'.'.join(str(p) for p in shipped)}: a channel never "
+            f"goes back, and only Nightly may keep its version")
 
     if manifest.get("halted") and not manifest.get("halted_reason"):
         problems.append(
@@ -144,6 +148,10 @@ def self_test():
         ("minimum above current",
          {**good, "minimum": "0.3.0"}, (0, 1, 0), 1),
         ("current not ahead of shipped", good, (0, 2, 0), 1),
+        ("Nightly keeps its version",
+         {**good, "channel": "nightly"}, (0, 2, 0), 0),
+        ("Nightly behind its last version",
+         {**good, "channel": "nightly"}, (0, 3, 0), 1),
         ("missing shipped authority", good, None, 1),
         ("halted without a reason", {**good, "halted": True}, (0, 1, 0), 1),
         ("rollout of zero",

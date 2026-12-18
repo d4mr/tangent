@@ -78,7 +78,7 @@ impl Worker {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;
         if self.bridge.is_none() {
             let device = engine.session().device.id.text();
-            self.bridge = Some(Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?);
+            self.bridge = Some(Bridge::open(engine, &device, &crate::build())?);
         }
         let bridge = self.bridge.as_ref().unwrap();
         self.profile = bridge.shared(engine, "profile", &self.local)?;
@@ -209,7 +209,7 @@ unsafe extern "C" fn tabs(port: &Port, data: *const u8, size: usize, sink: Sink)
             let Some(Value::Array(pages)) = request.get_mut("tabs").map(Value::take) else { return Err(Error::Broken("missing tabs")) };
             let (Some(local), Some(space)) = (request["profile"].as_str(), request["space"].as_str()) else { return Err(Error::Broken("missing tab owner")) };
             let device = engine.session().device.id.text();
-            let bridge = Bridge::open(engine, &device, include_str!("../../../TANGENT_VERSION").trim())?;
+            let bridge = Bridge::open(engine, &device, &crate::build())?;
             crate::tabs::report(engine, &bridge, local, space, pages, now)
         };
         let reply = match run() {

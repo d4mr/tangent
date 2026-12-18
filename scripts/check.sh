@@ -25,6 +25,7 @@ python3 scripts/check_menu_input_test.py
 python3 scripts/profile_upgrade_test.py
 python3 -I tangent-chromium/packaging/stage_sparkle_test.py
 python3 -I tangent-chromium/packaging/stage_bundled_extensions_test.py
+python3 scripts/tangent-version.py --self-test
 python3 scripts/check-release-manifest.py --self-test
 if [[ "$(uname -s)" == Darwin ]]; then
     "$SCRIPT_DIR/package-release.sh" --self-test

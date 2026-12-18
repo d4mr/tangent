@@ -4017,7 +4017,7 @@ mod tests {
             saved_tabs: 9,
             browser_settings: BrowserSettingsSnapshot::default(),
             update: None,
-            about: AboutModel { version: "0.1.0".into(), arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
+            about: AboutModel { version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
         }
     }
 

@@ -14,3 +14,25 @@ pub mod types;
 pub use bridge::{Bridge, Committed, Entity, Updates, cache_guid};
 pub use proto::{Field, Message};
 pub use types::Type;
+
+/// What this build calls itself. The browser reads everything again after an update, because
+/// the build before may have skipped what it couldn't use. Two Nightly builds have the same
+/// version, so packaging also gives each its build number.
+pub fn build() -> String {
+    named(include_str!("../../../TANGENT_VERSION").trim(), option_env!("TANGENT_BUILD_NUMBER"))
+}
+
+fn named(version: &str, number: Option<&str>) -> String {
+    number.map_or_else(|| version.into(), |number| format!("{version}+{number}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn two_builds_of_one_version_are_different_builds() {
+        assert_ne!(super::named("0.2.0", Some("1706")), super::named("0.2.0", Some("1707")));
+        assert_ne!(super::named("0.2.0", Some("1706")), super::named("0.3.0", Some("1706")));
+        // A build that nobody packaged is named as before.
+        assert_eq!(super::named("0.2.0", None), "0.2.0");
+    }
+}
