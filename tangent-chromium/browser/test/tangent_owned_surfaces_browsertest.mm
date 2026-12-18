@@ -902,7 +902,9 @@ SandwichIndexes SandwichOrder(NSView* content) {
 void ShowExtensionTestPage(TangentBrowserView* view,
                            Profile* profile,
                            std::vector<workspace::TabTarget>* test_tabs = nullptr) {
-  view->InitializeWorkspaceViewportForTesting();
+  if (view->viewport_id().empty()) {
+    view->InitializeWorkspaceViewportForTesting();
+  }
   ASSERT_TRUE(view->has_gpui_bridge());
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const std::string profile_key = ProfileRuntimeKey(profile);
