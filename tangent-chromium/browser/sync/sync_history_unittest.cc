@@ -388,7 +388,8 @@ TEST_F(HistoryConnection,
   const auto kept = Read();
   ASSERT_EQ(kept.visits.size(), 1u);
   EXPECT_EQ(kept.visits[0].visit_id, original.visits[0].visit_id);
-  EXPECT_EQ(kept.visits[0].transition, original.visits[0].transition);
+  EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
+      kept.visits[0].transition, original.visits[0].transition));
 }
 
 TEST_F(HistoryConnection, ChangedCacheGuidKeepsForeignVisits) {
