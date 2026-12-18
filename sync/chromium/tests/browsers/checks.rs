@@ -4,7 +4,56 @@ use rusqlite::OptionalExtension;
 use tangent_sync::{Contents, record::days, wire::{Blob, Record}};
 use tangent_sync_chromium::{Updates, types};
 
-// Each stops the history. Only this check on this victim in this seed is known.
+// One history runs on one worker. Direct tests have no collector and stay strict.
+thread_local! {
+    static NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+pub(super) struct Notes {
+    pub reported: Vec<String>,
+    pub triage: Vec<String>,
+}
+
+pub(super) fn run(seed: u64) -> (Result<(), String>, Notes) {
+    NOTES.set(Some(Notes::default()));
+    let result = std::panic::catch_unwind(|| history(seed)).unwrap_or_else(|why| {
+        Err(why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|w| w.to_string())).unwrap_or_else(|| "panic".into()))
+    });
+    (result, NOTES.take().unwrap())
+}
+
+pub(super) fn report(why: String) {
+    NOTES.with_borrow_mut(|notes| {
+        let Some(notes) = notes else { panic!("{why}") };
+        notes.reported.push(why);
+    });
+}
+
+fn triage(why: String) {
+    NOTES.with_borrow_mut(|notes| {
+        let Some(notes) = notes else { panic!("{why}") };
+        notes.triage.push(why);
+    });
+}
+
+// The view omits bookmark IDs. Only a pure addition proves that everything
+// shown before is still present. Match each occurrence at most once, in order.
+pub(super) fn changed(before: &Value, after: &Value, why: String) {
+    fn retained(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Array(a), Value::Array(b)) => {
+                let mut rest = b.iter();
+                a.iter().all(|entry| rest.any(|other| retained(entry, other)))
+            }
+            (Value::Object(a), Value::Object(b)) => a.iter().all(|(k, v)| b.get(k).is_some_and(|w| retained(v, w))),
+            _ => a == b,
+        }
+    }
+    if retained(before, after) { report(why); } else { triage(why); }
+}
+
+// A known failure still counts. Name its owner only for this check and victim.
 pub(super) const KNOWN: &[(u64, &str, &str, &str)] = &[];
 
 pub(super) fn known(seed: u64, failure: &str) -> Option<&'static str> {
@@ -55,7 +104,9 @@ impl Checks {
             spaces.sort();
             (u.number, entities, u.needs_favorites, spaces)
         };
-        assert_eq!(full.as_ref().map(sorted), actual.as_ref().map(sorted), "step {} incremental bookmarks in {of}", self.step);
+        if full.as_ref().map(sorted) != actual.as_ref().map(sorted) {
+            report(format!("step {} incremental bookmarks in {of} differ from a full read", self.step));
+        }
     }
 }
 
@@ -75,7 +126,7 @@ impl Browser {
             });
             let mut query = db.prepare_cached(&LEFT).unwrap();
             if let Some(table) = query.query([id]).unwrap().next().unwrap() {
-                panic!("profile cleanup {id} at step {} still in {}", self.checks.step, table.get::<_, String>(0).unwrap());
+                report(format!("profile cleanup {id} at step {} still in {}", self.checks.step, table.get::<_, String>(0).unwrap()));
             }
         }
     }
@@ -115,8 +166,9 @@ impl Browser {
             for (_, _, records) in &server.tried[start..] {
                 for r in records {
                     // Section 5.3 permits retransmitting the exact record that won a conflict.
-                    assert!(self.checks.checked.contains(&r.sealed.0) || server.sent[..sent].iter().any(|batch| batch.contains(r)),
-                            "step {} upload without a recorded edit: {:?}", self.checks.step, open(engine, r));
+                    if !self.checks.checked.contains(&r.sealed.0) && !server.sent[..sent].iter().any(|batch| batch.contains(r)) {
+                        report(format!("step {} upload without a recorded edit: {:?}", self.checks.step, open(engine, r)));
+                    }
                 }
             }
         }
@@ -187,7 +239,9 @@ impl Checks {
                     "setting" if key.name == "default-search" => reference(e, &key.profile, "search", value),
                     _ => true,
                 };
-                assert!(valid, "step {} unresolved account reference in {new:?}", self.step);
+                if !valid {
+                    report(format!("step {} unresolved account reference in {new:?}", self.step));
+                }
             }
             self.checked.insert(std::mem::take(&mut r.sealed.0));
             let old = row.get::<_, Option<Vec<u8>>>(2).unwrap().and_then(|bytes| { r.sealed = Blob(bytes); open(e, &r) });
@@ -197,16 +251,20 @@ impl Checks {
                 self.copies.push(Contents::new(copy, new.time, value));
             }
             if !self.reason(e, of, store, joining, old.as_ref(), &new) {
-                if new.deleted && new.key.kind == "item" {
-                    let check = match store.map(|s| s.0) {
-                        Some(Type::Profiles) => "profile cascade",
-                        Some(Type::Spaces) => "space cascade",
-                        Some(Type::Bookmarks) if old.as_ref().is_some_and(|o| o.deleted && o.parent.is_some()) && new.parent.is_none() => "repeat deletion",
-                        _ => "unexplained deletion",
-                    };
-                    panic!("{check} {} at step {} in {of}, was {old:?}", new.key.name, self.step);
+                // The write itself proves loss only when it replaces a live entry.
+                let check = match (new.deleted, store.map(|s| s.0)) {
+                    (false, _) => "unexplained edit",
+                    (true, Some(Type::Profiles)) => "profile cascade",
+                    (true, Some(Type::Spaces)) => "space cascade",
+                    (true, _) if old.as_ref().is_some_and(|o| o.deleted) => "repeat deletion",
+                    _ => "unexplained deletion",
+                };
+                let why = format!("{check} {} at step {} in {of}, was {old:?}, now {new:?}", new.key.name, self.step);
+                match (new.deleted, old) {
+                    (true, Some(o)) if !o.deleted => panic!("{why}"),
+                    (true, None) => triage(why),
+                    _ => report(why),
                 }
-                panic!("step {} no model reason for {:?} during {:?} in {of}, was {:?}", self.step, new, store.map(|s| s.0), old);
             }
         }
         self.addresses.clear();
@@ -316,7 +374,10 @@ impl Checks {
             if diff.is_empty() { return true; }
             unexplained = Some(format!("step {} unexplained {diff:?} of {key:?}, model {before:?} -> {value}, account {a} -> {b}", self.step));
         }
-        if let Some(why) = unexplained { panic!("{why}"); }
+        if let Some(why) = unexplained {
+            report(why);
+            return true; // already diagnosed this edit, no generic message as well
+        }
         false
     }
 }

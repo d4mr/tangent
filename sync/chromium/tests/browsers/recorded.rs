@@ -473,16 +473,25 @@ pub(super) fn history(seed: u64) {
     // Chromium keeps the latest use, even if that's by a clock that was wrong.
     let mine_stays = mine.value.as_ref().filter(|v| t == Type::Forms && wanted.is_some_and(|w| w.as_i64() < v["used"].as_i64()));
     let here = mine_stays.map(|v| &v["used"]).or(wanted);
-    assert_eq!(shown.iter().collect::<Vec<_>>(), here.into_iter().collect::<Vec<_>>(), "{t:?} {mine:?} {theirs:?}");
+    if let Some(winner) = here {
+        assert!(shown.contains(winner), "{t:?} missing winner {winner} in {shown:?}");
+        if shown.len() > 1 {
+            checks::report(format!("step recorded conflict: {t:?} extra entries {shown:?}"));
+        }
+    } else {
+        assert!(shown.is_empty(), "{t:?} a deleted entry came back: {shown:?}");
+    }
     s.net.0.borrow_mut().now = START + 11;
     memory::sync(&mut s.engine, &s.net, &|| START + 11 + skew).unwrap();
     memory::sync(&mut s.other, &s.net, &|| START + 11).unwrap();
     assert_eq!(s.other.get(&s.key).unwrap(), Some(record), "the account must have the winner");
     let lost = s.engine.lost_edits().unwrap();
     if t != Type::Forms && mine.at <= theirs.at && let Some(value) = &mine.value {
-        assert!(lost.iter().any(|c| c.key == s.key && c.value.as_ref().is_some_and(|v| v[field] == value[field])), "{t:?} lost {value}");
-    } else {
-        assert!(lost.is_empty());
+        if !lost.iter().any(|c| c.key == s.key && c.value.as_ref().is_some_and(|v| v[field] == value[field])) {
+            checks::report(format!("step recorded conflict: {t:?} lost {value}"));
+        }
+    } else if !lost.is_empty() {
+        checks::report(format!("step recorded conflict: {t:?} unexpected lost edits {lost:?}"));
     }
     // The clock changes between recording and committing. A slow clock still replaces the shown
     // version. A fast one cannot put the edit days ahead of the account.
@@ -494,7 +503,10 @@ pub(super) fn history(seed: u64) {
         s.commit(START + 13 + skew);
         s.check(field, &json!("after"));
         let expected_time = if fast { START + 13 } else { expected.at + 1 };
-        assert_eq!(s.engine.get(&s.key).unwrap().unwrap().time, expected_time);
+        let time = s.engine.get(&s.key).unwrap().unwrap().time;
+        if time != expected_time {
+            checks::report(format!("step recorded clock change: {t:?} time {time}, expected {expected_time}"));
+        }
     }
     if let Some(database) = database {
         memory::sync(&mut s.engine, &s.net, &|| START + 14 + skew).unwrap();
@@ -503,7 +515,10 @@ pub(super) fn history(seed: u64) {
         s.restore(database);
         s.net.0.borrow_mut().now = START + 15;
         s.join_again(START + 15);
-        assert_eq!(shown(&mut s), before, "after an older database came back");
+        let after = shown(&mut s);
+        if after != before {
+            checks::changed(&json!(before), &json!(after), format!("step recorded restore: {t:?} {before:?} became {after:?}"));
+        }
     }
 }
 

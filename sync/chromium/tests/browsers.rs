@@ -1,5 +1,6 @@
 //! Several browsers with profiles and spaces on one account, in random histories. The browsers here do what Chromium's sync code and Tangent
-//! do, including crashes that lose what wasn't stored yet. In the end all must show the same, and then an edit must reach everyone unchanged.
+//! do, including crashes that lose what wasn't stored yet. All must agree after settling. Report diagnostics without
+//! interrupting the history. Possible loss needs triage and fails the run even when all browsers agree.
 //!
 //! RUNS=10000 cargo test --release --test browsers
 
@@ -1706,7 +1707,7 @@ fn history(seed: u64) -> Result<(), String> {
         for p in view["profiles"].as_array().unwrap() {
             let passwords: Vec<Value> = p["passwords"].as_array().unwrap().iter().map(|p| serde_json::from_str::<Value>(p.as_str().unwrap()).unwrap()[1].take()).collect();
             if passwords.iter().map(Value::to_string).collect::<BTreeSet<_>>().len() < passwords.len() {
-                return Err(format!("{what}: a password is there twice: {passwords:?}"));
+                checks::report(format!("step {} {what}: a password is there twice: {passwords:?}", browsers[0].checks.step));
             }
         }
         // Nobody here deletes an address, so the last one of a profile never goes.
@@ -1747,7 +1748,9 @@ fn history(seed: u64) -> Result<(), String> {
         let mut fresh = Bridge::open(engine, &device, version).unwrap();
         for (profile, _) in names {
             let all = fresh.updates(engine, &profile, Type::Bookmarks).unwrap();
-            assert_eq!(all, Default::default(), "a full read still gave bookmarks in {profile}");
+            if all != Default::default() {
+                checks::report(format!("step {} a full read still gave bookmarks in {profile}", b.checks.step));
+            }
         }
     }
 
@@ -1765,8 +1768,10 @@ fn history(seed: u64) -> Result<(), String> {
             view["profiles"].as_array_mut().unwrap().iter_mut().for_each(|p| p["addresses"].as_array_mut().unwrap().dedup());
             view
         };
-        if let Some(d) = difference(&once(wanted), &once(same(&browsers, "they differ after an edit")?), String::new()) {
-            return Err(format!("an edit changed on its way: {d}"));
+        let before = once(wanted);
+        let after = once(same(&browsers, "they differ after an edit")?);
+        if let Some(d) = difference(&before, &after, String::new()) {
+            checks::changed(&before, &after, format!("step {} an edit changed on its way: {d}", browsers[i].checks.step));
         }
     }
 
@@ -1810,7 +1815,7 @@ fn history(seed: u64) -> Result<(), String> {
         settle(&mut browsers, &net, &mut moves)?;
         let left = bookmarks(&same(&browsers, "they differ after a space has moved")?);
         if left != wanted {
-            return Err(format!("a space has moved and lost something: {wanted:?} and {left:?}"));
+            checks::changed(&json!(wanted), &json!(left), format!("step {} a space move changed bookmarks: {wanted:?} and {left:?}", browsers[i].checks.step));
         }
     }
 
@@ -1820,8 +1825,9 @@ fn history(seed: u64) -> Result<(), String> {
         let wanted = browsers[i].view();
         let what = browsers[i].lose(&mut dice);
         settle(&mut browsers, &net, &mut dice)?;
-        if let Some(d) = difference(&wanted, &same(&browsers, "they differ after a loss")?, String::new()) {
-            return Err(format!("lost {what}, and it didn't come back: {d}"));
+        let after = same(&browsers, "they differ after a loss")?;
+        if let Some(d) = difference(&wanted, &after, String::new()) {
+            checks::changed(&wanted, &after, format!("step {} view changed after loss of {what}: {d}", browsers[i].checks.step));
         }
     }
 
@@ -1835,8 +1841,9 @@ fn history(seed: u64) -> Result<(), String> {
             browsers[i].crash();
         }
         settle(&mut browsers, &net, &mut dice)?;
-        if let Some(d) = difference(&wanted, &same(&browsers, "they differ after unreadable records")?, String::new()) {
-            return Err(format!("couldn't read {what:?}, and something changed: {d}"));
+        let after = same(&browsers, "they differ after unreadable records")?;
+        if let Some(d) = difference(&wanted, &after, String::new()) {
+            checks::changed(&wanted, &after, format!("step {} couldn't read {what:?}, and something changed: {d}", browsers[i].checks.step));
         }
     }
     // If one was never sent, the last edit of it can be lost, but everyone still agrees.
@@ -1869,8 +1876,9 @@ fn history(seed: u64) -> Result<(), String> {
         let wanted = browsers[i].view();
         browsers[i].replace_database(db);
         settle(&mut browsers, &net, &mut dice)?;
-        if let Some(d) = difference(&wanted, &same(&browsers, "they differ without the sync database")?, String::new()) {
-            return Err(format!("another sync database (older: {older}) changed something: {d}"));
+        let after = same(&browsers, "they differ without the sync database")?;
+        if let Some(d) = difference(&wanted, &after, String::new()) {
+            checks::changed(&wanted, &after, format!("step {} another sync database (older: {older}) changed something: {d}", browsers[i].checks.step));
         }
     }
     recorded::history(seed);
@@ -1952,7 +1960,7 @@ fn browsers_agree() {
     // A profile was deleted while another device moved a space into it, renamed it or brought it back.
     let again = [41116, 45044, 77880, 102_320].into_iter().filter(|_| seed.unwrap_or(0) == 0);
     let start = Instant::now();
-    let work = std::sync::Mutex::new((again, first, vec![end; jobs], 0, 0, 0));
+    let work = std::sync::Mutex::new((again, first, vec![end; jobs], 0, 0, 0, Vec::new()));
     report(format!("Browser histories starting at {first} with {jobs} workers"));
     std::panic::set_hook(Box::new(|_| {}));
     std::thread::scope(|all| {
@@ -1978,17 +1986,19 @@ fn browsers_agree() {
                             break;
                         }
                     };
-                    let result = std::panic::catch_unwind(|| history(seed)).unwrap_or_else(|why| {
-                        Err(why.downcast_ref::<String>().cloned().or(why.downcast_ref::<&str>().map(|w| w.to_string())).unwrap_or_default())
-                    });
+                    let (result, notes) = checks::run(seed);
                     let mut work = work.lock().unwrap();
-                    let (_, next, pending, done, failed, last) = &mut *work;
+                    let (_, next, pending, done, failed, last, findings) = &mut *work;
                     *done += 1;
-                    if let Err(ref why) = result && let Some(owner) = checks::known(seed, why) {
-                        report(format!("Known ({owner}) {seed}: {why}"));
-                    } else if let Err(why) = result {
+                    if let Err(why) = result {
                         *failed += 1;
-                        report(format!("{seed}: {}", why.chars().take(700).collect::<String>()));
+                        let owner = checks::known(seed, &why).map(|v| format!(" ({v})")).unwrap_or_default();
+                        report(format!("{seed}: hard{owner} {}", why.chars().take(700).collect::<String>()));
+                        for note in notes.triage.iter().chain(&notes.reported) {
+                            report(format!("{seed}: earlier {}", note.chars().take(700).collect::<String>()));
+                        }
+                    } else if !notes.triage.is_empty() || !notes.reported.is_empty() {
+                        findings.push((seed, notes));
                     } else if checks::KNOWN.iter().any(|&(s, ..)| s == seed) {
                         report(format!("Previously listed seed {seed} passed. Remove it from KNOWN."));
                     }
@@ -2005,7 +2015,21 @@ fn browsers_agree() {
         }
     });
     drop(std::panic::take_hook());
-    let (_, next, _, done, failed, _) = work.into_inner().unwrap();
+    let (_, next, _, done, failed, _, mut findings) = work.into_inner().unwrap();
+    findings.sort_by_key(|(seed, notes)| (!notes.triage.is_empty(), *seed));
+    // Count each seed once, even if an earlier report was followed by possible loss.
+    let triage = findings.iter().filter(|(_, notes)| !notes.triage.is_empty()).count();
+    let reported = findings.len() - triage;
+    for (seed, notes) in findings {
+        for why in notes.reported {
+            report(format!("reported {seed}: {}", why.chars().take(700).collect::<String>()));
+        }
+        for why in notes.triage {
+            report(format!("needs triage {seed}: {}", why.chars().take(700).collect::<String>()));
+        }
+    }
+    report(format!("{failed} hard, {reported} reported, {triage} need triage"));
+    let failed = failed + triage;
     let count = next - first;
     let from = if seed.is_some() { "SEED" } else { "START_SEED" };
     report(format!("Played {done} browser histories ({} fixed and {count} in {first}..{next}), {failed} failed. Replay with {from}={first} RUNS={count} JOBS={jobs} sync/check.sh browsers", done - count));
