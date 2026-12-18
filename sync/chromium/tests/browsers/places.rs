@@ -1475,3 +1475,52 @@ fn a_revived_link_can_be_deleted_individually() {
     two.round_of(0, &work, t);
     assert!(two.browsers[0].engine.as_ref().unwrap().get(&key).unwrap().unwrap().deleted);
 }
+
+/// A peer deletes a folder before hearing about its last child. This Mac needs
+/// Favorites before it can lift the child out. The peer then undoes the deletion.
+#[test]
+fn a_restored_folder_keeps_the_link_waiting_for_favorites() {
+    let mut two = Two::new();
+    let [here, there] = [0, 1].map(|i| two.id(i, Type::Profiles, "Personal"));
+    let (folder, link) = (new_id(), new_id());
+    let t = Type::Bookmarks;
+    two.act(0, |b| b.profiles.get_mut(&here).unwrap().add(&folder, BAR, 0, None, "Books"));
+    two.settle();
+    two.act(0, |b| {
+        let p = b.profiles.get_mut(&here).unwrap();
+        p.add(&link, &folder, 0, Some("https://book.example/"), "Page");
+        p.name_tabs();
+    });
+    two.round_of(0, &here, t);
+    two.act(1, |b| {
+        let p = b.profiles.get_mut(&there).unwrap();
+        let favorites = p.ensure("tangent.favorites", "1");
+        p.change(&folder, |mut m| { m.set(14, favorites.as_str()); m });
+    });
+    two.round_of(1, &there, t);
+    two.sync(1);
+    two.act(1, |b| b.profiles.get_mut(&there).unwrap().remove(&folder));
+    two.round_of(1, &there, t);
+    two.sync(1);
+    two.sync(0);
+    let engine = two.browsers[0].engine.as_ref().unwrap();
+    let gone = engine.get(&Key::new("item", "", &folder)).unwrap().unwrap();
+    assert!(gone.deleted && gone.parent.as_deref() == Some("favorites"));
+    assert!(two.browsers[0].profiles[&here].own("tangent.favorites", None).is_none());
+    two.round_of(0, &here, t);
+    assert!(two.browsers[0].profiles[&here].own("tangent.favorites", None).is_some());
+    two.act(1, |b| {
+        let p = b.profiles.get_mut(&there).unwrap();
+        let favorites = p.ensure("tangent.favorites", "1");
+        p.add(&folder, &favorites, 0, None, "Books");
+    });
+    two.round_of(1, &there, t);
+    two.sync(1);
+    two.sync(0);
+    two.round_of(0, &here, t);
+    for (b, of) in two.browsers.iter().zip([here, there]) {
+        let p = &b.profiles[&of];
+        assert_eq!(p.children(&folder).len(), 1);
+        assert_eq!(field(p.children(&folder)[0], 10), link);
+    }
+}
