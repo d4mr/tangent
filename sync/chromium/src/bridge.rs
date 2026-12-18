@@ -1481,6 +1481,7 @@ impl Bridge {
                 waits.push(Place::Folder(name.clone()));
             }
         }
+        let mut waiting: Vec<_> = wanted.iter().filter_map(|name| known.get(name)).collect();
         // Chromium orders only the updates it receives. Without the unchanged folders
         // between two moves, it can try to put a folder inside itself before the other
         // move has lifted its new parent out. Keep each such path until first needed.
@@ -1544,19 +1545,28 @@ impl Bridge {
                 }
             }
         }
-        // Chromium removes a folder recursively. Wait for the requested destinations
-        // so surviving children can move out before the deletions in the same batch.
-        if !updates.needs_favorites && updates.needs_spaces.is_empty() {
-            // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
-            let unwanted = known.values().filter(|k| !wanted.contains(&k.name));
-            for known in unwanted.chain(&spare) {
-                let name = &known.name;
-                if records.contains_key(name) && !matches!(known.digest.as_deref(), Some(GONE | OWN)) && !name.starts_with('=') {
-                    self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, known.tab.as_deref())?;
-                    let time = records.get(name).map_or(0, |r| r.time);
-                    updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time, ..Entity::default() });
+        // Only a deletion deletes, or another place. One without a record is offered again by [`Bridge::start`].
+        let unwanted = known.values().filter(|k| !wanted.contains(&k.name));
+        let mut remove: Vec<_> = unwanted.chain(&spare).filter(|k| {
+            records.contains_key(&k.name) && !matches!(k.digest.as_deref(), Some(GONE | OWN)) && !k.name.starts_with('=')
+        }).collect();
+        // Chromium removes a folder recursively. Keep the local ancestors of a waiting
+        // child until it can move out. Its account parent may already be different.
+        if !waiting.is_empty() {
+            let mut parents: HashMap<_, _> = remove.iter().map(|&k| (types::mark(engine, "parent", &json!(k.called)), k)).collect();
+            while let Some(child) = waiting.pop() {
+                if let Some(mark) = child.digest.as_deref().and_then(|d| types::field_mark(d, "parent"))
+                    && let Some(parent) = parents.remove(mark)
+                {
+                    waiting.push(parent);
                 }
             }
+            remove = parents.into_values().collect();
+        }
+        for known in remove {
+            let name = &known.name;
+            self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, known.tab.as_deref())?;
+            updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time: records[name].time, ..Entity::default() });
         }
         engine.applied(&arrived)?;
         self.places.insert(profile.into(), self.places(engine)?.unwrap_or_default());

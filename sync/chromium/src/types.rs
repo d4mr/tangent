@@ -527,7 +527,7 @@ pub fn marks(engine: &Engine, core: &Value) -> Vec<u8> {
     marks.concat()
 }
 
-fn mark(engine: &Engine, name: &str, value: &Value) -> [u8; MARK] {
+pub(crate) fn mark(engine: &Engine, name: &str, value: &Value) -> [u8; MARK] {
     let mut mark = [0; MARK];
     mark[..NAME].copy_from_slice(&digest(&json!(name))[..NAME]);
     mark[NAME..].copy_from_slice(&engine.digest(&["mark", &STANDARD_NO_PAD.encode(digest(value))])[..MARK - NAME]);
@@ -540,6 +540,12 @@ pub fn copied_position(engine: &Engine, marks: &mut [u8], position: &[u8]) {
     if let Some(old) = marks.as_chunks_mut::<MARK>().0.iter_mut().find(|m| m[..NAME] == order[..NAME]) {
         *old = order;
     }
+}
+
+/// The existing mark for a named field, for matching links to their local parents.
+pub(crate) fn field_mark<'a>(marks: &'a [u8], field: &str) -> Option<&'a [u8; MARK]> {
+    let key = digest(&json!(field));
+    marks.as_chunks::<MARK>().0.iter().find(|m| m[..NAME] == key[..NAME])
 }
 
 /// Whether a field said this.
