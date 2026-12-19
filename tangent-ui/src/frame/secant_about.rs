@@ -374,9 +374,74 @@ pub(super) fn live_dot(craft: &Craft, live: bool) -> El {
     }
 }
 
+/// Which release line this copy belongs to. Stable and Nightly are the same
+/// binary inside different apps, so nothing compiled in can tell them apart:
+/// the identifier of the app that was started is the authority, as it is for
+/// the updater and the Keychain item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Stable,
+    Nightly,
+    Dev,
+}
+
+impl Channel {
+    /// An identifier that is neither release's is a build that is not a
+    /// release, and never passes for Stable.
+    pub(crate) fn of_bundle(identifier: Option<&str>) -> Self {
+        match identifier {
+            Some("place.tangent.browser") => Self::Stable,
+            Some("place.tangent.browser.nightly") => Self::Nightly,
+            _ => Self::Dev,
+        }
+    }
+
+    #[cfg(not(test))]
+    fn running() -> Self {
+        use objc2::msg_send;
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2_foundation::NSString;
+
+        static RUNNING: std::sync::OnceLock<Channel> = std::sync::OnceLock::new();
+        *RUNNING.get_or_init(|| {
+            let Some(class) = AnyClass::get(c"NSBundle") else {
+                return Self::Dev;
+            };
+            // Safety: `mainBundle` and `bundleIdentifier` are Foundation's
+            // documented signatures; either may answer nil.
+            let identifier = unsafe {
+                let bundle: *mut AnyObject = msg_send![class, mainBundle];
+                if bundle.is_null() {
+                    None
+                } else {
+                    let identifier: Option<Retained<NSString>> = msg_send![bundle, bundleIdentifier];
+                    identifier.map(|identifier| identifier.to_string())
+                }
+            };
+            Self::of_bundle(identifier.as_deref())
+        })
+    }
+
+    #[cfg(test)]
+    fn running() -> Self {
+        Self::Dev
+    }
+
+    /// The word shown before the version. Stable is the unmarked one.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Stable => None,
+            Self::Nightly => Some("Nightly"),
+            Self::Dev => Some("Dev"),
+        }
+    }
+}
+
 /// Snapshot of browser facts shown inside the About popup.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AboutModel {
+    pub channel: Channel,
     pub version: String,
     /// The number that the updater compares. Only a packaged build has one.
     pub build: Option<&'static str>,
@@ -394,6 +459,7 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
 impl AboutModel {
     pub(crate) fn capture(state: &WindowState) -> Self {
         Self {
+            channel: Channel::running(),
             // The same file names the version of the package and of sync.
             version: include_str!("../../../TANGENT_VERSION").trim().to_string(),
             build: option_env!("TANGENT_BUILD_NUMBER"),
@@ -422,7 +488,21 @@ impl AboutModel {
 
     /// Two Nightly builds have the same version, so a report names the build too.
     fn release(&self) -> String {
-        self.build.map_or_else(|| self.version.clone(), |build| format!("{} build {build}", self.version))
+        let named = self.channel.name().map_or_else(|| self.version.clone(), |name| format!("{name} {}", self.version));
+        self.build.map_or_else(|| named.clone(), |build| format!("{named} build {build}"))
+    }
+
+    /// What the version pill reads, and where its digits start. Stable says
+    /// "Version"; the other channels say their name, and the build that
+    /// tells two of their copies apart.
+    pub(super) fn version_label(&self) -> (String, usize) {
+        let lead = self.channel.name().unwrap_or("Version");
+        let mut label = format!("{lead} {}", self.version);
+        if let (Some(_), Some(build)) = (self.channel.name(), self.build) {
+            label.push_str(" · ");
+            label.push_str(build);
+        }
+        (label, lead.len() + 1)
     }
 
     /// One line naming the build: what the version pill copies.
@@ -456,8 +536,8 @@ pub(super) fn version_pill(cx: &mut Cx, model: &AboutModel, name: &str) -> El {
     let craft = Craft::of(cx.theme());
     let (copied_at, confirmed) = copied(cx, name);
     let summary = model.summary();
-    let label = format!("Version {}", model.version);
-    let digits = Span { font: Some(Font::Mono), ..Span::new("Version ".len()..label.len()) }.ink(Ink::Primary);
+    let (label, digits_from) = model.version_label();
+    let digits = Span { font: Some(Font::Mono), ..Span::new(digits_from..label.len()) }.ink(Ink::Primary);
     let face = row()
         .gap(7.0)
         .align(Align::Center)
@@ -645,7 +725,7 @@ pub(super) mod tests {
     }
 
     fn model(webkit_active: bool) -> AboutModel {
-        AboutModel { version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
+        AboutModel { channel: Channel::Stable, version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
     }
 
     fn sheet(spec: ThemeSpec, webkit_active: bool) -> (Ui, Rc<Host>) {
@@ -672,6 +752,41 @@ pub(super) mod tests {
             assert!(without.starts_with("Tangent 0.1.0") && !without.contains("build"), "{without}");
             assert!(with.starts_with("Tangent 0.1.0 build 202612181358"), "{with}");
         }
+    }
+
+    #[test]
+    fn the_channel_is_read_from_the_app_that_was_started() {
+        assert_eq!(Channel::of_bundle(Some("place.tangent.browser")), Channel::Stable);
+        assert_eq!(Channel::of_bundle(Some("place.tangent.browser.nightly")), Channel::Nightly);
+        // Anything else is not a release, and must never pass for Stable.
+        for other in [Some("place.tangent.browser.dev"), Some("place.tangent.browser.nightly.helper"), Some("org.chromium.Chromium"), Some(""), None] {
+            assert_eq!(Channel::of_bundle(other), Channel::Dev, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_not_stable_says_which_it_is() {
+        let stable = AboutModel { build: Some("202612191839"), ..model(false) };
+        let nightly = AboutModel { channel: Channel::Nightly, ..stable.clone() };
+        let dev = AboutModel { channel: Channel::Dev, ..model(false) };
+        assert_eq!(stable.version_label(), ("Version 0.1.0".to_string(), 8));
+        assert_eq!(nightly.version_label(), ("Nightly 0.1.0 · 202612191839".to_string(), 8));
+        assert_eq!(dev.version_label(), ("Dev 0.1.0".to_string(), 4));
+        for (report, start) in [
+            (stable.summary(), "Tangent 0.1.0 build 202612191839 ("),
+            (nightly.summary(), "Tangent Nightly 0.1.0 build 202612191839 ("),
+            (nightly.diagnostics(), "Tangent Nightly 0.1.0 build 202612191839\n"),
+            (dev.summary(), "Tangent Dev 0.1.0 ("),
+        ] {
+            assert!(report.starts_with(start), "{report}");
+        }
+        // The longest label still lays out cleanly on the sheet.
+        let (shown, view_host) = (nightly.clone(), host());
+        let (_, spec) = themes().next().unwrap();
+        let mut ui = super::super::brand::ui(spec, move |cx| over_wallpaper(true, element(cx, &shown, &view_host)));
+        ui.frame_at(900.0, 640.0, 10.0);
+        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        assert!(ui.find_label("Copy version").is_some());
     }
 
     #[test]
