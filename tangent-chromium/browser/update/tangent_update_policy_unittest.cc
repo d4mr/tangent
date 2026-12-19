@@ -62,6 +62,22 @@ TEST(TangentUpdatePolicyTest, CompletionNeedsTheExactStagedBuild) {
   EXPECT_TRUE(InstalledStagedBuild("13", "13"));
 }
 
+TEST(TangentUpdatePolicyTest, OnlyARandomLowerCaseUuidIsAnInstallId) {
+  EXPECT_TRUE(IsInstallId("3f2b8c1e-9a47-4d05-b6e2-0c1d2e3f4a5b"));
+  EXPECT_TRUE(IsInstallId("00000000-0000-4000-8000-000000000000"));
+  EXPECT_FALSE(IsInstallId(""));
+  // Upper case, as NSUUID prints it: the bridge lowers it before storing.
+  EXPECT_FALSE(IsInstallId("3F2B8C1E-9A47-4D05-B6E2-0C1D2E3F4A5B"));
+  // A version 1 UUID carries a time and a network card address.
+  EXPECT_FALSE(IsInstallId("3f2b8c1e-9a47-1d05-b6e2-0c1d2e3f4a5b"));
+  EXPECT_FALSE(IsInstallId("3f2b8c1e-9a47-4d05-c6e2-0c1d2e3f4a5b"));
+  EXPECT_FALSE(IsInstallId("3f2b8c1e-9a47-4d05-b6e2-0c1d2e3f4a5"));
+  EXPECT_FALSE(IsInstallId("3f2b8c1e-9a47-4d05-b6e2-0c1d2e3f4a5b0"));
+  EXPECT_FALSE(IsInstallId("3f2b8c1e 9a47 4d05 b6e2 0c1d2e3f4a5b"));
+  EXPECT_FALSE(IsInstallId("3f2b8c1e-9a47-4d05-b6e2-0c1d2e3f4a5g"));
+  EXPECT_FALSE(IsInstallId("someone@example.com-4d05-b6e2-0c1d2e"));
+}
+
 TEST(TangentUpdatePolicyTest, FullyConfiguredBrowserIsEligible) {
   EXPECT_EQ(Refusal::kNone, EvaluateLaunch(Eligible()));
 }

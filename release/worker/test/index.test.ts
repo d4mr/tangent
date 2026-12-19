@@ -214,6 +214,7 @@ describe("counting update checks", () => {
   const ADDRESS = "203.0.113.77";
   const NIGHTLY = "Tangent Nightly/0.1.0 Sparkle/2.11.0";
   const KEY = "a key only the Worker holds";
+  const INSTALL = "3f2b8c1e-9a47-4d05-b6e2-0c1d2e3f4a5b";
 
   type Row = { indexes?: string[]; blobs?: (string | null)[]; doubles?: number[] };
 
@@ -224,6 +225,7 @@ describe("counting update checks", () => {
       method = "GET",
       agent = NIGHTLY as string | null,
       address = ADDRESS as string | null,
+      install = INSTALL as string | null,
       key = KEY as string | null,
       day = "2026-12-19",
       dataset,
@@ -235,6 +237,7 @@ describe("counting update checks", () => {
       method?: string;
       agent?: string | null;
       address?: string | null;
+      install?: string | null;
       key?: string | null;
       day?: string;
       dataset?: { writeDataPoint: (row: Row) => void };
@@ -254,6 +257,7 @@ describe("counting update checks", () => {
     const headers = new Headers();
     if (agent !== null) headers.set("user-agent", agent);
     if (address !== null) headers.set("cf-connecting-ip", address);
+    if (install !== null) headers.set("x-tangent-install", install);
     vi.useFakeTimers();
     vi.setSystemTime(new Date(`${day}T13:00:00Z`));
     try {
@@ -298,48 +302,49 @@ describe("counting update checks", () => {
     expect(rows[0].doubles).toEqual([4]);
   });
 
-  it("never writes the address, in any form a reader could recognise", async () => {
+  it("writes neither the address nor the install ID itself", async () => {
     const { control } = await activeChannel();
-    const { rows } = await check(control);
-    const written = JSON.stringify(rows);
+    const { rows, sent } = await check(control, { posthog: "phc_test" });
+    const written = JSON.stringify([rows, sent]);
     expect(written).not.toContain(ADDRESS);
     expect(written).not.toContain("203.0");
-    // An unkeyed hash of the address could be reversed by trying every address.
-    const plain = await crypto.subtle.digest("SHA-256", encode(ADDRESS));
-    const plainHex = [...new Uint8Array(plain)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    expect(written).not.toContain(plainHex.slice(0, 16));
+    expect(written).not.toContain(INSTALL);
+    expect(written).not.toContain(INSTALL.slice(0, 8));
   });
 
-  it("gives one copy the same token on later days and after it updates", async () => {
+  it("gives one copy one token: on later days, after an update, from any address", async () => {
     const { control } = await activeChannel();
     const today = (await check(control)).token;
-    const nextMonth = (await check(control, { day: "2027-01-20" })).token;
-    const updated = (await check(control, { agent: "Tangent Nightly/0.2.0 Sparkle/2.12.0" })).token;
     expect(today).toMatch(/^[0-9a-f]{16}$/);
-    expect(nextMonth).toBe(today);
-    expect(updated).toBe(today);
+    expect((await check(control, { day: "2027-01-20" })).token).toBe(today);
+    expect((await check(control, { agent: "Tangent Nightly/0.2.0 Sparkle/2.12.0" })).token).toBe(today);
+    expect((await check(control, { address: "198.51.100.9" })).token).toBe(today);
+    expect((await check(control, { address: null })).token).toBe(today);
   });
 
-  it("tells copies apart by address, by app and by the Worker's key", async () => {
+  it("tells copies apart by their install ID, also behind one address", async () => {
     const { control } = await activeChannel();
     const tokens = new Set([
       (await check(control)).token,
-      (await check(control, { address: "203.0.113.78" })).token,
-      (await check(control, { agent: "Tangent/0.1.0 Sparkle/2.11.0" })).token,
+      (await check(control, { install: "9d1c7a55-0b3e-4f6a-8c2d-7e5f4a3b2c1d" })).token,
       (await check(control, { key: "another key" })).token,
     ]);
-    expect(tokens.size).toBe(4);
+    expect(tokens.size).toBe(3);
   });
 
   it.each([
     ["no key", { key: null }],
-    ["no address", { address: null }],
+    ["no install ID, as in builds before the ID", { install: null }],
+    ["an ID in upper case", { install: "3F2B8C1E-9A47-4D05-B6E2-0C1D2E3F4A5B" }],
+    ["a UUID that is not random", { install: "3f2b8c1e-9a47-1d05-b6e2-0c1d2e3f4a5b" }],
+    ["free text as the ID", { install: "someone@example.com" }],
   ])("counts the check without a token when there is %s", async (_name, options) => {
     const { control } = await activeChannel();
     const { rows } = await check(control, options);
     expect(rows).toHaveLength(1);
     expect(rows[0].blobs![5]).toBe("Tangent Nightly");
     expect(rows[0].blobs![9]).toBe("");
+    expect(JSON.stringify(rows)).not.toContain("example.com");
   });
 
   it.each([
@@ -427,13 +432,12 @@ describe("counting update checks", () => {
         },
       },
     ]);
-    expect(JSON.stringify(sent)).not.toContain(ADDRESS);
-    expect(JSON.stringify(sent)).not.toContain("203.0");
   });
 
   it.each([
     ["no PostHog key", {}],
-    ["no token key, so no way to tell copies apart", { posthog: "phc_test", key: null }],
+    ["no token key", { posthog: "phc_test", key: null }],
+    ["a copy that sends no install ID", { posthog: "phc_test", install: null }],
     ["another client", { posthog: "phc_test", agent: "Mozilla/5.0" }],
     ["the website's request", { posthog: "phc_test", url: RELEASE_JSON }],
   ])("sends nothing to PostHog with %s", async (_name, options) => {

@@ -194,4 +194,23 @@ bool InstalledStagedBuild(std::string_view installed, std::string_view staged) {
   return !staged.empty() && installed == staged;
 }
 
+bool IsInstallId(std::string_view text) {
+  // xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx
+  if (text.size() != 36) {
+    return false;
+  }
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (c != '-') {
+        return false;
+      }
+    } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return false;
+    }
+  }
+  return text[14] == '4' && (text[19] == '8' || text[19] == '9' ||
+                             text[19] == 'a' || text[19] == 'b');
+}
+
 }  // namespace tangent::updater

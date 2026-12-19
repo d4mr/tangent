@@ -92,6 +92,16 @@ bool MatchesNoticeAction(std::string_view phase,
                          std::string_view action);
 bool InstalledStagedBuild(std::string_view installed, std::string_view staged);
 
+// The install ID names one installed copy, so update checks can be counted
+// per copy and not per network address. It is a random version 4 UUID in
+// lower case, made once and kept in the app's own preferences. It is derived
+// from nothing: not the Mac, not the account, not the profile. It travels only
+// in this header on the updater's requests.
+inline constexpr char kInstallIdHeader[] = "X-Tangent-Install";
+// False for anything that is not such an ID, so a damaged preference is
+// replaced and never sent.
+bool IsInstallId(std::string_view text);
+
 }  // namespace tangent::updater
 
 #endif  // TANGENT_BROWSER_UPDATE_TANGENT_UPDATE_POLICY_H_

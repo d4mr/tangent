@@ -85,12 +85,17 @@ function hex(bytes: ArrayBuffer): string {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** The header in which a copy sends its install ID (docs/releases.md). */
+const INSTALL_HEADER = "x-tangent-install";
+/** A random version 4 UUID in lower case, as IsInstallId() in the browser. */
+const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 /**
- * A token that stays the same for one app on one network, across days and
- * across its versions, so a copy is counted once over a week or a month. The
- * address goes into a keyed hash and is never written anywhere.
+ * The token under which a copy is counted: a keyed hash of the install ID it
+ * sent. Hashing keeps the dataset from holding the very value that sits in
+ * the copy's preferences. Nothing about the caller's address goes in.
  */
-async function copyToken(key: string, address: string, app: string): Promise<string> {
+async function copyToken(key: string, installId: string): Promise<string> {
   const material = new TextEncoder();
   const hmac = await crypto.subtle.importKey(
     "raw",
@@ -99,7 +104,7 @@ async function copyToken(key: string, address: string, app: string): Promise<str
     false,
     ["sign"],
   );
-  const digest = await crypto.subtle.sign("HMAC", hmac, material.encode(`${address}\n${app}`));
+  const digest = await crypto.subtle.sign("HMAC", hmac, material.encode(`install\n${installId}`));
   return hex(digest).slice(0, 16);
 }
 
@@ -118,13 +123,13 @@ async function count(
   const sparkle = SPARKLE_CLIENT.exec(agent);
   const version = (text: string) => (VERSION.test(text) ? text : "?");
   let token = "";
-  const address = request.headers.get("cf-connecting-ip");
-  if (sparkle !== null && address !== null && env.CHECK_TOKEN_KEY) {
-    token = await copyToken(env.CHECK_TOKEN_KEY, address, sparkle[1]);
+  const installId = request.headers.get(INSTALL_HEADER) ?? "";
+  if (sparkle !== null && INSTALL_ID.test(installId) && env.CHECK_TOKEN_KEY) {
+    token = await copyToken(env.CHECK_TOKEN_KEY, installId);
   }
   // PostHog gets only what counts copies: a check by Tangent's updater that
-  // has a token. The event is sent from here, so PostHog never sees the
-  // caller's address, and it makes no person profile.
+  // sent an install ID. The event is sent from here, so PostHog never sees
+  // the caller's address, and it makes no person profile.
   if (env.POSTHOG_API_KEY && sparkle !== null && token !== "" && resource === "appcast.xml") {
     const host = (env.POSTHOG_HOST || "https://us.i.posthog.com").replace(/\/$/, "");
     const sent = fetch(`${host}/capture/`, {

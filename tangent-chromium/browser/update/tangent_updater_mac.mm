@@ -8,6 +8,8 @@
 //     Info.plist (stamped once by tangent-chromium/packaging/stage-sparkle.py);
 //   * automatic check / download preferences, last check date, staged update:
 //     Sparkle's own SPUUpdater (its user defaults and installer);
+//   * the install ID: this app's user defaults (kInstallId), written only by
+//     InstallId() below;
 //   * the visible phase: TangentUpdaterController, the one user driver.
 // The menu is a projection computed from those on every validation.
 //
@@ -38,6 +40,21 @@ namespace tu = tangent::updater;
 
 namespace {
 NSString* const kStagedNotice = @"TangentStagedUpdateNotice";
+NSString* const kInstallId = @"TangentInstallID";
+
+// The one place that reads or makes the install ID. Each channel has its own
+// bundle identifier and so its own defaults and its own ID.
+NSString* InstallId() {
+  NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+  NSString* stored = [defaults stringForKey:kInstallId];
+  if (stored && tangent::updater::IsInstallId(base::SysNSStringToUTF8(stored))) {
+    return stored;
+  }
+  // NSUUID makes random (version 4) UUIDs.
+  NSString* made = NSUUID.UUID.UUIDString.lowercaseString;
+  [defaults setObject:made forKey:kInstallId];
+  return made;
+}
 
 auto& NoticeObservers() {
   static base::NoDestructor<base::RepeatingCallbackList<void(const tu::Notice&)>>
@@ -66,6 +83,7 @@ void PublishNotice() {
 @property(nonatomic) BOOL automaticallyChecksForUpdates;
 @property(nonatomic) BOOL automaticallyDownloadsUpdates;
 @property(nonatomic, readonly) NSDate* lastUpdateCheckDate;
+@property(nonatomic, copy) NSDictionary<NSString*, NSString*>* httpHeaders;
 @end
 
 @protocol TangentSUAppcastItem <NSObject>
@@ -144,6 +162,8 @@ void PublishNotice() {
        applicationBundle:bundle
               userDriver:self
                 delegate:self];
+  // Lets the update service count copies without looking at addresses.
+  _updater.httpHeaders = @{@(tu::kInstallIdHeader) : InstallId()};
   NSError* error = nil;
   if (!_updater || ![_updater startUpdater:&error]) {
     LOG(ERROR) << "tangent: Sparkle updater did not start: "
