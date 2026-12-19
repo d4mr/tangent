@@ -534,17 +534,23 @@ pub(super) fn storage_explanation(item: &str, w: f32, h: f32, skip: bool, sink: 
 }
 
 pub(super) fn keychain_companion_frame(item: &str, importing: bool, w: f32, h: f32) -> El {
-    // The host centers this view on its display. The lookup signal carries
-    // neither a dialog frame nor a guarantee that macOS will show a prompt.
+    // macOS owns the prompt, if any. The centered card can be much shorter
+    // than the display and the lookup carries no dialog bounds. Keep both
+    // instructions together near the bottom, clear of the top corner controls.
     let compact = h < 600. || w < 560.;
+    let short = h < 500.;
+    let note = |label: &str| {
+        caption(label)
+            .font_size(13.)
+            .line_height(if short { 1.2 } else { 1.4 })
+            .max_width(w - 48.)
+    };
     let guide = if compact {
-        caption(if w < 560. && h < 440. {
-            "If asked, choose “Allow”."
+        note(if short && w < 560. {
+            "If macOS asks, choose “Allow”."
         } else {
             "If macOS asks, use your Mac login password and click “Allow”."
         })
-        .font_size(13.)
-        .max_width(w - if h < 440. { 184. } else { 48. })
         .ink(WHITE)
     } else {
         glass(column().align(Align::Center).gap(6.), 20.)
@@ -571,43 +577,29 @@ pub(super) fn keychain_companion_frame(item: &str, importing: bool, w: f32, h: f
             )
     };
 
-    // Leave extra room for taller or vertically offset prompts. Reserve the
-    // top corners for the native window controls and the sound button.
-    let half_gap = (h * 0.5 - if compact { 96. } else { 158. }).clamp(130., 172.);
-    let side = (h * 0.5 - half_gap).max(0.);
-    let mut hint = column().align(Align::Center).gap(6.).child(guide);
-    if !compact {
-        hint = hint.child(ornament("caret-down", 18., GOLD));
-    }
+    let inset = if short {
+        8.
+    } else if compact {
+        20.
+    } else {
+        h * 0.1
+    };
+    let detail = if importing {
+        "“Deny” skips sign-ins and imports the rest."
+    } else if short {
+        "This key protects your passwords and cookies."
+    } else {
+        "Tangent needs this key to protect saved passwords and cookies."
+    };
     column()
         .fill_width()
         .fill_height()
         .align(Align::Center)
-        .child(
-            column()
-                .height(side)
-                .shrink(0.)
-                .align(Align::Center)
-                .justify(Justify::End)
-                .child(hint.key("keychain-companion-top").shrink(0.)),
-        )
-        .child(el().grow().decorative())
-        .child(
-            column()
-                .height(side)
-                .shrink(0.)
-                .max_width(w - 48.)
-                .align(Align::Center)
-                .child(
-                    caption(if importing {
-                        "“Deny” skips sign-ins and imports the rest."
-                    } else {
-                        "Tangent needs this key to protect saved passwords and cookies."
-                    })
-                        .key("keychain-companion-bottom")
-                        .font_size(13.),
-                ),
-        )
+        .justify(Justify::End)
+        .padding_sides([0., 0., 0., inset])
+        .gap(if compact { 4. } else { 10. })
+        .child(guide.key("keychain-companion-top").shrink(0.))
+        .child(note(detail).key("keychain-companion-bottom").shrink(0.))
 }
 
 pub(super) fn panel(cx: &mut Cx, t: &Transfer, w: f32, h: f32, sink: &ActionSink) -> El {

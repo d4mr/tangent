@@ -1285,6 +1285,61 @@ mod tests {
     }
 
     #[test]
+    fn keychain_companion_clears_appkit_panels() {
+        // layoutWelcome centers the card on the full display. NSPanel.center()
+        // leaves a quarter of the spare *visible* height above the panel.
+        // The same card can land on different displays. All sizes are points.
+        for (display_h, menu, dock, w, h) in [
+            (1117_f32, 30., 0., 1040., 660.),
+            (1117., 30., 0., 1480., 920.),
+            (1440., 30., 0., 1040., 660.),
+            (900., 30., 60., 1040., 660.),
+            (780., 30., 0., 998., 624.),
+            (600., 30., 0., 624., 480.),
+            (540., 30., 0., 499., 432.),
+            (450., 30., 0., 360., 360.),
+        ] {
+            for importing in [true, false] {
+                let mut model = OnboardingViewModel::from(&OnboardingController::new(true, 0.));
+                if importing {
+                    model.beat = Beat::Import;
+                    model.transfer.page = Page::Committing;
+                    model.transfer.keychain_prompt = Some("Arc".into());
+                } else {
+                    model.beat = Beat::OpeningStorage { skip: false };
+                    model.storage_item = "Tangent Nightly Safe Storage".into();
+                }
+                let sink: ActionSink = Rc::new(|_| {});
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    element(cx, &model, &sink, w, h)
+                });
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                let card_top = ((display_h - h) / 2.).ceil();
+                for (pw, ph) in [(440., 250.), (480., 300.), (520., 360.)] {
+                    let left = (w - pw) / 2.;
+                    let top = menu + ((display_h - menu - dock - ph) / 4.).ceil() - card_top;
+                    // A panel covering the entire card leaves no room for text.
+                    if left <= 0. && top <= 0. && left + pw >= w && top + ph >= h {
+                        continue;
+                    }
+                    for key in ["keychain-companion-top", "keychain-companion-bottom"] {
+                        let rect @ [x, y, width, height] = ui.rect_of_key(key).unwrap();
+                        assert!(width > 0. && height > 0. && y >= 48. && y + height <= h);
+                        assert!(
+                            x + width <= left
+                                || x >= left + pw
+                                || y + height <= top
+                                || y >= top + ph,
+                            "{key} {rect:?} overlaps {pw}×{ph} panel at ({left}, {top}) on {display_h} pt display, importing={importing}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keychain_handoff_and_companion_frame_layout() {
         use crate::onboarding::transfer::fixtures;
         let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
@@ -1333,7 +1388,7 @@ mod tests {
             }
         }
 
-        // 2. Live companion frame while macOS SecurityAgent Keychain dialog is centered.
+        // 2. Live companion while the Keychain lookup is pending.
         assert!(model.transfer.choose(Choice::ConfirmKeychain).is_some());
         assert_eq!(model.transfer.page, Page::Committing);
         assert_eq!(model.transfer.keychain_prompt.as_deref(), Some("Arc"));
@@ -1372,11 +1427,8 @@ mod tests {
                 assert!(y >= 0. && y + height <= h + 0.5, "{context}");
                 assert!((x + width / 2. - w / 2.).abs() < 1., "{context}");
             }
-            // Check each edge separately. A large but off-center gap can
-            // still cover part of the expected 440 × 240 pt system dialog.
-            let clearance = if h >= 660. { 172. } else { 130. };
-            assert!(top[1] + top[3] <= h / 2. - clearance + 0.5, "{context}");
-            assert!(bottom[1] >= h / 2. + clearance - 0.5, "{context}");
+            let gap = bottom[1] - (top[1] + top[3]);
+            assert!((0.0..=12.).contains(&gap), "{context}");
             assert!(
                 top[1] >= 48. || (top[0] >= 90. && top[0] + top[2] <= w - 52.),
                 "{context}"
