@@ -191,7 +191,7 @@ index 6f6d03b..4001121 100644
 +  }
 +  if (is_mac) {
 +    test("tangent_safe_storage_unittests") {
-+      sources = [ "//tangent/browser/sync/sync_test_main.cc" ]
++      sources = [ "//tangent/browser/safe_storage/test_main.cc" ]
 +      deps = [
 +        "//base",
 +        "//base/test:test_support",

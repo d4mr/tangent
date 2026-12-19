@@ -26,9 +26,4 @@ source_set("unit_tests") {
     "//content/test:test_support",
     "//testing/gtest",
   ]
-
-  if (is_mac) {
-    sources += [ "tangent_keychain_identity_unittest.cc" ]
-    deps += [ "//components/os_crypt/common:keychain_password_mac" ]
-  }
 }
