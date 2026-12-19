@@ -232,12 +232,25 @@ treat_warnings_as_errors = false
 
 # Tangent branding. The dev build carries it too, so the app that runs every
 # day is the product.
-# The company/copyright strings in BRANDING remain TODO-DECIDE; those only
-# affect metadata, and PRODUCT_FULLNAME is what names the bundle.
+# BRANDING.dev is BRANDING with the dev bundle ID (see "Dev identity" below).
 branding_path_component = "tangent"
-branding_file_path = "//chrome/app/theme/tangent/BRANDING"
+branding_file_path = "//chrome/app/theme/tangent/BRANDING.dev"
 EOF
     echo "Wrote $BUILD_DIR/args.gn"
+fi
+
+# Dev identity. A build that is not a release is its own app to macOS:
+# place.tangent.browser.dev, with its own data folder, so a dev build never
+# shares permissions, defaults or a default profile with an installed Tangent
+# or Tangent Nightly, and never updates itself (tangent_update_policy.cc
+# refuses a bundle ID ending in .dev). A release is recognised by
+# is_official_build, which scripts/release-args.gn sets and package-release.sh
+# writes; this script never gives a release a dev identity.
+DEV_BRANDING_PATH="//chrome/app/theme/tangent/BRANDING.dev"
+DEV_PRODUCT_DIRNAME="Tangent Dev"
+dev_identity=1
+if grep -q '^is_official_build = true' "$BUILD_DIR/args.gn"; then
+    dev_identity=0
 fi
 
 # args.gn is only written when ABSENT, so an existing checkout would keep
@@ -250,6 +263,17 @@ branding_path_component = "tangent"
 branding_file_path = "//chrome/app/theme/tangent/BRANDING"
 EOF
     echo "Added Tangent branding to existing $BUILD_DIR/args.gn"
+fi
+
+# A dev directory made before the dev identity still names the release
+# branding. Point it at the dev one, once.
+if [ "$dev_identity" -eq 1 ] && \
+    grep -q '^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$' "$BUILD_DIR/args.gn"; then
+    sed -i.before-dev-identity \
+        's|^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$|branding_file_path = "'"$DEV_BRANDING_PATH"'"|' \
+        "$BUILD_DIR/args.gn"
+    rm -f "$BUILD_DIR/args.gn.before-dev-identity"
+    echo "Gave existing $BUILD_DIR/args.gn the dev identity"
 fi
 
 gn gen "$BUILD_DIR"
@@ -310,6 +334,23 @@ if [ "$build_status" -ne 0 ] || \
     grep -Eq '(^FAILED:|ninja: build stopped|finished with an error|[Bb]uild failed)' "$BUILD_LOG"; then
     echo "ERROR: Chromium build failed; see $BUILD_LOG" >&2
     exit 1
+fi
+
+# The default data folder is not a build setting: Chromium reads it from the
+# app's Info.plist (CrProductDirName), which its signer writes for a release.
+# A dev build is not signed by it, so the key is written here, after every
+# build, because the build writes the file again whenever its inputs change.
+# Without the key the folder would be Chromium's own.
+if [ "$dev_identity" -eq 1 ]; then
+    for dev_plist in "$BUILD_DIR"/*.app/Contents/Info.plist; do
+        [ -f "$dev_plist" ] || continue
+        case "$dev_plist" in *" Helper"*) continue ;; esac
+        if [ "$(plutil -extract CFBundleIdentifier raw "$dev_plist" 2>/dev/null)" \
+            != "$(sed -n 's/^MAC_BUNDLE_ID=//p' "$PROJECT_ROOT/tangent-chromium/branding/theme/tangent/BRANDING.dev")" ]; then
+            continue
+        fi
+        plutil -replace CrProductDirName -string "$DEV_PRODUCT_DIRNAME" "$dev_plist"
+    done
 fi
 
 echo "=== Build complete: $(date) ==="

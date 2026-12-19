@@ -68,6 +68,31 @@ def branding_problems(branding_file: Path, require_team_id: bool) -> list[str]:
     return problems
 
 
+def dev_branding_problems(branding_file: Path, dev_file: Path) -> list[str]:
+    """BRANDING.dev is what a dev build is compiled with
+    (scripts/build-chromium.sh). It may differ from BRANDING in one field: its
+    bundle ID is the release one followed by .dev, which is the ending the
+    updater refuses (tangent_update_policy.cc). Anything else that differed
+    would make the dev build a different product from the one that ships."""
+    if not branding_file.exists() or not dev_file.exists():
+        return [f"missing {dev_file.name}"] if not dev_file.exists() else []
+    release = parse_branding(branding_file)
+    dev = parse_branding(dev_file)
+    problems: list[str] = []
+    for key in sorted(set(release) | set(dev)):
+        if key == "MAC_BUNDLE_ID":
+            continue
+        if release.get(key) != dev.get(key):
+            problems.append(
+                f"{dev_file.name}: {key} differs from {branding_file.name}")
+    expected = release.get("MAC_BUNDLE_ID", "") + ".dev"
+    if dev.get("MAC_BUNDLE_ID") != expected:
+        problems.append(
+            f"{dev_file.name}: MAC_BUNDLE_ID must be {expected}, "
+            f"found {dev.get('MAC_BUNDLE_ID')!r}")
+    return problems
+
+
 def placeholder_problems(generated: Path) -> list[str]:
     if not generated.exists():
         return ["branding assets have never been generated "
@@ -143,6 +168,33 @@ def self_test() -> int:
 
         expect("absent BRANDING", branding_problems(root / "nope", False), True)
 
+        release = root / "BRANDING.release"
+        release.write_text(clean + "\nMAC_TEAM_ID=ABCDE12345\n")
+        release_id = parse_branding(release)["MAC_BUNDLE_ID"]
+        dev = root / "BRANDING.dev"
+        dev.write_text(release.read_text().replace(
+            f"MAC_BUNDLE_ID={release_id}", f"MAC_BUNDLE_ID={release_id}.dev"))
+        expect("dev branding in step", dev_branding_problems(release, dev), False)
+        dev.write_text(release.read_text())
+        expect("dev branding with the release bundle ID",
+               dev_branding_problems(release, dev), True)
+        dev.write_text(release.read_text().replace(
+            f"MAC_BUNDLE_ID={release_id}", f"MAC_BUNDLE_ID={release_id}.nightly"))
+        expect("dev branding with another channel's bundle ID",
+               dev_branding_problems(release, dev), True)
+        dev.write_text(release.read_text().replace(
+            f"MAC_BUNDLE_ID={release_id}", f"MAC_BUNDLE_ID={release_id}.dev"
+        ).replace("PRODUCT_FULLNAME=Real Value", "PRODUCT_FULLNAME=Other"))
+        expect("dev branding with another product name",
+               dev_branding_problems(release, dev), True)
+        dev.write_text(release.read_text().replace(
+            f"MAC_BUNDLE_ID={release_id}", f"MAC_BUNDLE_ID={release_id}.dev"
+        ).replace("MAC_TEAM_ID=ABCDE12345\n", ""))
+        expect("dev branding without a field the release has",
+               dev_branding_problems(release, dev), True)
+        expect("absent dev branding",
+               dev_branding_problems(release, root / "nope.dev"), True)
+
         generated = root / "GENERATED"
         generated.write_text("placeholder: no\n")
         expect("real artwork", placeholder_problems(generated), False)
@@ -187,6 +239,8 @@ def main() -> int:
         return self_test()
 
     problems = branding_problems(BRANDING_FILE, args.require_team_id)
+    problems += dev_branding_problems(
+        BRANDING_FILE, BRANDING_FILE.with_name("BRANDING.dev"))
     problems += placeholder_problems(GENERATED)
     problems += asset_problems(subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "make-icons.py"), "--verify"],
