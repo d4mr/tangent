@@ -416,11 +416,14 @@ struct AccountSpring {
 @property(nonatomic, readonly) BOOL leaves;
 // It shows another page, where a row has a chevron.
 @property(nonatomic, readonly) BOOL leadsOn;
+- (void)showProgress:(NSString*)title;
+- (void)stopProgress;
 // Moves the hover and the press on by this time. Answers whether there's more.
 - (BOOL)step:(CGFloat)seconds;
 @end
 
 @implementation TangentAccountButton {
+  NSProgressIndicator* _spinner;
   BOOL _hover;
   // How much of the hover and of the press shows, from 0 to 1.
   AccountSpring _lit;
@@ -487,6 +490,41 @@ struct AccountSpring {
 - (void)viewWillMoveToWindow:(NSWindow*)window {
   [super viewWillMoveToWindow:window];
   [self stopFrames];
+  if (!window)
+    [self stopProgress];
+}
+- (void)updateSpinnerAppearance {
+  // The raised face is light on a dark sheet and dark on a light one.
+  if (_spinner && self.part == AccountPart::Primary) {
+    _spinner.appearance = [NSAppearance
+        appearanceNamed:AccountDark(self.effectiveAppearance)
+                            ? NSAppearanceNameAqua
+                            : NSAppearanceNameDarkAqua];
+  }
+}
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  [self updateSpinnerAppearance];
+}
+- (void)showProgress:(NSString*)title {
+  self.title = title;
+  _spinner = [NSProgressIndicator new];
+  _spinner.style = NSProgressIndicatorStyleSpinning;
+  _spinner.indeterminate = YES;
+  _spinner.displayedWhenStopped = NO;
+  _spinner.controlSize = NSControlSizeSmall;
+  [_spinner sizeToFit];
+  [_spinner setFrameOrigin:NSMakePoint(
+      kButtonMargin + 16,
+      round(NSMidY(self.bounds) - NSHeight(_spinner.frame) / 2))];
+  [self updateSpinnerAppearance];
+  [self addSubview:_spinner];
+  [_spinner startAnimation:nil];
+}
+- (void)stopProgress {
+  [_spinner stopAnimation:nil];
+  [_spinner removeFromSuperview];
+  _spinner = nil;
 }
 - (BOOL)leaves {
   return self.action == @selector(signOut:) ||
@@ -732,7 +770,7 @@ struct AccountSpring {
   NSTextField* _first;
   NSTextField* _confirm;
   NSTextField* _error;
-  NSButton* _primary;
+  TangentAccountButton* _primary;
   NSButton* _closeButton;
   NSButton* _back;
   // Changes that haven't been sent, when signing out. Nil: nobody knows.
@@ -805,8 +843,11 @@ struct AccountSpring {
   return label;
 }
 
-- (NSButton*)button:(NSString*)title action:(SEL)action rect:(NSRect)rect {
-  NSButton* button = [[TangentAccountButton alloc] initWithFrame:rect];
+- (TangentAccountButton*)button:(NSString*)title
+                         action:(SEL)action
+                           rect:(NSRect)rect {
+  TangentAccountButton* button =
+      [[TangentAccountButton alloc] initWithFrame:rect];
   button.bordered = NO;
   button.title = title;
   button.target = self;
@@ -1074,12 +1115,17 @@ struct AccountSpring {
   [self makeFirstResponder:self.initialFirstResponder];
 }
 
-// Sends `request`. The page waits for the answer, and shows it if it's an
-// error. `then` gets any other.
-- (void)ask:(NSDictionary*)request then:(void (^)(NSDictionary*))then {
-  NSUInteger page = _page;
-  NSString* title = _primary.title;
-  NSMutableArray<NSControl*>* controls = [_fields mutableCopy];
+// End editing before disabling the fields. Only the controls that were
+// available on entry should come back if the reply keeps this page.
+- (NSArray<NSControl*>*)waitWithTitle:(NSString*)title committing:(BOOL)commit {
+  [self makeFirstResponder:nil];
+  _committing = commit;
+  _closeButton.enabled = !commit;
+  NSMutableArray<NSControl*>* controls = [NSMutableArray array];
+  for (NSTextField* field in _fields) {
+    if (field.enabled)
+      [controls addObject:field];
+  }
   NSMutableArray<NSView*>* views = [self.contentView.subviews mutableCopy];
   for (NSUInteger i = 0; i < views.count; i++) {
     NSView* view = views[i];
@@ -1094,14 +1140,22 @@ struct AccountSpring {
   for (NSControl* control in controls)
     control.enabled = NO;
   _error.stringValue = @"";
+  [_primary showProgress:title];
+  return controls;
+}
+
+// Sends `request`. The page waits for the answer, and shows it if it's an
+// error. `then` gets any other.
+- (void)ask:(NSDictionary*)request then:(void (^)(NSDictionary*))then {
+  NSUInteger page = _page;
+  NSString* title = _primary.title;
   // Encrypting everything again can take minutes.
   BOOL long_one = [request[@"op"] isEqual:@"new-key"];
-  _primary.title = long_one ? @"Encrypting everything…" : @"One moment…";
   // These answer with a key that's shown only once.
-  if (long_one || [request[@"op"] isEqual:@"new-recovery-key"]) {
-    _committing = YES;
-    _closeButton.enabled = NO;
-  }
+  BOOL commit = long_one || [request[@"op"] isEqual:@"new-recovery-key"];
+  NSArray<NSControl*>* controls = [self
+      waitWithTitle:long_one ? @"Encrypting everything…" : @"One moment…"
+         committing:commit];
   __weak TangentAccountSheet* weak = self;
   [_actions perform:request
               reply:^(NSDictionary* result) {
@@ -1112,6 +1166,7 @@ struct AccountSpring {
                   control.enabled = YES;
                 sheet->_committing = NO;
                 sheet->_closeButton.enabled = YES;
+                [sheet->_primary stopProgress];
                 sheet->_primary.title = title;
                 if (!result[@"error"])
                   then(result);
@@ -1209,7 +1264,6 @@ struct AccountSpring {
 - (void)login:(id)sender {
   if (!_first.stringValue.length)
     return;
-  _forgot.enabled = NO;
   _password = [_first.stringValue copy];
   _first.stringValue = @"";
   [self hold:@"Signing in…"];
@@ -2547,12 +2601,6 @@ struct AccountSpring {
 
 // Keeps the page until the coordinator shows another one.
 - (void)hold:(NSString*)title {
-  _committing = YES;
-  _primary.enabled = _closeButton.enabled = _back.enabled = NO;
-  for (NSTextField* field in _fields) {
-    for (NSControl* control in field.superview.subviews)
-      control.enabled = NO;
-  }
-  _primary.title = title;
+  [self waitWithTitle:title committing:YES];
 }
 @end

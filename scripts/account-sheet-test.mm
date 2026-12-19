@@ -344,6 +344,70 @@ static void Capture(TangentAccountSheet* panel,
                atomically:YES]);
 }
 
+static NSProgressIndicator* Spinner(NSButton* button) {
+  for (NSView* child in button.subviews) {
+    if ([child isKindOfClass:NSProgressIndicator.class])
+      return (NSProgressIndicator*)child;
+  }
+  return nil;
+}
+
+// The coordinator completes authentication by presenting the next page.
+// Keep that presentation back until we've tried a second click and edits.
+static void CheckCreation(BOOL success) {
+  TestAccountActions* host = [TestAccountActions new];
+  TangentAccountSheet* panel =
+      [[TangentAccountSheet alloc] initWithActions:host lab:YES];
+  panel.appearance = NSApp.appearance;
+  [panel becomeKeyWindow];
+  [panel showCode:nil];
+  NSTextField* code = [panel valueForKey:@"first"];
+  code.stringValue = @"012345";
+  NSButton* proceed = [panel valueForKey:@"primary"];
+  [proceed performClick:nil];
+  NSButton* submit = [panel valueForKey:@"primary"];
+  assert([submit.title isEqual:@"Turn on sync"] && !Spinner(submit));
+  NSTextField* first = [panel valueForKey:@"first"];
+  NSTextField* confirm = [panel valueForKey:@"confirm"];
+  first.stringValue = confirm.stringValue = @"sample password only";
+  [panel makeFirstResponder:confirm];
+  assert(confirm.currentEditor);
+  [submit performClick:nil];
+  assert(host.enables == 1 && !submit.enabled);
+  NSProgressIndicator* spinner = Spinner(submit);
+  assert(spinner && spinner.window == panel &&
+         !spinner.hiddenOrHasHiddenAncestor);
+  assert(spinner.indeterminate && !spinner.displayedWhenStopped &&
+         spinner.style == NSProgressIndicatorStyleSpinning);
+  assert(!NSIsEmptyRect(spinner.frame) &&
+         NSContainsRect(submit.bounds, spinner.frame));
+  [submit performClick:nil];
+  assert(host.enables == 1 && Spinner(submit) == spinner);
+  for (NSTextField* field in @[ first, confirm ]) {
+    assert(!field.enabled && !field.currentEditor);
+    [field selectText:nil];
+    assert(!field.currentEditor && !field.stringValue.length);
+  }
+
+  if (success) {
+    [panel showRecoveryKey:@"synthetic recovery key"
+                     title:@"Save your recovery key"
+                    detail:@"Keep it safe."
+                      note:nil];
+    assert([panel.defaultButtonCell.title isEqual:@"Done"]);
+  } else {
+    [panel showEmail];
+    [panel showError:@"Try again."];
+    NSTextField* error = [panel valueForKey:@"error"];
+    NSTextField* email = [panel valueForKey:@"first"];
+    assert(!error.hidden && [error.stringValue isEqual:@"Try again."]);
+    assert(email.enabled && email.currentEditor);
+  }
+  NSButton* next = [panel valueForKey:@"primary"];
+  assert(!spinner.superview && next.enabled && !Spinner(next));
+  [panel resignKeyWindow];
+}
+
 static void Exercise(NSString* directory, BOOL lab) {
   TestAccountActions* host = [TestAccountActions new];
   TangentAccountSheet* panel =
@@ -412,12 +476,15 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = @" demo@example.test ";
   press(@"primary");
   assert(host.sends == 1 && !panel.defaultButtonCell.enabled);
+  assert(Spinner([panel valueForKey:@"primary"]) && !field(@"first").enabled);
   assert([host.request isEqual:(@{
     @"op" : @"code",
     @"for" : @"sign-up",
     @"email" : @"demo@example.test"
   })]);
   host.reply(@{@"error" : @"Wait a minute before requesting another code."});
+  assert(!Spinner([panel valueForKey:@"primary"]) &&
+         panel.defaultButtonCell.enabled);
   assert(field(@"first").enabled && field(@"error").stringValue.length &&
          [field(@"first").stringValue containsString:@"demo@"]);
   press(@"primary");
@@ -527,6 +594,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = field(@"confirm").stringValue = @"sample password only";
   press(@"primary");
   assert(host.enables == 2 && ![panel valueForKey:@"draft"]);
+  assert(Spinner([panel valueForKey:@"primary"]));
   assert([host.proofs[@"code"] isEqual:@"012345"]);
   // Without email, the old password or a device that was signed in will do.
   for (NSString* typed in @[ @"", @"an earlier password" ]) {
@@ -1093,10 +1161,14 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = @"sample password only";
   press(@"primary");
   assert(host.enables == 3);
+  assert(Spinner([panel valueForKey:@"primary"]));
+  assert(!button(@"Sign out devices, or start over").enabled);
   [panel showCode:nil];
+  assert(!Spinner([panel valueForKey:@"primary"]));
   field(@"first").stringValue = @"012345";
   press(@"primary");
   assert(host.enables == 4 && ![panel valueForKey:@"password"]);
+  assert(Spinner([panel valueForKey:@"primary"]) && !field(@"first").enabled);
   [panel resignKeyWindow];
 }
 
@@ -1114,6 +1186,8 @@ int main(int argc, char** argv) {
          @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
       NSApp.appearance = [NSAppearance appearanceNamed:appearance];
       [NSApp.appearance performAsCurrentDrawingAppearance:^{
+        CheckCreation(NO);
+        CheckCreation(YES);
         Exercise(pictures, NO);
         Exercise(pictures, YES);
       }];
