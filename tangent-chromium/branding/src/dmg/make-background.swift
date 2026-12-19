@@ -93,55 +93,127 @@ func draw(in context: CGContext) {
         context.fillEllipse(in: CGRect(x: x - size, y: y - size, width: size * 2, height: size * 2))
     }
 
-    // Three ridges from the icon, stretched to the window.
-    func ridge(_ points: (CGMutablePath) -> Void, _ top: UInt32, _ topAlpha: CGFloat,
-               _ bottom: UInt32, _ bottomAlpha: CGFloat, from y0: CGFloat) {
-        let path = CGMutablePath()
-        points(path)
+    // The last light sits low in the pass. Each successive shoulder hides
+    // some of the haze behind it.
+    var fog = Sequence(state: 0xFADE)
+    func mist(_ x: CGFloat, _ y: CGFloat, _ rx: CGFloat, _ ry: CGFloat,
+              _ color: UInt32, _ opacity: CGFloat) {
         context.saveGState()
-        context.addPath(path)
-        context.clip()
-        context.drawLinearGradient(
-            gradient([(0, rgb(top, topAlpha)), (1, rgb(bottom, bottomAlpha))]),
-            start: CGPoint(x: 0, y: y0), end: CGPoint(x: 0, y: height), options: [])
+        context.translateBy(x: x, y: y)
+        context.scaleBy(x: rx, y: ry)
+        context.drawRadialGradient(
+            gradient([(0, rgb(color, opacity)), (0.48, rgb(color, opacity * 0.46)),
+                      (0.80, rgb(color, opacity * 0.08)), (1, rgb(color, 0))]),
+            startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: [])
+        // Short, translucent strokes break up the smooth pools of light.
+        for _ in 0..<85 {
+            let u = fog.next() - 0.5
+            let v = fog.next() - 0.5
+            let a = opacity * 0.065 * (1 - 4 * u * u) * (1 - 4 * v * v)
+            context.setFillColor(rgb(cream, a))
+            context.fillEllipse(in: CGRect(x: u, y: v, width: fog.next() * 0.24, height: 0.055))
+        }
         context.restoreGState()
     }
-    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        // Icon space is 1024 wide, with its ridges between y 552 and 1056.
-        CGPoint(x: x * width / 1024, y: 296 + (y - 552) * 0.23)
+
+    // Compose the large shapes in window points. Displace midpoints on
+    // progressively smaller scales to break up the skyline.
+    var terrain = Sequence(state: 0xB10E)
+    var forest = Sequence(state: 0xF175)
+    func ridge(_ points: [(CGFloat, CGFloat)], _ roughness: CGFloat,
+               _ top: UInt32, _ bottom: UInt32, trees: CGFloat = 0) {
+        let path = CGMutablePath()
+        let canopy = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: height))
+        path.addLine(to: CGPoint(x: 0, y: points[0].1))
+
+        // On the near slopes, trace both sides of a tapering crown.
+        func pine(at u: CGFloat, base v: CGFloat) {
+            let h = trees * (0.2 + 0.8 * pow(forest.next(), 3))
+            let x = u + forest.next() - 0.5
+            canopy.move(to: CGPoint(x: x, y: v - h))
+            for side: CGFloat in [1, -1] {
+                for i in 1...12 {
+                    let t = CGFloat(side > 0 ? i : 13 - i) / 12
+                    let r = h * t * (0.05 + forest.next() * 0.19)
+                    canopy.addLine(to: CGPoint(x: x + side * r, y: v - h + t * h))
+                }
+            }
+            canopy.closeSubpath()
+        }
+
+        func segment(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) {
+            let span = u - x
+            if span > 1 {
+                let mid = (x + u) / 2
+                let lift = (terrain.next() - 0.5) * roughness * pow(span, 0.65)
+                let h = (y + v) / 2 + lift
+                segment(x, y, mid, h)
+                segment(mid, h, u, v)
+            } else {
+                let tip = min(trees, 2) * terrain.next()
+                path.addLine(to: CGPoint(x: u, y: v - tip))
+                if trees > 2, forest.next() > 0.4 {
+                    pine(at: u, base: v)
+                }
+            }
+        }
+        for (a, b) in zip(points, points.dropFirst()) {
+            segment(a.0, a.1, b.0, b.1)
+        }
+        path.addLine(to: CGPoint(x: width, y: height))
+        path.closeSubpath()
+        context.saveGState()
+        context.addPath(path)
+        context.addPath(canopy)
+        context.clip()
+        let crest = points.map { $0.1 }.min()!
+        context.drawLinearGradient(
+            gradient([(0, rgb(top)), (1, rgb(bottom))]),
+            start: CGPoint(x: 0, y: crest), end: CGPoint(x: 0, y: crest + 60),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        context.restoreGState()
     }
-    ridge({ path in
-        path.move(to: p(-32, 664))
-        path.addLine(to: p(176, 552))
-        path.addQuadCurve(to: p(272, 560), control: p(224, 528))
-        path.addLine(to: p(488, 696))
-        path.addLine(to: p(728, 568))
-        path.addQuadCurve(to: p(824, 576), control: p(776, 544))
-        path.addLine(to: p(1056, 704))
-        path.addLine(to: p(1056, 1400))
-        path.addLine(to: p(-32, 1400))
-        path.closeSubpath()
-    }, 0x44518E, 0.82, 0x232D5A, 0.55, from: 296)
-    ridge({ path in
-        path.move(to: p(-32, 776))
-        path.addLine(to: p(136, 688))
-        path.addQuadCurve(to: p(248, 696), control: p(192, 664))
-        path.addLine(to: p(464, 808))
-        path.addLine(to: p(664, 696))
-        path.addQuadCurve(to: p(776, 704), control: p(720, 672))
-        path.addLine(to: p(1056, 824))
-        path.addLine(to: p(1056, 1400))
-        path.addLine(to: p(-32, 1400))
-        path.closeSubpath()
-    }, 0x2B3669, 0.95, 0x171E40, 1, from: 325)
-    ridge({ path in
-        path.move(to: p(-32, 872))
-        path.addQuadCurve(to: p(512, 880), control: p(232, 792))
-        path.addQuadCurve(to: p(1056, 848), control: p(792, 968))
-        path.addLine(to: p(1056, 1400))
-        path.addLine(to: p(-32, 1400))
-        path.closeSubpath()
-    }, 0x1B2348, 1, 0x0E132A, 1, from: 360)
+
+    mist(352, 324, 366, 58, 0xFFC994, 0.82)
+    ridge([(0, 310), (89, 307), (159, 316), (222, 303), (255, 311), (287, 309),
+           (335, 320), (403, 301), (421, 305), (457, 295), (527, 309), (640, 303)],
+          0.74, 0x796D94, 0xE0AC9E)
+    mist(333, 322, 253, 44, 0xFFB584, 0.60)
+    ridge([(0, 308), (67, 291), (133, 304), (214, 325), (252, 320), (317, 331),
+           (375, 324), (448, 309), (490, 314), (594, 292), (640, 297)],
+          0.64, 0x494F84, 0xAC93AD)
+    mist(370, 339, 259, 38, 0xFFBEA1, 0.57)
+    ridge([(0, 301), (112, 329), (175, 319), (231, 329), (308, 348),
+           (405, 335), (467, 322), (533, 323), (640, 298)],
+          0.48, 0x34427B, 0x8689B2, trees: 1)
+    mist(285, 354, 260, 23, 0xE7C6CE, 0.40)
+    ridge([(0, 322), (88, 343), (133, 354), (213, 365), (290, 362), (372, 346),
+           (429, 347), (504, 331), (564, 328), (640, 309)],
+          0.44, 0x2A356A, 0x7985B5, trees: 2)
+    mist(400, 367, 274, 20, 0xBBB3D7, 0.52)
+    ridge([(0, 315), (67, 331), (134, 352), (204, 346), (288, 367), (350, 372),
+           (441, 385), (532, 357), (640, 337)],
+          0.37, 0x202C5A, 0x4C5F96, trees: 4)
+    mist(230, 382, 222, 24, 0x9199CA, 0.31)
+    ridge([(0, 349), (94, 368), (141, 369), (280, 383), (347, 379),
+           (446, 366), (488, 364), (560, 346), (640, 333)],
+          0.36, 0x182452, 0x273668, trees: 6)
+    ridge([(0, 361), (79, 379), (140, 376), (274, 394), (345, 393),
+           (447, 385), (566, 378), (640, 369)],
+          0.40, 0x151E40, 0x0E132A, trees: 15)
+
+    // Fade the grain into the sky and foreground. Use point coordinates
+    // so the same marks appear in both resolutions of the TIFF.
+    var grain = Sequence(state: 0xD057)
+    for _ in 0..<64000 {
+        let x = width * grain.next()
+        let offset = 2 * grain.next() - 1
+        let y = 343 + 76 * offset
+        let alpha = 0.021 * (1 - offset * offset)
+        context.setFillColor(rgb(grain.next() < 0.5 ? cream : 0x10152D, alpha))
+        context.fill(CGRect(x: x, y: y, width: 0.7, height: 0.5))
+    }
 
     // The corners fall off a little, so the window edge does not cut the sky.
     context.drawRadialGradient(
