@@ -84,15 +84,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const int generic = counts.contains("View") ? counts.at("View") : 0;
   auto notice = std::make_unique<SubtleNotificationView>();
   notice->UpdateContent(u"To exit full screen, press |esc|");
-  auto* popup = SubtleNotificationView::CreatePopupWidget(
-      view_->GetWidget()->GetNativeView(), std::move(notice));
+  // CreatePopupWidget uses WIDGET_OWNS_NATIVE_WIDGET. Closing the native
+  // window leaves the caller responsible for the Widget and its views.
+  std::unique_ptr<views::Widget> popup(SubtleNotificationView::CreatePopupWidget(
+      view_->GetWidget()->GetNativeView(), std::move(notice)));
   popup->SetBounds(gfx::Rect(80, 80, 360, 48));
   popup->ShowInactive();
   EXPECT_EQ(counts.contains(name) ? counts.at(name) : 0, before + 1);
   EXPECT_EQ(counts.contains("View") ? counts.at("View") : 0, generic);
-  EXPECT_EQ(surfaces::SurfaceAudit::Classify(popup, name),
+  EXPECT_EQ(surfaces::SurfaceAudit::Classify(popup.get(), name),
             surfaces::SurfaceDisposition::kUnowned);
-  popup->Close();
+  popup->CloseNow();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
