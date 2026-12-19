@@ -3749,6 +3749,108 @@ fn png_seed(state: &mut WindowState) {
     });
 }
 
+/// Drive the real warning and footer through a transfer. The download rows
+/// stand in for Chromium pushes. Only the overlay is rendered here.
+#[test]
+#[ignore = "writes PNGs; run on demand with TANGENT_SECANT_PNG_DIR"]
+fn download_feedback_pngs() {
+    use crate::state::{DownloadRow, DownloadState};
+    use secant::Input;
+    const NAME: &str = "Tangent-Nightly-202612191424.dmg";
+    const KEEP: &str = "Download unverified file";
+    let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut gpu = secant::gpu::Headless::new().unwrap();
+    let driver = SecantDriver::mount_product(|state| {
+        prompt_seed(state, crate::surfaces::SurfaceFacts::DownloadWarning(crate::surfaces::DownloadWarning {
+            file_name: NAME.into(),
+            summary: "This file can't be verified because Safe Browsing is off".into(),
+            detail: None,
+            actions: vec![button(1, "Delete from history", true), button(2, KEEP, false)],
+        }));
+        state.width = 820.;
+        state.height = 580.;
+        state.sidebar_width = 300.0.into();
+        state.url_text = "https://tangent.place/download".into();
+        state.tabs[1].title = "Download Tangent Nightly".into();
+    });
+    let (width, height) = driver.size;
+    let theme = crate::theme::Theme::default_dark();
+    let mut root = driver.root.borrow_mut();
+    root.ui().set_reduced_motion(false);
+    let [r, g, b] = secant_overlay::backdrop_under_color(&theme);
+    let start = driver.now() + 1.;
+    let mut tick = 0;
+    let mut render = |root: &mut OverlayRoot, until: u32, name: &str| {
+        let paint = OverlayPaint::capture(&driver.state.borrow(), &theme, &driver.frame.root_facts());
+        while tick < until {
+            tick += 1;
+            root.layout(paint.clone(), width, height, start + tick as f64 / 60.);
+        }
+        if !name.is_empty() {
+            gpu.render_over(root.ui().scene(), width, height, 2., [r as f64, g as f64, b as f64, 1.]).unwrap()
+                .write_png(dir.join(format!("download-{name}.png"))).unwrap();
+        }
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let mut file = DownloadRow {
+        filename: NAME.into(), kind: "Installer".into(), host: "tangent.place".into(),
+        time_unix_sec: now, id: 22, icon_png: None, received_bytes: 0, total_bytes: Some(145_900_000),
+        state: DownloadState::Held, actions: Default::default(),
+    };
+    let old = DownloadRow {
+        id: 20, filename: "Getting started.pdf".into(), kind: "PDF".into(),
+        time_unix_sec: now - 300, state: DownloadState::Complete, received_bytes: 184_000,
+        total_bytes: Some(184_000), ..file.clone()
+    };
+    driver.state.borrow_mut().set_recent_downloads(vec![old.clone()], 0, start);
+    driver.state.borrow_mut().set_active_downloads(vec![file.clone()], start);
+    render(&mut root, 40, "warning");
+    let (x, y) = root.ui().find_label(KEEP).unwrap();
+    root.ui().input(Input::PointerMove { x, y });
+    render(&mut root, 50, "over");
+    root.ui().input(Input::PointerDown { x, y });
+    render(&mut root, 60, "pressed");
+    assert!(root.take_requests().is_empty());
+    root.ui().input(Input::PointerUp { x, y });
+    render(&mut root, 61, "");
+    assert!(matches!(root.take_requests().as_slice(), [super::secant_sidebar::RootRequest::AnswerSurface { choices, .. }] if choices == &[2]));
+    driver.state.borrow_mut().surfaces.clear();
+    file.state = DownloadState::InProgress;
+    file.received_bytes = 4_377_000;
+    driver.state.borrow_mut().set_active_downloads(vec![file.clone()], start + 61. / 60.);
+    render(&mut root, 66, "release");
+    assert!(root.ui().rect_of_key("download-notice").is_some());
+    render(&mut root, 79, "flight");
+    assert!(root.ui().rect_of_key("download-arrival").is_some());
+    file.received_bytes = 61_278_000;
+    driver.state.borrow_mut().set_active_downloads(vec![file.clone()], start + 1.4);
+    render(&mut root, 113, "running");
+    assert!(root.ui().rect_of_key("download-arrival").is_none());
+    let paused = DownloadRow {
+        id: 21, filename: "Travel photos.zip".into(), kind: "Archive".into(),
+        state: DownloadState::Paused, received_bytes: 80_000_000, total_bytes: Some(100_000_000), ..file.clone()
+    };
+    driver.state.borrow_mut().set_active_downloads(vec![file.clone(), paused], start + 1.9);
+    let [x, y, w, h] = root.ui().rect_of_key_in(super::drag_regions::probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+    root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+    render(&mut root, 153, "hover");
+    for key in ["recent-20", "recent-21", "recent-22"] {
+        assert!(root.ui().rect_of_key(key).is_some());
+    }
+    root.ui().input(Input::PointerMove { x: 600., y: 300. });
+    render(&mut root, 180, "");
+    assert!(root.ui().rect_of_key("download-notice").is_none());
+    file.state = DownloadState::Complete;
+    file.received_bytes = file.total_bytes.unwrap();
+    driver.state.borrow_mut().set_recent_downloads(vec![file, old], 22, start + 3.);
+    driver.state.borrow_mut().set_active_downloads(vec![], start + 3.);
+    render(&mut root, 240, "complete");
+    assert!(root.ui().rect_of_key("download-status").is_some());
+    render(&mut root, 361, "idle");
+    assert!(root.ui().rect_of_key("download-status").is_none());
+}
+
 /// The Secant overlay, headless, per theme preset, to PNG (2x): at rest,
 /// with the command bar open on "gam", and with the site menu open. Over
 /// the frame's resolved color (the underlay and page are not drawn here).

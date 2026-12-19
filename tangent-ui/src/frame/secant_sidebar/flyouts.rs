@@ -10,6 +10,7 @@ use secant::list::{VirtualList, virtual_list};
 pub(crate) const STATUS: &str = "download-status";
 pub(crate) const PANEL: &str = "sidebar-hover-panel";
 pub(crate) const FIELD: &str = "folder-search-field";
+const FLIGHT: f64 = 0.68;
 const TIMER: &str = "sidebar-hover-dwell";
 
 #[derive(Clone, PartialEq)]
@@ -90,8 +91,7 @@ pub(crate) fn reset(ui: &mut Ui) {
 pub(crate) fn follow_layout(ui: &mut Ui) {
     let hover = ui.read::<Hover>();
     let paint = ui.read::<OverlayPaint>();
-    let flying = paint.arrival
-        .is_some_and(|(_, start)| ui.now() - start < 0.68);
+    let flying = paint.arrival.is_some_and(|a| ui.now() - a.started < FLIGHT);
     let count = paint.recent.len();
     let tray = (flying || count > 0 || hover.target == Some(Trigger::Downloads))
         .then(|| ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads"))
@@ -255,6 +255,31 @@ fn progress(dl: &DownloadRow) -> Option<El> {
     )
 }
 
+/// Leave a read-only receipt over the page after Chromium releases a hold.
+/// A different warning, a cancelled transfer or an open Library takes precedence.
+pub(crate) fn approval_notice(cx: &mut Cx, paint: &OverlayPaint) -> Option<El> {
+    let (left, top, width) = paint.download_notice?;
+    let arrival = paint.arrival?;
+    let end = arrival.started + 1.6;
+    if cx.now() >= end || width < 120. {
+        return None;
+    }
+    let dl = paint.recent.iter().find(|row| row.id == arrival.id)?;
+    if dl.state == DownloadState::Held {
+        return None;
+    }
+    cx.rebuild_at("download-notice-end", Some(end));
+    let body = row().key("download-notice").left(left).top(top).size(width, 60.)
+        .padding_xy(12., 0.).gap(10.).align(Align::Center).radius(14.)
+        .child(file_mark(dl, 32., cx.theme().dark))
+        .child(column().grow().min_width(0.).gap(3.)
+            .child(text(dl.filename.clone()).font_size(13.).weight(550.).ink(Ink::Primary).truncate())
+            .child(text(transfer_detail(dl)).font_size(12.).ink(Ink::Quiet).truncate())
+            .children(progress(dl)));
+    Some(crate::frame::secant_surfaces::glazed(body, cx, 4)
+        .pass_through().exit(|s| s.opacity(0.)).animate_look(REVEAL))
+}
+
 /// Keep the transfer visible without covering a tab. Finished files yield
 /// the slot after a short receipt, with a single wakeup for its removal.
 pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
@@ -266,8 +291,9 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
     let dl = match active {
         Some(row) => row,
         None => {
-            let (id, start) = paint.arrival?;
-            let end = start + 3.0;
+            let arrival = paint.arrival?;
+            let id = arrival.id;
+            let end = arrival.completed? + 3.0;
             if cx.now() >= end {
                 return None;
             }
@@ -596,9 +622,10 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
             _ => {}
         }
     }
-    let (id, start) = paint.arrival?;
+    let arrival = paint.arrival?;
+    let (id, start) = (arrival.id, arrival.started);
     let dl = paint.recent.iter().find(|dl| dl.id == id)?;
-    let t = ((cx.now() - start) / 0.68).clamp(0.0, 1.0) as f32;
+    let t = ((cx.now() - start) / FLIGHT).clamp(0.0, 1.0) as f32;
     if t >= 1.0 {
         return None;
     }
@@ -607,7 +634,8 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
     let end = (x + w * 0.5, y + h * 0.5);
     // A missing copy button must not collapse the entire flight into
     // the footer. Start near the top of the page in compact layouts.
-    let [x, y, w, h] = anchors.link.unwrap_or([
+    let notice = paint.download_notice.map(|(x, y, _)| [x + 12., y + 14., 32., 32.]);
+    let [x, y, w, h] = notice.or(anchors.link).unwrap_or([
         (sidebar.presence.width + 40.0).min(paint.width - 20.0), 56.0, 0.0, 0.0,
     ]);
     let from = (x + w * 0.5, y + h * 0.5);

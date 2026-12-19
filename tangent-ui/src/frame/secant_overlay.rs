@@ -43,7 +43,8 @@ pub(crate) struct OverlayPaint {
     /// The sidebar.
     pub sidebar: Option<SidebarModel>,
     pub recent: Vec<crate::state::DownloadRow>,
-    pub arrival: Option<(u32, f64)>,
+    pub arrival: Option<crate::state::DownloadArrival>,
+    pub download_notice: Option<(f32, f32, f32)>,
     pub saved_revision: u64,
     /// The window's top bar.
     pub top_bar: Option<TopBarModel>,
@@ -350,7 +351,9 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        let download_notice = state.download_arrival.filter(|a| a.after_hold)
+            .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
+        Self { download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -635,6 +638,11 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         }
         if let Some(model) = &overlay.page_drop {
             root = root.child(super::secant_page_drop::element(cx, model, host, preview));
+        }
+        if overlay.download_notice.is_some() && overlay.can_clear_tab_selection()
+            && overlay.onboarding.is_none() && overlay.overview.is_none() && overlay.rebind.is_none()
+        {
+            root = root.children(flyouts::approval_notice(cx, overlay));
         }
         if overlay.allows_sidebar_hover() {
             root = root.children(flyouts::layer(cx, host, overlay));
@@ -2283,6 +2291,7 @@ mod tests {
         OverlayPaint {
             sidebar: None,
             arrival: None,
+            download_notice: None,
             recent: Vec::new(),
             saved_revision: 0,
             top_bar: None,

@@ -1504,7 +1504,21 @@ thread_local! {
     pub static BROWSER: RefCell<BrowserState> = RefCell::new(BrowserState::default());
 }
 
+/// One transfer can produce a warning release and a later completion.
+/// These are presentation times only. The row still owns the status.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DownloadArrival {
+    pub id: u32,
+    pub started: f64,
+    pub after_hold: bool,
+    pub completed: Option<f64>,
+}
+
 impl WindowState {
+    fn was_held(&self, id: u32) -> bool {
+        self.active_downloads.iter().any(|old| old.id == id && old.state == DownloadState::Held)
+    }
+
     /// A validated file can still have bytes to receive. Start the flight
     /// when Chromium releases the hold, even if completion is minutes away.
     pub fn set_active_downloads(&mut self, rows: Vec<DownloadRow>, now: f64) -> bool {
@@ -1513,11 +1527,12 @@ impl WindowState {
         }
         if self.library.is_none()
             && let Some(released) = rows.iter().find(|row| {
-                row.state == DownloadState::InProgress
-                    && self.active_downloads.iter().any(|old| old.id == row.id && old.state == DownloadState::Held)
+                row.state == DownloadState::InProgress && self.was_held(row.id)
             })
         {
-            self.download_arrival = Some((released.id, now));
+            self.download_arrival = Some(DownloadArrival {
+                id: released.id, started: now, after_hold: true, completed: None,
+            });
         }
         self.active_downloads = rows;
         true
@@ -1525,12 +1540,15 @@ impl WindowState {
 
     pub fn set_recent_downloads(&mut self, rows: Vec<DownloadRow>, completed_id: u32, now: f64) {
         if completed_id != 0 && self.library.is_none() && rows.iter().any(|r| r.id == completed_id) {
-            // An immediate completion can race the first frame after Keep.
-            // Finish the same flight instead of jumping back to the top.
-            if !self.download_arrival.is_some_and(|(id, start)| id == completed_id && now - start < 0.68) {
-                self.download_arrival = Some((completed_id, now));
+            // Don't launch a second flight if Keep already started one.
+            if let Some(arrival) = self.download_arrival.as_mut().filter(|a| a.id == completed_id) {
+                arrival.completed = Some(now);
+            } else {
+                self.download_arrival = Some(DownloadArrival {
+                    id: completed_id, started: now, after_hold: self.was_held(completed_id), completed: Some(now),
+                });
             }
-        } else if self.download_arrival.is_some_and(|(id, _)| !rows.iter().chain(&self.active_downloads).any(|r| r.id == id)) {
+        } else if self.download_arrival.is_some_and(|a| !rows.iter().chain(&self.active_downloads).any(|r| r.id == a.id)) {
             self.download_arrival = None;
         }
         self.recent_downloads = rows;
@@ -1722,7 +1740,7 @@ pub struct WindowState {
     /// Most recent completed files for the Library button, even with the panel closed.
     pub recent_downloads: Vec<DownloadRow>,
     /// Per-window motion only. The referenced row supplies the current status.
-    pub download_arrival: Option<(u32, f64)>,
+    pub download_arrival: Option<DownloadArrival>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
     /// The space this window is showing.

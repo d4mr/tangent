@@ -3258,6 +3258,7 @@ mod drag_drop_tests {
         assert!(root.ui().find_label("Installer.dmg · Downloading · 25%").is_some());
         let [x, y, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
         assert!(y < 100.);
+        assert!(root.ui().rect_of_key("download-notice").is_some());
         root.layout(paint.clone(), 1028., 800., 0.5);
         let [left, top, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
         assert!(left < x && top > y);
@@ -3309,7 +3310,7 @@ mod drag_drop_tests {
         for id in [13, 12, 11] {
             paint.recent.push(crate::state::DownloadRow { id, filename: format!("{id}.pdf"), ..paint.recent[0].clone() });
         }
-        paint.arrival = Some((14, 0.1));
+        paint.arrival = Some(crate::state::DownloadArrival { id: 14, started: 0.1, after_hold: false, completed: Some(0.1) });
         root.layout(paint.clone(), 1028.0, 800.0, 0.1);
         root.layout(paint.clone(), 1028.0, 800.0, 0.16);
         let [link_x, link_y, w, h] = root.ui().rect_of_key_in(probe_keys::URL_PILL, "copy").unwrap();
