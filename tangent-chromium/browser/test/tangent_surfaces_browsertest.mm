@@ -75,6 +75,27 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FullscreenNoticeIsAuditedByInstalledContents) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  const std::string name = "SubtleNotificationView";
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting expected(name);
+  const auto& counts = surfaces::SurfaceAudit::UnownedCountsForTesting();
+  const int before = counts.contains(name) ? counts.at(name) : 0;
+  const int generic = counts.contains("View") ? counts.at("View") : 0;
+  auto notice = std::make_unique<SubtleNotificationView>();
+  notice->UpdateContent(u"To exit full screen, press |esc|");
+  auto* popup = SubtleNotificationView::CreatePopupWidget(
+      view_->GetWidget()->GetNativeView(), std::move(notice));
+  popup->SetBounds(gfx::Rect(80, 80, 360, 48));
+  popup->ShowInactive();
+  EXPECT_EQ(counts.contains(name) ? counts.at(name) : 0, before + 1);
+  EXPECT_EQ(counts.contains("View") ? counts.at("View") : 0, generic);
+  EXPECT_EQ(surfaces::SurfaceAudit::Classify(popup, name),
+            surfaces::SurfaceDisposition::kUnowned);
+  popup->Close();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        FullscreenNoticePreservesOriginAndShortcut) {
   SubtleNotificationView notice;
   notice.UpdateContent(u"www.youtube.com – To exit full screen, press |esc|");

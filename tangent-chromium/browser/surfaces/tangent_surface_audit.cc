@@ -168,6 +168,13 @@ std::string SurfaceNameOf(views::Widget* widget) {
   if (widget->GetName() == "PictureInPictureWindow") {
     return widget->GetName();
   }
+  // SubtleNotificationView::CreatePopupWidget installs its contents on
+  // the widget after Init. Its default delegate manufactures an unrelated
+  // plain View when asked. Report the actual notice, still as unowned.
+  if (auto* contents = widget->GetContentsView();
+      contents && contents->GetClassName() == "SubtleNotificationView") {
+    return std::string(contents->GetClassName());
+  }
   // Dialogs and bubbles put the interesting class behind generic containers
   // (NonClientView -> ClientView -> ...); the delegate's own contents view is
   // the innermost one, e.g. PageInfoBubbleView.
