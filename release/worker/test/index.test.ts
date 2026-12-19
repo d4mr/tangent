@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { recordKey } from "../../channel-record.mjs";
 import worker from "../src/index";
@@ -206,6 +206,174 @@ describe("appcast projection of the R2 channel record", () => {
       const response = await get(control, url);
       expect(response.status).toBe(500);
       expect(await response.json()).toEqual({ error: "stored channel record violates release policy" });
+    }
+  });
+});
+
+describe("counting update checks", () => {
+  const ADDRESS = "203.0.113.77";
+  const NIGHTLY = "Tangent Nightly/0.1.0 Sparkle/2.11.0";
+  const KEY = "a key only the Worker holds";
+
+  type Row = { indexes?: string[]; blobs?: (string | null)[]; doubles?: number[] };
+
+  async function check(
+    control: MemoryStore,
+    {
+      url = APPCAST,
+      method = "GET",
+      agent = NIGHTLY as string | null,
+      address = ADDRESS as string | null,
+      key = KEY as string | null,
+      day = "2026-12-19",
+      dataset,
+    }: {
+      url?: string;
+      method?: string;
+      agent?: string | null;
+      address?: string | null;
+      key?: string | null;
+      day?: string;
+      dataset?: { writeDataPoint: (row: Row) => void };
+    } = {},
+  ) {
+    const rows: Row[] = [];
+    const headers = new Headers();
+    if (agent !== null) headers.set("user-agent", agent);
+    if (address !== null) headers.set("cf-connecting-ip", address);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`${day}T13:00:00Z`));
+    try {
+      const response = await worker.fetch(new Request(url, { method, headers }), {
+        CONTROL: control.r2(),
+        CHECKS: (dataset ?? { writeDataPoint: (row: Row) => rows.push(row) }) as AnalyticsEngineDataset,
+        CHECK_TOKEN_KEY: key ?? undefined,
+      });
+      return { response, rows, token: rows[0]?.blobs?.[9] ?? undefined };
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("writes one row for a check, naming the copy and what it was offered", async () => {
+    const { control } = await activeChannel();
+    const { response, rows } = await check(control);
+    expect(response.status).toBe(200);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].indexes).toEqual(["nightly/arm64"]);
+    expect(rows[0].blobs!.slice(0, 9)).toEqual([
+      "nightly",
+      "arm64",
+      "appcast.xml",
+      "GET",
+      "200",
+      "Tangent Nightly",
+      "0.1.0",
+      "2.11.0",
+      "1001",
+    ]);
+    expect(rows[0].blobs![9]).toMatch(/^[0-9a-f]{16}$/);
+    expect(rows[0].doubles).toEqual([4]);
+  });
+
+  it("never writes the address, in any form a reader could recognise", async () => {
+    const { control } = await activeChannel();
+    const { rows } = await check(control);
+    const written = JSON.stringify(rows);
+    expect(written).not.toContain(ADDRESS);
+    expect(written).not.toContain("203.0");
+    // An unkeyed hash of the address could be reversed by trying every address.
+    const plain = await crypto.subtle.digest("SHA-256", encode(ADDRESS));
+    const plainHex = [...new Uint8Array(plain)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    expect(written).not.toContain(plainHex.slice(0, 16));
+  });
+
+  it("gives one copy the same token all day and an unrelated one the next day", async () => {
+    const { control } = await activeChannel();
+    const morning = (await check(control)).token;
+    const evening = (await check(control)).token;
+    const tomorrow = (await check(control, { day: "2026-12-20" })).token;
+    expect(evening).toBe(morning);
+    expect(tomorrow).toMatch(/^[0-9a-f]{16}$/);
+    expect(tomorrow).not.toBe(morning);
+  });
+
+  it("tells copies apart by address, by app and by the Worker's key", async () => {
+    const { control } = await activeChannel();
+    const tokens = new Set([
+      (await check(control)).token,
+      (await check(control, { address: "203.0.113.78" })).token,
+      (await check(control, { agent: "Tangent/0.1.0 Sparkle/2.11.0" })).token,
+      (await check(control, { key: "another key" })).token,
+    ]);
+    expect(tokens.size).toBe(4);
+  });
+
+  it.each([
+    ["no key", { key: null }],
+    ["no address", { address: null }],
+  ])("counts the check without a token when there is %s", async (_name, options) => {
+    const { control } = await activeChannel();
+    const { rows } = await check(control, options);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].blobs![5]).toBe("Tangent Nightly");
+    expect(rows[0].blobs![9]).toBe("");
+  });
+
+  it.each([
+    ["a browser", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"],
+    ["another Sparkle app", "Example/1.0 Sparkle/2.11.0"],
+    ["no client name", null],
+  ])("records %s as other, with no version and no token", async (_name, agent) => {
+    const { control } = await activeChannel();
+    const { rows } = await check(control, { url: RELEASE_JSON, agent });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].blobs).toEqual(["nightly", "arm64", "release.json", "GET", "200", "other", "", "", "1001", ""]);
+    expect(JSON.stringify(rows)).not.toContain("Mozilla");
+  });
+
+  it("keeps free text out of the version columns", async () => {
+    const { control } = await activeChannel();
+    const { rows } = await check(control, { agent: "Tangent Nightly/<script> Sparkle/v2" });
+    expect(rows[0].blobs!.slice(5, 8)).toEqual(["Tangent Nightly", "?", "?"]);
+  });
+
+  it("counts a refused check with its status", async () => {
+    const empty = await check(new MemoryStore());
+    expect(empty.response.status).toBe(404);
+    expect(empty.rows[0].blobs!.slice(2, 5)).toEqual(["appcast.xml", "GET", "404"]);
+    expect(empty.rows[0].blobs![8]).toBe("");
+    expect(empty.rows[0].doubles).toEqual([0]);
+
+    const { control, record } = await activeChannel();
+    control.set(record.feed.key, encode("tampered"));
+    const broken = await check(control, { method: "HEAD" });
+    expect(broken.response.status).toBe(500);
+    expect(broken.rows[0].blobs!.slice(2, 5)).toEqual(["appcast.xml", "HEAD", "500"]);
+    expect(broken.rows[0].blobs![8]).toBe("1001");
+  });
+
+  it.each([
+    ["an unknown feed", "https://updates.tangent.place/macos/beta/arm64/appcast.xml", "GET", 404],
+    ["a refused method", APPCAST, "POST", 405],
+  ])("writes nothing for %s", async (_name, url, method, status) => {
+    const { control } = await activeChannel();
+    const { response, rows } = await check(control, { url, method });
+    expect(response.status).toBe(status);
+    expect(rows).toEqual([]);
+  });
+
+  it("serves the same feed when the count cannot be written", async () => {
+    const { control, feed, record } = await activeChannel();
+    const failing = {
+      writeDataPoint: () => {
+        throw new Error("dataset unavailable");
+      },
+    };
+    for (const response of [(await check(control, { dataset: failing })).response, await get(control, APPCAST)]) {
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(feed);
+      expect(response.headers.get("x-tangent-feed-sha256")).toBe(record.feed.sha256);
     }
   });
 });

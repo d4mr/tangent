@@ -20,6 +20,13 @@ export default defineConfig({
       // public r2.dev URL or custom domain; only this Worker (read) and the
       // publisher's channel-scoped token (write) reach it.
       CONTROL: bindings.r2({ name: "tangent-release-control" }),
+      // One row per answered feed request, so we can see how many copies are
+      // in use. Rows hold no address. See "Counting update checks" in
+      // release/APPCAST.md.
+      CHECKS: bindings.analyticsEngineDataset({ name: "tangent_update_checks" }),
+      // Random value that keys the daily token. Nobody keeps a copy: setting a
+      // new one only starts the day's count of copies again.
+      CHECK_TOKEN_KEY: bindings.secret(),
     },
   },
 });
