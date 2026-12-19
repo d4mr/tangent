@@ -1601,10 +1601,15 @@ mod tests {
             ui.set_theme(PALETTES[0].spec(appearance));
             ui.frame_at(382., 300., 0.3);
             snapshot(&mut gpu, &ui, (382., 300.), &format!("library-plain-{name}"));
-            let (x, y) = ui.find_label("Media").unwrap();
+            let (x, y) = ui.find_label("Actions for Tangent-Nightly-202612191424 (2).dmg").unwrap();
             ui.input(Input::PointerMove { x, y });
             ui.frame_at(382., 300., 0.31);
             ui.frame_at(382., 300., 0.51);
+            snapshot(&mut gpu, &ui, (382., 300.), &format!("library-actions-{name}"));
+            let (x, y) = ui.find_label("Media").unwrap();
+            ui.input(Input::PointerMove { x, y });
+            ui.frame_at(382., 300., 0.52);
+            ui.frame_at(382., 300., 0.72);
             snapshot(&mut gpu, &ui, (382., 300.), &format!("library-over-{name}"));
         }
     }

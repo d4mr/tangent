@@ -154,6 +154,25 @@ class CompilerTest(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn(":9: Viz test recording", failures[0])
 
+    def test_live_downloads_and_file_actions_are_independent_of_the_list(self):
+        source = """
+            namespace download { struct DownloadItem { int GetMimeType(); int GetState(); }; }
+            namespace tangent {
+            struct TangentDownloadsController {
+              bool library_open_;
+              void PushActive() {}
+              void RunActivePush() { GUARD PushActive(); }
+              int PrepareFileMenu(download::DownloadItem& item) { return item.QUERY(); }
+            };
+            }
+        """
+        def check(guard, query):
+            code = source.replace("GUARD", guard).replace("QUERY", query)
+            return contracts.collect(self.compile("tangent/browser/example.mm", code), {})[-1]
+        self.assertFalse(check("", "GetState"))
+        self.assertIn("closed Library", check("if (library_open_)", "GetState")[0])
+        self.assertIn("independent of type", check("", "GetMimeType")[0])
+
     def test_download_history_accessor_does_not_load_history(self):
         source = """
             struct DownloadCoreService { void GetDownloadHistory(); void InitializeHistory(); };

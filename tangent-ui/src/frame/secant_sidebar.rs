@@ -3291,6 +3291,54 @@ mod drag_drop_tests {
     }
 
     #[test]
+    fn download_notice_expires_without_pointer_input_and_never_replays_history() {
+        use crate::state::{DownloadRow, DownloadState};
+        let (host, _) = setup_host(vec![]);
+        let (mut root, _) = hover_root(&host);
+        let snapshot = || OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        let mut file = DownloadRow {
+            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
+            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 100, total_bytes: Some(100),
+            state: DownloadState::Held, actions: Default::default(),
+        };
+        {
+            let mut state = host.state.borrow_mut();
+            state.width = 1028.;
+            state.height = 800.;
+            state.set_active_downloads(vec![file.clone()], 0.);
+        }
+        root.layout(snapshot(), 1028., 800., 0.);
+        // All bytes were received before approval. Chromium can finish
+        // immediately without an intervening InProgress push.
+        file.state = DownloadState::Complete;
+        {
+            let mut state = host.state.borrow_mut();
+            state.set_recent_downloads(vec![file.clone()], file.id, 1.);
+            state.set_active_downloads(vec![], 1.);
+        }
+        for t in [1., 1.02, 1.8, 2.59] {
+            root.layout(snapshot(), 1028., 800., t);
+            assert!(root.ui().rect_of_key("download-notice").is_some());
+        }
+        assert!(root.ui().wake_in().is_some_and(|delay| delay <= 0.011));
+        // Give Secant frames to sample and retire the exit spring.
+        for frame in 0..84 {
+            let t = 2.61 + frame as f64 / 60.;
+            root.layout(snapshot(), 1028., 800., t);
+            assert!(root.ui().rect_of_key("download-status").is_some());
+            if t > 3.1 {
+                assert!(root.ui().rect_of_key("download-notice").is_none(), "notice still present at {t}");
+            }
+        }
+        root.layout(snapshot(), 1028., 800., 4.01);
+        assert!(root.ui().rect_of_key("download-status").is_none());
+        host.state.borrow_mut().set_recent_downloads(vec![file], 0, 5.);
+        root.layout(snapshot(), 1028., 800., 5.);
+        assert!(root.ui().rect_of_key("download-arrival").is_none());
+        assert!(root.ui().rect_of_key("download-status").is_none());
+    }
+
+    #[test]
     fn hover_tray_shows_completed_files_and_animation_expires() {
         let (host, _) = setup_host(vec![]);
         {

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+DOWNLOADS = "tangent::TangentDownloadsController::"
 GATEWAY = "tangent::TangentTabListGateway::"
 MENU_RUN = "tangent::TangentContextMenus::RunContextMenu"
 MENU_PREPARE = "tangent::TangentBrowserView::PrepareForNativeContextMenu"
@@ -127,6 +128,16 @@ def collect(rows, changed, *, require_menu=False):
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
         if owned or added:
+            # The Library query and the live transfer stream have different
+            # lifetimes. The latter also feeds windows with a closed Library.
+            if (kind == "field" and name == DOWNLOADS + "library_open_" and
+                    caller in {DOWNLOADS + "RunActivePush", DOWNLOADS + "PushActive"}):
+                failures.append(f"{location}: live transfers must reach a closed Library")
+            if (kind == "call" and caller in {DOWNLOADS + "PrepareFileMenu",
+                                             "tangent::IsCompleteFile"} and
+                    name in {"download::DownloadItem::GetMimeType",
+                             "base::FilePath::MatchesExtension"}):
+                failures.append(f"{location}: file menu eligibility must be independent of type")
             if kind == "native-menu":
                 failures.append(f"{location}: route native menus through TangentContextMenus::RunContextMenu")
             if kind == "menu-guard":
