@@ -564,6 +564,44 @@ print("Gave the signer's disk image Tangent's window")
 PY
 }
 
+# Chromium's pkg-dmg makes a read-only image with `hdiutil makehybrid`. On
+# macOS 27 that leaves Finder information on every entry, and a strict
+# signature check then refuses the app in the image and every copy dragged out
+# of it (tangent-chromium/packaging/clean-dmg-image.sh has the details). The
+# transaction-local pkg-dmg gets one counted step that clears the uncompressed
+# image, before it is compressed and long before it is signed and notarized.
+install_dmg_cleaner() {
+    local packaging_dir="$1"
+    local source_root="$2"
+    local cleaner="$source_root/tangent-chromium/packaging/clean-dmg-image.sh"
+    [ -f "$cleaner" ] || { fail "disk image cleaner missing at $cleaner"; return 1; }
+    [ -f "$packaging_dir/pkg-dmg" ] \
+        || { fail "Chromium's pkg-dmg missing at $packaging_dir/pkg-dmg"; return 1; }
+    mkdir -p "$packaging_dir/tangent_dmg" || return 1
+    cp "$cleaner" "$packaging_dir/tangent_dmg/clean-image.sh" || return 1
+    python3 - "$packaging_dir/pkg-dmg" <<'PY' || return
+import sys
+from pathlib import Path
+
+tool = Path(sys.argv[1])
+text = tool.read_text(encoding="utf-8")
+made = "    $uncompressedImage = $hybridImage;\n"
+if text.count(made) != 1:
+    raise SystemExit(
+        f"ERROR: {tool} expected one uncompressed image line, found {text.count(made)}")
+text = text.replace(made, """    # Tangent: makehybrid leaves Finder information on every entry.
+    my($tangentCleaner);
+    ($tangentCleaner = $0) =~ s{[^/]*$}{tangent_dmg/clean-image.sh};
+    if(command('/bin/bash', $tangentCleaner, $hybridImage) != 0) {
+      cleanupDie('clearing Finder information from the disk image failed');
+    }
+
+""" + made)
+tool.write_text(text, encoding="utf-8")
+print("Gave the signer's disk image tool Tangent's cleaning step")
+PY
+}
+
 # The mounted disk image must hold what install_dmg_window asked for, byte for
 # byte. How Finder then draws the window is not something a script can see.
 verify_dmg_window() {
@@ -828,6 +866,8 @@ check_gateway_preconditions() {
         || { fail "Nightly test gateway missing at $root/scripts/test-nightly.sh"; return 1; }
     [ -f "$root/tangent-chromium/branding/dmg/background.tiff" ] \
         || { fail "disk image picture missing at $root/tangent-chromium/branding/dmg/background.tiff"; return 1; }
+    [ -f "$root/tangent-chromium/packaging/clean-dmg-image.sh" ] \
+        || { fail "disk image cleaner missing at $root/tangent-chromium/packaging/clean-dmg-image.sh"; return 1; }
     [ -x "$root/scripts/build-chromium.sh" ] \
         || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
     [ -x "$root/scripts/test-all.sh" ] \
@@ -956,6 +996,9 @@ SH
     chmod +x "$fake_source/scripts/test-nightly.sh"
     mkdir -p "$fake_source/tangent-chromium/branding/dmg"
     printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    mkdir -p "$fake_source/tangent-chromium/packaging"
+    cp "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
+        "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
     mkdir -p "$fake_source/sync/browser/src"
     printf '%s\n' 'pub const SERVICE: &str = "https://sync.example";' \
         >"$fake_source/sync/browser/src/lib.rs"
@@ -1504,6 +1547,83 @@ PY
     printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
     check_gateway_preconditions "$fake_source" \
         || fail "self-test: the gateway refuses a source tree that has the picture"
+
+    # The cleaning step. The stand-in for pkg-dmg runs the patched lines the
+    # way Chromium's tool would: makehybrid, then whatever stands before the
+    # "uncompressed image" line.
+    local fake_tool="$fake_packaging/pkg-dmg"
+    cat >"$fake_tool" <<'PERL'
+#!/usr/bin/perl
+use strict;
+use warnings;
+sub command(@) { return system(@_); }
+sub cleanupDie($) { print STDERR "pkg-dmg: $_[0]\n"; exit(1); }
+my($source, $hybridImage, $uncompressedImage) = @ARGV;
+if(command('hdiutil', 'makehybrid', '-quiet', '-hfs', '-hfs-volume-name',
+ 'Clean', '-ov', $source, '-o', $hybridImage) != 0) {
+  cleanupDie('hdiutil makehybrid failed');
+}
+    $uncompressedImage = $hybridImage;
+PERL
+    chmod +x "$fake_tool"
+    cp "$fake_tool" "$test_root/pkg-dmg.stock"
+    install_dmg_cleaner "$fake_packaging" "$fake_source" >/dev/null \
+        || { fail "self-test: the disk image cleaning step was not installed"; return 1; }
+    cmp "$fake_packaging/tangent_dmg/clean-image.sh" \
+        "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
+        || { fail "self-test: the installed cleaner is not the committed one"; return 1; }
+    # An entry marked on purpose, so the test does not depend on which macOS
+    # wrote the image: an unset icon position on a file, a folder and a link,
+    # and the "has its own icon" flag on the volume's own folder.
+    local clean_root="$test_root/clean-root"
+    local clean_image="$test_root/clean.dmg"
+    local clean_mount="$test_root/clean-mount"
+    local position="00000000000000000000FFFFFFFF000000000000000000000000000000000000"
+    local own_icon="0000000000000000040000000000000000000000000000000000000000000000"
+    mkdir -p "$clean_root/Folder" "$clean_mount"
+    printf 'content' >"$clean_root/Folder/file"
+    ln -s Folder "$clean_root/link"
+    xattr -wx com.apple.FinderInfo "$position" "$clean_root/Folder/file"
+    xattr -wx com.apple.FinderInfo "$position" "$clean_root/Folder"
+    xattr -wx com.apple.FinderInfo "$own_icon" "$clean_root"
+    "$fake_tool" "$clean_root" "$clean_image" >"$test_root/clean.out" 2>"$test_root/clean.err" \
+        || { fail "self-test: the cleaning step failed: $(cat "$test_root/clean.err")"; return 1; }
+    grep -E '^Removed Finder information from [1-9][0-9]* entries' \
+        "$test_root/clean.out" >/dev/null \
+        || { fail "self-test: the cleaning step found nothing to clear in a marked image"; return 1; }
+    hdiutil attach -readonly -nobrowse -noverify -mountpoint "$clean_mount" \
+        "$clean_image" >/dev/null 2>&1 \
+        || { fail "self-test: the cleaned disk image does not mount"; return 1; }
+    local clean_marks clean_volume clean_content clean_link
+    clean_marks="$(find "$clean_mount" -mindepth 1 -exec xattr -s {} + 2>/dev/null \
+        | grep -c 'com.apple.FinderInfo' || true)"
+    clean_volume="$(xattr -px com.apple.FinderInfo "$clean_mount" 2>/dev/null \
+        | head -1 | cut -c25-29 || true)"
+    clean_content="$(cat "$clean_mount/Folder/file" 2>/dev/null || true)"
+    clean_link="$(readlink "$clean_mount/link" 2>/dev/null || true)"
+    hdiutil detach "$clean_mount" >/dev/null 2>&1 \
+        || hdiutil detach "$clean_mount" -force >/dev/null 2>&1 || true
+    [ "$clean_marks" = "0" ] \
+        || { fail "self-test: $clean_marks entries of a cleaned disk image keep Finder information"; return 1; }
+    [ "$clean_volume" = "04 00" ] \
+        || { fail "self-test: cleaning took the volume's own icon flag away"; return 1; }
+    [ "$clean_content" = "content" ] && [ "$clean_link" = "Folder" ] \
+        || { fail "self-test: cleaning changed what the disk image holds"; return 1; }
+    cp "$test_root/pkg-dmg.stock" "$fake_tool"
+    printf '%s\n' '    $uncompressedImage = $hybridImage;' >>"$fake_tool"
+    if install_dmg_cleaner "$fake_packaging" "$fake_source" >/dev/null 2>"$test_root/cleaner.err"; then
+        fail "self-test: a changed disk image tool was accepted"
+        return 1
+    fi
+    grep -F "expected one uncompressed image line" "$test_root/cleaner.err" >/dev/null \
+        || fail "self-test: a changed disk image tool was not named"
+    rm "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
+    if check_gateway_preconditions "$fake_source" >/dev/null 2>&1; then
+        fail "self-test: the gateway would build before noticing the missing cleaner"
+        return 1
+    fi
+    cp "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
+        "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
     grep -F "TangentCodeSignConfig" \
         "$fake_packaging/signing/config_factory.py" >/dev/null \
         || fail "self-test: signer factory did not select Tangent config"
@@ -1924,6 +2044,7 @@ install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" \
 verify_w6_layout "$INPUT_DIR/$APP_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 install_dmg_window "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" "$CHROMIUM_SRC" \
     "$INPUT_DIR/$APP_NAME" "$CHANNEL_APP_NAME"
+install_dmg_cleaner "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 
 echo "==> Sign: Developer ID (D1 gate)"
 require_signing_authority "$SOURCE_ROOT"
