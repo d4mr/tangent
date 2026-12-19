@@ -36,7 +36,8 @@ class TangentBrowserView;
 // Keep it alive through view teardown, including workspace unregistration.
 class ViewportRegistration {
  public:
-  ViewportRegistration() = default;
+  ViewportRegistration();
+  ~ViewportRegistration();
   ViewportRegistration(const ViewportRegistration&) = delete;
   ViewportRegistration& operator=(const ViewportRegistration&) = delete;
   const std::string& id() const { return id_; }

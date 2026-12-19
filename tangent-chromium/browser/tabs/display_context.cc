@@ -80,6 +80,9 @@ bool AttachmentAgrees(Browser* viewport_browser,
 
 }  // namespace
 
+ViewportRegistration::ViewportRegistration() = default;
+ViewportRegistration::~ViewportRegistration() = default;
+
 DisplayContextRegistry::DisplayContextRegistry() = default;
 DisplayContextRegistry::~DisplayContextRegistry() = default;
 
