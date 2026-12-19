@@ -481,6 +481,23 @@ pub(crate) struct PaletteRowFact {
     pub glyph: Option<secant_kit::chrome::Glyph>,
 }
 
+pub(super) fn command_row(command: Command, webkit_active: bool) -> PaletteRowFact {
+    let row = crate::commands::row(command);
+    let title = if command == Command::ToggleWebKit && webkit_active {
+        String::from("Switch back to Chromium")
+    } else {
+        row.label_str().to_string()
+    };
+    PaletteRowFact {
+        kind: PaletteRowKind::Command,
+        title,
+        detail: None,
+        shortcut: row.key.map(crate::commands::Key::glyphs),
+        favicon: None,
+        glyph: Some(command_glyph(command)),
+    }
+}
+
 /// Every command's bespoke chrome glyph in the command bar.
 pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
     use secant_kit::chrome::Glyph;
@@ -567,22 +584,7 @@ impl PaletteState {
         }).collect();
         rows.extend(self.host_suggestions().iter().map(suggestion_row));
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
-        rows.extend(self.filtered_commands(&input).into_iter().map(|command| {
-            let row = crate::commands::row(command);
-            let title = if command == Command::ToggleWebKit && webkit_active {
-                String::from("Switch back to Chromium")
-            } else {
-                row.label_str().to_string()
-            };
-            PaletteRowFact {
-                kind: PaletteRowKind::Command,
-                title,
-                detail: None,
-                shortcut: row.key.map(crate::commands::Key::glyphs),
-                favicon: None,
-                glyph: Some(command_glyph(command)),
-            }
-        }));
+        rows.extend(self.filtered_commands(&input).into_iter().map(|command| command_row(command, webkit_active)));
         Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })
     }
 

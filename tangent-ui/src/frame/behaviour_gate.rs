@@ -1416,14 +1416,9 @@ pub(super) fn held_to(name: &str) -> Option<Vec<String>> {
     // The fixtures record a build without a configured sync service.
     // Check the additional row at its exact position in enabled builds.
     if name.starts_with("command_bar_") && crate::commands::ServicePage::Account.url().is_some() {
-        let add = want.iter().position(|line| line == r#"  names + ListItem "Settings""#)?;
-        want.insert(add + 1, r#"  names + ListItem "Tangent Account""#.into());
-        // Typing "to" still matches Settings via "autofill", but drops Account.
-        let remove = if name == "command_bar_command" {
-            want.iter().position(|line| line == r#"  names - ListItem "Extensions""#)?
-        } else {
-            want.iter().position(|line| line == r#"  names - ListItem "Settings""#)? + 1
-        };
+        let add = want.iter().position(|line| line == r#"  names + ListItem "Send Feedback""#)?;
+        want.insert(add, r#"  names + ListItem "Tangent Account""#.into());
+        let remove = want.iter().position(|line| line == r#"  names - ListItem "Send Feedback""#)?;
         want.insert(remove, r#"  names - ListItem "Tangent Account""#.into());
     }
     Some(want)
@@ -3996,6 +3991,35 @@ fn secant_landing_pngs() {
 /// The host events of `kind` since the last read, as JSON.
 fn events_of(kind: &str) -> Vec<serde_json::Value> {
     take_events().iter().filter_map(|json| serde_json::from_str::<serde_json::Value>(json).ok()).filter(|event| event["type"] == kind).collect()
+}
+
+/// Support is available even in a build without accounts. Both entry points
+/// must open the chosen public form without touching the account or active tab.
+#[test]
+fn support_commands_open_the_private_forms() {
+    for landing in [false, true] {
+        for (name, kind) in [("send feedback", "feedback"), ("report a bug", "bug"), ("request a feature", "feature")] {
+            let mut driver = SecantDriver::mount_product(page_seed);
+            if landing {
+                driver.host(|state| state.empty_state = true);
+            }
+            driver.command(Command::NewTab);
+            for key in name.chars() {
+                driver.key(&Keystroke::parse(&key.to_string()));
+            }
+            driver.host(landing_png_suggestions);
+            take_events();
+            assert!(driver.key(&Keystroke::parse("enter")));
+            let events = selection_events();
+            let actions: Vec<_> = events.iter().filter(|e| {
+                matches!(e["type"].as_str(), Some("navigate" | "browser_setting_action" | "tab_selected" | "palette_suggestion_chosen"))
+            }).collect();
+            assert_eq!(actions.len(), 1, "{name} on landing={landing}: {events:?}");
+            assert_eq!(actions[0]["type"], "navigate");
+            assert_eq!(actions[0]["target"], "new_tab");
+            assert_eq!(actions[0]["input"], format!("https://tangent.place/support/#{kind}"), "{name}, landing={landing}");
+        }
+    }
 }
 
 /// Landing's field on the mounted chrome: each typed key asks the host to

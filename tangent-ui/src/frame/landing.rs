@@ -1,7 +1,14 @@
 //! Empty-state landing page and the ghost viewport.
 
 use super::*;
+use crate::commands::{Command, ServicePage};
 use crate::host_event::HostEvent;
+
+enum Completion {
+    Support(Command),
+    Tab(crate::state::Tab),
+    Suggestion(crate::state::PaletteSuggestion),
+}
 
 /// The Landing page's first-class new-tab field. This deliberately does not
 /// reuse [`palette::PaletteState`]: focusing it must never make the modal
@@ -83,52 +90,48 @@ impl LandingState {
         }
     }
 
-    /// The open tabs and the host's matches the field shows for its query,
-    /// in row order: none unless it holds the keyboard and a query. The one
-    /// list the rows, the arming and a pick all read.
-    fn completions(&self) -> (Vec<crate::state::Tab>, Vec<crate::state::PaletteSuggestion>) {
+    /// An exact support command leads the same list used for display,
+    /// keyboard selection and activation. A partial query remains a search.
+    fn completions(&self) -> Vec<Completion> {
         let query = self.input.trim().to_lowercase();
         if !self.focused || query.is_empty() {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         }
         let state = self.state.borrow();
-        // The shown space is empty, so the open tabs worth jumping to are
-        // every space's.
+        let support = [ServicePage::Feedback, ServicePage::Bug, ServicePage::Feature]
+            .into_iter()
+            .map(Command::Service)
+            .find(|command| command.strongly_matches(&query));
         let spaces = state.presented_spaces();
         let tabs = palette::tabs_matching(spaces.iter().flat_map(|space| state.today_tabs(space.id)), &query, LANDING_TABS);
-        let suggestions = state.palette_suggestions.iter().take(LANDING_ROWS - tabs.len()).cloned().collect();
-        (tabs, suggestions)
+        support.into_iter().map(Completion::Support)
+            .chain(tabs.into_iter().map(Completion::Tab))
+            .chain(state.palette_suggestions.iter().cloned().map(Completion::Suggestion))
+            .take(LANDING_ROWS)
+            .collect()
     }
 
-    /// The row Enter acts on, which is the one that looks selected: the row
-    /// the keyboard or pointer picked, else the first (the command bar's
-    /// rule). 0 with no rows: Enter takes the query as typed.
+    /// The first row wins until the keyboard or pointer picks another.
     fn armed(&self) -> usize {
-        let (tabs, suggestions) = self.completions();
-        match self.selection {
-            0 => usize::from(tabs.len() + suggestions.len() > 0),
-            picked => picked.min(tabs.len() + suggestions.len()),
-        }
+        self.selection.max(1).min(self.completions().len())
     }
 
-    /// Act on row `arm` (1-based) as a press on it and Enter on it both do:
-    /// a tab is switched to (through the root when it lives in another
-    /// space), a host match opens at its exact URL in a new tab. False when
-    /// no row has that index.
     fn activate(&mut self, arm: usize) -> bool {
-        let (tabs, suggestions) = self.completions();
         let Some(ix) = arm.checked_sub(1) else { return false };
-        if let Some(tab) = tabs.get(ix) {
-            let target = tab.key.clone();
-            if self.state.borrow().active_space_id == Some(tab.space_id) {
-                self.bridge.emit(HostEvent::TabSelected { target });
-            } else {
-                self.events.push(palette::PaletteEvent::SwitchToTab { space: tab.space_id, target });
+        match self.completions().into_iter().nth(ix) {
+            Some(Completion::Support(command)) => self.events.push(palette::PaletteEvent::RunCommand(command)),
+            Some(Completion::Tab(tab)) => {
+                let target = tab.key;
+                if self.state.borrow().active_space_id == Some(tab.space_id) {
+                    self.bridge.emit(HostEvent::TabSelected { target });
+                } else {
+                    self.events.push(palette::PaletteEvent::SwitchToTab { space: tab.space_id, target });
+                }
             }
-        } else if let Some(suggestion) = suggestions.get(ix - tabs.len()) {
-            self.bridge.emit(HostEvent::PaletteSuggestionChosen { url: suggestion.url.clone(), target: "new_tab" });
-        } else {
-            return false;
+            Some(Completion::Suggestion(suggestion)) => {
+                self.bridge.emit(HostEvent::PaletteSuggestionChosen { url: suggestion.url, target: "new_tab" });
+            }
+            None => return false,
         }
         self.release_focus();
         true
@@ -197,12 +200,15 @@ impl LandingState {
 
     /// The field's completions as a chrome draws them, in arming order.
     fn rows(&self) -> Vec<palette::PaletteRowFact> {
-        let (tabs, suggestions) = self.completions();
         let (spaces, active_space) = {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        tabs.into_iter().map(|tab| palette::tab_row(tab, &spaces, active_space)).chain(suggestions.iter().map(palette::suggestion_row)).collect()
+        self.completions().into_iter().map(|row| match row {
+            Completion::Support(command) => palette::command_row(command, false),
+            Completion::Tab(tab) => palette::tab_row(tab, &spaces, active_space),
+            Completion::Suggestion(suggestion) => palette::suggestion_row(&suggestion),
+        }).collect()
     }
 }
 
@@ -383,6 +389,20 @@ mod tests {
         assert_eq!(landing.rows.iter().map(|row| (row.kind, row.title.as_str())).collect::<Vec<_>>(), [(palette::PaletteRowKind::Search, "rust"), (palette::PaletteRowKind::History, "Rust")]);
         assert_eq!(landing.rows[1].detail.as_deref(), Some("rust-lang.org"));
         assert_eq!(landing.armed, 1);
+    }
+
+    #[test]
+    fn a_support_command_leaves_explicit_search_available() {
+        let (mut frame, state) = focused();
+        frame.landing_input_from_chrome("bug".into());
+        assert!(titles(&frame).is_empty());
+        frame.landing_input_from_chrome("bug report".into());
+        answer(&state, &[("Search for bug report", "https://search.example/bug", PaletteSuggestionKind::Search)]);
+        assert_eq!(titles(&frame), ["Report a Bug", "Search for bug report"]);
+        frame.landing_arm_from_chrome(2);
+        sent();
+        frame.landing_submit_from_chrome("bug report".into());
+        assert_eq!(sent(), [r#"palette_suggestion_chosen url="https://search.example/bug" target="new_tab""#, "palette_closed"]);
     }
 
     /// Enter opens the armed row at its exact URL in a new tab; ↓ moves

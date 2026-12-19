@@ -100,8 +100,8 @@ const VKEY_OEM_PLUS: u16 = 0xBB;
 /// The `-`/`_` key.
 const VKEY_OEM_MINUS: u16 = 0xBD;
 
-/// Only explicit builds offer the account service. A web page, extension
-/// or profile preference cannot redirect a sign-in to another operator.
+/// Public support pages are available in every build. Only the account command
+/// depends on a configured service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServicePage {
     Account,
@@ -119,21 +119,12 @@ pub fn sync_origin() -> Option<&'static str> {
 
 impl ServicePage {
     pub fn url(self) -> Option<String> {
-        if self == Self::Account {
-            return sync_origin().map(|origin| format!("{origin}/"));
+        match self {
+            Self::Feedback => Some("https://tangent.place/support/#feedback".into()),
+            Self::Bug => Some("https://tangent.place/support/#bug".into()),
+            Self::Feature => Some("https://tangent.place/support/#feature".into()),
+            Self::Account => sync_origin().map(|origin| format!("{origin}/")),
         }
-        let base = match option_env!("TANGENT_SERVICE_ORIGIN") {
-            Some("https://account.tangent.place") => "https://account.tangent.place",
-            Some("http://127.0.0.1:53613") if cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some() => "http://127.0.0.1:53613",
-            _ => return None,
-        };
-        let path = match self {
-            Self::Account | Self::Devices => "/",
-            Self::Feedback => "/feedback",
-            Self::Bug => "/bug",
-            Self::Feature => "/feature",
-        };
-        Some(format!("{base}{path}"))
     }
 }
 
@@ -641,7 +632,7 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
         ),
         CommandRow::new(C::Service(ServicePage::Bug)).palette(
             c"Report a Bug",
-            "report bug issue broken problem",
+            "report bug issue broken problem bug report",
             &["report a bug", "report bug", "bug report"],
             crate::icons::SHIELD,
         ),
@@ -1215,35 +1206,28 @@ mod tests {
     }
 
     #[test]
-    fn service_pages_use_only_the_configured_origin_and_static_path() {
-        for (name, page, path) in [
-            ("tangent account", ServicePage::Account, "/"),
-            ("manage tangent devices", ServicePage::Devices, "/"),
-            ("feedback", ServicePage::Feedback, "/feedback"),
-            ("report a bug", ServicePage::Bug, "/bug"),
-            ("feature request", ServicePage::Feature, "/feature"),
+    fn support_is_public_even_without_an_account_service() {
+        for (page, kind, aliases) in [
+            (ServicePage::Feedback, "feedback", &["send feedback", "feedback"][..]),
+            (ServicePage::Bug, "bug", &["report a bug", "report bug", "bug report"]),
+            (ServicePage::Feature, "feature", &["request a feature", "feature request"]),
         ] {
             let cmd = Command::Service(page);
-            assert!(cmd.strongly_matches(name) && cmd.matches(name));
-            assert!(
-                matches!(cmd.route(), Route::Window(WindowCommand::Service(target)) if target == page)
-            );
-            assert_eq!(palette_commands(false).contains(&cmd), page.url().is_some());
-            if let Some(url) = page.url() {
-                assert_eq!(
-                    url,
-                    format!(
-                        "{}{path}",
-                        if page == ServicePage::Account {
-                            option_env!("TANGENT_SYNC_ORIGIN")
-                        } else {
-                            option_env!("TANGENT_SERVICE_ORIGIN")
-                        }
-                        .unwrap_or_default()
-                    )
-                );
+            for alias in aliases {
+                assert_eq!(strong(alias), Some(cmd));
+                assert!(cmd.matches(alias));
             }
+            assert_eq!(page.url().unwrap(), format!("https://tangent.place/support/#{kind}"));
         }
+    }
+
+    #[test]
+    fn the_account_requires_its_configured_origin() {
+        let (page, origin) = (ServicePage::Account, sync_origin());
+        let cmd = Command::Service(page);
+        assert!(matches!(cmd.route(), Route::Window(WindowCommand::Service(target)) if target == page));
+        assert_eq!(palette_commands(false).contains(&cmd), origin.is_some());
+        assert_eq!(page.url(), origin.map(|origin| format!("{origin}/")));
     }
 
     /// The commands' own names still run them ("pip" is not a search), and
