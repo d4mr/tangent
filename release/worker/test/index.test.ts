@@ -310,14 +310,14 @@ describe("counting update checks", () => {
     expect(written).not.toContain(plainHex.slice(0, 16));
   });
 
-  it("gives one copy the same token all day and an unrelated one the next day", async () => {
+  it("gives one copy the same token on later days and after it updates", async () => {
     const { control } = await activeChannel();
-    const morning = (await check(control)).token;
-    const evening = (await check(control)).token;
-    const tomorrow = (await check(control, { day: "2026-12-20" })).token;
-    expect(evening).toBe(morning);
-    expect(tomorrow).toMatch(/^[0-9a-f]{16}$/);
-    expect(tomorrow).not.toBe(morning);
+    const today = (await check(control)).token;
+    const nextMonth = (await check(control, { day: "2027-01-20" })).token;
+    const updated = (await check(control, { agent: "Tangent Nightly/0.2.0 Sparkle/2.12.0" })).token;
+    expect(today).toMatch(/^[0-9a-f]{16}$/);
+    expect(nextMonth).toBe(today);
+    expect(updated).toBe(today);
   });
 
   it("tells copies apart by address, by app and by the Worker's key", async () => {
@@ -399,7 +399,7 @@ describe("counting update checks", () => {
     }
   });
 
-  it("sends a check by Tangent's updater to PostHog, under the daily token", async () => {
+  it("sends a check by Tangent's updater to PostHog, under the copy token", async () => {
     const { control } = await activeChannel();
     const { response, rows, sent } = await check(control, { posthog: "phc_test" });
     expect(response.status).toBe(200);

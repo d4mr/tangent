@@ -38,7 +38,7 @@ export interface Env {
   CONTROL: R2Bucket;
   /** One row per answered request for a known feed. */
   CHECKS?: AnalyticsEngineDataset;
-  /** Secret that keys the daily token. Without it rows carry no token. */
+  /** Secret that keys the copy token. Without it rows carry no token. */
   CHECK_TOKEN_KEY?: string;
   /** PostHog project key. Without it nothing is sent to PostHog. */
   POSTHOG_API_KEY?: string;
@@ -86,11 +86,11 @@ function hex(bytes: ArrayBuffer): string {
 }
 
 /**
- * A token that is the same for one copy on one network during one UTC day and
- * cannot be linked to the next day's. The address goes into a keyed hash and
- * is never written anywhere.
+ * A token that stays the same for one app on one network, across days and
+ * across its versions, so a copy is counted once over a week or a month. The
+ * address goes into a keyed hash and is never written anywhere.
  */
-async function dailyToken(key: string, day: string, address: string, client: string): Promise<string> {
+async function copyToken(key: string, address: string, app: string): Promise<string> {
   const material = new TextEncoder();
   const hmac = await crypto.subtle.importKey(
     "raw",
@@ -99,7 +99,7 @@ async function dailyToken(key: string, day: string, address: string, client: str
     false,
     ["sign"],
   );
-  const digest = await crypto.subtle.sign("HMAC", hmac, material.encode(`${day}\n${address}\n${client}`));
+  const digest = await crypto.subtle.sign("HMAC", hmac, material.encode(`${address}\n${app}`));
   return hex(digest).slice(0, 16);
 }
 
@@ -120,7 +120,7 @@ async function count(
   let token = "";
   const address = request.headers.get("cf-connecting-ip");
   if (sparkle !== null && address !== null && env.CHECK_TOKEN_KEY) {
-    token = await dailyToken(env.CHECK_TOKEN_KEY, new Date().toISOString().slice(0, 10), address, agent);
+    token = await copyToken(env.CHECK_TOKEN_KEY, address, sparkle[1]);
   }
   // PostHog gets only what counts copies: a check by Tangent's updater that
   // has a token. The event is sent from here, so PostHog never sees the

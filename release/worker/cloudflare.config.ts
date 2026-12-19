@@ -24,8 +24,9 @@ export default defineConfig({
       // in use. Rows hold no address. See "Counting update checks" in
       // release/APPCAST.md.
       CHECKS: bindings.analyticsEngineDataset({ name: "tangent_update_checks" }),
-      // Random value that keys the daily token. Nobody keeps a copy: setting a
-      // new one only starts the day's count of copies again.
+      // Random value that keys the copy token. Nobody keeps a copy of it.
+      // Setting a new one gives every copy a new token, so counts of copies
+      // over a week or a month start again. Leave it alone.
       CHECK_TOKEN_KEY: bindings.secret(),
       // PostHog project key (the public one that only writes events). Each
       // check by Tangent's updater becomes an `update_check` event there.
