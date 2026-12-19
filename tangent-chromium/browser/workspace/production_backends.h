@@ -102,6 +102,7 @@ class ProjectionSink final : public workspace::WorkspaceProjectionSink {
   static const ViewportRecord *FindViewport(const WorkspaceSnapshot &snapshot,
                                             const ViewportId &viewport_id);
 
+  friend class tangent::ProfileDeletionWindows;
   void ProjectCommittedChange(const ViewportRecord &viewport);
 
   WorkspaceSnapshot last_snapshot_;

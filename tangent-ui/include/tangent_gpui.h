@@ -957,6 +957,8 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
  * wording. Every window's top bar shows it once. */
 #define TANGENT_PROFILE_DELETION_REFUSED_NO_PROFILE_FOR_SPACES 1u
 #define TANGENT_PROFILE_DELETION_REFUSED_SPACE_COULD_NOT_MOVE 2u
+#define TANGENT_PROFILE_DELETION_REFUSED_WINDOW_COULD_NOT_MOVE 3u
+#define TANGENT_PROFILE_DELETION_REFUSED_DELETION_IN_PROGRESS 4u
 void tangent_gpui_profile_deletion_refused(const char* profile_key,
                                            uint8_t reason);
 

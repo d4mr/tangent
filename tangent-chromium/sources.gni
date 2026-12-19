@@ -59,6 +59,7 @@ tangent_ui_sources = [
   "//tangent/browser/session/tangent_tab_restore_scope.h",
   "//tangent/browser/session/tangent_window_tag_controller.cc",
   "//tangent/browser/session/tangent_window_tag_controller.h",
+  "//tangent/browser/spaces/profile_deletion_windows.mm",
   "//tangent/browser/spaces/space_registry.cc",
   "//tangent/browser/spaces/space_registry.h",
   "//tangent/browser/surfaces/tangent_content_chips.cc",

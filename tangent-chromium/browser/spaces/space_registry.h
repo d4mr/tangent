@@ -53,6 +53,8 @@ struct WorkspaceSnapshot;
 enum class ProfileDeletionRefusal : uint8_t {
   kNoProfileForSpaces = 1,
   kSpaceCouldNotMove = 2,
+  kWindowCouldNotMove = 3,
+  kDeletionInProgress = 4,
 };
 
 // Serialized, coalescing forward-recovery state for profile deletion. Chromium
@@ -296,18 +298,12 @@ class SpaceRegistry : public ProfileManagerObserver {
   // hosts included, before any observer hears of it, so a space bound to the
   // profile must move before the deletion starts.
   //
-  // Returns false, leaving `callback` untouched, when no space is bound to
-  // the profile: the deletion proceeds. Otherwise it takes the deletion over
-  // and returns true. It moves each bound space to the surviving profile
-  // (creating one, as Chromium would, when none survives) through the rebind
-  // transaction: open tabs and saved folder, with their read-back receipts.
-  // The moves run one at a time. Only after every one committed does it
-  // re-enter Chromium's deletion, which then finds nothing bound. A move that
-  // fails cancels the deletion: that space and the profile stay as they were,
-  // and spaces already moved stay moved (each move is a complete transaction).
+  // Only a profile with neither spaces nor durable shells may proceed.
+  // The reservation follows Chromium's callback through cancellation.
   bool DivertProfileDeletion(const base::FilePath& profile_dir,
                              base::OnceCallback<void(Profile*)>& callback,
-                             ProfileMetrics::ProfileDelete deletion_source);
+                             ProfileMetrics::ProfileDelete deletion_source,
+                             const base::RepeatingCallback<bool()>& authorize);
 
  private:
   struct PendingProfileDeletion {
@@ -320,6 +316,8 @@ class SpaceRegistry : public ProfileManagerObserver {
     base::OnceCallback<void(Profile*)> callback;
     ProfileMetrics::ProfileDelete deletion_source;
     std::string target_key;
+    base::RepeatingCallback<bool()> authorize;
+    std::unique_ptr<ScopedProfileKeepAlive> target_pin;
   };
 
   SpaceRegistry();
@@ -342,13 +340,14 @@ class SpaceRegistry : public ProfileManagerObserver {
   // run before/without a ProfileManager, e.g. unit tests).
   void UpdateProfileKeepAlives();
 
-  // DivertProfileDeletion's steps: settle the surviving profile, move the
-  // next bound space, and finish (re-enter Chromium) or cancel.
-  void OnProfileDeletionTargetReady(std::string deleted_key, Profile* target);
-  void MoveNextSpaceForDeletion(std::string deleted_key);
-  void OnSpaceMovedForDeletion(std::string deleted_key,
-                               std::string space_id,
-                               workspace::RebindSpaceProfileResult result);
+  static bool HasWindowsForDeletion(const base::FilePath& path);
+  static bool MoveWindowsForDeletion(const base::FilePath& path, Profile* target);
+  void BeginProfileDeletion();
+  void ReleaseProfileDeletion();
+  void RefuseProfileDeletion(ProfileDeletionRefusal reason);
+  void OnProfileDeletionTargetReady(Profile* target);
+  void MoveNextSpaceForDeletion();
+  void OnSpaceMovedForDeletion(workspace::RebindSpaceProfileResult result);
 
   // The startup storage fact. It remains available after the DTO payload is
   // moved into the one-shot hydration hand-off, so the shared save gate cannot
@@ -375,8 +374,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   uint64_t synchronously_persisted_revision_ = 0;
   base::OneShotTimer persistence_retry_timer_;
   std::unique_ptr<ProfileDeletionRebindQueue> profile_deletion_rebind_queue_;
-  // Deletions DivertProfileDeletion holds, by deleted profile key.
-  std::map<std::string, PendingProfileDeletion> pending_profile_deletions_;
+  std::optional<PendingProfileDeletion> pending_profile_deletion_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;
 

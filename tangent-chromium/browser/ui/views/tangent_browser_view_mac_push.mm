@@ -250,6 +250,13 @@ static_assert(
     static_cast<uint8_t>(ProfileDeletionRefusal::kSpaceCouldNotMove) ==
     TANGENT_PROFILE_DELETION_REFUSED_SPACE_COULD_NOT_MOVE);
 
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kWindowCouldNotMove) ==
+    TANGENT_PROFILE_DELETION_REFUSED_WINDOW_COULD_NOT_MOVE);
+static_assert(
+    static_cast<uint8_t>(ProfileDeletionRefusal::kDeletionInProgress) ==
+    TANGENT_PROFILE_DELETION_REFUSED_DELETION_IN_PROGRESS);
+
 void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
                                    ProfileDeletionRefusal reason) {
   if (!GpuiBridgeReady()) {

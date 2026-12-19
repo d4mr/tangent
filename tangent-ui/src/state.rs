@@ -1167,6 +1167,8 @@ pub enum ProfileDeletionRefusal {
     /// A space bound to the profile could not move. Its move left it, its
     /// tabs and its saved folder on the profile, so nothing was deleted.
     SpaceCouldNotMove,
+    WindowCouldNotMove,
+    DeletionInProgress,
 }
 
 impl ProfileDeletionRefusal {
@@ -1175,6 +1177,8 @@ impl ProfileDeletionRefusal {
         match code {
             1 => Some(Self::NoProfileForSpaces),
             2 => Some(Self::SpaceCouldNotMove),
+            3 => Some(Self::WindowCouldNotMove),
+            4 => Some(Self::DeletionInProgress),
             _ => None,
         }
     }
@@ -1206,6 +1210,12 @@ pub fn profile_deletion_refused_message(
     match refused.reason {
         ProfileDeletionRefusal::NoProfileForSpaces => {
             format!("Didn’t delete {name}: no other profile could take its spaces")
+        }
+        ProfileDeletionRefusal::WindowCouldNotMove => {
+            format!("Couldn’t keep a window open, so {name} wasn’t deleted")
+        }
+        ProfileDeletionRefusal::DeletionInProgress => {
+            format!("Try deleting {name} again when the other profile finishes deleting")
         }
         ProfileDeletionRefusal::SpaceCouldNotMove => {
             format!("Didn’t delete {name}: one of its spaces couldn’t move")
@@ -5690,7 +5700,15 @@ mod profile_deletion_refused_tests {
             Some(ProfileDeletionRefusal::SpaceCouldNotMove)
         );
         assert_eq!(ProfileDeletionRefusal::from_wire(0), None);
-        assert_eq!(ProfileDeletionRefusal::from_wire(3), None);
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(3),
+            Some(ProfileDeletionRefusal::WindowCouldNotMove)
+        );
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(4),
+            Some(ProfileDeletionRefusal::DeletionInProgress)
+        );
+        assert_eq!(ProfileDeletionRefusal::from_wire(5), None);
     }
 }
 

@@ -350,9 +350,10 @@ bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
 
 bool DivertProfileDeletion(const base::FilePath &profile_dir,
                            base::OnceCallback<void(Profile *)> &callback,
-                           ProfileMetrics::ProfileDelete deletion_source) {
+                           ProfileMetrics::ProfileDelete deletion_source,
+                           const base::RepeatingCallback<bool()>& authorize) {
   return SpaceRegistry::GetInstance()->DivertProfileDeletion(
-      profile_dir, callback, deletion_source);
+      profile_dir, callback, deletion_source, authorize);
 }
 
 Profile *AppMenuProfileForWindow(BrowserWindowInterface *browser) {

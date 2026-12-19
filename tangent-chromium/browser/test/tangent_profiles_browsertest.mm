@@ -5,10 +5,302 @@
 
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::presentation_test {
+
+namespace {
+
+TangentBrowserView* ProfileWindow(BrowserWindowInterface* window) {
+  if (!window || window->IsDeleteScheduled()) {
+    return nullptr;
+  }
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(BrowserForInterface(window)));
+  if (view && view->viewport_id().empty()) {
+    view->InitializeWorkspaceViewportForTesting();
+  }
+  return view;
+}
+
+NSRect WindowFrame(TangentBrowserView* view) {
+  return view->GetWidget()->GetNativeWindow().GetNativeNSWindow().frame;
+}
+
+void DeleteProfileAt(const base::FilePath& path) {
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteEmptyProfileKeepsItsWindowAndLeavesAnotherAlone) {
+  Profile* doomed = CreateProfile(u"Empty shell owner");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  const auto other_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* other_host = AddBoundSpace(other_space);
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(other_host && host);
+  const auto other_tab = AddTab(other_host, true);
+  SelectSpace(other_space);
+  auto* other_page = other_host->tab_strip_model()->GetActiveWebContents();
+  auto* moving = ProfileWindow(CreateBrowser(doomed));
+  ASSERT_TRUE(moving);
+  const auto id = moving->viewport_id();
+  const auto tab = AddTab(host, true);
+  const auto background = AddTab(host, false);
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(id, space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  ASSERT_EQ(service_->DisplayedTabId(id), tab);
+  auto* page = host->tab_strip_model()->GetActiveWebContents();
+  auto* second = host->tab_strip_model()->GetWebContentsAt(1);
+  auto* contexts = DisplayContextRegistry::GetInstance();
+  ASSERT_EQ(
+      contexts->ForViewport(BrowserForInterface(moving->browser())).contents,
+      page);
+  for (const auto& row : service_->CatalogSnapshot().spaces) {
+    ASSERT_NE(row.profile_key.value(), path.BaseName().value());
+  }
+  const auto frame = WindowFrame(moving);
+  const auto other_frame = WindowFrame(view_);
+  const auto other_id = view_->viewport_id();
+  DeleteProfileAt(path);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(path); }));
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_EQ(contexts->ViewportBrowserById(other_id), browser());
+  EXPECT_TRUE(NSEqualRects(WindowFrame(view_), other_frame));
+  EXPECT_EQ(service_->CommittedSpaceId(other_id), other_space);
+  EXPECT_EQ(service_->DisplayedTabId(other_id), other_tab);
+  EXPECT_EQ(contexts->ForViewport(BrowserForInterface(browser())).contents,
+            other_page);
+  EXPECT_EQ(other_host->tab_strip_model()->GetActiveWebContents(), other_page);
+  EXPECT_EQ(other_host->tab_strip_model()->count(), 1);
+
+  Browser* replacement = contexts->ViewportBrowserById(id);
+  ASSERT_TRUE(replacement) << "deleting a tabless profile closed its window";
+  EXPECT_EQ(replacement->GetProfile(), browser()->GetProfile());
+  auto* after = ProfileWindow(replacement);
+  ASSERT_TRUE(after);
+  EXPECT_TRUE(after->GetWidget()->IsVisible());
+  EXPECT_TRUE(NSEqualRects(WindowFrame(after), frame));
+  EXPECT_EQ(service_->CommittedSpaceId(id), space);
+  EXPECT_EQ(service_->DisplayedTabId(id), tab);
+  EXPECT_EQ(contexts->ForViewport(replacement).contents, page);
+  EXPECT_EQ(service_->SpaceHostBrowser(space), host);
+  ASSERT_EQ(host->tab_strip_model()->count(), 2);
+  EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+  EXPECT_EQ(host->tab_strip_model()->GetWebContentsAt(0), page);
+  EXPECT_EQ(host->tab_strip_model()->GetWebContentsAt(1), second);
+  EXPECT_EQ(TangentTabId::GetOrCreate(second).AsLowercaseString(), background);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileRollsBackWindowsBeforeMovingSpaces) {
+  auto* doomed = CreateProfile(u"Keep");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpaceForProfile(space, doomed);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true);
+  auto* page = host->tab_strip_model()->GetActiveWebContents();
+  auto* first = ProfileWindow(CreateBrowser(doomed));
+  auto* second = ProfileWindow(CreateBrowser(doomed));
+  ASSERT_TRUE(first && second);
+  const auto first_id = first->viewport_id();
+  const auto second_id = second->viewport_id();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second_id, space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  ASSERT_EQ(service_->DisplayedTabId(second_id), tab);
+  const auto first_frame = WindowFrame(first);
+  const auto second_frame = WindowFrame(second);
+  const auto first_space = service_->CommittedSpaceId(first_id);
+  auto* contexts = DisplayContextRegistry::GetInstance();
+  const size_t windows = contexts->All().size();
+  std::optional<ProfileDeletionRefusal> refusal;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::string& key, ProfileDeletionRefusal why) {
+        if (key == path.BaseName().value()) {
+          refusal = why;
+        }
+      }));
+  service_->FailNextReplaceForTesting();
+  DeleteProfileAt(path);
+  const bool refused =
+      base::test::RunUntil([&] { return refusal.has_value(); });
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refusal, ProfileDeletionRefusal::kWindowCouldNotMove);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
+  EXPECT_EQ(contexts->All().size(), windows);
+  ASSERT_EQ(contexts->ViewportBrowserById(first_id), first->browser());
+  ASSERT_EQ(contexts->ViewportBrowserById(second_id), second->browser());
+  EXPECT_TRUE(NSEqualRects(first_frame, WindowFrame(first)));
+  EXPECT_TRUE(NSEqualRects(second_frame, WindowFrame(second)));
+  EXPECT_EQ(service_->CommittedSpaceId(first_id), first_space);
+  EXPECT_EQ(service_->CommittedSpaceId(second_id), space);
+  EXPECT_EQ(service_->DisplayedTabId(second_id), tab);
+  EXPECT_EQ(service_->SpaceHostBrowser(space), host);
+  EXPECT_EQ(service_->FindSpace(space)->profile_key.value(),
+            path.BaseName().value());
+  EXPECT_EQ(
+      contexts->ForViewport(BrowserForInterface(second->browser())).contents,
+      page);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileHonorsCloseAndRefusesCompetingDeletion) {
+  auto* doomed = CreateProfile(u"Remove");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  auto* closing = ProfileWindow(CreateBrowser(doomed));
+  auto* moving = ProfileWindow(CreateBrowser(doomed));
+  ASSERT_TRUE(closing && moving);
+  const auto gone = closing->viewport_id();
+  const auto kept = moving->viewport_id();
+  const auto survivor = browser()->GetProfile()->GetPath();
+  const auto here = service_->InitialSpaceId();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(kept, here, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  std::vector<std::string> refused;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::string& key, ProfileDeletionRefusal reason) {
+        EXPECT_EQ(reason, ProfileDeletionRefusal::kDeletionInProgress);
+        refused.push_back(key);
+      }));
+  DeleteProfileAt(path);
+  DeleteProfileAt(path);
+  DeleteProfileAt(survivor);
+  closing->GetWidget()->Close();
+  const bool removed = base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(path); });
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+  ASSERT_TRUE(removed);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(refused, std::vector<std::string>{profile_key_});
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(survivor));
+  auto* contexts = DisplayContextRegistry::GetInstance();
+  EXPECT_FALSE(contexts->ViewportBrowserById(gone));
+  EXPECT_EQ(contexts->All().size(), 2u);
+  auto* replacement = contexts->ViewportBrowserById(kept);
+  ASSERT_TRUE(replacement);
+  EXPECT_EQ(replacement->GetProfile(), browser()->GetProfile());
+  EXPECT_EQ(service_->CommittedSpaceId(kept), here);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PRE_DeleteProfileRestoresBothWindowsOnColdSurvivor) {
+  auto* manager = g_browser_process->profile_manager();
+  const auto doomed = browser()->GetProfile()->GetPath();
+  const auto cold = manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params;
+  params.profile_path = cold;
+  params.profile_name = u"Cold";
+  params.icon_index = profiles::GetPlaceholderAvatarIndex();
+  manager->GetProfileAttributesStorage().AddProfile(std::move(params));
+  const auto one = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto two = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* a = AddBoundSpace(one);
+  auto* b = AddBoundSpace(two);
+  ASSERT_TRUE(a && b);
+  const auto tab_a = AddTab(a, true, GURL("data:text/html,alpha"));
+  const auto tab_b = AddTab(b, true, GURL("data:text/html,beta"));
+  ASSERT_TRUE(
+      content::WaitForLoadStop(a->tab_strip_model()->GetActiveWebContents()));
+  ASSERT_TRUE(
+      content::WaitForLoadStop(b->tab_strip_model()->GetActiveWebContents()));
+  SelectSpace(one);
+  auto* other = AddViewport();
+  const auto id_a = view_->viewport_id();
+  const auto id_b = other->viewport_id();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(id_b, two, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  const auto frame_a = WindowFrame(view_);
+  const auto frame_b = WindowFrame(other);
+  ASSERT_FALSE(manager->GetProfileByPath(cold));
+  const auto root = manager->user_data_dir();
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("expected-owner"),
+                              cold.BaseName().value()));
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("shown-a"), one));
+  ASSERT_TRUE(base::WriteFile(root.AppendASCII("shown-b"), two));
+  view_ = nullptr;
+  SetBrowser(nullptr);
+  DeleteProfileAt(doomed);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(doomed); }));
+  auto* contexts = DisplayContextRegistry::GetInstance();
+  auto* new_a = contexts->ViewportBrowserById(id_a);
+  auto* new_b = contexts->ViewportBrowserById(id_b);
+  ASSERT_TRUE(new_a && new_b && new_a != new_b);
+  SetBrowser(new_a);
+  view_ = ProfileWindow(new_a);
+  EXPECT_EQ(new_a->GetProfile()->GetPath(), cold);
+  EXPECT_EQ(new_b->GetProfile()->GetPath(), cold);
+  EXPECT_TRUE(NSEqualRects(frame_a, WindowFrame(view_)));
+  EXPECT_TRUE(NSEqualRects(frame_b, WindowFrame(ProfileWindow(new_b))));
+  EXPECT_EQ(ViewportSessionSpace(new_a), one);
+  EXPECT_EQ(ViewportSessionSpace(new_b), two);
+  EXPECT_EQ(service_->DisplayedTabId(id_a), tab_a);
+  EXPECT_EQ(service_->DisplayedTabId(id_b), tab_b);
+  EXPECT_TRUE(contexts->ForViewport(new_a).contents);
+  EXPECT_TRUE(contexts->ForViewport(new_b).contents);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileRestoresBothWindowsOnColdSurvivor) {
+  auto* manager = g_browser_process->profile_manager();
+  const auto root = manager->user_data_dir();
+  const auto owner = ReadOptionalFile(root.AppendASCII("expected-owner"));
+  const auto one = ReadOptionalFile(root.AppendASCII("shown-a"));
+  const auto two = ReadOptionalFile(root.AppendASCII("shown-b"));
+  ASSERT_TRUE(owner && one && two);
+  ASSERT_EQ(profile_key_, *owner);
+  ASSERT_EQ(manager->GetNumberOfProfiles(), 1u);
+  std::set<std::string> restored;
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        IsInternalBrowser(window) || IsCloseCommitted(window)) {
+      continue;
+    }
+    EXPECT_EQ(window->GetProfile()->GetBaseName().value(), *owner);
+    const auto tag = service_->RestoredViewportSpace(window->GetSessionID());
+    ASSERT_TRUE(tag);
+    restored.insert(*tag);
+    ASSERT_TRUE(ProfileWindow(window));
+  }
+  EXPECT_EQ(restored, (std::set<std::string>{*one, *two}));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto windows = DisplayContextRegistry::GetInstance()->All();
+    return windows.size() == 2u &&
+           std::ranges::all_of(windows, [&](const auto& context) {
+             return context.contents &&
+                    context.space_id ==
+                        service_
+                            ->RestoredViewportSpace(
+                                context.viewport_browser->GetSessionID())
+                            .value_or("");
+           });
+  }));
+  ExpectSystemInvariants();
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        FirstRunPersonalUsesHouseIcon) {
@@ -217,6 +509,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const auto doomed = browser()->GetProfile()->GetPath();
   const auto before = service_->CatalogSnapshot();
   ASSERT_FALSE(before.spaces.empty());
+  const auto space_id = before.spaces.front().id.value();
+  SelectSpace(space_id);
+  const auto id = view_->viewport_id();
+  const auto frame = WindowFrame(view_);
+  // The fixture holds physical pointers. Reacquire them by the original
+  // logical viewport ID after Chromium retires the old Browser.
   view_ = nullptr;
   SetBrowser(nullptr);
   manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
@@ -227,6 +525,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_NE(replacement, doomed);
   EXPECT_TRUE(IsProfileId(replacement.BaseName()));
   ASSERT_TRUE(manager->GetProfileByPath(replacement));
+  auto* shell = DisplayContextRegistry::GetInstance()->ViewportBrowserById(id);
+  ASSERT_TRUE(shell);
+  SetBrowser(shell);
+  view_ = ProfileWindow(shell);
+  ASSERT_TRUE(view_ && view_->GetWidget()->IsVisible());
+  EXPECT_EQ(shell->GetProfile()->GetPath(), replacement);
+  EXPECT_EQ(service_->CommittedSpaceId(id), space_id);
+  EXPECT_EQ(ViewportSessionSpace(shell), space_id);
+  EXPECT_TRUE(NSEqualRects(frame, WindowFrame(view_)));
   for (const auto& prior : before.spaces) {
     const auto space = service_->FindSpace(prior.id.value());
     ASSERT_TRUE(space);

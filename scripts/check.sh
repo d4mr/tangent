@@ -23,6 +23,7 @@ python3 scripts/point_chromium_tree_test.py
 python3 scripts/check_test_filter_test.py
 python3 scripts/check_menu_input_test.py
 python3 scripts/profile_upgrade_test.py
+python3 scripts/check_profile_deletion_test.py
 python3 -I tangent-chromium/packaging/stage_sparkle_test.py
 python3 -I tangent-chromium/packaging/stage_bundled_extensions_test.py
 python3 scripts/tangent-version.py --self-test

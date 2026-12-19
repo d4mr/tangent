@@ -104,6 +104,7 @@ class DisplayContextRegistry {
   std::vector<DisplayContext> AllByFocusRecency();
 
  private:
+  friend class ProfileDeletionWindows;
   friend class base::NoDestructor<DisplayContextRegistry>;
 
   struct Entry {

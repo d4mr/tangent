@@ -443,6 +443,78 @@ void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
           std::nullopt, scope);
 }
 
+// A viewport's logical identity and claims stay put. Only its physical
+// endpoint changes. Run synchronously or decline before touching a pane:
+// the adapter's receipts describe live native windows on this UI task.
+bool WorkspaceCoordinator::TryReplaceViewportShells(
+    const std::vector<ViewportId>& ids,
+    base::FunctionRef<bool()> exchange,
+    base::FunctionRef<bool()> verify) {
+  if (dispatching_ || pending_rebind_) {
+    return false;
+  }
+  for (const auto& id : ids) {
+    const auto* viewport = state_.FindViewport(id);
+    if (!viewport || viewport->sealed_ephemeral ||
+        viewport->native_presentation_verification !=
+            NativePresentationVerification::kVerified) {
+      return false;
+    }
+  }
+  dispatching_ = true;
+  presentation_backend_->BeginModelMutationSuppression();
+  const bool committed = [&] {
+    auto parked = ParkPeekOverlays(ids);
+    if (!parked) {
+      return false;
+    }
+    // No reducer can run until this operation completes. The unchanged
+    // authority is the exact undo receipt, including split order and pane.
+    auto replay = [&](const ViewportId& id) {
+      const auto* space = state_.CommittedSpace(id);
+      return RestorePresentationReceipt(
+          id, space ? space->host : std::nullopt,
+          space ? space->profile_key : ProfileKey(),
+          state_.FindViewport(id)->displayed);
+    };
+    size_t detached = 0;
+    bool complete = true;
+    for (const auto& id : ids) {
+      ++detached;
+      if (!presentation_backend_->Detach(id)) {
+        complete = false;
+        break;
+      }
+    }
+    if (complete && exchange()) {
+      if (std::ranges::all_of(ids, replay) && verify() &&
+          AttachPeekOverlaysForCandidate(state_, ids)) {
+        return true;
+      }
+      for (const auto& id : ids) {
+        if (!presentation_backend_->Detach(id)) {
+          LOG(ERROR) << "Could not detach retiring candidate " << id.value();
+        }
+      }
+      if (!exchange()) {
+        LOG(ERROR) << "A viewport disappeared during shell replacement";
+      }
+    }
+    for (size_t i = 0; i < detached; ++i) {
+      if (!replay(ids[i])) {
+        DegradeViewportToLanding(ids[i], "shell replacement rollback");
+      }
+    }
+    RestoreParkedPeeksOrDegrade(*parked);
+    PublishIfChanged();
+    return false;
+  }();
+  presentation_backend_->EndModelMutationSuppression();
+  dispatching_ = false;
+  DrainQueue();
+  return committed;
+}
+
 void WorkspaceCoordinator::UnregisterViewport(ViewportId viewport_id,
                                               StatusCallback callback) {
   const ViewportId scope = viewport_id;

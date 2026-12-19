@@ -13,11 +13,16 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "tangent/browser/tabs/peek_trigger.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/gfx/geometry/rect.h"
+
+namespace tangent {
+class ProfileDeletionWindows;
+}
 
 namespace tangent::workspace {
 
@@ -1269,6 +1274,11 @@ public:
                       const ProfileKey &profile_key) const;
 
 private:
+  friend class tangent::ProfileDeletionWindows;
+  bool TryReplaceViewportShells(const std::vector<ViewportId>& ids,
+                                base::FunctionRef<bool()> exchange,
+                                base::FunctionRef<bool()> verify);
+
   void Enqueue(base::OnceClosure operation,
                std::optional<SpaceId> space_id = std::nullopt,
                std::optional<ViewportId> viewport_id = std::nullopt,

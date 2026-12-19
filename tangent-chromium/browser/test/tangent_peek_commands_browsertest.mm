@@ -246,6 +246,46 @@ protected:
   std::vector<PushedSurface> pushed_surfaces_;
 };
 
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       DeleteProfileKeepsFavoriteAndLivePeekInWindow) {
+  auto* doomed = CreateProfile(u"Shell only");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  auto* survivor = view_.get();
+  auto* shell = BrowserForInterface(CreateBrowser(doomed));
+  view_ = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(shell));
+  ASSERT_TRUE(view_);
+  view_->InitializeWorkspaceViewportForTesting();
+  const auto id = view_->viewport_id();
+  AttachedPeek shown;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&shown));
+  auto* favorites = service_->FavoritesHostBrowser(id);
+  ASSERT_TRUE(favorites);
+  const auto space = service_->CommittedSpaceId(id);
+  view_ = survivor;
+  g_browser_process->profile_manager()->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(path); }));
+  auto* moved = DisplayContextRegistry::GetInstance()->ViewportBrowserById(id);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->GetProfile(), browser()->GetProfile());
+  EXPECT_EQ(service_->CommittedSpaceId(id), space);
+  EXPECT_EQ(service_->FavoritesHostBrowser(id), favorites);
+  EXPECT_EQ(service_->DisplayedContents(id), shown.anchor);
+  view_ = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(moved));
+  auto* presenter = view_->transplant_controller()->peek_presenter();
+  ASSERT_TRUE(presenter && presenter->is_attached());
+  EXPECT_EQ(presenter->target().contents, shown.peek);
+  EXPECT_TRUE(presenter->VerifyAttached().verified());
+  DismissPeek(shown);
+  view_ = survivor;
+  ExpectSystemInvariants();
+}
+
 // Drive the production command and renderer, substituting only the system
 // translator so the test needs neither installed models nor a download.
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,

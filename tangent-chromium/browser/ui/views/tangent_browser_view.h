@@ -601,6 +601,7 @@ class TangentBrowserView : public BrowserView,
   void OnTabPinnedStateChanged(tabs::TabHandle tab) override;
 
  private:
+  friend class ProfileDeletionWindows;
   friend class TangentContextMenus;
   friend class TangentExtensionsController;
   friend class TangentMediaController;

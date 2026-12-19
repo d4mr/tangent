@@ -76,10 +76,10 @@ diff --git a/chrome/browser/profiles/delete_profile_helper.cc b/chrome/browser/p
 -    ProfileMetrics::ProfileDelete deletion_source) {
 +    ProfileMetrics::ProfileDelete deletion_source,
 +    base::RepeatingCallback<bool()> authorize) {
-+  // Guarded requests have already moved their spaces. Only manual removal
-+  // can re-enter from the workspace without a guard.
-+  if (!authorize &&
-+      tangent::DivertProfileDeletion(profile_dir, callback, deletion_source)) {
++  // Guarded removals can still own visible shells. Preserve the guard
++  // through the workspace transaction and the final deletion check.
++  if (tangent::DivertProfileDeletion(profile_dir, callback, deletion_source,
++                                     authorize)) {
 +    return;
 +  }
    CHECK(profiles::IsMultipleProfilesEnabled());

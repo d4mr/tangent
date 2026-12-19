@@ -519,6 +519,7 @@ public:
   const workspace::WorkspaceState &state() const;
 
 private:
+  friend class ProfileDeletionWindows;
   friend class base::NoDestructor<TangentWorkspaceService>;
 
   TangentWorkspaceService();

@@ -109,17 +109,17 @@ class ScopedQuitBeforeUnloadScan {
 };
 
 // The profile-deletion gateway, asked first by
-// DeleteProfileHelper::MaybeScheduleProfileForDeletion, the one function
-// every deletion of a live profile goes through: the profile picker,
-// settings' sign-out-and-delete, and the accounts policy. A space bound to
-// the profile moves to a surviving profile, open tabs and saved folder, before
-// Chromium closes the profile's windows. Returns true when Tangent took the
-// deletion over (SpaceRegistry::DivertProfileDeletion re-enters Chromium's
-// deletion once every space moved); false, leaving `callback` untouched, to
-// let it proceed now.
+// DeleteProfileHelper::MaybeScheduleProfileForDeletion, the one function every
+// deletion of a live profile goes through: the profile picker, settings'
+// sign-out-and-delete, and the accounts policy. A space bound to the profile
+// moves to a surviving profile, open tabs and saved folder, before Chromium
+// closes the profile's windows. Returns true when Tangent took the deletion
+// over (SpaceRegistry::DivertProfileDeletion re-enters Chromium's deletion once
+// every shell and space moved). False lets it proceed now.
 bool DivertProfileDeletion(const base::FilePath& profile_dir,
                            base::OnceCallback<void(Profile*)>& callback,
-                           ProfileMetrics::ProfileDelete deletion_source);
+                           ProfileMetrics::ProfileDelete deletion_source,
+                           const base::RepeatingCallback<bool()>& authorize);
 
 // The profile macOS's app-level menus act for while `browser` is the main
 // window: History › Recently Closed lists, and the no-window commands open

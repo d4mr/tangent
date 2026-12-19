@@ -611,146 +611,180 @@ SpaceRegistry::PendingProfileDeletion::~PendingProfileDeletion() = default;
 bool SpaceRegistry::DivertProfileDeletion(
     const base::FilePath& profile_dir,
     base::OnceCallback<void(Profile*)>& callback,
-    ProfileMetrics::ProfileDelete deletion_source) {
-  const std::string deleted_key = profile_dir.BaseName().AsUTF8Unsafe();
-  if (pending_profile_deletions_.contains(deleted_key)) {
-    // A second request for a deletion already moving its spaces. The first
-    // one finishes it; this one carries nothing the first does not.
-    VLOG(1) << "Tangent spaces: deletion of '" << deleted_key
-            << "' already in progress";
+    ProfileMetrics::ProfileDelete deletion_source,
+    const base::RepeatingCallback<bool()>& authorize) {
+  const auto deleted_key = profile_dir.BaseName().AsUTF8Unsafe();
+  if (pending_profile_deletion_) {
+    // A second removal must never choose the first one's source or target.
+    // Coalesce duplicates and decline competitors, including sync requests.
+    if (pending_profile_deletion_->profile_dir != profile_dir) {
+      TangentBrowserView::ReportProfileDeletionRefused(
+          deleted_key, ProfileDeletionRefusal::kDeletionInProgress);
+    }
     callback.Reset();
     return true;
   }
-  const workspace::WorkspaceSnapshot snapshot =
+  const auto snapshot =
       TangentWorkspaceService::GetInstance()->CatalogSnapshot();
-  if (std::ranges::none_of(snapshot.spaces, [&](const auto& space) {
-        return space.profile_key.value() == deleted_key;
-      })) {
-    if (profile_recorder_ && profile_recorder_->NeedsBookmarks(deleted_key)) {
-      profile_recorder_->WaitForBookmarks(
-          deleted_key, base::BindOnce(
-                           [](base::FilePath path,
-                              base::OnceCallback<void(Profile*)> callback,
-                              ProfileMetrics::ProfileDelete source) {
-                             if (g_browser_process &&
-                                 !g_browser_process->IsShuttingDown() &&
-                                 g_browser_process->profile_manager())
-                               g_browser_process->profile_manager()
-                                   ->GetDeleteProfileHelper()
-                                   .MaybeScheduleProfileForDeletion(
-                                       path, std::move(callback), source);
-                           },
-                           profile_dir, std::move(callback), deletion_source));
-      return true;
-    }
-    return false;
-  }
-  PendingProfileDeletion pending;
-  pending.profile_dir = profile_dir;
-  pending.callback = std::move(callback);
-  pending.deletion_source = deletion_source;
-  pending_profile_deletions_.emplace(deleted_key, std::move(pending));
-
-  const std::string target_key =
-      ProfileDeletionTarget(deleted_key, snapshot, AvailableProfileKeys());
-  ProfileManager* manager = g_browser_process->profile_manager();
-  if (!target_key.empty()) {
-    if (!manager->LoadProfile(
-            base::FilePath::FromUTF8Unsafe(target_key), /*incognito=*/false,
-            base::BindOnce(&SpaceRegistry::OnProfileDeletionTargetReady,
-                           weak_factory_.GetWeakPtr(), deleted_key))) {
-      // Settled by the erase: a late callback finds nothing pending.
-      LOG(ERROR) << "Tangent spaces: deletion of profile '" << deleted_key
-                 << "' cancelled: profile '" << target_key
-                 << "' cannot take its spaces";
-      pending_profile_deletions_.erase(deleted_key);
-      TangentBrowserView::ReportProfileDeletionRefused(
-          deleted_key, ProfileDeletionRefusal::kNoProfileForSpaces);
-    }
+  const bool has_spaces = std::ranges::any_of(
+      snapshot.spaces,
+      [&](const auto& s) { return s.profile_key.value() == deleted_key; });
+  if (!has_spaces && profile_recorder_ &&
+      profile_recorder_->NeedsBookmarks(deleted_key)) {
+    profile_recorder_->WaitForBookmarks(
+        deleted_key,
+        base::BindOnce(
+            [](base::FilePath path, base::OnceCallback<void(Profile*)> callback,
+               ProfileMetrics::ProfileDelete source,
+               base::RepeatingCallback<bool()> authorize) {
+              if (g_browser_process && !g_browser_process->IsShuttingDown() &&
+                  g_browser_process->profile_manager()) {
+                g_browser_process->profile_manager()
+                    ->GetDeleteProfileHelper()
+                    .MaybeScheduleProfileForDeletion(path, std::move(callback),
+                                                     source,
+                                                     std::move(authorize));
+              }
+            },
+            profile_dir, std::move(callback), deletion_source, authorize));
     return true;
   }
-  // The last profile is being deleted. Chromium would create a new one in
-  // its place after closing the windows; the spaces need it before.
-  manager->CreateProfileAsync(
-      manager->GenerateNextProfileDirectoryPath(),
-      base::BindOnce(&SpaceRegistry::OnProfileDeletionTargetReady,
-                     weak_factory_.GetWeakPtr(), deleted_key));
+
+  auto& pending = pending_profile_deletion_.emplace();
+  pending.profile_dir = profile_dir;
+  if (!has_spaces && !HasWindowsForDeletion(profile_dir)) {
+    // Chromium may wait for beforeunload, cancel, or drop its callback
+    // without invoking it. Hold the reservation for that exact lifetime.
+    callback = base::BindOnce(
+        [](base::ScopedClosureRunner release,
+           base::OnceCallback<void(Profile*)> done, Profile* profile) {
+          release.RunAndReset();
+          if (done) {
+            std::move(done).Run(profile);
+          }
+        },
+        base::ScopedClosureRunner(
+            base::BindOnce(&SpaceRegistry::ReleaseProfileDeletion,
+                           weak_factory_.GetWeakPtr())),
+        std::move(callback));
+    return false;
+  }
+  pending.callback = std::move(callback);
+  pending.deletion_source = deletion_source;
+  pending.authorize = authorize;
+  // Leave the GPUI event and any coordinator dispatch before constructing
+  // a window. LoadProfile can synchronously run its completion.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&SpaceRegistry::BeginProfileDeletion,
+                                weak_factory_.GetWeakPtr()));
   return true;
 }
 
-void SpaceRegistry::OnProfileDeletionTargetReady(std::string deleted_key,
-                                                 Profile* target) {
-  auto pending = pending_profile_deletions_.find(deleted_key);
-  if (pending == pending_profile_deletions_.end()) {
-    return;
-  }
-  if (!target) {
-    LOG(ERROR) << "Tangent spaces: deletion of profile '" << deleted_key
-               << "' cancelled: no profile could take its spaces";
-    pending_profile_deletions_.erase(pending);
-    TangentBrowserView::ReportProfileDeletionRefused(
-        deleted_key, ProfileDeletionRefusal::kNoProfileForSpaces);
-    return;
-  }
-  pending->second.target_key = target->GetBaseName().AsUTF8Unsafe();
-  MoveNextSpaceForDeletion(std::move(deleted_key));
+void SpaceRegistry::ReleaseProfileDeletion() {
+  pending_profile_deletion_.reset();
 }
 
-void SpaceRegistry::MoveNextSpaceForDeletion(std::string deleted_key) {
-  auto pending = pending_profile_deletions_.find(deleted_key);
-  if (pending == pending_profile_deletions_.end()) {
+void SpaceRegistry::RefuseProfileDeletion(ProfileDeletionRefusal reason) {
+  const auto key = pending_profile_deletion_->profile_dir.BaseName().value();
+  ReleaseProfileDeletion();
+  TangentBrowserView::ReportProfileDeletionRefused(key, reason);
+}
+
+void SpaceRegistry::BeginProfileDeletion() {
+  if (!g_browser_process || g_browser_process->IsShuttingDown() ||
+      !g_browser_process->profile_manager()) {
+    return ReleaseProfileDeletion();
+  }
+  auto* manager = g_browser_process->profile_manager();
+  auto& pending = *pending_profile_deletion_;
+  if (!manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
+          pending.profile_dir) ||
+      ProfileDeletionPending(pending.profile_dir) ||
+      (pending.authorize && !pending.authorize.Run())) {
+    return ReleaseProfileDeletion();
+  }
+  pending.target_key = ProfileDeletionTarget(
+      pending.profile_dir.BaseName().value(),
+      TangentWorkspaceService::GetInstance()->CatalogSnapshot(),
+      AvailableProfileKeys());
+  auto ready = base::BindOnce(&SpaceRegistry::OnProfileDeletionTargetReady,
+                              weak_factory_.GetWeakPtr());
+  if (pending.target_key.empty()) {
+    if (pending.authorize) {
+      return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
+    }
+    const auto path = manager->GenerateNextProfileDirectoryPath();
+    pending.target_key = path.BaseName().value();
+    manager->CreateProfileAsync(path, std::move(ready));
     return;
   }
-  // Re-read each time: the catalog may have changed while a move ran.
-  const workspace::WorkspaceSnapshot snapshot =
+  // LoadProfile also delivers nullptr on synchronous failure. One callback
+  // owns the operation throughout, so no late second completion can settle
+  // a retry of the same profile.
+  manager->LoadProfile(base::FilePath::FromUTF8Unsafe(pending.target_key),
+                       /*incognito=*/false, std::move(ready));
+}
+
+void SpaceRegistry::OnProfileDeletionTargetReady(Profile* target) {
+  if (!g_browser_process || g_browser_process->IsShuttingDown()) {
+    return ReleaseProfileDeletion();
+  }
+  auto& pending = *pending_profile_deletion_;
+  if (!target || !target->IsRegularProfile() ||
+      target->GetPath() == pending.profile_dir ||
+      target->GetBaseName().value() != pending.target_key ||
+      !std::ranges::contains(AvailableProfileKeys(), pending.target_key) ||
+      (pending.authorize && !pending.authorize.Run())) {
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
+  }
+  pending.target_pin = std::make_unique<ScopedProfileKeepAlive>(
+      target, ProfileKeepAliveOrigin::kProfileDeletionProcess);
+  if (!MoveWindowsForDeletion(pending.profile_dir, target)) {
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kWindowCouldNotMove);
+  }
+  MoveNextSpaceForDeletion();
+}
+
+void SpaceRegistry::MoveNextSpaceForDeletion() {
+  if (!g_browser_process || g_browser_process->IsShuttingDown()) {
+    return ReleaseProfileDeletion();
+  }
+  auto& pending = *pending_profile_deletion_;
+  if (HasWindowsForDeletion(pending.profile_dir)) {
+    // A new window opened while a rebind yielded. Never close a shell
+    // outside the checked batch.
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kWindowCouldNotMove);
+  }
+  const auto snapshot =
       TangentWorkspaceService::GetInstance()->CatalogSnapshot();
   const auto bound =
       std::ranges::find_if(snapshot.spaces, [&](const auto& space) {
-        return space.profile_key.value() == deleted_key;
+        return space.profile_key.value() ==
+               pending.profile_dir.BaseName().value();
       });
   if (bound == snapshot.spaces.end()) {
-    // Every space moved. Re-enter Chromium's deletion; the gateway finds
-    // nothing bound this time and lets it proceed.
-    PendingProfileDeletion finished = std::move(pending->second);
-    pending_profile_deletions_.erase(pending);
+    PendingProfileDeletion finished = std::move(pending);
+    ReleaseProfileDeletion();
     g_browser_process->profile_manager()
         ->GetDeleteProfileHelper()
-        .MaybeScheduleProfileForDeletion(finished.profile_dir,
-                                         std::move(finished.callback),
-                                         finished.deletion_source);
+        .MaybeScheduleProfileForDeletion(
+            finished.profile_dir, std::move(finished.callback),
+            finished.deletion_source, std::move(finished.authorize));
     return;
   }
-  const std::string space_id = bound->id.value();
   TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
-      space_id, pending->second.target_key,
+      bound->id.value(), pending.target_key,
       base::BindOnce(&SpaceRegistry::OnSpaceMovedForDeletion,
-                     weak_factory_.GetWeakPtr(), std::move(deleted_key),
-                     space_id));
+                     weak_factory_.GetWeakPtr()));
 }
 
 void SpaceRegistry::OnSpaceMovedForDeletion(
-    std::string deleted_key,
-    std::string space_id,
     workspace::RebindSpaceProfileResult result) {
-  auto pending = pending_profile_deletions_.find(deleted_key);
-  if (pending == pending_profile_deletions_.end()) {
-    return;
-  }
   if (result.status != workspace::Status::kOk ||
       !result.profile_binding_committed) {
-    // The rebind transaction left this space, its tabs and its folder on the
-    // old profile. Deleting the profile now would destroy them, so the
-    // deletion is cancelled; the user can delete again.
-    LOG(ERROR) << "Tangent spaces: deletion of profile '" << deleted_key
-               << "' cancelled: space " << space_id
-               << " could not move (status " << static_cast<int>(result.status)
-               << ")";
-    pending_profile_deletions_.erase(pending);
-    TangentBrowserView::ReportProfileDeletionRefused(
-        deleted_key, ProfileDeletionRefusal::kSpaceCouldNotMove);
-    return;
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kSpaceCouldNotMove);
   }
-  MoveNextSpaceForDeletion(std::move(deleted_key));
+  MoveNextSpaceForDeletion();
 }
 
 void SpaceRegistry::OnProfileManagerDestroying() {
