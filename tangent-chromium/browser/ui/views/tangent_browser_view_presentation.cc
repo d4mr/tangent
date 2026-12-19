@@ -160,7 +160,7 @@ void TangentBrowserView::EnsureIslandLayerOrder() {
 
 content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
   const DisplayContext context = CommittedDisplayContext(
-      BrowserForInterface(browser()), viewport_id_, ActiveSpaceIdString());
+      BrowserForInterface(browser()), viewport_id(), ActiveSpaceIdString());
   if (!context.viewport_id.empty()) {
     return context.contents;
   }
@@ -173,7 +173,7 @@ TangentBrowserView::AttachedPeekPage() const {
   // never a page found by focus or by scanning hosts.
   const workspace::PeekRecord* record =
       TangentWorkspaceService::GetInstance()->state().LivePeekPlacedIn(
-          workspace::ViewportId(viewport_id_));
+          workspace::ViewportId(viewport_id()));
   if (!record) {
     return std::nullopt;
   }
@@ -294,7 +294,7 @@ ExclusiveAccessManager* FullscreenAccessForPage(
 
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
   const DisplayContext context = CommittedDisplayContext(
-      BrowserForInterface(browser()), viewport_id_, ActiveSpaceIdString());
+      BrowserForInterface(browser()), viewport_id(), ActiveSpaceIdString());
   // Tab/page commands act on the Browser whose TabStripModel physically holds
   // the displayed contents: the committed space host normally, the profile's
   // FAVORITES host for a displayed favorite — the space host's active tab is
@@ -306,7 +306,7 @@ Browser* TangentBrowserView::EffectiveCommandBrowser() {
   if (context.owner_browser && !context.owner_browser->IsDeleteScheduled() &&
       !context.owner_browser->capabilities()->IsAttemptingToCloseBrowser() &&
       !TangentWorkspaceService::GetInstance()->DisplayedTabIsFavorite(
-          viewport_id_)) {
+          viewport_id())) {
     // Landing/empty committed space: the space host still fields the
     // command. A favorite display never falls back to the space host.
     return context.owner_browser;
@@ -320,7 +320,7 @@ Browser* TangentBrowserView::EffectiveCommandBrowser() {
 }
 
 void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
-  if (!gpui_handle_ || !transplant_controller_ || viewport_id_.empty()) {
+  if (!gpui_handle_ || !transplant_controller_ || viewport_id().empty()) {
     return;
   }
   const uint64_t projection_generation_before =
@@ -329,7 +329,7 @@ void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
   // pending selection reports kSkippedPendingSelection and its own commit
   // performs the correct attachment.
   TangentWorkspaceService::GetInstance()->RefreshPresentation(
-      viewport_id_, base::BindOnce(&TangentBrowserView::OnPresentationRefreshed,
+      viewport_id(), base::BindOnce(&TangentBrowserView::OnPresentationRefreshed,
                                    weak_factory_.GetWeakPtr(),
                                    projection_generation_before));
 }
@@ -340,7 +340,7 @@ void TangentBrowserView::OnPresentationRefreshed(
   if (browser()->IsDeleteScheduled() ||
       browser()->capabilities()->IsAttemptingToCloseBrowser() ||
       !TangentWorkspaceService::GetInstance()->state().FindViewport(
-          workspace::ViewportId(viewport_id_))) {
+          workspace::ViewportId(viewport_id()))) {
     return;
   }
   if (outcome == workspace::RefreshOutcome::kSkippedPendingSelection) {
@@ -348,7 +348,7 @@ void TangentBrowserView::OnPresentationRefreshed(
   }
   if (outcome == workspace::RefreshOutcome::kPresentationFailed) {
     LOG(ERROR) << "Tangent: presentation refresh failed for viewport "
-               << viewport_id_;
+               << viewport_id();
   }
   // A refresh that changed the displayed presentation already published and
   // projected this viewport synchronously in ProjectionSink::Publish; skip
@@ -418,13 +418,13 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
               TangentWorkspaceService* service =
                   TangentWorkspaceService::GetInstance();
               bool affects_candidate = service->CommittedSpaceBrowser(
-                                           candidate->viewport_id_) == home;
+                                           candidate->viewport_id()) == home;
               if (!affects_candidate &&
                   GetInternalBrowserRole(home->GetSessionID().id()) ==
                       InternalBrowserRole::kFavoritesHost &&
-                  service->DisplayedTabIsFavorite(candidate->viewport_id_)) {
+                  service->DisplayedTabIsFavorite(candidate->viewport_id())) {
                 content::WebContents* displayed =
-                    service->DisplayedContents(candidate->viewport_id_);
+                    service->DisplayedContents(candidate->viewport_id());
                 affects_candidate =
                     displayed && home->tab_strip_model()->GetIndexOfWebContents(
                                      displayed) != TabStripModel::kNoTab;
@@ -797,14 +797,14 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
 }
 
 void TangentBrowserView::SyncRemoteActiveOverlay() {
-  if (!gpui_handle_ || viewport_id_.empty()) {
+  if (!gpui_handle_ || viewport_id().empty()) {
     return;
   }
   TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
   const workspace::ViewportRecord *viewport =
-      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+      service->state().FindViewport(workspace::ViewportId(viewport_id()));
   const workspace::DisplayedTab *remote =
-      service->state().RemoteActiveTab(workspace::ViewportId(viewport_id_));
+      service->state().RemoteActiveTab(workspace::ViewportId(viewport_id()));
   if (!remote) {
     ClearGhostMode();
     return;
@@ -818,8 +818,8 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   }
 
   Browser *owner = remote->is_favorite
-                       ? service->FavoritesHostBrowser(viewport_id_)
-                       : service->CommittedSpaceBrowser(viewport_id_);
+                       ? service->FavoritesHostBrowser(viewport_id())
+                       : service->CommittedSpaceBrowser(viewport_id());
   content::WebContents *contents =
       owner ? TangentTabId::FindInModel(
                   owner->tab_strip_model(),
@@ -869,12 +869,12 @@ void TangentBrowserView::RequestRemoteActiveSnapshot(
     uint64_t serial,
     int attempt) {
   if (!ghost_active_ || !gpui_handle_ || serial != remote_snapshot_serial_ ||
-      viewport_id_.empty()) {
+      viewport_id().empty()) {
     return;
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* owner = is_favorite ? service->FavoritesHostBrowser(viewport_id_)
-                               : service->CommittedSpaceBrowser(viewport_id_);
+  Browser* owner = is_favorite ? service->FavoritesHostBrowser(viewport_id())
+                               : service->CommittedSpaceBrowser(viewport_id());
   content::WebContents* contents =
       owner ? TangentTabId::FindInModel(owner->tab_strip_model(),
                                         base::Uuid::ParseLowercase(tab_id))
@@ -1027,10 +1027,10 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // unchanged.
   const bool draft_open = space_draft_generation_.has_value();
   const std::string pending_space =
-      viewport_id_.empty()
+      viewport_id().empty()
           ? std::string()
           : TangentWorkspaceService::GetInstance()->PendingTargetSpaceId(
-                viewport_id_);
+                viewport_id());
   const bool cross_space_pending =
       !pending_space.empty() && pending_space != ActiveSpaceIdString();
   bool revealed_pane = false;
@@ -1086,7 +1086,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     // here mean another writer attached them. Loud, never repaired here.
     LOG(DFATAL) << "tangent: native panes attached under a committed "
                    "pane-less surface viewport="
-                << viewport_id_;
+                << viewport_id();
   }
   if (surface == CommittedSurface::kLanding) {
     empty_state_ = true;
@@ -1132,10 +1132,10 @@ void TangentBrowserView::SyncIslandCompositorVisibility() {
   }
   const bool draft_open = space_draft_generation_.has_value();
   const std::string pending_space =
-      viewport_id_.empty()
+      viewport_id().empty()
           ? std::string()
           : TangentWorkspaceService::GetInstance()->PendingTargetSpaceId(
-                viewport_id_);
+                viewport_id());
   const bool cross_space_pending =
       !pending_space.empty() && pending_space != ActiveSpaceIdString();
   const bool transition_hidden =
@@ -1169,7 +1169,7 @@ TangentBrowserView::CommittedSurface
 TangentBrowserView::ProjectCommittedSurface() const {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const workspace::ViewportRecord* viewport =
-      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+      service->state().FindViewport(workspace::ViewportId(viewport_id()));
   if (viewport && viewport->native_presentation_verification ==
                       workspace::NativePresentationVerification::kUnverified) {
     return CommittedSurface::kAttachmentUnverified;
@@ -1186,7 +1186,7 @@ TangentBrowserView::ProjectCommittedSurface() const {
     return CommittedSurface::kAttachmentUnverified;
   }
   if (std::holds_alternative<workspace::DisplayedTab>(*viewport->displayed)) {
-    content::WebContents* expected = service->DisplayedContents(viewport_id_);
+    content::WebContents* expected = service->DisplayedContents(viewport_id());
     return expected && transplant_controller_->pane_count() == 1 &&
                    transplant_controller_->pane_contents(0) == expected &&
                    transplant_controller_->pane_is_attached(0)
@@ -1194,7 +1194,7 @@ TangentBrowserView::ProjectCommittedSurface() const {
                : CommittedSurface::kAttachmentUnverified;
   }
   const std::optional<std::vector<content::WebContents*>> expected =
-      service->DisplayedSplitContents(viewport_id_);
+      service->DisplayedSplitContents(viewport_id());
   if (!expected) {
     return CommittedSurface::kAttachmentUnverified;
   }

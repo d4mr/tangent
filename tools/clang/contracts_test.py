@@ -164,6 +164,35 @@ class CompilerTest(unittest.TestCase):
                               "view.PrepareForNativeContextMenu(); PauseContextMenuPointerMac();")
         self.assertEqual(len(failures(late)), 1)
 
+    def test_direct_viewport_writes_even_from_a_friend(self):
+        rows = self.compile("tangent/browser/spaces/adapter.cc", """
+            namespace tangent {
+            class ViewportRegistration {
+              friend struct Adapter;
+              int id_;
+            };
+            class DisplayContextRegistry {
+              friend struct Adapter;
+              int entries_;
+              void ExchangeViewportShells();
+            };
+            struct TangentBrowserView { int viewport_id_; };
+            struct Adapter {
+              void Swap(DisplayContextRegistry& registry, ViewportRegistration& link,
+                        TangentBrowserView& view) {
+                registry.entries_ = 1;
+                link.id_ = 2;
+                view.viewport_id_ = 3;
+                registry.ExchangeViewportShells();
+              }
+            };
+            }
+        """)
+        failures = set(contracts.collect(rows, {})[-1])
+        self.assertEqual(len(failures), 4, failures)
+        self.assertEqual(sum("viewport identity" in f for f in failures), 3)
+        self.assertTrue(any("exchange registrations" in f for f in failures))
+
     def test_profile_deletion_window_gateway(self):
         rows = self.compile("tangent/browser/profile.cc", """
             namespace tangent {

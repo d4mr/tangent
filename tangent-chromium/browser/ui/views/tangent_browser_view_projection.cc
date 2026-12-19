@@ -36,7 +36,7 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
   // Use the product's per-viewport presentation authority directly. A
   // displayed favorite is resolved in the favorites host; no Today-row or
   // space-host active-tab fallback is involved.
-  content::WebContents* displayed = viewport_id_.empty()
+  content::WebContents* displayed = viewport_id().empty()
                                         ? GetActiveWebContents()
                                         : EffectivePageWebContents();
   if (displayed && displayed->IsBeingDestroyed()) {

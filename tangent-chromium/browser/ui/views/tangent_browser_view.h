@@ -31,6 +31,7 @@
 #include "tangent/browser/ui/views/tangent_frame_clock_policy.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/surfaces/tangent_extension_popup.h"
+#include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -179,7 +180,7 @@ class TangentBrowserView : public BrowserView,
 
   // Stable process-lifetime identity of this physical viewport (empty for
   // internal space-host Browsers).
-  const std::string& viewport_id() const { return viewport_id_; }
+  const std::string& viewport_id() const { return registration_.id(); }
 
   // Browser tests normally take AddedToWidget's caller-owned-Browser
   // early-out. The production-path integration harness calls this once to
@@ -1087,9 +1088,8 @@ class TangentBrowserView : public BrowserView,
   // identity; see is_headless_home_browser().
   bool headless_home_browser_ = false;
 
-  // Stable process-lifetime identity of this physical user viewport. Empty
-  // for internal presenter/parking Browsers, which are never viewports.
-  std::string viewport_id_;
+  // Registry-managed binding to a logical viewport. Empty on internal hosts.
+  ViewportRegistration registration_;
 
   // While the sidebar resize handle is being dragged (GPUI emits
   // sidebar_resize_started/_ended), mouse events are forwarded to GPUI even

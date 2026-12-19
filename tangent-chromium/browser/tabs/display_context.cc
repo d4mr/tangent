@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <variant>
 
 #include "base/check.h"
@@ -88,25 +89,55 @@ DisplayContextRegistry* DisplayContextRegistry::GetInstance() {
   return registry.get();
 }
 
-std::string DisplayContextRegistry::RegisterViewport(
-    Browser* viewport_browser) {
+void DisplayContextRegistry::RegisterViewport(
+    base::PassKey<TangentBrowserView>,
+    Browser* viewport_browser,
+    ViewportRegistration& registration) {
   CHECK(viewport_browser);
   PruneStaleEntries();
-  auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return entry.viewport.get() == viewport_browser;
-  });
-  if (it != entries_.end()) {
-    return it->viewport_id;
+  if (!registration.id().empty() || IsViewport(viewport_browser)) {
+    return;
   }
-
-  Entry entry;
-  entry.viewport_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  entry.viewport = viewport_browser->GetWeakPtr();
-  entries_.push_back(std::move(entry));
-  return entries_.back().viewport_id;
+  registration.id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  entries_.push_back({registration.weak_factory_.GetWeakPtr(),
+                      viewport_browser->GetWeakPtr()});
 }
 
-void DisplayContextRegistry::UnregisterViewport(Browser* viewport_browser) {
+bool DisplayContextRegistry::ExchangeViewportShells(
+    base::PassKey<ProfileDeletionWindows>,
+    const std::vector<
+        std::pair<BrowserWindowInterface*, BrowserWindowInterface*>>& shells) {
+  std::set<BrowserWindowInterface*> seen;
+  std::vector<std::pair<Entry*, Entry*>> changes;
+  auto find = [&](BrowserWindowInterface* browser) -> Entry* {
+    if (!browser || !seen.insert(browser).second) {
+      return nullptr;
+    }
+    auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
+      return entry.viewport.get() == browser && entry.registration;
+    });
+    return it == entries_.end() ? nullptr : &*it;
+  };
+  for (const auto& [old, next] : shells) {
+    Entry* left = find(old);
+    Entry* right = find(next);
+    if (!left || !right) {
+      return false;
+    }
+    changes.emplace_back(left, right);
+  }
+  // No callouts after preflight. Keep the stable registration order of
+  // logical viewports, including the tie-break for never-focused windows.
+  for (auto [left, right] : changes) {
+    std::swap(left->registration->id_, right->registration->id_);
+    std::swap(*left, *right);
+  }
+  return true;
+}
+
+void DisplayContextRegistry::UnregisterViewport(
+    base::PassKey<TangentBrowserView>,
+    Browser* viewport_browser) {
   std::erase_if(entries_, [&](const Entry& entry) {
     return entry.viewport.get() == viewport_browser;
   });
@@ -114,7 +145,7 @@ void DisplayContextRegistry::UnregisterViewport(Browser* viewport_browser) {
 
 DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   DisplayContext result;
-  result.viewport_id = entry.viewport_id;
+  result.viewport_id = entry.registration->id();
   BrowserWindowInterface* viewport = entry.viewport.get();
   result.viewport_browser =
       viewport ? tangent::BrowserForInterface(viewport) : nullptr;
@@ -217,7 +248,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
 void DisplayContextRegistry::PruneStaleEntries() {
   std::erase_if(entries_, [](const Entry& entry) {
     BrowserWindowInterface* viewport = entry.viewport.get();
-    return !viewport || viewport->IsDeleteScheduled();
+    return !entry.registration || !viewport || viewport->IsDeleteScheduled();
   });
 }
 
@@ -225,7 +256,7 @@ Browser* DisplayContextRegistry::ViewportBrowserById(
     const std::string& viewport_id) {
   PruneStaleEntries();
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return entry.viewport_id == viewport_id;
+    return entry.registration->id() == viewport_id;
   });
   if (it == entries_.end()) {
     return nullptr;

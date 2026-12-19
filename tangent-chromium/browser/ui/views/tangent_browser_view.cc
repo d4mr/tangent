@@ -100,17 +100,17 @@ TangentBrowserView::~TangentBrowserView() {
   // The presenter detaches both panes as it goes, before the transplant and
   // child tree are retired.
   devtools_dock_presenter_.reset();
-  if (!viewport_id_.empty()) {
+  if (!viewport_id().empty()) {
     // Retire this viewport's logical extension window deterministically: the
     // removal events derive from the last emitted projection, so this does
     // not depend on mid-teardown derivability.
-    TangentExtensionApi::UnmountViewport(viewport_id_);
+    TangentExtensionApi::UnmountViewport(viewport_id());
     // The workspace gateway goes first while the ordinary panes and Peek
     // presenters still exist. It captures and verifies every overlay park
     // receipt before the view can destroy the native parents.
-    TangentWorkspaceService::GetInstance()->UnregisterViewport(viewport_id_);
+    TangentWorkspaceService::GetInstance()->UnregisterViewport(viewport_id());
     DisplayContextRegistry::GetInstance()->UnregisterViewport(
-        BrowserForInterface(browser()));
+        base::PassKey<TangentBrowserView>(), BrowserForInterface(browser()));
   }
   TangentWorkspaceService::GetInstance()->ForgetRestoredViewportSpace(
       browser()->GetSessionID());
@@ -207,7 +207,7 @@ void TangentBrowserView::AddedToWidget() {
 void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
   CHECK_IS_TEST();
   CHECK(!headless_home_browser_);
-  CHECK(viewport_id_.empty());
+  CHECK(viewport_id().empty());
   CHECK(GetWidget());
   InitializeWorkspaceViewport(/*allow_missing_gpui_for_testing=*/true);
 }
@@ -308,10 +308,10 @@ void TangentBrowserView::InitializeWorkspaceViewport(
     }
   }
 
-  viewport_id_ =
-      DisplayContextRegistry::GetInstance()->RegisterViewport(
-          BrowserForInterface(browser()));
-  TangentWorkspaceService::GetInstance()->RegisterViewport(viewport_id_);
+  DisplayContextRegistry::GetInstance()->RegisterViewport(
+      base::PassKey<TangentBrowserView>(), BrowserForInterface(browser()),
+      registration_);
+  TangentWorkspaceService::GetInstance()->RegisterViewport(viewport_id());
 
   // Hidden Chrome UI views must not capture keyboard focus; GPUI (via
   // forwarded events) and the web contents own input.
@@ -397,7 +397,7 @@ void TangentBrowserView::InitializeWorkspaceViewport(
 
 void TangentBrowserView::FinishStartupInitialization() {
   if (startup_initialization_finished_ || headless_home_browser_ ||
-      !gpui_handle_ || viewport_id_.empty() || !transplant_controller_) {
+      !gpui_handle_ || viewport_id().empty() || !transplant_controller_) {
     return;
   }
   // A window whose close has begun makes no startup decisions: its reduction
@@ -411,7 +411,7 @@ void TangentBrowserView::FinishStartupInitialization() {
   if (browser()->GetProfile()->IsOffTheRecord()) {
     startup_initialization_finished_ = true;
     TangentWorkspaceService::GetInstance()->OpenEphemeralViewport(
-        viewport_id_, BrowserForInterface(browser()),
+        viewport_id(), BrowserForInterface(browser()),
         base::BindOnce(
             [](base::WeakPtr<TangentBrowserView> view,
                workspace::Status status) {
@@ -454,7 +454,7 @@ void TangentBrowserView::FinishStartupInitialization() {
       creation_source == CreationSource::kSessionRestore ||
       creation_source == CreationSource::kStartupCreator ||
       creation_source == CreationSource::kLastAndUrlsStartupPref;
-  VLOG(1) << "Tangent: FinishStartupInitialization viewport=" << viewport_id_
+  VLOG(1) << "Tangent: FinishStartupInitialization viewport=" << viewport_id()
           << " creation_source=" << static_cast<int>(creation_source)
           << " startup_created=" << startup_created_window;
 
@@ -476,9 +476,9 @@ void TangentBrowserView::FinishStartupInitialization() {
   }
   if (preferred && preferred != this) {
     LOG(WARNING) << "Tangent: startup reduction culls viewport="
-                 << viewport_id_ << " creation_source="
+                 << viewport_id() << " creation_source="
                  << static_cast<int>(creation_source)
-                 << " (preferred viewport=" << preferred->viewport_id_
+                 << " (preferred viewport=" << preferred->viewport_id()
                  << " restored_with_space=" << any_restored_with_space
                  << " survives)";
     // Never expose a shell that cannot win the one-visible-viewport startup
@@ -929,7 +929,7 @@ void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
     if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
       if (!(peek->contents && peek->contents->IsFullscreen())) {
         TangentWorkspaceService::GetInstance()->DismissPeek(
-            PeekCommandTargetIn(viewport_id_, peek->target));
+            PeekCommandTargetIn(viewport_id(), peek->target));
         event->SetHandled();
         return;
       }
@@ -963,7 +963,7 @@ bool TangentBrowserView::HandleKeyboardEvent(
       if (const std::optional<AttachedPeek> peek = viewport->AttachedPeekPage()) {
         if (!(peek->contents && peek->contents->IsFullscreen())) {
           TangentWorkspaceService::GetInstance()->DismissPeek(
-              PeekCommandTargetIn(viewport->viewport_id_, peek->target));
+              PeekCommandTargetIn(viewport->viewport_id(), peek->target));
           return true;
         }
       }
@@ -992,12 +992,12 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
   BrowserView::OnWidgetActivationChanged(widget, active);
   if (widget == GetWidget() && saved_data_controller_)
     saved_data_controller_->ActivationChanged(active);
-  if (!viewport_id_.empty() && !headless_home_browser_) {
+  if (!viewport_id().empty() && !headless_home_browser_) {
     if (active) {
-      TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);
+      TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id());
     } else {
       TangentWorkspaceService::GetInstance()->ClearFocusedViewport(
-          viewport_id_);
+          viewport_id());
     }
   }
   if (gpui_handle_) {
@@ -1007,7 +1007,7 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
       tabs_projection_->SyncPeeks();
     }
   }
-  if (active && widget == GetWidget() && !viewport_id_.empty() &&
+  if (active && widget == GetWidget() && !viewport_id().empty() &&
       !headless_home_browser_ && !gpui_wants_keys_) {
     // Views restores its controls before notifying activation observers.
     // Preserve an explicit keyboard target (F6, DevTools, an infobar).
@@ -1258,7 +1258,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // recent closed entry (a tab, split or group) through the restore
       // gateway, and never fall through to the global pick — an empty
       // scoped list means the command does nothing here.
-      RestoreMostRecentClosedEntryForSpace(viewport_id_);
+      RestoreMostRecentClosedEntryForSpace(viewport_id());
       return true;
     }
     case IDC_OPEN_FILE:
@@ -1267,7 +1267,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // keeps the shortcut when no Peek is up.
       if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
         TangentWorkspaceService::GetInstance()->PromotePeek(
-            PeekCommandTargetIn(viewport_id_, peek->target));
+            PeekCommandTargetIn(viewport_id(), peek->target));
         return true;
       }
       return false;
@@ -1282,7 +1282,7 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // the visible Browser window. Never let the stock route run.
       if (const std::optional<AttachedPeek> peek = AttachedPeekPage()) {
         TangentWorkspaceService::GetInstance()->DismissPeek(
-            PeekCommandTargetIn(viewport_id_, peek->target));
+            PeekCommandTargetIn(viewport_id(), peek->target));
         return true;
       }
       if (saved_tabs_->MaybeUnloadOnClose()) {

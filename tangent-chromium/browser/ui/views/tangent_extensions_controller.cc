@@ -337,7 +337,7 @@ void TangentExtensionsController::SyncSidePanelVisibility() {
   // Match the committed page that received the action, independent of Peek
   // and the hidden host browser's selection.
   const DisplayContext display = CommittedDisplayContext(
-      BrowserForInterface(view_->browser()), view_->viewport_id_,
+      BrowserForInterface(view_->browser()), view_->viewport_id(),
       view_->ActiveSpaceIdString());
   const bool hide = display.contents != side_panel_ext_view_->web_contents();
   if (side_panel_hidden_ == hide) {
@@ -642,7 +642,7 @@ void TangentExtensionsController::RunAction(const base::DictValue& event) {
   // home Browser, never this window — a popup document rendered in the
   // wrong profile would see the wrong cookies/storage).
   const DisplayContext display = CommittedDisplayContext(
-      BrowserForInterface(view_->browser()), view_->viewport_id_,
+      BrowserForInterface(view_->browser()), view_->viewport_id(),
       view_->ActiveSpaceIdString());
   Browser* action_browser = display.contents_host;
   content::WebContents* web_contents = display.contents;

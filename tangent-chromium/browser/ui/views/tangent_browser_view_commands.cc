@@ -284,7 +284,7 @@ void TangentBrowserView::OnEventMediaSeek(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
-  if (!target || viewport_id_.empty()) {
+  if (!target || viewport_id().empty()) {
     return;
   }
 
@@ -325,7 +325,7 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
     return;
   }
   service->SelectSpace(
-      viewport_id_, target_space,
+      viewport_id(), target_space,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view,
              workspace::TabTarget target,
@@ -339,7 +339,7 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
 
 void TangentBrowserView::HandleTabSelected(workspace::TabTarget target) {
   const base::Uuid tab_uuid = ParseTabUuid(target.tab_id.value());
-  if (!tab_uuid.is_valid() || viewport_id_.empty() ||
+  if (!tab_uuid.is_valid() || viewport_id().empty() ||
       browser()->IsDeleteScheduled() ||
       browser()->capabilities()->IsAttemptingToCloseBrowser()) {
     return;
@@ -351,7 +351,7 @@ void TangentBrowserView::HandleTabSelected(workspace::TabTarget target) {
   // model (host activation follows focus). Never a direct host ActivateTabAt or
   // native re-parent here.
   TangentWorkspaceService::GetInstance()->SelectTab(
-      viewport_id_, std::move(target),
+      viewport_id(), std::move(target),
       base::BindOnce(&TangentBrowserView::OnTabSelectionFinished,
                      weak_factory_.GetWeakPtr(), tab_uuid.AsLowercaseString()));
 }
@@ -458,7 +458,7 @@ void TangentBrowserView::HandleSearchClipboardImage(const std::string& target) {
   }
 
   const auto destination = NavigationTarget::Resolve(
-      BrowserForInterface(browser()), viewport_id_, *space, target);
+      BrowserForInterface(browser()), viewport_id(), *space, target);
   Browser* owner = destination.owner();
   auto* current = destination.current();
   if (!owner) {
@@ -553,7 +553,7 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
 
   const auto destination = NavigationTarget::Resolve(
-      BrowserForInterface(browser()), viewport_id_, *space, target);
+      BrowserForInterface(browser()), viewport_id(), *space, target);
   Browser* owner = destination.owner();
   auto* current = destination.current();
 
@@ -785,7 +785,7 @@ void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
   const std::vector<workspace::TabTarget> panes =
       saved_tabs_->LoadedSavedSplitPanes(command);
   if (!panes.empty()) {
-    TangentWorkspaceService::GetInstance()->CloseSplitTabs(viewport_id_, panes);
+    TangentWorkspaceService::GetInstance()->CloseSplitTabs(viewport_id(), panes);
     return;
   }
   // A target that no longer resolves is a stale command: nothing to close.
@@ -813,7 +813,7 @@ void TangentBrowserView::HandleTabFavoriteSet(
   const std::string space_string =
       target.is_favorite
           ? TangentWorkspaceService::GetInstance()->CommittedSpaceId(
-                viewport_id_)
+                viewport_id())
           : (target.space_id ? target.space_id->value() : std::string());
   const base::Uuid space_id = base::Uuid::ParseLowercase(space_string);
   if (!bridge || !bridge->ready() || !space_id.is_valid()) {
@@ -919,7 +919,7 @@ void TangentBrowserView::HandleSplitCreate(
     std::optional<workspace::SplitSide> side,
     bool place_at_target) {
   TangentWorkspaceService::GetInstance()->CreateSplit(
-      viewport_id_, std::move(target), {}, side, place_at_target);
+      viewport_id(), std::move(target), {}, side, place_at_target);
 }
 
 void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
@@ -930,7 +930,7 @@ void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
   // value is dropped.
   workspace::TabTarget pane = target;
   TangentWorkspaceService::GetInstance()->SetSplitRatio(
-      viewport_id_, std::move(target), ratio,
+      viewport_id(), std::move(target), ratio,
       base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
                      weak_factory_.GetWeakPtr(), std::move(pane)));
 }
@@ -938,7 +938,7 @@ void TangentBrowserView::HandleSplitRatioCommitted(workspace::TabTarget target,
 void TangentBrowserView::HandleSplitSwap(workspace::TabTarget target) {
   workspace::TabTarget pane = target;
   TangentWorkspaceService::GetInstance()->SwapSplit(
-      viewport_id_, std::move(target),
+      viewport_id(), std::move(target),
       base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
                      weak_factory_.GetWeakPtr(), std::move(pane)));
 }
@@ -947,7 +947,7 @@ void TangentBrowserView::HandleSplitSetLayout(workspace::TabTarget target,
                                               workspace::SplitLayout layout) {
   workspace::TabTarget pane = target;
   TangentWorkspaceService::GetInstance()->SetSplitLayout(
-      viewport_id_, std::move(target), layout,
+      viewport_id(), std::move(target), layout,
       base::BindOnce(&TangentBrowserView::OnSplitShapeAnswered,
                      weak_factory_.GetWeakPtr(), std::move(pane)));
 }
@@ -977,7 +977,7 @@ void TangentBrowserView::HandleSplitReplacePane(
     return;
   }
   TangentWorkspaceService::GetInstance()->ReplaceSplitPane(
-      viewport_id_, std::move(target), std::move(replacement),
+      viewport_id(), std::move(target), std::move(replacement),
       /*replacement_active=*/true,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view,
@@ -1018,7 +1018,7 @@ bool TangentBrowserView::OpenLinkInSplitFrom(content::WebContents* source,
   }
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
     TangentBrowserView* view = window ? ForBrowser(window) : nullptr;
-    if (view && view->has_gpui_bridge() && view->viewport_id_ == viewport) {
+    if (view && view->has_gpui_bridge() && view->viewport_id() == viewport) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&TangentBrowserView::HandleOpenLinkInSplit,
                                     view->weak_factory_.GetWeakPtr(),
@@ -1038,7 +1038,7 @@ void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
   auto* tab = origin.Get();
   if (!live || !tab || tab->GetContents() != live.contents ||
       service->DisplayingViewportId(source.profile_key.value(),
-                                    source.tab_id.value()) != viewport_id_ ||
+                                    source.tab_id.value()) != viewport_id() ||
       SplitLinkPeer(*tab) != peer) {
     return;
   }
@@ -1050,7 +1050,7 @@ void TangentBrowserView::HandleOpenLinkInSplit(workspace::TabTarget source,
     }
     return;
   }
-  service->OpenUrlInSplit(viewport_id_, std::move(source), url,
+  service->OpenUrlInSplit(viewport_id(), std::move(source), url,
                           workspace::SplitSide::kRight);
 }
 
@@ -1063,7 +1063,7 @@ void TangentBrowserView::HandleSplitOpenUrl(workspace::TabTarget anchor,
     return;
   }
   TangentWorkspaceService::GetInstance()->OpenUrlInSplit(
-      viewport_id_, std::move(anchor), url, side);
+      viewport_id(), std::move(anchor), url, side);
 }
 
 void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
@@ -1075,7 +1075,7 @@ void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
     saved_tabs_->SeparateSplit(*folder, std::move(target));
     return;
   }
-  TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id_,
+  TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id(),
                                                      std::move(target));
 }
 
@@ -1177,7 +1177,7 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
   }
 
   const auto& rebind = std::get<RebindProfileCreationContext>(context);
-  if (view->viewport_id_ != rebind.viewport_id ||
+  if (view->viewport_id() != rebind.viewport_id ||
       view->profile_sheet_rebind_space_id_ != rebind.space_id) {
     view->active_profile_creation_generation_.reset();
     return;
@@ -1189,7 +1189,7 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
              std::string space_id, std::string viewport_id,
              std::string profile_key, std::string /*profile_name*/,
              workspace::RebindSpaceProfileResult result) {
-            if (!view || view->viewport_id_ != viewport_id ||
+            if (!view || view->viewport_id() != viewport_id ||
                 view->active_profile_creation_generation_ !=
                     std::optional<uint64_t>(generation) ||
                 view->profile_sheet_rebind_space_id_ != space_id) {
@@ -1229,10 +1229,10 @@ std::string TangentBrowserView::ActiveSpaceIdString() {
   // Pure read of the workspace service's committed presentation. Empty until
   // the first selection commits (callers fail closed); the persisted catalog
   // default is consulted exactly once, in StartupDefaultSpaceId.
-  if (viewport_id_.empty()) {
+  if (viewport_id().empty()) {
     return std::string();
   }
-  return TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id_);
+  return TangentWorkspaceService::GetInstance()->CommittedSpaceId(viewport_id());
 }
 
 Profile* TangentBrowserView::DisplayedProfile() {
@@ -1271,12 +1271,12 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
   const std::optional<workspace::SpaceRecord> space =
       service->FindSpace(space_id);
   const SpaceSelectionRequestPreflight preflight{
-      .viewport_valid = !viewport_id_.empty() && !headless_home_browser_ &&
+      .viewport_valid = !viewport_id().empty() && !headless_home_browser_ &&
                         transplant_controller_,
       .target_exists = space.has_value(),
       .identical_target_pending =
-          !viewport_id_.empty() &&
-          service->PendingTargetSpaceId(viewport_id_) == space_id,
+          !viewport_id().empty() &&
+          service->PendingTargetSpaceId(viewport_id()) == space_id,
   };
   // The FTUX closes its editable command before this event arrives and keeps an
   // inert exit snapshot while it waits. Every preflight rejection must
@@ -1301,9 +1301,9 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
   auto callback = base::BindOnce(&TangentBrowserView::OnSpaceSelectionFinished,
                                  weak_factory_.GetWeakPtr(), space_id);
   if (startup_default) {
-    service->SelectStartupSpace(viewport_id_, space_id, std::move(callback));
+    service->SelectStartupSpace(viewport_id(), space_id, std::move(callback));
   } else {
-    service->SelectSpace(viewport_id_, space_id, std::move(callback));
+    service->SelectSpace(viewport_id(), space_id, std::move(callback));
   }
 }
 
@@ -1411,9 +1411,9 @@ void TangentBrowserView::SyncSpaceWindowStateToGpui() {
   // profile loads, the viewport renders the target space's identity only;
   // docs/tab-model.md, "Profile binding and lifetime"), else its committed
   // space. Never the process-global persisted startup default.
-  const std::string pending = viewport_id_.empty()
+  const std::string pending = viewport_id().empty()
                                   ? std::string()
-                                  : service->PendingTargetSpaceId(viewport_id_);
+                                  : service->PendingTargetSpaceId(viewport_id());
   std::optional<workspace::SpaceRecord> displayed_space =
       service->FindSpace(pending.empty() ? ActiveSpaceIdString() : pending);
   if (displayed_space) {

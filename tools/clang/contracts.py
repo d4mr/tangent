@@ -141,6 +141,21 @@ def collect(rows, changed, *, require_menu=False):
                 if not required <= fallback_inputs:
                     failures.append(f"{location}: synchronous restore fallback needs the startup window source")
         if owned or added:
+            # Registration and shell replacement share the same private ID.
+            # This still rejects a new friend that reaches past the passkeys.
+            if kind == "field" and (
+                    (name == "tangent::DisplayContextRegistry::entries_" and
+                     path != "tangent/browser/tabs/display_context.cc") or
+                    name == "tangent::TangentBrowserView::viewport_id_" or
+                    (name == "tangent::ViewportRegistration::id_" and caller not in {
+                        "tangent::ViewportRegistration::id",
+                        "tangent::DisplayContextRegistry::RegisterViewport",
+                        "tangent::DisplayContextRegistry::ExchangeViewportShells"})):
+                failures.append(f"{location}: viewport identity belongs to DisplayContextRegistry")
+            if (kind in ("call", "reference") and
+                    name == "tangent::DisplayContextRegistry::ExchangeViewportShells" and
+                    caller != "tangent::ProfileDeletionWindows::Exchange"):
+                failures.append(f"{location}: exchange registrations only through the deletion batch")
             # The Library query and the live transfer stream have different
             # lifetimes. The latter also feeds windows with a closed Library.
             if (kind == "field" and name == DOWNLOADS + "library_open_" and

@@ -522,16 +522,16 @@ bool TangentSavedTabsController::MaybeUnloadOnClose() {
     return false;
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* host = service->CommittedSpaceBrowser(view_->viewport_id_);
+  Browser* host = service->CommittedSpaceBrowser(view_->viewport_id());
   TabStripModel* model = host ? host->tab_strip_model() : nullptr;
   int active_index =
       model ? model->GetIndexOfWebContents(active) : TabStripModel::kNoTab;
   if (active_index == TabStripModel::kNoTab &&
-      service->DisplayedTabIsFavorite(view_->viewport_id_)) {
+      service->DisplayedTabIsFavorite(view_->viewport_id())) {
     // A displayed FAVORITE lives in the profile's favorites host; Cmd+W on it
     // unloads the row like any persistent tab.
     Browser* favorites_host =
-        service->FavoritesHostBrowser(view_->viewport_id_);
+        service->FavoritesHostBrowser(view_->viewport_id());
     model = favorites_host ? favorites_host->tab_strip_model() : nullptr;
     active_index =
         model ? model->GetIndexOfWebContents(active) : TabStripModel::kNoTab;
@@ -632,7 +632,7 @@ void TangentSavedTabsController::PresentSplit(
   presentation.ratio = split.ratio;
   presentation.active_pane = active_pane;
   TangentWorkspaceService::GetInstance()->PresentSavedSplit(
-      view_->viewport_id_, folder.profile_key, std::move(presentation),
+      view_->viewport_id(), folder.profile_key, std::move(presentation),
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, base::OnceClosure shown,
              workspace::TabSelectionOutcome outcome) {
@@ -773,7 +773,7 @@ void TangentSavedTabsController::SeparateSplit(
   PresentSplit(folder, *split, static_cast<int>(active - ids.begin()),
                base::BindOnce(&TangentWorkspaceService::CloseSplit,
                               base::Unretained(TangentWorkspaceService::GetInstance()),
-                              view_->viewport_id_, kept, std::move(dissolve)));
+                              view_->viewport_id(), kept, std::move(dissolve)));
 }
 
 void TangentSavedTabsController::DropSplitPane(
@@ -830,7 +830,7 @@ void TangentSavedTabsController::DropSplitPane(
   const auto second = service->Resolve(tab(1));
   if ((first && LiveSplitOf(first.host, first.contents)) ||
       (second && LiveSplitOf(second.host, second.contents))) {
-    service->EditSplitPair(view_->viewport_id_, tab(0), tab(1), swap,
+    service->EditSplitPair(view_->viewport_id(), tab(0), tab(1), swap,
                            std::move(done));
   } else {
     // An unloaded pair can be rearranged without opening its URLs.

@@ -6,11 +6,13 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/types/pass_key.h"
 
 class Browser;
 class BrowserWindowInterface;
@@ -25,6 +27,25 @@ class TabInterface;
 }
 
 namespace tangent {
+
+class ProfileDeletionWindows;
+class TangentBrowserView;
+
+// One identity per physical endpoint. The view owns the lifetime, the
+// registry alone writes the ID, and all callers read the very same string.
+// Keep it alive through view teardown, including workspace unregistration.
+class ViewportRegistration {
+ public:
+  ViewportRegistration() = default;
+  ViewportRegistration(const ViewportRegistration&) = delete;
+  ViewportRegistration& operator=(const ViewportRegistration&) = delete;
+  const std::string& id() const { return id_; }
+
+ private:
+  friend class DisplayContextRegistry;
+  std::string id_;
+  base::WeakPtrFactory<ViewportRegistration> weak_factory_{this};
+};
 
 // Immutable, task-scoped answer to "what is this physical Tangent window
 // displaying?" Browser ownership is deliberately separate from presentation:
@@ -64,10 +85,19 @@ class DisplayContextRegistry {
  public:
   static DisplayContextRegistry* GetInstance();
 
-  // Registers a user-visible Browser as a viewport and returns its stable
-  // process-lifetime UUID. Re-registering the same Browser is idempotent.
-  std::string RegisterViewport(Browser* viewport_browser);
-  void UnregisterViewport(Browser* viewport_browser);
+  // Only a physical view can register its endpoint or retire it.
+  void RegisterViewport(base::PassKey<TangentBrowserView>,
+                        Browser* viewport_browser,
+                        ViewportRegistration& registration);
+  void UnregisterViewport(base::PassKey<TangentBrowserView>,
+                          Browser* viewport_browser);
+
+  // The sole reassignment of existing IDs. The same permutation undoes
+  // the batch. Only the deletion adapter can supply the passkey.
+  bool ExchangeViewportShells(
+      base::PassKey<ProfileDeletionWindows>,
+      const std::vector<
+          std::pair<BrowserWindowInterface*, BrowserWindowInterface*>>& shells);
 
   // Resolves the live viewport Browser registered under `viewport_id`, or
   // null. Pure lookup; used by the workspace service's production adapters
@@ -104,11 +134,10 @@ class DisplayContextRegistry {
   std::vector<DisplayContext> AllByFocusRecency();
 
  private:
-  friend class ProfileDeletionWindows;
   friend class base::NoDestructor<DisplayContextRegistry>;
 
   struct Entry {
-    std::string viewport_id;
+    base::WeakPtr<ViewportRegistration> registration;
     base::WeakPtr<BrowserWindowInterface> viewport;
   };
 

@@ -228,7 +228,7 @@ void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
 void TangentBrowserView::OnEventSpacesOverviewOpened(const base::DictValue&) {
   auto* service = TangentWorkspaceService::GetInstance();
   const auto* viewport =
-      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+      service->state().FindViewport(workspace::ViewportId(viewport_id()));
   if (!viewport || viewport->sealed_ephemeral) {
     return;
   }
@@ -255,7 +255,7 @@ void TangentBrowserView::OnEventTabMovedToSpace(const base::DictValue& event) {
   auto targets = ParseSidebarTargets(*source, rows);
   if (targets.size() == 1) {
     TangentWorkspaceService::GetInstance()->MoveTabSelection(
-        viewport_id_, *source, *destination, std::move(targets),
+        viewport_id(), *source, *destination, std::move(targets),
         workspace::OverviewPlacement{
             workspace::ProfileKey(*profile),
             anchor->before ? std::make_optional(anchor->before->AsLowercaseString())
@@ -315,7 +315,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
             return entry->GetPath().BaseName().AsUTF8Unsafe() == *profile_key;
           });
   const bool valid = generation && space_draft_generation_ == generation &&
-                     !profile_creation_sheet_open_ && !viewport_id_.empty() &&
+                     !profile_creation_sheet_open_ && !viewport_id().empty() &&
                      name_utf8_valid && icon && profile_visible &&
                      colors_parsed && grain && appearance && translucency;
   if (!valid) {
@@ -331,7 +331,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   TangentWorkspaceService::GetInstance()->CreateSpaceForViewport(
-      viewport_id_, client_generation, space_id, *profile_key, name, *icon,
+      viewport_id(), client_generation, space_id, *profile_key, name, *icon,
       std::move(color_strings), *grain, *appearance, *translucency,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, uint64_t generation,
@@ -371,9 +371,9 @@ void TangentBrowserView::OnEventSpaceCreateCancelled(
     const base::DictValue& event) {
   if (const std::optional<uint64_t> generation =
           FindGeneration(event, "generation");
-      generation && !viewport_id_.empty()) {
+      generation && !viewport_id().empty()) {
     TangentWorkspaceService::GetInstance()->CancelCreateSpaceForViewport(
-        viewport_id_, *generation);
+        viewport_id(), *generation);
   }
 }
 
@@ -465,13 +465,13 @@ void TangentBrowserView::OnEventProfileCreateRequested(
 
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(*rebind_space_id);
-  if (!space || viewport_id_.empty()) {
+  if (!space || viewport_id().empty()) {
     FailProfileCreation(sheet_generation, "That Space is no longer available.");
     return;
   }
   BeginProfileCreation(name, RebindProfileCreationContext{
                                  weak_factory_.GetWeakPtr(), sheet_generation,
-                                 *rebind_space_id, viewport_id_});
+                                 *rebind_space_id, viewport_id()});
 }
 
 void TangentBrowserView::OnEventProfileCreate(const base::DictValue& event) {
@@ -1309,7 +1309,7 @@ void TangentBrowserView::OnEventNavStop(const base::DictValue& event) {
 void TangentBrowserView::OnEventPeekDismissed(
     const base::DictValue& event) {
   if (std::optional<workspace::PeekCommandTarget> target =
-          ParsePeekCommandTarget(event, viewport_id_)) {
+          ParsePeekCommandTarget(event, viewport_id())) {
     TangentWorkspaceService::GetInstance()->DismissPeek(std::move(*target));
   }
 }
@@ -1317,7 +1317,7 @@ void TangentBrowserView::OnEventPeekDismissed(
 void TangentBrowserView::OnEventPeekPromoted(
     const base::DictValue& event) {
   if (std::optional<workspace::PeekCommandTarget> target =
-          ParsePeekCommandTarget(event, viewport_id_)) {
+          ParsePeekCommandTarget(event, viewport_id())) {
     TangentWorkspaceService::GetInstance()->PromotePeek(std::move(*target));
   }
 }
@@ -1325,7 +1325,7 @@ void TangentBrowserView::OnEventPeekPromoted(
 void TangentBrowserView::OnEventPeekOpenedInSplit(
     const base::DictValue& event) {
   std::optional<workspace::PeekCommandTarget> target =
-      ParsePeekCommandTarget(event, viewport_id_);
+      ParsePeekCommandTarget(event, viewport_id());
   if (!target) {
     return;
   }
@@ -1335,7 +1335,7 @@ void TangentBrowserView::OnEventPeekOpenedInSplit(
 content::NavigationController* TangentBrowserView::AttachedPeekController(
     const base::DictValue& event) {
   const std::optional<workspace::PeekCommandTarget> command =
-      ParsePeekCommandTarget(event, viewport_id_);
+      ParsePeekCommandTarget(event, viewport_id());
   const std::optional<AttachedPeek> attached = AttachedPeekPage();
   if (!command || !attached ||
       command->resource_target() != attached->target) {
@@ -1559,7 +1559,7 @@ void TangentBrowserView::OnEventSplitPaneDropped(const base::DictValue& event) {
     before.emplace(anchor->before->AsLowercaseString());
     const auto dest = service->Resolve(
         workspace::TabTarget{pane->profile_key, *before});
-    if (*swap || !dest || dest.host != service->CommittedSpaceBrowser(viewport_id_) ||
+    if (*swap || !dest || dest.host != service->CommittedSpaceBrowser(viewport_id()) ||
         *before == pane->tab_id) {
       return;
     }
@@ -1567,7 +1567,7 @@ void TangentBrowserView::OnEventSplitPaneDropped(const base::DictValue& event) {
   // Reordering during coordinator dispatch is refused. Wait for the
   // presentation transaction to finish, then re-resolve both endpoints.
   service->EditSplitPair(
-      viewport_id_, *pane, peer, *swap,
+      viewport_id(), *pane, peer, *swap,
       base::BindPostTaskToCurrentDefault(base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, workspace::TabTarget pane,
              bool swap, std::optional<workspace::TabId> before,
@@ -1578,7 +1578,7 @@ void TangentBrowserView::OnEventSplitPaneDropped(const base::DictValue& event) {
             if (!swap) {
               auto* service = TangentWorkspaceService::GetInstance();
               const auto tab = service->Resolve(pane);
-              if (!tab || tab.host != service->CommittedSpaceBrowser(view->viewport_id_)) {
+              if (!tab || tab.host != service->CommittedSpaceBrowser(view->viewport_id())) {
                 return;
               }
               TabStripModel* model = tab.host->tab_strip_model();

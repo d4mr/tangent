@@ -40,8 +40,8 @@ void TangentTabsProjection::SyncTabs() {
   // authority and diffs against the last emitted projection, so this is a
   // cheap no-op when nothing changed (it also carries window-focus diffs,
   // since activation changes route through SyncTabs).
-  if (!view_->viewport_id_.empty()) {
-    TangentExtensionApi::Present(view_->viewport_id_);
+  if (!view_->viewport_id().empty()) {
+    TangentExtensionApi::Present(view_->viewport_id());
   }
 
   // Owned surfaces follow the displayed tabs: the same coherent sync that
@@ -186,12 +186,12 @@ void TangentTabsProjection::SyncTabs() {
       active_tab_uuid = tab.id;
       active_tab_profile_key = profile_key;
       have_active = true;
-    } else if (!view_->viewport_id_.empty()) {
+    } else if (!view_->viewport_id().empty()) {
       const std::string claimant =
           TangentWorkspaceService::GetInstance()->DisplayingViewportId(
               owning_profile_key, tab_uuid.AsLowercaseString());
       tab.in_other_window =
-          !claimant.empty() && claimant != view_->viewport_id_;
+          !claimant.empty() && claimant != view_->viewport_id();
     }
     tabs.push_back(std::move(tab));
   };
@@ -608,7 +608,7 @@ void TangentTabsProjection::SyncSavedTabs() {
 }
 
 void TangentTabsProjection::SyncPeeks() {
-  if (!view_->gpui_handle_ || view_->viewport_id_.empty()) {
+  if (!view_->gpui_handle_ || view_->viewport_id().empty()) {
     return;
   }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
@@ -617,7 +617,7 @@ void TangentTabsProjection::SyncPeeks() {
   for (const workspace::PeekRecord& record : service->CatalogSnapshot().peeks) {
     const std::optional<workspace::PeekPlacement> placement =
         service->state().PlacementForPeek(record.anchor);
-    if (!placement || placement->viewport_id.value() != view_->viewport_id_) {
+    if (!placement || placement->viewport_id.value() != view_->viewport_id()) {
       continue;
     }
     Browser* host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
@@ -689,7 +689,7 @@ void TangentTabsProjection::SyncPeeks() {
       // this window's own strip -- the open intent resolved the anchor the same
       // way.
       content::WebContents* anchor_contents =
-          ResolveTabInHost(service->FavoritesHostBrowser(view_->viewport_id_),
+          ResolveTabInHost(service->FavoritesHostBrowser(view_->viewport_id()),
                            record.anchor.anchor_tab_id);
       const std::vector<uint8_t>* png =
           anchor_contents

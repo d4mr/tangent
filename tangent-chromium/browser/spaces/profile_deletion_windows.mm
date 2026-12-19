@@ -214,33 +214,24 @@ class ProfileDeletionWindows {
     return Live(pair.next.get()) && NSEqualRects(window.frame, pair.frame);
   }
 
-  // Preflight the whole permutation. The actual exchange and its exact
-  // undo have no callouts. No Browser survives with two registrations.
   bool Exchange() {
-    auto& entries = DisplayContextRegistry::GetInstance()->entries_;
-    using Entry = DisplayContextRegistry::Entry;
-    std::vector<std::pair<Entry*, Entry*>> changes;
+    std::vector<std::pair<BrowserWindowInterface*, BrowserWindowInterface*>>
+        shells;
     for (const auto& pair : pairs_) {
       if (!pair.old || !pair.next) {
+        // A user close cannot invalidate another window's undo.
+        if (exchanged_ && !pair.old) {
+          continue;
+        }
         return false;
       }
-      auto find = [&](TangentBrowserView* view) {
-        return std::ranges::find_if(entries, [&](const Entry& entry) {
-          return entry.viewport.get() == view->browser() &&
-                 entry.viewport_id == view->viewport_id();
-        });
-      };
-      auto old = find(pair.old.get());
-      auto next = find(pair.next.get());
-      if (old == entries.end() || next == entries.end()) {
-        return false;
-      }
-      changes.emplace_back(&*old, &*next);
+      shells.emplace_back(pair.old->browser(), pair.next->browser());
     }
-    for (size_t i = 0; i < changes.size(); ++i) {
-      std::swap(changes[i].first->viewport, changes[i].second->viewport);
-      std::swap(pairs_[i].old->viewport_id_, pairs_[i].next->viewport_id_);
+    if (!DisplayContextRegistry::GetInstance()->ExchangeViewportShells(
+            base::PassKey<ProfileDeletionWindows>(), shells)) {
+      return false;
     }
+    exchanged_ = !exchanged_;
     return true;
   }
 
@@ -294,6 +285,7 @@ class ProfileDeletionWindows {
   const raw_ptr<TangentWorkspaceService> service_ =
       TangentWorkspaceService::GetInstance();
   std::vector<Pair> pairs_;
+  bool exchanged_ = false;
 };
 
 bool SpaceRegistry::HasWindowsForDeletion(const base::FilePath& path) {
