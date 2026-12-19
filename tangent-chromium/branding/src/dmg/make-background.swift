@@ -175,33 +175,51 @@ func draw(in context: CGContext) {
         context.restoreGState()
     }
 
-    mist(352, 324, 366, 58, 0xFFC994, 0.82)
+    mist(376, 325, 306, 58, 0xFFD2A2, 0.83)
     ridge([(0, 310), (89, 307), (159, 316), (222, 303), (255, 311), (287, 309),
            (335, 320), (403, 301), (421, 305), (457, 295), (527, 309), (640, 303)],
-          0.74, 0x796D94, 0xE0AC9E)
-    mist(333, 322, 253, 44, 0xFFB584, 0.60)
+          0.69, 0x796D94, 0xE0AC9E)
+    mist(342, 322, 253, 44, 0xFFB584, 0.58)
     ridge([(0, 308), (67, 291), (133, 304), (214, 325), (252, 320), (317, 331),
            (375, 324), (448, 309), (490, 314), (594, 292), (640, 297)],
-          0.64, 0x494F84, 0xAC93AD)
-    mist(370, 339, 259, 38, 0xFFBEA1, 0.57)
+          0.59, 0x494F84, 0xAC93AD)
+    mist(370, 339, 259, 38, 0xFFBEA1, 0.47)
     ridge([(0, 301), (112, 329), (175, 319), (231, 329), (308, 348),
            (405, 335), (467, 322), (533, 323), (640, 298)],
-          0.48, 0x34427B, 0x8689B2, trees: 1)
-    mist(285, 354, 260, 23, 0xE7C6CE, 0.40)
-    ridge([(0, 322), (88, 343), (133, 354), (213, 365), (290, 362), (372, 346),
-           (429, 347), (504, 331), (564, 328), (640, 309)],
-          0.44, 0x2A356A, 0x7985B5, trees: 2)
-    mist(400, 367, 274, 20, 0xBBB3D7, 0.52)
-    ridge([(0, 315), (67, 331), (134, 352), (204, 346), (288, 367), (350, 372),
-           (441, 385), (532, 357), (640, 337)],
-          0.37, 0x202C5A, 0x4C5F96, trees: 4)
+          0.44, 0x34427B, 0x8287B0, trees: 1)
+    mist(305, 354, 260, 27, 0xF7C6BE, 0.36)
+
+    // The lake catches the light from the pass. The nearer ridges cover
+    // the ends of the reflection and form the shoreline.
+    let shore: CGFloat = 351
+    context.drawLinearGradient(
+        gradient([(0, rgb(0xA294AD)), (1, rgb(0x3D4B78))]),
+        start: CGPoint(x: 0, y: shore), end: CGPoint(x: 0, y: 393),
+        options: [.drawsAfterEndLocation])
+    mist(341, 355, 98, 37, 0xFFCFAC, 0.64)
+    var light = Sequence(state: 0xAFFE)
+    for _ in 0..<550 {
+        let y = light.next() * 42
+        let x = 334 + (light.next() - 0.5) * 310
+        let strength = 1 - abs(x - 334) / 160
+        context.setFillColor(rgb(light.next() > 0.3 ? 0xFFE8C6 : 0x414768, 0.32 * strength))
+        context.fill(CGRect(x: x, y: shore + y, width: 2 + light.next() * 23, height: 0.45))
+    }
+
+    ridge([(0, 320), (83, 339), (139, 348), (260, 375), (407, 370), (482, 350),
+           (524, 338), (564, 328), (640, 309)],
+          0.32, 0x2A356A, 0x6979A9, trees: 1.5)
+    mist(346, 362, 242, 14, 0xDAC1CE, 0.13)
+    ridge([(0, 312), (67, 331), (137, 342), (211, 357), (307, 382), (409, 385),
+           (487, 376), (512, 352), (640, 337)],
+          0.33, 0x202C5A, 0x465889, trees: 3.5)
     mist(230, 382, 222, 24, 0x9199CA, 0.31)
-    ridge([(0, 349), (94, 368), (141, 369), (280, 383), (347, 379),
-           (446, 366), (488, 364), (560, 346), (640, 333)],
-          0.36, 0x182452, 0x273668, trees: 6)
+    ridge([(0, 349), (94, 368), (141, 369), (280, 388), (347, 381),
+           (446, 363), (488, 361), (560, 346), (640, 333)],
+          0.32, 0x182452, 0x273668, trees: 5)
     ridge([(0, 361), (79, 379), (140, 376), (274, 394), (345, 393),
            (447, 385), (566, 378), (640, 369)],
-          0.40, 0x151E40, 0x0E132A, trees: 15)
+          0.40, 0x151E40, 0x0E132A, trees: 13)
 
     // Fade the grain into the sky and foreground. Use point coordinates
     // so the same marks appear in both resolutions of the TIFF.
