@@ -677,6 +677,7 @@ enum class GpuiDownloadState : uint8_t {
   kComplete = TANGENT_DOWNLOAD_STATE_COMPLETE,
   kCancelled = TANGENT_DOWNLOAD_STATE_CANCELLED,
   kInterrupted = TANGENT_DOWNLOAD_STATE_INTERRUPTED,
+  kHeld = TANGENT_DOWNLOAD_STATE_HELD,
 };
 
 // GpuiDownloadRowInfo::actions bits (TANGENT_DOWNLOAD_ACTION_*): the

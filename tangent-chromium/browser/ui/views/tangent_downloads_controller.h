@@ -32,11 +32,12 @@ class TangentBrowserView;
 // This controller holds no download facts; it projects them into three pushes
 // and executes the user's commands against them:
 //  - the in-flight set (set_active_downloads): every in-progress or paused
-//    download, unfiltered. The Library leads with it.
+//    non-transient download, including held files. The footer, hover
+//    panel and open Library share this projection.
 //  - the Library list (set_downloads): the current query's matches, newest
 //    first, as many pages as the panel asked for, plus the match count.
 //  - the tray: the latest completed items, independent of Library visibility.
-// Steady progress behind a closed Library wakes no frames.
+// Search and paging work stops while the Library is closed.
 // Each row carries the commands the controller accepts for it right now
 // (ActionsFor); HandleDownloadsCommand is the one gateway that executes them
 // and re-checks the same rule against the live item first.
@@ -113,9 +114,8 @@ class TangentDownloadsController
   void ScheduleRecentPush();
   void PushRecent();
 
-  // While the Library is open, any item change re-pushes both projections:
-  // the in-flight set at the next task (coalescing a burst of synchronous
-  // updates), the Library after `library_delay`. Steady progress and the
+  // Coalesce in-flight updates into one task even with the Library closed.
+  // Only the open Library refreshes history after `library_delay`. Progress and the
   // startup history replay debounce; a download leaving the in-flight set
   // passes zero, so its row never waits a debounce to reappear in the list.
   void ScheduleDownloadsPush(base::TimeDelta library_delay);

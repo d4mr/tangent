@@ -713,6 +713,7 @@ const DOWNLOAD_STATE_COMPLETE: u8 = 2;
 const DOWNLOAD_STATE_CANCELLED: u8 = 3;
 /// `TANGENT_DOWNLOAD_STATE_INTERRUPTED`.
 const DOWNLOAD_STATE_INTERRUPTED: u8 = 4;
+const DOWNLOAD_STATE_HELD: u8 = 5;
 /// `TANGENT_DOWNLOAD_ACTION_PAUSE`.
 const DOWNLOAD_ACTION_PAUSE: u8 = 1 << 0;
 /// `TANGENT_DOWNLOAD_ACTION_RESUME`.
@@ -732,6 +733,7 @@ unsafe fn download_row_from_ffi(row: &DownloadRowInfo) -> Option<crate::state::D
         DOWNLOAD_STATE_COMPLETE => DownloadState::Complete,
         DOWNLOAD_STATE_CANCELLED => DownloadState::Cancelled,
         DOWNLOAD_STATE_INTERRUPTED => DownloadState::Interrupted,
+        DOWNLOAD_STATE_HELD => DownloadState::Held,
         _ => return None,
     };
     let known = DOWNLOAD_ACTION_PAUSE
@@ -2192,12 +2194,7 @@ ffi_window_setter! {
         let Some(list) = download_rows_from_ffi("recent downloads", rows, count) else {
             return false;
         };
-        if completed_id != 0 && state.library.is_none() && list.iter().any(|r| r.id == completed_id) {
-            state.download_arrival = Some((completed_id, frame::host_now()));
-        } else if state.download_arrival.is_some_and(|(id, _)| !list.iter().any(|r| r.id == id)) {
-            state.download_arrival = None;
-        }
-        state.recent_downloads = list;
+        state.set_recent_downloads(list, completed_id, frame::host_now());
         true
     }
 }
@@ -2209,11 +2206,7 @@ ffi_window_list_setter! {
     fn tangent_gpui_window_set_active_downloads(rows: *const DownloadRowInfo, count: usize)
         => parse |row| download_row_from_ffi(row),
         assign |state, list| {
-            if state.active_downloads == list {
-                return false;
-            }
-            state.active_downloads = list;
-            true
+            state.set_active_downloads(list, frame::host_now())
         }
 }
 

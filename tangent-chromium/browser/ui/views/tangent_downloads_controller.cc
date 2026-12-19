@@ -149,6 +149,9 @@ uint8_t ActionBit(TangentDownloadsController::Command command) {
 GpuiDownloadState StateOf(download::DownloadItem* item) {
   switch (item->GetState()) {
     case download::DownloadItem::IN_PROGRESS:
+      if (item->IsDangerous() || item->IsInsecure()) {
+        return GpuiDownloadState::kHeld;
+      }
       return item->IsPaused() ? GpuiDownloadState::kPaused
                               : GpuiDownloadState::kInProgress;
     case download::DownloadItem::COMPLETE:
@@ -270,6 +273,12 @@ void TangentDownloadsController::RebindProfile(Profile* profile) {
   recent_timer_.Stop();
   live_ids_.clear();
   completed_id_ = 0;
+  // IDs are manager-local. Break any held -> running comparison and
+  // retire the old profile's animation before publishing the new rows.
+  if (notifier_ && view_->gpui_handle()) {
+    SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
+    SetRecentDownloadsGpuiMac(view_->gpui_handle(), {}, 0);
+  }
   notifier_.reset();
   if (manager) {
     notifier_ = std::make_unique<download::AllDownloadItemNotifier>(manager, this);
@@ -299,7 +308,7 @@ void TangentDownloadsController::HandleDownloadsOpened() {
   library_open_ = true;
   downloads_query_text_.clear();
   downloads_limit_ = page_size_;
-  // Item changes were not pushed while closed: both start from live truth.
+  // Refresh both together, including any pending coalesced update.
   PushActive();
   PushLibrary();
 }
@@ -351,6 +360,9 @@ void TangentDownloadsController::PushLibrary() {
   std::vector<download::DownloadItem*> matches;
   matches.reserve(downloads.size());
   for (download::DownloadItem* item : downloads) {
+    if (item->IsTransient()) {
+      continue;
+    }
     if (!needle.empty() &&
         base::ToLowerASCII(item->GetFileNameToReportUser().AsUTF8Unsafe())
                 .find(needle) == std::string::npos &&
@@ -383,7 +395,8 @@ void TangentDownloadsController::PushActive() {
     content::DownloadManager::DownloadVector downloads;
     manager->GetAllDownloads(&downloads);
     for (download::DownloadItem* item : downloads) {
-      if (item->GetState() == download::DownloadItem::IN_PROGRESS) {
+      if (item->GetState() == download::DownloadItem::IN_PROGRESS &&
+          !item->IsTransient()) {
         in_flight.push_back(item);
       }
     }
@@ -574,14 +587,15 @@ void TangentDownloadsController::OnDownloadDestroyed(
 
 void TangentDownloadsController::ScheduleDownloadsPush(
     base::TimeDelta library_delay) {
-  if (!library_open_) {
-    return;
-  }
   if (!active_push_pending_) {
     active_push_pending_ = true;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&TangentDownloadsController::RunActivePush,
                                   weak_factory_.GetWeakPtr()));
+  }
+  // Only the searchable history belongs exclusively to the open panel.
+  if (!library_open_) {
+    return;
   }
   // A running debounce is left alone so steady progress cannot postpone the
   // push forever; a zero delay replaces it.
@@ -593,9 +607,7 @@ void TangentDownloadsController::ScheduleDownloadsPush(
 
 void TangentDownloadsController::RunActivePush() {
   active_push_pending_ = false;
-  if (library_open_) {
-    PushActive();
-  }
+  PushActive();
 }
 
 void TangentDownloadsController::RunLibraryPush() {

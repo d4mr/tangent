@@ -4,9 +4,10 @@ use super::*;
 use crate::frame::{
     drag_regions::probe_keys, secant_favicons, secant_library, secant_overlay::OverlayPaint,
 };
-use crate::state::{DownloadKind, DownloadRow};
+use crate::state::{DownloadKind, DownloadRow, DownloadState, LibrarySection};
 use secant::list::{VirtualList, virtual_list};
 
+pub(crate) const STATUS: &str = "download-status";
 pub(crate) const PANEL: &str = "sidebar-hover-panel";
 pub(crate) const FIELD: &str = "folder-search-field";
 const TIMER: &str = "sidebar-hover-dwell";
@@ -231,6 +232,71 @@ pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Opt
     (sheet, media)
 }
 
+fn transfer_detail(dl: &DownloadRow) -> String {
+    if dl.state == DownloadState::InProgress {
+        if let Some(fraction) = dl.fraction() {
+            return format!("Downloading · {}%", (fraction * 100.0) as u8);
+        }
+        return format!("Downloading · {}", crate::frame::library::download_status(dl).unwrap_or_default());
+    }
+    crate::frame::library::download_status(dl).unwrap_or_else(|| "Downloaded".into())
+}
+
+fn progress(dl: &DownloadRow) -> Option<El> {
+    let fraction = dl.fraction()?;
+    if !matches!(dl.state, DownloadState::InProgress | DownloadState::Paused) {
+        return None;
+    }
+    let ink = if dl.state == DownloadState::Paused { Ink::Quiet } else { Ink::Accent };
+    Some(
+        row().fill_width().height(3.0).radius(1.5).fill(Tok::Press)
+            .child(el().width_pct(100.0 * fraction).fill_height().radius(1.5).fill(ink))
+            .decorative(),
+    )
+}
+
+/// Keep the transfer visible without covering a tab. Finished files yield
+/// the slot after a short receipt, with a single wakeup for its removal.
+pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
+    let paint = cx.read::<OverlayPaint>();
+    if paint.library.is_some() {
+        return None;
+    }
+    let active = paint.recent.iter().find(|row| row.state != DownloadState::Complete);
+    let dl = match active {
+        Some(row) => row,
+        None => {
+            let (id, start) = paint.arrival?;
+            let end = start + 3.0;
+            if cx.now() >= end {
+                return None;
+            }
+            let row = paint.recent.iter().find(|row| row.id == id)?;
+            cx.rebuild_at("download-receipt", Some(end));
+            row
+        }
+    };
+    let g = glaze(cx);
+    let host = host.clone();
+    let detail = transfer_detail(dl);
+    Some(
+        row().key(STATUS).fill_width().height(54.0)
+            .padding_xy(10.0, 0.0).gap(9.0).align(Align::Center)
+            .radius(11.0).squircle().fill(g.tile)
+            .role(Role::Button).label(format!("{} · {detail}", dl.filename))
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(g.tile_hover)).pressed(move |s| s.fill(g.tile_press))
+            .on_press(move |_| host.request(RootRequest::OpenLibrary(LibrarySection::Downloads)))
+            .child(file_mark(dl, 30.0, cx.theme().dark))
+            .child(
+                column().grow().min_width(0.0).gap(3.0)
+                    .child(text(dl.filename.clone()).font_size(12.5).weight(550.0).ink(Ink::Primary).truncate())
+                    .child(text(detail).font_size(11.0).ink(Ink::Quiet).truncate())
+                    .children(progress(dl)),
+            ),
+    )
+}
+
 fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width: f32) -> El {
     let height = recent_height(paint.recent.len(), bottom);
     let mut list = column()
@@ -257,15 +323,24 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
     for (distance, dl) in paint.recent.iter().enumerate().rev() {
         let open = host.clone();
         let id = dl.id;
-        let age = now.saturating_sub(dl.time_unix_sec).max(0);
-        refresh = refresh.min(if age < 60 { 1 } else { 60 - age % 60 });
-        let info = crate::frame::library::recent_detail(dl, now);
+        let complete = dl.state == DownloadState::Complete;
+        let info = if complete {
+            let age = now.saturating_sub(dl.time_unix_sec).max(0);
+            refresh = refresh.min(if age < 60 { 1 } else { 60 - age % 60 });
+            crate::frame::library::recent_detail(dl, now)
+        } else {
+            transfer_detail(dl)
+        };
+        let file = row().key(format!("recent-{id}"));
+        let file = if complete {
+            file.on_context_menu(secant_library::download_context(host, id))
+        } else {
+            file
+        };
         let shift = 18.0 + 8.0 * distance as f32;
         let style = move |s: El| s.opacity(0.0).translate(0.0, shift);
         list = list.child(
-            row()
-                .key(format!("recent-{id}"))
-                .on_context_menu(secant_library::download_context(host, id))
+            file
                 .fill_width()
                 .height(FILE_ROW)
                 .align(Align::Center)
@@ -278,7 +353,11 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
                 .hover(move |s| s.fill(g.row_hover))
                 .on_press(move |act| {
                     dismiss(act);
-                    open.emit(HostEvent::DownloadsOpen { id });
+                    if complete {
+                        open.emit(HostEvent::DownloadsOpen { id });
+                    } else {
+                        open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
+                    }
                 })
                 .child(file_mark(dl, 40.0, cx.theme().dark))
                 .child(
@@ -299,7 +378,8 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
                                 .weight(500.0)
                                 .ink(Ink::Quiet)
                                 .truncate(),
-                        ),
+                        )
+                        .children(progress(dl)),
                 )
                 .enter(style)
                 .exit(style)
@@ -525,7 +605,11 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
     cx.request_frame();
     let [x, y, w, h] = anchors.tray?;
     let end = (x + w * 0.5, y + h * 0.5);
-    let [x, y, w, h] = anchors.link.unwrap_or([end.0, end.1 - 32.0, 0.0, 0.0]);
+    // A missing copy button must not collapse the entire flight into
+    // the footer. Start near the top of the page in compact layouts.
+    let [x, y, w, h] = anchors.link.unwrap_or([
+        (sidebar.presence.width + 40.0).min(paint.width - 20.0), 56.0, 0.0, 0.0,
+    ]);
     let from = (x + w * 0.5, y + h * 0.5);
     let reduced = cx.reduced_motion();
     let travel = ((t - 0.12) / 0.76).clamp(0.0, 1.0);

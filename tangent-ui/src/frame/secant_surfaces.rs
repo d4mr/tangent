@@ -548,7 +548,7 @@ fn surface_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, answers: Vec<(SurfaceAct
 }
 
 /// Chromium's own buttons, in its order: each chooses its key.
-fn chromium_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, buttons: &[SurfaceButton]) -> El {
+fn chromium_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, buttons: &[SurfaceButton], press_on: secant_kit::chrome::PressOn) -> El {
     let (mut pair, mut quiet) = (Vec::new(), Vec::new());
     for (index, b) in buttons.iter().enumerate() {
         let look = if b.prominent {
@@ -558,7 +558,14 @@ fn chromium_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, buttons: &[SurfaceButto
         } else {
             Look::Quiet
         };
-        let button = look_button(cx, &b.label, look, answer(wire, id, SurfaceAction::Choose, vec![b.key]));
+        let choose = answer(wire, id, SurfaceAction::Choose, vec![b.key]);
+        let button = match press_on {
+            secant_kit::chrome::PressOn::Down => look_button(cx, &b.label, look, choose),
+            secant_kit::chrome::PressOn::Release => Answer {
+                letters: b.label.chars().count(),
+                el: answer_face(cx.theme(), &b.label, look).on_press(choose),
+            },
+        };
         if look == Look::Quiet { quiet.push(button) } else { pair.push(button) }
     }
     answer_stack(pair, quiet)
@@ -795,7 +802,7 @@ fn download_card(cx: &Cx, wire: &Wire, id: SurfaceId, warning: &DownloadWarning)
     shell(cx, id, &warning.file_name)
         .child(header(medallion(&craft, Sign::Warning, Tone::Caution), title(warning.file_name.clone()), None, None))
         .child(well(&craft).child(words))
-        .child(chromium_buttons(cx, wire, id, &warning.actions))
+        .child(chromium_buttons(cx, wire, id, &warning.actions, secant_kit::chrome::PressOn::Release))
 }
 
 fn password_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PasswordSave) -> El {
@@ -816,7 +823,7 @@ fn password_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PasswordSave) -> 
     shell(cx, id, &prompt.title)
         .child(header(medallion(&craft, Sign::Key, Tone::Plain), title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))))
         .child(well_rows(&craft, MARKED_INSET, [Some(site), account].into_iter().flatten()))
-        .child(chromium_buttons(cx, wire, id, &prompt.actions))
+        .child(chromium_buttons(cx, wire, id, &prompt.actions, secant_kit::chrome::PressOn::Down))
 }
 
 fn sad_tab_card(cx: &Cx, wire: &Wire, id: SurfaceId, sad: &SadTab) -> El {
@@ -2246,6 +2253,27 @@ mod tests {
         assert!(host.take_requests().is_empty());
         press(&mut ui, (400.0, 600.0), "Add extension");
         assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Allow, choices: Vec::new() }]);
+    }
+
+    #[test]
+    fn download_warning_only_commits_on_release_inside_the_button() {
+        let host = host();
+        let view_host = host.clone();
+        let (cards, _, facts) = sample_gallery_cards();
+        let card = cards.into_iter().find(|card| matches!(card.facts, SurfaceFacts::DownloadWarning(_))).unwrap();
+        let id = card.id;
+        let model = PromptsModel { columns: vec![((20.0, 20.0, GALLERY_CARD), vec![card])], facts, leading_first: true };
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &view_host));
+        ui.frame_at(400.0, 600.0, 10.0);
+        let (x, y) = ui.find_label("Keep").unwrap();
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::PointerDown { x, y });
+        assert!(host.take_requests().is_empty());
+        ui.input(Input::PointerMove { x: 1.0, y: 1.0 });
+        ui.input(Input::PointerUp { x: 1.0, y: 1.0 });
+        assert!(host.take_requests().is_empty());
+        press(&mut ui, (400.0, 600.0), "Keep");
+        assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Choose, choices: vec![2] }]);
     }
 
     #[test]

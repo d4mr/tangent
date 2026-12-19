@@ -2782,6 +2782,10 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
         .children(inert);
     let media = (!live_is_draft).then(|| media_slot(cx, extras, width, host));
+    let media = match (media, flyouts::status(cx, host)) {
+        (Some(media), Some(status)) => Some(column().fill_width().gap(FOOTER_GAP).child(media).child(status)),
+        (media, _) => media,
+    };
     let (sheet, media) = flyouts::beneath_recents(cx, sheet, media);
     let footer = column()
         .fill_width()
@@ -3221,6 +3225,68 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(false))));
         assert!(test_frame::take_events().iter().any(|e| e.contains("saved_tab_activated") && e.contains("000000000004")));
+    }
+
+    #[test]
+    fn download_approval_flies_while_running_and_hover_keeps_history() {
+        use crate::state::{DownloadRow, DownloadState, LibrarySection};
+        let (host, _) = setup_host(vec![]);
+        let (mut root, _) = hover_root(&host);
+        let mut file = DownloadRow {
+            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
+            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100),
+            state: DownloadState::Held, actions: Default::default(),
+        };
+        let old = DownloadRow { id: 21, filename: "Other.dmg".into(), state: DownloadState::Complete, ..file.clone() };
+        let snapshot = || OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        {
+            let mut state = host.state.borrow_mut();
+            state.width = 1028.;
+            state.height = 800.;
+            state.set_recent_downloads(vec![old.clone()], 0, 0.);
+            state.set_active_downloads(vec![file.clone()], 0.);
+        }
+        assert!(snapshot().arrival.is_none());
+        root.layout(snapshot(), 1028., 800., 0.);
+        assert!(root.ui().find_label("Installer.dmg · Waiting for approval").is_some());
+        file.state = DownloadState::InProgress;
+        host.state.borrow_mut().set_active_downloads(vec![file.clone()], 0.1);
+        let mut paint = snapshot();
+        paint.top_bar = None;
+        root.layout(paint.clone(), 1028., 800., 0.1);
+        root.layout(paint.clone(), 1028., 800., 0.18);
+        assert!(root.ui().find_label("Installer.dmg · Downloading · 25%").is_some());
+        let [x, y, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
+        assert!(y < 100.);
+        root.layout(paint.clone(), 1028., 800., 0.5);
+        let [left, top, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
+        assert!(left < x && top > y);
+        let tray = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        hover_at(&mut root, &paint, tray, 1.);
+        assert!(root.ui().rect_of_key("recent-21").is_some());
+        file.state = DownloadState::Paused;
+        host.state.borrow_mut().set_active_downloads(vec![file.clone()], 1.7);
+        root.layout(snapshot(), 1028., 800., 1.7);
+        assert!(root.ui().scene().texts().any(|t| t.shaped.shown.starts_with("Paused")));
+        let file_rect = root.ui().rect_of_key("recent-22").unwrap();
+        hover_at(&mut root, &snapshot(), file_rect, 1.72);
+        let [x, y, w, h] = root.ui().rect_of_key("recent-22").unwrap();
+        let (x, y) = (x + w * 0.5, y + h * 0.5);
+        root.ui().input(Input::PointerMove { x, y });
+        root.ui().input(Input::PointerDown { x, y });
+        root.ui().input(Input::PointerUp { x, y });
+        root.layout(snapshot(), 1028., 800., 2.38);
+        let requests = root.take_requests();
+        assert!(requests.contains(&RootRequest::OpenLibrary(LibrarySection::Downloads)), "{requests:?}");
+        assert!(!test_frame::take_events().iter().any(|e| e.contains("downloads_open")));
+        file.state = DownloadState::Complete;
+        host.state.borrow_mut().set_recent_downloads(vec![file.clone(), old.clone()], file.id, 2.4);
+        assert_eq!(snapshot().recent, [file, old]);
+        host.state.borrow_mut().set_active_downloads(vec![], 2.4);
+        root.layout(snapshot(), 1028., 800., 2.6);
+        assert!(root.ui().find_label("Installer.dmg · Downloaded").is_some());
+        root.layout(snapshot(), 1028., 800., 5.5);
+        assert!(root.ui().rect_of_key("download-status").is_none());
     }
 
     #[test]

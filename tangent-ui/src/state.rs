@@ -1103,6 +1103,7 @@ impl DownloadRow {
 /// A download's host state (`TANGENT_DOWNLOAD_STATE_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadState {
+    Held,
     InProgress,
     Paused,
     Complete,
@@ -1504,6 +1505,47 @@ thread_local! {
 }
 
 impl WindowState {
+    /// A validated file can still have bytes to receive. Start the flight
+    /// when Chromium releases the hold, even if completion is minutes away.
+    pub fn set_active_downloads(&mut self, rows: Vec<DownloadRow>, now: f64) -> bool {
+        if self.active_downloads == rows {
+            return false;
+        }
+        if self.library.is_none()
+            && let Some(released) = rows.iter().find(|row| {
+                row.state == DownloadState::InProgress
+                    && self.active_downloads.iter().any(|old| old.id == row.id && old.state == DownloadState::Held)
+            })
+        {
+            self.download_arrival = Some((released.id, now));
+        }
+        self.active_downloads = rows;
+        true
+    }
+
+    pub fn set_recent_downloads(&mut self, rows: Vec<DownloadRow>, completed_id: u32, now: f64) {
+        if completed_id != 0 && self.library.is_none() && rows.iter().any(|r| r.id == completed_id) {
+            // An immediate completion can race the first frame after Keep.
+            // Finish the same flight instead of jumping back to the top.
+            if !self.download_arrival.is_some_and(|(id, start)| id == completed_id && now - start < 0.68) {
+                self.download_arrival = Some((completed_id, now));
+            }
+        } else if self.download_arrival.is_some_and(|(id, _)| !rows.iter().chain(&self.active_downloads).any(|r| r.id == id)) {
+            self.download_arrival = None;
+        }
+        self.recent_downloads = rows;
+    }
+
+    /// The two pushes can cross at completion. Never give one file two
+    /// slots or open a partial file from the tray.
+    pub fn tray_downloads(&self) -> Vec<DownloadRow> {
+        self.active_downloads.iter()
+            .filter(|live| !self.recent_downloads.iter().any(|done| done.id == live.id))
+            .chain(&self.recent_downloads)
+            .cloned()
+            .collect()
+    }
+
     /// The refusal alerts this window holds, oldest first.
     pub fn extension_alerts(&self) -> &[crate::extension_refusals::AlertId] {
         &self.extension_alerts
@@ -1674,11 +1716,12 @@ pub struct WindowState {
     /// How many downloads match the Library query; more than
     /// `downloads_list.len()` while the host holds further pages.
     pub downloads_total: usize,
-    /// Every in-progress or paused download of this window's profile, newest
+    /// Every visible transfer (including paused and held), newest
     /// first, unfiltered. The Library leads with these.
     pub active_downloads: Vec<DownloadRow>,
     /// Most recent completed files for the Library button, even with the panel closed.
     pub recent_downloads: Vec<DownloadRow>,
+    /// Per-window motion only. The referenced row supplies the current status.
     pub download_arrival: Option<(u32, f64)>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,

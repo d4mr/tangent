@@ -350,7 +350,7 @@ impl OverlayPaint {
             (left, (right - left).max(0.0), loading)
         });
         let site_menu_from_lock = state.site_menu_from_lock;
-        Self { recent: state.recent_downloads.clone(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -970,10 +970,10 @@ fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .map(|i| ui.rect_of_key_in(probe_keys::TOP_BAR, &format!("pinned-{i}")))
         .take_while(Option::is_some)
         .map(|rect| (probe_keys::RIGHT_CLUSTER, rect));
-    // The media chip stands on the rail: one footer for the zones, as GPUI's
-    // footer holds both. Its empty slot adds nothing.
-    let chip = ui
-        .rect_of_key(super::secant_media_chip::CHIP)
+    // Include the controls above the rail in the non-draggable footer.
+    let chip = [super::secant_media_chip::CHIP, flyouts::STATUS]
+        .into_iter()
+        .filter_map(|key| ui.rect_of_key(key))
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
         .map(|rect| (probe_keys::SIDEBAR_FOOTER, Some(rect)));
     // When a frameless page of Tangent's own (`tangent://settings`, `tangent://surfaces`)

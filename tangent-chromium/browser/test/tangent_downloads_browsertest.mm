@@ -436,16 +436,13 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
   EXPECT_EQ(manager()->GetDownload(id), nullptr);
 }
 
-// Only the open Library draws these rows, so a download behind a closed one
-// pushes nothing and wakes no frames; opening it pushes the live truth.
+// The footer and hover panel stay live independently of Library history.
 IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
-                       AClosedLibraryReceivesNoDownloadPushes) {
-  int active_pushes = 0;
+                       ClosedLibraryKeepsTransfersLiveWithoutPagingHistory) {
   int list_pushes = 0;
   std::vector<GpuiDownloadRowInfo> active;
   SetActiveDownloadsPushCallbackForTesting(base::BindLambdaForTesting(
       [&](const std::vector<GpuiDownloadRowInfo>& rows) {
-        ++active_pushes;
         active = rows;
       }));
   SetDownloadsListPushCallbackForTesting(base::BindLambdaForTesting(
@@ -459,21 +456,26 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, run_loop.QuitClosure(), base::Milliseconds(600));
   run_loop.Run();
-  EXPECT_EQ(active_pushes, 0);
+  ASSERT_EQ(active.size(), 1u);
+  EXPECT_EQ(active[0].id, item->GetId());
+  EXPECT_EQ(active[0].state, GpuiDownloadState::kPaused);
   EXPECT_EQ(list_pushes, 0);
 
   view_->OnGpuiEvent(TypedEvent("downloads_opened"));
-  EXPECT_EQ(active_pushes, 1);
   EXPECT_EQ(list_pushes, 1);
   ASSERT_EQ(active.size(), 1u);
   EXPECT_EQ(active[0].id, item->GetId());
   EXPECT_EQ(active[0].state, GpuiDownloadState::kPaused);
 
   view_->OnGpuiEvent(TypedEvent("downloads_closed"));
-  const int active_after_close = active_pushes;
   Command(item, "resume");
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(active_pushes, active_after_close);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return active.size() == 1u && active[0].id == item->GetId() &&
+           active[0].state == GpuiDownloadState::kInProgress;
+  }));
+  Command(item, "cancel");
+  ASSERT_TRUE(base::test::RunUntil([&] { return active.empty(); }));
+  EXPECT_EQ(list_pushes, 1);
 }
 
 // The Library says how many match, and pages to them.

@@ -568,12 +568,13 @@ pub(crate) fn download_verb(command: DownloadCommand) -> &'static str {
 
 /// A download's status line, or `None` once it completed (the caller shows
 /// its kind and origin instead).
-fn download_status(row: &DownloadRow) -> Option<String> {
+pub(super) fn download_status(row: &DownloadRow) -> Option<String> {
     let transfer = || match row.total_bytes {
         Some(total) => format!("{} of {}", format_bytes(row.received_bytes), format_bytes(total)),
         None => format_bytes(row.received_bytes),
     };
     match row.state {
+        DownloadState::Held => Some("Waiting for approval".into()),
         DownloadState::InProgress => Some(transfer()),
         DownloadState::Paused => Some(format!("Paused · {}", transfer())),
         DownloadState::Cancelled => Some("Cancelled".to_string()),

@@ -309,6 +309,7 @@ typedef struct {
 #define TANGENT_DOWNLOAD_STATE_COMPLETE 2u
 #define TANGENT_DOWNLOAD_STATE_CANCELLED 3u
 #define TANGENT_DOWNLOAD_STATE_INTERRUPTED 4u
+#define TANGENT_DOWNLOAD_STATE_HELD 5u /* Awaiting a safety decision. */
 
 /* TangentDownloadRowInfo::actions. Each bit is one downloads_command the
  * host will execute for the row; it refuses a command whose bit is clear. */
@@ -886,7 +887,7 @@ void tangent_gpui_window_set_recent_downloads(
     uint32_t completed_id);
 
 /* Replace ONE window's in-flight downloads: every download of the window's
- * profile that is in progress or paused, newest first, never filtered. */
+ * profile in progress, paused or held, excluding transient items. Newest first. */
 void tangent_gpui_window_set_active_downloads(
     void* window,
     const TangentDownloadRowInfo* rows,

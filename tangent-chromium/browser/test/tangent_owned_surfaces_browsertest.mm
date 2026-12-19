@@ -548,10 +548,21 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
 
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
                        DangerousDownloadKeptCompletesAndEndsItsCard) {
+  ShowABoundSpace();
+  std::vector<GpuiDownloadRowInfo> active;
+  SetActiveDownloadsPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& rows) { active = rows; }));
+  base::ScopedClosureRunner clear_hook(base::BindOnce(
+      [] { SetActiveDownloadsPushCallbackForTesting({}); }));
   const DownloadWarningFacts facts = AwaitDangerousDownload(
       contents(),
       embedded_test_server()->GetURL("/downloads/dangerous/dangerous.sh"));
   ASSERT_EQ(facts.actions.size(), 2u);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return active.size() == 1u && active[0].state == GpuiDownloadState::kHeld;
+  }));
+  EXPECT_EQ(active[0].actions, 0);
+  const uint32_t download_id = active[0].id;
   const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(
       contents(), id,
@@ -559,7 +570,8 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     const std::vector<download::DownloadItem*> items =
         Downloads(browser()->GetProfile());
-    return items.size() == 1u &&
+    return active.empty() && items.size() == 1u &&
+           items[0]->GetId() == download_id &&
            items[0]->GetState() == download::DownloadItem::COMPLETE;
   }));
   EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
