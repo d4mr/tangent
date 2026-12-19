@@ -416,6 +416,9 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
             state.content_frame.clone(),
         )
     };
+    let presenting_storage = paint_spec.onboarding.as_ref().is_some_and(|model| {
+        matches!(model.beat, crate::onboarding::OnboardingBeat::OpeningStorage { .. })
+    });
     let fullscreen = entry.state.borrow().fullscreen;
     // Zones the push sends leave after the overlay's borrow is released.
     let _guard = DispatchGuard::enter();
@@ -451,6 +454,12 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
     // With no borrow held: VoiceOver may ask for the tree while they post.
     if let Some(access) = &access {
         access.raise_events();
+    }
+    // Only a submitted companion frame can release the system prompt.
+    if presenting_storage && report.drew {
+        entry.frame.borrow_mut().handle_onboarding_action(
+            super::secant_onboarding::OnboardingAction::StorageShown,
+        );
     }
     run_root_requests(entry, requests);
     report

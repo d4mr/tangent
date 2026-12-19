@@ -17,8 +17,12 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/one_shot_event.h"
 #include "base/path_service.h"
 #include "base/process/process.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
@@ -31,6 +35,38 @@
 namespace tangent::safe_storage {
 
 namespace {
+
+// The provider and its gate have the same lifetime. The presenting
+// window can signal it but never sees a key or a KeyCallback.
+class OnboardingProvider final : public os_crypt_async::KeyProvider {
+ public:
+  explicit OnboardingProvider(std::unique_ptr<KeyProvider> provider)
+      : provider_(std::move(provider)) {}
+
+  void GetKey(KeyCallback callback) override {
+    ready_.Post(FROM_HERE, base::BindOnce(&OnboardingProvider::Start,
+                                         weak_.GetWeakPtr(), std::move(callback)));
+  }
+
+  bool UseForEncryption() override { return provider_->UseForEncryption(); }
+
+  base::OnceClosure Resume() {
+    return base::BindOnce(&OnboardingProvider::Release, weak_.GetWeakPtr());
+  }
+
+ private:
+  void Release() { ready_.Signal(); }
+  void Start(KeyCallback callback) { provider_->GetKey(std::move(callback)); }
+
+  std::unique_ptr<KeyProvider> provider_;
+  base::OneShotEvent ready_;
+  base::WeakPtrFactory<OnboardingProvider> weak_{this};
+};
+
+base::OnceClosure& PendingExplanation() {
+  static base::NoDestructor<base::OnceClosure> resume;
+  return *resume;
+}
 
 // Password database filenames from components/password_manager (kept as local
 // literals to avoid pulling the whole password_manager target into early boot).
@@ -110,6 +146,7 @@ void ShowKeyUnreadableAlert(OSStatus status, base::OnceClosure retry) {
   const KeyProblem problem = ClassifyKeyProblem(status);
   const bool missing = problem == KeyProblem::kMissing;
 
+  NSString* item = base::SysUTF8ToNSString(KeychainPassword::GetServiceName());
   NSAlert* alert = [[NSAlert alloc] init];
   alert.alertStyle = NSAlertStyleCritical;
 
@@ -130,11 +167,11 @@ void ShowKeyUnreadableAlert(OSStatus status, base::OnceClosure retry) {
     }
     case KeyProblem::kLocked:
       alert.messageText = @"Tangent can’t open its Safe Storage key.";
-      alert.informativeText =
+      alert.informativeText = [NSString stringWithFormat:
           @"Your saved passwords and cookies are protected by a key in your "
           @"login keychain, and macOS denied access. Unlock your login "
-          @"keychain or allow Tangent to use “Tangent Safe Storage” in "
-          @"Keychain Access, then choose Try Again.";
+          @"keychain or allow Tangent to use “%@” in "
+          @"Keychain Access, then choose Try Again.", item];
       [alert addButtonWithTitle:@"Quit"];
       [alert addButtonWithTitle:@"Try Again"];
       break;
@@ -149,12 +186,12 @@ void ShowKeyUnreadableAlert(OSStatus status, base::OnceClosure retry) {
       break;
     case KeyProblem::kDamaged:
       alert.messageText = @"Tangent’s Safe Storage key is damaged.";
-      alert.informativeText =
+      alert.informativeText = [NSString stringWithFormat:
           @"Your saved passwords and cookies are protected by a key in your "
           @"login keychain that can’t be read. Restore your login keychain "
-          @"from a backup, or remove “Tangent Safe Storage” in Keychain Access "
+          @"from a backup, or remove “%@” in Keychain Access "
           @"and choose Try Again (existing saved passwords and cookies won’t "
-          @"be recoverable if removed).";
+          @"be recoverable if removed).", item];
       [alert addButtonWithTitle:@"Quit"];
       [alert addButtonWithTitle:@"Try Again"];
       break;
@@ -193,6 +230,18 @@ void HandleSafeStorageUnreadable(OSStatus status, base::OnceClosure retry) {
 }
 
 }  // namespace
+
+void DeferForOnboarding(std::unique_ptr<os_crypt_async::KeyProvider>& provider) {
+  auto held = std::make_unique<OnboardingProvider>(std::move(provider));
+  PendingExplanation() = held->Resume();
+  provider = std::move(held);
+}
+
+void ContinueAfterExplanation() {
+  if (auto& resume = PendingExplanation()) {
+    std::move(resume).Run();
+  }
+}
 
 KeyProblem ClassifyKeyProblem(OSStatus status) {
   switch (status) {

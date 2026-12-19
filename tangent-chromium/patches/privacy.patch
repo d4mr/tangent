@@ -692,7 +692,29 @@ diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_pro
  #include "base/task/single_thread_task_runner.h"
  #include "base/task/task_traits.h"
  #include "base/task/thread_pool.h"
-@@ -549,6 +550,9 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+@@ -295,6 +296,9 @@
+ #include "components/os_crypt/async/browser/key_provider.h"
+ #include "components/os_crypt/async/browser/keychain_key_provider.h"
++#include "content/public/common/content_switches.h"
++#include "tangent/browser/import/tangent_onboarding_service.h"
++#include "tangent/browser/safe_storage/safe_storage_guard.h"
+ #endif
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+ #include "base/memory/scoped_refptr.h"
+@@ -1717,6 +1721,11 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+               "v11", kCustomUserDataSalt));
+     }
++    const auto& cmd = *base::CommandLine::ForCurrentProcess();
++    if (!cmd.HasSwitch(switches::kTestType) &&
++        tangent::ShouldPresentOnboarding(local_state(), cmd)) {
++      tangent::safe_storage::DeferForOnboarding(providers.back().second);
++    }
+   }
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+   os_crypt_async_ =
+@@ -1740,6 +1749,9 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
    }
  #endif  // BUILDFLAG(IS_WIN)
  

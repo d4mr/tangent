@@ -31,7 +31,13 @@ bool ShouldPresentOnboarding(const PrefService* local_state,
     return false;
   }
   if (command_line.HasSwitch(switches::kNoFirstRun) ||
-      command_line.HasSwitch(kSkipOnboardingSwitch)) {
+      command_line.HasSwitch(kSkipOnboardingSwitch) ||
+      command_line.HasSwitch(switches::kNoStartupWindow) ||
+      command_line.HasSwitch(switches::kIncognito) ||
+      command_line.HasSwitch(switches::kGuest) ||
+      command_line.HasSwitch(switches::kApp) ||
+      command_line.HasSwitch(switches::kAppId) ||
+      command_line.HasSwitch("headless")) {
     return false;
   }
   return !IsOnboardingCompleted(local_state);

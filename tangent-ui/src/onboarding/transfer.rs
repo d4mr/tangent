@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
+    OpenStorage,
     Discover,
     Preview {
         source: usize,
@@ -72,6 +73,8 @@ pub struct Receipt {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    StorageItem { name: String },
+    StorageReady,
     Activity {
         active: bool,
     },

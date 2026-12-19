@@ -21,6 +21,9 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
+#include "chrome/browser/browser_process.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "tangent/browser/safe_storage/safe_storage_guard.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -189,6 +192,15 @@ class TangentOnboardingImport {
     const auto* action = request ? request->FindString("action") : nullptr;
     if (!action || busy_)
       return;
+    if (*action == "open_storage" && view_->OwnsFirstRun()) {
+      busy_ = true;
+      safe_storage::ContinueAfterExplanation();
+      // Wait through the system prompt and any existing retry flow. Only
+      // readiness crosses the bridge. The provider owns the key.
+      g_browser_process->os_crypt_async()->GetInstance(base::BindOnce(
+          &TangentOnboardingImport::StorageReady, weak_.GetWeakPtr()));
+      return;
+    }
     if (*action == "discover") {
       busy_ = true;
       base::ThreadPool::PostTaskAndReplyWithResult(
@@ -297,6 +309,15 @@ class TangentOnboardingImport {
   }
 
  private:
+  void StorageReady(scoped_refptr<os_crypt_async::Encryptor>) {
+    if (!view_->OwnsFirstRun())
+      return;
+    busy_ = false;
+    Dict reply;
+    reply.Set("kind", "storage_ready");
+    Send(std::move(reply));
+  }
+
   void Send(Dict reply) {
     auto json = base::WriteJson(reply);
     auto handle = view_->gpui_handle_;

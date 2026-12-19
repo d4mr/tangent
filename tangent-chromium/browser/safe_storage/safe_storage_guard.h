@@ -6,10 +6,22 @@
 
 #include <Security/Security.h>
 
+#include <memory>
+
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 
+namespace os_crypt_async {
+class KeyProvider;
+}
+
 namespace tangent::safe_storage {
+
+// Only the browser process's first-run provider is held. No worker blocks
+// and OSCryptAsync keeps all clients waiting for its normal result.
+void DeferForOnboarding(std::unique_ptr<os_crypt_async::KeyProvider>& provider);
+void ContinueAfterExplanation();
+
 
 enum class KeyProblem {
   kMissing,

@@ -8,12 +8,17 @@
 namespace tangent {
 namespace {
 
-// Tangent's encryption key is its own login-keychain item, so it never prompts
-// for, or shares a key with, a Chromium on the same machine. These getters read
-// constants: nothing here opens the keychain.
-TEST(TangentKeychainIdentityTest, SafeStorageItemIsTangents) {
-  EXPECT_EQ(KeychainPassword::GetServiceName(), "Tangent Safe Storage");
-  EXPECT_EQ(KeychainPassword::GetAccountName(), "Tangent");
+// No Keychain access. Both channels ship the same binary.
+TEST(TangentKeychainIdentityTest, SafeStorageFollowsTheOuterBundle) {
+  EXPECT_EQ(KeychainPassword::AccountForBundleId("place.tangent.browser"),
+            "Tangent");
+  EXPECT_EQ(KeychainPassword::AccountForBundleId("place.tangent.browser.dev"),
+            "Tangent Dev");
+  EXPECT_EQ(KeychainPassword::AccountForBundleId("place.tangent.browser.nightly"),
+            "Tangent Nightly");
+  EXPECT_EQ(KeychainPassword::AccountForBundleId(""), "Tangent Test");
+  EXPECT_EQ(KeychainPassword::GetServiceName(),
+            KeychainPassword::GetAccountName() + " Safe Storage");
 }
 
 }  // namespace

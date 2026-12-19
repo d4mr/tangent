@@ -212,6 +212,28 @@ TEST_F(SafeStorageGuardTest, EmptyStoredKeychainItemReportedAsDamaged) {
   EXPECT_EQ(result.error(), errSecDecode);
 }
 
+TEST_F(SafeStorageGuardTest, FirstRunWaitsForExplanationBeforeKeychainIO) {
+  ScriptedKeychain keychain;
+  keychain.QueueFind(std::string("test-only"));
+  std::unique_ptr<os_crypt_async::KeyProvider> provider =
+      os_crypt_async::KeychainKeyProvider::CreateForTesting(&keychain);
+  DeferForOnboarding(provider);
+  base::test::TestFuture<
+      const std::string&,
+      base::expected<os_crypt_async::Encryptor::Key,
+                     os_crypt_async::KeyProvider::KeyError>>
+      result;
+  provider->GetKey(result.GetCallback());
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(result.IsReady());
+  EXPECT_EQ(keychain.find_calls(), 0);
+  ContinueAfterExplanation();
+  ContinueAfterExplanation();
+  ASSERT_TRUE(std::get<1>(result.Get()).has_value());
+  EXPECT_EQ(keychain.find_calls(), 1);
+  EXPECT_EQ(keychain.add_if_absent_calls(), 0);
+}
+
 TEST_F(SafeStorageGuardTest, ProviderFailsClosedAndRecoversOnStartOver) {
   ScriptedKeychain keychain;
   ResetSafeStorageGuardForTesting(/*fresh_user_data_dir=*/false);

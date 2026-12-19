@@ -32,6 +32,8 @@ pub enum OnboardingAction {
     ToggleSound,
     Skip,
     Advance,
+    ConfirmStorage,
+    StorageShown,
     Back,
     SelectPreset(usize),
     SelectEngine(usize),
@@ -48,6 +50,7 @@ pub struct OnboardingViewModel {
     pub paused_at: Option<f64>,
     pub eclipse: Option<ExternalTexture>,
     pub beat: Beat,
+    pub storage_item: String,
     pub muted: bool,
     pub preset: Option<usize>,
     pub engines: Vec<crate::state::SearchEngineOption>,
@@ -63,6 +66,7 @@ impl From<&OnboardingController> for OnboardingViewModel {
             paused_at: ctrl.paused_at,
             eclipse: None,
             beat: ctrl.beat,
+            storage_item: ctrl.storage_item.clone(),
             muted: ctrl.sound_muted,
             preset: ctrl.preset,
             engines: Vec::new(),
@@ -195,7 +199,9 @@ fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
         .width(34.)
         .child(control_icon(glyph, 18., WHITE)),
     );
-    if model.transfer.page == Page::Committing {
+    if model.transfer.page == Page::Committing
+        || matches!(model.beat, Beat::Storage { .. } | Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. })
+    {
         return sound;
     }
     sound.child(
@@ -412,6 +418,9 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
 }
 
 fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El {
+    if let Beat::Storage { skip } = model.beat {
+        return import::storage_explanation(&model.storage_item, w, h, skip, sink);
+    }
     if model.beat == Beat::Import {
         return import::panel(cx, &model.transfer, w, h, sink);
     }
@@ -518,17 +527,13 @@ pub fn element(
     let t = film_time(model, cx.now(), cx.reduced_motion());
     let welcome = model.beat == Beat::Arrival;
     cx.animate_while(welcome && model.paused_at.is_none() && t < 16.);
-    let next = sink.clone();
     let stage = stack()
         .key(STAGE)
         .inset(0.)
         .clip()
         .focus_scope()
-        .on_press(move |_| {
-            if welcome && t < RELEASE {
-                next(OnboardingAction::Advance);
-            }
-        });
+        // Keep accidental presses off the page without advancing the film.
+        .on_press(|_| {});
     let mut root = stack()
         .key("onboarding-window")
         .size(w, h)
@@ -554,6 +559,10 @@ pub fn element(
     }
     if welcome {
         root = root.child(arrival(w, h, t, model.eclipse, sink));
+    } else if matches!(model.beat, Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. }) {
+        // No fade here. The first submitted frame releases the native request.
+        root = root.child(plane().fill(Paint::black(0.45)))
+            .child(import::keychain_companion_frame(&model.storage_item, false, w, h));
     } else {
         let preset = PRESETS[model.preset.unwrap_or(0)];
         root = root
@@ -637,6 +646,7 @@ mod tests {
             paused_at: None,
             eclipse: None,
             beat,
+            storage_item: "Tangent Nightly Safe Storage".into(),
             preset: None,
             engines: crate::state::BrowserSettingsSnapshot::default().search_engines,
             selected_engine: None,
@@ -729,6 +739,74 @@ mod tests {
     }
 
     #[test]
+    fn accidental_clicks_do_not_end_the_film() {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let record = sent.clone();
+        let mut ui = screen(1040., 660., Beat::Arrival, Rc::new(move |a| record.borrow_mut().push(a)));
+        ui.frame_at(1040., 660., 0.);
+        for (x, y) in [(520., 330.), (125., 53.)] {
+            ui.input(Input::PointerMove { x, y });
+            ui.input(Input::PointerDown { x, y });
+            ui.input(Input::PointerUp { x, y });
+            ui.frame_at(1040., 660., 0.5);
+        }
+        assert!(sent.borrow().is_empty());
+        let (x, y) = ui.find_label("Skip setup").unwrap();
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::PointerDown { x, y });
+        ui.input(Input::PointerUp { x, y });
+        ui.frame_at(1040., 660., 1.);
+        assert_eq!(*sent.borrow(), [OnboardingAction::Skip]);
+    }
+
+    #[test]
+    fn first_run_skip_waits_for_storage_but_never_discovers_sources() {
+        use crate::onboarding::transfer::Reply;
+        let (mut frame, _) = mount(|_| {});
+        let mut ctrl = OnboardingController::new(true, 0.);
+        ctrl.sound_muted = true;
+        frame.onboarding = Some(ctrl);
+        take_events();
+        frame.handle_onboarding_action(OnboardingAction::Skip);
+        frame.handle_onboarding_action(OnboardingAction::Advance);
+        frame.onboarding_import_reply(Reply::StorageReady);
+        assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Storage { skip: true });
+        frame.handle_onboarding_action(OnboardingAction::ConfirmStorage);
+        assert!(take_events().is_empty());
+        frame.handle_onboarding_action(OnboardingAction::StorageShown);
+        frame.handle_onboarding_action(OnboardingAction::StorageShown);
+        let events = take_events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("open_storage"));
+        frame.onboarding_import_reply(Reply::StorageReady);
+        assert!(frame.onboarding_projection().is_none());
+        let events = take_events().join(" ");
+        assert!(events.contains("onboarding_finished") && !events.contains("discover"));
+    }
+
+    #[test]
+    fn safe_storage_context_names_the_actual_item() {
+        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(|_| secant::gpu::Headless::new().unwrap());
+        for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
+            for (beat, name) in [(Beat::Storage { skip: false }, "storage"), (Beat::OpeningStorage { skip: false }, "companion")] {
+                let mut ui = screen(w, h, beat, Rc::new(|_| {}));
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                ui.frame_at(w, h, 0.5);
+                assert!(ui.rect_of_key("onboarding-skip").is_none());
+                if matches!(beat, Beat::Storage { .. }) {
+                    let [_, y, _, height] = ui.rect_of_key("onboarding-next").unwrap();
+                    assert!(y + height <= h && height >= 40.);
+                    assert!(ui.tree_json().to_string().contains("Tangent Nightly Safe Storage"));
+                }
+                if let Some(gpu) = &mut gpu {
+                    super::super::secant_about::tests::snapshot(gpu, &ui, (w,h), &format!("{name}-{w}"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reveal_tracks_downbeat_and_settles() {
         assert!(SKY.with(|v| v.is_some()));
         let mut ui = screen(1000., 700., Beat::Arrival, Rc::new(|_| {}));
@@ -816,6 +894,11 @@ mod tests {
             frame.onboarding = Some(ctrl);
             take_events();
             frame.handle_onboarding_action(OnboardingAction::Advance);
+            if first_run {
+                frame.handle_onboarding_action(OnboardingAction::ConfirmStorage);
+                frame.handle_onboarding_action(OnboardingAction::StorageShown);
+                frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageReady);
+            }
             frame.handle_onboarding_action(OnboardingAction::Later);
             frame.handle_onboarding_action(OnboardingAction::SelectEngine(2));
             frame.handle_onboarding_action(OnboardingAction::ToggleSuggestions);
@@ -865,7 +948,10 @@ mod tests {
             root.layout(paint, 1400., 900., 20.);
         };
         layout(&mut root, &mut frame);
-        for label in ["Get started", "Start fresh", "DuckDuckGo", "Continue", "Pine", "Continue"] {
+        frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageItem {
+            name: "Tangent Nightly Safe Storage".into(),
+        });
+        for label in ["Get started", "Continue", "Start fresh", "DuckDuckGo", "Continue", "Pine", "Continue"] {
             assert!(root.handle_key(true, "escape", None, 0));
             assert!(root.handle_key(false, "escape", None, 0));
             layout(&mut root, &mut frame);
@@ -877,6 +963,12 @@ mod tests {
                 assert!(root.handle_mouse(kind, x.into(), y.into(), 0, 0, 1, 0., 0.));
             }
             layout(&mut root, &mut frame);
+            if matches!(frame.onboarding_projection().unwrap().beat, Beat::OpeningStorage { .. }) {
+                assert!(root.ui().rect_of_key("keychain-companion-top").is_some());
+                frame.handle_onboarding_action(OnboardingAction::StorageShown);
+                frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageReady);
+                layout(&mut root, &mut frame);
+            }
         }
         assert_eq!(frame.onboarding_projection().unwrap().preset, Some(2));
         let fresh = frame.landing_projection().unwrap().fresh;

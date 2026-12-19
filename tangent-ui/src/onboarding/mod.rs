@@ -685,6 +685,9 @@ pub struct SearchChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnboardingBeat {
     Arrival,
+    Storage { skip: bool },
+    OpeningStorage { skip: bool },
+    WaitingForStorage { skip: bool },
     Import,
     Search,
     Tone,
@@ -738,6 +741,7 @@ pub struct OnboardingController {
     pub started_at: f64,
     pub paused_at: Option<f64>,
     pub beat: OnboardingBeat,
+    pub storage_item: String,
     pub sound_muted: bool,
     /// Keep the current space untouched until a real choice is confirmed.
     pub preset: Option<usize>,
@@ -749,12 +753,15 @@ pub struct OnboardingController {
 
 impl OnboardingController {
     pub fn new(first_run: bool, started_at: f64) -> Self {
-        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, sound_muted: false, preset: None, search_engine: None, suggest: false, first_run, transfer: Default::default() }
+        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), sound_muted: false, preset: None, search_engine: None, suggest: false, first_run, transfer: Default::default() }
     }
 
     pub fn advance(&mut self) {
         self.beat = match self.beat {
+            OnboardingBeat::Arrival if self.first_run => OnboardingBeat::Storage { skip: false },
             OnboardingBeat::Arrival => OnboardingBeat::Import,
+            OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            | OnboardingBeat::WaitingForStorage { .. } => return,
             OnboardingBeat::Import => OnboardingBeat::Search,
             OnboardingBeat::Search => OnboardingBeat::Tone,
             OnboardingBeat::Tone => OnboardingBeat::Home,
@@ -775,7 +782,9 @@ impl OnboardingController {
     pub fn audio_cue(&self) -> AudioStemCue {
         match self.beat {
             OnboardingBeat::Arrival => AudioStemCue::Hero,
-            OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
+            OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            | OnboardingBeat::WaitingForStorage { .. }
+            | OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
             OnboardingBeat::Completed if self.sound_muted => AudioStemCue::Silent,
             OnboardingBeat::Completed => AudioStemCue::Handoff,
         }

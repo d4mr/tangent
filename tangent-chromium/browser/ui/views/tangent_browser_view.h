@@ -807,6 +807,7 @@ class TangentBrowserView : public BrowserView,
   // delegate to the Handle* methods above (one-liners stay inline).
   void DispatchGpuiEvent(std::string_view type,
                          const base::DictValue& event) override;
+  bool OwnsFirstRun() const;
   void OnEventOnboardingImport(const base::DictValue& event);
   base::RepeatingCallback<void(const base::DictValue&)> onboarding_import_;
   void OnEventOnboardingPresented(const base::DictValue& event);

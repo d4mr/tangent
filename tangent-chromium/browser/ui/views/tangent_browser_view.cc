@@ -565,6 +565,10 @@ void TangentBrowserView::FinishStartupInitialization() {
   InvalidateLayout();
 }
 
+bool TangentBrowserView::OwnsFirstRun() const {
+  return OnboardingWindow().get() == this;
+}
+
 void TangentBrowserView::OnEventOnboardingPresented(const base::DictValue&) {
   SetWelcomePanelGpuiMac(gpui_handle_, true);
 }
@@ -575,7 +579,7 @@ void TangentBrowserView::OnEventOnboardingFinished(
   onboarding_import_.Reset();
   SetWelcomePanelGpuiMac(gpui_handle_, false);
   // Developer replay uses the same visual treatment without writing prefs.
-  if (!skipped || OnboardingWindow().get() != this) {
+  if (!skipped || !OwnsFirstRun()) {
     return;
   }
   if (!*skipped && settings_controller_) {

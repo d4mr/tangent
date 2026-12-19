@@ -503,8 +503,37 @@ fn keychain_preview(item: &str) -> El {
         )
 }
 
-fn keychain_companion_frame(browser: &str, w: f32, h: f32) -> El {
-    let item = keychain_label(browser);
+pub(super) fn storage_explanation(item: &str, w: f32, h: f32, skip: bool, sink: &ActionSink) -> El {
+    let compact = h < 540. || w < 500.;
+    let width = (w - 48.).min(492.);
+    let mut body = column()
+        .width(width)
+        .align(Align::Center)
+        .gap(if compact { 12. } else { 20. })
+        .child(heading("Protect your sign-ins", if compact { 24. } else { 40. }))
+        .child(caption("Tangent uses your Mac’s Keychain to protect saved passwords and cookies on this Mac.").font_size(if compact { 13. } else { 16. }));
+    if !compact {
+        body = body.child(
+            column().fill_width().align(Align::Center).gap(9.)
+                .child(caption("macOS prompt preview").font_size(12.).weight(550.))
+                .child(keychain_preview(item)),
+        );
+    }
+    let guidance = if compact {
+        &format!("If macOS asks about “{item}”, enter your login keychain password in the macOS dialog and choose “Allow”.")
+    } else {
+        "If prompted, enter your login keychain password in the macOS dialog and choose “Allow”. Only macOS receives your password."
+    };
+    body = body.child(caption(guidance).font_size(if compact { 13. } else { 14. }).ink(WHITE));
+    column().fill_width().fill_height().align(Align::Center)
+        .padding_sides([0., 58., 0., 20.]).gap(if compact { 12. } else { 24. })
+        .child(column().key("storage-explanation").width(width).grow().min_height(0.).scroll()
+            .align(Align::Center).child(el().grow()).child(body.shrink(0.)))
+        .child(main_button(if skip { "Finish setup" } else { "Continue" }, OnboardingAction::ConfirmStorage, sink))
+        .child(el().grow().max_height(if compact { 0. } else { (h - 530.).max(0.) * 0.5 }))
+}
+
+pub(super) fn keychain_companion_frame(item: &str, importing: bool, w: f32, h: f32) -> El {
     // The host centers this view on its display. The lookup signal carries
     // neither a dialog frame nor a guarantee that macOS will show a prompt.
     let compact = h < 600. || w < 560.;
@@ -570,7 +599,11 @@ fn keychain_companion_frame(browser: &str, w: f32, h: f32) -> El {
                 .max_width(w - 48.)
                 .align(Align::Center)
                 .child(
-                    caption("“Deny” skips sign-ins and imports the rest.")
+                    caption(if importing {
+                        "“Deny” skips sign-ins and imports the rest."
+                    } else {
+                        "Tangent needs this key to protect saved passwords and cookies."
+                    })
                         .key("keychain-companion-bottom")
                         .font_size(13.),
                 ),
@@ -580,7 +613,7 @@ fn keychain_companion_frame(browser: &str, w: f32, h: f32) -> El {
 pub(super) fn panel(cx: &mut Cx, t: &Transfer, w: f32, h: f32, sink: &ActionSink) -> El {
     if t.page == Page::Committing {
         if let Some(browser) = t.keychain_prompt.as_deref() {
-            return keychain_companion_frame(browser, w, h);
+            return keychain_companion_frame(&keychain_label(browser), true, w, h);
         }
     }
     let wide = (w - 48.).clamp(260., 476.);

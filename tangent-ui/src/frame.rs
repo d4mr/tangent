@@ -1095,6 +1095,25 @@ impl BrowserFrame {
             }
             return;
         }
+        if let crate::onboarding::transfer::Reply::StorageItem { name } = reply {
+            ctrl.storage_item = name;
+            return;
+        }
+        if let crate::onboarding::transfer::Reply::StorageReady = reply {
+            use crate::onboarding::OnboardingBeat;
+            let OnboardingBeat::WaitingForStorage { skip } = ctrl.beat else {
+                return;
+            };
+            ctrl.beat = OnboardingBeat::Import;
+            if skip {
+                self.handle_onboarding_action(secant_onboarding::OnboardingAction::Skip);
+            } else {
+                self.emit(HostEvent::OnboardingImport {
+                    request: crate::onboarding::transfer::Request::Discover,
+                });
+            }
+            return;
+        }
         if let Some(request) = ctrl.transfer.reply(reply) {
             self.emit(HostEvent::OnboardingImport { request });
         }
@@ -1114,6 +1133,24 @@ impl BrowserFrame {
         let skipped = action == Action::Skip;
         match action {
             Action::ToggleSound => ctrl.sound_muted = !ctrl.sound_muted,
+            Action::StorageShown => {
+                let OnboardingBeat::OpeningStorage { skip } = ctrl.beat else { return };
+                ctrl.beat = OnboardingBeat::WaitingForStorage { skip };
+                self.emit(HostEvent::OnboardingImport { request: Request::OpenStorage });
+                return;
+            }
+            Action::ConfirmStorage => {
+                let OnboardingBeat::Storage { skip } = ctrl.beat else { return };
+                ctrl.beat = OnboardingBeat::OpeningStorage { skip };
+                return;
+            }
+            _ if matches!(ctrl.beat, OnboardingBeat::Storage { .. }
+                | OnboardingBeat::OpeningStorage { .. } | OnboardingBeat::WaitingForStorage { .. }) => return,
+            Action::Skip if ctrl.first_run && ctrl.beat == OnboardingBeat::Arrival => {
+                ctrl.beat = OnboardingBeat::Storage { skip: true };
+                self.onboarding_audio.sync_cue(ctrl.audio_cue(), ctrl.sound_muted);
+                return;
+            }
             Action::Skip => (),
             Action::Advance => {
                 if ctrl.beat == OnboardingBeat::Import
@@ -1121,7 +1158,7 @@ impl BrowserFrame {
                 {
                     return;
                 }
-                discover = ctrl.beat == OnboardingBeat::Arrival;
+                discover = ctrl.beat == OnboardingBeat::Arrival && !ctrl.first_run;
                 ctrl.advance();
             }
             Action::Later if ctrl.beat == OnboardingBeat::Import => ctrl.advance(),
