@@ -60,6 +60,10 @@ constexpr base::FilePath::CharType kLoginDataForProfileFileName[] =
 constexpr base::FilePath::CharType kLoginDataForAccountFileName[] =
     FILE_PATH_LITERAL("Login Data For Account");
 
+// From chrome/common/mac/app_mode_common.h in the app_mode_app_support target.
+constexpr base::FilePath::CharType kRunningChromeVersionSymlinkName[] =
+    FILE_PATH_LITERAL("RunningChromeVersion");
+
 std::atomic<bool> g_fresh_user_data_dir{false};
 std::atomic<bool> g_start_over_token{false};
 
@@ -280,7 +284,23 @@ bool IsFreshUserDataDir(const base::FilePath& user_data_dir) {
        entry = entries.Next()) {
     struct stat info;
     if (stat(entry.value().c_str(), &info) != 0) {
-      if (errno != ENOENT || ProbePath(entry) != Presence::kAbsent) {
+      if (errno != ENOENT) {
+        return false;
+      }
+      if (lstat(entry.value().c_str(), &info) != 0) {
+        if (errno == ENOENT) {
+          continue;  // The entry vanished during enumeration.
+        }
+        return false;
+      }
+      // Chromium can create dangling process symlinks before first launch
+      // reaches this guard. Other dangling links could hide profile data.
+      const auto name = entry.BaseName().value();
+      if (!S_ISLNK(info.st_mode) ||
+          (name != chrome::kSingletonLockFilename &&
+           name != chrome::kSingletonCookieFilename &&
+           name != chrome::kSingletonSocketFilename &&
+           name != kRunningChromeVersionSymlinkName)) {
         return false;
       }
       continue;

@@ -4,6 +4,7 @@
 #include "tangent/browser/safe_storage/safe_storage_guard.h"
 
 #include <Security/Security.h>
+#include <unistd.h>
 
 #include <deque>
 #include <string>
@@ -155,6 +156,47 @@ TEST_F(SafeStorageGuardTest, FreshUserDataDirDetection) {
   ASSERT_TRUE(
       base::WriteFile(temp.GetPath().Append(chrome::kLocalStateFilename), "{}"));
   EXPECT_FALSE(IsFreshUserDataDir(temp.GetPath()));
+}
+
+TEST_F(SafeStorageGuardTest, FreshUserDataDirWithProcessSymlinks) {
+  base::ScopedTempDir temp;
+  ASSERT_TRUE(temp.CreateUniqueTempDir());
+  const auto dir = temp.GetPath().AppendASCII("User Data");
+  ASSERT_TRUE(base::CreateDirectory(dir.AppendASCII("Crashpad")));
+  const auto lock = dir.Append(chrome::kSingletonLockFilename);
+  const auto cookie = dir.Append(chrome::kSingletonCookieFilename);
+  const auto version = dir.AppendASCII("RunningChromeVersion");
+  const auto socket = dir.Append(chrome::kSingletonSocketFilename);
+  const auto target = temp.GetPath().AppendASCII("socket");
+  ASSERT_TRUE(base::WriteFile(target, "x"));
+  ASSERT_EQ(0, symlink("host-123", lock.value().c_str()));
+  ASSERT_EQ(0, symlink("456", cookie.value().c_str()));
+  ASSERT_EQ(0, symlink("160.0.0.0", version.value().c_str()));
+  ASSERT_EQ(0, symlink(target.value().c_str(), socket.value().c_str()));
+  ASSERT_TRUE(IsFreshUserDataDir(dir));
+
+  const auto local_state = dir.Append(chrome::kLocalStateFilename);
+  ASSERT_TRUE(base::WriteFile(local_state, "{}"));
+  EXPECT_FALSE(IsFreshUserDataDir(dir));
+  ASSERT_TRUE(base::DeleteFile(local_state));
+
+  const auto profile = dir.AppendASCII("Default");
+  const auto network = profile.Append(chrome::kNetworkDataDirname);
+  ASSERT_TRUE(base::CreateDirectory(network));
+  ASSERT_TRUE(base::WriteFile(network.Append(chrome::kCookieFilename), "x"));
+  EXPECT_FALSE(IsFreshUserDataDir(dir));
+  ASSERT_TRUE(base::DeletePathRecursively(profile));
+
+  ASSERT_TRUE(base::DeleteFile(target));
+  EXPECT_TRUE(IsFreshUserDataDir(dir));
+  ASSERT_EQ(0, symlink("unmounted", profile.value().c_str()));
+  EXPECT_FALSE(IsFreshUserDataDir(dir));
+  ASSERT_EQ(0, unlink(profile.value().c_str()));
+
+  ASSERT_EQ(0, unlink(lock.value().c_str()));
+  ASSERT_TRUE(base::CreateDirectory(lock));
+  ASSERT_TRUE(base::WriteFile(lock.Append(chrome::kPreferencesFilename), "{}"));
+  EXPECT_FALSE(IsFreshUserDataDir(dir));
 }
 
 TEST_F(SafeStorageGuardTest, NeverOverwritesExistingKeyAndRefusesOnExistingDir) {
