@@ -227,6 +227,9 @@ describe("counting update checks", () => {
       key = KEY as string | null,
       day = "2026-12-19",
       dataset,
+      posthog = null as string | null,
+      posthogFails = false,
+      counted = true,
     }: {
       url?: string;
       method?: string;
@@ -235,23 +238,42 @@ describe("counting update checks", () => {
       key?: string | null;
       day?: string;
       dataset?: { writeDataPoint: (row: Row) => void };
+      posthog?: string | null;
+      posthogFails?: boolean;
+      counted?: boolean;
     } = {},
   ) {
     const rows: Row[] = [];
+    const sent: { url: string; body: any }[] = [];
+    const pending: Promise<unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push({ url, body: JSON.parse(String(init.body)) });
+      if (posthogFails) throw new Error("PostHog unreachable");
+      return new Response('{"status":1}');
+    });
     const headers = new Headers();
     if (agent !== null) headers.set("user-agent", agent);
     if (address !== null) headers.set("cf-connecting-ip", address);
     vi.useFakeTimers();
     vi.setSystemTime(new Date(`${day}T13:00:00Z`));
     try {
-      const response = await worker.fetch(new Request(url, { method, headers }), {
-        CONTROL: control.r2(),
-        CHECKS: (dataset ?? { writeDataPoint: (row: Row) => rows.push(row) }) as AnalyticsEngineDataset,
-        CHECK_TOKEN_KEY: key ?? undefined,
-      });
-      return { response, rows, token: rows[0]?.blobs?.[9] ?? undefined };
+      const response = await worker.fetch(
+        new Request(url, { method, headers }),
+        {
+          CONTROL: control.r2(),
+          CHECKS: counted
+            ? ((dataset ?? { writeDataPoint: (row: Row) => rows.push(row) }) as AnalyticsEngineDataset)
+            : undefined,
+          CHECK_TOKEN_KEY: key ?? undefined,
+          POSTHOG_API_KEY: posthog ?? undefined,
+        },
+        { waitUntil: (work) => void pending.push(work) },
+      );
+      await Promise.all(pending);
+      return { response, rows, sent, token: rows[0]?.blobs?.[9] ?? undefined };
     } finally {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   }
 
@@ -375,5 +397,66 @@ describe("counting update checks", () => {
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(feed);
       expect(response.headers.get("x-tangent-feed-sha256")).toBe(record.feed.sha256);
     }
+  });
+
+  it("sends a check by Tangent's updater to PostHog, under the daily token", async () => {
+    const { control } = await activeChannel();
+    const { response, rows, sent } = await check(control, { posthog: "phc_test" });
+    expect(response.status).toBe(200);
+    expect(sent).toEqual([
+      {
+        url: "https://us.i.posthog.com/capture/",
+        body: {
+          api_key: "phc_test",
+          event: "update_check",
+          distinct_id: rows[0].blobs![9],
+          properties: {
+            $lib: "tangent-updates",
+            $process_person_profile: false,
+            $geoip_disable: true,
+            channel: "nightly",
+            arch: "arm64",
+            app: "Tangent Nightly",
+            app_version: "0.1.0",
+            sparkle_version: "2.11.0",
+            offered_build: "1001",
+            status: 200,
+            method: "GET",
+            revision: 4,
+          },
+        },
+      },
+    ]);
+    expect(JSON.stringify(sent)).not.toContain(ADDRESS);
+    expect(JSON.stringify(sent)).not.toContain("203.0");
+  });
+
+  it.each([
+    ["no PostHog key", {}],
+    ["no token key, so no way to tell copies apart", { posthog: "phc_test", key: null }],
+    ["another client", { posthog: "phc_test", agent: "Mozilla/5.0" }],
+    ["the website's request", { posthog: "phc_test", url: RELEASE_JSON }],
+  ])("sends nothing to PostHog with %s", async (_name, options) => {
+    const { control } = await activeChannel();
+    const { rows, sent } = await check(control, options);
+    expect(sent).toEqual([]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("serves the same feed and keeps its own row when PostHog cannot be reached", async () => {
+    const { control, feed } = await activeChannel();
+    const { response, rows, sent } = await check(control, { posthog: "phc_test", posthogFails: true });
+    expect(sent).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(feed);
+  });
+
+  it("sends to PostHog without a dataset", async () => {
+    const { control } = await activeChannel();
+    const { response, sent } = await check(control, { posthog: "phc_test", counted: false });
+    expect(response.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body.distinct_id).toMatch(/^[0-9a-f]{16}$/);
   });
 });

@@ -16,10 +16,11 @@
  * instead of acting on half-valid data.
  *
  * Each answer for a known feed is also counted in an Analytics Engine dataset
- * (binding CHECKS), so we can see how many copies are in use. The count is an
- * observation only: it is written after the answer is decided, and a missing
- * binding or a failed write never changes that answer. See "Counting update
- * checks" in release/APPCAST.md for what a row holds.
+ * (binding CHECKS), so we can see how many copies are in use, and each check
+ * by Tangent's updater is sent to PostHog as an `update_check` event when
+ * POSTHOG_API_KEY is set. Both are observations only: they happen after the
+ * answer is decided, and a missing binding or a failed write never changes
+ * that answer. See "Counting update checks" in release/APPCAST.md.
  */
 
 import recordSchema from "../../manifest.schema.json";
@@ -39,6 +40,15 @@ export interface Env {
   CHECKS?: AnalyticsEngineDataset;
   /** Secret that keys the daily token. Without it rows carry no token. */
   CHECK_TOKEN_KEY?: string;
+  /** PostHog project key. Without it nothing is sent to PostHog. */
+  POSTHOG_API_KEY?: string;
+  /** PostHog ingestion host. Defaults to the US cloud. */
+  POSTHOG_HOST?: string;
+}
+
+/** The part of ExecutionContext the Worker uses. */
+interface Background {
+  waitUntil(work: Promise<unknown>): void;
 }
 
 const BASE_HEADERS = {
@@ -96,13 +106,14 @@ async function dailyToken(key: string, day: string, address: string, client: str
 async function count(
   request: Request,
   env: Env,
+  background: Background | undefined,
   channel: string,
   arch: string,
   resource: string,
   status: number,
   offer: Offer | undefined,
 ): Promise<void> {
-  if (env.CHECKS === undefined) return;
+  if (env.CHECKS === undefined && !env.POSTHOG_API_KEY) return;
   const agent = request.headers.get("user-agent") ?? "";
   const sparkle = SPARKLE_CLIENT.exec(agent);
   const version = (text: string) => (VERSION.test(text) ? text : "?");
@@ -111,7 +122,40 @@ async function count(
   if (sparkle !== null && address !== null && env.CHECK_TOKEN_KEY) {
     token = await dailyToken(env.CHECK_TOKEN_KEY, new Date().toISOString().slice(0, 10), address, agent);
   }
-  env.CHECKS.writeDataPoint({
+  // PostHog gets only what counts copies: a check by Tangent's updater that
+  // has a token. The event is sent from here, so PostHog never sees the
+  // caller's address, and it makes no person profile.
+  if (env.POSTHOG_API_KEY && sparkle !== null && token !== "" && resource === "appcast.xml") {
+    const host = (env.POSTHOG_HOST || "https://us.i.posthog.com").replace(/\/$/, "");
+    const sent = fetch(`${host}/capture/`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        api_key: env.POSTHOG_API_KEY,
+        event: "update_check",
+        distinct_id: token,
+        properties: {
+          $lib: "tangent-updates",
+          $process_person_profile: false,
+          $geoip_disable: true,
+          channel,
+          arch,
+          app: sparkle[1],
+          app_version: version(sparkle[2]),
+          sparkle_version: version(sparkle[3]),
+          offered_build: offer?.build ?? "",
+          status,
+          method: request.method,
+          revision: offer?.revision ?? 0,
+        },
+      }),
+    }).then(
+      () => undefined,
+      () => undefined,
+    );
+    background?.waitUntil(sent);
+  }
+  env.CHECKS?.writeDataPoint({
     indexes: [`${channel}/${arch}`],
     blobs: [
       channel,
@@ -182,7 +226,7 @@ async function answer(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, background?: Background): Promise<Response> {
     const head = request.method === "HEAD";
     if (request.method !== "GET" && !head) {
       return json({ error: "method not allowed" }, 405, head, { allow: "GET, HEAD" });
@@ -195,7 +239,7 @@ export default {
     let offer: Offer | undefined;
     const response = await answer(env, channel, arch, resource, head, (found) => (offer = found));
     try {
-      await count(request, env, channel, arch, resource, response.status, offer);
+      await count(request, env, background, channel, arch, resource, response.status, offer);
     } catch {
       // The count is never a reason to withhold the feed.
     }

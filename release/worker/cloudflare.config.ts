@@ -27,6 +27,9 @@ export default defineConfig({
       // Random value that keys the daily token. Nobody keeps a copy: setting a
       // new one only starts the day's count of copies again.
       CHECK_TOKEN_KEY: bindings.secret(),
+      // PostHog project key (the public one that only writes events). Each
+      // check by Tangent's updater becomes an `update_check` event there.
+      POSTHOG_API_KEY: bindings.secret(),
     },
   },
 });
