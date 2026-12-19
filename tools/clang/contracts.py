@@ -182,6 +182,16 @@ def collect(rows, changed, *, require_menu=False):
             (caller == "extensions::ChromeExtensionFunctionDetails::GetCurrentWindowController"
              and name == "extensions::WindowController::GetBrowserWindowInterface"))
         if kind in ("call", "reference") and (owned or added or controller_read):
+            if (name == "tangent::SpaceRegistry::MoveWindowsForDeletion" and
+                    caller != "tangent::SpaceRegistry::OnProfileDeletionTargetReady"):
+                failures.append(f"{location}: replace shells only at the profile deletion gateway")
+            if (name == "tangent::workspace::WorkspaceCoordinator::TryReplaceViewportShells" and
+                    caller != "tangent::ProfileDeletionWindows::Move"):
+                failures.append(f"{location}: replace shells only in the checked window batch")
+            if (name == "tangent::RecordViewportSessionSpace" and caller not in {
+                    "tangent::production::ProjectionSink::ProjectCommittedChange",
+                    "tangent::RestoreViewportShell"}):
+                failures.append(f"{location}: project shell space through the session writer")
             # The Mojo bindings exist in production, but invoking the recorder
             # requires EnableVizTestApis and terminates an ordinary browser.
             if name in {"viz::mojom::FrameSinkManager::CreateMetricsRecorderForTest",

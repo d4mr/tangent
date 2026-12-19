@@ -164,6 +164,34 @@ class CompilerTest(unittest.TestCase):
                               "view.PrepareForNativeContextMenu(); PauseContextMenuPointerMac();")
         self.assertEqual(len(failures(late)), 1)
 
+    def test_profile_deletion_window_gateway(self):
+        rows = self.compile("tangent/browser/profile.cc", """
+            namespace tangent {
+            void RecordViewportSessionSpace();
+            namespace workspace {
+              struct WorkspaceCoordinator { void TryReplaceViewportShells(); };
+            }
+            struct ProfileDeletionWindows {
+              void Move(workspace::WorkspaceCoordinator& c) {
+                c.TryReplaceViewportShells();
+              }
+            };
+            struct SpaceRegistry {
+              void MoveWindowsForDeletion();
+              void OnProfileDeletionTargetReady() { MoveWindowsForDeletion(); }
+              void Observer(workspace::WorkspaceCoordinator& c) {
+                MoveWindowsForDeletion();
+                c.TryReplaceViewportShells();
+                RecordViewportSessionSpace();
+              }
+            };
+            }
+        """)
+        failures = contracts.collect(rows, {})[-1]
+        self.assertEqual(len(set(failures)), 3, failures)
+        for reason in ("deletion gateway", "checked window batch", "session writer"):
+            self.assertTrue(any(reason in message for message in failures), failures)
+
     def test_viz_test_recording_is_unavailable_to_production(self):
         rows = self.compile("components/viz/host/host_frame_sink_manager.cc", """
             namespace viz::mojom {
