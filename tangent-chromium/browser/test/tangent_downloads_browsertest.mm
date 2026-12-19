@@ -10,7 +10,7 @@
 //   - a command the download does not offer right now is refused;
 //   - a running download cannot be removed out from under its Cancel;
 //   - every in-flight download is pushed, each with its own controls;
-//   - a closed Library receives no full-list or progress pushes;
+//   - a closed Library receives progress without a full history push;
 //   - the Library reaches every match a page at a time.
 //
 // Downloads come from content::SlowDownloadHttpResponse, which sends a first
@@ -30,6 +30,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
@@ -53,6 +54,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/slow_download_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
@@ -109,6 +111,18 @@ class TangentDownloadsTest : public TangentBrowserTestBase {
     TangentBrowserTestBase::SetUpOnMainThread();
     embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
         &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          if (request.relative_url != "/Installer.dmg") {
+            return nullptr;
+          }
+          auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("application/x-apple-diskimage");
+          response->AddCustomHeader("Content-Disposition", "attachment");
+          response->set_content("A test fixture, never opened.");
+          return response;
+        }));
     ASSERT_TRUE(embedded_test_server()->Start());
 
     view_ = views::AsViewClass<TangentBrowserView>(
@@ -233,6 +247,58 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, FileMenuRechecksBindingAndHidesOnly
   EXPECT_FALSE(manager()->GetDownload(id));
   base::ScopedAllowBlockingForTesting allow;
   EXPECT_TRUE(base::PathExists(path));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, DiskImageHasFileActionsAfterApproval) {
+  DownloadTestFileActivityObserver chooser(view_->DisplayedProfile());
+  chooser.EnableFileChooser(true);
+  manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+      embedded_test_server()->GetURL("/Installer.dmg"),
+      TRAFFIC_ANNOTATION_FOR_TESTS));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto items = Downloads();
+    return items.size() == 1 && (items.front()->IsDangerous() ||
+                                 items.front()->GetState() == DownloadItem::COMPLETE);
+  }));
+  auto* item = Downloads().front();
+  if (item->IsDangerous()) {
+    item->ValidateDangerousDownload();
+  }
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return item->GetState() == DownloadItem::COMPLETE; }));
+  const uint32_t id = item->GetId();
+  const auto path = item->GetTargetFilePath();
+  auto* controller = view_->downloads_controller_for_testing();
+  using Menu = TangentDownloadsController::FileMenu;
+  base::test::TestFuture<Menu> first;
+  controller->PrepareFileMenu(id, first.GetCallback());
+  auto menu = first.Take();
+  EXPECT_TRUE(menu.file_available);
+  EXPECT_EQ(menu.copy_label, u"Copy DMG");
+  EXPECT_FALSE(menu.open_label.empty());
+
+  // A missing file still has its own menu. Neither a path nor a successful
+  // application lookup can stand in for the identity of the original file.
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::Move(path, path.AddExtension("moved")));
+    ASSERT_TRUE(base::WriteFile(path, "replacement"));
+  }
+  std::move(menu.execute).Run(TangentDownloadsController::FileAction::kTrash);
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(manager()->GetDownload(id));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::PathExists(path));
+    ASSERT_TRUE(base::DeleteFile(path));
+  }
+  base::test::TestFuture<Menu> second;
+  controller->PrepareFileMenu(id, second.GetCallback());
+  auto missing = second.Take();
+  EXPECT_FALSE(missing.file_available);
+  std::move(missing.execute).Run(TangentDownloadsController::FileAction::kHide);
+  EXPECT_FALSE(manager()->GetDownload(id));
 }
 
 // Exercise the viewer button itself. A successful file-picker write alone

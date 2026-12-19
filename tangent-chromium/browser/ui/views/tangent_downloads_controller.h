@@ -78,13 +78,16 @@ class TangentDownloadsController
 
   // The menu owns a single-use action scoped to this profile binding.
   // File operations are available only for a safe, complete, regular file.
-  enum class FileAction { kCopy = 960, kMessages, kAirDrop, kOpen, kReveal,
+  enum class FileAction { kCopy = 960, kMessages, kAirDrop, kMail, kOpen, kReveal,
                           kHide, kTrash };
   struct FileMenu {
     std::u16string copy_label;
     std::u16string open_label;
     bool messages = false;
     bool air_drop = false;
+    bool mail = false;
+    // Set only after inspecting the actual target, independent of its type.
+    bool file_available = false;
     base::OnceCallback<void(FileAction)> execute;
   };
   void PrepareFileMenu(uint32_t id, base::OnceCallback<void(FileMenu)> ready);

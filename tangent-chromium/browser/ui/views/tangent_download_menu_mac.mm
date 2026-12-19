@@ -12,6 +12,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/download_manager.h"
@@ -21,6 +22,12 @@ namespace {
 
 using Action = TangentDownloadsController::FileAction;
 using Item = download::DownloadItem;
+
+// History can outlive a file or record a cancelled transfer. Those rows
+// still have a menu, but they never grant file access.
+bool IsHistoryRow(Item* item) {
+  return item && !item->IsTransient() && item->GetState() != Item::IN_PROGRESS;
+}
 
 bool IsCompleteFile(Item* item) {
   return item && item->GetState() == Item::COMPLETE && !item->IsTransient() &&
@@ -50,10 +57,13 @@ std::optional<FileIdentity> Identify(const base::FilePath& path) {
 }
 
 NSSharingService* Service(Action action) {
-  return [NSSharingService
-      sharingServiceNamed:action == Action::kMessages
-                              ? NSSharingServiceNameComposeMessage
-                              : NSSharingServiceNameSendViaAirDrop];
+  NSSharingServiceName name = NSSharingServiceNameSendViaAirDrop;
+  if (action == Action::kMessages) {
+    name = NSSharingServiceNameComposeMessage;
+  } else if (action == Action::kMail) {
+    name = NSSharingServiceNameComposeEmail;
+  }
+  return [NSSharingService sharingServiceNamed:name];
 }
 
 // Only macOS sees the file URL. The UI supplies neither a path nor a verb.
@@ -67,6 +77,7 @@ void Perform(const base::FilePath& path, Action action) {
       break;
     }
     case Action::kMessages:
+    case Action::kMail:
     case Action::kAirDrop: {
       NSSharingService* service = Service(action);
       if ([service canPerformWithItems:@[ url ]]) {
@@ -102,10 +113,11 @@ struct TangentDownloadsController::FileTarget {
   std::string guid;
   base::FilePath path;
 
-  TangentDownloadsController* Resolve() const {
+  TangentDownloadsController* Resolve(bool needs_file) const {
     auto* manager = owner ? owner->download_manager() : nullptr;
     Item* row = manager ? manager->GetDownload(id) : nullptr;
-    if (!IsCompleteFile(row) || row->GetGuid() != guid ||
+    if (!IsHistoryRow(row) || (needs_file && !IsCompleteFile(row)) ||
+        row->GetGuid() != guid ||
         row->GetTargetFilePath() != path) {
       return nullptr;
     }
@@ -115,12 +127,13 @@ struct TangentDownloadsController::FileTarget {
   static void Ready(FileTarget target,
                     base::OnceCallback<void(FileMenu)> ready,
                     std::optional<FileIdentity> file) {
-    if (!target.Resolve()) {
+    if (!target.Resolve(file.has_value())) {
       return;
     }
     const auto& path = target.path;
     FileMenu menu;
     if (file) {
+      menu.file_available = true;
       NSURL* url = base::apple::FilePathToNSURL(path);
       std::string ext = path.FinalExtension();
       menu.copy_label = u"Copy File";
@@ -131,8 +144,9 @@ struct TangentDownloadsController::FileTarget {
       NSURL* app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url];
       NSString* name = app.lastPathComponent.stringByDeletingPathExtension;
       menu.open_label =
-          name.length ? u"Open in " + base::SysNSStringToUTF16(name) : u"Open";
+          name.length ? u"Open in " + base::SysNSStringToUTF16(name) : u"Open with Default App";
       menu.messages = [Service(Action::kMessages) canPerformWithItems:@[ url ]];
+      menu.mail = [Service(Action::kMail) canPerformWithItems:@[ url ]];
       menu.air_drop = [Service(Action::kAirDrop) canPerformWithItems:@[ url ]];
     }
     menu.execute = base::BindOnce(&Execute, std::move(target), file);
@@ -142,7 +156,7 @@ struct TangentDownloadsController::FileTarget {
   static void Execute(FileTarget target,
                       std::optional<FileIdentity> file,
                       Action action) {
-    auto* controller = target.Resolve();
+    auto* controller = target.Resolve(action != Action::kHide);
     if (!controller) {
       return;
     }
@@ -167,7 +181,7 @@ struct TangentDownloadsController::FileTarget {
   }
 
   static void DidTrash(FileTarget target, bool trashed) {
-    if (auto* current = target.Resolve(); current && trashed) {
+    if (auto* current = target.Resolve(true); current && trashed) {
       current->HandleDownloadsRemove(target.id);
     }
   }
@@ -176,7 +190,7 @@ struct TangentDownloadsController::FileTarget {
                                FileIdentity file,
                                Action action,
                                std::optional<FileIdentity> actual) {
-    auto* current = target.Resolve();
+    auto* current = target.Resolve(true);
     if (!current || actual != file) {
       return;
     }
@@ -193,11 +207,17 @@ void TangentDownloadsController::PrepareFileMenu(
     base::OnceCallback<void(FileMenu)> ready) {
   auto* manager = download_manager();
   Item* item = manager ? manager->GetDownload(id) : nullptr;
-  if (!IsCompleteFile(item)) {
+  if (!IsHistoryRow(item)) {
     return;
   }
   FileTarget target{weak_factory_.GetWeakPtr(), id, item->GetGuid(),
                     item->GetTargetFilePath()};
+  if (!IsCompleteFile(item)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&FileTarget::Ready, std::move(target),
+                                  std::move(ready), std::nullopt));
+    return;
+  }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&Identify, target.path),

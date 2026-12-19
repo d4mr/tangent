@@ -708,7 +708,7 @@ void TangentContextMenus::ShowDownloadMenu(
     model->AddItem(static_cast<int>(action), label);
   };
   menu_disabled_commands_.clear();
-  const bool file = !menu.copy_label.empty();
+  const bool file = menu.file_available;
   if (file) {
     add(Action::kCopy, menu.copy_label);
     model->AddSeparator(ui::NORMAL_SEPARATOR);
@@ -718,11 +718,18 @@ void TangentContextMenus::ShowDownloadMenu(
     if (menu.air_drop) {
       add(Action::kAirDrop, u"AirDrop");
     }
-    if (menu.messages || menu.air_drop) {
+    if (menu.mail) {
+      add(Action::kMail, u"Send via Mail");
+    }
+    if (menu.messages || menu.air_drop || menu.mail) {
       model->AddSeparator(ui::NORMAL_SEPARATOR);
     }
     add(Action::kOpen, menu.open_label);
     add(Action::kReveal, u"Show in Finder");
+    model->AddSeparator(ui::NORMAL_SEPARATOR);
+  } else {
+    add(Action::kOpen, u"File unavailable");
+    menu_disabled_commands_.insert(static_cast<int>(Action::kOpen));
     model->AddSeparator(ui::NORMAL_SEPARATOR);
   }
   add(Action::kHide, u"Hide from Tangent");

@@ -414,7 +414,7 @@ void TangentDownloadsController::HandleDownloadsOpen(uint32_t id) {
   content::DownloadManager* manager = download_manager();
   download::DownloadItem* item =
       manager ? manager->GetDownload(id) : nullptr;
-  if (!item) {
+  if (!item || item->IsDangerous() || item->IsInsecure()) {
     return;
   }
   Profile* displayed_profile = view_->DisplayedProfile();
@@ -441,7 +441,8 @@ void TangentDownloadsController::HandleDownloadsRemove(uint32_t id) {
   // A download that offers Cancel is still running, and Remove() would cancel
   // it unasked. The row hides its remove control by this same rule; a stale
   // or forged event stops here.
-  if (ActionsFor(item) & kGpuiDownloadActionCancel) {
+  if (item->GetState() == download::DownloadItem::IN_PROGRESS ||
+      (ActionsFor(item) & kGpuiDownloadActionCancel)) {
     VLOG(1) << "TangentDownloadsController: refused remove of running "
                "download "
             << id;

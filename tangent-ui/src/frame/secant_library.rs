@@ -1225,7 +1225,7 @@ fn download_row(
     let group = format!("library-row-{id}");
     let hv = g.row_hover;
     let controls_room = if commands.is_empty() { 0.0 } else { commands.len() as f32 * 24.0 + (commands.len() - 1) as f32 * 4.0 };
-    let remove_room = if removable { 24.0 } else { 0.0 };
+    let remove_room = if removable { 50.0 } else { 0.0 };
     let between = if controls_room > 0.0 && removable { 4.0 } else { 0.0 };
 
     let mut line = row()
@@ -1260,6 +1260,24 @@ fn download_row(
         over = over.child(download_controls(model, host, id, filename, commands).right(10.0 + remove_room + between).top((50.0 - CONTROL) / 2.0));
     }
     if removable {
+        // Keep a visible route to the same native menu as secondary click.
+        let menu = host.clone();
+        let more = row()
+            .size(22.0, 22.0)
+            .radius(11.0)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(format!("Actions for {filename}"))
+            .hover(move |s| s.fill(g.tile_hover))
+            .pressed(|s| s.fill(Tok::Press))
+            .child(icon(&glyph(Glyph::More)).size(16.0, 16.0).ink(Ink::Quiet).decorative())
+            .opacity(0.0)
+            .group_hover(&group, |s| s.opacity(1.0))
+            .press_keeps_focus()
+            .on_press(move |_| menu.emit(crate::host_event::HostEvent::DownloadsContextRequested { id }));
+        over = over.child(more.right(36.0).top(14.0));
         let remove = host.clone();
         let control = row()
             .size(22.0, 22.0)
@@ -1446,7 +1464,8 @@ mod tests {
             state.sidebar_width = 382.0.into();
             for id in [7, 14] {
                 state.downloads_list.push(DownloadRow {
-                    id, filename: format!("report-{id}.pdf"), kind: "pdf".into(), host: "example.com".into(),
+                    id, filename: if id == 7 { "Tangent-Nightly-202612191424 (2).dmg".into() } else { format!("report-{id}.pdf") },
+                    kind: if id == 7 { "DMG" } else { "pdf" }.into(), host: "example.com".into(),
                     time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
                     state: DownloadState::Complete, actions: Default::default(),
                 });
@@ -1464,6 +1483,29 @@ mod tests {
         ui.frame_at(382., 300., 0.);
         test_frame::take_events();
         (ui, host)
+    }
+
+    #[test]
+    fn disk_image_menu_is_reachable_from_the_row_and_its_actions_button() {
+        let (mut ui, host) = downloads();
+        let name = "Tangent-Nightly-202612191424 (2).dmg";
+        let (x, y) = ui.find_label(name).unwrap();
+        ui.input(Input::PointerMove { x, y });
+        ui.frame(382., 300., 0.016);
+        for button in [Button::Secondary, Button::Primary] {
+            let (x, y) = if button == Button::Primary {
+                ui.find_label(&format!("Actions for {name}")).unwrap()
+            } else {
+                (x, y)
+            };
+            ui.input(Input::PointerMove { x, y });
+            for down in [true, false] {
+                ui.input(Input::PointerButton { x, y, button, down, clicks: 1, modifiers: Modifiers::NONE });
+            }
+            ui.frame(382., 300., 0.016);
+            assert_eq!(test_frame::take_events(), [r#"{"type":"downloads_context_requested","id":7}"#]);
+            assert!(host.take_requests().is_empty());
+        }
     }
 
     #[test]
