@@ -1336,6 +1336,7 @@ PY
     echo 'from types import SimpleNamespace as Distribution' >"$fake_python/signing/model.py"
     printf '%s\n' \
         "class ChromiumCodeSignConfig:" \
+        "    run_spctl_assess = True" \
         "    def __init__(self, *args, **kwargs):" \
         "        pass" \
         >"$fake_python/signing/chromium_config.py"
@@ -1538,6 +1539,7 @@ PY
 config = TangentCodeSignConfig()
 dist, = config.distributions
 assert dist.product_dirname == "Tangent"
+assert config.run_spctl_assess is False, "the signer would ask Gatekeeper before notarizing"
 assert not getattr(dist, "channel_customize", False)
 print(config.version)'
     )"

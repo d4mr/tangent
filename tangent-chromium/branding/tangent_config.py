@@ -74,3 +74,12 @@ class TangentCodeSignConfig(ChromiumCodeSignConfig):
     @property
     def distributions(self):
         return [Distribution(**CHANNELS[self._tangent_release_channel])]
+
+    @property
+    def run_spctl_assess(self):
+        # Chromium's signer asks Gatekeeper right after signing, before it
+        # notarizes. Gatekeeper rejects a Developer ID app that is not
+        # notarized yet ("Unnotarized Developer ID"), so that question can
+        # only fail. scripts/package-release.sh asks it where it can be
+        # answered: about the stapled app inside the finished disk image.
+        return False
