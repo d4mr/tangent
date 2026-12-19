@@ -11,6 +11,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -298,7 +299,18 @@ void ProfileRecorder::OnProfileAdded(const base::FilePath& path) {
 }
 
 void ProfileRecorder::OnProfileIsOmittedChanged(const base::FilePath& path) {
-  Local(path.BaseName().value(), true);
+  const auto id = path.BaseName().value();
+  auto* entry = Find(id);
+  if (entry && !entry->IsOmitted() && entry->IsEphemeral()) {
+    // Chromium clears omission immediately before clearing ephemeral on
+    // a promoted profile, including the last profile's replacement. Only
+    // the first write notifies us. Read both facts after the transaction.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ProfileRecorder::Local, weak_.GetWeakPtr(),
+                                  id, true));
+    return;
+  }
+  Local(id, true);
 }
 
 void ProfileRecorder::OnProfileNameChanged(const base::FilePath& path,

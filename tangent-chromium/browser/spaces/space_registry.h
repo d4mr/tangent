@@ -317,6 +317,7 @@ class SpaceRegistry : public ProfileManagerObserver {
     ProfileMetrics::ProfileDelete deletion_source;
     std::string target_key;
     base::RepeatingCallback<bool()> authorize;
+    std::unique_ptr<ScopedProfileKeepAlive> source_pin;
     std::unique_ptr<ScopedProfileKeepAlive> target_pin;
   };
 

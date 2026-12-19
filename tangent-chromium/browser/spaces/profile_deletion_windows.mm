@@ -96,13 +96,30 @@ class ProfileDeletionWindows {
     }
     std::vector<workspace::ViewportId> ids;
     for (const auto& pair : pairs_) {
+      if (!Live(pair.old.get()) || !Live(pair.next.get())) {
+        return false;
+      }
+      const auto* blank = service_->state().FindViewport(
+          workspace::ViewportId(pair.next->viewport_id()));
+      if (!blank || blank->committed_space_id || blank->pending ||
+          blank->displayed || blank->sealed_ephemeral) {
+        return false;
+      }
       ids.emplace_back(pair.id);
     }
-    if (!service_->coordinator_->TryReplaceViewportShells(
-            ids, [&] { return Exchange(); },
-            [&] { return Verify(path, target); })) {
-      return false;
-    }
+    return service_->coordinator_->TryReplaceViewportShells(
+        ids, [&] { return Exchange(); },
+        [&] {
+          if (!Verify(path, target)) {
+            return false;
+          }
+          Reveal();
+          return true;
+        });
+  }
+
+ private:
+  void Reveal() {
     // All candidates have their own presentation before any old frame
     // leaves. Order each replacement next to its own original, without
     // activating another user's window.
@@ -115,7 +132,9 @@ class ProfileDeletionWindows {
       if (before.visible) {
         [after orderWindow:NSWindowBelow relativeTo:before.windowNumber];
       }
-      after.alphaValue = before.alphaValue;
+      // Remote Cocoa can still be holding the window transparent until
+      // its first compositor frame. Update the pending value as well.
+      pair.next->GetWidget()->SetOpacity(1.f);
       if (before.miniaturized) {
         [after miniaturize:nil];
       } else if (before.keyWindow) {
@@ -126,10 +145,8 @@ class ProfileDeletionWindows {
         pair.old->GetWidget()->Close();
       }
     }
-    return true;
   }
 
- private:
   struct Pair {
     base::WeakPtr<TangentBrowserView> old;
     base::WeakPtr<TangentBrowserView> next;
@@ -178,7 +195,7 @@ class ProfileDeletionWindows {
                                           bounds->corner_radius);
     }
     NSWindow* window = Native(next);
-    window.alphaValue = 0;
+    next->GetWidget()->SetOpacity(0.f);
     [window setFrame:pair.frame display:NO];
     next->GetWidget()->ShowInactive();
     return Live(pair.next.get()) && NSEqualRects(window.frame, pair.frame);

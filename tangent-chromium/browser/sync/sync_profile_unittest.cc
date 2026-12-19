@@ -578,6 +578,31 @@ TEST_F(ProfileSync, ReorderOnlyOne) {
   EXPECT_TRUE(trace->commits.empty());
 }
 
+TEST_F(ProfileSync, OnlyThePromotedReplacementIsRecorded) {
+  Put(kOne, "Home");
+  Sync();
+  trace->commits.clear();
+  for (const auto* id : {kTwo, kThree}) {
+    ProfileAttributesInitParams params;
+    params.profile_name = id == kTwo ? u"Staged" : u"Replacement";
+    params.profile_path = root.AppendASCII(id);
+    params.is_ephemeral = true;
+    params.is_omitted = true;
+    storage->AddProfile(std::move(params));
+  }
+  Erase(kTwo);
+  tasks.RunUntilIdle();
+  EXPECT_TRUE(trace->commits.empty());
+  auto* entry = storage->GetProfileAttributesWithPath(root.AppendASCII(kThree));
+  ASSERT_TRUE(entry);
+  entry->SetIsOmitted(false);
+  entry->SetIsEphemeral(false);
+  Wait();
+  ASSERT_EQ(trace->commits.size(), 1u);
+  EXPECT_EQ(trace->commits.front().specifics().preference().name(),
+            Key(kThree));
+}
+
 TEST_F(ProfileSync, OmittedProfileKeepsItsJoinedStore) {
   Put(kOne, "Home");
   Put(kSecond, "Work");

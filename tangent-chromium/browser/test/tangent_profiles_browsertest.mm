@@ -29,6 +29,11 @@ NSRect WindowFrame(TangentBrowserView* view) {
   return view->GetWidget()->GetNativeWindow().GetNativeNSWindow().frame;
 }
 
+bool WindowShown(TangentBrowserView* view) {
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  return window.visible && window.alphaValue == 1;
+}
+
 void DeleteProfileAt(const base::FilePath& path) {
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
@@ -91,7 +96,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(replacement->GetProfile(), browser()->GetProfile());
   auto* after = ProfileWindow(replacement);
   ASSERT_TRUE(after);
-  EXPECT_TRUE(after->GetWidget()->IsVisible());
+  ASSERT_TRUE(base::test::RunUntil([&] { return WindowShown(after); }));
   EXPECT_TRUE(NSEqualRects(WindowFrame(after), frame));
   EXPECT_EQ(service_->CommittedSpaceId(id), space);
   EXPECT_EQ(service_->DisplayedTabId(id), tab);
@@ -159,6 +164,48 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(
       contexts->ForViewport(BrowserForInterface(second->browser())).contents,
       page);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileLastFailedBatchLeavesNoReplacement) {
+  auto* manager = g_browser_process->profile_manager();
+  ASSERT_EQ(manager->GetNumberOfProfiles(), 1u);
+  const auto path = browser()->GetProfile()->GetPath();
+  const auto id = view_->viewport_id();
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true);
+  SelectSpace(space);
+  auto* page = host->tab_strip_model()->GetActiveWebContents();
+  const auto frame = WindowFrame(view_);
+  std::optional<ProfileDeletionRefusal> refusal;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::string& key, ProfileDeletionRefusal why) {
+        if (key == path.BaseName().value()) {
+          refusal = why;
+        }
+      }));
+  service_->FailNextReplaceForTesting();
+  DeleteProfileAt(path);
+  const bool refused =
+      base::test::RunUntil([&] { return refusal.has_value(); });
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refusal, ProfileDeletionRefusal::kWindowCouldNotMove);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return manager->GetNumberOfProfiles() == 1u; }));
+  EXPECT_EQ(manager->GetLastUsedProfileDir(), path);
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
+  auto* contexts = DisplayContextRegistry::GetInstance();
+  ASSERT_EQ(contexts->ViewportBrowserById(id), browser());
+  EXPECT_TRUE(NSEqualRects(frame, WindowFrame(view_)));
+  EXPECT_EQ(service_->CommittedSpaceId(id), space);
+  EXPECT_EQ(service_->DisplayedTabId(id), tab);
+  EXPECT_EQ(service_->SpaceHostBrowser(space), host);
+  EXPECT_EQ(contexts->ForViewport(BrowserForInterface(browser())).contents,
+            page);
   ExpectSystemInvariants();
 }
 
@@ -253,8 +300,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   view_ = ProfileWindow(new_a);
   EXPECT_EQ(new_a->GetProfile()->GetPath(), cold);
   EXPECT_EQ(new_b->GetProfile()->GetPath(), cold);
+  auto* other_after = ProfileWindow(new_b);
+  ASSERT_TRUE(view_ && other_after);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return WindowShown(view_) && WindowShown(other_after); }));
   EXPECT_TRUE(NSEqualRects(frame_a, WindowFrame(view_)));
-  EXPECT_TRUE(NSEqualRects(frame_b, WindowFrame(ProfileWindow(new_b))));
+  EXPECT_TRUE(NSEqualRects(frame_b, WindowFrame(other_after)));
   EXPECT_EQ(ViewportSessionSpace(new_a), one);
   EXPECT_EQ(ViewportSessionSpace(new_b), two);
   EXPECT_EQ(service_->DisplayedTabId(id_a), tab_a);

@@ -487,9 +487,15 @@ bool WorkspaceCoordinator::TryReplaceViewportShells(
       }
     }
     if (complete && exchange()) {
-      if (std::ranges::all_of(ids, replay) && verify() &&
-          AttachPeekOverlaysForCandidate(state_, ids)) {
-        return true;
+      if (std::ranges::all_of(ids, replay)) {
+        if (auto attached = AttachPeekOverlaysForCandidate(state_, ids)) {
+          if (verify()) {
+            return true;
+          }
+          if (!peek_backend_->RestorePlacements(*attached)) {
+            LOG(ERROR) << "Could not park the retiring candidate's Peeks";
+          }
+        }
       }
       for (const auto& id : ids) {
         if (!presentation_backend_->Detach(id)) {

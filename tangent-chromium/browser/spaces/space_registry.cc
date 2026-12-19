@@ -26,8 +26,11 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/sync/profile_recorder.h"
@@ -703,19 +706,35 @@ void SpaceRegistry::BeginProfileDeletion() {
       (pending.authorize && !pending.authorize.Run())) {
     return ReleaseProfileDeletion();
   }
-  pending.target_key = ProfileDeletionTarget(
-      pending.profile_dir.BaseName().value(),
-      TangentWorkspaceService::GetInstance()->CatalogSnapshot(),
-      AvailableProfileKeys());
+  if (Profile* source = manager->GetProfileByPath(pending.profile_dir)) {
+    pending.source_pin = ScopedProfileKeepAlive::TryAcquire(
+        source, ProfileKeepAliveOrigin::kProfileDeletionProcess);
+    if (!pending.source_pin) {
+      return RefuseProfileDeletion(ProfileDeletionRefusal::kWindowCouldNotMove);
+    }
+  }
+  const auto key = pending.profile_dir.BaseName().value();
+  // A sync removal already chose a survivor when it moved the spaces.
+  // Its guard can be revoked while the profile is loading.
+  pending.target_key =
+      pending.authorize && profile_recorder_
+          ? profile_recorder_->ReplacementFor(key).value_or("")
+          : ProfileDeletionTarget(
+                key, TangentWorkspaceService::GetInstance()->CatalogSnapshot(),
+                AvailableProfileKeys());
   auto ready = base::BindOnce(&SpaceRegistry::OnProfileDeletionTargetReady,
                               weak_factory_.GetWeakPtr());
   if (pending.target_key.empty()) {
     if (pending.authorize) {
       return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
     }
-    const auto path = manager->GenerateNextProfileDirectoryPath();
-    pending.target_key = path.BaseName().value();
-    manager->CreateProfileAsync(path, std::move(ready));
+    // Chromium owns this provisional profile. As in profile creation,
+    // dropping the creation pin without promoting it retires it. A failed
+    // window batch must not leave a new profile in Settings or sync.
+    ProfileManager::CreateMultiProfileAsync(
+        manager->GetProfileAttributesStorage().ChooseNameForNewProfile(),
+        profiles::GetPlaceholderAvatarIndex(), /*is_hidden=*/true,
+        std::move(ready));
     return;
   }
   // LoadProfile also delivers nullptr on synchronous failure. One callback
@@ -730,17 +749,47 @@ void SpaceRegistry::OnProfileDeletionTargetReady(Profile* target) {
     return ReleaseProfileDeletion();
   }
   auto& pending = *pending_profile_deletion_;
+  const bool creating = pending.target_key.empty();
   if (!target || !target->IsRegularProfile() ||
-      target->GetPath() == pending.profile_dir ||
-      target->GetBaseName().value() != pending.target_key ||
-      !std::ranges::contains(AvailableProfileKeys(), pending.target_key) ||
+      target->GetPath() == pending.profile_dir) {
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
+  }
+  pending.target_pin = ScopedProfileKeepAlive::TryAcquire(
+      target, creating ? ProfileKeepAliveOrigin::kProfileCreationFlow
+                       : ProfileKeepAliveOrigin::kProfileDeletionProcess);
+  auto& storage =
+      g_browser_process->profile_manager()->GetProfileAttributesStorage();
+  const auto& path = target->GetPath();
+  auto* entry = storage.GetProfileAttributesWithPath(path);
+  if (!pending.target_pin || !entry || !IsProfileId(path.BaseName()) ||
+      entry->IsSigninRequired() || ProfileDeletionPending(path) ||
+      !storage.GetProfileAttributesWithPath(pending.profile_dir) ||
+      ProfileDeletionPending(pending.profile_dir) ||
       (pending.authorize && !pending.authorize.Run())) {
     return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
   }
-  pending.target_pin = std::make_unique<ScopedProfileKeepAlive>(
-      target, ProfileKeepAliveOrigin::kProfileDeletionProcess);
+  if (creating) {
+    if (!entry->IsOmitted() || !entry->IsEphemeral() ||
+        target->GetPrefs()->GetBoolean(prefs::kForceEphemeralProfiles)) {
+      return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
+    }
+    pending.target_key = path.BaseName().value();
+  } else if (entry->IsOmitted() ||
+             path.BaseName().value() != pending.target_key ||
+             (pending.authorize && profile_recorder_ &&
+              profile_recorder_->ReplacementFor(
+                  pending.profile_dir.BaseName().value()) !=
+                  pending.target_key)) {
+    return RefuseProfileDeletion(ProfileDeletionRefusal::kNoProfileForSpaces);
+  }
   if (!MoveWindowsForDeletion(pending.profile_dir, target)) {
     return RefuseProfileDeletion(ProfileDeletionRefusal::kWindowCouldNotMove);
+  }
+  if (creating) {
+    // Chromium requires this order. Keep the creation pin until the new
+    // owner is durable and all of the space moves have completed.
+    entry->SetIsOmitted(false);
+    entry->SetIsEphemeral(false);
   }
   MoveNextSpaceForDeletion();
 }
@@ -793,6 +842,8 @@ void SpaceRegistry::OnProfileManagerDestroying() {
   // during shutdown), and end the observation — the manager's observer list
   // CHECKs emptiness on destruction. Removal during this notification is
   // supported by base::ObserverList.
+  weak_factory_.InvalidateWeakPtrs();
+  ReleaseProfileDeletion();
   profile_keep_alives_.clear();
   profile_manager_observation_.Reset();
 }
