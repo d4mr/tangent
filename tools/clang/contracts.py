@@ -119,6 +119,7 @@ def collect(rows, changed, *, require_menu=False):
     menu_guards = set()
     host_bind_guards = set()
     host_bind_calls = []
+    fallback_inputs = set()
     for path, line, caller, kind, name, detail in rows:
         path = path.removeprefix("../../")
         caller = caller.replace("(anonymous namespace)::", "")
@@ -127,6 +128,18 @@ def collect(rows, changed, *, require_menu=False):
         owned = path.startswith("tangent/browser/")
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
+        # The WAAP metric survives removal of the startup source. Check even
+        # pristine Chromium lines so dropping the patch cannot drop the check.
+        if (path == "chrome/browser/sessions/session_restore.cc" and
+                caller == "SessionRestoreImpl::FinishedTabCreation"):
+            if kind in ("field", "enum"):
+                fallback_inputs.add(name)
+            if name == "waap::NewWindowCreationSource::kSessionRestoreFallback":
+                required = {"SessionRestoreImpl::synchronous_",
+                            "BrowserWindowCreateParams::creation_source",
+                            "BrowserWindowCreateParams::CreationSource::kStartupCreator"}
+                if not required <= fallback_inputs:
+                    failures.append(f"{location}: synchronous restore fallback needs the startup window source")
         if owned or added:
             # The Library query and the live transfer stream have different
             # lifetimes. The latter also feeds windows with a closed Library.

@@ -14,7 +14,7 @@ index ebf99a6..9be5c7d 100644
    }
  #elif BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
-index dc66f40..e7a7d5e 100644
+index dc66f40..72cd74a 100644
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
 @@ -4,6 +4,11 @@
@@ -45,7 +45,26 @@ index dc66f40..e7a7d5e 100644
        app_service->GetLastSession(base::BindOnce(
            &SessionRestoreImpl::OnGotSession, weak_factory_.GetWeakPtr(),
            /* for_apps */ true));
-@@ -597,7 +604,13 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -588,8 +595,17 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       std::vector<RestoredTab>& restored_tabs) {
+     BrowserWindowInterface* browser = nullptr;
+     if (!created_tabbed_browser && always_create_tabbed_browser_) {
++      BrowserWindowCreateParams params(profile_, /*from_user_gesture=*/false);
++      // Tangent: the startup creator's synchronous restore can find no
++      // window. Its fallback is still a startup window. The WAAP metric
++      // below does not populate BrowserInitState. A later asynchronous
++      // restore must keep the default runtime source.
++      if (synchronous_) {
++        params.creation_source =
++            BrowserWindowCreateParams::CreationSource::kStartupCreator;
++      }
+       browser = waap::CreateBrowserWindowAndRecordCreationSource(
+-          BrowserWindowCreateParams(profile_, false),
++          std::move(params),
+           waap::NewWindowCreationSource::kSessionRestoreFallback);
+       if (startup_tabs_.empty() ||
+           (startup_tabs_.size() == 1 && whats_new::IsEnabled() &&
+@@ -597,7 +613,13 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
          // No tab browsers were created and no URLs were supplied on the command
          // line, or only the What's New page is specified at startup and may or
          // may not add a tab. Open the new tab page.
@@ -60,7 +79,7 @@ index dc66f40..e7a7d5e 100644
        }
        AppendURLsToBrowser(browser, startup_tabs_);
        browser->GetWindow()->Show();
-@@ -754,6 +767,14 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -754,6 +776,14 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
    BrowserWindowInterface* ProcessSessionWindowsAndNotify(
        std::vector<std::unique_ptr<sessions::SessionWindow>>* windows,
        SessionID active_window_id) {
@@ -75,7 +94,7 @@ index dc66f40..e7a7d5e 100644
      int window_count = 0;
      int tab_count = 0;
      SessionRestore::StateCounts counts;
-@@ -844,6 +865,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -844,6 +874,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
      // browser_to_activate->GetWindow()->Activate() later on in this method.
      bool has_visible_browser = false;
      for (const auto& window : *windows) {
@@ -87,7 +106,7 @@ index dc66f40..e7a7d5e 100644
        if (window->show_state != ui::mojom::WindowShowState::kMinimized ||
            window->window_id == active_window_id) {
          has_visible_browser = true;
-@@ -860,6 +886,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -860,6 +895,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
  #endif  //  BUILDFLAG(IS_CHROMEOS)
  
      for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {
@@ -97,7 +116,7 @@ index dc66f40..e7a7d5e 100644
        ++(*window_count);
        // 1. Choose between restoring tabs in an existing browser or in a newly
        //    created browser.
-@@ -884,6 +913,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -884,6 +922,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        }
  
        if (is_first_window && is_normal_window &&
@@ -105,7 +124,7 @@ index dc66f40..e7a7d5e 100644
            ShouldRestoreToExistingBrowser()) {
          // The first set of tabs is added to the existing browser.
          browser = browser_;
-@@ -895,7 +925,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -895,7 +934,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
          // Change the initial show state of the created browser to
          // WindowShowState::kNormal if there are no visible browsers.
          ui::mojom::WindowShowState show_state = window->show_state;
@@ -115,7 +134,7 @@ index dc66f40..e7a7d5e 100644
            show_state = ui::mojom::WindowShowState::kNormal;
            has_visible_browser = true;
          }
-@@ -922,7 +953,10 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -922,7 +962,10 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        }
  
        // 2. Track TYPE_NORMAL browsers.
@@ -127,7 +146,7 @@ index dc66f40..e7a7d5e 100644
          has_normal_browser = true;
          last_normal_browser = browser;
          WindowMetadataController::From(browser)->SetWindowUserTitle(
-@@ -945,10 +979,25 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -945,10 +988,25 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
          --initial_tab_count;
        }
  
@@ -154,7 +173,7 @@ index dc66f40..e7a7d5e 100644
        // 5. Restore tabs in |browser|. This will also call Show() on |browser|
        //    if its initial show state is not mimimized.
        // For the cases that users have more than one desk, a window is restored
-@@ -1006,6 +1055,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1006,6 +1064,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        // TODO(crbug.com/40662817): Change to DCHECK once we understand
        // why some browsers don't have an active tab on startup.
        CHECK(browser->GetTabStripModel()->GetActiveWebContents());
@@ -166,7 +185,7 @@ index dc66f40..e7a7d5e 100644
      }
  
      if (browser_to_activate && browser_to_activate->GetType() ==
-@@ -1138,9 +1192,8 @@
+@@ -1138,9 +1201,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
              browser->GetTabStripModel()->GetIndexOfTab(tab));
        }
  
@@ -178,7 +197,7 @@ index dc66f40..e7a7d5e 100644
          browser->GetTabStripModel()->RestoreSplit(
              split_id, tab_index_list, split_tabs::SplitTabVisualData());
        }
-@@ -1425,6 +1478,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1425,6 +1487,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        }
      }
  
@@ -187,7 +206,7 @@ index dc66f40..e7a7d5e 100644
      BrowserWindowInterface* browser_window =
          waap::CreateBrowserWindowAndRecordCreationSource(
              std::move(params), waap::NewWindowCreationSource::kSessionRestore);
-@@ -1444,6 +1499,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1444,6 +1508,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        return;
      }
  
@@ -200,7 +219,7 @@ index dc66f40..e7a7d5e 100644
      browser->GetWindow()->Show();
      BrowserInitState::From(browser)->set_is_session_restore(false);
    }
-@@ -1620,6 +1681,29 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1620,6 +1690,29 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
    // Set to true if reading the last commands encountered an error.
    bool read_error_ = false;
  

@@ -38,6 +38,36 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_restore_fallback_metric_is_not_the_window_source(self):
+        source = """
+            namespace waap {
+            enum class NewWindowCreationSource { kSessionRestoreFallback };
+            }
+            struct BrowserWindowCreateParams {
+              enum class CreationSource { kUnknown, kStartupCreator };
+              CreationSource creation_source = CreationSource::kUnknown;
+            };
+            void Create(BrowserWindowCreateParams, waap::NewWindowCreationSource);
+            class SessionRestoreImpl {
+              bool synchronous_;
+              void FinishedTabCreation() {
+                BrowserWindowCreateParams params;
+                if (synchronous_)
+                  params.creation_source = BrowserWindowCreateParams::CreationSource::kStartupCreator;
+                Create(params, waap::NewWindowCreationSource::kSessionRestoreFallback);
+              }
+            };
+        """
+
+        def failures(code):
+            rows = self.compile("chrome/browser/sessions/session_restore.cc", code)
+            return contracts.collect(rows, {})[-1]
+
+        self.assertEqual(failures(source), [])
+        for broken in (source.replace("kStartupCreator", "kOther"),
+                       source.replace("if (synchronous_)", "")):
+            self.assertEqual(len(failures(broken)), 1)
+
     def test_native_menus_and_capture_use_the_actual_owners(self):
         source = """
             namespace views {
