@@ -7,6 +7,7 @@
 #import "../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc"
 
 #include <cassert>
+#include <initializer_list>
 
 @interface TestAccountActions : NSObject <TangentAccountActions>
 @property(nonatomic, copy) NSDictionary* request;
@@ -184,8 +185,7 @@ static void Describe(NSView* view, NSView* on, NSMutableArray* parts) {
     Describe(view.subviews[1], on, parts);
 }
 
-static NSBitmapImageRep* Shot(NSView* view) {
-  NSSize size = view.bounds.size;
+static NSBitmapImageRep* Bitmap(NSSize size) {
   NSBitmapImageRep* bitmap =
       [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
                                               pixelsWide:size.width * 2
@@ -197,9 +197,60 @@ static NSBitmapImageRep* Shot(NSView* view) {
                                           colorSpaceName:NSDeviceRGBColorSpace
                                              bytesPerRow:0
                                             bitsPerPixel:0];
-  bitmap.size = size;
+  return bitmap;
+}
+
+static NSBitmapImageRep* Shot(NSView* view) {
+  NSBitmapImageRep* bitmap = Bitmap(view.bounds.size);
+  bitmap.size = view.bounds.size;
   [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
   return bitmap;
+}
+
+// AppKit paints its ring around this mask. Compare it with the opaque face
+// in the real artwork, ignoring the shadow and the title's font metrics.
+static void CheckFocusMask(NSButton* button) {
+  NSBitmapImageRep* face = Shot(button);
+  NSBitmapImageRep* mask = Bitmap(button.bounds.size);
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext =
+      [NSGraphicsContext graphicsContextWithBitmapImageRep:mask];
+  CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextScaleCTM(context, 2, 2);
+  CGContextClearRect(context, button.bounds);
+  [NSColor.blackColor set];
+  [button drawFocusRingMask];
+  [NSGraphicsContext restoreGraphicsState];
+
+  NSRect plate = NSInsetRect(button.bounds, 4, 4);
+  assert(NSWidth(plate) == 384 && NSHeight(plate) == 44);
+  if (!NSEqualRects(button.focusRingMaskBounds, plate))
+    NSLog(@"%@: focus mask %@, button face %@", button.title,
+          NSStringFromRect(button.focusRingMaskBounds), NSStringFromRect(plate));
+  assert(NSEqualRects(button.focusRingMaskBounds, plate));
+  // At 2x the edge is eight pixels in. Compare both axes and the radius
+  // along each corner's diagonal, allowing one antialiased pixel.
+  for (int right : {0, 1}) {
+    for (int bottom : {0, 1}) {
+      auto edge = [&](NSBitmapImageRep* image, bool across, bool down) {
+        for (int i = 0; i < 40; ++i) {
+          int x = across ? i : image.pixelsWide / 2;
+          int y = down ? i : image.pixelsHigh / 2;
+          if (right)
+            x = image.pixelsWide - 1 - x;
+          if (bottom)
+            y = image.pixelsHigh - 1 - y;
+          if ([image colorAtX:x y:y].alphaComponent >= .5)
+            return i;
+        }
+        return -1;
+      };
+      assert(edge(mask, true, false) == 8 && edge(mask, false, true) == 8);
+      assert(edge(face, true, false) == 8 && edge(face, false, true) == 8);
+      assert(edge(face, true, true) > 8);
+      assert(abs(edge(mask, true, true) - edge(face, true, true)) <= 1);
+    }
+  }
 }
 
 static NSEvent* Pointer(NSEventType type) {
@@ -255,8 +306,12 @@ static void Capture(TangentAccountSheet* panel,
   for (NSView* child in view.subviews) {
     assert(child.hidden || NSContainsRect(bounds, child.frame));
   }
-  // Nothing above the main button leaves a hole.
   NSView* main = panel.defaultButtonCell.controlView;
+  if ([name isEqual:@"firstkey"] || [name isEqual:@"email"] ||
+      [name isEqual:@"password"] || [name isEqual:@"code"] ||
+      [name isEqual:@"signin"])
+    CheckFocusMask((NSButton*)main);
+  // Nothing above the main button leaves a hole.
   CGFloat above = 0;
   for (NSView* child in view.subviews) {
     if (!child.hidden && NSMinY(child.frame) < NSMinY(main.frame))

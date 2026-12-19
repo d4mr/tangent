@@ -63,6 +63,15 @@ constexpr CGFloat kCardInset = 14;
 constexpr CGFloat kCardLimit = 330;
 constexpr CGFloat kChoiceHeight = 46;
 
+// The full-width Secant buttons include room for the shadow on each side.
+constexpr CGFloat kButtonHeight = 44;
+constexpr CGFloat kButtonMargin = (kRowHeight - kButtonHeight) / 2;
+
+NSRect AccountButtonFrame(CGFloat y) {
+  return NSInsetRect(NSMakeRect(kInset, y, kColumn, kButtonHeight),
+                     -kButtonMargin, -kButtonMargin);
+}
+
 // Small pictures in the artwork, in this order, twelve in a row.
 enum class AccountIcon {
   Key,
@@ -499,15 +508,49 @@ struct AccountSpring {
                                                      : AccountPart::Primary;
 }
 - (NSRect)focusRingMaskBounds {
-  return self.row    ? NSInsetRect(self.bounds, 5, 4)
-         : self.bare ? NSInsetRect(self.bounds, 3, 3)
-                     : super.focusRingMaskBounds;
+  if (self.row)
+    return NSInsetRect(self.bounds, 5, 4);
+  if (self.bare)
+    return NSInsetRect(self.bounds, 3, 3);
+  if (self.aside || self.link || self.chip || self.part == AccountPart::Close)
+    return self.bounds;
+  return NSInsetRect(self.bounds, kButtonMargin, kButtonMargin);
 }
 - (void)drawFocusRingMask {
-  if (self.row || self.bare)
+  if (self.row || self.bare || self.aside) {
     [self wash];
-  else
-    [super drawFocusRingMask];
+    return;
+  }
+  // The borderless cell knows only the title. Match the exported push_button
+  // instead, including Secant's squircle corners (1.6 radii along each edge).
+  NSRect face = self.focusRingMaskBounds;
+  CGFloat radius =
+      self.part == AccountPart::Close ? 10 : round(NSHeight(face) * .29);
+  CGFloat reach = MIN(radius * 1.6, NSHeight(face) / 2);
+  // A cubic tangent to both edges, meeting x^4 + y^4 = 1 at its midpoint.
+  CGFloat inset = reach * .091;
+  CGFloat x = NSMinX(face), y = NSMinY(face);
+  CGFloat right = NSMaxX(face), bottom = NSMaxY(face);
+  NSBezierPath* path = [NSBezierPath bezierPath];
+  [path moveToPoint:NSMakePoint(x + reach, y)];
+  [path lineToPoint:NSMakePoint(right - reach, y)];
+  [path curveToPoint:NSMakePoint(right, y + reach)
+       controlPoint1:NSMakePoint(right - inset, y)
+       controlPoint2:NSMakePoint(right, y + inset)];
+  [path lineToPoint:NSMakePoint(right, bottom - reach)];
+  [path curveToPoint:NSMakePoint(right - reach, bottom)
+       controlPoint1:NSMakePoint(right, bottom - inset)
+       controlPoint2:NSMakePoint(right - inset, bottom)];
+  [path lineToPoint:NSMakePoint(x + reach, bottom)];
+  [path curveToPoint:NSMakePoint(x, bottom - reach)
+       controlPoint1:NSMakePoint(x + inset, bottom)
+       controlPoint2:NSMakePoint(x, bottom - inset)];
+  [path lineToPoint:NSMakePoint(x, y + reach)];
+  [path curveToPoint:NSMakePoint(x + reach, y)
+       controlPoint1:NSMakePoint(x, y + inset)
+       controlPoint2:NSMakePoint(x + inset, y)];
+  [path closePath];
+  [path fill];
 }
 - (void)wash {
   CGFloat radius = self.row ? 11 : 9;
@@ -1010,16 +1053,16 @@ struct AccountSpring {
   }
   _primary = [self button:title
                    action:action
-                     rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
+                     rect:AccountButtonFrame(_y)];
   _primary.keyEquivalent = @"\r";
   self.defaultButtonCell = _primary.cell;
-  _y += 44;
+  _y += kButtonHeight;
   if (other) {
     _y += 10;
     [self button:other
           action:another
-            rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
-    _y += 44;
+            rect:AccountButtonFrame(_y)];
+    _y += kButtonHeight;
   }
   if (back) {
     _y += 8;
@@ -2456,8 +2499,8 @@ struct AccountSpring {
   // As large as the main button, which here keeps everything.
   [self button:@"Permanently remove everything"
         action:@selector(confirmRemoval:)
-          rect:NSMakeRect(kInset - 4, _y - 4, kColumn + 8, 52)];
-  _y += 54;
+          rect:AccountButtonFrame(_y)];
+  _y += kButtonHeight + 10;
   [self finish:@"Cancel" action:@selector(done:) back:nil];
 }
 
